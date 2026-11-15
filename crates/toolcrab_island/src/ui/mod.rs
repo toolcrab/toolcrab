@@ -1,0 +1,633 @@
+//! The island window (gpui + gpui-component).
+//!
+//! Window strategy: one transparent, non-activating panel at the top of the screen, sized for
+//! the largest open shape, that stays open for the whole run; the black shape is drawn and
+//! animated inside it, so no window resize happens per frame. Clicks on the transparent part
+//! must reach the apps below, so the window ignores the mouse except while the pointer is on
+//! the shape. Pointer position comes from system-wide mouse monitors (they work while the app
+//! is inactive and need no permission); each event costs a rectangle test, and the window's
+//! click-through flag changes only when the pointer crosses the shape's edge.
+
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use futures::StreamExt;
+use futures::channel::mpsc;
+use gpui::prelude::*;
+use gpui::{
+    AnyWindowHandle, App, Bounds, Context, FocusHandle, KeyBinding, Task, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions,
+    canvas, div, point, px, size,
+};
+use gpui_component::{ActiveTheme, Root, v_flex};
+use toolcrab_platform::{PointerEvent, PointerWatch, ScreenWatch};
+use toolcrab_ui::{CloseSection, Section, tokens};
+
+use crate::service::geometry::{
+    PathStep, Rect, Screen, Shape, content_opacity, content_rect, outline, pointer_zone,
+    window_frame,
+};
+use crate::service::machine::{Effect, Event, Machine, Phase};
+use crate::service::spring::{Animated, Motion, Spring};
+use crate::service::tuning::*;
+
+const CONTEXT: &str = "Island";
+
+actions!(
+    island,
+    [
+        /// Close the island.
+        CloseIsland,
+        /// Show the next section.
+        NextSection,
+    ]
+);
+
+/// Registers the island's keys. Call once, after `gpui_component::init`.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("escape", CloseIsland, Some(CONTEXT)),
+        KeyBinding::new("ctrl-tab", NextSection, Some(CONTEXT)),
+    ]);
+}
+
+/// Builds the sections of the running features for one opening of the island. `close`
+/// collapses the island (a section calls it after an entry was chosen).
+pub type BuildSections = Rc<dyn Fn(CloseSection, &mut Window, &mut App) -> Vec<Section>>;
+
+/// The open island window. Dropping it does not close the window; call `close`.
+#[derive(Clone)]
+pub struct Island {
+    window: WindowHandle<Root>,
+    view: WeakEntity<IslandView>,
+}
+
+impl Island {
+    /// Opens the island window at the top of the primary screen.
+    pub fn open(
+        build_sections: BuildSections,
+        open_on_hover: bool,
+        cx: &mut App,
+    ) -> anyhow::Result<Island> {
+        let screen = current_screen().ok_or_else(|| anyhow::anyhow!("there is no screen"))?;
+        let frame = window_frame(&screen);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(frame.x), px(frame.y)),
+                size(px(frame.width), px(frame.height)),
+            ))),
+            titlebar: None,
+            kind: WindowKind::PopUp,
+            focus: false,
+            show: true,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            // The app is never active, and the default inactive limit (about 30 fps) would
+            // make the motion stutter.
+            inactive_frame_interval: None,
+            ..Default::default()
+        };
+        let mut created = None;
+        let window = cx.open_window(options, |window, cx| {
+            let view =
+                cx.new(|cx| IslandView::new(screen, build_sections, open_on_hover, window, cx));
+            created = Some(view.downgrade());
+            cx.new(|cx| Root::new(view, window, cx))
+        })?;
+        let view = created.ok_or_else(|| anyhow::anyhow!("the island view was not created"))?;
+        window.update(cx, |_, window, cx| {
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |view, cx| view.place(window, cx));
+            }
+        })?;
+        Ok(Island { window, view })
+    }
+
+    /// Opens or closes the island from the hotkey.
+    pub fn hotkey(&self, cx: &mut App) {
+        self.send(Event::Hotkey, cx);
+    }
+
+    pub fn set_open_on_hover(&self, on: bool, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, _, cx| {
+            let _ = view.update(cx, |view, _| view.machine.set_open_on_hover(on));
+        });
+    }
+
+    pub fn close(self, cx: &mut App) {
+        let _ = self
+            .window
+            .update(cx, |_, window, _| window.remove_window());
+    }
+
+    fn send(&self, event: Event, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, window, cx| {
+            let _ = view.update(cx, |view, cx| view.handle(event, window, cx));
+        });
+    }
+}
+
+/// The primary screen in the geometry's terms.
+fn current_screen() -> Option<Screen> {
+    let top = toolcrab_platform::top_of_screen()?;
+    Some(Screen {
+        frame: Rect {
+            x: top.screen.x as f32,
+            y: top.screen.y as f32,
+            width: top.screen.width as f32,
+            height: top.screen.height as f32,
+        },
+        menu_bar_height: top.menu_bar_height as f32,
+        notch: top
+            .notch
+            .map(|notch| (notch.width as f32, notch.height as f32)),
+    })
+}
+
+/// `TOOLCRAB_ISLAND_SLOW=<factor>` stretches every animation by that factor.
+fn slow_factor() -> f32 {
+    static FACTOR: OnceLock<f32> = OnceLock::new();
+    *FACTOR.get_or_init(|| {
+        std::env::var("TOOLCRAB_ISLAND_SLOW")
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|factor| *factor > 0.0)
+            .unwrap_or(1.0)
+    })
+}
+
+/// `TOOLCRAB_DEBUG_ISLAND=1` logs every state change with a timestamp.
+fn debug_island() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("TOOLCRAB_DEBUG_ISLAND").is_some_and(|value| value == "1"))
+}
+
+/// What reaches the view from the system watchers.
+enum Signal {
+    Pointer(PointerEvent),
+    Screens,
+}
+
+pub struct IslandView {
+    screen: Screen,
+    frame: Rect,
+    machine: Machine,
+    /// 0 closed … 1 open (above 1 during an overshoot).
+    progress: Animated,
+    /// 0 … 1 hover peek.
+    peek: Animated,
+    sections: Vec<Section>,
+    active: usize,
+    build_sections: BuildSections,
+    /// Content height of the current opening.
+    content_height: f32,
+    /// The clock of the animations: seconds since `epoch`, divided by the slow factor.
+    epoch: Instant,
+    reduce_motion: bool,
+    /// The click-through flag last given to the window.
+    ignores_mouse: Option<bool>,
+    /// The last pointer position, window-local.
+    pointer_at: Option<(f32, f32)>,
+    focus: FocusHandle,
+    window: AnyWindowHandle,
+    _deadline: Option<Task<()>>,
+    _signals: Task<()>,
+    _pointer: Option<Box<dyn PointerWatch>>,
+    _screens: Option<Box<dyn ScreenWatch>>,
+}
+
+impl IslandView {
+    fn new(
+        screen: Screen,
+        build_sections: BuildSections,
+        open_on_hover: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // The watchers call back inside AppKit event handling, where `cx` is not available,
+        // so their news travels through a channel to a GPUI task.
+        let (sender, mut signals) = mpsc::unbounded::<Signal>();
+        let pointer_sender = sender.clone();
+        let pointer = toolcrab_platform::watch_pointer(Box::new(move |event| {
+            let _ = pointer_sender.unbounded_send(Signal::Pointer(event));
+        }))
+        .map_err(|error| eprintln!("toolcrab: the island cannot follow the pointer: {error:#}"))
+        .ok();
+        let screens = toolcrab_platform::watch_screens(Box::new(move || {
+            let _ = sender.unbounded_send(Signal::Screens);
+        }))
+        .map_err(|error| eprintln!("toolcrab: the island cannot follow screen changes: {error:#}"))
+        .ok();
+        let signal_task = cx.spawn(async move |this, cx| {
+            while let Some(signal) = signals.next().await {
+                let alive = this.update(cx, |this, cx| this.signal(signal, cx));
+                if alive.is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            frame: window_frame(&screen),
+            screen,
+            machine: Machine::new(open_on_hover),
+            progress: Animated::at(0.0),
+            peek: Animated::at(0.0),
+            sections: Vec::new(),
+            active: 0,
+            build_sections,
+            content_height: 0.0,
+            epoch: Instant::now(),
+            reduce_motion: toolcrab_platform::reduce_motion(),
+            ignores_mouse: None,
+            pointer_at: None,
+            focus: cx.focus_handle(),
+            window: window.window_handle(),
+            _deadline: None,
+            _signals: signal_task,
+            _pointer: pointer,
+            _screens: screens,
+        }
+    }
+
+    fn now(&self) -> f32 {
+        self.epoch.elapsed().as_secs_f32() / slow_factor()
+    }
+
+    /// Puts the window at its place and makes it click-through.
+    fn place(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+        let frame = toolcrab_platform::ScreenRect {
+            x: f64::from(self.frame.x),
+            y: f64::from(self.frame.y),
+            width: f64::from(self.frame.width),
+            height: f64::from(self.frame.height),
+        };
+        if let Err(error) = toolcrab_platform::set_overlay_frame(window, frame) {
+            eprintln!("toolcrab: cannot place the island: {error:#}");
+        }
+        self.set_ignores_mouse(true, window);
+    }
+
+    fn set_ignores_mouse(&mut self, ignores: bool, window: &mut Window) {
+        if self.ignores_mouse == Some(ignores) {
+            return;
+        }
+        self.ignores_mouse = Some(ignores);
+        if let Err(error) = toolcrab_platform::set_ignores_mouse(window, ignores) {
+            eprintln!("toolcrab: {error:#}");
+        }
+    }
+
+    /// Runs `apply` with the island's window, after the current update (the watchers and
+    /// timers have no window at hand).
+    fn with_window(
+        &self,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let entity = cx.entity();
+        let handle = self.window;
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                entity.update(cx, |view, cx| apply(view, window, cx));
+            });
+        });
+    }
+
+    fn signal(&mut self, signal: Signal, cx: &mut Context<Self>) {
+        self.with_window(cx, move |view, window, cx| match signal {
+            Signal::Pointer(event) => view.pointer(event, window, cx),
+            Signal::Screens => view.screens_changed(window, cx),
+        });
+    }
+
+    /// The pointer zone of the shape the island is heading to, in window-local points.
+    fn zone(&self) -> Rect {
+        match self.machine.phase() {
+            Phase::Expanded { .. } => pointer_zone(
+                &Shape::expanded(&self.screen, self.content_height),
+                self.frame.width,
+                CLOSE_MARGIN,
+            ),
+            Phase::Peek => pointer_zone(
+                &Shape::peeked(&self.screen, 1.0),
+                self.frame.width,
+                HOVER_MARGIN,
+            ),
+            Phase::Closed => {
+                pointer_zone(&Shape::closed(&self.screen), self.frame.width, HOVER_MARGIN)
+            }
+        }
+    }
+
+    fn pointer(&mut self, event: PointerEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (x, y) = match event {
+            PointerEvent::Moved(x, y) | PointerEvent::Down(x, y) | PointerEvent::Up(x, y) => (x, y),
+        };
+        let local = (x as f32 - self.frame.x, y as f32 - self.frame.y);
+        self.pointer_at = Some(local);
+        let inside = self.zone().contains(local.0, local.1);
+        let event = match event {
+            PointerEvent::Moved(..) => Event::Pointer(inside),
+            PointerEvent::Down(..) if inside => Event::Click,
+            PointerEvent::Down(..) => Event::ClickOutside,
+            PointerEvent::Up(..) => Event::Release,
+        };
+        if matches!(event, Event::Click | Event::ClickOutside) {
+            // The press may come without a move before it (a click right after a keyboard open).
+            self.handle(Event::Pointer(inside), window, cx);
+        }
+        self.handle(event, window, cx);
+    }
+
+    /// The window takes clicks only while the pointer is on the island's zone.
+    fn update_click_through(&mut self, window: &mut Window) {
+        let inside = self
+            .pointer_at
+            .is_some_and(|(x, y)| self.zone().contains(x, y));
+        self.set_ignores_mouse(!inside, window);
+    }
+
+    fn screens_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(screen) = current_screen() else {
+            return;
+        };
+        if screen == self.screen {
+            return;
+        }
+        self.screen = screen;
+        self.frame = window_frame(&screen);
+        self.place(window, cx);
+        cx.notify();
+    }
+
+    /// Feeds `event` to the state machine and applies the outcome.
+    fn handle(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.machine.phase();
+        let effect = self.machine.step(event, Instant::now());
+        self.after_step(before, effect, window, cx);
+    }
+
+    fn after_step(
+        &mut self,
+        before: Phase,
+        effect: Effect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let phase = self.machine.phase();
+        if phase != before && debug_island() {
+            eprintln!(
+                "toolcrab: island: {:.3} s {before:?} → {phase:?}",
+                self.epoch.elapsed().as_secs_f32()
+            );
+        }
+        if matches!(phase, Phase::Expanded { .. }) && self.sections.is_empty() {
+            self.build(window, cx);
+        }
+        match effect {
+            Effect::Focus => {
+                if let Err(error) = toolcrab_platform::focus_overlay(window) {
+                    eprintln!("toolcrab: {error:#}");
+                }
+                window.focus(&self.focus, cx);
+                if let Some(section) = self.sections.get(self.active) {
+                    (section.focus)(window, cx);
+                }
+            }
+            Effect::Unfocus => {
+                if let Err(error) = toolcrab_platform::unfocus_overlay(window) {
+                    eprintln!("toolcrab: {error:#}");
+                }
+            }
+            Effect::None => {}
+        }
+        self.retarget(phase);
+        self.schedule_deadline(cx);
+        self.update_click_through(window);
+        cx.notify();
+    }
+
+    /// Builds this opening's section views.
+    fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entity = cx.entity().downgrade();
+        let close: CloseSection = Rc::new(move |window, cx| {
+            let _ = entity.update(cx, |view, cx| {
+                let before = view.machine.phase();
+                let effect = view.machine.close();
+                view.after_step(before, effect, window, cx);
+            });
+        });
+        self.sections = (self.build_sections)(close, window, cx);
+        self.active = self.active.min(self.sections.len().saturating_sub(1));
+        self.content_height = self.wanted_content_height(cx);
+    }
+
+    /// The tab strip (with more than one section) plus the tallest section.
+    fn wanted_content_height(&self, cx: &App) -> f32 {
+        let tallest = self
+            .sections
+            .iter()
+            .map(|section| (section.height)(cx))
+            .fold(0.0, f32::max);
+        let strip = if self.sections.len() > 1 {
+            tokens::TAB_BUTTON + tokens::GAP
+        } else {
+            0.0
+        };
+        strip + tallest + 2.0 * CARD_PADDING
+    }
+
+    fn retarget(&mut self, phase: Phase) {
+        let now = self.now();
+        let (open, peek) = match phase {
+            Phase::Closed => (0.0, 0.0),
+            Phase::Peek => (0.0, 1.0),
+            Phase::Expanded { .. } => (1.0, self.peek.target()),
+        };
+        let motion = |spring: Spring| {
+            if self.reduce_motion {
+                Motion::Fade
+            } else {
+                Motion::Spring(spring)
+            }
+        };
+        let open_motion = motion(if open > self.progress.value(now) {
+            Spring {
+                response: EXPAND_RESPONSE,
+                damping: EXPAND_DAMPING,
+            }
+        } else {
+            Spring {
+                response: COLLAPSE_RESPONSE,
+                damping: COLLAPSE_DAMPING,
+            }
+        });
+        let peek_motion = motion(Spring {
+            response: PEEK_RESPONSE,
+            damping: PEEK_DAMPING,
+        });
+        self.progress.retarget(open, open_motion, now);
+        self.peek.retarget(peek, peek_motion, now);
+    }
+
+    /// Wakes the machine when its next delay ends.
+    fn schedule_deadline(&mut self, cx: &mut Context<Self>) {
+        let Some(deadline) = self.machine.next_deadline() else {
+            self._deadline = None;
+            return;
+        };
+        let wait = deadline.saturating_duration_since(Instant::now());
+        self._deadline = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.with_window(cx, |view, window, cx| view.handle(Event::Tick, window, cx));
+            });
+        }));
+    }
+
+    fn close_action(&mut self, _: &CloseIsland, window: &mut Window, cx: &mut Context<Self>) {
+        self.handle(Event::Escape, window, cx);
+    }
+
+    fn next_section(&mut self, _: &NextSection, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sections.is_empty() {
+            return;
+        }
+        self.show((self.active + 1) % self.sections.len(), window, cx);
+    }
+
+    fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = index;
+        if matches!(self.machine.phase(), Phase::Expanded { by_hover: false })
+            && let Some(section) = self.sections.get(index)
+        {
+            (section.focus)(window, cx);
+        }
+        cx.notify();
+    }
+}
+
+/// Space between the content card and the section inside it.
+const CARD_PADDING: f32 = 8.0;
+
+impl Render for IslandView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = self.now();
+        let progress = self.progress.value(now);
+        let peek = self.peek.value(now).max(0.0);
+        let animating = !self.progress.settled(now) || !self.peek.settled(now);
+        if animating {
+            window.request_animation_frame();
+        }
+        if !self.sections.is_empty() {
+            let wanted = self.wanted_content_height(cx);
+            if (wanted - self.content_height).abs() > 0.5 {
+                self.content_height = wanted;
+            }
+        }
+        // The views of a finished opening go (the mixer's meters stop with them).
+        if self.progress.target() == 0.0 && !animating && !self.sections.is_empty() {
+            self.sections.clear();
+        }
+
+        let screen = self.screen;
+        let width = self.frame.width;
+        let closed = Shape::peeked(&screen, peek);
+        let open = Shape::expanded(&screen, self.content_height);
+        // With Reduce Motion the open shape fades over the closed one instead of growing.
+        let (shape, fade) = if self.reduce_motion {
+            (open, progress.clamp(0.0, 1.0))
+        } else {
+            (Shape::between(closed, open, progress), 1.0)
+        };
+        let opacity = if self.reduce_motion {
+            fade
+        } else {
+            content_opacity(progress, self.progress.target())
+        };
+        let reduce_motion = self.reduce_motion;
+        let painter = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let origin = bounds.origin;
+                let paint = |shape: &Shape, alpha: f32, window: &mut Window| {
+                    if alpha <= 0.0 || shape.height <= 0.0 {
+                        return;
+                    }
+                    let mut path = gpui::PathBuilder::fill();
+                    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+                    for step in outline(shape, width) {
+                        match step {
+                            PathStep::Move(x, y) => path.move_to(at(x, y)),
+                            PathStep::Line(x, y) => path.line_to(at(x, y)),
+                            PathStep::Quad((x, y), (cx, cy)) => path.curve_to(at(x, y), at(cx, cy)),
+                        }
+                    }
+                    path.close();
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, gpui::black().opacity(alpha));
+                    }
+                };
+                if reduce_motion {
+                    paint(&closed, 1.0, window);
+                    paint(&shape, fade, window);
+                } else {
+                    paint(&shape, 1.0, window);
+                }
+            },
+        )
+        .absolute()
+        .size_full();
+
+        let content = (opacity > 0.0 && !self.sections.is_empty()).then(|| {
+            let rect = content_rect(&screen, &shape, width);
+            let entity = cx.entity();
+            let tabs = (self.sections.len() > 1).then(|| {
+                toolcrab_ui::tab_strip(
+                    &self.sections,
+                    self.active,
+                    Rc::new(move |index, window, cx| {
+                        entity.update(cx, |view, cx| view.show(index, window, cx));
+                    }),
+                )
+            });
+            let body = self.sections[self.active].view.clone();
+            div()
+                .absolute()
+                .left(px(rect.x))
+                .top(px(rect.y))
+                .w(px(rect.width))
+                .h(px(rect.height))
+                .overflow_hidden()
+                .opacity(opacity)
+                .child(
+                    // gpui-component has one app-wide theme, so the island cannot force a dark
+                    // look; the content sits on a card in the app's colours to stay readable.
+                    v_flex()
+                        .size_full()
+                        .p(px(CARD_PADDING))
+                        .gap(px(tokens::GAP))
+                        .rounded(px(tokens::RADIUS_CONTROL * 1.5))
+                        .bg(cx.theme().background)
+                        .text_color(cx.theme().foreground)
+                        .children(tabs)
+                        .child(div().flex_1().min_h_0().child(body)),
+                )
+        });
+
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::close_action))
+            .on_action(cx.listener(Self::next_section))
+            .size_full()
+            .relative()
+            .child(painter)
+            .children(content)
+    }
+}

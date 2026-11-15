@@ -5,10 +5,12 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use gpui::{AnyView, App, AssetSource, ElementId, SharedString, Styled, Window};
+use gpui::prelude::*;
+use gpui::{AnyView, App, AssetSource, ElementId, SharedString, Styled, Window, px};
 use gpui_component::Icon;
 use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::{Selectable, h_flex};
 /// The full Lucide icon set (gpui-component's `IconName` has only a few of them).
 pub use gpui_kit_assets::IconName as Lucide;
 
@@ -80,9 +82,12 @@ pub type SectionHeight = Rc<dyn Fn(&App) -> f32>;
 /// Gives a section keyboard focus.
 pub type SectionFocus = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// One section of the popover (for example the clipboard or the mixer), offered by a
-/// feature's `ui` module. The popover shows one section at a time, chosen in a tab strip.
-pub struct PopoverSection {
+/// Closes the window a section is shown in (the popover goes away, the island collapses).
+pub type CloseSection = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// One section (for example the clipboard or the mixer), offered by a feature's `ui` module
+/// and shown in the popover or the island, one at a time, chosen in a tab strip.
+pub struct Section {
     /// The feature id, also used to remember the last section and to find its settings page.
     pub id: &'static str,
     /// Shown as the tab's tooltip.
@@ -93,6 +98,33 @@ pub struct PopoverSection {
     pub height: SectionHeight,
     /// Gives the section keyboard focus when it is shown.
     pub focus: SectionFocus,
+}
+
+/// Called with the index of the tab the user picked.
+pub type SelectTab = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// The row of icon tabs over the sections, `active` highlighted; each tooltip names the
+/// section and the key that steps to the next one.
+pub fn tab_strip(
+    sections: &[Section],
+    active: usize,
+    on_select: SelectTab,
+) -> impl IntoElement + use<> {
+    h_flex()
+        .h(px(tokens::TAB_BUTTON))
+        .flex_none()
+        .gap_1()
+        .children(sections.iter().enumerate().map(|(index, section)| {
+            let on_select = on_select.clone();
+            Button::new(("section-tab", index))
+                .icon(section.icon.clone())
+                .ghost()
+                .small()
+                .size(px(tokens::TAB_BUTTON))
+                .selected(index == active)
+                .tooltip(format!("{} (⌃⇥ next)", section.title))
+                .on_click(move |_, window, cx| on_select(index, window, cx))
+        }))
 }
 
 const POWER_ICON: &str = "icons/toolcrab/power.svg";

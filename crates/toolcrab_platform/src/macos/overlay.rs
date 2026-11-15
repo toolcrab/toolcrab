@@ -1,0 +1,245 @@
+//! What an overlay window at the top of the screen (the island) needs beyond GPUI: the notch
+//! geometry, Reduce Motion, screen-change and pointer notifications, and window settings
+//! (level, Spaces, shadow, click-through, key status without activating the app).
+
+use std::ptr::NonNull;
+
+use anyhow::{Context, Result, bail};
+use block2::RcBlock;
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use std::ffi::CString;
+
+use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
+use objc2::{Encode, sel};
+use objc2_app_kit::{
+    NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSEventType,
+    NSScreen, NSStatusWindowLevel, NSView, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
+};
+use objc2_foundation::{
+    NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+use super::{primary_height, to_top_left};
+use crate::{NotchSize, PointerEvent, PointerWatch, ScreenRect, ScreenWatch, TopOfScreen};
+
+/// The primary screen (the one with the menu bar): its frame, menu bar height and notch.
+pub(crate) fn top_of_screen() -> Option<TopOfScreen> {
+    let mtm = MainThreadMarker::new()?;
+    let screen = NSScreen::screens(mtm).firstObject()?;
+    let frame = screen.frame();
+    let visible = screen.visibleFrame();
+    let menu_bar_height =
+        (frame.origin.y + frame.size.height) - (visible.origin.y + visible.size.height);
+    let notch_height = screen.safeAreaInsets().top;
+    let notch = (notch_height > 0.0).then(|| {
+        let left = screen.auxiliaryTopLeftArea();
+        let right = screen.auxiliaryTopRightArea();
+        NotchSize {
+            width: right.origin.x - (left.origin.x + left.size.width),
+            height: notch_height,
+        }
+    });
+    Some(TopOfScreen {
+        screen: to_top_left(frame, primary_height(mtm)),
+        menu_bar_height: menu_bar_height.max(0.0),
+        notch: notch.filter(|notch| notch.width > 0.0),
+    })
+}
+
+pub(crate) fn reduce_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// The `NSWindow` behind a GPUI window. Main thread only.
+pub(crate) fn overlay_window(window: &dyn HasWindowHandle) -> Result<Retained<NSWindow>> {
+    MainThreadMarker::new().context("windows are changed on the main thread")?;
+    let handle = window
+        .window_handle()
+        .map_err(|error| anyhow::anyhow!("the window has no handle: {error}"))?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        bail!("not an AppKit window");
+    };
+    // SAFETY: an AppKit window handle points to the window's live `NSView`, and we are on the
+    // main thread, where AppKit objects may be used.
+    let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
+    view.window().context("the view is not in a window")
+}
+
+/// Level just above the status bar, on every Space (also over full-screen apps), not moved
+/// by Mission Control, not in the window cycle, without a shadow.
+pub(crate) fn configure_overlay(window: &NSWindow) {
+    window.setLevel(NSStatusWindowLevel + 1);
+    window.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::IgnoresCycle,
+    );
+    window.setHasShadow(false);
+}
+
+/// Lets windows of this window's class sit over the menu bar. AppKit moves a window below the
+/// menu bar through `constrainFrameRect:toScreen:` unless its class overrides that, and GPUI's
+/// panel class does not; this adds an override that keeps the frame as given. It applies to
+/// every GPUI panel in this process (the tray popover too, whose frames stay on screen anyway).
+fn allow_top_edge(window: &NSWindow) {
+    extern "C-unwind" fn keep_frame(
+        _: &AnyObject,
+        _: Sel,
+        frame: NSRect,
+        _: *mut AnyObject,
+    ) -> NSRect {
+        frame
+    }
+    let Ok(types) = CString::new(format!("{}@:{}@", NSRect::ENCODING, NSRect::ENCODING)) else {
+        return;
+    };
+    let function: extern "C-unwind" fn(&AnyObject, Sel, NSRect, *mut AnyObject) -> NSRect =
+        keep_frame;
+    // SAFETY: `keep_frame` has exactly the signature the type string and the selector describe
+    // (an `NSRect` result; receiver, selector, `NSRect`, object pointer), so calling it through
+    // the generic `Imp` type is sound. `class_addMethod` only adds the method when the class
+    // does not define it itself, so a second call changes nothing.
+    unsafe {
+        let class =
+            objc2::ffi::object_getClass((window as *const NSWindow).cast()) as *mut AnyClass;
+        let imp: Imp = std::mem::transmute::<
+            extern "C-unwind" fn(&AnyObject, Sel, NSRect, *mut AnyObject) -> NSRect,
+            Imp,
+        >(function);
+        objc2::ffi::class_addMethod(
+            class,
+            sel!(constrainFrameRect:toScreen:),
+            imp,
+            types.as_ptr(),
+        );
+    }
+}
+
+/// Places the window at `frame` (top-left screen coordinates). Also applies the overlay
+/// settings, since GPUI sets its own level and Spaces behaviour when it opens a window.
+pub(crate) fn set_window_frame(window: &dyn HasWindowHandle, frame: ScreenRect) -> Result<()> {
+    let ns_window = overlay_window(window)?;
+    let mtm = MainThreadMarker::new().context("main thread")?;
+    configure_overlay(&ns_window);
+    allow_top_edge(&ns_window);
+    let bottom = primary_height(mtm) - (frame.y + frame.height);
+    let rect = NSRect::new(
+        NSPoint::new(frame.x, bottom),
+        NSSize::new(frame.width, frame.height),
+    );
+    ns_window.setFrame_display(rect, true);
+    Ok(())
+}
+
+pub(crate) fn set_ignores_mouse(window: &dyn HasWindowHandle, ignores: bool) -> Result<()> {
+    overlay_window(window)?.setIgnoresMouseEvents(ignores);
+    Ok(())
+}
+
+/// Gives the window keyboard focus without activating the app (it is a non-activating panel).
+pub(crate) fn focus_overlay(window: &dyn HasWindowHandle) -> Result<()> {
+    overlay_window(window)?.makeKeyWindow();
+    Ok(())
+}
+
+/// Gives keyboard focus back to the app the user works in: hiding and showing the panel again
+/// drops its key status, and a non-activating panel never took the app's place.
+pub(crate) fn unfocus_overlay(window: &dyn HasWindowHandle) -> Result<()> {
+    let ns_window = overlay_window(window)?;
+    if ns_window.isKeyWindow() {
+        ns_window.orderOut(None);
+        ns_window.orderFrontRegardless();
+    }
+    Ok(())
+}
+
+struct MacPointerWatch {
+    global: Option<Retained<AnyObject>>,
+    local: Option<Retained<AnyObject>>,
+}
+
+impl PointerWatch for MacPointerWatch {}
+
+impl Drop for MacPointerWatch {
+    fn drop(&mut self) {
+        for monitor in [self.global.take(), self.local.take()]
+            .into_iter()
+            .flatten()
+        {
+            // SAFETY: the object was returned by an `add…Monitor` call and is removed once.
+            unsafe { NSEvent::removeMonitor(&monitor) };
+        }
+    }
+}
+
+/// Reports pointer moves and button presses anywhere on screen (other apps' windows through a
+/// global monitor, ours through a local one), on the main thread. Mouse monitors need no
+/// permission. Dropping the result stops them.
+pub(crate) fn watch_pointer(on_event: Box<dyn Fn(PointerEvent)>) -> Result<Box<dyn PointerWatch>> {
+    let mtm = MainThreadMarker::new().context("the pointer is watched from the main thread")?;
+    let mask = NSEventMask::MouseMoved
+        | NSEventMask::LeftMouseDragged
+        | NSEventMask::LeftMouseDown
+        | NSEventMask::LeftMouseUp
+        | NSEventMask::RightMouseDown;
+    let on_event = std::rc::Rc::new(on_event);
+    let report = move |event: NonNull<NSEvent>| {
+        // SAFETY: AppKit passes a valid event for the duration of the handler.
+        let kind = unsafe { event.as_ref() }.r#type();
+        let location = NSEvent::mouseLocation();
+        let top = primary_height(mtm) - location.y;
+        let point = (location.x, top);
+        on_event(match kind {
+            NSEventType::LeftMouseDown | NSEventType::RightMouseDown => {
+                PointerEvent::Down(point.0, point.1)
+            }
+            NSEventType::LeftMouseUp => PointerEvent::Up(point.0, point.1),
+            _ => PointerEvent::Moved(point.0, point.1),
+        });
+    };
+    let global_report = report.clone();
+    let global = RcBlock::new(move |event: NonNull<NSEvent>| global_report(event));
+    let local = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+        report(event);
+        event.as_ptr()
+    });
+    let global = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global);
+    // SAFETY: the block returns the event it was given, a valid pointer, so it is passed on.
+    let local = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) };
+    Ok(Box::new(MacPointerWatch { global, local }))
+}
+
+struct MacScreenWatch(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+impl ScreenWatch for MacScreenWatch {}
+
+impl Drop for MacScreenWatch {
+    fn drop(&mut self) {
+        // SAFETY: the observer was returned by `addObserverForName…` and is removed once.
+        unsafe {
+            NSNotificationCenter::defaultCenter()
+                .removeObserver(AsRef::<AnyObject>::as_ref(&*self.0))
+        };
+    }
+}
+
+/// Calls `on_change` (on the main thread) when screens are added, removed or change
+/// resolution, which also moves or removes the notch. Dropping the result stops it.
+pub(crate) fn watch_screens(on_change: Box<dyn Fn()>) -> Result<Box<dyn ScreenWatch>> {
+    MainThreadMarker::new().context("screens are watched from the main thread")?;
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| on_change());
+    // SAFETY: the name is an AppKit constant; no object filter; a null queue runs the block on
+    // the posting thread, which for this notification is the main thread.
+    let observer = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSApplicationDidChangeScreenParametersNotification),
+            None,
+            None,
+            &block,
+        )
+    };
+    Ok(Box::new(MacScreenWatch(observer)))
+}

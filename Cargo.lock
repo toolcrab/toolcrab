@@ -6246,6 +6246,7 @@ dependencies = [
  "toolcrab_clipboard",
  "toolcrab_core",
  "toolcrab_ipc",
+ "toolcrab_island",
  "toolcrab_platform",
  "toolcrab_ui",
 ]
@@ -6300,6 +6301,21 @@ dependencies = [
  "serde",
  "serde_json",
  "toolcrab_core",
+]
+
+[[package]]
+name = "toolcrab_island"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "gpui-component",
+ "gpui-pre",
+ "serde",
+ "serde_json",
+ "toolcrab_core",
+ "toolcrab_platform",
+ "toolcrab_ui",
 ]
 
 [[package]]

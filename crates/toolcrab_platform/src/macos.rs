@@ -20,6 +20,7 @@ mod audio;
 mod hotkey;
 mod icon;
 mod mute;
+mod overlay;
 mod owner;
 mod paste;
 mod pasteboard;
@@ -29,6 +30,10 @@ pub(crate) use audio::MacAudioSource;
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{app_icon_png, open_url};
 pub(crate) use mute::output_mute;
+pub(crate) use overlay::{
+    focus_overlay, reduce_motion, set_ignores_mouse, set_window_frame, top_of_screen,
+    unfocus_overlay, watch_pointer, watch_screens,
+};
 pub(crate) use owner::owning_app;
 pub(crate) use paste::{
     accessibility_granted, paste_into_frontmost, request_accessibility, this_app_is_active,
@@ -244,7 +249,7 @@ pub(crate) fn set_window_height_keep_top(window: &dyn HasWindowHandle, height: f
 }
 
 /// Height of the primary screen (the one with the menu bar) in points.
-fn primary_height(mtm: MainThreadMarker) -> f64 {
+pub(crate) fn primary_height(mtm: MainThreadMarker) -> f64 {
     NSScreen::screens(mtm)
         .firstObject()
         .map_or(0.0, |screen| screen.frame().size.height)
@@ -253,7 +258,7 @@ fn primary_height(mtm: MainThreadMarker) -> f64 {
 /// Converts an AppKit rectangle (origin bottom-left of the primary screen, y up) to a
 /// `ScreenRect` (origin top-left of the primary screen, y down). `primary_height` is the
 /// primary screen's height in points.
-fn to_top_left(rect: NSRect, primary_height: f64) -> ScreenRect {
+pub(crate) fn to_top_left(rect: NSRect, primary_height: f64) -> ScreenRect {
     ScreenRect {
         x: rect.origin.x,
         y: primary_height - (rect.origin.y + rect.size.height),

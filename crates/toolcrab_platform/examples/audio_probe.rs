@@ -5,6 +5,7 @@
 //!     cargo run -p toolcrab_platform --example audio_probe -- --taps        (taps and devices now)
 //!     cargo run -p toolcrab_platform --example audio_probe -- --icon <pid>  (app icon PNG size)
 //!     cargo run -p toolcrab_platform --example audio_probe -- --mute        (output mute now)
+//!     cargo run -p toolcrab_platform --example audio_probe -- --screen      (notch, menu bar)
 //!     cargo run -p toolcrab_platform --example audio_probe -- --meter <pid>... (passive tap:
 //!         prints the peak every 250 ms for 5 s; the sound is not changed)
 
@@ -132,6 +133,11 @@ fn main() {
             ),
             None => println!("no icon for {pid}"),
         }
+        return;
+    }
+    if filter == "--screen" {
+        println!("top of screen: {:?}", toolcrab_platform::top_of_screen());
+        println!("reduce motion: {}", toolcrab_platform::reduce_motion());
         return;
     }
     if filter == "--mute" {

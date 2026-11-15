@@ -21,7 +21,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
-use toolcrab_ui::{Lucide, PopoverSection, icon_button, tokens};
+use toolcrab_ui::{Lucide, Section, icon_button, tokens};
 
 use crate::service::{AudioApp, MAX_VOLUME};
 use crate::{AudioHandle, SortMode};
@@ -192,16 +192,12 @@ impl AudioModel {
     }
 }
 
-/// The mixer's popover section. `model` is the app's one `AudioModel`.
-pub fn popover_section(
-    model: Entity<AudioModel>,
-    window: &mut Window,
-    cx: &mut App,
-) -> PopoverSection {
+/// The mixer's section for the popover or the island. `model` is the app's one `AudioModel`.
+pub fn section(model: Entity<AudioModel>, window: &mut Window, cx: &mut App) -> Section {
     let view = cx.new(|cx| MixerSection::new(model, window, cx));
     let height_view = view.clone();
     let focus_view = view.clone();
-    PopoverSection {
+    Section {
         id: "audio",
         title: "Volume mixer",
         icon: Lucide::Volume2.into(),

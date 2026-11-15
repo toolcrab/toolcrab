@@ -32,6 +32,9 @@ objc2-core-graphics = { workspace = true, features = [
 ] }
 objc2-foundation = { workspace = true, features = [
     "std",
+    "block2",
+    "NSNotification",
+    "NSOperation",
     "NSArray",
     "NSData",
     "NSDictionary",
@@ -45,6 +48,9 @@ objc2-foundation = { workspace = true, features = [
 ] }
 objc2-app-kit = { workspace = true, features = [
     "std",
+    "block2",
+    "NSAccessibility",
+    "NSWorkspace",
     "NSApplication",
     "NSBitmapImageRep",
     "NSButton",

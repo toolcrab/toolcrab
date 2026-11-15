@@ -12,11 +12,11 @@ use gpui::{
     WindowHandle, WindowKind, WindowOptions, actions, div, point, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, IconName, Root, Selectable, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, IconName, Root, Sizable, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
 use toolcrab_clipboard::ui::section_height;
 use toolcrab_platform::ScreenRect;
-use toolcrab_ui::{PopoverSection, tokens};
+use toolcrab_ui::{CloseSection, Section, tokens};
 
 use crate::settings_window::SettingsPage;
 use crate::{AudioUi, ClipboardUi, Features, settings, settings_window, theme};
@@ -200,7 +200,7 @@ fn visible_screen_height(cx: &App) -> f32 {
 }
 
 /// The ids of the sections whose features run, in tab order.
-fn running_section_ids(cx: &App) -> Vec<&'static str> {
+pub(crate) fn running_section_ids(cx: &App) -> Vec<&'static str> {
     let features = &cx.global::<Features>().0;
     SECTION_IDS
         .into_iter()
@@ -239,17 +239,29 @@ fn first_section_height(id: &str, cx: &App) -> f32 {
     }
 }
 
-/// Builds the view of every running section, in tab order.
-fn build_sections(ids: &[&str], window: &mut Window, cx: &mut App) -> Vec<PopoverSection> {
+/// Builds the view of every running section, in tab order, for a window that `close` closes
+/// (the popover or the island).
+pub(crate) fn build_sections(
+    ids: &[&str],
+    close: CloseSection,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<Section> {
     ids.iter()
         .map(|id| match *id {
             "audio" => {
                 let model = cx.global::<AudioUi>().0.clone();
-                toolcrab_audio::ui::popover_section(model, window, cx)
+                toolcrab_audio::ui::section(model, window, cx)
             }
             _ => {
                 let model = cx.global::<ClipboardUi>().0.clone();
-                toolcrab_clipboard::ui::popover_section(model, Rc::new(crate::dispatch), window, cx)
+                toolcrab_clipboard::ui::section(
+                    model,
+                    Rc::new(crate::dispatch),
+                    close.clone(),
+                    window,
+                    cx,
+                )
             }
         })
         .collect()
@@ -293,7 +305,7 @@ fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Resul
 }
 
 pub struct Popover {
-    sections: Vec<PopoverSection>,
+    sections: Vec<Section>,
     active: usize,
     focus: FocusHandle,
     /// The window height last asked for, to resize only when it changes.
@@ -319,7 +331,7 @@ impl Popover {
                 window.remove_window();
             }
         });
-        let sections = build_sections(ids, window, cx);
+        let sections = build_sections(ids, Rc::new(|window, _| window.remove_window()), window, cx);
         let focus = cx.focus_handle();
         // Saved when the popover goes, not on every switch: a switch does no file work.
         let remember = cx.on_release(|popover: &mut Self, cx| {
@@ -406,23 +418,13 @@ impl Popover {
 
     fn render_tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let entity = cx.entity();
-        h_flex()
-            .h(px(tokens::TAB_BUTTON))
-            .flex_none()
-            .gap_1()
-            .children(self.sections.iter().enumerate().map(|(index, section)| {
-                let entity = entity.clone();
-                Button::new(("section-tab", index))
-                    .icon(section.icon.clone())
-                    .ghost()
-                    .small()
-                    .size(px(tokens::TAB_BUTTON))
-                    .selected(index == self.active)
-                    .tooltip(format!("{} (⌃⇥ next)", section.title))
-                    .on_click(move |_, window, cx| {
-                        entity.update(cx, |popover, cx| popover.show(index, window, cx));
-                    })
-            }))
+        toolcrab_ui::tab_strip(
+            &self.sections,
+            self.active,
+            Rc::new(move |index, window, cx| {
+                entity.update(cx, |popover, cx| popover.show(index, window, cx));
+            }),
+        )
     }
 }
 

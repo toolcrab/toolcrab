@@ -34,7 +34,8 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// Position in the sidebar: General, Modules, Clipboard, Audio (see `SettingsView::render`).
+    /// Position in the sidebar: General, Modules, Clipboard, Audio, Island (see
+    /// `SettingsView::render`).
     fn index(self) -> usize {
         match self {
             SettingsPage::General => 0,
@@ -126,7 +127,8 @@ impl Render for SettingsView {
                     .page(general_page())
                     .page(modules_page(cx))
                     .page(clipboard_page(cx))
-                    .page(audio_page()),
+                    .page(audio_page())
+                    .page(island_page(cx)),
             )
     }
 }
@@ -311,6 +313,30 @@ fn audio_page() -> SettingPage {
     )
 }
 
+/// The `[island]` settings: open on hover (a switch) and the hotkey (read-only).
+fn island_page(cx: &App) -> SettingPage {
+    let hover_field = SettingField::switch(
+        |cx| crate::island::island_settings(cx).open_on_hover,
+        crate::island::set_open_on_hover,
+    );
+    let hotkey = match crate::island::island_settings(cx).hotkey.trim() {
+        "" => "None".to_string(),
+        text => text.to_string(),
+    };
+    let hotkey_field = SettingField::render(move |_, _, _| div().text_sm().child(hotkey.clone()));
+    SettingPage::new("Island").group(
+        SettingGroup::new()
+            .item(SettingItem::new("Open on hover", hover_field).description(
+                "Off: the island opens only on a click or the hotkey. Turn the island \
+                     itself on or off in Modules.",
+            ))
+            .item(SettingItem::new("Hotkey", hotkey_field).description(
+                "Opens the island from any app. Set it as `[island] hotkey` in the config \
+                 file (for example \"ctrl+opt+cmd+i\"), then restart Toolcrab.",
+            )),
+    )
+}
+
 /// The reset button's label with the number of saved entries.
 fn reset_label(saved: usize) -> String {
     format!("Reset all volumes ({saved} saved)")
@@ -390,7 +416,11 @@ mod tests {
             SettingsPage::Clipboard,
             SettingsPage::Audio,
         ];
-        assert_eq!(pages.map(SettingsPage::index), [0, 2, 3], "1 is Modules");
+        assert_eq!(
+            pages.map(SettingsPage::index),
+            [0, 2, 3],
+            "1 is Modules; 4 is Island"
+        );
     }
 
     #[test]

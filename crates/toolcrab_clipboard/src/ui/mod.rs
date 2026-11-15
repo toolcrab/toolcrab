@@ -22,7 +22,7 @@ use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex
 use serde_json::json;
 use toolcrab_core::Command;
 
-use toolcrab_ui::{Lucide, PopoverSection, icon_button, tokens};
+use toolcrab_ui::{CloseSection, Lucide, Section, icon_button, tokens};
 
 use crate::ClipboardHandle;
 use crate::service::{Entry, matches};
@@ -178,17 +178,19 @@ pub fn section_height(rows: usize) -> f32 {
     tokens::SEARCH_HEIGHT + tokens::GAP + list
 }
 
-/// The clipboard's popover section. `model` is the app's one `ClipboardModel`.
-pub fn popover_section(
+/// The clipboard's section for the popover or the island. `model` is the app's one
+/// `ClipboardModel`; `close` closes the window it is shown in (after an entry was chosen).
+pub fn section(
     model: Entity<ClipboardModel>,
     dispatch: Dispatch,
+    close: CloseSection,
     window: &mut Window,
     cx: &mut App,
-) -> PopoverSection {
-    let view = cx.new(|cx| ClipboardSection::new(model, dispatch, window, cx));
+) -> Section {
+    let view = cx.new(|cx| ClipboardSection::new(model, dispatch, close, window, cx));
     let height_view = view.clone();
     let focus_view = view.clone();
-    PopoverSection {
+    Section {
         id: "clipboard",
         title: "Clipboard history",
         icon: Lucide::Clipboard.into(),
@@ -206,6 +208,7 @@ pub fn popover_section(
 pub struct ClipboardSection {
     model: Entity<ClipboardModel>,
     dispatch: Dispatch,
+    close: CloseSection,
     search: Entity<InputState>,
     query: String,
     selection: Selection,
@@ -217,6 +220,7 @@ impl ClipboardSection {
     pub fn new(
         model: Entity<ClipboardModel>,
         dispatch: Dispatch,
+        close: CloseSection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -236,6 +240,7 @@ impl ClipboardSection {
         Self {
             model,
             dispatch,
+            close,
             search,
             query: String::new(),
             selection: Selection::default(),
@@ -285,14 +290,21 @@ impl ClipboardSection {
 
     fn copy_selected(&mut self, _: &CopySelected, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.selected(cx) {
-            choose(&self.model, &self.dispatch, &entry.id, window, cx);
+            choose(
+                &self.model,
+                &self.dispatch,
+                &self.close,
+                &entry.id,
+                window,
+                cx,
+            );
         }
     }
 
     fn copy_nth(&mut self, action: &CopyNth, window: &mut Window, cx: &mut Context<Self>) {
         let visible = self.visible(cx);
         if let Some(id) = selection::nth(&ids(&visible), action.n) {
-            choose(&self.model, &self.dispatch, id, window, cx);
+            choose(&self.model, &self.dispatch, &self.close, id, window, cx);
         }
     }
 
@@ -320,7 +332,7 @@ impl ClipboardSection {
 
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.query.is_empty() {
-            window.remove_window();
+            (self.close)(window, cx);
             return;
         }
         // `set_value` emits no change event, so the query is reset here too.
@@ -332,12 +344,13 @@ impl ClipboardSection {
     }
 }
 
-/// Copies the entry (the `clipboard.copy` command), closes the popover and, when pasting is
-/// on, sends ⌘V to the active app once the popover is gone. Toolcrab is never activated on
-/// this path, so the app the user worked in stays the active one.
+/// Copies the entry (the `clipboard.copy` command), closes the window (`close`) and, when
+/// pasting is on, sends ⌘V to the active app once the window gave up focus. Toolcrab is never
+/// activated on this path, so the app the user worked in stays the active one.
 fn choose(
     model: &Entity<ClipboardModel>,
     dispatch: &Dispatch,
+    close: &CloseSection,
     id: &str,
     window: &mut Window,
     cx: &mut App,
@@ -350,7 +363,7 @@ fn choose(
     if !dispatch(command(crate::COPY, id), cx) {
         return;
     }
-    window.remove_window();
+    close(window, cx);
     let (true, Some(pasteboard), Some(before)) = (paste, pasteboard, before) else {
         return;
     };
@@ -522,6 +535,7 @@ impl ClipboardSection {
         let id = row.id.clone();
         let model = self.model.clone();
         let copy = self.dispatch.clone();
+        let close = self.close.clone();
         let pin = self.dispatch.clone();
         let delete = self.dispatch.clone();
         let pinned = row.pinned;
@@ -555,7 +569,7 @@ impl ClipboardSection {
             .hover(move |style| style.bg(hover))
             .tooltip(move |window, cx| Tooltip::new(row_tooltip(paste)).build(window, cx))
             .on_click(move |_, window, cx| {
-                choose(&model, &copy, &id, window, cx);
+                choose(&model, &copy, &close, &id, window, cx);
             })
             .child(
                 div()

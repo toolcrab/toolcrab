@@ -274,6 +274,135 @@ pub fn output_mute() -> Option<bool> {
     None
 }
 
+/// The size of a display notch (camera housing) in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NotchSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// The top of the primary screen (the one with the menu bar).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TopOfScreen {
+    /// The whole screen, top-left coordinates.
+    pub screen: ScreenRect,
+    pub menu_bar_height: f64,
+    /// `None` on a screen without a notch.
+    pub notch: Option<NotchSize>,
+}
+
+/// The primary screen's top: frame, menu bar height and notch. Main thread only.
+pub fn top_of_screen() -> Option<TopOfScreen> {
+    #[cfg(target_os = "macos")]
+    return macos::top_of_screen();
+
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// True when the user asked the system to reduce motion (Accessibility → Display).
+pub fn reduce_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::reduce_motion();
+
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// A pointer event anywhere on screen, in top-left screen coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PointerEvent {
+    Moved(f64, f64),
+    Down(f64, f64),
+    Up(f64, f64),
+}
+
+/// An active pointer watch; dropping it stops it.
+pub trait PointerWatch {}
+
+/// An active screen watch; dropping it stops it.
+pub trait ScreenWatch {}
+
+/// Calls `on_event` on the main thread for pointer moves and presses anywhere on screen, in
+/// any app, without a permission. Main thread only.
+pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent)>) -> Result<Box<dyn PointerWatch>> {
+    #[cfg(target_os = "macos")]
+    return macos::watch_pointer(on_event);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on_event;
+        anyhow::bail!("pointer watching is not implemented for this OS yet")
+    }
+}
+
+/// Calls `on_change` on the main thread when screens or their resolution change.
+pub fn watch_screens(on_change: Box<dyn Fn()>) -> Result<Box<dyn ScreenWatch>> {
+    #[cfg(target_os = "macos")]
+    return macos::watch_screens(on_change);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on_change;
+        anyhow::bail!("screen watching is not implemented for this OS yet")
+    }
+}
+
+/// Places an overlay window at `frame` (top-left coordinates) above the status bar, on every
+/// Space, without a shadow. Main thread only.
+pub fn set_overlay_frame(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    frame: ScreenRect,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_window_frame(window, frame);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, frame);
+        anyhow::bail!("overlay windows are not implemented for this OS yet")
+    }
+}
+
+/// Lets clicks pass through the window to the apps below (`true`), or not.
+pub fn set_ignores_mouse(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    ignores: bool,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_ignores_mouse(window, ignores);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, ignores);
+        Ok(())
+    }
+}
+
+/// Gives an overlay window keyboard focus without activating the app.
+pub fn focus_overlay(window: &dyn raw_window_handle::HasWindowHandle) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::focus_overlay(window);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        Ok(())
+    }
+}
+
+/// Gives keyboard focus back from an overlay window to the app the user works in.
+pub fn unfocus_overlay(window: &dyn raw_window_handle::HasWindowHandle) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::unfocus_overlay(window);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        Ok(())
+    }
+}
+
 /// The System Settings pane where audio capture is allowed for apps.
 pub const AUDIO_CAPTURE_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture";

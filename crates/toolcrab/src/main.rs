@@ -4,6 +4,7 @@
 
 mod cli;
 mod ipc;
+mod island;
 mod mcp;
 mod popover;
 mod settings;
@@ -44,6 +45,7 @@ fn main() {
             // After gpui-component, so the clipboard's key bindings win over the search field's.
             toolcrab_clipboard::ui::init(cx);
             toolcrab_audio::ui::init(cx);
+            toolcrab_island::ui::init(cx);
             popover::init(cx);
             settings::init(cx);
             // The socket goes first: it is how a second instance notices the first one, before
@@ -81,7 +83,11 @@ fn all_features() -> AppFeatures {
     AppFeatures {
         clipboard: clipboard.clipboard_handle(),
         audio: audio.audio_handle(),
-        features: vec![Box::new(clipboard), Box::new(audio)],
+        features: vec![
+            Box::new(clipboard),
+            Box::new(audio),
+            Box::new(toolcrab_island::IslandFeature),
+        ],
     }
 }
 
@@ -119,10 +125,12 @@ fn start_features(cx: &mut App) {
         registry.register(feature);
     }
     let settings = settings::get(cx);
-    for error in registry.sync(&|id| settings.feature_enabled(id)) {
+    let notch = island::has_notch();
+    for error in registry.sync(&|id| island::feature_enabled(settings, id, notch)) {
         eprintln!("toolcrab: {error:#}");
     }
     cx.set_global(Features(registry));
+    island::sync(cx);
     cx.on_app_quit(|cx| {
         cx.global_mut::<Features>().0.sync(&|_| false);
         async {}
@@ -148,10 +156,11 @@ fn set_feature_enabled(id: &'static str, enabled: bool, cx: &mut App) {
         settings.features.insert(id.to_string(), enabled);
     });
     let settings = settings::get(cx).clone();
+    let notch = island::has_notch();
     let errors = cx
         .global_mut::<Features>()
         .0
-        .sync(&|feature| settings.feature_enabled(feature));
+        .sync(&|feature| island::feature_enabled(&settings, feature, notch));
     if let Some(error) = errors.into_iter().next() {
         settings::update(cx, |settings| {
             settings.features.insert(id.to_string(), false);
@@ -161,6 +170,7 @@ fn set_feature_enabled(id: &'static str, enabled: bool, cx: &mut App) {
         // needs that window, so it waits until the handling is over.
         cx.defer(move |cx| settings_window::show_error("Could not start the feature", &detail, cx));
     }
+    island::sync(cx);
     cx.refresh_windows();
 }
 
@@ -168,6 +178,7 @@ fn set_feature_enabled(id: &'static str, enabled: bool, cx: &mut App) {
 enum AppEvent {
     Tray(TrayEvent),
     Hotkey,
+    IslandHotkey,
 }
 
 const MENU_SETTINGS: &str = "settings";
@@ -202,10 +213,12 @@ fn start_tray(cx: &mut App) -> anyhow::Result<()> {
             let _ = tray_sender.unbounded_send(AppEvent::Tray(event));
         }),
     )?;
+    let island_hotkey = register_island_hotkey(cx, sender.clone());
     let hotkey = register_clipboard_hotkey(cx, sender);
 
     cx.spawn(async move |cx| {
         let _hotkey = hotkey;
+        let _island_hotkey = island_hotkey;
         let mut popover = None;
         while let Some(event) = events.next().await {
             let (anchor, wanted) = match event {
@@ -213,6 +226,10 @@ fn start_tray(cx: &mut App) -> anyhow::Result<()> {
                     (click.anchor, None)
                 }
                 AppEvent::Tray(TrayEvent::Click(_)) => continue,
+                AppEvent::IslandHotkey => {
+                    cx.update(island::hotkey);
+                    continue;
+                }
                 AppEvent::Tray(TrayEvent::Menu(id)) => {
                     cx.update(|cx| match id.as_str() {
                         MENU_SETTINGS => settings_window::show(SettingsPage::General, cx),
@@ -290,6 +307,32 @@ fn clipboard_settings(cx: &App) -> ClipboardSettings {
             eprintln!("toolcrab: {message}; using clipboard defaults");
             ClipboardSettings::default()
         })
+}
+
+/// Registers `[island] hotkey` (none by default), like the clipboard hotkey.
+fn register_island_hotkey(
+    cx: &App,
+    sender: UnboundedSender<AppEvent>,
+) -> Option<Box<dyn HotkeyRegistration>> {
+    let text = island::island_settings(cx).hotkey;
+    let hotkey = match Hotkey::parse(&text) {
+        Ok(Some(hotkey)) => hotkey,
+        Ok(None) => return None,
+        Err(problem) => {
+            eprintln!("toolcrab: no island hotkey: {problem}");
+            return None;
+        }
+    };
+    let on_press = Box::new(move || {
+        let _ = sender.unbounded_send(AppEvent::IslandHotkey);
+    });
+    match toolcrab_platform::register_hotkey(hotkey, on_press) {
+        Ok(registration) => Some(registration),
+        Err(error) => {
+            eprintln!("toolcrab: no island hotkey `{text}`: {error:#}");
+            None
+        }
+    }
 }
 
 /// Registers `[clipboard] hotkey`. An empty value means no hotkey; a bad or taken one is
