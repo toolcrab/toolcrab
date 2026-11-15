@@ -175,6 +175,25 @@ impl ClipboardModel {
 const CLEAR_TOOLTIP: &str = "Clear unpinned entries";
 const DELETE_TOOLTIP: &str = "Delete (⌘⌫)";
 
+/// True when there is something for "Clear" to remove: an unpinned entry.
+pub fn can_clear(entries: &[Entry]) -> bool {
+    entries.iter().any(|entry| !entry.pinned)
+}
+
+/// The "Clear" button of the popover list and the island cards: runs `clipboard.clear`
+/// (pinned entries stay); disabled unless `enabled` (see `can_clear`).
+fn clear_button(dispatch: Dispatch, enabled: bool) -> Button {
+    Button::new("clipboard-clear")
+        .label("Clear")
+        .ghost()
+        .xsmall()
+        .tooltip(CLEAR_TOOLTIP)
+        .disabled(!enabled)
+        .on_click(move |_, _, cx| {
+            dispatch(Command::new(crate::CLEAR, json!({})), cx);
+        })
+}
+
 /// Tooltip of a row's pin button.
 pub fn pin_tooltip(pinned: bool) -> &'static str {
     if pinned { "Unpin (⌘P)" } else { "Pin (⌘P)" }
@@ -430,7 +449,7 @@ impl Render for ClipboardSection {
         let selected = self.selection.sync(&ids(&visible));
         let model = self.model.read(cx);
         let history_is_empty = model.entries.is_empty();
-        let all_pinned = model.entries.iter().all(|entry| entry.pinned);
+        let all_pinned = !can_clear(&model.entries);
         let now = unix_now();
         let paste = model.pastes();
         let rows: Vec<(Row, Option<OpenTarget>)> = visible
@@ -450,17 +469,7 @@ impl Render for ClipboardSection {
             .gap(px(tokens::GAP))
             .items_center()
             .child(div().flex_1().child(Input::new(&self.search).small()))
-            .child(
-                Button::new("clipboard-clear")
-                    .label("Clear")
-                    .ghost()
-                    .xsmall()
-                    .tooltip(CLEAR_TOOLTIP)
-                    .disabled(all_pinned)
-                    .on_click(move |_, _, cx| {
-                        dispatch(Command::new(crate::CLEAR, json!({})), cx);
-                    }),
-            );
+            .child(clear_button(dispatch, !all_pinned));
 
         let empty_text = if history_is_empty {
             Some("Nothing copied yet")
@@ -765,6 +774,24 @@ mod tests {
             })
             .collect();
         assert_eq!(numbers, (1..=9).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn clear_is_possible_only_with_an_unpinned_entry() {
+        let entry = |id: &str, pinned: bool| Entry {
+            id: id.into(),
+            kind: crate::service::EntryKind::Text { text: "x".into() },
+            created_at: 0,
+            pinned,
+            source_app: None,
+        };
+        assert!(!can_clear(&[]), "nothing copied");
+        assert!(
+            !can_clear(&[entry("a", true), entry("b", true)]),
+            "only pins"
+        );
+        assert!(can_clear(&[entry("a", true), entry("b", false)]));
+        assert!(can_clear(&[entry("a", false)]));
     }
 
     #[test]

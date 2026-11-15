@@ -407,9 +407,16 @@ impl Render for ClipboardCards {
         self.images.extend(image_paths.iter().flatten().cloned());
         let paste = model.pastes();
 
-        let search = div()
+        // The same "Clear" as the popover's list; the search field takes the rest of the row.
+        let search = h_flex()
             .h(px(tokens::SEARCH_HEIGHT))
-            .child(Input::new(&self.search).small());
+            .gap(px(tokens::GAP))
+            .items_center()
+            .child(div().flex_1().child(Input::new(&self.search).small()))
+            .child(super::clear_button(
+                self.dispatch.clone(),
+                super::can_clear(&self.model.read(cx).entries),
+            ));
         let preview = self.preview.shown().and_then(|id| {
             let index = visible.iter().position(|entry| entry.id == id)?;
             let source: ImageSource = match self.thumbnail_of(&visible[index]) {
