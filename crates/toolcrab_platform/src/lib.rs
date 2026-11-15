@@ -364,6 +364,18 @@ pub fn set_overlay_frame(
     }
 }
 
+/// The overlay window's drawing flags and frame as one line, for debug output.
+pub fn overlay_debug(window: &dyn raw_window_handle::HasWindowHandle) -> Result<String> {
+    #[cfg(target_os = "macos")]
+    return macos::overlay_debug(window);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        anyhow::bail!("not implemented for this OS")
+    }
+}
+
 /// Lets clicks pass through the window to the apps below (`true`), or not.
 pub fn set_ignores_mouse(
     window: &dyn raw_window_handle::HasWindowHandle,

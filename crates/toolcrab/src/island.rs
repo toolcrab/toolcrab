@@ -5,10 +5,11 @@ use std::rc::Rc;
 
 use gpui::{App, Global};
 use toolcrab_core::Settings;
-use toolcrab_island::ui::{BuildSections, Island};
-use toolcrab_island::{ID, IslandSettings, default_enabled};
+use toolcrab_island::ui::{BuildSections, Island, OpenSettings};
+use toolcrab_island::{ID, IslandSettings, default_enabled, shown_sections, toggle_section};
 
-use crate::{Features, popover, settings};
+use crate::settings_window::SettingsPage;
+use crate::{Features, popover, settings, settings_window};
 
 /// The open island window, if the feature runs.
 struct IslandUi(Option<Island>);
@@ -53,12 +54,17 @@ pub fn sync(cx: &mut App) {
     let open = cx.try_global::<IslandUi>().is_some_and(|ui| ui.0.is_some());
     match (running, open) {
         (true, false) => {
+            // Read at every opening, so a change in the settings shows the next time.
             let build: BuildSections = Rc::new(|close, window, cx| {
-                let ids = popover::running_section_ids(cx);
+                let running = popover::running_section_ids(cx);
+                let configured = island_settings(cx).sections;
+                let ids = shown_sections(configured.as_deref(), &running);
                 popover::build_sections(&ids, close, window, cx)
             });
+            let open_settings: OpenSettings =
+                Rc::new(|cx| settings_window::show(SettingsPage::Island, cx));
             let open_on_hover = island_settings(cx).open_on_hover;
-            match Island::open(build, open_on_hover, cx) {
+            match Island::open(build, open_settings, open_on_hover, cx) {
                 Ok(island) => cx.set_global(IslandUi(Some(island))),
                 Err(error) => eprintln!("toolcrab: cannot open the island: {error:#}"),
             }
@@ -77,6 +83,24 @@ pub fn hotkey(cx: &mut App) {
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();
         island.hotkey(cx);
+    }
+}
+
+/// Whether the island shows section `id` (as configured, the feature may be off).
+pub fn shows_section(id: &str, cx: &App) -> bool {
+    let configured = island_settings(cx).sections;
+    shown_sections(configured.as_deref(), &[id]).contains(&id)
+}
+
+/// Shows or hides section `id` in the island: saves `[island] sections` and rebuilds an open
+/// island at once.
+pub fn set_shows_section(id: &str, on: bool, cx: &mut App) {
+    let configured = island_settings(cx).sections;
+    let list = toggle_section(configured.as_deref(), id, on);
+    settings::update(cx, |settings| settings.set_key(ID, "sections", list));
+    if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
+        let island = island.clone();
+        island.reload(cx);
     }
 }
 

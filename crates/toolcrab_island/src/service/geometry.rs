@@ -207,6 +207,74 @@ pub fn outline(shape: &Shape, window_width: f32) -> Vec<PathStep> {
     ]
 }
 
+/// What one frame paints: the black shape(s) and the content card.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Paint {
+    /// With Reduce Motion the closed shape stays and the open one fades over it.
+    pub base: Option<Shape>,
+    pub shape: Shape,
+    /// Opacity of `shape` (1 except during a Reduce Motion fade).
+    pub shape_alpha: f32,
+    /// The content card and its opacity; `None` when nothing of it shows.
+    pub content: Option<(Rect, f32)>,
+}
+
+/// The input of one frame: the motion values and what the island holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameState {
+    /// The open-close value now (0 closed, 1 open) and where it is heading.
+    pub progress: f32,
+    pub target: f32,
+    pub peek: f32,
+    pub content_height: f32,
+    pub reduce_motion: bool,
+    /// This opening has content (sections or the empty-state text).
+    pub has_content: bool,
+}
+
+/// What to paint for `state` in a window `window_width` wide. Everything outside the result
+/// stays fully transparent.
+pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
+    let closed = Shape::peeked(screen, state.peek.max(0.0));
+    let open = Shape::expanded(screen, state.content_height);
+    let (base, shape, shape_alpha, opacity) = if state.reduce_motion {
+        let fade = state.progress.clamp(0.0, 1.0);
+        (Some(closed), open, fade, fade)
+    } else {
+        let shape = Shape::between(closed, open, state.progress);
+        (
+            None,
+            shape,
+            1.0,
+            content_opacity(state.progress, state.target),
+        )
+    };
+    let content = (state.has_content && opacity > 0.0)
+        .then(|| (content_rect(screen, &shape, window_width), opacity))
+        .filter(|(rect, _)| rect.width > 0.0 && rect.height > 0.0);
+    Paint {
+        base,
+        shape,
+        shape_alpha,
+        content,
+    }
+}
+
+/// The rectangles `paint` covers (shape bounds with ears, then the card), for the debug dump
+/// and the tests.
+pub fn painted_bounds(paint: &Paint, window_width: f32) -> Vec<Rect> {
+    let mut bounds: Vec<Rect> = paint
+        .base
+        .iter()
+        .map(|shape| pointer_zone(shape, window_width, 0.0))
+        .collect();
+    if paint.shape_alpha > 0.0 {
+        bounds.push(pointer_zone(&paint.shape, window_width, 0.0));
+    }
+    bounds.extend(paint.content.map(|(rect, _)| rect));
+    bounds
+}
+
 /// One step of an outline.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PathStep {
@@ -393,6 +461,76 @@ mod tests {
             Some(&PathStep::Quad((body.x - shape.ear, 0.0), (body.x, 0.0)))
         );
         assert_eq!(steps.len(), 9);
+    }
+
+    fn state(progress: f32, target: f32, reduce_motion: bool) -> FrameState {
+        FrameState {
+            progress,
+            target,
+            peek: 0.0,
+            content_height: 300.0,
+            reduce_motion,
+            has_content: true,
+        }
+    }
+
+    #[test]
+    fn closed_paints_only_the_closed_shape_never_the_window() {
+        for screen in [notched(), plain()] {
+            let window = window_frame(&screen);
+            for reduce_motion in [false, true] {
+                let paint = paint(&screen, window.width, state(0.0, 0.0, reduce_motion));
+                let painted = painted_bounds(&paint, window.width);
+                let closed = pointer_zone(&Shape::closed(&screen), window.width, 0.0);
+                assert_eq!(painted, [closed], "{reduce_motion}");
+                assert!(paint.content.is_none());
+                let whole = Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: window.width,
+                    height: window.height,
+                };
+                assert!(painted.iter().all(|rect| *rect != whole));
+                assert!(closed.width < window.width / 2.0 && closed.height < window.height / 4.0);
+            }
+        }
+    }
+
+    #[test]
+    fn open_paints_the_open_shape_and_the_card_inside_it() {
+        let screen = notched();
+        let window = window_frame(&screen);
+        let paint = paint(&screen, window.width, state(1.0, 1.0, false));
+        let painted = painted_bounds(&paint, window.width);
+        assert_eq!(painted.len(), 2);
+        let (shape, card) = (painted[0], painted[1]);
+        assert!(card.x >= shape.x && card.x + card.width <= shape.x + shape.width);
+        assert!(card.y + card.height <= shape.y + shape.height);
+        assert!(shape.height < window.height, "never the whole window");
+    }
+
+    #[test]
+    fn a_closing_island_drops_its_card_early_and_a_contentless_one_never_has_one() {
+        let screen = notched();
+        let width = window_frame(&screen).width;
+        assert!(
+            paint(&screen, width, state(0.5, 0.0, false))
+                .content
+                .is_none()
+        );
+        let mut empty = state(1.0, 1.0, false);
+        empty.has_content = false;
+        assert!(paint(&screen, width, empty).content.is_none());
+    }
+
+    #[test]
+    fn reduce_motion_keeps_the_closed_shape_and_fades_the_open_one() {
+        let screen = notched();
+        let width = window_frame(&screen).width;
+        let half = paint(&screen, width, state(0.5, 1.0, true));
+        assert_eq!(half.base, Some(Shape::closed(&screen)));
+        assert_eq!(half.shape_alpha, 0.5);
+        assert_eq!(half.content.map(|(_, opacity)| opacity), Some(0.5));
     }
 
     #[test]

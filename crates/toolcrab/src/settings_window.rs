@@ -31,6 +31,7 @@ pub enum SettingsPage {
     General,
     Clipboard,
     Audio,
+    Island,
 }
 
 impl SettingsPage {
@@ -41,6 +42,7 @@ impl SettingsPage {
             SettingsPage::General => 0,
             SettingsPage::Clipboard => 2,
             SettingsPage::Audio => 3,
+            SettingsPage::Island => 4,
         }
     }
 }
@@ -324,7 +326,21 @@ fn island_page(cx: &App) -> SettingPage {
         text => text.to_string(),
     };
     let hotkey_field = SettingField::render(move |_, _, _| div().text_sm().child(hotkey.clone()));
-    SettingPage::new("Island").group(
+    let shown =
+        SettingGroup::new()
+            .title("Show in the island")
+            .items(crate::popover::SECTIONS.iter().map(|(id, title)| {
+                let id: &'static str = id;
+                let field = SettingField::switch(
+                    move |cx| crate::island::shows_section(id, cx),
+                    move |on, cx| crate::island::set_shows_section(id, on, cx),
+                );
+                SettingItem::new(*title, field).description(
+                    "The tray menu shows every section; the island only the ones turned on here, \
+                 in the order you turned them on.",
+                )
+            }));
+    SettingPage::new("Island").group(shown).group(
         SettingGroup::new()
             .item(SettingItem::new("Open on hover", hover_field).description(
                 "Off: the island opens only on a click or the hotkey. Turn the island \
@@ -415,12 +431,9 @@ mod tests {
             SettingsPage::General,
             SettingsPage::Clipboard,
             SettingsPage::Audio,
+            SettingsPage::Island,
         ];
-        assert_eq!(
-            pages.map(SettingsPage::index),
-            [0, 2, 3],
-            "1 is Modules; 4 is Island"
-        );
+        assert_eq!(pages.map(SettingsPage::index), [0, 2, 3, 4], "1 is Modules");
     }
 
     #[test]

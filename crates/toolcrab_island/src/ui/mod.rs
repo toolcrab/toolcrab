@@ -20,12 +20,12 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions,
     canvas, div, point, px, size,
 };
-use gpui_component::{ActiveTheme, Root, v_flex};
+use gpui_component::{ActiveTheme, Root, Sizable, v_flex};
 use toolcrab_platform::{PointerEvent, PointerWatch, ScreenWatch};
 use toolcrab_ui::{CloseSection, Section, tokens};
 
 use crate::service::geometry::{
-    PathStep, Rect, Screen, Shape, content_opacity, content_rect, outline, pointer_zone,
+    FrameState, PathStep, Rect, Screen, Shape, outline, paint, painted_bounds, pointer_zone,
     window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
@@ -56,6 +56,14 @@ pub fn init(cx: &mut App) {
 /// collapses the island (a section calls it after an entry was chosen).
 pub type BuildSections = Rc<dyn Fn(CloseSection, &mut Window, &mut App) -> Vec<Section>>;
 
+/// Opens the settings page that chooses the island's sections.
+pub type OpenSettings = Rc<dyn Fn(&mut App)>;
+
+const EMPTY_TEXT: &str = "Nothing is chosen for the island yet.";
+const CHOOSE_LABEL: &str = "Choose what the island shows…";
+/// Height of the empty state (text and button).
+const EMPTY_HEIGHT: f32 = 72.0;
+
 /// The open island window. Dropping it does not close the window; call `close`.
 #[derive(Clone)]
 pub struct Island {
@@ -65,8 +73,10 @@ pub struct Island {
 
 impl Island {
     /// Opens the island window at the top of the primary screen.
+    /// `open_settings` opens the settings page where the user picks what the island shows.
     pub fn open(
         build_sections: BuildSections,
+        open_settings: OpenSettings,
         open_on_hover: bool,
         cx: &mut App,
     ) -> anyhow::Result<Island> {
@@ -92,10 +102,20 @@ impl Island {
         };
         let mut created = None;
         let window = cx.open_window(options, |window, cx| {
-            let view =
-                cx.new(|cx| IslandView::new(screen, build_sections, open_on_hover, window, cx));
+            let view = cx.new(|cx| {
+                IslandView::new(
+                    screen,
+                    build_sections,
+                    open_settings,
+                    open_on_hover,
+                    window,
+                    cx,
+                )
+            });
             created = Some(view.downgrade());
-            cx.new(|cx| Root::new(view, window, cx))
+            // gpui-component's root fills the window with the theme background (with rounded
+            // corners); the island's window must stay transparent outside the shape.
+            cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
         })?;
         let view = created.ok_or_else(|| anyhow::anyhow!("the island view was not created"))?;
         window.update(cx, |_, window, cx| {
@@ -115,6 +135,19 @@ impl Island {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
             let _ = view.update(cx, |view, _| view.machine.set_open_on_hover(on));
+        });
+    }
+
+    /// Rebuilds the sections of an open island (what it shows changed in the settings).
+    pub fn reload(&self, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                if view.built {
+                    view.build(window, cx);
+                    cx.notify();
+                }
+            });
         });
     }
 
@@ -184,6 +217,11 @@ pub struct IslandView {
     sections: Vec<Section>,
     active: usize,
     build_sections: BuildSections,
+    open_settings: OpenSettings,
+    /// This opening's content exists (sections, or the empty state when none are chosen).
+    built: bool,
+    /// The phase of the last debug dump.
+    dumped: Option<Phase>,
     /// Content height of the current opening.
     content_height: f32,
     /// The clock of the animations: seconds since `epoch`, divided by the slow factor.
@@ -205,6 +243,7 @@ impl IslandView {
     fn new(
         screen: Screen,
         build_sections: BuildSections,
+        open_settings: OpenSettings,
         open_on_hover: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -240,6 +279,9 @@ impl IslandView {
             sections: Vec::new(),
             active: 0,
             build_sections,
+            open_settings,
+            built: false,
+            dumped: None,
             content_height: 0.0,
             epoch: Instant::now(),
             reduce_motion: toolcrab_platform::reduce_motion(),
@@ -270,6 +312,13 @@ impl IslandView {
             eprintln!("toolcrab: cannot place the island: {error:#}");
         }
         self.set_ignores_mouse(true, window);
+        if debug_island() {
+            eprintln!(
+                "toolcrab: island: placed; {}",
+                toolcrab_platform::overlay_debug(window)
+                    .unwrap_or_else(|error| format!("{error:#}"))
+            );
+        }
     }
 
     fn set_ignores_mouse(&mut self, ignores: bool, window: &mut Window) {
@@ -386,7 +435,7 @@ impl IslandView {
                 self.epoch.elapsed().as_secs_f32()
             );
         }
-        if matches!(phase, Phase::Expanded { .. }) && self.sections.is_empty() {
+        if matches!(phase, Phase::Expanded { .. }) && !self.built {
             self.build(window, cx);
         }
         match effect {
@@ -423,12 +472,17 @@ impl IslandView {
             });
         });
         self.sections = (self.build_sections)(close, window, cx);
+        self.built = true;
         self.active = self.active.min(self.sections.len().saturating_sub(1));
         self.content_height = self.wanted_content_height(cx);
     }
 
-    /// The tab strip (with more than one section) plus the tallest section.
+    /// The tab strip (with more than one section) plus the tallest section, or the empty
+    /// state.
     fn wanted_content_height(&self, cx: &App) -> f32 {
+        if self.sections.is_empty() {
+            return EMPTY_HEIGHT + 2.0 * CARD_PADDING;
+        }
         let tallest = self
             .sections
             .iter()
@@ -501,6 +555,44 @@ impl IslandView {
         self.show((self.active + 1) % self.sections.len(), window, cx);
     }
 
+    /// The tab strip and the shown section, or the empty state.
+    fn render_content(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let Some(section) = self.sections.get(self.active) else {
+            let open_settings = self.open_settings.clone();
+            return v_flex()
+                .size_full()
+                .gap(px(tokens::GAP))
+                .items_center()
+                .justify_center()
+                .text_size(px(tokens::TEXT_BODY))
+                .text_color(cx.theme().muted_foreground)
+                .child(EMPTY_TEXT)
+                .child(
+                    gpui_component::button::Button::new("island-choose")
+                        .label(CHOOSE_LABEL)
+                        .small()
+                        .on_click(move |_, _, cx| open_settings(cx)),
+                )
+                .into_any_element();
+        };
+        let entity = cx.entity();
+        let tabs = (self.sections.len() > 1).then(|| {
+            toolcrab_ui::tab_strip(
+                &self.sections,
+                self.active,
+                Rc::new(move |index, window, cx| {
+                    entity.update(cx, |view, cx| view.show(index, window, cx));
+                }),
+            )
+        });
+        v_flex()
+            .size_full()
+            .gap(px(tokens::GAP))
+            .children(tabs)
+            .child(div().flex_1().min_h_0().child(section.view.clone()))
+            .into_any_element()
+    }
+
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
         if matches!(self.machine.phase(), Phase::Expanded { by_hover: false })
@@ -524,38 +616,49 @@ impl Render for IslandView {
         if animating {
             window.request_animation_frame();
         }
-        if !self.sections.is_empty() {
+        if self.built {
             let wanted = self.wanted_content_height(cx);
             if (wanted - self.content_height).abs() > 0.5 {
                 self.content_height = wanted;
             }
         }
         // The views of a finished opening go (the mixer's meters stop with them).
-        if self.progress.target() == 0.0 && !animating && !self.sections.is_empty() {
+        if self.progress.target() == 0.0 && !animating && self.built {
             self.sections.clear();
+            self.built = false;
         }
 
         let screen = self.screen;
         let width = self.frame.width;
-        let closed = Shape::peeked(&screen, peek);
-        let open = Shape::expanded(&screen, self.content_height);
-        // With Reduce Motion the open shape fades over the closed one instead of growing.
-        let (shape, fade) = if self.reduce_motion {
-            (open, progress.clamp(0.0, 1.0))
-        } else {
-            (Shape::between(closed, open, progress), 1.0)
-        };
-        let opacity = if self.reduce_motion {
-            fade
-        } else {
-            content_opacity(progress, self.progress.target())
-        };
-        let reduce_motion = self.reduce_motion;
+        let frame = paint(
+            &screen,
+            width,
+            FrameState {
+                progress,
+                target: self.progress.target(),
+                peek,
+                content_height: self.content_height,
+                reduce_motion: self.reduce_motion,
+                has_content: self.built,
+            },
+        );
+        if debug_island() && self.dumped != Some(self.machine.phase()) && !animating {
+            self.dumped = Some(self.machine.phase());
+            let bounds = painted_bounds(&frame, width);
+            eprintln!(
+                "toolcrab: island: {:?} painted {bounds:?} in a window of {} × {}; {}",
+                self.machine.phase(),
+                self.frame.width,
+                self.frame.height,
+                toolcrab_platform::overlay_debug(window)
+                    .unwrap_or_else(|error| format!("{error:#}"))
+            );
+        }
         let painter = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
                 let origin = bounds.origin;
-                let paint = |shape: &Shape, alpha: f32, window: &mut Window| {
+                let fill = |shape: &Shape, alpha: f32, window: &mut Window| {
                     if alpha <= 0.0 || shape.height <= 0.0 {
                         return;
                     }
@@ -573,30 +676,17 @@ impl Render for IslandView {
                         window.paint_path(path, gpui::black().opacity(alpha));
                     }
                 };
-                if reduce_motion {
-                    paint(&closed, 1.0, window);
-                    paint(&shape, fade, window);
-                } else {
-                    paint(&shape, 1.0, window);
+                if let Some(base) = &frame.base {
+                    fill(base, 1.0, window);
                 }
+                fill(&frame.shape, frame.shape_alpha, window);
             },
         )
         .absolute()
         .size_full();
 
-        let content = (opacity > 0.0 && !self.sections.is_empty()).then(|| {
-            let rect = content_rect(&screen, &shape, width);
-            let entity = cx.entity();
-            let tabs = (self.sections.len() > 1).then(|| {
-                toolcrab_ui::tab_strip(
-                    &self.sections,
-                    self.active,
-                    Rc::new(move |index, window, cx| {
-                        entity.update(cx, |view, cx| view.show(index, window, cx));
-                    }),
-                )
-            });
-            let body = self.sections[self.active].view.clone();
+        let content = frame.content.map(|(rect, opacity)| {
+            let inner = self.render_content(cx);
             div()
                 .absolute()
                 .left(px(rect.x))
@@ -615,8 +705,7 @@ impl Render for IslandView {
                         .rounded(px(tokens::RADIUS_CONTROL * 1.5))
                         .bg(cx.theme().background)
                         .text_color(cx.theme().foreground)
-                        .children(tabs)
-                        .child(div().flex_1().min_h_0().child(body)),
+                        .child(inner),
                 )
         });
 

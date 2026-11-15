@@ -31,8 +31,8 @@ pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{app_icon_png, open_url};
 pub(crate) use mute::output_mute;
 pub(crate) use overlay::{
-    focus_overlay, reduce_motion, set_ignores_mouse, set_window_frame, top_of_screen,
-    unfocus_overlay, watch_pointer, watch_screens,
+    focus_overlay, overlay_debug, reduce_motion, set_ignores_mouse, set_window_frame,
+    top_of_screen, unfocus_overlay, watch_pointer, watch_screens,
 };
 pub(crate) use owner::owning_app;
 pub(crate) use paste::{

@@ -26,6 +26,11 @@ const WIDTH: f32 = tokens::PANEL_WIDTH;
 const FOOTER_HEIGHT: f32 = 1.0 + tokens::GAP + tokens::FOOTER_BUTTON_HEIGHT;
 /// The sections in tab order, by feature id. A section shows while its feature runs.
 const SECTION_IDS: [&str; 2] = ["clipboard", "audio"];
+/// Every section with its title, for the island's settings page.
+pub const SECTIONS: [(&str, &str); 2] = [
+    ("clipboard", "Clipboard history"),
+    ("audio", "Volume mixer"),
+];
 pub const CLIPBOARD_SECTION: &str = "clipboard";
 
 actions!(

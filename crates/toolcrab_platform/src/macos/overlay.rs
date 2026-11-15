@@ -134,6 +134,24 @@ pub(crate) fn set_window_frame(window: &dyn HasWindowHandle, frame: ScreenRect) 
     Ok(())
 }
 
+/// The window's drawing flags and frame, for the island's debug dump.
+pub(crate) fn overlay_debug(window: &dyn HasWindowHandle) -> Result<String> {
+    let ns_window = overlay_window(window)?;
+    let background = ns_window.backgroundColor().alphaComponent();
+    let frame = ns_window.frame();
+    Ok(format!(
+        "NSWindow isOpaque {}, backgroundColor alpha {background}, hasShadow {}, ignoresMouseEvents {}, level {}, frame {}×{} at ({}, {})",
+        ns_window.isOpaque(),
+        ns_window.hasShadow(),
+        ns_window.ignoresMouseEvents(),
+        ns_window.level(),
+        frame.size.width,
+        frame.size.height,
+        frame.origin.x,
+        frame.origin.y,
+    ))
+}
+
 pub(crate) fn set_ignores_mouse(window: &dyn HasWindowHandle, ignores: bool) -> Result<()> {
     overlay_window(window)?.setIgnoresMouseEvents(ignores);
     Ok(())
