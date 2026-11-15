@@ -2,6 +2,7 @@
 //! new copies into the history and saves it. No UI.
 
 mod content;
+pub mod formatting;
 mod history;
 mod search;
 mod secrets;
@@ -71,6 +72,12 @@ impl Shared {
     pub fn image_path(&self, file: &str) -> Option<PathBuf> {
         let dir = lock(&self.dir).clone()?;
         Some(Store::new(dir).image_path(file))
+    }
+
+    /// Where a formatting file (`RichFiles` name) is stored, while the service runs.
+    pub fn rich_path(&self, name: &str) -> Option<PathBuf> {
+        let dir = lock(&self.dir).clone()?;
+        Store::new(dir).rich_path(name)
     }
 
     /// Where the "Copied" notice goes.

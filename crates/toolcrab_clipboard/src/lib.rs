@@ -92,6 +92,12 @@ impl ClipboardHandle {
             .and_then(|file| self.shared.image_path(file))
     }
 
+    /// The stored HTML of a text or link entry, while the feature runs.
+    pub fn rich_html_path(&self, entry: &Entry) -> Option<PathBuf> {
+        let name = entry.rich.as_ref()?.html.as_deref()?;
+        self.shared.rich_path(name)
+    }
+
     /// Calls `callback` after every history change, from whichever thread made it.
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         self.shared.set_on_change(Arc::new(callback));

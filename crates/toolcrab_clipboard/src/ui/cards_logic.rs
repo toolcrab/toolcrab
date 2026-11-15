@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use toolcrab_ui::tokens;
 
+use crate::service::formatting::{self, Span};
 use crate::service::{Entry, EntryKind};
 
 /// Resting on an image card this long shows the large preview.
@@ -64,13 +65,53 @@ pub fn card_content(entry: &Entry) -> CardContent {
 /// spaces stay, for code), and whether more followed. Leading and trailing blank lines are
 /// skipped.
 pub fn card_lines(text: &str, max: usize) -> (Vec<String>, bool) {
-    let lines: Vec<String> = text
-        .trim_matches(|c| c == '\n' || c == '\r')
-        .lines()
-        .map(|line| line.replace('\t', TAB).trim_end().to_string())
-        .collect();
-    let more = lines.len() > max;
-    (lines.into_iter().take(max).collect(), more)
+    let (lines, more) = card_lines_styled(text, max, &[]);
+    (lines.into_iter().map(|(line, _)| line).collect(), more)
+}
+
+/// Like `card_lines`, with `spans` (byte ranges over `text`) moved onto each shown line:
+/// shifted by the tab expansion and cut at the removed trailing spaces.
+pub fn card_lines_styled(
+    text: &str,
+    max: usize,
+    spans: &[Span],
+) -> (Vec<(String, Vec<Span>)>, bool) {
+    let edge = |c: char| c == '\n' || c == '\r';
+    let body = text.trim_matches(edge);
+    if body.is_empty() {
+        return (Vec::new(), false);
+    }
+    let mut offset = text.len() - text.trim_start_matches(edge).len();
+    let mut lines = Vec::new();
+    let mut count = 0;
+    for raw in body.split('\n') {
+        count += 1;
+        if lines.len() < max {
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            // (source offset, shown offset) at every character start, and at the end.
+            let mut map: Vec<(usize, usize)> = Vec::with_capacity(line.len() + 1);
+            let mut shown = String::with_capacity(line.len());
+            for (at, c) in line.char_indices() {
+                map.push((offset + at, shown.len()));
+                if c == '\t' {
+                    shown.push_str(TAB);
+                } else {
+                    shown.push(c);
+                }
+            }
+            map.push((offset + line.len(), shown.len()));
+            shown.truncate(shown.trim_end().len());
+            let lookup = |at: usize| {
+                let index = map.partition_point(|(source, _)| *source < at);
+                map.get(index).map_or(shown.len(), |(_, shown)| *shown)
+            };
+            let line_spans =
+                formatting::line_spans(spans, offset..offset + line.len(), &lookup, shown.len());
+            lines.push((shown, line_spans));
+        }
+        offset += raw.len() + 1;
+    }
+    (lines, count > max)
 }
 
 /// `1280 × 720`.
@@ -491,6 +532,93 @@ mod tests {
             "blank edges skipped"
         );
         assert_eq!(card_lines("", 7), (Vec::<String>::new(), false));
+    }
+
+    #[test]
+    fn styled_lines_show_exactly_the_plain_lines() {
+        for text in [
+            "fn main() {\n\tlet x = 1;   \n    x\n}",
+            "\r\n\r\na\r\nb\t\tc\r\n",
+            "\n\nmiddle\n\n",
+            "",
+            "one",
+            "Привет\t👋  \n\nмир",
+        ] {
+            let (styled, more) = card_lines_styled(text, 3, &[]);
+            let plain: Vec<String> = styled
+                .into_iter()
+                .map(|(line, spans)| {
+                    assert!(spans.is_empty());
+                    line
+                })
+                .collect();
+            let expected: Vec<String> = text
+                .trim_matches(|c| c == '\n' || c == '\r')
+                .lines()
+                .map(|line| line.replace('\t', TAB).trim_end().to_string())
+                .collect();
+            assert_eq!(more, expected.len() > 3, "{text:?}");
+            assert_eq!(
+                plain,
+                expected.into_iter().take(3).collect::<Vec<_>>(),
+                "{text:?}"
+            );
+        }
+    }
+
+    fn bold(range: std::ops::Range<usize>) -> Span {
+        let style = formatting::Style {
+            bold: true,
+            ..Default::default()
+        };
+        Span { range, style }
+    }
+
+    #[test]
+    fn spans_follow_tabs_and_line_starts_and_stop_at_the_last_line() {
+        let text = "\n\ta\tb  \nПри👋\nhidden";
+        // "a", "b" with its trailing spaces, "ри👋" on line 2, all of line 3.
+        let a = text.find('a').unwrap();
+        let b = text.find('b').unwrap();
+        let r = text.find('р').unwrap();
+        let hidden = text.find("hidden").unwrap();
+        let spans = [
+            bold(a..a + 1),
+            bold(b..b + 3),
+            bold(r..r + "ри👋".len()),
+            bold(hidden..text.len()),
+        ];
+        let (lines, more) = card_lines_styled(text, 2, &spans);
+        assert!(more);
+        assert_eq!(lines[0].0, "    a    b");
+        assert_eq!(
+            lines[0]
+                .1
+                .iter()
+                .map(|span| &lines[0].0[span.range.clone()])
+                .collect::<Vec<_>>(),
+            ["a", "b"],
+            "moved by the tabs, cut at the removed spaces"
+        );
+        assert_eq!(lines[1].0, "При👋");
+        assert_eq!(
+            &lines[1].0[lines[1].1[0].range.clone()],
+            "ри👋",
+            "emoji at the edge"
+        );
+        assert_eq!(lines.len(), 2, "the hidden line's span goes with it");
+        let across = [bold(a..r + 2)];
+        let (lines, _) = card_lines_styled(text, 7, &across);
+        assert_eq!(
+            &lines[0].0[lines[0].1[0].range.clone()],
+            "a    b",
+            "the trailing spaces are cut"
+        );
+        assert_eq!(
+            &lines[1].0[lines[1].1[0].range.clone()],
+            "Пр",
+            "a span over a line break is split"
+        );
     }
 
     #[test]

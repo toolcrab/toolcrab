@@ -18,6 +18,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use toolcrab_ui::{CloseSection, Lucide, Section, icon_button, tokens};
 
+use super::cards_logic::card_lines_styled;
 use super::cards_logic::{
     CardContent, FilePreview, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer, THUMBNAIL_CAP,
     THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, card_content, card_picture_box,
@@ -33,7 +34,38 @@ use super::{
     Dispatch, SelectNext, SelectPrevious, TogglePinSelected, choose, command, ids, pin_tooltip,
     unix_now,
 };
-use crate::service::{Entry, matches};
+use crate::service::formatting::{Span, Style, spans_from_html};
+use crate::service::{Entry, EntryKind, matches};
+
+/// The text a formatted entry shows (and pastes as plain text).
+fn plain_text(entry: &Entry) -> Option<&str> {
+    match &entry.kind {
+        EntryKind::Text { text } => Some(text),
+        EntryKind::Link { url } => Some(url),
+        _ => None,
+    }
+}
+
+/// How a basic style looks on a card: weight, slant, lines; a link in the theme's link colour
+/// and underlined. Code needs nothing: the card text is monospace already.
+fn highlight(style: Style, link_color: gpui::Hsla) -> gpui::HighlightStyle {
+    let line = || gpui::UnderlineStyle {
+        thickness: px(1.0),
+        color: None,
+        wavy: false,
+    };
+    gpui::HighlightStyle {
+        color: style.link.then_some(link_color),
+        font_weight: style.bold.then_some(gpui::FontWeight::BOLD),
+        font_style: style.italic.then_some(gpui::FontStyle::Italic),
+        underline: (style.underline || style.link).then(line),
+        strikethrough: style.strike.then(|| gpui::StrikethroughStyle {
+            thickness: px(1.0),
+            color: None,
+        }),
+        ..Default::default()
+    }
+}
 
 pub(super) const CONTEXT: &str = "ClipboardCards";
 const DELETE_TOOLTIP: &str = "Delete (⌘⌫)";
@@ -82,6 +114,8 @@ pub struct ClipboardCards {
     thumbnails: HashMap<ThumbnailKey, Thumbnail>,
     /// The preview key of each file entry seen (`None`: its first file is gone).
     keys: HashMap<String, Option<ThumbnailKey>>,
+    /// Formatting spans of this opening, by HTML file name (`None` while it is read).
+    formatting: HashMap<String, Option<Arc<Vec<Span>>>>,
     _preview_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -130,6 +164,7 @@ impl ClipboardCards {
             card_under: None,
             images: BTreeSet::new(),
             thumbnails: HashMap::new(),
+            formatting: HashMap::new(),
             keys: HashMap::new(),
             _preview_task: None,
             _subscriptions: subscriptions,
@@ -226,6 +261,58 @@ impl ClipboardCards {
         }
         let wanted: BTreeSet<&ThumbnailKey> = self.keys.values().flatten().collect();
         self.thumbnails.retain(|key, _| wanted.contains(key));
+    }
+
+    /// Reads the stored HTML of the visible formatted entries and computes their spans, off
+    /// the main thread, once per file and opening; spans of entries no longer visible go.
+    fn request_formatting(&mut self, visible: &[Entry], cx: &mut Context<Self>) {
+        let handle = self.model.read(cx).handle.clone();
+        let mut wanted = BTreeSet::new();
+        for entry in visible {
+            let (Some(text), Some(name)) = (
+                plain_text(entry),
+                entry.rich.as_ref().and_then(|rich| rich.html.clone()),
+            ) else {
+                continue;
+            };
+            wanted.insert(name.clone());
+            if self.formatting.contains_key(&name) {
+                continue;
+            }
+            let Some(path) = handle.rich_html_path(entry) else {
+                continue;
+            };
+            self.formatting.insert(name.clone(), None);
+            let text = text.to_string();
+            cx.spawn(async move |this, cx| {
+                let spans = cx
+                    .background_executor()
+                    .spawn(async move {
+                        std::fs::read(&path)
+                            .map(|html| spans_from_html(&text, &html))
+                            .unwrap_or_default()
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    // Still wanted: the entry did not leave the view meanwhile.
+                    if let Some(slot) = this.formatting.get_mut(&name) {
+                        *slot = Some(Arc::new(spans));
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        self.formatting.retain(|name, _| wanted.contains(name));
+    }
+
+    /// The spans of `entry` once read (`None`: plain, not read yet, or nothing aligned).
+    fn spans(&self, entry: &Entry) -> Option<Arc<Vec<Span>>> {
+        let name = entry.rich.as_ref()?.html.as_ref()?;
+        self.formatting
+            .get(name)?
+            .clone()
+            .filter(|spans| !spans.is_empty())
     }
 
     pub fn height(&self, cx: &App) -> f32 {
@@ -404,6 +491,7 @@ impl Render for ClipboardCards {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = self.visible(cx);
         self.request_thumbnails(&visible, cx);
+        self.request_formatting(&visible, cx);
         // A scroll or a change of the cards moves another card under a still pointer.
         self.follow_still_pointer(cx);
         let selected = self.selection.sync(&ids(&visible));
@@ -682,6 +770,43 @@ impl ClipboardCards {
             }
             CardContent::Text { lines, more } | CardContent::Files { names: lines, more } => {
                 let files = matches!(card_content(entry), CardContent::Files { .. });
+                let max_lines = if matches!(entry.kind, EntryKind::Link { .. }) {
+                    1
+                } else {
+                    tokens::CARD_TEXT_LINES
+                };
+                let styled = self
+                    .spans(entry)
+                    .zip(plain_text(entry))
+                    .map(|(spans, text)| card_lines_styled(text, max_lines, &spans).0);
+                let link_color = theme.link;
+                let lines: Vec<gpui::AnyElement> = match styled {
+                    Some(styled) => styled
+                        .into_iter()
+                        .map(|(line, spans)| {
+                            let highlights: Vec<_> = spans
+                                .iter()
+                                .map(|span| (span.range.clone(), highlight(span.style, link_color)))
+                                .collect();
+                            div()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .child(gpui::StyledText::new(line).with_highlights(highlights))
+                                .into_any_element()
+                        })
+                        .collect(),
+                    None => lines
+                        .into_iter()
+                        .map(|line| {
+                            let line = if files { format!("📄 {line}") } else { line };
+                            div()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .child(line)
+                                .into_any_element()
+                        })
+                        .collect(),
+                };
                 div()
                     .relative()
                     .size_full()
@@ -689,10 +814,7 @@ impl ClipboardCards {
                     .overflow_hidden()
                     .when(!files, |this| this.font_family(mono))
                     .text_size(px(tokens::CARD_TEXT))
-                    .children(lines.into_iter().map(move |line| {
-                        let line = if files { format!("📄 {line}") } else { line };
-                        div().whitespace_nowrap().overflow_hidden().child(line)
-                    }))
+                    .children(lines)
                     .when(more, |this| {
                         this.child(
                             div()
@@ -870,5 +992,47 @@ impl ClipboardCards {
                         }),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_basic_style_has_its_look_and_nothing_else_is_taken() {
+        let link_color = gpui::red();
+        assert_eq!(
+            highlight(Style::default(), link_color),
+            gpui::HighlightStyle::default()
+        );
+        let all = Style {
+            bold: true,
+            italic: true,
+            underline: false,
+            strike: true,
+            link: true,
+            code: true,
+        };
+        let look = highlight(all, link_color);
+        assert_eq!(look.font_weight, Some(gpui::FontWeight::BOLD));
+        assert_eq!(look.font_style, Some(gpui::FontStyle::Italic));
+        assert_eq!(
+            look.color,
+            Some(link_color),
+            "links in the theme's link colour"
+        );
+        assert!(look.underline.is_some(), "links are underlined");
+        assert!(look.strikethrough.is_some());
+        assert_eq!(look.background_color, None, "never a background");
+        let code = Style {
+            code: true,
+            ..Style::default()
+        };
+        assert_eq!(
+            highlight(code, link_color),
+            gpui::HighlightStyle::default(),
+            "cards are monospace already"
+        );
     }
 }
