@@ -1,14 +1,14 @@
 //! The clipboard's commands. `list` and `get` read a snapshot of the history; `copy` writes
 //! the pasteboard; `pin`, `unpin`, `delete` and `clear` change the history and save it. They
-//! run on the main thread; the only disk work is the small history save and, for `copy` of an
-//! image, reading its PNG.
+//! run on the main thread; the only disk work is the small history save and, for `copy`,
+//! reading an image's PNG or a text's formatting files (each at most 1 MiB).
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::{Command, CommandSpec};
-use toolcrab_platform::{Pasteboard, PasteboardContent};
+use toolcrab_platform::{Pasteboard, PasteboardContent, RichText};
 
 use crate::service::{ClipboardService, Entry, EntryKind, matches};
 
@@ -76,7 +76,20 @@ pub fn specs() -> Vec<CommandSpec> {
             GET,
             "Get one entry's content: text, image file path or file paths.",
         ),
-        entry_spec(COPY, "Put an entry back on the clipboard."),
+        CommandSpec {
+            name: COPY.into(),
+            description: "Put an entry back on the clipboard, with its formatting (with --plain: \
+                          the plain text only). Never pastes."
+                .into(),
+            params: {
+                let mut params = entry_params();
+                params["properties"]["plain"] = json!({
+                    "type": "boolean",
+                    "description": "Only the plain text, without the formatting it was copied with.",
+                });
+                params
+            },
+        },
         entry_spec(
             PIN,
             "Pin an entry: it stays on top and is never dropped by the limit.",
@@ -110,7 +123,9 @@ pub fn handle(
         LIST | GET => read(&entries, &image_path, command),
         COPY => {
             let entry = find(&entries, wanted)?;
-            pasteboard.write(&content_of(entry, &image_path)?)?;
+            let plain = command.args["plain"].as_bool().unwrap_or(false);
+            let rich = written_rich(plain, || service.rich_text(entry));
+            pasteboard.write(&content_of(entry, &image_path)?, &rich)?;
             Ok(json!({ "id": entry.id, "type": type_name(&entry.kind) }))
         }
         PIN | UNPIN => {
@@ -159,6 +174,11 @@ fn read(
 }
 
 /// What to put on the pasteboard for an entry. An image is read from its PNG file.
+/// The formatting a `copy` writes next to the text: none for a plain copy, else the stored.
+fn written_rich(plain: bool, stored: impl FnOnce() -> RichText) -> RichText {
+    if plain { RichText::default() } else { stored() }
+}
+
 fn content_of(entry: &Entry, image_path: &dyn Fn(&str) -> PathBuf) -> Result<PasteboardContent> {
     Ok(match &entry.kind {
         EntryKind::Text { text } | EntryKind::Link { url: text } => {
@@ -289,6 +309,7 @@ mod tests {
             created_at: 1_700_000_000,
             pinned: false,
             source_app: None,
+            rich: None,
         }
     }
 

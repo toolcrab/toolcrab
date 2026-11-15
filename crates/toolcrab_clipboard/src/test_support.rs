@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead};
+use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
 /// A pasteboard the test controls. Clones share the same state: (change count, content).
 #[derive(Clone)]
@@ -45,9 +45,17 @@ impl Pasteboard for FakePasteboard {
     }
 
     /// Like a real write: the content is replaced and the change count goes up, and the
-    /// written content carries no source app.
-    fn write(&self, written: &PasteboardContent) -> Result<()> {
-        self.copy(content(written.clone()));
+    /// written content carries no source app (and formatting only with text).
+    fn write(&self, written: &PasteboardContent, rich: &RichText) -> Result<()> {
+        let rich = match written {
+            PasteboardContent::Text(_) => rich.clone(),
+            _ => RichText::default(),
+        };
+        self.copy(PasteboardRead::Content {
+            content: written.clone(),
+            source_app: None,
+            rich,
+        });
         Ok(())
     }
 }
@@ -57,5 +65,6 @@ pub(crate) fn content(content: PasteboardContent) -> PasteboardRead {
     PasteboardRead::Content {
         content,
         source_app: None,
+        rich: Default::default(),
     }
 }

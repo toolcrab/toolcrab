@@ -695,6 +695,33 @@ mod tests {
     }
 
     #[test]
+    fn copy_plain_is_a_flag_of_the_real_copy_spec() {
+        let specs = toolcrab_clipboard_specs();
+        let parse_copy = |words: &[&str]| parse(&args(words), &specs).unwrap().command.args;
+        assert_eq!(
+            parse_copy(&["clipboard", "copy", "2", "--plain"]),
+            json!({ "entry": "2", "plain": true })
+        );
+        assert_eq!(
+            parse_copy(&["clipboard", "copy", "2"]),
+            json!({ "entry": "2" })
+        );
+        assert_eq!(
+            parse_copy(&["clipboard", "copy", "--plain=false", "2"]),
+            json!({ "entry": "2", "plain": false })
+        );
+    }
+
+    /// The specs the app really offers (the clipboard one is the point here).
+    fn toolcrab_clipboard_specs() -> Vec<CommandSpec> {
+        crate::all_features()
+            .features
+            .iter()
+            .flat_map(|feature| feature.commands())
+            .collect()
+    }
+
+    #[test]
     fn builtin_commands_has_no_feature_word() {
         assert_eq!(parse_ok(&["commands"]), command("commands", json!({})));
         let invocation = parse_ok(&["commands", "--json"]);

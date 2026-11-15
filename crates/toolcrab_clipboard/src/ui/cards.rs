@@ -25,11 +25,13 @@ use super::cards_logic::{
     open_target, open_tooltip, pinned_first, pixel_size, png_size, preview_size, scroll_to_show,
     target_missing, thumbnail_file,
 };
+use super::paste::{plain_tooltip, shows_plain_button};
 use super::row::relative_time;
 use super::selection::{self, Selection};
 use super::{
-    ClipboardModel, CopyNth, CopySelected, DeleteSelected, Dismiss, Dispatch, SelectNext,
-    SelectPrevious, TogglePinSelected, choose, command, ids, pin_tooltip, unix_now,
+    Choice, ClipboardModel, CopyNth, CopySelected, CopySelectedPlain, DeleteSelected, Dismiss,
+    Dispatch, SelectNext, SelectPrevious, TogglePinSelected, choose, command, ids, pin_tooltip,
+    unix_now,
 };
 use crate::service::{Entry, matches};
 
@@ -282,22 +284,30 @@ impl ClipboardCards {
     }
 
     fn copy_selected(&mut self, _: &CopySelected, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_selected(false, window, cx);
+    }
+
+    fn copy_selected_plain(
+        &mut self,
+        _: &CopySelectedPlain,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_selected(true, window, cx);
+    }
+
+    fn choose_selected(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.selected(cx) {
-            choose(
-                &self.model,
-                &self.dispatch,
-                &self.close,
-                &entry.id,
-                window,
-                cx,
-            );
+            let choice = Choice::new(&entry.id, plain);
+            choose(&self.model, &self.dispatch, &self.close, choice, window, cx);
         }
     }
 
     fn copy_nth(&mut self, action: &CopyNth, window: &mut Window, cx: &mut Context<Self>) {
         let visible = self.visible(cx);
         if let Some(id) = selection::nth(&ids(&visible), action.n) {
-            choose(&self.model, &self.dispatch, &self.close, id, window, cx);
+            let choice = Choice::new(id, action.plain);
+            choose(&self.model, &self.dispatch, &self.close, choice, window, cx);
         }
     }
 
@@ -531,6 +541,7 @@ impl Render for ClipboardCards {
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::copy_selected))
+            .on_action(cx.listener(Self::copy_selected_plain))
             .on_action(cx.listener(Self::copy_nth))
             .on_action(cx.listener(Self::delete_selected))
             .on_action(cx.listener(Self::toggle_pin_selected))
@@ -757,6 +768,25 @@ impl ClipboardCards {
             })
         });
 
+        let plain_button = shows_plain_button(entry.has_rich()).then(|| {
+            let (model, dispatch, close) = (
+                self.model.clone(),
+                self.dispatch.clone(),
+                self.close.clone(),
+            );
+            let plain_id = id.clone();
+            icon_button(
+                SharedString::from(format!("card-plain-{plain_id}")),
+                Lucide::RemoveFormatting,
+                plain_tooltip(paste),
+            )
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                let choice = Choice::new(&plain_id, true);
+                choose(&model, &dispatch, &close, choice, window, cx);
+            })
+        });
+
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
             .w(px(tokens::CARD_WIDTH))
@@ -769,12 +799,13 @@ impl ClipboardCards {
             .overflow_hidden()
             .cursor_pointer()
             .hover(move |style| style.border_color(ring))
-            .on_click(move |_, window, cx| {
+            .on_click(move |event, window, cx| {
+                let choice = Choice::new(&id, event.modifiers().shift);
                 choose(
                     &choose_model,
                     &choose_dispatch,
                     &choose_close,
-                    &id,
+                    choice,
                     window,
                     cx,
                 );
@@ -814,6 +845,7 @@ impl ClipboardCards {
                     .text_size(px(tokens::TEXT_SMALL))
                     .text_color(muted)
                     .child(div().flex_1().min_w_0().truncate().child(meta))
+                    .children(plain_button)
                     .children(open_button)
                     .child(
                         icon_button(

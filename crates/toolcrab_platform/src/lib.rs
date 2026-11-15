@@ -143,6 +143,22 @@ pub enum PasteboardContent {
     Files(Vec<PathBuf>),
 }
 
+/// The formatting that came with a text copy, as the copying app wrote it. Each flavour is
+/// kept only when it is not empty and at most `pasteboard_kind::MAX_RICH_BYTES`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RichText {
+    /// `public.rtf` bytes.
+    pub rtf: Option<Vec<u8>>,
+    /// `public.html` bytes.
+    pub html: Option<Vec<u8>>,
+}
+
+impl RichText {
+    pub fn is_empty(&self) -> bool {
+        self.rtf.is_none() && self.html.is_none()
+    }
+}
+
 /// Result of reading the pasteboard.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PasteboardRead {
@@ -155,6 +171,8 @@ pub enum PasteboardRead {
         content: PasteboardContent,
         /// Bundle id of the copying app, when it declared one (`org.nspasteboard.source`).
         source_app: Option<String>,
+        /// Formatting next to text (always empty for images and files).
+        rich: RichText,
     },
 }
 
@@ -168,9 +186,10 @@ pub trait Pasteboard: Send {
     /// an image wins over text (a Finder copy also carries the file names as text).
     fn read(&self) -> Result<PasteboardRead>;
 
-    /// Replaces the pasteboard content: text as plain text, an image as PNG, files as file
-    /// URLs. Bumps the change count like any copy.
-    fn write(&self, content: &PasteboardContent) -> Result<()>;
+    /// Replaces the pasteboard content: text as plain text (plus the flavours of `rich`), an
+    /// image as PNG, files as file URLs (`rich` is ignored for both). Bumps the change count
+    /// like any copy.
+    fn write(&self, content: &PasteboardContent, rich: &RichText) -> Result<()>;
 }
 
 /// The system's general pasteboard.

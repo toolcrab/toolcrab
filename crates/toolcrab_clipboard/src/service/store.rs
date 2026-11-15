@@ -1,4 +1,5 @@
-//! The history on disk: `<dir>/history.json` plus `<dir>/images/<id>.png`.
+//! The history on disk: `<dir>/history.json`, `<dir>/images/<id>.png` and the formatting of
+//! text copies as `<dir>/rich/<name>.rtf` / `.html` (one file per flavour, unique per copy).
 
 use std::collections::HashSet;
 use std::fs;
@@ -11,6 +12,8 @@ use toolcrab_core::write_atomically;
 use super::history::Entry;
 
 /// Format version of `history.json`. A file with another version is treated as broken.
+/// Entries gained the optional `rich` field without a version change: older files load
+/// (no formatting), and serde ignores the field in an older app.
 const VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
@@ -38,6 +41,27 @@ impl Store {
         self.dir.join("images")
     }
 
+    fn rich_dir(&self) -> PathBuf {
+        self.dir.join("rich")
+    }
+
+    /// Where an owned file lives: images (`.png`) in `images/`, formatting in `rich/`. `None`
+    /// for a name that is not a plain file name (so a damaged history never reaches out).
+    fn owned_path(&self, name: &str) -> Option<PathBuf> {
+        let plain = !name.is_empty()
+            && !name.starts_with('.')
+            && !name.contains(['/', '\\'])
+            && name != "..";
+        if !plain {
+            return None;
+        }
+        Some(if name.ends_with(".png") {
+            self.images_dir().join(name)
+        } else {
+            self.rich_dir().join(name)
+        })
+    }
+
     /// Loads the saved entries. A missing file gives an empty history, and image files no
     /// entry refers to are deleted.
     ///
@@ -54,7 +78,7 @@ impl Store {
         };
         let error = match loaded {
             Ok(entries) => {
-                self.delete_orphan_images(&entries);
+                self.delete_orphan_files(&entries);
                 return Ok(entries);
             }
             Err(error) => error.context(format!("broken {}", path.display())),
@@ -92,10 +116,25 @@ impl Store {
         write_atomically(&self.image_path(file), png)
     }
 
-    /// Deletes these image files; a file that is already gone is not an error.
-    pub fn delete_images(&self, files: &[String]) {
+    /// Path of the stored formatting flavour `rich/<name>`.
+    pub fn rich_path(&self, name: &str) -> Option<PathBuf> {
+        self.owned_path(name).filter(|_| !name.ends_with(".png"))
+    }
+
+    /// Writes one formatting flavour as `rich/<name>`.
+    pub fn write_rich(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        let Some(path) = self.rich_path(name) else {
+            bail!("not a formatting file name: {name}");
+        };
+        write_atomically(&path, bytes)
+    }
+
+    /// Deletes these owned files (images, formatting); one already gone is not an error.
+    pub fn delete_files(&self, files: &[String]) {
         for file in files {
-            let path = self.images_dir().join(file);
+            let Some(path) = self.owned_path(file) else {
+                continue;
+            };
             if let Err(error) = fs::remove_file(&path)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
@@ -104,16 +143,19 @@ impl Store {
         }
     }
 
-    fn delete_orphan_images(&self, entries: &[Entry]) {
-        let Ok(dir) = fs::read_dir(self.images_dir()) else {
-            return;
-        };
-        let used: HashSet<&str> = entries.iter().filter_map(|e| e.kind.image_file()).collect();
-        let orphans: Vec<String> = dir
-            .filter_map(|item| item.ok()?.file_name().into_string().ok())
-            .filter(|name| !used.contains(name.as_str()))
-            .collect();
-        self.delete_images(&orphans);
+    /// Deletes the files in `images/` and `rich/` that no entry owns.
+    fn delete_orphan_files(&self, entries: &[Entry]) {
+        let used: HashSet<String> = entries.iter().flat_map(Entry::owned_files).collect();
+        for dir in [self.images_dir(), self.rich_dir()] {
+            let Ok(dir) = fs::read_dir(dir) else {
+                continue;
+            };
+            let orphans: Vec<String> = dir
+                .filter_map(|item| item.ok()?.file_name().into_string().ok())
+                .filter(|name| !used.contains(name))
+                .collect();
+            self.delete_files(&orphans);
+        }
     }
 
     #[cfg(test)]
@@ -179,6 +221,109 @@ mod tests {
         store.save(&entries).unwrap();
         assert_eq!(store.load().unwrap(), entries);
         assert_eq!(names_in(&store.dir().join("images")), ["img.png"]);
+    }
+
+    fn rich(id: &str, rtf: bool, html: bool) -> Entry {
+        let mut entry = text(id, "formatted");
+        entry.rich = Some(crate::service::RichFiles {
+            rtf: rtf.then(|| format!("{id}.rtf")),
+            html: html.then(|| format!("{id}.html")),
+        });
+        entry
+    }
+
+    #[test]
+    fn a_file_without_formatting_loads_and_plain_entries_save_as_before() {
+        let (_dir, store) = store("store-old-format");
+        let old = br#"{"version":1,"entries":[{"id":"a","kind":{"type":"text","text":"old"},"created_at":5,"pinned":false,"source_app":null}]}"#;
+        fs::create_dir_all(store.dir()).unwrap();
+        fs::write(store.history_path(), old).unwrap();
+        let entries = store.load().unwrap();
+        assert_eq!(
+            entries,
+            [Entry {
+                created_at: 5,
+                ..text("a", "old")
+            }]
+        );
+        assert_eq!(entries[0].rich, None);
+        store.save(&entries).unwrap();
+        let saved = String::from_utf8(fs::read(store.history_path()).unwrap()).unwrap();
+        assert!(
+            !saved.contains("rich"),
+            "a plain entry writes no rich key: {saved}"
+        );
+    }
+
+    #[test]
+    fn formatting_round_trips_and_its_files_live_in_rich() {
+        let (_dir, store) = store("store-rich");
+        let entries = vec![
+            rich("a", true, true),
+            rich("b", false, true),
+            rich("c", true, false),
+        ];
+        for entry in &entries {
+            for name in entry.owned_files() {
+                store.write_rich(&name, b"data").unwrap();
+            }
+        }
+        store.save(&entries).unwrap();
+        assert_eq!(store.load().unwrap(), entries);
+        assert_eq!(
+            names_in(&store.dir().join("rich")),
+            ["a.html", "a.rtf", "b.html", "c.rtf"]
+        );
+        assert_eq!(
+            fs::read(store.rich_path("a.rtf").unwrap()).unwrap(),
+            b"data"
+        );
+    }
+
+    #[test]
+    fn a_newer_entry_field_is_ignored_and_the_version_stays() {
+        let (_dir, store) = store("store-forward");
+        let newer = br#"{"version":1,"entries":[{"id":"a","kind":{"type":"text","text":"x"},"created_at":1,"pinned":false,"source_app":null,"rich":{"rtf":"a.rtf","future":"y"},"future":1}]}"#;
+        fs::create_dir_all(store.dir()).unwrap();
+        fs::write(store.history_path(), newer).unwrap();
+        let entries = store.load().unwrap();
+        assert_eq!(
+            entries[0].rich.as_ref().unwrap().rtf.as_deref(),
+            Some("a.rtf")
+        );
+    }
+
+    #[test]
+    fn load_deletes_formatting_files_no_entry_owns() {
+        let (_dir, store) = store("store-rich-orphans");
+        let kept = rich("a", true, false);
+        store.write_rich("a.rtf", b"x").unwrap();
+        store.write_rich("gone.rtf", b"x").unwrap();
+        store.write_rich("gone.html", b"x").unwrap();
+        store.write_image("img.png", b"png").unwrap();
+        store.save(&[kept, image("img", "h")]).unwrap();
+        store.load().unwrap();
+        assert_eq!(names_in(&store.dir().join("rich")), ["a.rtf"]);
+        assert_eq!(names_in(&store.dir().join("images")), ["img.png"]);
+    }
+
+    #[test]
+    fn owned_file_names_never_leave_their_folder() {
+        let (_dir, store) = store("store-names");
+        for bad in ["", "../x.rtf", "a/b.rtf", "..", ".hidden", "a\\b.rtf"] {
+            assert_eq!(store.rich_path(bad), None, "{bad}");
+            assert!(store.write_rich(bad, b"x").is_err(), "{bad}");
+        }
+        assert_eq!(
+            store.rich_path("img.png"),
+            None,
+            "an image is not formatting"
+        );
+        assert!(store.rich_path("a.rtf").unwrap().ends_with("rich/a.rtf"));
+        store.delete_files(&["../history.json".into()]);
+        store.save(&[]).unwrap();
+        store.delete_files(&["../history.json".into()]);
+        assert!(store.has_history_file());
     }
 
     #[test]
@@ -323,7 +468,7 @@ mod tests {
     fn delete_images_ignores_missing_files() {
         let (_dir, store) = store("store-delete-missing");
         store.write_image("a.png", b"1").unwrap();
-        store.delete_images(&["a.png".into(), "never-existed.png".into()]);
+        store.delete_files(&["a.png".into(), "never-existed.png".into()]);
         assert_eq!(names_in(&store.images_dir()), Vec::<String>::new());
     }
 }

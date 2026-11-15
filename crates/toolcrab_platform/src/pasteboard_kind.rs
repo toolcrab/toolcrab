@@ -14,6 +14,16 @@ pub const FILE_PROMISES: [&str; 3] = [
 pub const PNG: &str = "public.png";
 pub const TIFF: &str = "public.tiff";
 pub const TEXT: &str = "public.utf8-plain-text";
+/// The formatting flavours kept next to text. RTFD and web archives are not kept.
+pub const RTF: &str = "public.rtf";
+pub const HTML: &str = "public.html";
+/// A larger formatting flavour is dropped (the entry stays plain).
+pub const MAX_RICH_BYTES: usize = 1024 * 1024;
+
+/// Whether a formatting flavour of `len` bytes is kept.
+pub fn keeps_rich(len: usize) -> bool {
+    len > 0 && len <= MAX_RICH_BYTES
+}
 
 /// What to read from a pasteboard change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +109,26 @@ mod tests {
         assert_eq!(
             read_as([TIFF, TEXT, "public.url", "public.html"]),
             ReadAs::Image
+        );
+    }
+
+    #[test]
+    fn rich_flavours_are_kept_up_to_the_limit() {
+        assert!(!keeps_rich(0), "empty");
+        assert!(keeps_rich(1));
+        assert!(keeps_rich(MAX_RICH_BYTES), "at the limit");
+        assert!(!keeps_rich(MAX_RICH_BYTES + 1), "one byte over");
+        assert_eq!(MAX_RICH_BYTES, 1_048_576);
+    }
+
+    #[test]
+    fn text_with_formatting_is_still_text() {
+        assert_eq!(read_as([TEXT, RTF, HTML]), ReadAs::Text);
+        assert_eq!(read_as([HTML, TEXT]), ReadAs::Text);
+        assert_eq!(
+            read_as([RTF]),
+            ReadAs::Nothing,
+            "formatting without plain text"
         );
     }
 

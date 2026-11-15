@@ -435,12 +435,171 @@ mod tests {
         );
     }
 
+    fn rich_copy(pasteboard: &FakePasteboard, body: &str, rtf: Option<&[u8]>, html: Option<&[u8]>) {
+        pasteboard.copy(PasteboardRead::Content {
+            content: text(body),
+            source_app: None,
+            rich: toolcrab_platform::RichText {
+                rtf: rtf.map(<[u8]>::to_vec),
+                html: html.map(<[u8]>::to_vec),
+            },
+        });
+    }
+
+    fn rich_files(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir.join("rich"))
+            .map(|dir| {
+                dir.map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    fn extensions(names: &[String]) -> Vec<&str> {
+        names
+            .iter()
+            .map(|name| name.rsplit('.').next().unwrap())
+            .collect()
+    }
+
+    fn written_rich(pasteboard: &FakePasteboard) -> toolcrab_platform::RichText {
+        match pasteboard.current() {
+            PasteboardRead::Content { rich, .. } => rich,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn each_kept_flavour_gets_its_own_file() {
+        let (mut registry, pasteboard, dir) = registry("feat-rich-flavours", true);
+        rich_copy(&pasteboard, "both", Some(b"{\\rtf1 b}"), Some(b"<b>b</b>"));
+        wait_list(&mut registry, |items| items.len() == 1);
+        assert_eq!(extensions(&rich_files(&dir)), ["html", "rtf"]);
+        rich_copy(&pasteboard, "only rtf", Some(b"{\\rtf1 r}"), None);
+        wait_list(&mut registry, |items| items.len() == 2);
+        rich_copy(&pasteboard, "only html", None, Some(b"<i>h</i>"));
+        wait_list(&mut registry, |items| items.len() == 3);
+        rich_copy(&pasteboard, "none", None, None);
+        wait_list(&mut registry, |items| items.len() == 4);
+        assert_eq!(rich_files(&dir).len(), 4, "2 + 1 + 1 + 0");
+        let items = run(&mut registry, commands::LIST, json!({})).unwrap();
+        assert_eq!(
+            items[0]["preview"], "none",
+            "lists show the plain text only"
+        );
+        assert!(!items.to_string().contains("\"rich\""), "{items}");
+    }
+
+    #[test]
+    fn copy_writes_the_formatting_back_and_plain_writes_only_the_text() {
+        let (mut registry, pasteboard, _dir, got) = with_notices("feat-rich-copy");
+        rich_copy(
+            &pasteboard,
+            "styled",
+            Some(b"{\\rtf1 s}"),
+            Some(b"<b>s</b>"),
+        );
+        notice_details(&got, 1);
+        pasteboard.copy_text("other");
+        notice_details(&got, 2);
+        wait_list(&mut registry, |items| items.len() == 2);
+
+        run(
+            &mut registry,
+            commands::COPY,
+            json!({ "entry": "2", "plain": true }),
+        )
+        .unwrap();
+        assert_eq!(
+            pasteboard.current(),
+            content(text("styled")),
+            "plain text only"
+        );
+        wait_list(&mut registry, |items| items[0]["preview"] == "styled");
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            got.lock().unwrap().len(),
+            2,
+            "no Copied for our own plain write"
+        );
+        assert_eq!(
+            wait_list(&mut registry, |_| true).len(),
+            2,
+            "no duplicate entry"
+        );
+
+        run(&mut registry, commands::COPY, json!({ "entry": "1" })).unwrap();
+        let rich = written_rich(&pasteboard);
+        assert_eq!(
+            rich.rtf.as_deref(),
+            Some(b"{\\rtf1 s}".as_slice()),
+            "the entry kept it"
+        );
+        assert_eq!(rich.html.as_deref(), Some(b"<b>s</b>".as_slice()));
+        run(
+            &mut registry,
+            commands::COPY,
+            json!({ "entry": "1", "plain": false }),
+        )
+        .unwrap();
+        assert!(!written_rich(&pasteboard).is_empty());
+        run(
+            &mut registry,
+            commands::COPY,
+            json!({ "entry": "2", "plain": true }),
+        )
+        .unwrap();
+        assert!(
+            written_rich(&pasteboard).is_empty(),
+            "plain on a plain entry: the same"
+        );
+    }
+
+    #[test]
+    fn copied_again_with_other_formatting_replaces_it_and_delete_removes_the_files() {
+        let (mut registry, pasteboard, dir) = registry("feat-rich-dedupe", true);
+        rich_copy(
+            &pasteboard,
+            "same",
+            Some(b"{\\rtf1 one}"),
+            Some(b"<b>one</b>"),
+        );
+        wait_list(&mut registry, |items| items.len() == 1);
+        assert_eq!(rich_files(&dir).len(), 2);
+        rich_copy(&pasteboard, "same", None, Some(b"<i>two</i>"));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while rich_files(&dir).len() != 1 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            extensions(&rich_files(&dir)),
+            ["html"],
+            "the newest copy's only"
+        );
+        assert_eq!(wait_list(&mut registry, |_| true).len(), 1);
+        run(&mut registry, commands::COPY, json!({ "entry": "1" })).unwrap();
+        let rich = written_rich(&pasteboard);
+        assert_eq!(
+            (rich.rtf, rich.html.as_deref()),
+            (None, Some(b"<i>two</i>".as_slice()))
+        );
+        run(&mut registry, commands::DELETE, json!({ "entry": "1" })).unwrap();
+        assert!(rich_files(&dir).is_empty());
+        rich_copy(&pasteboard, "again", Some(b"{\\rtf1 x}"), None);
+        wait_list(&mut registry, |items| items.len() == 1);
+        run(&mut registry, commands::CLEAR, json!({ "all": true })).unwrap();
+        assert!(rich_files(&dir).is_empty(), "clear removes them too");
+    }
+
     #[test]
     fn copy_older_text_moves_it_to_top_keeping_id_and_source_app() {
         let (mut registry, pasteboard, _dir) = registry("feat-copy-text", true);
         pasteboard.copy(PasteboardRead::Content {
             content: text("oldest"),
             source_app: Some("com.apple.Notes".into()),
+            rich: Default::default(),
         });
         wait_list(&mut registry, |items| items.len() == 1);
         copy_all_more(

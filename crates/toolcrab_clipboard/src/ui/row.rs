@@ -13,6 +13,8 @@ pub struct Row {
     pub pinned: bool,
     /// Relative age, e.g. `5 m`; empty when the time is unknown.
     pub age: String,
+    /// The entry has formatting (it offers "without formatting").
+    pub rich: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +50,7 @@ pub fn row(entry: &Entry, image_path: Option<PathBuf>, now: u64) -> Row {
         content,
         pinned: entry.pinned,
         age: relative_time(entry.created_at, now),
+        rich: entry.has_rich(),
     }
 }
 
@@ -167,6 +170,7 @@ mod tests {
             created_at: NOW - 90,
             pinned: true,
             source_app: None,
+            rich: None,
         }
     }
 
@@ -186,7 +190,24 @@ mod tests {
                 content: RowContent::Text("a b c".into()),
                 pinned: true,
                 age: "1 m".into(),
+                rich: false,
             }
+        );
+    }
+
+    #[test]
+    fn a_row_knows_whether_its_entry_has_formatting() {
+        let mut formatted = entry(EntryKind::Text { text: "x".into() });
+        assert!(!row(&formatted, None, NOW).rich);
+        formatted.rich = Some(crate::service::RichFiles {
+            rtf: None,
+            html: Some("a.html".into()),
+        });
+        assert!(row(&formatted, None, NOW).rich);
+        formatted.rich = Some(crate::service::RichFiles::default());
+        assert!(
+            !row(&formatted, None, NOW).rich,
+            "an empty set is no formatting"
         );
     }
 

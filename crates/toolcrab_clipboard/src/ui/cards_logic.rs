@@ -398,6 +398,7 @@ mod tests {
             created_at: 0,
             pinned,
             source_app: None,
+            rich: None,
         }
     }
 

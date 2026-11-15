@@ -28,9 +28,32 @@ pub fn row_tooltip(paste: bool) -> &'static str {
     }
 }
 
+/// The tooltip of the "without formatting" button (⇧-click and ⇧↩ do the same).
+pub fn plain_tooltip(paste: bool) -> &'static str {
+    if paste {
+        "Paste without formatting (⇧↩)"
+    } else {
+        "Copy without formatting (⇧↩)"
+    }
+}
+
+/// Only an entry that has formatting offers the "without formatting" button; for the others a
+/// plain choose would be the normal one.
+pub fn shows_plain_button(has_rich: bool) -> bool {
+    has_rich
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plain_button_shows_only_with_formatting_and_names_the_shift_key() {
+        assert!(shows_plain_button(true));
+        assert!(!shows_plain_button(false));
+        assert_eq!(plain_tooltip(true), "Paste without formatting (⇧↩)");
+        assert_eq!(plain_tooltip(false), "Copy without formatting (⇧↩)");
+    }
 
     #[test]
     fn effective_paste_needs_both_the_setting_and_the_permission() {

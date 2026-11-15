@@ -7,7 +7,7 @@ mod search;
 mod secrets;
 mod store;
 
-pub use history::{Entry, EntryKind, MAX_UNPINNED};
+pub use history::{Entry, EntryKind, MAX_UNPINNED, RichFiles};
 pub use search::matches;
 
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use toolcrab_core::notice::{Glyph, Notice, Notifier};
-use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead};
+use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
 use history::History;
 use store::Store;
@@ -155,6 +155,23 @@ impl ClipboardService {
         self.store.image_path(file)
     }
 
+    /// The stored formatting of `entry` (a flavour whose file cannot be read is left out).
+    pub fn rich_text(&self, entry: &Entry) -> RichText {
+        let Some(rich) = &entry.rich else {
+            return RichText::default();
+        };
+        let read = |name: &Option<String>| {
+            let path = self.store.rich_path(name.as_deref()?)?;
+            std::fs::read(&path)
+                .map_err(|error| eprintln!("toolcrab: cannot read {}: {error}", path.display()))
+                .ok()
+        };
+        RichText {
+            rtf: read(&rich.rtf),
+            html: read(&rich.html),
+        }
+    }
+
     /// Pins or unpins an entry and saves. False when there is no entry with `id`.
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<bool> {
         let changed =
@@ -185,7 +202,7 @@ impl ClipboardService {
             let Some((result, orphans)) = apply(&mut history) else {
                 return Ok(None);
             };
-            self.store.delete_images(&orphans);
+            self.store.delete_files(&orphans);
             save(&self.shared, &self.store, &history)?;
             result
         };
@@ -255,7 +272,7 @@ impl Worker {
             }
             last_count = count;
             let own = self.shared.is_own_write(count);
-            match self.record() {
+            match self.record(own) {
                 Ok(Some(kind)) => {
                     self.shared.notify();
                     if !own {
@@ -269,11 +286,13 @@ impl Worker {
     }
 
     /// Reads the pasteboard and stores the copy if it passes the limits and the secrets
-    /// filter. The kind of the stored copy when the history changed.
-    fn record(&self) -> Result<Option<EntryKind>> {
+    /// filter. The kind of the stored copy when the history changed. `own`: Toolcrab wrote
+    /// it (choosing an entry), so an existing entry keeps its formatting.
+    fn record(&self, own: bool) -> Result<Option<EntryKind>> {
         let PasteboardRead::Content {
             content,
             source_app,
+            rich,
         } = self.pasteboard.read()?
         else {
             return Ok(None);
@@ -285,18 +304,55 @@ impl Worker {
         if let (Some(file), PasteboardContent::Image(png)) = (kind.image_file(), &content) {
             self.store.write_image(file, png)?;
         }
+        let rich = if own {
+            None
+        } else {
+            self.store_rich(&kind, &rich)
+        };
         let entry = Entry {
             id,
             kind: kind.clone(),
             created_at: unix_now(),
             pinned: false,
             source_app,
+            rich,
         };
         let mut history = lock(&self.shared.history);
-        let orphans = history.add(entry);
-        self.store.delete_images(&orphans);
+        let orphans = if own {
+            history.add_own(entry)
+        } else {
+            history.add(entry)
+        };
+        self.store.delete_files(&orphans);
         save(&self.shared, &self.store, &history)?;
         Ok(Some(kind))
+    }
+}
+
+impl Worker {
+    /// Writes the formatting of a text or link copy to `rich/`; a flavour that cannot be
+    /// written is dropped (the entry stays plain rather than being lost).
+    fn store_rich(&self, kind: &EntryKind, rich: &RichText) -> Option<RichFiles> {
+        if !matches!(kind, EntryKind::Text { .. } | EntryKind::Link { .. }) || rich.is_empty() {
+            return None;
+        }
+        let stem = uuid::Uuid::new_v4().to_string();
+        let write = |bytes: &Option<Vec<u8>>, extension: &str| {
+            let bytes = bytes.as_ref()?;
+            let name = format!("{stem}.{extension}");
+            match self.store.write_rich(&name, bytes) {
+                Ok(()) => Some(name),
+                Err(error) => {
+                    eprintln!("toolcrab: clipboard formatting not kept: {error:#}");
+                    None
+                }
+            }
+        };
+        let files = RichFiles {
+            rtf: write(&rich.rtf, "rtf"),
+            html: write(&rich.html, "html"),
+        };
+        (files != RichFiles::default()).then_some(files)
     }
 }
 
@@ -406,6 +462,7 @@ mod tests {
         pasteboard.copy(PasteboardRead::Content {
             content: PasteboardContent::Text("hello".into()),
             source_app: Some("com.apple.Notes".into()),
+            rich: Default::default(),
         });
         let entries = wait_for(&service, |e| !e.is_empty());
         assert_eq!(texts(&entries), ["hello"]);

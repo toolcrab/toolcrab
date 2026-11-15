@@ -642,6 +642,19 @@ mod tests {
         );
         assert!(get["inputSchema"].get("x-positional").is_none());
         assert_eq!(get["inputSchema"]["type"], "object");
+        let copy = tools
+            .iter()
+            .find(|tool| tool["name"] == "clipboard_copy")
+            .unwrap();
+        assert_eq!(
+            copy["inputSchema"]["properties"]["plain"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            copy["inputSchema"]["required"],
+            json!(["entry"]),
+            "plain is optional"
+        );
     }
 
     #[test]

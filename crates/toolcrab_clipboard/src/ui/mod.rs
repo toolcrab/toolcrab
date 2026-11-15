@@ -29,7 +29,9 @@ use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, icon_button, toke
 use crate::ClipboardHandle;
 use crate::service::{Entry, matches};
 use cards_logic::{OpenTarget, open_target, open_tooltip, target_missing};
-use paste::{PASTE_DELAY, effective_paste, row_tooltip, should_paste};
+use paste::{
+    PASTE_DELAY, effective_paste, plain_tooltip, row_tooltip, should_paste, shows_plain_button,
+};
 use row::{Row, RowContent};
 use selection::Selection;
 
@@ -44,6 +46,8 @@ actions!(
         SelectNext,
         /// Copy the selected row and close.
         CopySelected,
+        /// Copy the selected row without its formatting and close.
+        CopySelectedPlain,
         /// Delete the selected row.
         DeleteSelected,
         /// Pin or unpin the selected row.
@@ -53,15 +57,29 @@ actions!(
     ]
 );
 
-/// Copy the `n`-th visible row (1-based) and close.
+/// Copy the `n`-th visible row (1-based) and close; `plain`: without its formatting.
 #[derive(Clone, PartialEq, Eq, serde::Deserialize, gpui::Action)]
 #[action(namespace = clipboard, no_json)]
 pub struct CopyNth {
     pub n: usize,
+    #[serde(default)]
+    pub plain: bool,
 }
 
 const NUMBER_KEYS: [&str; 9] = [
     "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+];
+/// The same with ⇧: choose without formatting.
+const PLAIN_NUMBER_KEYS: [&str; 9] = [
+    "cmd-shift-1",
+    "cmd-shift-2",
+    "cmd-shift-3",
+    "cmd-shift-4",
+    "cmd-shift-5",
+    "cmd-shift-6",
+    "cmd-shift-7",
+    "cmd-shift-8",
+    "cmd-shift-9",
 ];
 
 /// Registers the section's key bindings. Call once, after `gpui_component::init`.
@@ -89,18 +107,22 @@ fn key_bindings() -> Vec<KeyBinding> {
         bindings.push(KeyBinding::new(next, SelectNext, Some(context)));
         bindings.push(KeyBinding::new("enter", CopySelected, Some(context)));
         bindings.push(KeyBinding::new(
+            "shift-enter",
+            CopySelectedPlain,
+            Some(context),
+        ));
+        bindings.push(KeyBinding::new(
             "cmd-backspace",
             DeleteSelected,
             Some(context),
         ));
         bindings.push(KeyBinding::new("cmd-p", TogglePinSelected, Some(context)));
         bindings.push(KeyBinding::new("escape", Dismiss, Some(context)));
-        for (index, keys) in NUMBER_KEYS.into_iter().enumerate() {
-            bindings.push(KeyBinding::new(
-                keys,
-                CopyNth { n: index + 1 },
-                Some(context),
-            ));
+        for (plain, keys) in [(false, NUMBER_KEYS), (true, PLAIN_NUMBER_KEYS)] {
+            for (index, keys) in keys.into_iter().enumerate() {
+                let n = index + 1;
+                bindings.push(KeyBinding::new(keys, CopyNth { n, plain }, Some(context)));
+            }
         }
     }
     bindings
@@ -326,22 +348,30 @@ impl ClipboardSection {
     }
 
     fn copy_selected(&mut self, _: &CopySelected, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_selected(false, window, cx);
+    }
+
+    fn copy_selected_plain(
+        &mut self,
+        _: &CopySelectedPlain,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_selected(true, window, cx);
+    }
+
+    fn choose_selected(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.selected(cx) {
-            choose(
-                &self.model,
-                &self.dispatch,
-                &self.close,
-                &entry.id,
-                window,
-                cx,
-            );
+            let choice = Choice::new(&entry.id, plain);
+            choose(&self.model, &self.dispatch, &self.close, choice, window, cx);
         }
     }
 
     fn copy_nth(&mut self, action: &CopyNth, window: &mut Window, cx: &mut Context<Self>) {
         let visible = self.visible(cx);
         if let Some(id) = selection::nth(&ids(&visible), action.n) {
-            choose(&self.model, &self.dispatch, &self.close, id, window, cx);
+            let choice = Choice::new(id, action.plain);
+            choose(&self.model, &self.dispatch, &self.close, choice, window, cx);
         }
     }
 
@@ -395,11 +425,32 @@ fn open_entry(target: &OpenTarget) {
     }
 }
 
+/// Which entry to choose, and whether without its formatting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Choice<'a> {
+    pub id: &'a str,
+    pub plain: bool,
+}
+
+impl<'a> Choice<'a> {
+    pub fn new(id: &'a str, plain: bool) -> Self {
+        Self { id, plain }
+    }
+
+    /// The `clipboard.copy` command for this choice.
+    pub fn command(&self) -> Command {
+        Command::new(
+            crate::COPY,
+            json!({ "entry": self.id, "plain": self.plain }),
+        )
+    }
+}
+
 fn choose(
     model: &Entity<ClipboardModel>,
     dispatch: &Dispatch,
     close: &CloseSection,
-    id: &str,
+    choice: Choice<'_>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -408,7 +459,7 @@ fn choose(
     let before = pasteboard
         .as_ref()
         .map(|pasteboard| pasteboard.change_count());
-    if !dispatch(command(crate::COPY, id), cx) {
+    if !dispatch(choice.command(), cx) {
         return;
     }
     close(window, cx);
@@ -517,6 +568,7 @@ impl Render for ClipboardSection {
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::copy_selected))
+            .on_action(cx.listener(Self::copy_selected_plain))
             .on_action(cx.listener(Self::copy_nth))
             .on_action(cx.listener(Self::delete_selected))
             .on_action(cx.listener(Self::toggle_pin_selected))
@@ -615,8 +667,9 @@ impl ClipboardSection {
             .when(selected, |this| this.bg(selected_bg))
             .hover(move |style| style.bg(hover))
             .tooltip(move |window, cx| Tooltip::new(row_tooltip(paste)).build(window, cx))
-            .on_click(move |_, window, cx| {
-                choose(&model, &copy, &close, &id, window, cx);
+            .on_click(move |event, window, cx| {
+                let choice = Choice::new(&id, event.modifiers().shift);
+                choose(&model, &copy, &close, choice, window, cx);
             })
             .child(
                 div()
@@ -653,6 +706,24 @@ impl ClipboardSection {
                         pin(command(pin_command, &pin_id), cx);
                     }),
                 ),
+            )
+            .child(
+                quiet(group.clone(), selected).children(shows_plain_button(row.rich).then(|| {
+                    let model = self.model.clone();
+                    let copy = self.dispatch.clone();
+                    let close = self.close.clone();
+                    let plain_id = row.id.clone();
+                    icon_button(
+                        SharedString::from(format!("plain-{plain_id}")),
+                        Lucide::RemoveFormatting,
+                        plain_tooltip(paste),
+                    )
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let choice = Choice::new(&plain_id, true);
+                        choose(&model, &copy, &close, choice, window, cx);
+                    })
+                })),
             )
             .child(quiet(group.clone(), selected).children(open.map(|target| {
                 let missing = target_missing(&target, |path| path.exists());
@@ -732,8 +803,10 @@ mod tests {
             ("escape", Dismiss.name()),
             ("cmd-backspace", DeleteSelected.name()),
             ("cmd-p", TogglePinSelected.name()),
-            ("cmd-1", CopyNth { n: 1 }.name()),
-            ("cmd-9", CopyNth { n: 9 }.name()),
+            ("shift-enter", CopySelectedPlain.name()),
+            ("cmd-1", CopyNth { n: 1, plain: false }.name()),
+            ("cmd-9", CopyNth { n: 9, plain: false }.name()),
+            ("cmd-shift-1", CopyNth { n: 1, plain: true }.name()),
         ] {
             assert_eq!(winner(keys, &in_field), action, "{keys}");
         }
@@ -760,7 +833,7 @@ mod tests {
     #[test]
     fn copy_nth_binds_the_right_number() {
         let mut bindings = key_bindings();
-        bindings.retain(|binding| binding.action().name() == CopyNth { n: 1 }.name());
+        bindings.retain(|binding| binding.action().name() == CopyNth { n: 1, plain: false }.name());
         let numbers: Vec<usize> = bindings
             .iter()
             .take(9)
@@ -776,6 +849,68 @@ mod tests {
         assert_eq!(numbers, (1..=9).collect::<Vec<_>>());
     }
 
+    /// The action `keys` triggers at `stack`, as a `CopyNth` (n, plain), if it is one.
+    fn nth_for(keys: &'static str, stack: &[&str]) -> Option<(usize, bool)> {
+        let mut bindings = key_bindings();
+        bindings.insert(
+            0,
+            KeyBinding::new(
+                "enter",
+                Enter {
+                    secondary: false,
+                    shift: true,
+                },
+                Some("Input"),
+            ),
+        );
+        let keymap = Keymap::new(bindings);
+        let stack: Vec<KeyContext> = stack
+            .iter()
+            .map(|c| KeyContext::parse(c).unwrap())
+            .collect();
+        let (found, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+        let action = found.first()?.action().boxed_clone();
+        let nth = action.as_any().downcast_ref::<CopyNth>()?;
+        Some((nth.n, nth.plain))
+    }
+
+    #[test]
+    fn shift_chooses_without_formatting_in_the_popover_and_the_cards() {
+        for stack in [
+            &["ClipboardSection", "Input"][..],
+            &["ClipboardSection"][..],
+            &["ClipboardCards", "Input"][..],
+            &["ClipboardCards"][..],
+        ] {
+            assert_eq!(nth_for("cmd-1", stack), Some((1, false)), "{stack:?}");
+            assert_eq!(nth_for("cmd-shift-1", stack), Some((1, true)), "{stack:?}");
+            assert_eq!(nth_for("cmd-shift-9", stack), Some((9, true)), "{stack:?}");
+            assert_eq!(nth_for("cmd-shift-0", stack), None, "{stack:?}");
+            assert_eq!(
+                winner("shift-enter", stack),
+                CopySelectedPlain.name(),
+                "{stack:?}"
+            );
+            assert_eq!(winner("enter", stack), CopySelected.name(), "{stack:?}");
+        }
+    }
+
+    #[test]
+    fn a_choice_asks_for_the_plain_copy_only_when_plain() {
+        let normal = Choice::new("abc", false).command();
+        assert_eq!(normal.name, crate::COPY);
+        assert_eq!(normal.args, json!({ "entry": "abc", "plain": false }));
+        assert_eq!(
+            Choice::new("abc", true).command().args,
+            json!({ "entry": "abc", "plain": true })
+        );
+        let spec = crate::commands::specs()
+            .into_iter()
+            .find(|spec| spec.name == crate::COPY)
+            .unwrap();
+        assert!(toolcrab_core::validate_args(&spec, &normal.args).is_ok());
+    }
+
     #[test]
     fn clear_is_possible_only_with_an_unpinned_entry() {
         let entry = |id: &str, pinned: bool| Entry {
@@ -784,6 +919,7 @@ mod tests {
             created_at: 0,
             pinned,
             source_app: None,
+            rich: None,
         };
         assert!(!can_clear(&[]), "nothing copied");
         assert!(

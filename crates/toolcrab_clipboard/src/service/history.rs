@@ -18,6 +18,44 @@ pub struct Entry {
     pub pinned: bool,
     /// Bundle id of the app the copy came from, when known.
     pub source_app: Option<String>,
+    /// The formatting of a text or link copy, stored as files beside the history (absent in
+    /// files written before formatting was kept, and for plain copies).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rich: Option<RichFiles>,
+}
+
+/// The file names of a copy's formatting flavours, in `<dir>/rich/`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RichFiles {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtf: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
+}
+
+impl RichFiles {
+    fn names(&self) -> impl Iterator<Item = &str> {
+        self.rtf.iter().chain(self.html.iter()).map(String::as_str)
+    }
+}
+
+impl Entry {
+    /// The files this entry owns beside the history: its image and its formatting flavours.
+    pub fn owned_files(&self) -> Vec<String> {
+        self.kind
+            .image_file()
+            .into_iter()
+            .chain(self.rich.iter().flat_map(RichFiles::names))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// True when the entry has formatting to paste.
+    pub fn has_rich(&self) -> bool {
+        self.rich
+            .as_ref()
+            .is_some_and(|rich| rich.names().next().is_some())
+    }
 }
 
 /// What was copied.
@@ -94,12 +132,23 @@ impl History {
     }
 
     /// Puts `entry` on top of its group. If the same content is already present, that entry
-    /// moves up instead, keeping its id, pin and stored data; its time is updated, and its
-    /// source app too when the new copy names one. Then drops the oldest unpinned entries
-    /// beyond `MAX_UNPINNED`.
+    /// moves up instead, keeping its id, pin and image; its time is updated, its source app
+    /// too when the new copy names one, and its formatting becomes the new copy's (also
+    /// none). Then drops the oldest unpinned entries beyond `MAX_UNPINNED`.
     ///
-    /// Returns the image file names no entry refers to any more, for the caller to delete.
+    /// Returns the files (images, formatting) no entry refers to any more, for the caller to
+    /// delete.
     pub fn add(&mut self, entry: Entry) -> Vec<String> {
+        self.insert(entry, false)
+    }
+
+    /// Like `add` for a copy Toolcrab itself wrote (choosing an entry): an existing entry
+    /// keeps its formatting, so a plain paste does not lose it. `entry` should carry none.
+    pub fn add_own(&mut self, entry: Entry) -> Vec<String> {
+        self.insert(entry, true)
+    }
+
+    fn insert(&mut self, entry: Entry, keep_rich: bool) -> Vec<String> {
         let mut orphans = Vec::new();
         let existing = self
             .entries
@@ -117,6 +166,18 @@ impl History {
                 if entry.source_app.is_some() {
                     old.source_app = entry.source_app;
                 }
+                // Formatting file names are unique per copy, so the one not kept is orphaned.
+                let dropped = if keep_rich {
+                    entry.rich
+                } else {
+                    std::mem::replace(&mut old.rich, entry.rich)
+                };
+                orphans.extend(
+                    dropped
+                        .iter()
+                        .flat_map(RichFiles::names)
+                        .map(str::to_string),
+                );
                 self.entries.insert(0, old);
             }
             None => self.entries.insert(0, entry),
@@ -133,37 +194,29 @@ impl History {
         Some(self.trim())
     }
 
-    /// Removes the entry with `id`. Returns its image file (if any) as orphan, or `None` when
+    /// Removes the entry with `id`. Returns its files (image, formatting) as orphans, or `None` when
     /// there is no such entry.
     pub fn delete(&mut self, id: &str) -> Option<Vec<String>> {
         let index = self.entries.iter().position(|entry| entry.id == id)?;
-        let removed = self.entries.remove(index);
-        Some(
-            removed
-                .kind
-                .image_file()
-                .map(str::to_string)
-                .into_iter()
-                .collect(),
-        )
+        Some(self.entries.remove(index).owned_files())
     }
 
     /// Removes every unpinned entry, or every entry when `all`. Returns how many were removed
-    /// and the image files they owned.
+    /// and the files they owned.
     pub fn clear(&mut self, all: bool) -> (usize, Vec<String>) {
         let mut orphans = Vec::new();
         let before = self.entries.len();
         self.entries.retain(|entry| {
             let keep = entry.pinned && !all;
-            if !keep && let Some(file) = entry.kind.image_file() {
-                orphans.push(file.to_string());
+            if !keep {
+                orphans.extend(entry.owned_files());
             }
             keep
         });
         (before - self.entries.len(), orphans)
     }
 
-    /// Drops unpinned entries beyond the limit (oldest first) and returns their images.
+    /// Drops unpinned entries beyond the limit (oldest first) and returns their files.
     fn trim(&mut self) -> Vec<String> {
         let mut orphans = Vec::new();
         let mut unpinned = 0;
@@ -175,9 +228,7 @@ impl History {
             if unpinned <= MAX_UNPINNED {
                 return true;
             }
-            if let Some(file) = entry.kind.image_file() {
-                orphans.push(file.to_string());
-            }
+            orphans.extend(entry.owned_files());
             false
         });
         orphans
@@ -197,6 +248,7 @@ pub(crate) mod tests {
             created_at: 100,
             pinned: false,
             source_app: None,
+            rich: None,
         }
     }
 
@@ -217,6 +269,7 @@ pub(crate) mod tests {
             created_at: 100,
             pinned: false,
             source_app: None,
+            rich: None,
         }
     }
 
@@ -229,7 +282,94 @@ pub(crate) mod tests {
             created_at: 100,
             pinned: false,
             source_app: None,
+            rich: None,
         }
+    }
+
+    fn formatted(id: &str, body: &str, stem: &str, rtf: bool, html: bool) -> Entry {
+        Entry {
+            rich: Some(RichFiles {
+                rtf: rtf.then(|| format!("{stem}.rtf")),
+                html: html.then(|| format!("{stem}.html")),
+            }),
+            ..text(id, body)
+        }
+    }
+
+    #[test]
+    fn owned_files_list_the_image_and_the_formatting() {
+        assert_eq!(text("a", "x").owned_files(), Vec::<String>::new());
+        assert_eq!(image("i", "h").owned_files(), ["i.png"]);
+        assert_eq!(
+            formatted("a", "x", "s", true, true).owned_files(),
+            ["s.rtf", "s.html"]
+        );
+        assert!(formatted("a", "x", "s", false, true).has_rich());
+        assert!(
+            !formatted("a", "x", "s", false, false).has_rich(),
+            "an empty set"
+        );
+        assert!(!text("a", "x").has_rich());
+    }
+
+    #[test]
+    fn the_same_text_again_takes_the_newest_formatting_and_orphans_the_old() {
+        let mut history = History::default();
+        history.add(formatted("a", "same", "one", true, true));
+        history.add(text("b", "other"));
+        let orphans = history.add(formatted("c", "  same ", "two", false, true));
+        assert_eq!(orphans, ["one.rtf", "one.html"]);
+        let top = &history.entries()[0];
+        assert_eq!(top.id, "a", "one entry, moved to the top");
+        assert_eq!(top.owned_files(), ["two.html"]);
+        let orphans = history.add(text("d", "same"));
+        assert_eq!(orphans, ["two.html"], "a plain copy makes it plain");
+        assert_eq!(history.entries()[0].rich, None);
+        assert_eq!(history.entries().len(), 2);
+    }
+
+    #[test]
+    fn our_own_copy_keeps_the_formatting() {
+        let mut history = History::default();
+        history.add(formatted("a", "same", "one", true, true));
+        history.add(text("b", "other"));
+        assert_eq!(history.add_own(text("c", "same")), Vec::<String>::new());
+        let top = &history.entries()[0];
+        assert_eq!(
+            (top.id.as_str(), top.owned_files()),
+            ("a", vec!["one.rtf".to_string(), "one.html".to_string()])
+        );
+        let orphans = history.add_own(formatted("d", "same", "stray", true, false));
+        assert_eq!(
+            orphans,
+            ["stray.rtf"],
+            "formatting that came with it is not kept"
+        );
+        let orphans = history.add_own(text("e", "new text"));
+        assert!(orphans.is_empty());
+        assert_eq!(history.entries()[0].id, "e", "a new text is added as usual");
+    }
+
+    #[test]
+    fn delete_clear_and_the_limit_hand_back_the_formatting_files() {
+        let mut history = History::default();
+        history.add(formatted("a", "x", "a", true, true));
+        assert_eq!(history.delete("a").unwrap(), ["a.rtf", "a.html"]);
+        history.add(formatted("p", "pinned", "p", true, false));
+        history.set_pinned("p", true);
+        history.add(formatted("u", "unpinned", "u", false, true));
+        assert_eq!(history.clear(false), (1, vec!["u.html".to_string()]));
+        assert_eq!(history.clear(true), (1, vec!["p.rtf".to_string()]));
+        history.add(formatted("old", "oldest", "old", true, false));
+        let mut orphans = Vec::new();
+        for i in 0..MAX_UNPINNED {
+            orphans.extend(history.add(text(&format!("n{i}"), &format!("new {i}"))));
+        }
+        assert_eq!(
+            orphans,
+            ["old.rtf"],
+            "at the limit + 1 the oldest goes with its files"
+        );
     }
 
     fn ids(history: &History) -> Vec<String> {
