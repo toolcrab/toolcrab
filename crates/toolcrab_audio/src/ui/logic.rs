@@ -106,6 +106,20 @@ pub fn mute_all_button(output_muted: Option<bool>) -> (&'static str, bool, bool)
     }
 }
 
+pub const MIC_MUTE_TOOLTIP: &str = "Mute the microphone";
+pub const MIC_UNMUTE_TOOLTIP: &str = "Unmute the microphone";
+pub const NO_MIC_CONTROL_TOOLTIP: &str = "This input device has no mute control";
+
+/// How the microphone button looks: (tooltip, muted look, disabled). `None` = the input device
+/// has no mute control.
+pub fn mic_button(input_muted: Option<bool>) -> (&'static str, bool, bool) {
+    match input_muted {
+        Some(true) => (MIC_UNMUTE_TOOLTIP, true, false),
+        Some(false) => (MIC_MUTE_TOOLTIP, false, false),
+        None => (NO_MIC_CONTROL_TOOLTIP, false, true),
+    }
+}
+
 pub const SORT_ON_TOOLTIP: &str = "Playing apps first: on";
 pub const SORT_OFF_TOOLTIP: &str = "Playing apps first: off";
 
@@ -652,6 +666,22 @@ mod tests {
         assert_eq!(
             mute_all_button(None),
             ("This output device has no mute control", false, true)
+        );
+    }
+
+    #[test]
+    fn mic_button_for_on_off_and_no_mute_control() {
+        assert_eq!(
+            mic_button(Some(false)),
+            ("Mute the microphone", false, false)
+        );
+        assert_eq!(
+            mic_button(Some(true)),
+            ("Unmute the microphone", true, false)
+        );
+        assert_eq!(
+            mic_button(None),
+            ("This input device has no mute control", false, true)
         );
     }
 

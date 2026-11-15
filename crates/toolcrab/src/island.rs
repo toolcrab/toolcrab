@@ -10,7 +10,7 @@ use toolcrab_island::{ID, IslandSettings, default_enabled, shown_sections, toggl
 use toolcrab_ui::Presentation;
 
 use crate::settings_window::SettingsPage;
-use crate::{Features, popover, settings, settings_window};
+use crate::{Features, popover, quick, settings, settings_window};
 
 /// The open island window, if the feature runs.
 struct IslandUi(Option<Island>);
@@ -71,6 +71,13 @@ pub fn sync(cx: &mut App) {
                     island.set_close_on_leave(settings.close_on_leave, settings.close_delay(), cx);
                     // Only one of popover and island shows: hover waits while the popover is
                     // open, and an island that opens (click, hotkey) closes the popover.
+                    island.set_quick_builder(
+                        Rc::new(|cx| {
+                            let ids = quick::shown(quick::Place::Island, cx);
+                            quick::build(&ids, cx)
+                        }),
+                        cx,
+                    );
                     island.set_popover_hooks(
                         Rc::new(|cx| !popover::is_open(cx)),
                         Rc::new(|cx| cx.defer(popover::close)),
@@ -87,6 +94,14 @@ pub fn sync(cx: &mut App) {
             }
         }
         _ => {}
+    }
+}
+
+/// Rebuilds an open island (what it shows changed in the settings).
+pub fn reload(cx: &mut App) {
+    if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
+        let island = island.clone();
+        island.reload(cx);
     }
 }
 

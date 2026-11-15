@@ -19,10 +19,10 @@ use objc2_core_audio::{
     AudioObjectAddPropertyListener, AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize,
     AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertySelector,
     AudioObjectRemovePropertyListener, kAudioDevicePropertyDeviceUID,
-    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyProcessObjectList,
-    kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
-    kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
+    kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyTranslatePIDToProcessObject,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
+    kAudioProcessPropertyBundleID, kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
 };
 use objc2_core_foundation::{CFRetained, CFString};
 
@@ -49,7 +49,11 @@ impl AudioSource for MacAudioSource {
     }
 
     fn set_output_mute(&self, muted: bool) -> Result<()> {
-        super::mute::set_output_mute(muted)
+        super::mute::set_mute(super::mute::Side::Output, muted)
+    }
+
+    fn set_input_mute(&self, muted: bool) -> Result<()> {
+        super::mute::set_mute(super::mute::Side::Input, muted)
     }
 
     fn watch(&self, on_update: OnAudioUpdate) -> Result<Box<dyn AudioWatch>> {
@@ -99,27 +103,26 @@ fn watch_loop(
     let client = Box::into_raw(Box::new(sender)).cast::<c_void>();
     add_listener(SYSTEM, kAudioHardwarePropertyProcessObjectList, client);
     add_listener(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, client);
+    add_listener(SYSTEM, kAudioHardwarePropertyDefaultInputDevice, client);
     let mut watched: HashSet<AudioObjectID> = HashSet::new();
     // The output device whose mute we listen to; it follows the default device.
     let mut mute_device: Option<AudioObjectID> = None;
+    let mut mic_device: Option<AudioObjectID> = None;
     loop {
         let output = default_output();
         let device = output.as_ref().map(|(device, _)| *device);
-        if device != mute_device {
-            if let Some(old) = mute_device {
-                super::mute::stop_listening(old, client);
-            }
-            if let Some(new) = device {
-                super::mute::listen(new, client);
-            }
-            mute_device = device;
-        }
+        follow_mute(&mut mute_device, device, super::mute::Side::Output, client);
+        let input = default_input();
+        follow_mute(&mut mic_device, input, super::mute::Side::Input, client);
         let update = read_process_objects().and_then(|objects| {
             sync_process_listeners(&mut watched, &objects, client);
             Ok(AudioSnapshot {
                 processes: read_processes(&objects)?,
                 default_output: output.map(|(_, uid)| uid),
-                output_muted: device.and_then(super::mute::device_mute),
+                output_muted: device
+                    .and_then(|device| super::mute::device_mute(device, super::mute::Side::Output)),
+                input_muted: input
+                    .and_then(|device| super::mute::device_mute(device, super::mute::Side::Input)),
             })
         });
         on_update(update);
@@ -134,12 +137,12 @@ fn watch_loop(
     }
     remove_listener(SYSTEM, kAudioHardwarePropertyProcessObjectList, client);
     remove_listener(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, client);
+    remove_listener(SYSTEM, kAudioHardwarePropertyDefaultInputDevice, client);
     for object in watched {
         remove_listener(object, kAudioProcessPropertyIsRunningOutput, client);
     }
-    if let Some(device) = mute_device {
-        super::mute::stop_listening(device, client);
-    }
+    follow_mute(&mut mute_device, None, super::mute::Side::Output, client);
+    follow_mute(&mut mic_device, None, super::mute::Side::Input, client);
     // SAFETY: `client` came from `Box::into_raw` above and no listener refers to it any more.
     drop(unsafe { Box::from_raw(client.cast::<mpsc::Sender<()>>()) });
 }
@@ -219,6 +222,32 @@ fn check(status: i32, what: &str) -> Result<()> {
 }
 
 /// The default output device and its unique id.
+/// Moves the mute listener of `side` to `device` (the default device now) when it changed.
+fn follow_mute(
+    listened: &mut Option<AudioObjectID>,
+    device: Option<AudioObjectID>,
+    side: super::mute::Side,
+    client: *mut c_void,
+) {
+    if *listened == device {
+        return;
+    }
+    if let Some(old) = listened.take() {
+        super::mute::stop_listening(old, side, client);
+    }
+    if let Some(new) = device {
+        super::mute::listen(new, side, client);
+    }
+    *listened = device;
+}
+
+/// The default input device, if there is one.
+pub(crate) fn default_input() -> Option<AudioObjectID> {
+    read_value::<AudioObjectID>(SYSTEM, kAudioHardwarePropertyDefaultInputDevice)
+        .ok()
+        .filter(|device| *device != 0)
+}
+
 pub(crate) fn default_output() -> Option<(AudioObjectID, String)> {
     let device =
         read_value::<AudioObjectID>(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice).ok()?;

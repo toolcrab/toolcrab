@@ -29,6 +29,9 @@ pub struct AudioSnapshot {
     /// The system output mute of that device: `None` when there is no device or it has no
     /// mute control.
     pub output_muted: Option<bool>,
+    /// The mute of the default input device (the microphone): `None` when there is none or it
+    /// has no mute control.
+    pub input_muted: Option<bool>,
 }
 
 /// A regular app (one with a Dock icon), as the owner of audio processes.
@@ -68,6 +71,10 @@ pub trait AudioSource: Send {
     /// Fails when there is no device or it has no mute control. The new state arrives through
     /// `watch`. Quick, but it talks to the audio server, so not on the main thread.
     fn set_output_mute(&self, muted: bool) -> Result<()>;
+
+    /// Mutes the default input device (the microphone), as its mute control does; the new state
+    /// arrives through `watch`. Fails without a device or a mute control. Not on the main thread.
+    fn set_input_mute(&self, muted: bool) -> Result<()>;
 }
 
 /// A running volume tap. Dropping it stops the tap.

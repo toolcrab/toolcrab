@@ -135,6 +135,20 @@ impl Render for SettingsView {
     }
 }
 
+/// One checkbox per quick-strip item for `place`; a change applies at once.
+fn quick_group(place: crate::quick::Place, title: &'static str) -> SettingGroup {
+    SettingGroup::new()
+        .title(title)
+        .items(crate::quick::ITEMS.iter().map(move |(id, label)| {
+            let id: &'static str = id;
+            let field = SettingField::checkbox(
+                move |cx| crate::quick::is_chosen(place, id, cx),
+                move |on, cx| crate::quick::set_chosen(place, id, on, cx),
+            );
+            SettingItem::new(*label, field)
+        }))
+}
+
 fn general_page() -> SettingPage {
     let theme_options = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark]
         .into_iter()
@@ -148,12 +162,17 @@ fn general_page() -> SettingPage {
             settings::update(cx, |settings| settings.theme = mode);
         },
     );
-    SettingPage::new("General").group(
-        SettingGroup::new().item(
-            SettingItem::new("Theme", theme_field)
-                .description("Light, dark, or follow the macOS appearance."),
-        ),
-    )
+    SettingPage::new("General")
+        .group(quick_group(
+            crate::quick::Place::Popover,
+            "Quick strip in the menu-bar panel",
+        ))
+        .group(
+            SettingGroup::new().item(
+                SettingItem::new("Theme", theme_field)
+                    .description("Light, dark, or follow the macOS appearance."),
+            ),
+        )
 }
 
 /// One switch per feature; turning it on or off takes effect at once.
@@ -375,6 +394,10 @@ fn island_page(cx: &App) -> SettingPage {
         );
     }
     SettingPage::new("Island")
+        .group(quick_group(
+            crate::quick::Place::Island,
+            "Quick strip in the island",
+        ))
         .group(shown)
         .group(behaviour)
         .group(

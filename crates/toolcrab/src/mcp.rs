@@ -469,7 +469,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            13
+            16
         );
     }
 
@@ -621,8 +621,11 @@ mod tests {
                 "audio_set",
                 "audio_mute",
                 "audio_mute_all",
+                "audio_mic_mute",
                 "audio_status",
                 "audio_reset",
+                "awake_set",
+                "awake_status",
             ]
         );
         assert!(

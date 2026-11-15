@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
+use gpui::IntoElement;
 use gpui::prelude::*;
 use gpui::{AnyView, App, AssetSource, ElementId, SharedString, Styled, Window, px};
 use gpui_component::Icon;
@@ -73,6 +74,15 @@ pub mod tokens {
     /// Width of the soft fade that shows more cards past an edge.
     pub const EDGE_FADE: f32 = 28.0;
 
+    /// The quick strip above the tabs: item height, a toggle's width, the space between items,
+    /// and the narrowest an indicator (icon and short text) is laid out at.
+    pub const QUICK_ITEM_HEIGHT: f32 = 26.0;
+    pub const QUICK_TOGGLE_WIDTH: f32 = 26.0;
+    pub const QUICK_GAP: f32 = 6.0;
+    pub const QUICK_INDICATOR_MIN_WIDTH: f32 = 64.0;
+    /// Width of one character of an indicator's text, for laying it out before it is drawn.
+    pub const QUICK_CHAR_WIDTH: f32 = 7.0;
+
     /// Settings window size and sidebar width.
     pub const SETTINGS_WIDTH: f32 = 560.0;
     pub const SETTINGS_HEIGHT: f32 = 420.0;
@@ -130,6 +140,105 @@ pub enum Presentation {
     Island,
 }
 
+/// One item of the quick strip, offered by a feature's `ui` module: a toggle button (icon,
+/// active state, tooltip) or a small read-only indicator (icon and short text, such as
+/// "GPU 37 %"). The strip shows the items the user chose, above the tabs, whatever tab is open.
+pub struct QuickItem {
+    /// Stable id used in `[popover] quick` and `[island] quick`, e.g. `"audio.output_mute"`.
+    pub id: &'static str,
+    /// Shown in Settings next to its checkbox.
+    pub title: &'static str,
+    pub view: AnyView,
+    /// The width the item takes in the strip, for laying out its rows before drawing.
+    pub width: f32,
+}
+
+/// The width of an indicator showing `text` (icon, text, padding), at least
+/// `QUICK_INDICATOR_MIN_WIDTH`.
+pub fn indicator_width(text: &str) -> f32 {
+    let text = text.chars().count() as f32 * tokens::QUICK_CHAR_WIDTH;
+    (tokens::ICON_BUTTON + text + 2.0 * tokens::QUICK_GAP).max(tokens::QUICK_INDICATOR_MIN_WIDTH)
+}
+
+/// How many rows items `widths` wide take in a strip `available` wide (they wrap).
+pub fn quick_rows(widths: &[f32], available: f32) -> usize {
+    let mut rows = 0;
+    let mut used = 0.0;
+    for &width in widths {
+        if rows == 0 || used + tokens::QUICK_GAP + width > available {
+            rows += 1;
+            used = width;
+        } else {
+            used += tokens::QUICK_GAP + width;
+        }
+    }
+    rows
+}
+
+/// The strip's height with the gap below it: none at all without items.
+pub fn quick_strip_height(widths: &[f32], available: f32) -> f32 {
+    match quick_rows(widths, available) {
+        0 => 0.0,
+        rows => {
+            rows as f32 * tokens::QUICK_ITEM_HEIGHT
+                + (rows - 1) as f32 * tokens::QUICK_GAP
+                + tokens::GAP
+        }
+    }
+}
+
+/// The strip itself (items wrap to further rows); `None` without items, so no empty row.
+pub fn quick_strip(items: &[QuickItem]) -> Option<gpui::Div> {
+    if items.is_empty() {
+        return None;
+    }
+    Some(
+        h_flex()
+            .flex_wrap()
+            .flex_none()
+            .gap(px(tokens::QUICK_GAP))
+            .children(items.iter().map(|item| {
+                gpui::div()
+                    .h(px(tokens::QUICK_ITEM_HEIGHT))
+                    .w(px(item.width))
+                    .flex_none()
+                    .child(item.view.clone())
+            })),
+    )
+}
+
+/// A toggle button for the quick strip: highlighted while `active`, red when `danger` (a
+/// muted microphone), reachable with Tab.
+pub fn quick_toggle(
+    id: impl Into<ElementId>,
+    icon: impl Into<Icon>,
+    active: bool,
+    danger: bool,
+    tooltip: impl Into<SharedString>,
+) -> Button {
+    let button = Button::new(id)
+        .icon(icon)
+        .ghost()
+        .small()
+        .size(px(tokens::QUICK_TOGGLE_WIDTH))
+        .selected(active)
+        .tab_stop(true)
+        .tooltip(tooltip);
+    if danger { button.danger() } else { button }
+}
+
+/// A read-only indicator for the quick strip: an icon and a short text.
+pub fn quick_indicator(icon: impl Into<Icon>, text: impl Into<SharedString>) -> impl IntoElement {
+    h_flex()
+        .h(px(tokens::QUICK_ITEM_HEIGHT))
+        .px(px(tokens::QUICK_GAP))
+        .gap_1()
+        .items_center()
+        .text_size(px(tokens::TEXT_SMALL))
+        .child(icon.into())
+        .child(text.into())
+}
+
 /// Called with the index of the tab the user picked.
 pub type SelectTab = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -176,7 +285,10 @@ gpui_kit_assets::icon_assets!(
         VolumeX,
         RotateCcw,
         ExternalLink,
-        ArrowDownWideNarrow
+        ArrowDownWideNarrow,
+        Mic,
+        MicOff,
+        Coffee
     ]
 );
 
@@ -230,10 +342,61 @@ mod tests {
             Lucide::RotateCcw,
             Lucide::ExternalLink,
             Lucide::ArrowDownWideNarrow,
+            Lucide::Mic,
+            Lucide::MicOff,
+            Lucide::Coffee,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");
         }
+    }
+
+    #[test]
+    fn the_strip_has_no_height_without_items() {
+        assert_eq!(quick_rows(&[], 300.0), 0);
+        assert_eq!(
+            quick_strip_height(&[], 300.0),
+            0.0,
+            "no empty row, no padding"
+        );
+    }
+
+    #[test]
+    fn items_wrap_to_a_new_row_exactly_when_they_do_not_fit() {
+        let t = tokens::QUICK_TOGGLE_WIDTH;
+        let g = tokens::QUICK_GAP;
+        let exact = 3.0 * t + 2.0 * g;
+        assert_eq!(quick_rows(&[t, t, t], exact), 1, "exactly fits");
+        assert_eq!(quick_rows(&[t, t, t], exact - 1.0), 2, "one point short");
+        assert_eq!(quick_rows(&[t; 7], 3.0 * t + 2.0 * g), 3);
+        assert_eq!(
+            quick_rows(&[500.0], 100.0),
+            1,
+            "a too-wide item still takes one row"
+        );
+        assert_eq!(
+            quick_strip_height(&[t, t, t], exact - 1.0),
+            2.0 * tokens::QUICK_ITEM_HEIGHT + g + tokens::GAP
+        );
+        assert_eq!(
+            quick_strip_height(&[t], 300.0),
+            tokens::QUICK_ITEM_HEIGHT + tokens::GAP
+        );
+    }
+
+    /// The indicator shape: a later feature only supplies its text, e.g. "GPU 37 %".
+    #[test]
+    fn an_indicator_is_as_wide_as_its_text_but_never_narrower_than_the_minimum() {
+        assert_eq!(indicator_width(""), tokens::QUICK_INDICATOR_MIN_WIDTH);
+        let text = "GPU 37 % used by apps";
+        let wide = indicator_width(text);
+        assert_eq!(
+            wide,
+            tokens::ICON_BUTTON
+                + text.chars().count() as f32 * tokens::QUICK_CHAR_WIDTH
+                + 2.0 * tokens::QUICK_GAP
+        );
+        assert!(indicator_width("GPU 37 %") >= tokens::QUICK_INDICATOR_MIN_WIDTH);
     }
 
     #[test]

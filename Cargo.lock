@@ -6257,6 +6257,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toolcrab_audio",
+ "toolcrab_awake",
  "toolcrab_clipboard",
  "toolcrab_core",
  "toolcrab_ipc",
@@ -6277,6 +6278,18 @@ dependencies = [
  "serde_json",
  "toolcrab_core",
  "toolcrab_platform",
+ "toolcrab_ui",
+]
+
+[[package]]
+name = "toolcrab_awake"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui-component",
+ "gpui-pre",
+ "serde_json",
+ "toolcrab_core",
  "toolcrab_ui",
 ]
 

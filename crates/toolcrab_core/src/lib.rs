@@ -2,6 +2,7 @@
 //! starts, stops and dispatches commands to features, the app `Settings` and a safe file write.
 //! Knows nothing about UI or the OS.
 
+pub mod choice;
 mod commands;
 mod files;
 mod settings;

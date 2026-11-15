@@ -89,7 +89,9 @@ enum Message {
         reply: Option<mpsc::Sender<Result<(), String>>>,
     },
     /// Set the system output mute; `reply` gets the outcome.
-    SetOutputMute {
+    SetMute {
+        /// The microphone (default input) instead of the output.
+        input: bool,
         muted: bool,
         reply: Option<mpsc::Sender<Result<(), String>>>,
     },
@@ -110,6 +112,8 @@ pub struct Shared {
     metering_until: Mutex<Option<Instant>>,
     /// The system output mute from the last snapshot (`None`: no mute control or not running).
     output_muted: Mutex<Option<bool>>,
+    /// The microphone mute from the last snapshot (`None`: no mute control or not running).
+    input_muted: Mutex<Option<bool>>,
     /// The last shown level of each metered app and when it was computed.
     levels: Mutex<BTreeMap<String, (f32, Instant)>>,
     errors: Mutex<BTreeMap<String, TapError>>,
@@ -197,17 +201,43 @@ impl Shared {
     /// audio server; with `Apply::Async` it returns at once and the state arrives with the next
     /// update. Returns the state asked for.
     pub fn mute_all(&self, muted: Option<bool>, apply: Apply) -> Result<bool, String> {
+        self.set_mute(false, muted, apply)
+    }
+
+    /// The microphone mute (the default input device's own mute control): `None` when the
+    /// input device has none (or the service is not running).
+    pub fn input_muted(&self) -> Option<bool> {
+        *lock(&self.input_muted)
+    }
+
+    /// Mutes (or unmutes) the microphone through the default input device's mute control;
+    /// `None` toggles. Like `mute_all`, for the input. A device without a mute control is
+    /// reported, not emulated.
+    pub fn mic_mute(&self, muted: Option<bool>, apply: Apply) -> Result<bool, String> {
+        self.set_mute(true, muted, apply)
+    }
+
+    fn set_mute(&self, input: bool, muted: Option<bool>, apply: Apply) -> Result<bool, String> {
         let Some(control) = lock(&self.control).clone() else {
             return Err("per-app audio is not running".into());
         };
-        let Some(current) = self.output_muted() else {
-            return Err("this output device has no mute control".into());
+        let (current, device) = if input {
+            (self.input_muted(), "input")
+        } else {
+            (self.output_muted(), "output")
+        };
+        let Some(current) = current else {
+            return Err(format!("this {device} device has no mute control"));
         };
         let muted = muted.unwrap_or(!current);
         let (reply, answer) = mpsc::channel();
         let reply = (apply == Apply::Wait).then_some(reply);
         if control
-            .send(Message::SetOutputMute { muted, reply })
+            .send(Message::SetMute {
+                input,
+                muted,
+                reply,
+            })
             .is_err()
         {
             return Err("per-app audio stopped".into());
@@ -486,6 +516,7 @@ impl Drop for AudioService {
         lock(&self.shared.passive).clear();
         lock(&self.shared.levels).clear();
         *lock(&self.shared.output_muted) = None;
+        *lock(&self.shared.input_muted) = None;
         *lock(&self.shared.metering_until) = None;
         lock(&self.shared.errors).clear();
         lock(&self.shared.previous).clear();
@@ -566,6 +597,7 @@ impl Controller {
                         group(&snapshot.processes, self.owner.as_ref(), self.self_pid);
                     self.output = snapshot.default_output;
                     *lock(&self.shared.output_muted) = snapshot.output_muted;
+                    *lock(&self.shared.input_muted) = snapshot.input_muted;
                     self.reconcile();
                     self.shared.notify();
                 }
@@ -583,17 +615,29 @@ impl Controller {
                     }
                     self.shared.notify();
                 }
-                Message::SetOutputMute { muted, reply } => {
-                    let outcome = self
-                        .source
-                        .set_output_mute(muted)
-                        .map_err(|error| format!("{error:#}"));
+                Message::SetMute {
+                    input,
+                    muted,
+                    reply,
+                } => {
+                    let outcome = if input {
+                        self.source.set_input_mute(muted)
+                    } else {
+                        self.source.set_output_mute(muted)
+                    }
+                    .map_err(|error| format!("{error:#}"));
                     if outcome.is_ok() {
                         // Shown at once; the watcher confirms it with the next snapshot.
-                        *lock(&self.shared.output_muted) = Some(muted);
+                        let state = if input {
+                            &self.shared.input_muted
+                        } else {
+                            &self.shared.output_muted
+                        };
+                        *lock(state) = Some(muted);
                         self.shared.notify();
                     } else if let Err(error) = &outcome {
-                        eprintln!("toolcrab: cannot change the output mute: {error}");
+                        let side = if input { "microphone" } else { "output" };
+                        eprintln!("toolcrab: cannot change the {side} mute: {error}");
                     }
                     if let Some(reply) = reply {
                         let _ = reply.send(outcome);

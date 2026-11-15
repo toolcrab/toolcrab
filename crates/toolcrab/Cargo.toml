@@ -14,6 +14,7 @@ gpui.workspace = true
 gpui-component.workspace = true
 gpui_platform.workspace = true
 toolcrab_audio.workspace = true
+toolcrab_awake.workspace = true
 toolcrab_clipboard.workspace = true
 toolcrab_core.workspace = true
 toolcrab_ipc.workspace = true

@@ -61,6 +61,7 @@ pub const SET: &str = "audio.set";
 pub const MUTE: &str = "audio.mute";
 pub const RESET: &str = "audio.reset";
 pub const MUTE_ALL: &str = "audio.mute_all";
+pub const MIC_MUTE: &str = "audio.mic_mute";
 pub const STATUS: &str = "audio.status";
 
 /// The `Feature` that runs an `AudioService` while enabled. Constructing it starts nothing.
@@ -144,6 +145,17 @@ impl AudioHandle {
     /// The same path `audio.mute_all` uses.
     pub fn mute_all(&self, muted: Option<bool>) -> Result<bool, String> {
         self.shared.mute_all(muted, Apply::Async)
+    }
+
+    /// The microphone mute (`None`: the input device has no mute control, or not running).
+    pub fn input_muted(&self) -> Option<bool> {
+        self.shared.input_muted()
+    }
+
+    /// Mutes or unmutes the microphone without waiting; `None` toggles. The same path
+    /// `audio.mic_mute` uses.
+    pub fn mic_mute(&self, muted: Option<bool>) -> Result<bool, String> {
+        self.shared.mic_mute(muted, Apply::Async)
     }
 
     /// True while at least one app's volume is being changed (a tap runs).
@@ -256,9 +268,22 @@ impl Feature for AudioFeature {
                 }),
             },
             CommandSpec {
+                name: MIC_MUTE.into(),
+                description: "Mute or unmute the microphone: the mute control of the current input device. Without \
+                              `muted` it toggles. Fails when the device has no mute control. Records nothing."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "muted": { "type": "boolean", "description": "True (on) to mute, false (off) to unmute; omit to toggle." },
+                    },
+                    "x-positional": ["muted"],
+                }),
+            },
+            CommandSpec {
                 name: STATUS.into(),
-                description: "The system audio state: `output_muted` = the output device is muted (null when it has \
-                              no mute control)."
+                description: "The system audio state: `output_muted` = the output device is muted, `input_muted` = \
+                              the microphone is muted (null when the device has no mute control)."
                     .into(),
                 params: json!({ "type": "object", "properties": {} }),
             },
@@ -312,7 +337,15 @@ impl Feature for AudioFeature {
                 if self.service.is_none() {
                     bail!("per-app audio is not running");
                 }
-                Ok(json!({ "output_muted": self.shared.output_muted() }))
+                Ok(json!({
+                    "output_muted": self.shared.output_muted(),
+                    "input_muted": self.shared.input_muted(),
+                }))
+            }
+            MIC_MUTE => {
+                let muted = command.args["muted"].as_bool();
+                let muted = self.shared.mic_mute(muted, Apply::Wait).map_err(fail)?;
+                Ok(json!({ "input_muted": muted }))
             }
             RESET => {
                 let target = command.args["app"].as_str();
@@ -394,6 +427,8 @@ pub(crate) mod tests {
         mute_fails: bool,
         /// The device's mute as the next snapshot reports it (`None`: no mute control).
         output_muted: Option<bool>,
+        input_muted: Option<bool>,
+        mic_calls: Vec<bool>,
     }
 
     /// Delivers updates synchronously and records taps.
@@ -457,11 +492,15 @@ pub(crate) mod tests {
 
     impl FakeSource {
         fn emit(&self, processes: Vec<AudioProcess>, output: Option<&str>) {
-            let output_muted = self.0.lock().unwrap().output_muted;
+            let (output_muted, input_muted) = {
+                let state = self.0.lock().unwrap();
+                (state.output_muted, state.input_muted)
+            };
             let snapshot = AudioSnapshot {
                 processes,
                 default_output: output.map(str::to_string),
                 output_muted,
+                input_muted,
             };
             let callback = {
                 let mut state = self.0.lock().unwrap();
@@ -573,6 +612,21 @@ pub(crate) mod tests {
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
             // Like the real watcher: the device reports its new state.
+            self.emit(processes, output.as_deref());
+            Ok(())
+        }
+
+        fn set_input_mute(&self, muted: bool) -> Result<()> {
+            let (processes, output) = {
+                let mut state = self.0.lock().unwrap();
+                state.mic_calls.push(muted);
+                if state.input_muted.is_none() {
+                    anyhow::bail!("this input device has no mute control");
+                }
+                state.input_muted = Some(muted);
+                let snapshot = &state.snapshot;
+                (snapshot.processes.clone(), snapshot.default_output.clone())
+            };
             self.emit(processes, output.as_deref());
             Ok(())
         }
@@ -942,6 +996,64 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mic_mute_toggles_takes_on_and_off_and_shows_in_status() {
+        let mut setup = setup("au-mic");
+        {
+            let mut state = setup.source.0.lock().unwrap();
+            state.output_muted = Some(false);
+            state.input_muted = Some(false);
+        }
+        started(&mut setup);
+        wait_until("mic state", || setup.handle.input_muted() == Some(false));
+        assert_eq!(
+            run(&mut setup.registry, MIC_MUTE, json!({})).unwrap(),
+            json!({ "input_muted": true })
+        );
+        assert_eq!(setup.handle.input_muted(), Some(true));
+        run(&mut setup.registry, MIC_MUTE, json!({ "muted": true })).unwrap();
+        assert_eq!(setup.handle.input_muted(), Some(true), "on twice stays on");
+        run(&mut setup.registry, MIC_MUTE, json!({ "muted": false })).unwrap();
+        assert_eq!(
+            run(&mut setup.registry, STATUS, json!({})).unwrap(),
+            json!({ "output_muted": false, "input_muted": false })
+        );
+        assert_eq!(
+            setup.source.0.lock().unwrap().mic_calls,
+            [true, true, false]
+        );
+        assert!(
+            setup.source.mute_calls().is_empty(),
+            "the output mute is untouched"
+        );
+        assert_eq!(setup.handle.mic_mute(None), Ok(true), "the UI path");
+        wait_until("muted by the UI", || {
+            setup.handle.input_muted() == Some(true)
+        });
+    }
+
+    #[test]
+    fn a_microphone_without_mute_control_is_reported_and_an_outside_change_arrives() {
+        let mut setup = setup("au-mic-none");
+        started(&mut setup);
+        let error = run(&mut setup.registry, MIC_MUTE, json!({})).unwrap_err();
+        assert!(
+            error.message.contains("input device has no mute control"),
+            "{}",
+            error.message
+        );
+        assert_eq!(setup.handle.input_muted(), None);
+        // A new default input with a mute control, muted from outside.
+        setup.source.0.lock().unwrap().input_muted = Some(true);
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("new input device read", || {
+            setup.handle.input_muted() == Some(true)
+        });
+        setup.registry.sync(&|_| false);
+        assert_eq!(setup.handle.input_muted(), None, "cleared on stop");
+        assert!(run(&mut setup.registry, MIC_MUTE, json!({})).is_err());
+    }
+
+    #[test]
     fn mute_all_toggles_and_takes_an_explicit_state() {
         let mut setup = with_mute("au-mute-all");
         let toggled = run(&mut setup.registry, MUTE_ALL, json!({})).unwrap();
@@ -965,7 +1077,7 @@ pub(crate) mod tests {
         assert_eq!(setup.source.mute_calls(), [true, false, false, true, true]);
         assert_eq!(
             run(&mut setup.registry, STATUS, json!({})).unwrap(),
-            json!({ "output_muted": true })
+            json!({ "output_muted": true, "input_muted": null })
         );
         assert!(setup.source.taps().is_empty(), "no app is tapped for this");
     }
@@ -986,7 +1098,7 @@ pub(crate) mod tests {
         assert_eq!(setup.handle.output_muted(), None);
         assert_eq!(
             run(&mut setup.registry, STATUS, json!({})).unwrap(),
-            json!({ "output_muted": null })
+            json!({ "output_muted": null, "input_muted": null })
         );
         let error = run(&mut setup.registry, MUTE_ALL, json!({})).unwrap_err();
         assert!(

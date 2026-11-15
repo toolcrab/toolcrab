@@ -269,7 +269,7 @@ pub fn paste_into_frontmost() -> Result<()> {
 /// it has no mute control. Talks to the audio server: not for the main thread.
 pub fn output_mute() -> Option<bool> {
     #[cfg(target_os = "macos")]
-    return macos::output_mute();
+    return macos::current_mute(macos::MuteSide::Output);
 
     #[cfg(not(target_os = "macos"))]
     None
@@ -457,6 +457,17 @@ pub fn reveal_files(paths: &[PathBuf]) -> Result<()> {
         let _ = paths;
         anyhow::bail!("revealing files is not implemented for this OS yet")
     }
+}
+
+/// The microphone mute of the default input device now; `None` when there is no input device
+/// or it has no mute control. Reads a device property only (no audio input starts, so no
+/// microphone permission). Not for the main thread.
+pub fn input_mute() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    return macos::current_mute(macos::MuteSide::Input);
+
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 /// The System Settings pane where audio capture is allowed for apps.

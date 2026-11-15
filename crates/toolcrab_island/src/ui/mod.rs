@@ -22,7 +22,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, Root, Sizable, v_flex};
 use toolcrab_platform::{PointerEvent, PointerWatch, ScreenWatch};
-use toolcrab_ui::{CloseSection, Section, tokens};
+use toolcrab_ui::{CloseSection, QuickItem, Section, quick_strip_height, tokens};
 
 use crate::service::geometry::{
     FrameState, PathStep, Rect, Screen, Shape, expanded_width, outline, paint, painted_bounds,
@@ -64,6 +64,9 @@ pub type HoverAllowed = Rc<dyn Fn(&App) -> bool>;
 
 /// Called when the island opens (the app closes its tray popover then).
 pub type OnOpen = Rc<dyn Fn(&mut App)>;
+
+/// Builds the quick-strip items chosen for the island, for one opening.
+pub type BuildQuick = Rc<dyn Fn(&mut App) -> Vec<QuickItem>>;
 
 const EMPTY_TEXT: &str = "Nothing is chosen for the island yet.";
 const CHOOSE_LABEL: &str = "Choose what the island shows…";
@@ -159,6 +162,14 @@ impl Island {
 
     /// Connects the island to the tray popover: `hover_allowed` is asked before hover may open
     /// it, and `on_open` runs whenever it opens.
+    /// Gives the island its quick strip (items above the tabs); built at every opening.
+    pub fn set_quick_builder(&self, build: BuildQuick, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, _, cx| {
+            let _ = view.update(cx, |view, _| view.build_quick = Some(build));
+        });
+    }
+
     pub fn set_popover_hooks(&self, hover_allowed: HoverAllowed, on_open: OnOpen, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
@@ -263,6 +274,9 @@ pub struct IslandView {
     open_settings: OpenSettings,
     hover_allowed: Option<HoverAllowed>,
     on_open: Option<OnOpen>,
+    build_quick: Option<BuildQuick>,
+    /// The quick strip of this opening (empty: no strip).
+    quick: Vec<QuickItem>,
     /// This opening's content exists (sections, or the empty state when none are chosen).
     built: bool,
     /// The phase of the last debug dump.
@@ -328,6 +342,8 @@ impl IslandView {
             open_settings,
             hover_allowed: None,
             on_open: None,
+            build_quick: None,
+            quick: Vec::new(),
             built: false,
             dumped: None,
             content_width: Animated::at(EXPANDED_WIDTH),
@@ -535,6 +551,11 @@ impl IslandView {
             });
         });
         self.sections = (self.build_sections)(close, window, cx);
+        self.quick = self
+            .build_quick
+            .clone()
+            .map(|build| build(cx))
+            .unwrap_or_default();
         self.built = true;
         self.active = self.active.min(self.sections.len().saturating_sub(1));
         let (width, height) = (self.wanted_width(cx), self.wanted_content_height(cx));
@@ -579,8 +600,9 @@ impl IslandView {
 
     /// The tab strip (with more than one section) plus the shown section, or the empty state.
     fn wanted_content_height(&self, cx: &App) -> f32 {
+        let quick = self.quick_height(cx);
         if self.sections.is_empty() {
-            return EMPTY_HEIGHT + 2.0 * CARD_PADDING;
+            return quick + EMPTY_HEIGHT + 2.0 * CARD_PADDING;
         }
         // The shown section's own height: the island hugs its content and resizes (with the
         // size spring) on a tab switch, unlike the popover, which keeps one height for all tabs.
@@ -593,7 +615,14 @@ impl IslandView {
         } else {
             0.0
         };
-        strip + tallest + 2.0 * CARD_PADDING
+        quick + strip + tallest + 2.0 * CARD_PADDING
+    }
+
+    /// The quick strip's height with the gap below it (none without items), wrapped to the
+    /// card's inner width.
+    fn quick_height(&self, cx: &App) -> f32 {
+        let widths: Vec<f32> = self.quick.iter().map(|item| item.width).collect();
+        quick_strip_height(&widths, island_inner_width(self.wanted_width(cx)))
     }
 
     fn retarget(&mut self, phase: Phase) {
@@ -657,21 +686,28 @@ impl IslandView {
 
     /// The tab strip and the shown section, or the empty state.
     fn render_content(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let quick = toolcrab_ui::quick_strip(&self.quick);
         let Some(section) = self.sections.get(self.active) else {
             let open_settings = self.open_settings.clone();
             return v_flex()
                 .size_full()
                 .gap(px(tokens::GAP))
-                .items_center()
-                .justify_center()
-                .text_size(px(tokens::TEXT_BODY))
-                .text_color(cx.theme().muted_foreground)
-                .child(EMPTY_TEXT)
+                .children(quick)
                 .child(
-                    gpui_component::button::Button::new("island-choose")
-                        .label(CHOOSE_LABEL)
-                        .small()
-                        .on_click(move |_, _, cx| open_settings(cx)),
+                    v_flex()
+                        .flex_1()
+                        .gap(px(tokens::GAP))
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(tokens::TEXT_BODY))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(EMPTY_TEXT)
+                        .child(
+                            gpui_component::button::Button::new("island-choose")
+                                .label(CHOOSE_LABEL)
+                                .small()
+                                .on_click(move |_, _, cx| open_settings(cx)),
+                        ),
                 )
                 .into_any_element();
         };
@@ -688,6 +724,7 @@ impl IslandView {
         v_flex()
             .size_full()
             .gap(px(tokens::GAP))
+            .children(quick)
             .children(tabs)
             .child(div().flex_1().min_h_0().child(section.view.clone()))
             .into_any_element()
@@ -706,6 +743,11 @@ impl IslandView {
 
 /// Space between the content card and the section inside it.
 const CARD_PADDING: f32 = 8.0;
+
+/// The width inside the content card of an island `width` wide, where the quick strip wraps.
+fn island_inner_width(width: f32) -> f32 {
+    width - 2.0 * (CONTENT_PADDING + CARD_PADDING)
+}
 
 impl Render for IslandView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -732,6 +774,7 @@ impl Render for IslandView {
         // The views of a finished opening go (the mixer's meters stop with them).
         if self.progress.target() == 0.0 && !animating && self.built {
             self.sections.clear();
+            self.quick.clear();
             self.built = false;
         }
 
@@ -826,5 +869,30 @@ impl Render for IslandView {
             .relative()
             .child(painter)
             .children(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_quick_strip_wraps_inside_the_card_and_is_gone_without_items() {
+        let inner = island_inner_width(EXPANDED_WIDTH);
+        assert_eq!(
+            inner,
+            EXPANDED_WIDTH - 2.0 * (CONTENT_PADDING + CARD_PADDING)
+        );
+        assert_eq!(quick_strip_height(&[], inner), 0.0);
+        let one = quick_strip_height(&[tokens::QUICK_TOGGLE_WIDTH; 3], inner);
+        assert_eq!(one, tokens::QUICK_ITEM_HEIGHT + tokens::GAP);
+        let per_row = ((inner + tokens::QUICK_GAP)
+            / (tokens::QUICK_TOGGLE_WIDTH + tokens::QUICK_GAP))
+            .floor() as usize;
+        let wrapped = quick_strip_height(&vec![tokens::QUICK_TOGGLE_WIDTH; per_row + 1], inner);
+        assert_eq!(
+            wrapped,
+            2.0 * tokens::QUICK_ITEM_HEIGHT + tokens::QUICK_GAP + tokens::GAP
+        );
     }
 }

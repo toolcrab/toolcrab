@@ -30,7 +30,7 @@ mod thumbnail;
 pub(crate) use audio::MacAudioSource;
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{app_icon_png, open_file, open_url, reveal_files};
-pub(crate) use mute::output_mute;
+pub(crate) use mute::{Side as MuteSide, current_mute};
 pub(crate) use overlay::{
     focus_overlay, overlay_debug, reduce_motion, set_ignores_mouse, set_window_frame,
     top_of_screen, unfocus_overlay, watch_pointer, watch_screens,

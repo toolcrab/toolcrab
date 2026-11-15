@@ -21,7 +21,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
-use toolcrab_ui::{Lucide, Section, icon_button, tokens};
+use toolcrab_ui::{Lucide, QuickItem, Section, icon_button, tokens};
 
 use crate::service::{AudioApp, MAX_VOLUME};
 use crate::{AudioHandle, SortMode};
@@ -92,6 +92,8 @@ pub struct AudioModel {
     sort: SortMode,
     /// The system output mute (`None`: the device has no mute control).
     output_muted: Option<bool>,
+    /// The microphone mute (`None`: the input device has no mute control).
+    input_muted: Option<bool>,
     /// Saves a sort mode chosen with the mixer's button (set by the app).
     on_sort_change: Option<OnSortChange>,
 }
@@ -112,6 +114,7 @@ impl AudioModel {
             let mut model = Self {
                 apps: handle.apps(),
                 output_muted: handle.output_muted(),
+                input_muted: handle.input_muted(),
                 handle,
                 icons: HashMap::new(),
                 sort: SortMode::default(),
@@ -161,6 +164,7 @@ impl AudioModel {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.apps = self.handle.apps();
         self.output_muted = self.handle.output_muted();
+        self.input_muted = self.handle.input_muted();
         self.load_icons(cx);
         cx.notify();
     }
@@ -536,32 +540,13 @@ impl MixerSection {
     /// The header row: the sort toggle at the right.
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let mode = self.model.read(cx).sort;
-        let output_muted = self.model.read(cx).output_muted;
         let model = self.model.clone();
-        let mute_model = self.model.clone();
-        let (mute_tip, all_muted, no_control) = logic::mute_all_button(output_muted);
-        let mute_icon = if all_muted {
-            Lucide::VolumeX
-        } else {
-            Lucide::Volume2
-        };
+        // The master mute moved to the quick strip (`quick_items`); the header keeps the sort.
         h_flex()
             .h(px(tokens::ICON_BUTTON))
             .flex_none()
             .justify_end()
             .gap_1()
-            .child(
-                icon_button("mixer-mute-all", mute_icon, mute_tip)
-                    .when(all_muted, |this| this.danger())
-                    .disabled(no_control)
-                    .on_click(move |_, _, cx| {
-                        let handle = mute_model.read(cx).handle.clone();
-                        if let Err(error) = handle.mute_all(None) {
-                            eprintln!("toolcrab: {error}");
-                        }
-                        mute_model.update(cx, |model, cx| model.refresh(cx));
-                    }),
-            )
             .child(
                 icon_button(
                     "mixer-sort",
@@ -583,6 +568,89 @@ impl MixerSection {
                     }
                 }),
             )
+    }
+}
+
+pub const OUTPUT_MUTE_ID: &str = "audio.output_mute";
+pub const MIC_MUTE_ID: &str = "audio.mic_mute";
+
+/// The audio feature's quick-strip items: the master (system output) mute and the microphone
+/// mute. Each follows the model (and so outside changes, through the watcher).
+pub fn quick_items(model: Entity<AudioModel>, cx: &mut App) -> Vec<QuickItem> {
+    [
+        (OUTPUT_MUTE_ID, "Mute all sound", QuickMute::Output),
+        (MIC_MUTE_ID, "Mute the microphone", QuickMute::Microphone),
+    ]
+    .into_iter()
+    .map(|(id, title, kind)| {
+        let model = model.clone();
+        let view = cx.new(|cx| QuickMuteButton::new(model, kind, cx));
+        QuickItem {
+            id,
+            title,
+            view: view.into(),
+            width: tokens::QUICK_TOGGLE_WIDTH,
+        }
+    })
+    .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuickMute {
+    Output,
+    Microphone,
+}
+
+/// A quick-strip toggle for the output or the microphone mute.
+struct QuickMuteButton {
+    model: Entity<AudioModel>,
+    kind: QuickMute,
+    _model: Subscription,
+}
+
+impl QuickMuteButton {
+    fn new(model: Entity<AudioModel>, kind: QuickMute, cx: &mut Context<Self>) -> Self {
+        Self {
+            _model: cx.observe(&model, |_, _, cx| cx.notify()),
+            model,
+            kind,
+        }
+    }
+}
+
+impl Render for QuickMuteButton {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        let (id, icon_on, icon_off, (tooltip, muted, no_control)) = match self.kind {
+            QuickMute::Output => (
+                "quick-output-mute",
+                Lucide::VolumeX,
+                Lucide::Volume2,
+                logic::mute_all_button(model.output_muted),
+            ),
+            QuickMute::Microphone => (
+                "quick-mic-mute",
+                Lucide::MicOff,
+                Lucide::Mic,
+                logic::mic_button(model.input_muted),
+            ),
+        };
+        let icon = if muted { icon_on } else { icon_off };
+        let handle = model.handle.clone();
+        let kind = self.kind;
+        let refresh = self.model.clone();
+        toolcrab_ui::quick_toggle(id, icon, false, muted, tooltip)
+            .disabled(no_control)
+            .on_click(move |_, _, cx| {
+                let result = match kind {
+                    QuickMute::Output => handle.mute_all(None),
+                    QuickMute::Microphone => handle.mic_mute(None),
+                };
+                if let Err(error) = result {
+                    eprintln!("toolcrab: {error}");
+                }
+                refresh.update(cx, |model, cx| model.refresh(cx));
+            })
     }
 }
 

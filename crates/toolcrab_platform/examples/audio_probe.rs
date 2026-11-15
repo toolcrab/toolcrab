@@ -142,6 +142,10 @@ fn main() {
     }
     if filter == "--mute" {
         println!("output mute: {:?}", toolcrab_platform::output_mute());
+        println!(
+            "input (microphone) mute: {:?}",
+            toolcrab_platform::input_mute()
+        );
         return;
     }
     if filter == "--meter" {

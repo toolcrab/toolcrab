@@ -1,0 +1,13 @@
+[package]
+name = "toolcrab_awake"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+serde_json.workspace = true
+toolcrab_core.workspace = true
+toolcrab_ui.workspace = true

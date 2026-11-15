@@ -17,12 +17,14 @@ use gpui_component::{ActiveTheme, IconName, Root, Sizable, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
 use toolcrab_clipboard::ui::section_height;
 use toolcrab_platform::ScreenRect;
-use toolcrab_ui::{CloseSection, Presentation, Section, tokens};
+use toolcrab_ui::{CloseSection, Presentation, QuickItem, Section, quick_strip_height, tokens};
 
 use crate::settings_window::SettingsPage;
-use crate::{AudioUi, ClipboardUi, Features, settings, settings_window, theme};
+use crate::{AudioUi, ClipboardUi, Features, quick, settings, settings_window, theme};
 
 const WIDTH: f32 = tokens::PANEL_WIDTH;
+/// The width inside the padding, where the quick strip wraps.
+const CONTENT_WIDTH: f32 = WIDTH - 2.0 * tokens::PANEL_PADDING;
 /// Footer: top border, gap above the buttons, buttons.
 const FOOTER_HEIGHT: f32 = 1.0 + tokens::GAP + tokens::FOOTER_BUTTON_HEIGHT;
 /// The sections in tab order, by feature id. A section shows while its feature runs.
@@ -270,14 +272,8 @@ fn remember_section(id: &str, cx: &mut App) {
     if saved_section(cx).as_deref() == Some(id) {
         return;
     }
-    settings::update(cx, |settings| {
-        let value = PopoverSettings {
-            section: Some(id.to_string()),
-        };
-        if let Err(error) = settings.set_section("popover", &value) {
-            eprintln!("toolcrab: {error:#}");
-        }
-    });
+    // One key only: `[popover] quick` and anything else in the section stay.
+    settings::update(cx, |settings| settings.set_key("popover", "section", id));
 }
 
 /// The section's height before its view exists (a new popover starts with an empty search).
@@ -327,9 +323,11 @@ fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Resul
     let saved = saved_section(cx);
     let active = pick_section(&ids, wanted.or(saved.as_deref()));
     let heights: Vec<f32> = ids.iter().map(|id| first_section_height(id, cx)).collect();
+    let quick_ids = quick::shown(quick::Place::Popover, cx);
+    let strip = quick_strip_height(&quick::widths(&quick_ids), CONTENT_WIDTH);
     // Fixed while open: resizing an open window drew one frame of the old picture scaled to
     // the new size (the resize came after that frame's layout), so the height is set here only.
-    let height = popover_height(body_height(&heights), visible_screen_height(cx));
+    let height = popover_height(body_height(&heights) + strip, visible_screen_height(cx));
 
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -346,7 +344,7 @@ fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Resul
     };
     let mut created = None;
     let window = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| Popover::new(&ids, active, window, cx));
+        let view = cx.new(|cx| Popover::new(&ids, &quick_ids, active, window, cx));
         created = Some(view.clone());
         cx.new(|cx| Root::new(view, window, cx))
     })?;
@@ -358,6 +356,8 @@ fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Resul
 }
 
 pub struct Popover {
+    /// The quick strip above the tabs (empty: no strip).
+    quick: Vec<QuickItem>,
     sections: Vec<Section>,
     active: usize,
     focus: FocusHandle,
@@ -369,7 +369,14 @@ pub struct Popover {
 }
 
 impl Popover {
-    fn new(ids: &[&str], active: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        ids: &[&str],
+        quick_ids: &[&str],
+        active: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let quick = quick::build(quick_ids, cx);
         // Clicking outside makes the popover lose key status, which closes it.
         let activation = cx.observe_window_activation(window, |_, window, _| {
             if !window.is_window_active() {
@@ -391,6 +398,7 @@ impl Popover {
             }
         });
         let mut popover = Self {
+            quick,
             sections,
             active,
             focus,
@@ -498,6 +506,7 @@ impl Render for Popover {
             .gap(px(tokens::GAP))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .children(toolcrab_ui::quick_strip(&self.quick))
             .children(tabs)
             .child(div().flex_1().min_h_0().child(body))
             .child(
@@ -719,6 +728,35 @@ mod tests {
             popover_height(body_height(&[tall_clipboard, mixer]), 900.0),
             450.0,
             "half of the visible screen"
+        );
+    }
+
+    #[test]
+    fn the_quick_strip_adds_its_rows_to_the_height_and_nothing_without_items() {
+        // Tall enough to be above the minimum, short enough to stay under half the screen.
+        let body = section_height(8);
+        let plain = popover_height(body, SCREEN);
+        assert!(plain > tokens::MIN_PANEL_HEIGHT);
+        assert_eq!(
+            popover_height(body + quick_strip_height(&[], CONTENT_WIDTH), SCREEN),
+            plain
+        );
+        let one_row = quick_strip_height(&[tokens::QUICK_TOGGLE_WIDTH; 3], CONTENT_WIDTH);
+        assert_eq!(
+            popover_height(body + one_row, SCREEN),
+            plain + tokens::QUICK_ITEM_HEIGHT + tokens::GAP
+        );
+        // So many items that they wrap to a second row.
+        let wrapped = quick_strip_height(&[tokens::QUICK_TOGGLE_WIDTH; 12], CONTENT_WIDTH);
+        assert_eq!(
+            popover_height(body + wrapped, SCREEN),
+            plain + 2.0 * tokens::QUICK_ITEM_HEIGHT + tokens::QUICK_GAP + tokens::GAP
+        );
+        let half = SCREEN * tokens::POPOVER_MAX_SCREEN_FRACTION;
+        assert_eq!(
+            popover_height(section_height(40) + wrapped, SCREEN),
+            half,
+            "still capped"
         );
     }
 

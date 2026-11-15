@@ -144,7 +144,7 @@ pub fn help_topic(args: &[String]) -> Option<Vec<String>> {
 /// disabled feature, unknown command), the command is sent without arguments so the app can
 /// say exactly what is wrong.
 pub fn parse(args: &[String], specs: &[CommandSpec]) -> Result<Invocation, String> {
-    let (name, rest) = command_name(args)?;
+    let (name, rest) = command_name(args, specs)?;
     let spec = specs.iter().find(|spec| spec.name == name);
     let properties = spec.map(CommandSpec::properties).unwrap_or_default();
     let mut positional = spec
@@ -219,8 +219,13 @@ pub fn parse(args: &[String], specs: &[CommandSpec]) -> Result<Invocation, Strin
     })
 }
 
-/// The command name and the words after it: `commands …` or `<feature> <command> …`.
-fn command_name(args: &[String]) -> Result<(String, &[String]), String> {
+/// The command name and the words after it: `commands …` or `<feature> <command> …`. A
+/// command word may use `-` for `_` (`mic-mute`). A feature with a `set` command takes its
+/// value right after the feature (`awake on`, or just `awake` to toggle) when it is a switch.
+fn command_name<'a>(
+    args: &'a [String],
+    specs: &[CommandSpec],
+) -> Result<(String, &'a [String]), String> {
     let Some(first) = args.first() else {
         return Err("missing command".into());
     };
@@ -230,10 +235,28 @@ fn command_name(args: &[String]) -> Result<(String, &[String]), String> {
     if first == COMMANDS_COMMAND {
         return Ok((first.clone(), &args[1..]));
     }
+    let known = |name: &str| specs.iter().any(|spec| spec.name == name);
+    let set = format!("{first}.set");
+    // Only an on / off switch (`set` whose first positional value is a boolean) takes the
+    // short form; `audio set` (an app and a volume) does not.
+    let switch = specs
+        .iter()
+        .find(|spec| spec.name == set)
+        .is_some_and(|spec| {
+            let properties = spec.properties();
+            spec.positional()
+                .first()
+                .is_some_and(|key| properties[key]["type"] == "boolean")
+        });
     match args.get(1) {
         Some(command) if !command.starts_with('-') => {
-            Ok((format!("{first}.{command}"), &args[2..]))
+            let name = format!("{first}.{}", command.replace('-', "_"));
+            if !known(&name) && switch {
+                return Ok((set, &args[1..]));
+            }
+            Ok((name, &args[2..]))
         }
+        _ if switch => Ok((set, &args[1..])),
         _ => Err(format!(
             "missing command after `{first}`; see `toolcrab {first} --help`"
         )),
@@ -264,9 +287,11 @@ fn convert(key: &str, schema: &Value, text: &str) -> Result<Value, String> {
             .map(Value::from)
             .map_err(|_| format!("`{flag}` expects an integer, got `{text}`")),
         Some("boolean") => match text {
-            "true" => Ok(Value::Bool(true)),
-            "false" => Ok(Value::Bool(false)),
-            _ => Err(format!("`{flag}` expects true or false, got `{text}`")),
+            "true" | "on" => Ok(Value::Bool(true)),
+            "false" | "off" => Ok(Value::Bool(false)),
+            _ => Err(format!(
+                "`{flag}` expects true or false (on or off), got `{text}`"
+            )),
         },
         _ => Ok(Value::String(text.to_string())),
     }
@@ -582,6 +607,69 @@ mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
+    /// The real awake and audio specs, for the `set` alias and the `-` names.
+    fn feature_specs() -> Vec<CommandSpec> {
+        use toolcrab_core::Feature;
+        let mut specs = toolcrab_awake::AwakeFeature::default().commands();
+        specs.extend(toolcrab_audio::AudioFeature::default().commands());
+        specs
+    }
+
+    fn parse_with(words: &[&str], specs: &[CommandSpec]) -> (String, Value) {
+        let invocation = parse(&args(words), specs).unwrap_or_else(|e| panic!("{words:?}: {e}"));
+        (
+            invocation.command.name.clone(),
+            invocation.command.args.clone(),
+        )
+    }
+
+    #[test]
+    fn a_feature_with_a_set_command_takes_its_value_right_after_the_feature() {
+        let specs = feature_specs();
+        assert_eq!(
+            parse_with(&["awake", "on"], &specs),
+            ("awake.set".into(), json!({ "on": true }))
+        );
+        assert_eq!(
+            parse_with(&["awake", "off"], &specs),
+            ("awake.set".into(), json!({ "on": false }))
+        );
+        assert_eq!(
+            parse_with(&["awake"], &specs),
+            ("awake.set".into(), json!({})),
+            "toggle"
+        );
+        assert_eq!(
+            parse_with(&["awake", "status"], &specs),
+            ("awake.status".into(), json!({}))
+        );
+        assert!(
+            parse(&args(&["awake", "maybe"]), &specs).is_err(),
+            "not a boolean"
+        );
+    }
+
+    #[test]
+    fn command_words_may_use_dashes_and_booleans_on_and_off() {
+        let specs = feature_specs();
+        assert_eq!(
+            parse_with(&["audio", "mic-mute", "on"], &specs),
+            ("audio.mic_mute".into(), json!({ "muted": true }))
+        );
+        assert_eq!(
+            parse_with(&["audio", "mic-mute"], &specs),
+            ("audio.mic_mute".into(), json!({}))
+        );
+        assert_eq!(
+            parse_with(&["audio", "mute-all"], &specs),
+            ("audio.mute_all".into(), json!({}))
+        );
+        assert!(
+            parse(&args(&["audio"]), &specs).is_err(),
+            "audio has no set command"
+        );
+    }
+
     fn parse_ok(words: &[&str]) -> Invocation {
         parse(&args(words), &specs()).unwrap_or_else(|e| panic!("{words:?}: {e}"))
     }
@@ -654,7 +742,7 @@ mod tests {
         );
         assert_eq!(
             parse_err(&["clipboard", "list", "--pinned=yes"]),
-            "`--pinned` expects true or false, got `yes`"
+            "`--pinned` expects true or false (on or off), got `yes`"
         );
     }
 

@@ -7,6 +7,7 @@ mod ipc;
 mod island;
 mod mcp;
 mod popover;
+mod quick;
 mod settings;
 mod settings_window;
 mod theme;
@@ -75,21 +76,30 @@ struct AppFeatures {
     features: Vec<Box<dyn Feature>>,
     clipboard: ClipboardHandle,
     audio: AudioHandle,
+    awake: toolcrab_awake::AwakeHandle,
 }
 
 fn all_features() -> AppFeatures {
     let clipboard = ClipboardFeature::default();
     let audio = AudioFeature::default();
+    let awake = toolcrab_awake::AwakeFeature::default();
     AppFeatures {
         clipboard: clipboard.clipboard_handle(),
         audio: audio.audio_handle(),
+        awake: awake.awake_handle(),
         features: vec![
             Box::new(clipboard),
             Box::new(audio),
             Box::new(toolcrab_island::IslandFeature),
+            Box::new(awake),
         ],
     }
 }
+
+/// The keep-awake state, for its quick-strip button.
+struct AwakeUi(toolcrab_awake::AwakeHandle);
+
+impl Global for AwakeUi {}
 
 /// The clipboard history as a GPUI entity, for the popover section.
 struct ClipboardUi(Entity<ClipboardModel>);
@@ -107,7 +117,9 @@ fn start_features(cx: &mut App) {
         features,
         clipboard,
         audio,
+        awake,
     } = all_features();
+    cx.set_global(AwakeUi(awake));
     // Created before the first sync so the models also hear about the initial load.
     let model = ClipboardModel::new(clipboard, cx);
     let paste_on_select = clipboard_settings(cx).paste_on_select;
