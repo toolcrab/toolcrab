@@ -28,11 +28,12 @@ const CONTENT_WIDTH: f32 = WIDTH - 2.0 * tokens::PANEL_PADDING;
 /// Footer: top border, gap above the buttons, buttons.
 const FOOTER_HEIGHT: f32 = 1.0 + tokens::GAP + tokens::FOOTER_BUTTON_HEIGHT;
 /// The sections in tab order, by feature id. A section shows while its feature runs.
-const SECTION_IDS: [&str; 2] = ["clipboard", "audio"];
+const SECTION_IDS: [&str; 3] = ["clipboard", "audio", "color"];
 /// Every section with its title, for the island's settings page.
-pub const SECTIONS: [(&str, &str); 2] = [
+pub const SECTIONS: [(&str, &str); 3] = [
     ("clipboard", "Clipboard history"),
     ("audio", "Volume mixer"),
+    ("color", "Colour picker"),
 ];
 pub const CLIPBOARD_SECTION: &str = "clipboard";
 
@@ -136,6 +137,7 @@ fn settings_page_for(section: Option<&str>) -> SettingsPage {
     match section {
         Some("clipboard") => SettingsPage::Clipboard,
         Some("audio") => SettingsPage::Audio,
+        Some("color") => SettingsPage::Color,
         _ => SettingsPage::General,
     }
 }
@@ -280,6 +282,11 @@ fn remember_section(id: &str, cx: &mut App) {
 fn first_section_height(id: &str, cx: &App) -> f32 {
     match id {
         "audio" => cx.global::<AudioUi>().0.read(cx).wanted_height(),
+        "color" => cx
+            .global::<crate::color::ColorUi>()
+            .0
+            .read(cx)
+            .wanted_height(),
         _ => section_height(cx.global::<ClipboardUi>().0.read(cx).len()),
     }
 }
@@ -298,6 +305,16 @@ pub(crate) fn build_sections(
             "audio" => {
                 let model = cx.global::<AudioUi>().0.clone();
                 toolcrab_audio::ui::section(model, window, cx)
+            }
+            "color" => {
+                let model = cx.global::<crate::color::ColorUi>().0.clone();
+                toolcrab_color::ui::section(
+                    model,
+                    Rc::new(crate::dispatch),
+                    close.clone(),
+                    window,
+                    cx,
+                )
             }
             _ => {
                 let model = cx.global::<ClipboardUi>().0.clone();
@@ -767,6 +784,7 @@ mod tests {
             SettingsPage::Clipboard
         );
         assert_eq!(settings_page_for(Some("audio")), SettingsPage::Audio);
+        assert_eq!(settings_page_for(Some("color")), SettingsPage::Color);
         assert_eq!(settings_page_for(None), SettingsPage::General);
         assert_eq!(settings_page_for(Some("unknown")), SettingsPage::General);
     }

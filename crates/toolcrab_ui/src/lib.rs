@@ -290,7 +290,8 @@ gpui_kit_assets::icon_assets!(
         MicOff,
         Coffee,
         SlidersHorizontal,
-        RemoveFormatting
+        RemoveFormatting,
+        Pipette
     ]
 );
 
@@ -349,6 +350,7 @@ mod tests {
             Lucide::Coffee,
             Lucide::SlidersHorizontal,
             Lucide::RemoveFormatting,
+            Lucide::Pipette,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");

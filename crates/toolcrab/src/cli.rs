@@ -59,19 +59,37 @@ pub fn run(args: &[String]) -> i32 {
             return EXIT_USAGE;
         }
     };
-    match send(&socket, &invocation.command) {
-        Ok(Response {
+    let mut run_command = |command: Command| run_one(&socket, &command);
+    let result = run_command(invocation.command.clone()).and_then(|first| {
+        crate::poll::follow(first, &mut run_command, &mut std::thread::sleep, || {
+            Failure {
+                exit: EXIT_COMMAND_ERROR,
+                message: "no answer in time; the command may still finish in the app".into(),
+            }
+        })
+    });
+    match result {
+        Ok(result) => print_result(&invocation, &result, &specs),
+        Err(failure) => fail(failure),
+    }
+}
+
+/// Runs one command; an error answer becomes a `Failure` with its exit code.
+fn run_one(socket: &Path, command: &Command) -> Result<Value, Failure> {
+    match send(socket, command)? {
+        Response {
             ok: true, result, ..
-        }) => print_result(&invocation, &result.unwrap_or(Value::Null), &specs),
-        Ok(Response { error, .. }) => {
+        } => Ok(result.unwrap_or(Value::Null)),
+        Response { error, .. } => {
             let error = error.unwrap_or(toolcrab_ipc::ErrorBody {
                 code: "unknown".into(),
                 message: "toolcrab answered with an error but no message".into(),
             });
-            eprintln!("toolcrab: {}", error.message);
-            exit_code_for(&error.code)
+            Err(Failure {
+                exit: exit_code_for(&error.code),
+                message: error.message,
+            })
         }
-        Err(failure) => fail(failure),
     }
 }
 

@@ -6259,6 +6259,7 @@ dependencies = [
  "toolcrab_audio",
  "toolcrab_awake",
  "toolcrab_clipboard",
+ "toolcrab_color",
  "toolcrab_core",
  "toolcrab_ipc",
  "toolcrab_island",
@@ -6308,6 +6309,21 @@ dependencies = [
  "toolcrab_platform",
  "toolcrab_ui",
  "uuid",
+]
+
+[[package]]
+name = "toolcrab_color"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "gpui-component",
+ "gpui-pre",
+ "serde",
+ "serde_json",
+ "toolcrab_core",
+ "toolcrab_platform",
+ "toolcrab_ui",
 ]
 
 [[package]]

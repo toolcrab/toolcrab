@@ -17,6 +17,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use crate::{ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMenuItem, menu_choice};
 
 mod audio;
+mod color;
 mod hotkey;
 mod icon;
 mod mute;
@@ -29,6 +30,7 @@ mod thumbnail;
 mod volume;
 
 pub(crate) use audio::MacAudioSource;
+pub(crate) use color::pick_color;
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{app_icon_png, open_file, open_url, reveal_files};
 pub(crate) use mute::{Side as MuteSide, current_mute};

@@ -10,13 +10,15 @@ use toolcrab_ui::{QuickItem, tokens};
 use crate::{AudioUi, AwakeUi, Features, settings};
 
 /// Every quick item with its title, in the order Settings lists them.
-pub const ITEMS: [(&str, &str); 3] = [
+pub const ITEMS: [(&str, &str); 4] = [
     (toolcrab_audio::ui::OUTPUT_MUTE_ID, "Mute all sound"),
     (toolcrab_audio::ui::MIC_MUTE_ID, "Mute the microphone"),
     (toolcrab_awake::ui::QUICK_ID, "Keep the Mac awake"),
+    (toolcrab_color::ui::QUICK_ID, "Pick a colour"),
 ];
 
-/// Shown when the config does not say: all of them, in this order.
+/// Shown when the config does not say: the first three, in this order (the colour picker is
+/// added by choice).
 pub const DEFAULT: [&str; 3] = [ITEMS[0].0, ITEMS[1].0, ITEMS[2].0];
 
 /// Where a strip is shown; the config section that holds its `quick` list.
@@ -103,6 +105,13 @@ pub fn build(ids: &[&str], cx: &mut App) -> Vec<QuickItem> {
             cx,
         ));
     }
+    if ids.contains(&toolcrab_color::ui::QUICK_ID) {
+        items.push(toolcrab_color::ui::quick_item(
+            Rc::new(crate::dispatch),
+            Rc::new(crate::color::close_panels),
+            cx,
+        ));
+    }
     let mut ordered = Vec::new();
     for id in ids {
         if let Some(index) = items.iter().position(|item| item.id == *id) {
@@ -125,5 +134,8 @@ mod tests {
             ["audio.output_mute", "audio.mic_mute", "awake.keep"]
         );
         assert_eq!(widths(&DEFAULT), [tokens::QUICK_TOGGLE_WIDTH; 3]);
+        assert_eq!(feature_of("color.pick"), "color");
+        assert!(!DEFAULT.contains(&"color.pick"), "chosen by the user only");
+        assert!(ITEMS.iter().any(|(id, _)| *id == "color.pick"));
     }
 }

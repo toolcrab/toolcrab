@@ -1,0 +1,511 @@
+//! The colour section (popover and island) and the quick-strip button (gpui + gpui-component).
+//! Every change goes through a command (`Dispatch`); the view reads the shared state.
+
+pub mod logic;
+
+use std::rc::Rc;
+
+use futures::StreamExt;
+use gpui::prelude::*;
+use gpui::{AnyView, App, Context, Entity, SharedString, Subscription, Window, div, px};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
+use serde_json::json;
+use toolcrab_core::Command;
+use toolcrab_ui::{CloseSection, Lucide, QuickItem, Section, icon_button, tokens};
+
+use crate::ColorHandle;
+use crate::service::color::Rgb;
+use crate::service::format::{Format, Style, parse, print};
+use logic::*;
+
+/// Runs a command in the app; true when it succeeded. The app reports errors itself.
+pub type Dispatch = Rc<dyn Fn(Command, &mut App) -> bool>;
+
+/// Closes the popover and the island (before the loupe shows).
+pub type ClosePanels = Rc<dyn Fn(&mut App)>;
+
+pub const QUICK_ID: &str = "color.pick";
+
+/// The colour state as a GPUI entity, redrawn whenever the service reports a change.
+pub struct ColorModel {
+    handle: ColorHandle,
+}
+
+impl ColorModel {
+    /// Creates the model and starts listening for changes. Create it once per app.
+    pub fn new(handle: ColorHandle, cx: &mut App) -> Entity<Self> {
+        let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
+        handle.on_change(move || {
+            let _ = sender.unbounded_send(());
+        });
+        let model = cx.new(|_| Self { handle });
+        let weak = model.downgrade();
+        cx.spawn(async move |cx| {
+            while changes.next().await.is_some() {
+                if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        model
+    }
+
+    pub fn handle(&self) -> &ColorHandle {
+        &self.handle
+    }
+
+    /// The section's height before its view exists (no hint, white and black compared).
+    pub fn wanted_height(&self) -> f32 {
+        let shared = self.handle.shared();
+        section_height(
+            shared.settings().formats().len(),
+            false,
+            compared_with(None).len(),
+            shared.history().len(),
+            tokens::PANEL_WIDTH - 2.0 * tokens::PANEL_PADDING,
+        )
+    }
+}
+
+/// Starts a pick once the panels had time to close, so the loupe never samples them.
+fn pick_after_closing(dispatch: Dispatch, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(crate::PANEL_CLOSE_DELAY)
+            .await;
+        let _ = cx.update(|cx| dispatch(Command::new(crate::PICK, json!({})), cx));
+    })
+    .detach();
+}
+
+pub fn section(
+    model: Entity<ColorModel>,
+    dispatch: Dispatch,
+    close: CloseSection,
+    window: &mut Window,
+    cx: &mut App,
+) -> Section {
+    let view = cx.new(|cx| ColorSection::new(model, dispatch, close, window, cx));
+    let height_view = view.clone();
+    let focus_view = view.clone();
+    Section {
+        id: crate::ID,
+        title: "Colour picker",
+        icon: Lucide::Pipette.into(),
+        view: AnyView::from(view),
+        height: Rc::new(move |cx| height_view.read(cx).height(cx)),
+        focus: Rc::new(move |window, cx| {
+            let input = focus_view.read(cx).input.clone();
+            input.update(cx, |state, cx| state.focus(window, cx));
+        }),
+        preferred_width: None,
+    }
+}
+
+pub struct ColorSection {
+    model: Entity<ColorModel>,
+    dispatch: Dispatch,
+    close: CloseSection,
+    input: Entity<InputState>,
+    compare: Entity<InputState>,
+    /// Why the typed colour was not taken.
+    hint: Option<String>,
+    /// The colour the current one is compared with (`None`: white and black).
+    compare_with: Option<Rgb>,
+    compare_hint: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ColorSection {
+    fn new(
+        model: Entity<ColorModel>,
+        dispatch: Dispatch,
+        close: CloseSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(INPUT_PLACEHOLDER));
+        let compare = cx.new(|cx| InputState::new(window, cx).placeholder(COMPARE_PLACEHOLDER));
+        let subscriptions = vec![
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let text = input.read(cx).value().to_string();
+                    this.take_typed(&text, cx);
+                }
+                InputEvent::Change if this.hint.take().is_some() => cx.notify(),
+                _ => {}
+            }),
+            cx.subscribe(&compare, |this, compare, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                    let text = compare.read(cx).value().to_string();
+                    this.set_compare_text(&text);
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            model,
+            dispatch,
+            close,
+            input,
+            compare,
+            hint: None,
+            compare_with: None,
+            compare_hint: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn handle(&self, cx: &App) -> ColorHandle {
+        self.model.read(cx).handle().clone()
+    }
+
+    fn take_typed(&mut self, text: &str, cx: &mut Context<Self>) {
+        match parse(text) {
+            Ok(_) => {
+                self.hint = None;
+                (self.dispatch)(Command::new(crate::SET, json!({ "color": text })), cx);
+            }
+            Err(error) => self.hint = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn set_compare_text(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            self.compare_with = None;
+            self.compare_hint = None;
+            return;
+        }
+        match parse(text) {
+            Ok(color) => {
+                self.compare_with = Some(color);
+                self.compare_hint = None;
+            }
+            Err(error) => self.compare_hint = Some(error),
+        }
+    }
+
+    pub fn height(&self, cx: &App) -> f32 {
+        let handle = self.handle(cx);
+        let shared = handle.shared();
+        section_height(
+            shared.settings().formats().len(),
+            self.hint.is_some(),
+            compared_with(self.compare_with).len() + usize::from(self.compare_hint.is_some()),
+            shared.history().len(),
+            tokens::PANEL_WIDTH - 2.0 * tokens::PANEL_PADDING,
+        )
+    }
+
+    fn copy(&self, format: Format, cx: &mut App) {
+        (self.dispatch)(
+            Command::new(crate::COPY, json!({ "format": format.name() })),
+            cx,
+        );
+    }
+}
+
+fn swatch(color: Option<Rgb>, size: f32, border: gpui::Hsla) -> gpui::Div {
+    let base = div()
+        .size(px(size))
+        .flex_none()
+        .rounded(px(tokens::RADIUS_CONTROL / 2.0))
+        .border_1()
+        .border_color(border);
+    match color {
+        Some(color) => base.bg(gpui::rgb(color.to_u32())),
+        None => base,
+    }
+}
+
+impl Render for ColorSection {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let handle = self.handle(cx);
+        let shared = handle.shared();
+        let current = shared.current();
+        let history = shared.history();
+        let theme = cx.theme();
+        let (muted, border, mono) = (
+            theme.muted_foreground,
+            theme.border,
+            theme.mono_font_family.clone(),
+        );
+        let (success, danger) = (theme.success, theme.danger);
+        let entity = cx.entity();
+
+        let dispatch = self.dispatch.clone();
+        let close = self.close.clone();
+        let header = h_flex()
+            .h(px(HEADER_HEIGHT))
+            .gap(px(tokens::GAP))
+            .items_center()
+            .child(
+                Button::new("color-pick")
+                    .icon(Lucide::Pipette)
+                    .label(PICK_LABEL)
+                    .primary()
+                    .small()
+                    .tab_stop(true)
+                    .tooltip(PICK_TOOLTIP)
+                    .on_click(move |_, window, cx| {
+                        close(window, cx);
+                        pick_after_closing(dispatch.clone(), cx);
+                    }),
+            )
+            .child(swatch(current, HEADER_HEIGHT - 4.0, border))
+            .child(
+                div()
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(muted)
+                    .font_family(mono.clone())
+                    .child(current.map_or_else(
+                        || "No colour yet".to_string(),
+                        |color| print(color, Format::Hex, Style::default()),
+                    )),
+            );
+
+        let input =
+            v_flex()
+                .child(Input::new(&self.input).small())
+                .children(self.hint.clone().map(|hint| {
+                    div()
+                        .h(px(HINT_HEIGHT))
+                        .text_size(px(tokens::TEXT_SMALL))
+                        .text_color(danger)
+                        .child(hint)
+                }));
+
+        let rows = current.map(|color| {
+            v_flex().children(shared.formatted(color).into_iter().map(|(format, text)| {
+                let row_entity = entity.clone();
+                let button_entity = entity.clone();
+                h_flex()
+                    .id(SharedString::from(format!("format-{}", format.name())))
+                    .h(px(FORMAT_ROW_HEIGHT))
+                    .px_1()
+                    .gap(px(tokens::GAP))
+                    .items_center()
+                    .rounded(px(tokens::RADIUS_CONTROL))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(gpui::black().opacity(0.06)))
+                    .tooltip(|window, cx| Tooltip::new("Click to copy").build(window, cx))
+                    .on_click(move |_, _, cx| {
+                        row_entity.update(cx, |this, cx| this.copy(format, cx));
+                    })
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .flex_none()
+                            .text_size(px(tokens::TEXT_SMALL))
+                            .text_color(muted)
+                            .child(format.label()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono.clone())
+                            .text_size(px(tokens::TEXT_BODY))
+                            .child(text),
+                    )
+                    .child(
+                        icon_button(
+                            SharedString::from(format!("copy-{}", format.name())),
+                            IconName::Copy,
+                            "Copy",
+                        )
+                        .tab_stop(true)
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            button_entity.update(cx, |this, cx| this.copy(format, cx));
+                        }),
+                    )
+            }))
+        });
+
+        let contrast = v_flex()
+            .gap_1()
+            .child(Input::new(&self.compare).small())
+            .children(self.compare_hint.clone().map(|hint| {
+                div()
+                    .h(px(CONTRAST_LINE_HEIGHT))
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(danger)
+                    .child(hint)
+            }))
+            .children(current.map(|color| {
+                v_flex().children(compared_with(self.compare_with).into_iter().map(
+                    move |(label, other)| {
+                        let (ratio, levels) = contrast_text(color, other);
+                        h_flex()
+                            .h(px(CONTRAST_LINE_HEIGHT))
+                            .gap_1()
+                            .items_center()
+                            .text_size(px(tokens::TEXT_SMALL))
+                            .child(swatch(Some(other), 14.0, border))
+                            .child(div().w(px(36.0)).text_color(muted).child(label))
+                            .child(div().w(px(52.0)).font_family(mono.clone()).child(ratio))
+                            .children(badges(levels).into_iter().map(|(name, pass)| {
+                                div()
+                                    .px_1()
+                                    .rounded(px(4.0))
+                                    .text_color(gpui::white())
+                                    .bg(if pass { success } else { danger.opacity(0.7) })
+                                    .child(if pass {
+                                        name.to_string()
+                                    } else {
+                                        format!("{name} ✕")
+                                    })
+                            }))
+                    },
+                ))
+            }));
+
+        let clear_dispatch = self.dispatch.clone();
+        let history_title = h_flex()
+            .h(px(tokens::FOOTER_BUTTON_HEIGHT))
+            .justify_between()
+            .items_center()
+            .child(
+                div()
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(muted)
+                    .child("History"),
+            )
+            .child(
+                Button::new("color-clear")
+                    .label("Clear")
+                    .ghost()
+                    .xsmall()
+                    .tab_stop(true)
+                    .disabled(history.is_empty())
+                    .on_click(move |_, _, cx| {
+                        clear_dispatch(Command::new(crate::CLEAR, json!({})), cx);
+                    }),
+            );
+        let grid = if history.is_empty() {
+            div()
+                .h(px(HINT_HEIGHT))
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(muted)
+                .child(EMPTY_HISTORY)
+                .into_any_element()
+        } else {
+            h_flex()
+                .flex_wrap()
+                .gap(px(SWATCH_GAP))
+                .children(history.into_iter().map(|color| {
+                    let hex = print(color, Format::Hex, Style::default());
+                    let group = SharedString::from(format!("swatch-{hex}"));
+                    let (pick_dispatch, remove_dispatch) =
+                        (self.dispatch.clone(), self.dispatch.clone());
+                    let compare_entity = entity.clone();
+                    let (pick_hex, remove_hex) = (hex.clone(), hex.clone());
+                    div()
+                        .id(group.clone())
+                        .group(group.clone())
+                        .relative()
+                        .cursor_pointer()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(format!("{hex} — {SWATCH_TOOLTIP}")).build(window, cx)
+                        })
+                        .on_click(move |event, window, cx| {
+                            if event.modifiers().alt {
+                                compare_entity.update(cx, |this, cx| {
+                                    let text = pick_hex.clone();
+                                    this.compare
+                                        .update(cx, |state, cx| state.set_value(text, window, cx));
+                                    this.set_compare_text(&pick_hex);
+                                    cx.notify();
+                                });
+                            } else {
+                                pick_dispatch(
+                                    Command::new(crate::SET, json!({ "color": pick_hex })),
+                                    cx,
+                                );
+                            }
+                        })
+                        .child(swatch(Some(color), SWATCH, border))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("remove-{remove_hex}")))
+                                .absolute()
+                                .top(px(-4.0))
+                                .right(px(-4.0))
+                                .size(px(12.0))
+                                .rounded_full()
+                                .bg(danger)
+                                .text_color(gpui::white())
+                                .text_size(px(9.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(0.0)
+                                .group_hover(group, |style| style.opacity(1.0))
+                                .child("×")
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    remove_dispatch(
+                                        Command::new(crate::REMOVE, json!({ "color": remove_hex })),
+                                        cx,
+                                    );
+                                }),
+                        )
+                }))
+                .into_any_element()
+        };
+        let _ = window;
+
+        v_flex()
+            .size_full()
+            .gap(px(tokens::GAP))
+            .child(header)
+            .child(input)
+            .children(rows)
+            .child(contrast)
+            .child(v_flex().child(history_title).child(grid))
+    }
+}
+
+/// The quick-strip button: closes the panels, then shows the loupe.
+pub fn quick_item(dispatch: Dispatch, close_panels: ClosePanels, cx: &mut App) -> QuickItem {
+    let view = cx.new(|_| QuickPick {
+        dispatch,
+        close_panels,
+    });
+    QuickItem {
+        id: QUICK_ID,
+        title: "Pick a colour",
+        view: view.into(),
+        width: tokens::QUICK_TOGGLE_WIDTH,
+    }
+}
+
+struct QuickPick {
+    dispatch: Dispatch,
+    close_panels: ClosePanels,
+}
+
+impl Render for QuickPick {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (dispatch, close_panels) = (self.dispatch.clone(), self.close_panels.clone());
+        toolcrab_ui::quick_toggle(
+            "quick-color-pick",
+            Lucide::Pipette,
+            false,
+            false,
+            PICK_TOOLTIP,
+        )
+        .on_click(move |_, _, cx| {
+            close_panels(cx);
+            pick_after_closing(dispatch.clone(), cx);
+        })
+    }
+}

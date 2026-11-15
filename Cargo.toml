@@ -11,6 +11,7 @@ publish = false
 toolcrab_audio = { path = "crates/toolcrab_audio" }
 toolcrab_awake = { path = "crates/toolcrab_awake" }
 toolcrab_clipboard = { path = "crates/toolcrab_clipboard" }
+toolcrab_color = { path = "crates/toolcrab_color" }
 toolcrab_core = { path = "crates/toolcrab_core" }
 toolcrab_ipc = { path = "crates/toolcrab_ipc" }
 toolcrab_platform = { path = "crates/toolcrab_platform" }

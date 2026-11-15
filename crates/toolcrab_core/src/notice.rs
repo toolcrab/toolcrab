@@ -16,6 +16,8 @@ pub enum Glyph {
     Speaker,
     SpeakerMuted,
     Coffee,
+    /// A small square of the colour `0xRRGGBB`.
+    Swatch(u32),
 }
 
 /// Ordering between notices (and between activities): a higher one wins.

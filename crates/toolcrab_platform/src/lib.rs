@@ -454,6 +454,23 @@ pub fn file_thumbnail(
     }
 }
 
+/// What the colour loupe gives: the picked colour as sRGB components from 0 to 1, or `None`
+/// when the user cancelled (Esc).
+pub type OnColorPicked = Box<dyn FnOnce(Option<[f64; 3]>)>;
+
+/// Shows the system colour loupe (it needs no screen-recording permission). Returns at once;
+/// `on_done` runs on the main thread when the user clicked or cancelled. Main thread only.
+pub fn pick_color(on_done: OnColorPicked) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::pick_color(on_done);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on_done;
+        anyhow::bail!("picking a colour is not implemented for this OS yet")
+    }
+}
+
 /// Opens a file in its default app (an image in Preview, and so on).
 pub fn open_file(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "macos")]

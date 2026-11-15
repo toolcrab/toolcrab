@@ -32,6 +32,7 @@ pub enum SettingsPage {
     Clipboard,
     Audio,
     Island,
+    Color,
 }
 
 impl SettingsPage {
@@ -43,6 +44,7 @@ impl SettingsPage {
             SettingsPage::Clipboard => 2,
             SettingsPage::Audio => 3,
             SettingsPage::Island => 4,
+            SettingsPage::Color => 5,
         }
     }
 }
@@ -130,7 +132,8 @@ impl Render for SettingsView {
                     .page(modules_page(cx))
                     .page(clipboard_page(cx))
                     .page(audio_page())
-                    .page(island_page(cx)),
+                    .page(island_page(cx))
+                    .page(color_page()),
             )
     }
 }
@@ -446,6 +449,87 @@ fn island_page(cx: &App) -> SettingPage {
                  file (for example \"ctrl+opt+cmd+i\"), then restart Toolcrab.",
                 )),
         )
+}
+
+/// The `[color]` settings: which formats the section lists, how they are written, what a pick
+/// copies and how many colours the history keeps. Each change applies at once.
+fn color_page() -> SettingPage {
+    use toolcrab_color::service::format::Format;
+    use toolcrab_color::service::settings::HISTORY_LIMIT_CHOICES;
+    let formats =
+        SettingGroup::new()
+            .title("Formats in the list")
+            .items(Format::ALL.into_iter().map(|format| {
+                let field = SettingField::checkbox(
+                    move |cx| crate::color::shows_format(format, cx),
+                    move |on, cx| crate::color::set_format(format, on, cx),
+                );
+                SettingItem::new(format.label(), field)
+            }));
+    let copy_options = Format::ALL
+        .into_iter()
+        .map(|format| {
+            (
+                SharedString::from(format.name()),
+                SharedString::from(format.label()),
+            )
+        })
+        .collect();
+    let copy_field = SettingField::dropdown(
+        copy_options,
+        |cx| SharedString::from(crate::color::color_settings(cx).copy_format().name()),
+        |value, cx| {
+            if let Some(format) = Format::from_name(&value) {
+                crate::color::set_copy_format(format, cx);
+            }
+        },
+    );
+    let upper_field = SettingField::switch(
+        |cx| crate::color::color_settings(cx).uppercase_hex,
+        |on, cx| crate::color::set_bool("uppercase_hex", on, cx),
+    );
+    let commas_field = SettingField::switch(
+        |cx| crate::color::color_settings(cx).legacy_commas,
+        |on, cx| crate::color::set_bool("legacy_commas", on, cx),
+    );
+    let limit_options = HISTORY_LIMIT_CHOICES
+        .into_iter()
+        .map(|limit| {
+            (
+                SharedString::from(limit.to_string()),
+                SharedString::from(limit.to_string()),
+            )
+        })
+        .collect();
+    let limit_field = SettingField::dropdown(
+        limit_options,
+        |cx| SharedString::from(crate::color::color_settings(cx).history_limit().to_string()),
+        |value, cx| {
+            if let Ok(limit) = value.parse::<i64>() {
+                crate::color::set_history_limit(limit, cx);
+            }
+        },
+    );
+    SettingPage::new("Colour").group(formats).group(
+        SettingGroup::new()
+            .item(
+                SettingItem::new("Copy after a pick", copy_field)
+                    .description("The format a picked colour is copied in."),
+            )
+            .item(
+                SettingItem::new("Upper-case HEX", upper_field)
+                    .description("#1E90FF instead of #1e90ff."),
+            )
+            .item(
+                SettingItem::new("Comma syntax", commas_field).description(
+                    "rgb(30, 144, 255) instead of rgb(30 144 255); also RGBA and HSL.",
+                ),
+            )
+            .item(
+                SettingItem::new("History keeps", limit_field)
+                    .description("Older colours are dropped; a lower limit applies at once."),
+            ),
+    )
 }
 
 /// "0.3 s", "1 s", "2 s" for a delay in milliseconds.

@@ -34,6 +34,11 @@ pub trait Backend {
     /// Runs a command in the app. `Err` carries the message shown to the agent.
     fn run(&self, command: Command) -> Result<Value, String>;
     fn read_file(&self, path: &Path) -> io::Result<Vec<u8>>;
+
+    /// Waits between two asks of a pending command (see `poll`).
+    fn wait(&self, every: std::time::Duration) {
+        std::thread::sleep(every);
+    }
 }
 
 /// The real backend: the IPC socket of the running app and the local file system.
@@ -239,7 +244,17 @@ fn call(params: &Value, specs: &[CommandSpec], backend: &dyn Backend) -> Result<
     let Some(spec) = specs.iter().find(|spec| tool_name(&spec.name) == name) else {
         return Err(format!("Unknown tool: {name}"));
     };
-    Ok(match backend.run(Command::new(&spec.name, arguments)) {
+    let answer = backend
+        .run(Command::new(&spec.name, arguments))
+        .and_then(|first| {
+            crate::poll::follow(
+                first,
+                &mut |command| backend.run(command),
+                &mut |every| backend.wait(every),
+                || "no answer in time; the command may still finish in the app".to_string(),
+            )
+        });
+    Ok(match answer {
         Ok(result) => tool_result(result, backend),
         Err(message) => tool_error(message),
     })
@@ -311,6 +326,8 @@ mod tests {
                 .cloned()
                 .unwrap_or_else(|| Err("toolcrab is not running".into()))
         }
+
+        fn wait(&self, _: std::time::Duration) {}
 
         fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
             self.files
@@ -469,8 +486,36 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            16
+            26
         );
+    }
+
+    #[test]
+    fn a_pending_tool_answer_is_followed_until_the_final_one() {
+        let mut backend = FakeBackend::answering(
+            "color.pick",
+            Ok(
+                json!({ "pick": 1, "poll": { "command": "color.pick_status", "args": { "pick": 1 } } }),
+            ),
+        );
+        backend
+            .results
+            .insert("color.pick_status".into(), Ok(json!({ "cancelled": true })));
+        let result = call_tool("color_pick", json!({}), &backend);
+        assert_eq!(result["isError"], json!(false));
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("cancelled")
+        );
+        let ran: Vec<String> = backend
+            .ran
+            .borrow()
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        assert_eq!(ran, ["color.pick", "color.pick_status"]);
     }
 
     #[test]
@@ -626,6 +671,16 @@ mod tests {
                 "audio_reset",
                 "awake_set",
                 "awake_status",
+                "color_pick",
+                "color_pick_status",
+                "color_current",
+                "color_history",
+                "color_convert",
+                "color_contrast",
+                "color_clear",
+                "color_set",
+                "color_remove",
+                "color_copy",
             ]
         );
         assert!(

@@ -49,6 +49,13 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
 
     cx.spawn(async move |cx| {
         while let Some((command, reply)) = requests.next().await {
+            if command.name == toolcrab_color::PICK {
+                // The loupe must not sample our own panels.
+                cx.update(crate::color::close_panels);
+                cx.background_executor()
+                    .timer(toolcrab_color::PANEL_CLOSE_DELAY)
+                    .await;
+            }
             let result = cx.update(|cx| cx.global_mut::<Features>().0.dispatch(command));
             let _ = reply.send(result);
         }

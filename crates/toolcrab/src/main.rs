@@ -3,9 +3,11 @@
 //! left click. With arguments: a CLI client of the running app (no GPUI, no tray icon).
 
 mod cli;
+mod color;
 mod ipc;
 mod island;
 mod mcp;
+mod poll;
 mod popover;
 mod quick;
 mod settings;
@@ -77,6 +79,7 @@ struct AppFeatures {
     clipboard: ClipboardHandle,
     audio: AudioHandle,
     awake: toolcrab_awake::AwakeHandle,
+    color: toolcrab_color::ColorHandle,
     /// Where the features post closed-island notices and activities.
     notifier: toolcrab_core::notice::Notifier,
 }
@@ -86,7 +89,9 @@ fn all_features() -> AppFeatures {
     let clipboard = ClipboardFeature::default().with_notifier(notifier.clone());
     let audio = AudioFeature::default().with_notifier(notifier.clone());
     let awake = toolcrab_awake::AwakeFeature::default().with_notifier(notifier.clone());
+    let color = toolcrab_color::ColorFeature::default().with_notifier(notifier.clone());
     AppFeatures {
+        color: color.color_handle(),
         notifier: notifier.clone(),
         clipboard: clipboard.clipboard_handle(),
         audio: audio.audio_handle(),
@@ -96,6 +101,7 @@ fn all_features() -> AppFeatures {
             Box::new(audio),
             Box::new(toolcrab_island::IslandFeature::new(notifier)),
             Box::new(awake),
+            Box::new(color),
         ],
     }
 }
@@ -122,9 +128,13 @@ fn start_features(cx: &mut App) {
         clipboard,
         audio,
         awake,
+        color,
         notifier,
     } = all_features();
     cx.set_global(island::Notices(notifier));
+    let model = toolcrab_color::ui::ColorModel::new(color, cx);
+    cx.set_global(color::ColorUi(model));
+    color::apply(cx);
     cx.set_global(AwakeUi(awake));
     // Created before the first sync so the models also hear about the initial load.
     let model = ClipboardModel::new(clipboard, cx);

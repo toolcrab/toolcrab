@@ -1100,22 +1100,40 @@ fn measure_text(text: &gpui::SharedString, window: &Window) -> f32 {
     f32::from(line.width()).ceil()
 }
 
-fn glyph_icon(glyph: Glyph) -> Lucide {
+/// The icon of a glyph; `None` for a colour swatch, which is drawn instead.
+fn glyph_icon(glyph: Glyph) -> Option<Lucide> {
     match glyph {
-        Glyph::Clipboard => Lucide::Clipboard,
-        Glyph::Speaker => Lucide::Volume2,
-        Glyph::SpeakerMuted => Lucide::VolumeX,
-        Glyph::Coffee => Lucide::Coffee,
+        Glyph::Clipboard => Some(Lucide::Clipboard),
+        Glyph::Speaker => Some(Lucide::Volume2),
+        Glyph::SpeakerMuted => Some(Lucide::VolumeX),
+        Glyph::Coffee => Some(Lucide::Coffee),
+        Glyph::Swatch(_) => None,
+    }
+}
+
+fn glyph_element(glyph: Glyph, foreground: gpui::Hsla) -> gpui::AnyElement {
+    match (glyph, glyph_icon(glyph)) {
+        (_, Some(icon)) => Icon::from(icon)
+            .size(px(GLYPH_SIZE))
+            .flex_none()
+            .text_color(foreground)
+            .into_any_element(),
+        (Glyph::Swatch(rgb), None) => div()
+            .size(px(GLYPH_SIZE))
+            .flex_none()
+            .rounded(px(3.0))
+            .border_1()
+            .border_color(foreground.opacity(0.6))
+            .bg(gpui::rgb(rgb))
+            .into_any_element(),
+        _ => div().size(px(GLYPH_SIZE)).flex_none().into_any_element(),
     }
 }
 
 /// The icon and text (left part) and the detail or meter (right part) of an ear item.
 fn render_ears(item: &EarItem, layout: EarLayout, opacity: f32) -> gpui::AnyElement {
     let foreground = gpui::white();
-    let icon = Icon::from(glyph_icon(item.glyph))
-        .size(px(GLYPH_SIZE))
-        .flex_none()
-        .text_color(foreground);
+    let icon = glyph_element(item.glyph, foreground);
     let text = item.text.clone().map(|text| {
         div()
             .min_w_0()
