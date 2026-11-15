@@ -20,8 +20,8 @@ use toolcrab_ui::{CloseSection, Lucide, Section, icon_button, tokens};
 
 use super::cards_logic::{
     CardContent, FilePreview, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer, THUMBNAIL_CAP,
-    THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, card_at, card_content,
-    card_picture_box, card_picture_size, click_hint, edge_fades, file_preview, island_height,
+    THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, card_content, card_picture_box,
+    card_picture_size, card_under, click_hint, edge_fades, file_preview, island_height,
     open_target, open_tooltip, pinned_first, pixel_size, png_size, preview_size, scroll_to_show,
     target_missing, thumbnail_file,
 };
@@ -70,6 +70,10 @@ pub struct ClipboardCards {
     selection: Selection,
     scroll: ScrollHandle,
     preview: PreviewTimer,
+    /// The last pointer position on the row (row-local), `None` while it is elsewhere.
+    pointer: Option<(f32, f32)>,
+    /// The previewable card under that position at the last look.
+    card_under: Option<String>,
     /// Image files drawn by this view, dropped from GPUI's image cache when it goes.
     images: BTreeSet<PathBuf>,
     /// File previews of this opening (in memory, at most `THUMBNAIL_CAP`), by file and time.
@@ -120,6 +124,8 @@ impl ClipboardCards {
             selection: Selection::default(),
             scroll: ScrollHandle::new(),
             preview: PreviewTimer::default(),
+            pointer: None,
+            card_under: None,
             images: BTreeSet::new(),
             thumbnails: HashMap::new(),
             keys: HashMap::new(),
@@ -229,6 +235,14 @@ impl ClipboardCards {
         let now = Instant::now();
         let before = self.preview.shown().map(str::to_string);
         self.preview.hover(id.as_deref(), now);
+        self.schedule_preview(now, cx);
+        if self.preview.shown().map(str::to_string) != before {
+            cx.notify();
+        }
+    }
+
+    /// Wakes the preview timer when it is due.
+    fn schedule_preview(&mut self, now: Instant, cx: &mut Context<Self>) {
         if let Some(deadline) = self.preview.deadline() {
             let wait = deadline.saturating_duration_since(now);
             self._preview_task = Some(cx.spawn(async move |this, cx| {
@@ -239,9 +253,6 @@ impl ClipboardCards {
                     }
                 });
             }));
-        }
-        if self.preview.shown().map(str::to_string) != before {
-            cx.notify();
         }
     }
 
@@ -335,17 +346,9 @@ impl ClipboardCards {
         let bounds = self.scroll.bounds();
         let x = (event.position.x - bounds.origin.x).as_f32();
         let y = (event.position.y - bounds.origin.y).as_f32();
-        let offset = -self.scroll.offset().x.as_f32();
-        let visible = self.visible(cx);
-        let card = card_at(x, y, offset, visible.len())
-            .map(|index| &visible[index])
-            .filter(|entry| {
-                matches!(
-                    card_content(entry),
-                    CardContent::Image { .. } | CardContent::Files { .. }
-                )
-            })
-            .map(|entry| entry.id.clone());
+        self.pointer = Some((x, y));
+        let card = self.card_under_pointer(cx);
+        self.card_under = card.clone();
         self.hover_card(card, cx);
     }
 
@@ -354,12 +357,45 @@ impl ClipboardCards {
     fn on_wheel(&mut self, _: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
     }
+
+    /// The previewable card (image or files) under the last pointer position, now.
+    fn card_under_pointer(&self, cx: &App) -> Option<String> {
+        let offset = -self.scroll.offset().x.as_f32();
+        let visible = self.visible(cx);
+        card_under(self.pointer, offset, visible.len())
+            .map(|index| &visible[index])
+            .filter(|entry| {
+                matches!(
+                    card_content(entry),
+                    CardContent::Image { .. } | CardContent::Files { .. }
+                )
+            })
+            .map(|entry| entry.id.clone())
+    }
+
+    /// After a scroll or a change of the cards, the card under a still pointer may be another:
+    /// the preview follows with its full delay (see `PreviewTimer::moved_under`).
+    fn follow_still_pointer(&mut self, cx: &mut Context<Self>) {
+        if self.pointer.is_none() {
+            return;
+        }
+        let card = self.card_under_pointer(cx);
+        if card == self.card_under {
+            return;
+        }
+        self.card_under = card.clone();
+        let now = Instant::now();
+        self.preview.moved_under(card.as_deref(), now);
+        self.schedule_preview(now, cx);
+    }
 }
 
 impl Render for ClipboardCards {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = self.visible(cx);
         self.request_thumbnails(&visible, cx);
+        // A scroll or a change of the cards moves another card under a still pointer.
+        self.follow_still_pointer(cx);
         let selected = self.selection.sync(&ids(&visible));
         let now = unix_now();
         let model = self.model.read(cx);
@@ -460,6 +496,8 @@ impl Render for ClipboardCards {
                     .on_mouse_move(cx.listener(Self::on_row_pointer))
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         if !hovered {
+                            this.pointer = None;
+                            this.card_under = None;
                             this.hover_card(None, cx);
                         }
                     }))

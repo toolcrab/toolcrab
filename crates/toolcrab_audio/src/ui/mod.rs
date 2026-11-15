@@ -204,7 +204,8 @@ pub fn section(model: Entity<AudioModel>, window: &mut Window, cx: &mut App) -> 
     Section {
         id: "audio",
         title: "Volume mixer",
-        icon: Lucide::Volume2.into(),
+        // Not the speaker: that is the output-mute button in the quick strip above the tabs.
+        icon: Lucide::SlidersHorizontal.into(),
         view: AnyView::from(view),
         height: Rc::new(move |cx| height_view.read(cx).height(cx)),
         focus: Rc::new(move |window, cx| {

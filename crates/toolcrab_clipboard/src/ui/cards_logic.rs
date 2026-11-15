@@ -139,6 +139,19 @@ impl PreviewTimer {
         }
     }
 
+    /// The card under a still pointer changed because the row scrolled or its cards changed
+    /// (`None`: a text card, a gap, or nothing). Unlike a pointer move, this never switches a
+    /// shown preview at once: a new card waits the full delay from now, so cards passing by
+    /// during a scroll do not flash; a shown preview ends when its card is no longer there.
+    pub fn moved_under(&mut self, id: Option<&str>, now: Instant) {
+        let same = self.resting.as_ref().map(|(resting, _)| resting.as_str()) == id;
+        if same {
+            return;
+        }
+        self.shown = None;
+        self.resting = id.map(|id| (id.to_string(), now));
+    }
+
     /// When the preview is due, if it is waiting.
     pub fn deadline(&self) -> Option<Instant> {
         match (&self.resting, &self.shown) {
@@ -207,6 +220,13 @@ pub fn card_at(x: f32, y: f32, offset: f32, count: usize) -> Option<usize> {
     let index = index as usize;
     let inside = along - index as f32 * step <= tokens::CARD_WIDTH;
     (inside && index < count).then_some(index)
+}
+
+/// The card under the last known pointer position (row-local, `None` when the pointer is not
+/// on the row) with the row scrolled by `offset`, among `count` cards.
+pub fn card_under(pointer: Option<(f32, f32)>, offset: f32, count: usize) -> Option<usize> {
+    let (x, y) = pointer?;
+    card_at(x, y, offset, count)
 }
 
 /// What the Open button does for an entry.
@@ -638,6 +658,65 @@ mod tests {
             assert_eq!(timer.shown(), Some("a"), "frame {frame}");
         }
         assert_eq!(timer.deadline(), None, "no timer restarts");
+    }
+
+    #[test]
+    fn scrolling_another_image_card_under_a_still_pointer_previews_it_after_the_delay() {
+        let step = tokens::CARD_WIDTH + tokens::CARD_GAP;
+        let pointer = Some((20.0, 20.0));
+        assert_eq!(card_under(pointer, 0.0, 5), Some(0));
+        assert_eq!(
+            card_under(pointer, step, 5),
+            Some(1),
+            "the row moved by one card"
+        );
+        let mut timer = PreviewTimer::default();
+        let start = Instant::now();
+        timer.hover(Some("a"), start);
+        timer.tick(start + PREVIEW_DELAY);
+        let scrolled = start + Duration::from_secs(1);
+        timer.moved_under(Some("b"), scrolled);
+        assert_eq!(timer.shown(), None, "a left the pointer: its preview ends");
+        assert!(!timer.tick(scrolled + PREVIEW_DELAY - Duration::from_millis(1)));
+        assert!(timer.tick(scrolled + PREVIEW_DELAY), "no mouse move needed");
+        assert_eq!(timer.shown(), Some("b"));
+    }
+
+    #[test]
+    fn cards_passing_by_during_a_scroll_do_not_flash() {
+        let mut timer = PreviewTimer::default();
+        let start = Instant::now();
+        for (index, id) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            timer.moved_under(Some(id), start + Duration::from_millis(50) * index as u32);
+            assert!(!timer.tick(
+                start + Duration::from_millis(50) * index as u32 + Duration::from_millis(49)
+            ));
+        }
+        let rest = start + Duration::from_millis(150);
+        assert!(
+            !timer.tick(rest + PREVIEW_DELAY - Duration::from_millis(1)),
+            "d rests from 150 ms"
+        );
+        assert!(timer.tick(rest + PREVIEW_DELAY));
+        assert_eq!(timer.shown(), Some("d"));
+        timer.moved_under(Some("d"), rest + PREVIEW_DELAY * 2);
+        assert_eq!(timer.shown(), Some("d"), "the same card stays");
+    }
+
+    #[test]
+    fn scrolling_to_a_text_card_or_a_gap_ends_the_preview_and_outside_the_row_nothing_happens() {
+        let mut timer = PreviewTimer::default();
+        let start = Instant::now();
+        timer.hover(Some("a"), start);
+        timer.tick(start + PREVIEW_DELAY);
+        timer.moved_under(None, start + PREVIEW_DELAY);
+        assert_eq!((timer.shown(), timer.deadline()), (None, None));
+        let gap_x = tokens::CARD_WIDTH + 2.0;
+        assert_eq!(card_under(Some((gap_x, 20.0)), 0.0, 5), None, "a gap");
+        assert_eq!(card_under(None, 300.0, 5), None, "pointer outside the row");
+        let mut idle = PreviewTimer::default();
+        idle.moved_under(None, start);
+        assert_eq!((idle.shown(), idle.deadline()), (None, None));
     }
 
     #[test]
