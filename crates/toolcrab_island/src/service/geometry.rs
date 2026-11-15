@@ -84,11 +84,12 @@ impl Shape {
         }
     }
 
-    /// The open shape for content `content_height` tall (see `expanded_height`).
-    pub fn expanded(screen: &Screen, content_height: f32) -> Shape {
+    /// The open shape `width` wide (see `expanded_width`) for content `content_height` tall
+    /// (see `expanded_height`).
+    pub fn expanded(screen: &Screen, width: f32, content_height: f32) -> Shape {
         Shape {
             top: 0.0,
-            width: EXPANDED_WIDTH,
+            width,
             height: expanded_height(screen, content_height),
             bottom_radius: EXPANDED_RADIUS,
             ear: EXPANDED_EAR,
@@ -131,7 +132,21 @@ pub fn top_clearance(screen: &Screen) -> f32 {
 /// padding, between `MIN_EXPANDED_HEIGHT` and `MAX_EXPANDED_HEIGHT`.
 pub fn expanded_height(screen: &Screen, content_height: f32) -> f32 {
     let wanted = top_clearance(screen) + content_height.max(0.0) + CONTENT_PADDING;
-    wanted.clamp(MIN_EXPANDED_HEIGHT, MAX_EXPANDED_HEIGHT)
+    let most = MAX_EXPANDED_HEIGHT
+        .min(screen.frame.height - SCREEN_EDGE_MARGIN)
+        .max(MIN_EXPANDED_HEIGHT);
+    wanted.clamp(MIN_EXPANDED_HEIGHT, most)
+}
+
+/// The open island's width for the width its sections prefer (`None`: `EXPANDED_WIDTH`),
+/// between `MIN_EXPANDED_WIDTH` and `MAX_EXPANDED_WIDTH`, and never wider than the screen.
+pub fn expanded_width(screen: &Screen, preferred: Option<f32>) -> f32 {
+    let most = MAX_EXPANDED_WIDTH
+        .min(screen.frame.width - 2.0 * SCREEN_EDGE_MARGIN)
+        .max(MIN_EXPANDED_WIDTH);
+    preferred
+        .unwrap_or(EXPANDED_WIDTH)
+        .clamp(MIN_EXPANDED_WIDTH, most)
 }
 
 /// The content's rectangle inside the open shape (window-local).
@@ -149,7 +164,8 @@ pub fn content_rect(screen: &Screen, shape: &Shape, window_width: f32) -> Rect {
 /// The fixed window: wide and tall enough for the open shape, its ears and an overshoot,
 /// centred at the top of the screen (global top-left coordinates).
 pub fn window_frame(screen: &Screen) -> Rect {
-    let width = EXPANDED_WIDTH + 2.0 * (EXPANDED_EAR + OVERSHOOT_ROOM);
+    let width =
+        expanded_width(screen, Some(MAX_EXPANDED_WIDTH)) + 2.0 * (EXPANDED_EAR + OVERSHOOT_ROOM);
     let height = MAX_EXPANDED_HEIGHT + OVERSHOOT_ROOM;
     Rect {
         x: screen.frame.x + (screen.frame.width - width) / 2.0,
@@ -226,6 +242,8 @@ pub struct FrameState {
     pub progress: f32,
     pub target: f32,
     pub peek: f32,
+    /// The open shape's width (see `expanded_width`) and content height now.
+    pub content_width: f32,
     pub content_height: f32,
     pub reduce_motion: bool,
     /// This opening has content (sections or the empty-state text).
@@ -236,7 +254,7 @@ pub struct FrameState {
 /// stays fully transparent.
 pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
     let closed = Shape::peeked(screen, state.peek.max(0.0));
-    let open = Shape::expanded(screen, state.content_height);
+    let open = Shape::expanded(screen, state.content_width, state.content_height);
     let (base, shape, shape_alpha, opacity) = if state.reduce_motion {
         let fade = state.progress.clamp(0.0, 1.0);
         (Some(closed), open, fade, fade)
@@ -366,7 +384,7 @@ mod tests {
     #[test]
     fn between_moves_every_dimension_with_one_progress() {
         let from = Shape::closed(&notched());
-        let to = Shape::expanded(&notched(), 300.0);
+        let to = Shape::expanded(&notched(), EXPANDED_WIDTH, 300.0);
         assert_eq!(Shape::between(from, to, 0.0), from);
         assert_eq!(Shape::between(from, to, 1.0), to);
         let half = Shape::between(from, to, 0.5);
@@ -388,7 +406,7 @@ mod tests {
         let screen = notched();
         let window = window_frame(&screen);
         let from = Shape::closed(&screen);
-        let to = Shape::expanded(&screen, 10_000.0);
+        let to = Shape::expanded(&screen, MAX_EXPANDED_WIDTH, 10_000.0);
         let over = Shape::between(from, to, 1.04);
         let zone = pointer_zone(&over, window.width, 0.0);
         assert!(
@@ -417,7 +435,7 @@ mod tests {
     fn content_sits_below_the_notch_inside_the_padding() {
         let screen = notched();
         let window = window_frame(&screen);
-        let shape = Shape::expanded(&screen, 300.0);
+        let shape = Shape::expanded(&screen, EXPANDED_WIDTH, 300.0);
         let content = content_rect(&screen, &shape, window.width);
         let body = shape.body(window.width);
         assert_eq!(content.y, 32.0);
@@ -468,10 +486,67 @@ mod tests {
             progress,
             target,
             peek: 0.0,
+            content_width: EXPANDED_WIDTH,
             content_height: 300.0,
             reduce_motion,
             has_content: true,
         }
+    }
+
+    #[test]
+    fn expanded_width_takes_the_preference_within_its_bounds() {
+        let screen = notched();
+        assert_eq!(expanded_width(&screen, None), EXPANDED_WIDTH);
+        assert_eq!(expanded_width(&screen, Some(560.0)), 560.0);
+        assert_eq!(
+            expanded_width(&screen, Some(MAX_EXPANDED_WIDTH + 1.0)),
+            MAX_EXPANDED_WIDTH
+        );
+        assert_eq!(
+            expanded_width(&screen, Some(MIN_EXPANDED_WIDTH - 1.0)),
+            MIN_EXPANDED_WIDTH
+        );
+        let narrow = Screen {
+            frame: Rect {
+                width: 500.0,
+                ..screen.frame
+            },
+            ..screen
+        };
+        assert_eq!(
+            expanded_width(&narrow, Some(560.0)),
+            500.0 - 2.0 * SCREEN_EDGE_MARGIN,
+            "the screen wins"
+        );
+    }
+
+    #[test]
+    fn expanded_height_stops_at_a_short_screen() {
+        let short = Screen {
+            frame: Rect {
+                height: 400.0,
+                ..notched().frame
+            },
+            ..notched()
+        };
+        assert_eq!(
+            expanded_height(&short, 10_000.0),
+            400.0 - SCREEN_EDGE_MARGIN
+        );
+        assert_eq!(expanded_height(&notched(), 10_000.0), MAX_EXPANDED_HEIGHT);
+    }
+
+    #[test]
+    fn the_window_holds_the_widest_open_shape() {
+        let screen = notched();
+        let window = window_frame(&screen);
+        let widest = Shape::expanded(&screen, expanded_width(&screen, Some(10_000.0)), 10_000.0);
+        let over = Shape::between(Shape::closed(&screen), widest, 1.04);
+        let zone = pointer_zone(&over, window.width, 0.0);
+        assert!(
+            zone.x >= 0.0 && zone.x + zone.width <= window.width,
+            "{zone:?}"
+        );
     }
 
     #[test]

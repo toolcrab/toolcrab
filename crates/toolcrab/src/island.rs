@@ -7,6 +7,7 @@ use gpui::{App, Global};
 use toolcrab_core::Settings;
 use toolcrab_island::ui::{BuildSections, Island, OpenSettings};
 use toolcrab_island::{ID, IslandSettings, default_enabled, shown_sections, toggle_section};
+use toolcrab_ui::Presentation;
 
 use crate::settings_window::SettingsPage;
 use crate::{Features, popover, settings, settings_window};
@@ -59,13 +60,17 @@ pub fn sync(cx: &mut App) {
                 let running = popover::running_section_ids(cx);
                 let configured = island_settings(cx).sections;
                 let ids = shown_sections(configured.as_deref(), &running);
-                popover::build_sections(&ids, close, window, cx)
+                popover::build_sections(&ids, Presentation::Island, close, window, cx)
             });
             let open_settings: OpenSettings =
                 Rc::new(|cx| settings_window::show(SettingsPage::Island, cx));
             let open_on_hover = island_settings(cx).open_on_hover;
             match Island::open(build, open_settings, open_on_hover, cx) {
-                Ok(island) => cx.set_global(IslandUi(Some(island))),
+                Ok(island) => {
+                    let settings = island_settings(cx);
+                    island.set_close_on_leave(settings.close_on_leave, settings.close_delay(), cx);
+                    cx.set_global(IslandUi(Some(island)));
+                }
                 Err(error) => eprintln!("toolcrab: cannot open the island: {error:#}"),
             }
         }
@@ -101,6 +106,26 @@ pub fn set_shows_section(id: &str, on: bool, cx: &mut App) {
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();
         island.reload(cx);
+    }
+}
+
+/// Saves `[island] close_on_leave` (keeping the section's other keys) and applies it.
+pub fn set_close_on_leave(on: bool, cx: &mut App) {
+    settings::update(cx, |settings| settings.set_key(ID, "close_on_leave", on));
+    apply_close_on_leave(cx);
+}
+
+/// Saves `[island] close_delay_ms` and applies it.
+pub fn set_close_delay(ms: i64, cx: &mut App) {
+    settings::update(cx, |settings| settings.set_key(ID, "close_delay_ms", ms));
+    apply_close_on_leave(cx);
+}
+
+fn apply_close_on_leave(cx: &mut App) {
+    let settings = island_settings(cx);
+    if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
+        let island = island.clone();
+        island.set_close_on_leave(settings.close_on_leave, settings.close_delay(), cx);
     }
 }
 

@@ -16,7 +16,7 @@ use gpui_component::{ActiveTheme, IconName, Root, Sizable, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
 use toolcrab_clipboard::ui::section_height;
 use toolcrab_platform::ScreenRect;
-use toolcrab_ui::{CloseSection, Section, tokens};
+use toolcrab_ui::{CloseSection, Presentation, Section, tokens};
 
 use crate::settings_window::SettingsPage;
 use crate::{AudioUi, ClipboardUi, Features, settings, settings_window, theme};
@@ -248,6 +248,7 @@ fn first_section_height(id: &str, cx: &App) -> f32 {
 /// (the popover or the island).
 pub(crate) fn build_sections(
     ids: &[&str],
+    presentation: Presentation,
     close: CloseSection,
     window: &mut Window,
     cx: &mut App,
@@ -264,6 +265,7 @@ pub(crate) fn build_sections(
                     model,
                     Rc::new(crate::dispatch),
                     close.clone(),
+                    presentation,
                     window,
                     cx,
                 )
@@ -336,7 +338,13 @@ impl Popover {
                 window.remove_window();
             }
         });
-        let sections = build_sections(ids, Rc::new(|window, _| window.remove_window()), window, cx);
+        let sections = build_sections(
+            ids,
+            Presentation::Popover,
+            Rc::new(|window, _| window.remove_window()),
+            window,
+            cx,
+        );
         let focus = cx.focus_handle();
         // Saved when the popover goes, not on every switch: a switch does no file work.
         let remember = cx.on_release(|popover: &mut Self, cx| {

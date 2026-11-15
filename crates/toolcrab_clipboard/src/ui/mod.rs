@@ -2,6 +2,8 @@
 //! `ClipboardHandle`; every change is a command sent through `Dispatch`, the same commands the
 //! CLI and MCP use. Keys are GPUI actions bound to the section's key context (see `init`).
 
+pub mod cards;
+pub mod cards_logic;
 pub mod paste;
 pub mod row;
 pub mod selection;
@@ -22,7 +24,7 @@ use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex
 use serde_json::json;
 use toolcrab_core::Command;
 
-use toolcrab_ui::{CloseSection, Lucide, Section, icon_button, tokens};
+use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, icon_button, tokens};
 
 use crate::ClipboardHandle;
 use crate::service::{Entry, matches};
@@ -70,11 +72,20 @@ pub fn init(cx: &mut App) {
 /// binds up, down, enter, escape and cmd-backspace itself; GPUI prefers the binding of the
 /// deepest context, and at equal depth the one registered last, so ours must name the field's
 /// context and come after gpui-component's.
+///
+/// The island's cards (`ClipboardCards`) move the selection with ← / → instead of ↑ / ↓; there
+/// the search field gives up its cursor keys to the cards.
 fn key_bindings() -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
-    for context in [CONTEXT, "ClipboardSection > Input"] {
-        bindings.push(KeyBinding::new("up", SelectPrevious, Some(context)));
-        bindings.push(KeyBinding::new("down", SelectNext, Some(context)));
+    let contexts = [
+        (CONTEXT, "up", "down"),
+        ("ClipboardSection > Input", "up", "down"),
+        (cards::CONTEXT, "left", "right"),
+        ("ClipboardCards > Input", "left", "right"),
+    ];
+    for (context, previous, next) in contexts {
+        bindings.push(KeyBinding::new(previous, SelectPrevious, Some(context)));
+        bindings.push(KeyBinding::new(next, SelectNext, Some(context)));
         bindings.push(KeyBinding::new("enter", CopySelected, Some(context)));
         bindings.push(KeyBinding::new(
             "cmd-backspace",
@@ -178,15 +189,20 @@ pub fn section_height(rows: usize) -> f32 {
     tokens::SEARCH_HEIGHT + tokens::GAP + list
 }
 
-/// The clipboard's section for the popover or the island. `model` is the app's one
-/// `ClipboardModel`; `close` closes the window it is shown in (after an entry was chosen).
+/// The clipboard's section: the list for the popover, the cards for the island. `model` is
+/// the app's one `ClipboardModel`; `close` closes the window it is shown in (after an entry
+/// was chosen).
 pub fn section(
     model: Entity<ClipboardModel>,
     dispatch: Dispatch,
     close: CloseSection,
+    presentation: Presentation,
     window: &mut Window,
     cx: &mut App,
 ) -> Section {
+    if presentation == Presentation::Island {
+        return cards::island_section(model, dispatch, close, window, cx);
+    }
     let view = cx.new(|cx| ClipboardSection::new(model, dispatch, close, window, cx));
     let height_view = view.clone();
     let focus_view = view.clone();
@@ -200,6 +216,7 @@ pub fn section(
             let search = focus_view.read(cx).search.clone();
             search.update(cx, |state, cx| state.focus(window, cx));
         }),
+        preferred_width: None,
     }
 }
 

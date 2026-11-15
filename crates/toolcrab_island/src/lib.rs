@@ -20,6 +20,10 @@ pub struct IslandSettings {
     pub open_on_hover: bool,
     /// System-wide hotkey that opens the island, e.g. `"ctrl+opt+cmd+i"`; empty for none.
     pub hotkey: String,
+    /// Close the open island when the pointer stays away from it for `close_delay_ms`.
+    pub close_on_leave: bool,
+    /// Milliseconds; kept between 200 and 5000 (see `close_delay`).
+    pub close_delay_ms: i64,
     /// The section ids the island shows, in tab order; `None` (key absent) = `DEFAULT_SECTIONS`.
     pub sections: Option<Vec<String>>,
 }
@@ -29,8 +33,17 @@ impl Default for IslandSettings {
         Self {
             open_on_hover: true,
             hotkey: String::new(),
+            close_on_leave: true,
+            close_delay_ms: 1000,
             sections: None,
         }
+    }
+}
+
+impl IslandSettings {
+    /// The close delay, clamped to the allowed range.
+    pub fn close_delay(&self) -> std::time::Duration {
+        service::tuning::clamp_close_delay(self.close_delay_ms)
     }
 }
 
@@ -228,6 +241,26 @@ mod tests {
             read(&settings),
             Some(Vec::new()),
             "empty is kept apart from absent"
+        );
+    }
+
+    #[test]
+    fn close_on_leave_defaults_on_with_one_second_and_clamps() {
+        let mut settings = toolcrab_core::Settings::default();
+        let read = |settings: &toolcrab_core::Settings| settings.section::<IslandSettings>(ID);
+        let section = read(&settings).unwrap();
+        assert!(section.close_on_leave);
+        assert_eq!(section.close_delay(), std::time::Duration::from_secs(1));
+        settings.set_key(ID, "close_delay_ms", 50);
+        assert_eq!(read(&settings).unwrap().close_delay().as_millis(), 200);
+        settings.set_key(ID, "close_delay_ms", 9000);
+        assert_eq!(read(&settings).unwrap().close_delay().as_millis(), 5000);
+        settings.set_key(ID, "close_on_leave", false);
+        assert!(!read(&settings).unwrap().close_on_leave);
+        settings.set_key(ID, "close_delay_ms", "fast");
+        assert!(
+            read(&settings).is_err(),
+            "a wrong type: the app uses the defaults"
         );
     }
 

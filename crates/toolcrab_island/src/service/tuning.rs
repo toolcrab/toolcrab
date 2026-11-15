@@ -18,10 +18,15 @@ pub const PEEK_EXTRA_HEIGHT: f32 = 6.0;
 
 // Expanded shape.
 pub const EXPANDED_WIDTH: f32 = 480.0;
+/// Bounds for the width a section may ask for.
+pub const MIN_EXPANDED_WIDTH: f32 = 320.0;
+pub const MAX_EXPANDED_WIDTH: f32 = 640.0;
+/// The open island keeps this far from the screen's sides and bottom.
+pub const SCREEN_EDGE_MARGIN: f32 = 16.0;
 pub const EXPANDED_RADIUS: f32 = 24.0;
 pub const EXPANDED_EAR: f32 = 12.0;
 pub const MIN_EXPANDED_HEIGHT: f32 = 160.0;
-pub const MAX_EXPANDED_HEIGHT: f32 = 460.0;
+pub const MAX_EXPANDED_HEIGHT: f32 = 600.0;
 /// Space between the shape's edge and the content.
 pub const CONTENT_PADDING: f32 = 14.0;
 
@@ -39,8 +44,18 @@ pub const CLOSE_MARGIN: f32 = 12.0;
 pub const PEEK_DELAY: Duration = Duration::from_millis(120);
 /// Hovering this long in total (from the first touch) opens the island.
 pub const HOVER_OPEN_DELAY: Duration = Duration::from_millis(250);
-/// An island opened by hover closes this long after the pointer left it.
-pub const HOVER_CLOSE_DELAY: Duration = Duration::from_millis(180);
+/// With `[island] close_on_leave`, the open island closes this long after the pointer left
+/// it (`close_delay_ms`, kept between the bounds).
+pub const DEFAULT_CLOSE_DELAY: Duration = Duration::from_millis(1000);
+pub const MIN_CLOSE_DELAY_MS: i64 = 200;
+pub const MAX_CLOSE_DELAY_MS: i64 = 5000;
+/// The delays the settings page offers, in milliseconds.
+pub const CLOSE_DELAY_CHOICES: [i64; 4] = [300, 600, 1000, 2000];
+
+/// `close_delay_ms` from the config, clamped to the allowed range.
+pub fn clamp_close_delay(ms: i64) -> Duration {
+    Duration::from_millis(ms.clamp(MIN_CLOSE_DELAY_MS, MAX_CLOSE_DELAY_MS) as u64)
+}
 
 // Motion.
 /// Expand: a spring with a small overshoot.
@@ -49,6 +64,9 @@ pub const EXPAND_DAMPING: f32 = 0.78;
 /// Collapse: critically damped, no bounce.
 pub const COLLAPSE_RESPONSE: f32 = 0.3;
 pub const COLLAPSE_DAMPING: f32 = 1.0;
+/// The open island's size follows its content (a new preview, more rows) with this spring.
+pub const RESIZE_RESPONSE: f32 = 0.35;
+pub const RESIZE_DAMPING: f32 = 0.9;
 /// Peek grows and shrinks with this spring.
 pub const PEEK_RESPONSE: f32 = 0.25;
 pub const PEEK_DAMPING: f32 = 0.85;
@@ -61,3 +79,38 @@ pub const CONTENT_FADE_IN_FROM: f32 = 0.4;
 pub const CONTENT_FADE_OUT_BELOW: f32 = 0.6;
 /// With Reduce Motion: no spring, a cross-fade this long.
 pub const REDUCED_FADE: f32 = 0.15;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_delay_is_clamped_on_both_sides() {
+        assert_eq!(clamp_close_delay(1000), Duration::from_secs(1));
+        assert_eq!(
+            clamp_close_delay(MIN_CLOSE_DELAY_MS),
+            Duration::from_millis(200)
+        );
+        assert_eq!(
+            clamp_close_delay(MIN_CLOSE_DELAY_MS - 1),
+            Duration::from_millis(200)
+        );
+        assert_eq!(clamp_close_delay(-5), Duration::from_millis(200));
+        assert_eq!(
+            clamp_close_delay(MAX_CLOSE_DELAY_MS),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            clamp_close_delay(MAX_CLOSE_DELAY_MS + 1),
+            Duration::from_secs(5)
+        );
+        assert_eq!(clamp_close_delay(i64::MAX), Duration::from_secs(5));
+        for choice in CLOSE_DELAY_CHOICES {
+            assert_eq!(
+                clamp_close_delay(choice).as_millis() as i64,
+                choice,
+                "offered values are allowed"
+            );
+        }
+    }
+}

@@ -207,6 +207,7 @@ pub fn section(model: Entity<AudioModel>, window: &mut Window, cx: &mut App) -> 
             let focus = focus_view.read(cx).focus.clone();
             window.focus(&focus, cx);
         }),
+        preferred_width: None,
     }
 }
 

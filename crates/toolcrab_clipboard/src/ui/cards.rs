@@ -1,0 +1,555 @@
+//! The clipboard in the island: the search field over one horizontal row of cards (text,
+//! image or files on top, meta and actions at the bottom), and a large preview of an image
+//! card the pointer rests on. The popover keeps its list (`ClipboardSection`).
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui::prelude::*;
+use gpui::{
+    App, Context, Entity, ImageSource, ObjectFit, ScrollEvent, ScrollHandle, SharedString,
+    StyledImage, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, point,
+    px,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{ActiveTheme, IconName, h_flex, v_flex};
+use toolcrab_ui::{CloseSection, Lucide, Section, icon_button, tokens};
+
+use super::cards_logic::{
+    CardContent, ISLAND_WIDTH, PreviewTimer, card_content, edge_fades, island_height, pinned_first,
+    pixel_size, preview_size, scroll_to_show,
+};
+use super::row::relative_time;
+use super::selection::{self, Selection};
+use super::{
+    ClipboardModel, CopyNth, CopySelected, DeleteSelected, Dismiss, Dispatch, SelectNext,
+    SelectPrevious, TogglePinSelected, choose, command, ids, pin_tooltip, unix_now,
+};
+use crate::service::{Entry, matches};
+
+pub(super) const CONTEXT: &str = "ClipboardCards";
+const DELETE_TOOLTIP: &str = "Delete (⌘⌫)";
+
+/// The clipboard's section for the island.
+pub fn island_section(
+    model: Entity<ClipboardModel>,
+    dispatch: Dispatch,
+    close: CloseSection,
+    window: &mut Window,
+    cx: &mut App,
+) -> Section {
+    let view = cx.new(|cx| ClipboardCards::new(model, dispatch, close, window, cx));
+    let height_view = view.clone();
+    let focus_view = view.clone();
+    Section {
+        id: "clipboard",
+        title: "Clipboard history",
+        icon: Lucide::Clipboard.into(),
+        view: view.into(),
+        height: Rc::new(move |cx| height_view.read(cx).height(cx)),
+        focus: Rc::new(move |window, cx| {
+            let search = focus_view.read(cx).search.clone();
+            search.update(cx, |state, cx| state.focus(window, cx));
+        }),
+        preferred_width: Some(ISLAND_WIDTH),
+    }
+}
+
+pub struct ClipboardCards {
+    model: Entity<ClipboardModel>,
+    dispatch: Dispatch,
+    close: CloseSection,
+    search: Entity<InputState>,
+    query: String,
+    selection: Selection,
+    scroll: ScrollHandle,
+    preview: PreviewTimer,
+    /// Image files drawn by this view, dropped from GPUI's image cache when it goes.
+    images: BTreeSet<PathBuf>,
+    _preview_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ClipboardCards {
+    fn new(
+        model: Entity<ClipboardModel>,
+        dispatch: Dispatch,
+        close: CloseSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search history"));
+        let subscriptions = vec![
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.query = search.read(cx).value().to_string();
+                    this.selection.reset();
+                    this.scroll.set_offset(point(px(0.0), px(0.0)));
+                    cx.notify();
+                }
+            }),
+            // The island closes: the decoded images of this opening are not needed any more.
+            cx.on_release(|this: &mut Self, cx| {
+                for path in std::mem::take(&mut this.images) {
+                    ImageSource::from(path).remove_asset(cx);
+                }
+            }),
+        ];
+        Self {
+            model,
+            dispatch,
+            close,
+            search,
+            query: String::new(),
+            selection: Selection::default(),
+            scroll: ScrollHandle::new(),
+            preview: PreviewTimer::default(),
+            images: BTreeSet::new(),
+            _preview_task: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn visible(&self, cx: &App) -> Vec<Entry> {
+        let entries: Vec<Entry> = self
+            .model
+            .read(cx)
+            .entries
+            .iter()
+            .filter(|entry| matches(entry, &self.query))
+            .cloned()
+            .collect();
+        pinned_first(entries)
+    }
+
+    /// The large preview's size while it shows.
+    fn preview_box(&self, cx: &App) -> Option<(f32, f32)> {
+        let id = self.preview.shown()?;
+        let entry = self
+            .model
+            .read(cx)
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)?;
+        match card_content(entry) {
+            CardContent::Image { size } => Some(preview_size(size)),
+            _ => None,
+        }
+    }
+
+    pub fn height(&self, cx: &App) -> f32 {
+        let has_cards = !self.visible(cx).is_empty();
+        island_height(self.preview_box(cx), has_cards)
+    }
+
+    fn hover_card(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let before = self.preview.shown().map(str::to_string);
+        self.preview.hover(id.as_deref(), now);
+        if let Some(deadline) = self.preview.deadline() {
+            let wait = deadline.saturating_duration_since(now);
+            self._preview_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.preview.tick(Instant::now()) {
+                        cx.notify();
+                    }
+                });
+            }));
+        }
+        if self.preview.shown().map(str::to_string) != before {
+            cx.notify();
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let visible = self.visible(cx);
+        if let Some(index) = self.selection.move_by(delta, &ids(&visible)) {
+            let offset = self.scroll.offset();
+            let viewport = self.scroll.bounds().size.width.as_f32();
+            let shown = scroll_to_show(index, -offset.x.as_f32(), viewport);
+            self.scroll.set_offset(point(px(-shown), offset.y));
+        }
+        cx.notify();
+    }
+
+    fn selected(&mut self, cx: &App) -> Option<Entry> {
+        let visible = self.visible(cx);
+        let index = self.selection.sync(&ids(&visible))?;
+        visible.into_iter().nth(index)
+    }
+
+    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(-1, cx);
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(1, cx);
+    }
+
+    fn copy_selected(&mut self, _: &CopySelected, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.selected(cx) {
+            choose(
+                &self.model,
+                &self.dispatch,
+                &self.close,
+                &entry.id,
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn copy_nth(&mut self, action: &CopyNth, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.visible(cx);
+        if let Some(id) = selection::nth(&ids(&visible), action.n) {
+            choose(&self.model, &self.dispatch, &self.close, id, window, cx);
+        }
+    }
+
+    fn delete_selected(&mut self, _: &DeleteSelected, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.selected(cx) {
+            (self.dispatch)(command(crate::DELETE, &entry.id), cx);
+        }
+    }
+
+    fn toggle_pin_selected(
+        &mut self,
+        _: &TogglePinSelected,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = self.selected(cx) {
+            let name = if entry.pinned {
+                crate::UNPIN
+            } else {
+                crate::PIN
+            };
+            (self.dispatch)(command(name, &entry.id), cx);
+        }
+    }
+
+    fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if self.query.is_empty() {
+            (self.close)(window, cx);
+            return;
+        }
+        self.search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.query.clear();
+        self.selection.reset();
+        cx.notify();
+    }
+
+    /// GPUI already turns a vertical wheel into sideways scrolling for a row that scrolls only
+    /// sideways; this only redraws so the edge fades follow the position.
+    fn on_wheel(&mut self, _: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+    }
+}
+
+impl Render for ClipboardCards {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible = self.visible(cx);
+        let selected = self.selection.sync(&ids(&visible));
+        let now = unix_now();
+        let model = self.model.read(cx);
+        let history_is_empty = model.entries.is_empty();
+        let image_paths: Vec<Option<PathBuf>> = visible
+            .iter()
+            .map(|entry| model.handle.image_path(entry))
+            .collect();
+        let paste = model.pastes();
+        self.images.extend(image_paths.iter().flatten().cloned());
+
+        let search = div()
+            .h(px(tokens::SEARCH_HEIGHT))
+            .child(Input::new(&self.search));
+        let preview = self.preview.shown().and_then(|id| {
+            let index = visible.iter().position(|entry| entry.id == id)?;
+            let path = image_paths[index].clone()?;
+            let (width, height) = self.preview_box(cx)?;
+            Some(
+                div()
+                    .h(px(height))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        img(path)
+                            .w(px(width))
+                            .h(px(height))
+                            .rounded(px(tokens::RADIUS_CONTROL))
+                            .bg(cx.theme().muted)
+                            .object_fit(ObjectFit::Contain)
+                            .with_fallback(|| div().child("Image missing").into_any_element()),
+                    ),
+            )
+        });
+
+        let empty_text = if history_is_empty {
+            Some("Nothing copied yet")
+        } else if visible.is_empty() {
+            Some("No matches")
+        } else {
+            None
+        };
+        let row = match empty_text {
+            Some(text) => div()
+                .h(px(tokens::EMPTY_STATE_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(tokens::TEXT_BODY))
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+                .into_any_element(),
+            None => {
+                let cards: Vec<_> = visible
+                    .iter()
+                    .zip(image_paths)
+                    .enumerate()
+                    .map(|(index, (entry, path))| {
+                        self.render_card(
+                            entry,
+                            path,
+                            index,
+                            selected == Some(index),
+                            paste,
+                            now,
+                            cx,
+                        )
+                    })
+                    .collect();
+                let offset = -self.scroll.offset().x.as_f32();
+                let max = self.scroll.max_offset().x.as_f32();
+                let (fade_left, fade_right) = edge_fades(offset, max + 1.0, 1.0);
+                let background = cx.theme().background;
+                let fade = |towards_right: bool| {
+                    let angle = if towards_right { 90.0 } else { 270.0 };
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(tokens::EDGE_FADE))
+                        .when(towards_right, |this| this.right_0())
+                        .when(!towards_right, |this| this.left_0())
+                        .bg(linear_gradient(
+                            angle,
+                            linear_color_stop(background.opacity(0.0), 0.0),
+                            linear_color_stop(background, 1.0),
+                        ))
+                };
+                div()
+                    .relative()
+                    .h(px(tokens::CARD_HEIGHT))
+                    .flex_none()
+                    .child(
+                        div()
+                            .id("clipboard-cards")
+                            .size_full()
+                            .flex()
+                            .flex_row()
+                            .gap(px(tokens::CARD_GAP))
+                            .overflow_x_scroll()
+                            .track_scroll(&self.scroll)
+                            .on_scroll(cx.listener(Self::on_wheel))
+                            .children(cards),
+                    )
+                    .when(fade_left, |this| this.child(fade(false)))
+                    .when(fade_right, |this| this.child(fade(true)))
+                    .into_any_element()
+            }
+        };
+
+        v_flex()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::copy_selected))
+            .on_action(cx.listener(Self::copy_nth))
+            .on_action(cx.listener(Self::delete_selected))
+            .on_action(cx.listener(Self::toggle_pin_selected))
+            .on_action(cx.listener(Self::dismiss))
+            .size_full()
+            .gap(px(tokens::GAP))
+            .child(search)
+            .children(preview)
+            .child(row)
+    }
+}
+
+impl ClipboardCards {
+    #[allow(clippy::too_many_arguments)]
+    fn render_card(
+        &self,
+        entry: &Entry,
+        image_path: Option<PathBuf>,
+        index: usize,
+        selected: bool,
+        paste: bool,
+        now: u64,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let content = card_content(entry);
+        let ring = theme.ring;
+        let border = if selected { ring } else { theme.border };
+        let muted = theme.muted_foreground;
+        let mono = theme.mono_font_family.clone();
+        let fade_color = theme.secondary;
+        let meta = match &content {
+            CardContent::Image { size: Some(size) } => pixel_size(*size),
+            _ => relative_time(entry.created_at, now),
+        };
+        let is_image = matches!(content, CardContent::Image { .. });
+
+        let preview = match content {
+            CardContent::Text { lines, more } | CardContent::Files { names: lines, more } => {
+                let files = matches!(card_content(entry), CardContent::Files { .. });
+                div()
+                    .relative()
+                    .size_full()
+                    .p_2()
+                    .overflow_hidden()
+                    .when(!files, |this| this.font_family(mono))
+                    .text_size(px(tokens::CARD_TEXT))
+                    .children(lines.into_iter().map(move |line| {
+                        let line = if files { format!("📄 {line}") } else { line };
+                        div().whitespace_nowrap().overflow_hidden().child(line)
+                    }))
+                    .when(more, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(24.0))
+                                .bg(linear_gradient(
+                                    180.0,
+                                    linear_color_stop(fade_color.opacity(0.0), 0.0),
+                                    linear_color_stop(fade_color, 1.0),
+                                )),
+                        )
+                    })
+                    .into_any_element()
+            }
+            CardContent::Image { .. } => {
+                let placeholder = move || {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(muted)
+                        .child("Image missing")
+                        .into_any_element()
+                };
+                match image_path {
+                    Some(path) => div()
+                        .size_full()
+                        .p_1()
+                        .bg(theme.muted)
+                        .child(
+                            img(path)
+                                .size_full()
+                                .object_fit(ObjectFit::Contain)
+                                .with_fallback(placeholder),
+                        )
+                        .into_any_element(),
+                    None => placeholder(),
+                }
+            }
+        };
+
+        let id = entry.id.clone();
+        let pinned = entry.pinned;
+        let entity = cx.entity();
+        let (choose_model, choose_dispatch, choose_close) = (
+            self.model.clone(),
+            self.dispatch.clone(),
+            self.close.clone(),
+        );
+        let pin = self.dispatch.clone();
+        let delete = self.dispatch.clone();
+        let (pin_command, pin_icon) = if pinned {
+            (crate::UNPIN, IconName::StarFill)
+        } else {
+            (crate::PIN, IconName::Star)
+        };
+        let (pin_id, delete_id, hover_id) = (id.clone(), id.clone(), id.clone());
+        let hint = (index < 9).then(|| format!("⌘{}", index + 1));
+        let tooltip = super::paste::row_tooltip(paste);
+
+        v_flex()
+            .id(SharedString::from(format!("card-{id}")))
+            .w(px(tokens::CARD_WIDTH))
+            .h(px(tokens::CARD_HEIGHT))
+            .flex_none()
+            .rounded(px(tokens::RADIUS_CONTROL + 2.0))
+            .border_1()
+            .border_color(border)
+            .bg(theme.secondary)
+            .overflow_hidden()
+            .cursor_pointer()
+            .hover(move |style| style.border_color(ring))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tooltip).build(window, cx)
+            })
+            .on_hover(move |hovered, _, cx| {
+                let card = (*hovered && is_image).then(|| hover_id.clone());
+                entity.update(cx, |this, cx| this.hover_card(card, cx));
+            })
+            .on_click(move |_, window, cx| {
+                choose(
+                    &choose_model,
+                    &choose_dispatch,
+                    &choose_close,
+                    &id,
+                    window,
+                    cx,
+                );
+            })
+            .child(div().flex_1().min_h_0().child(preview))
+            .child(
+                h_flex()
+                    .h(px(tokens::CARD_BAR_HEIGHT))
+                    .flex_none()
+                    .px_2()
+                    .gap_1()
+                    .items_center()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(muted)
+                    .child(div().flex_1().min_w_0().truncate().child(meta))
+                    .when_some(hint, |this, hint| this.child(div().child(hint)))
+                    .child(
+                        icon_button(
+                            SharedString::from(format!("card-pin-{pin_id}")),
+                            pin_icon,
+                            pin_tooltip(pinned),
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            pin(command(pin_command, &pin_id), cx);
+                        }),
+                    )
+                    .child(
+                        icon_button(
+                            SharedString::from(format!("card-delete-{delete_id}")),
+                            IconName::Close,
+                            DELETE_TOOLTIP,
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            delete(command(crate::DELETE, &delete_id), cx);
+                        }),
+                    ),
+            )
+    }
+}

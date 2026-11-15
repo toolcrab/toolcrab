@@ -340,17 +340,64 @@ fn island_page(cx: &App) -> SettingPage {
                  in the order you turned them on.",
                 )
             }));
-    SettingPage::new("Island").group(shown).group(
-        SettingGroup::new()
-            .item(SettingItem::new("Open on hover", hover_field).description(
-                "Off: the island opens only on a click or the hotkey. Turn the island \
+    let close_field = SettingField::switch(
+        |cx| crate::island::island_settings(cx).close_on_leave,
+        crate::island::set_close_on_leave,
+    );
+    let mut behaviour = SettingGroup::new().item(
+        SettingItem::new("Close when the pointer leaves the island", close_field).description(
+            "Also when it was opened with a click or the hotkey. A click outside or Esc always closes it.",
+        ),
+    );
+    if crate::island::island_settings(cx).close_on_leave {
+        let options = toolcrab_island::service::tuning::CLOSE_DELAY_CHOICES
+            .into_iter()
+            .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))
+            .collect();
+        let delay_field = SettingField::dropdown(
+            options,
+            |cx| {
+                SharedString::from(
+                    crate::island::island_settings(cx)
+                        .close_delay_ms
+                        .to_string(),
+                )
+            },
+            |value, cx| {
+                if let Ok(ms) = value.parse::<i64>() {
+                    crate::island::set_close_delay(ms, cx);
+                }
+            },
+        );
+        behaviour = behaviour.item(
+            SettingItem::new("After", delay_field)
+                .description("How long the pointer may be away before the island closes."),
+        );
+    }
+    SettingPage::new("Island")
+        .group(shown)
+        .group(behaviour)
+        .group(
+            SettingGroup::new()
+                .item(SettingItem::new("Open on hover", hover_field).description(
+                    "Off: the island opens only on a click or the hotkey. Turn the island \
                      itself on or off in Modules.",
-            ))
-            .item(SettingItem::new("Hotkey", hotkey_field).description(
-                "Opens the island from any app. Set it as `[island] hotkey` in the config \
+                ))
+                .item(SettingItem::new("Hotkey", hotkey_field).description(
+                    "Opens the island from any app. Set it as `[island] hotkey` in the config \
                  file (for example \"ctrl+opt+cmd+i\"), then restart Toolcrab.",
-            )),
-    )
+                )),
+        )
+}
+
+/// "0.3 s", "1 s", "2 s" for a delay in milliseconds.
+fn delay_label(ms: i64) -> SharedString {
+    let seconds = ms as f64 / 1000.0;
+    if seconds.fract() == 0.0 {
+        format!("{seconds:.0} s").into()
+    } else {
+        format!("{seconds:.1} s").into()
+    }
 }
 
 /// The reset button's label with the number of saved entries.
@@ -416,6 +463,14 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(values, ["system", "light", "dark"]);
+    }
+
+    #[test]
+    fn delay_labels_read_in_seconds() {
+        assert_eq!(delay_label(300), "0.3 s");
+        assert_eq!(delay_label(600), "0.6 s");
+        assert_eq!(delay_label(1000), "1 s");
+        assert_eq!(delay_label(2000), "2 s");
     }
 
     #[test]

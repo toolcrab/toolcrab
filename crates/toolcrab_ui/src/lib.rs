@@ -54,6 +54,20 @@ pub mod tokens {
     /// Height of an inline notice (for example a missing permission).
     pub const NOTICE_HEIGHT: f32 = 84.0;
 
+    /// A clipboard card in the island: size, the bar at its bottom, the space between cards.
+    pub const CARD_WIDTH: f32 = 150.0;
+    pub const CARD_HEIGHT: f32 = 170.0;
+    pub const CARD_BAR_HEIGHT: f32 = 30.0;
+    pub const CARD_GAP: f32 = 8.0;
+    /// Text size and the most lines a text card shows.
+    pub const CARD_TEXT: f32 = 12.0;
+    pub const CARD_TEXT_LINES: usize = 7;
+    /// The large image preview in the island at most.
+    pub const PREVIEW_MAX_WIDTH: f32 = 420.0;
+    pub const PREVIEW_MAX_HEIGHT: f32 = 300.0;
+    /// Width of the soft fade that shows more cards past an edge.
+    pub const EDGE_FADE: f32 = 28.0;
+
     /// Settings window size and sidebar width.
     pub const SETTINGS_WIDTH: f32 = 560.0;
     pub const SETTINGS_HEIGHT: f32 = 420.0;
@@ -98,6 +112,15 @@ pub struct Section {
     pub height: SectionHeight,
     /// Gives the section keyboard focus when it is shown.
     pub focus: SectionFocus,
+    /// The width the section would like in the island (`None`: the island's default).
+    pub preferred_width: Option<f32>,
+}
+
+/// Where a section is shown; a section may offer a different view for the island.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presentation {
+    Popover,
+    Island,
 }
 
 /// Called with the index of the tab the user picked.

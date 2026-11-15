@@ -25,8 +25,8 @@ use toolcrab_platform::{PointerEvent, PointerWatch, ScreenWatch};
 use toolcrab_ui::{CloseSection, Section, tokens};
 
 use crate::service::geometry::{
-    FrameState, PathStep, Rect, Screen, Shape, outline, paint, painted_bounds, pointer_zone,
-    window_frame,
+    FrameState, PathStep, Rect, Screen, Shape, expanded_width, outline, paint, painted_bounds,
+    pointer_zone, window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
 use crate::service::spring::{Animated, Motion, Spring};
@@ -131,6 +131,19 @@ impl Island {
         self.send(Event::Hotkey, cx);
     }
 
+    /// Applies `[island] close_on_leave` and its delay at once.
+    pub fn set_close_on_leave(&self, on: bool, delay: std::time::Duration, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.machine.set_close_on_leave(on, delay);
+                view.schedule_deadline(cx);
+                // The new delay may already have passed.
+                view.handle(Event::Tick, window, cx);
+            });
+        });
+    }
+
     pub fn set_open_on_hover(&self, on: bool, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
@@ -223,7 +236,8 @@ pub struct IslandView {
     /// The phase of the last debug dump.
     dumped: Option<Phase>,
     /// Content height of the current opening.
-    content_height: f32,
+    content_width: Animated,
+    content_height: Animated,
     /// The clock of the animations: seconds since `epoch`, divided by the slow factor.
     epoch: Instant,
     reduce_motion: bool,
@@ -282,7 +296,8 @@ impl IslandView {
             open_settings,
             built: false,
             dumped: None,
-            content_height: 0.0,
+            content_width: Animated::at(EXPANDED_WIDTH),
+            content_height: Animated::at(0.0),
             epoch: Instant::now(),
             reduce_motion: toolcrab_platform::reduce_motion(),
             ignores_mouse: None,
@@ -358,7 +373,11 @@ impl IslandView {
     fn zone(&self) -> Rect {
         match self.machine.phase() {
             Phase::Expanded { .. } => pointer_zone(
-                &Shape::expanded(&self.screen, self.content_height),
+                &Shape::expanded(
+                    &self.screen,
+                    self.content_width.target(),
+                    self.content_height.target(),
+                ),
                 self.frame.width,
                 CLOSE_MARGIN,
             ),
@@ -474,7 +493,44 @@ impl IslandView {
         self.sections = (self.build_sections)(close, window, cx);
         self.built = true;
         self.active = self.active.min(self.sections.len().saturating_sub(1));
-        self.content_height = self.wanted_content_height(cx);
+        let (width, height) = (self.wanted_width(cx), self.wanted_content_height(cx));
+        if self.progress.value(self.now()) < 0.05 {
+            // A fresh opening starts at its size; a reload while open moves there.
+            self.content_width = Animated::at(width);
+            self.content_height = Animated::at(height);
+        } else {
+            self.resize(width, height);
+        }
+    }
+
+    /// The widest width the shown sections ask for, within the island's bounds.
+    fn wanted_width(&self, _cx: &App) -> f32 {
+        let preferred = self
+            .sections
+            .iter()
+            .filter_map(|section| section.preferred_width)
+            .reduce(f32::max);
+        expanded_width(&self.screen, preferred)
+    }
+
+    /// Moves the open size towards `width` × `height` content.
+    fn resize(&mut self, width: f32, height: f32) {
+        let now = self.now();
+        let motion = if self.reduce_motion {
+            Motion::Fade
+        } else {
+            Motion::Spring(Spring {
+                response: RESIZE_RESPONSE,
+                damping: RESIZE_DAMPING,
+            })
+        };
+        if self.reduce_motion {
+            self.content_width = Animated::at(width);
+            self.content_height = Animated::at(height);
+        } else {
+            self.content_width.retarget(width, motion, now);
+            self.content_height.retarget(height, motion, now);
+        }
     }
 
     /// The tab strip (with more than one section) plus the tallest section, or the empty
@@ -612,14 +668,19 @@ impl Render for IslandView {
         let now = self.now();
         let progress = self.progress.value(now);
         let peek = self.peek.value(now).max(0.0);
-        let animating = !self.progress.settled(now) || !self.peek.settled(now);
+        let animating = !self.progress.settled(now)
+            || !self.peek.settled(now)
+            || !self.content_width.settled(now)
+            || !self.content_height.settled(now);
         if animating {
             window.request_animation_frame();
         }
         if self.built {
-            let wanted = self.wanted_content_height(cx);
-            if (wanted - self.content_height).abs() > 0.5 {
-                self.content_height = wanted;
+            let (width, height) = (self.wanted_width(cx), self.wanted_content_height(cx));
+            if (width - self.content_width.target()).abs() > 0.5
+                || (height - self.content_height.target()).abs() > 0.5
+            {
+                self.resize(width, height);
             }
         }
         // The views of a finished opening go (the mixer's meters stop with them).
@@ -637,7 +698,8 @@ impl Render for IslandView {
                 progress,
                 target: self.progress.target(),
                 peek,
-                content_height: self.content_height,
+                content_width: self.content_width.value(now),
+                content_height: self.content_height.value(now),
                 reduce_motion: self.reduce_motion,
                 has_content: self.built,
             },
