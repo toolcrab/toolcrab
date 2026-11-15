@@ -21,7 +21,7 @@ pub struct AudioProcess {
 }
 
 /// What the audio system looks like right now.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AudioSnapshot {
     pub processes: Vec<AudioProcess>,
     /// Unique id of the default output device, if there is one.
@@ -32,6 +32,9 @@ pub struct AudioSnapshot {
     /// The mute of the default input device (the microphone): `None` when there is none or it
     /// has no mute control.
     pub input_muted: Option<bool>,
+    /// The system output volume of the default output device, 0 to 1: `None` when there is
+    /// no device or it has no volume control.
+    pub output_volume: Option<f32>,
 }
 
 /// A regular app (one with a Dock icon), as the owner of audio processes.

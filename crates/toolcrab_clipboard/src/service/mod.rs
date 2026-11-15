@@ -18,6 +18,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use toolcrab_core::notice::{Glyph, Notice, Notifier};
 use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead};
 
 use history::History;
@@ -37,6 +38,27 @@ pub struct Shared {
     /// False when a broken `history.json` could not be moved aside: saving would overwrite it.
     save_enabled: AtomicBool,
     on_change: Mutex<Option<OnChange>>,
+    /// The pasteboard change count right after Toolcrab's own last write (see `own_write`).
+    own_write: Mutex<Option<i64>>,
+    notifier: Mutex<Notifier>,
+}
+
+/// The kind of the "Copied" notice on the closed island.
+pub const COPIED_NOTICE: &str = "clipboard.copied";
+
+/// A very short hint of what was copied, never the content (the screen may be shared).
+pub fn copied_hint(kind: &EntryKind) -> String {
+    match kind {
+        EntryKind::Text { .. } => "Text".into(),
+        EntryKind::Link { .. } => "Link".into(),
+        EntryKind::Image { .. } => "Image".into(),
+        EntryKind::Files { paths } if paths.len() == 1 => "1 file".into(),
+        EntryKind::Files { paths } => format!("{} files", paths.len()),
+    }
+}
+
+pub fn copied_notice(kind: &EntryKind) -> Notice {
+    Notice::new(COPIED_NOTICE, Glyph::Clipboard, "Copied").detail(copied_hint(kind))
 }
 
 impl Shared {
@@ -49,6 +71,25 @@ impl Shared {
     pub fn image_path(&self, file: &str) -> Option<PathBuf> {
         let dir = lock(&self.dir).clone()?;
         Some(Store::new(dir).image_path(file))
+    }
+
+    /// Where the "Copied" notice goes.
+    pub fn set_notifier(&self, notifier: Notifier) {
+        *lock(&self.notifier) = notifier;
+    }
+
+    /// Runs `write` (Toolcrab writing the pasteboard) and remembers the change count after it,
+    /// so the watcher records that copy without a "Copied" notice. The watcher waits for the
+    /// lock, so it cannot see the new count before it is remembered.
+    pub fn own_write<R>(&self, pasteboard: &dyn Pasteboard, write: impl FnOnce() -> R) -> R {
+        let mut own = lock(&self.own_write);
+        let result = write();
+        *own = Some(pasteboard.change_count());
+        result
+    }
+
+    fn is_own_write(&self, count: i64) -> bool {
+        *lock(&self.own_write) == Some(count)
     }
 
     /// Sets the callback for history changes, replacing an earlier one.
@@ -213,34 +254,40 @@ impl Worker {
                 continue;
             }
             last_count = count;
+            let own = self.shared.is_own_write(count);
             match self.record() {
-                Ok(true) => self.shared.notify(),
-                Ok(false) => {}
+                Ok(Some(kind)) => {
+                    self.shared.notify();
+                    if !own {
+                        lock(&self.shared.notifier).notice(copied_notice(&kind));
+                    }
+                }
+                Ok(None) => {}
                 Err(error) => eprintln!("toolcrab: clipboard copy not recorded: {error:#}"),
             }
         }
     }
 
     /// Reads the pasteboard and stores the copy if it passes the limits and the secrets
-    /// filter. True when the history changed.
-    fn record(&self) -> Result<bool> {
+    /// filter. The kind of the stored copy when the history changed.
+    fn record(&self) -> Result<Option<EntryKind>> {
         let PasteboardRead::Content {
             content,
             source_app,
         } = self.pasteboard.read()?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let id = uuid::Uuid::new_v4().to_string();
         let Some(kind) = content::kind_for(&content, &id) else {
-            return Ok(false);
+            return Ok(None);
         };
         if let (Some(file), PasteboardContent::Image(png)) = (kind.image_file(), &content) {
             self.store.write_image(file, png)?;
         }
         let entry = Entry {
             id,
-            kind,
+            kind: kind.clone(),
             created_at: unix_now(),
             pinned: false,
             source_app,
@@ -249,7 +296,7 @@ impl Worker {
         let orphans = history.add(entry);
         self.store.delete_images(&orphans);
         save(&self.shared, &self.store, &history)?;
-        Ok(true)
+        Ok(Some(kind))
     }
 }
 
@@ -288,6 +335,40 @@ mod tests {
             }
             thread::sleep(POLL);
         }
+    }
+
+    #[test]
+    fn the_copied_hint_names_the_kind_never_the_content() {
+        let text = EntryKind::Text {
+            text: "private words".into(),
+        };
+        assert_eq!(copied_hint(&text), "Text");
+        let link = EntryKind::Link {
+            url: "https://example.com".into(),
+        };
+        assert_eq!(copied_hint(&link), "Link");
+        let image = EntryKind::Image {
+            file: "a.png".into(),
+            sha256: String::new(),
+            width: None,
+            height: None,
+        };
+        assert_eq!(copied_hint(&image), "Image");
+        let files = |count: usize| EntryKind::Files {
+            paths: (0..count)
+                .map(|index| PathBuf::from(format!("/tmp/{index}")))
+                .collect(),
+        };
+        assert_eq!(copied_hint(&files(0)), "0 files");
+        assert_eq!(copied_hint(&files(1)), "1 file");
+        assert_eq!(copied_hint(&files(2)), "2 files");
+        assert_eq!(copied_hint(&files(120)), "120 files");
+        let notice = copied_notice(&text);
+        assert_eq!(
+            (notice.kind, notice.glyph, notice.text.as_str()),
+            (COPIED_NOTICE, Glyph::Clipboard, "Copied")
+        );
+        assert!(!format!("{notice:?}").contains("private"));
     }
 
     /// Lets the service poll a few times, for checks that something did NOT happen.

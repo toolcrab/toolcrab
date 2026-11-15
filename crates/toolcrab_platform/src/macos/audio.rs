@@ -108,10 +108,12 @@ fn watch_loop(
     // The output device whose mute we listen to; it follows the default device.
     let mut mute_device: Option<AudioObjectID> = None;
     let mut mic_device: Option<AudioObjectID> = None;
+    let mut volume_device: Option<AudioObjectID> = None;
     loop {
         let output = default_output();
         let device = output.as_ref().map(|(device, _)| *device);
         follow_mute(&mut mute_device, device, super::mute::Side::Output, client);
+        follow_volume(&mut volume_device, device, client);
         let input = default_input();
         follow_mute(&mut mic_device, input, super::mute::Side::Input, client);
         let update = read_process_objects().and_then(|objects| {
@@ -123,6 +125,7 @@ fn watch_loop(
                     .and_then(|device| super::mute::device_mute(device, super::mute::Side::Output)),
                 input_muted: input
                     .and_then(|device| super::mute::device_mute(device, super::mute::Side::Input)),
+                output_volume: device.and_then(super::volume::device_volume),
             })
         });
         on_update(update);
@@ -143,6 +146,7 @@ fn watch_loop(
     }
     follow_mute(&mut mute_device, None, super::mute::Side::Output, client);
     follow_mute(&mut mic_device, None, super::mute::Side::Input, client);
+    follow_volume(&mut volume_device, None, client);
     // SAFETY: `client` came from `Box::into_raw` above and no listener refers to it any more.
     drop(unsafe { Box::from_raw(client.cast::<mpsc::Sender<()>>()) });
 }
@@ -237,6 +241,24 @@ fn follow_mute(
     }
     if let Some(new) = device {
         super::mute::listen(new, side, client);
+    }
+    *listened = device;
+}
+
+/// Moves the volume listener to `device` (the default output device now).
+fn follow_volume(
+    listened: &mut Option<AudioObjectID>,
+    device: Option<AudioObjectID>,
+    client: *mut c_void,
+) {
+    if *listened == device {
+        return;
+    }
+    if let Some(old) = listened.take() {
+        super::volume::stop_listening(old, client);
+    }
+    if let Some(new) = device {
+        super::volume::listen(new, client);
     }
     *listened = device;
 }

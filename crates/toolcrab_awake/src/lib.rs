@@ -8,18 +8,22 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
+use toolcrab_core::notice::{Activity, Glyph, Notifier, Priority};
 use toolcrab_core::{Command, CommandSpec, Feature};
 
 use service::{Awake, Caffeinate, Spawner};
 
 pub const SET: &str = "awake.set";
 pub const STATUS: &str = "awake.status";
+/// The compact activity on the closed island while keep awake is on (a coffee icon).
+pub const ACTIVITY: &str = "awake.keep";
 
 /// The feature. Running means the button and the commands work; keep awake itself is off at
 /// every start and when the feature stops.
 pub struct AwakeFeature {
     awake: Arc<Mutex<Awake>>,
     running: bool,
+    notifier: Notifier,
 }
 
 impl Default for AwakeFeature {
@@ -33,6 +37,26 @@ impl AwakeFeature {
         Self {
             awake: Arc::new(Mutex::new(Awake::new(spawner))),
             running: false,
+            notifier: Notifier::default(),
+        }
+    }
+
+    /// Shows the coffee activity through `notifier` while keep awake is on.
+    pub fn with_notifier(mut self, notifier: Notifier) -> Self {
+        self.notifier = notifier;
+        self
+    }
+
+    fn show_activity(&self, on: bool) {
+        if on {
+            self.notifier.set_activity(Activity {
+                id: ACTIVITY,
+                glyph: Glyph::Coffee,
+                text: None,
+                priority: Priority::Normal,
+            });
+        } else {
+            self.notifier.clear_activity(ACTIVITY);
         }
     }
 
@@ -83,6 +107,7 @@ impl Feature for AwakeFeature {
     fn stop(&mut self) {
         self.running = false;
         let _ = lock(&self.awake).set(Some(false));
+        self.show_activity(false);
     }
 
     fn commands(&self) -> Vec<CommandSpec> {
@@ -116,12 +141,23 @@ impl Feature for AwakeFeature {
         match command.name.as_str() {
             SET => {
                 let on = command.args["on"].as_bool();
-                let on = lock(&self.awake)
-                    .set(on)
-                    .map_err(|error| anyhow::anyhow!("cannot start caffeinate: {error}"))?;
+                let result = lock(&self.awake).set(on);
+                let on = match result {
+                    Ok(on) => on,
+                    Err(error) => {
+                        self.show_activity(lock(&self.awake).is_on());
+                        bail!("cannot start caffeinate: {error}");
+                    }
+                };
+                self.show_activity(on);
                 Ok(json!({ "on": on }))
             }
-            STATUS => Ok(json!({ "on": lock(&self.awake).is_on() })),
+            STATUS => {
+                // A caffeinate that ended by itself also takes the activity away here.
+                let on = lock(&self.awake).is_on();
+                self.show_activity(on);
+                Ok(json!({ "on": on }))
+            }
             other => bail!("unknown command `{other}`"),
         }
     }
@@ -181,6 +217,78 @@ mod tests {
         assert_eq!(spawner.0.lock().unwrap().stopped, 1);
         assert!(!feature.awake_handle().is_on());
         assert!(run(&mut feature, STATUS, json!({})).is_err(), "not running");
+    }
+
+    fn with_notifier() -> (AwakeFeature, FakeSpawner, Notifier) {
+        let (feature, spawner) = feature();
+        let notifier = Notifier::default();
+        (feature.with_notifier(notifier.clone()), spawner, notifier)
+    }
+
+    fn activity_ids(notifier: &Notifier) -> Vec<&'static str> {
+        notifier
+            .activities()
+            .iter()
+            .map(|activity| activity.id)
+            .collect()
+    }
+
+    #[test]
+    fn the_coffee_activity_follows_on_off_and_toggle() {
+        let (mut feature, _, notifier) = with_notifier();
+        feature.start().unwrap();
+        assert!(activity_ids(&notifier).is_empty());
+        run(&mut feature, SET, json!({ "on": true })).unwrap();
+        assert_eq!(activity_ids(&notifier), [ACTIVITY]);
+        let activity = &notifier.activities()[0];
+        assert_eq!(
+            (activity.glyph, activity.text.as_deref()),
+            (Glyph::Coffee, None),
+            "icon only"
+        );
+        run(&mut feature, SET, json!({ "on": true })).unwrap();
+        assert_eq!(
+            activity_ids(&notifier),
+            [ACTIVITY],
+            "on twice: one activity"
+        );
+        run(&mut feature, SET, json!({})).unwrap();
+        assert!(activity_ids(&notifier).is_empty(), "toggled off");
+        run(&mut feature, SET, json!({})).unwrap();
+        assert_eq!(activity_ids(&notifier), [ACTIVITY], "toggled on");
+        run(&mut feature, SET, json!({ "on": false })).unwrap();
+        assert!(activity_ids(&notifier).is_empty());
+    }
+
+    #[test]
+    fn stopping_the_feature_clears_the_activity() {
+        let (mut feature, _, notifier) = with_notifier();
+        feature.start().unwrap();
+        run(&mut feature, SET, json!({ "on": true })).unwrap();
+        feature.stop();
+        assert!(activity_ids(&notifier).is_empty());
+    }
+
+    #[test]
+    fn a_failed_start_shows_no_activity() {
+        let (mut feature, spawner, notifier) = with_notifier();
+        feature.start().unwrap();
+        spawner.0.lock().unwrap().fail = true;
+        assert!(run(&mut feature, SET, json!({ "on": true })).is_err());
+        assert!(activity_ids(&notifier).is_empty());
+    }
+
+    #[test]
+    fn a_process_that_ended_by_itself_clears_the_activity_at_the_next_status() {
+        let (mut feature, spawner, notifier) = with_notifier();
+        feature.start().unwrap();
+        run(&mut feature, SET, json!({ "on": true })).unwrap();
+        spawner.0.lock().unwrap().exit = true;
+        assert_eq!(
+            run(&mut feature, STATUS, json!({})).unwrap(),
+            json!({ "on": false })
+        );
+        assert!(activity_ids(&notifier).is_empty());
     }
 
     #[test]

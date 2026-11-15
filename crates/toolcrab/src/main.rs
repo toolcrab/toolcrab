@@ -77,20 +77,24 @@ struct AppFeatures {
     clipboard: ClipboardHandle,
     audio: AudioHandle,
     awake: toolcrab_awake::AwakeHandle,
+    /// Where the features post closed-island notices and activities.
+    notifier: toolcrab_core::notice::Notifier,
 }
 
 fn all_features() -> AppFeatures {
-    let clipboard = ClipboardFeature::default();
-    let audio = AudioFeature::default();
-    let awake = toolcrab_awake::AwakeFeature::default();
+    let notifier = toolcrab_core::notice::Notifier::default();
+    let clipboard = ClipboardFeature::default().with_notifier(notifier.clone());
+    let audio = AudioFeature::default().with_notifier(notifier.clone());
+    let awake = toolcrab_awake::AwakeFeature::default().with_notifier(notifier.clone());
     AppFeatures {
+        notifier: notifier.clone(),
         clipboard: clipboard.clipboard_handle(),
         audio: audio.audio_handle(),
         awake: awake.awake_handle(),
         features: vec![
             Box::new(clipboard),
             Box::new(audio),
-            Box::new(toolcrab_island::IslandFeature),
+            Box::new(toolcrab_island::IslandFeature::new(notifier)),
             Box::new(awake),
         ],
     }
@@ -118,7 +122,9 @@ fn start_features(cx: &mut App) {
         clipboard,
         audio,
         awake,
+        notifier,
     } = all_features();
+    cx.set_global(island::Notices(notifier));
     cx.set_global(AwakeUi(awake));
     // Created before the first sync so the models also hear about the initial load.
     let model = ClipboardModel::new(clipboard, cx);

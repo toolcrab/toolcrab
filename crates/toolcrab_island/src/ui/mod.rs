@@ -20,13 +20,15 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions,
     canvas, div, point, px, size,
 };
-use gpui_component::{ActiveTheme, Root, Sizable, v_flex};
+use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
+use toolcrab_core::notice::{Detail, Glance, Glyph, Notice, Notifier};
 use toolcrab_platform::{PointerEvent, PointerWatch, ScreenWatch};
-use toolcrab_ui::{CloseSection, QuickItem, Section, quick_strip_height, tokens};
+use toolcrab_ui::{CloseSection, Lucide, QuickItem, Section, quick_strip_height, tokens};
 
+use crate::service::board::{Board, Item};
 use crate::service::geometry::{
-    FrameState, PathStep, Rect, Screen, Shape, expanded_width, outline, paint, painted_bounds,
-    pointer_zone, window_frame,
+    EarContent, EarLayout, FrameState, PathStep, Rect, Screen, Shape, ear_side, ears_target,
+    expanded_width, outline, paint, painted_bounds, pointer_zone, window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
 use crate::service::spring::{Animated, Motion, Spring};
@@ -67,6 +69,9 @@ pub type OnOpen = Rc<dyn Fn(&mut App)>;
 
 /// Builds the quick-strip items chosen for the island, for one opening.
 pub type BuildQuick = Rc<dyn Fn(&mut App) -> Vec<QuickItem>>;
+
+/// Asked for every notice before it may show (the app checks `[island] notify_*` there).
+pub type AllowNotice = Rc<dyn Fn(&Notice, &App) -> bool>;
 
 const EMPTY_TEXT: &str = "Nothing is chosen for the island yet.";
 const CHOOSE_LABEL: &str = "Choose what the island shows…";
@@ -180,6 +185,32 @@ impl Island {
         });
     }
 
+    /// Shows on the closed island what features post to `notifier`; each notice only when
+    /// `allow` says so. Activities set before this call show at once.
+    pub fn connect_notices(&self, notifier: &Notifier, allow: AllowNotice, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, _, cx| {
+            let _ = view.update(cx, |view, _| {
+                view.allow_notice = Some(allow);
+                let sender = view.sender.clone();
+                notifier.connect(Box::new(move |glance| {
+                    let _ = sender.unbounded_send(Signal::Glance(glance));
+                }));
+            });
+        });
+    }
+
+    /// Applies `[island] show_activities` at once.
+    pub fn set_show_activities(&self, on: bool, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.board.set_show_activities(on);
+                view.refresh_ears(window, cx);
+            });
+        });
+    }
+
     /// Closes the island at once (the tray popover is opening).
     pub fn collapse(&self, cx: &mut App) {
         let view = self.view.clone();
@@ -254,10 +285,18 @@ fn debug_island() -> bool {
     *ON.get_or_init(|| std::env::var_os("TOOLCRAB_DEBUG_ISLAND").is_some_and(|value| value == "1"))
 }
 
-/// What reaches the view from the system watchers.
+/// What reaches the view from the system watchers and the features.
 enum Signal {
     Pointer(PointerEvent),
     Screens,
+    Glance(Glance),
+}
+
+/// What the ears show, kept while they fade out after the item went.
+struct EarItem {
+    glyph: Glyph,
+    text: Option<gpui::SharedString>,
+    detail: Option<Detail>,
 }
 
 pub struct IslandView {
@@ -293,6 +332,15 @@ pub struct IslandView {
     pointer_at: Option<(f32, f32)>,
     focus: FocusHandle,
     window: AnyWindowHandle,
+    /// The notice and the activities of the closed island.
+    board: Board,
+    /// How much the ears widen the closed shape on each side, and their item's opacity.
+    ears_side: Animated,
+    ears_alpha: Animated,
+    ear_item: Option<EarItem>,
+    allow_notice: Option<AllowNotice>,
+    sender: mpsc::UnboundedSender<Signal>,
+    _notice_deadline: Option<Task<()>>,
     _deadline: Option<Task<()>>,
     _signals: Task<()>,
     _pointer: Option<Box<dyn PointerWatch>>,
@@ -311,6 +359,7 @@ impl IslandView {
         // The watchers call back inside AppKit event handling, where `cx` is not available,
         // so their news travels through a channel to a GPUI task.
         let (sender, mut signals) = mpsc::unbounded::<Signal>();
+        let own_sender = sender.clone();
         let pointer_sender = sender.clone();
         let pointer = toolcrab_platform::watch_pointer(Box::new(move |event| {
             let _ = pointer_sender.unbounded_send(Signal::Pointer(event));
@@ -354,6 +403,13 @@ impl IslandView {
             pointer_at: None,
             focus: cx.focus_handle(),
             window: window.window_handle(),
+            board: Board::default(),
+            ears_side: Animated::at(0.0),
+            ears_alpha: Animated::at(0.0),
+            ear_item: None,
+            allow_notice: None,
+            sender: own_sender,
+            _notice_deadline: None,
             _deadline: None,
             _signals: signal_task,
             _pointer: pointer,
@@ -416,7 +472,100 @@ impl IslandView {
         self.with_window(cx, move |view, window, cx| match signal {
             Signal::Pointer(event) => view.pointer(event, window, cx),
             Signal::Screens => view.screens_changed(window, cx),
+            Signal::Glance(glance) => view.glance(glance, window, cx),
         });
+    }
+
+    fn is_open(&self) -> bool {
+        matches!(self.machine.phase(), Phase::Expanded { .. })
+    }
+
+    /// A notice or activity from a feature.
+    fn glance(&mut self, glance: Glance, window: &mut Window, cx: &mut Context<Self>) {
+        match glance {
+            Glance::Notice(notice) => {
+                if !self
+                    .allow_notice
+                    .as_ref()
+                    .is_none_or(|allow| allow(&notice, cx))
+                {
+                    return;
+                }
+                let kind = notice.kind;
+                let posted = self.board.post(notice, Instant::now(), self.is_open());
+                if debug_island() {
+                    eprintln!(
+                        "toolcrab: island: {:.3} s notice {kind}: {posted:?}",
+                        self.epoch.elapsed().as_secs_f32()
+                    );
+                }
+            }
+            Glance::SetActivity(activity) => self.board.set_activity(activity),
+            Glance::ClearActivity(id) => self.board.clear_activity(id),
+        }
+        self.refresh_ears(window, cx);
+    }
+
+    /// Points the ears at what the board shows now (nothing while the island is open) and
+    /// wakes when the notice ends.
+    fn refresh_ears(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.board.expire(now);
+        let shown = if self.is_open() {
+            None
+        } else {
+            self.board.current(now).map(|item| ear_item(&item))
+        };
+        let wanted = shown.as_ref().map(|item| {
+            let measure = |text: &gpui::SharedString| measure_text(text, window);
+            let left = GLYPH_SIZE
+                + item
+                    .text
+                    .as_ref()
+                    .map_or(0.0, |text| GLYPH_GAP + measure(text));
+            let right = match &item.detail {
+                Some(Detail::Text(text)) => measure(&text.clone().into()),
+                Some(Detail::Meter(_)) => METER_WIDTH,
+                None => 0.0,
+            };
+            ear_side(&self.screen, EarContent { left, right })
+        });
+        let target = ears_target(wanted, self.reduce_motion, self.ears_side.target());
+        let at = self.now();
+        if target.jump {
+            self.ears_side = Animated::at(target.side);
+        } else {
+            let spring = Spring {
+                response: EARS_RESPONSE,
+                damping: EARS_DAMPING,
+            };
+            self.ears_side
+                .retarget(target.side, Motion::Spring(spring), at);
+        }
+        self.ears_alpha.retarget(target.alpha, Motion::Fade, at);
+        if debug_island() {
+            eprintln!(
+                "toolcrab: island: {:.3} s ears → side {:.1}, alpha {} ({})",
+                self.epoch.elapsed().as_secs_f32(),
+                target.side,
+                target.alpha,
+                if target.jump { "at once" } else { "spring" }
+            );
+        }
+        if let Some(item) = shown {
+            self.ear_item = Some(item);
+        }
+        self._notice_deadline = self.board.deadline().map(|deadline| {
+            let wait = deadline.saturating_duration_since(now);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.with_window(cx, |view, window, cx| view.refresh_ears(window, cx));
+                });
+            })
+        });
+        self.update_click_through(window);
+        cx.notify();
     }
 
     /// The pointer zone of the shape the island is heading to, in window-local points.
@@ -432,13 +581,24 @@ impl IslandView {
                 CLOSE_MARGIN,
             ),
             Phase::Peek => pointer_zone(
-                &Shape::peeked(&self.screen, 1.0),
+                &Shape::eared(&self.screen, 1.0, self.ears_zone_side()),
                 self.frame.width,
                 HOVER_MARGIN,
             ),
-            Phase::Closed => {
-                pointer_zone(&Shape::closed(&self.screen), self.frame.width, HOVER_MARGIN)
-            }
+            Phase::Closed => pointer_zone(
+                &Shape::eared(&self.screen, 0.0, self.ears_zone_side()),
+                self.frame.width,
+                HOVER_MARGIN,
+            ),
+        }
+    }
+
+    /// The side the ears head for while an item shows (0 without one).
+    fn ears_zone_side(&self) -> f32 {
+        if self.ears_alpha.target() > 0.0 {
+            self.ears_side.target()
+        } else {
+            0.0
         }
     }
 
@@ -516,6 +676,12 @@ impl IslandView {
         }
         if matches!(phase, Phase::Expanded { .. }) && !self.built {
             self.build(window, cx);
+        }
+        if phase != before {
+            if opened {
+                self.board.dismiss();
+            }
+            self.refresh_ears(window, cx);
         }
         match effect {
             Effect::Focus => {
@@ -767,7 +933,9 @@ impl Render for IslandView {
         let animating = !self.progress.settled(now)
             || !self.peek.settled(now)
             || !self.content_width.settled(now)
-            || !self.content_height.settled(now);
+            || !self.content_height.settled(now)
+            || !self.ears_side.settled(now)
+            || !self.ears_alpha.settled(now);
         if animating {
             window.request_animation_frame();
         }
@@ -776,6 +944,9 @@ impl Render for IslandView {
             self.sections.clear();
             self.quick.clear();
             self.built = false;
+        }
+        if self.ears_alpha.target() == 0.0 && self.ears_alpha.settled(now) {
+            self.ear_item = None;
         }
 
         let screen = self.screen;
@@ -791,6 +962,12 @@ impl Render for IslandView {
                 content_height: self.content_height.value(now),
                 reduce_motion: self.reduce_motion,
                 has_content: self.built,
+                ears: self.ears_side.value(now).max(0.0),
+                ears_alpha: if self.ear_item.is_some() {
+                    self.ears_alpha.value(now)
+                } else {
+                    0.0
+                },
             },
         );
         if debug_island() && self.dumped != Some(self.machine.phase()) && !animating {
@@ -827,6 +1004,9 @@ impl Render for IslandView {
                         window.paint_path(path, gpui::black().opacity(alpha));
                     }
                 };
+                if let Some((ears, alpha)) = &frame.ears {
+                    fill(ears, *alpha, window);
+                }
                 if let Some(base) = &frame.base {
                     fill(base, 1.0, window);
                 }
@@ -860,6 +1040,11 @@ impl Render for IslandView {
                 )
         });
 
+        let ears = frame
+            .ear_content
+            .zip(self.ear_item.as_ref())
+            .map(|((layout, opacity), item)| render_ears(item, layout, opacity));
+
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -868,7 +1053,126 @@ impl Render for IslandView {
             .size_full()
             .relative()
             .child(painter)
+            .children(ears)
             .children(content)
+    }
+}
+
+/// What the ears show for `item`.
+fn ear_item(item: &Item<'_>) -> EarItem {
+    let clean = |text: &str| -> gpui::SharedString { text.replace(['\n', '\r'], " ").into() };
+    match item {
+        Item::Notice(notice) => EarItem {
+            glyph: notice.glyph,
+            text: (!notice.text.is_empty()).then(|| clean(&notice.text)),
+            detail: notice.detail.clone().map(|detail| match detail {
+                Detail::Text(text) => Detail::Text(clean(&text).to_string()),
+                meter => meter,
+            }),
+        },
+        Item::Activity(activity) => EarItem {
+            glyph: activity.glyph,
+            text: activity
+                .text
+                .as_deref()
+                .filter(|text| !text.is_empty())
+                .map(clean),
+            detail: None,
+        },
+    }
+}
+
+/// The width of `text` in the ears' font, rounded up so it is not truncated by a fraction.
+fn measure_text(text: &gpui::SharedString, window: &Window) -> f32 {
+    let mut font = window.text_style().font();
+    font.weight = gpui::FontWeight::MEDIUM;
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::white(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.clone(), px(NOTICE_TEXT_SIZE), &[run], None);
+    f32::from(line.width()).ceil()
+}
+
+fn glyph_icon(glyph: Glyph) -> Lucide {
+    match glyph {
+        Glyph::Clipboard => Lucide::Clipboard,
+        Glyph::Speaker => Lucide::Volume2,
+        Glyph::SpeakerMuted => Lucide::VolumeX,
+        Glyph::Coffee => Lucide::Coffee,
+    }
+}
+
+/// The icon and text (left part) and the detail or meter (right part) of an ear item.
+fn render_ears(item: &EarItem, layout: EarLayout, opacity: f32) -> gpui::AnyElement {
+    let foreground = gpui::white();
+    let icon = Icon::from(glyph_icon(item.glyph))
+        .size(px(GLYPH_SIZE))
+        .flex_none()
+        .text_color(foreground);
+    let text = item.text.clone().map(|text| {
+        div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(NOTICE_TEXT_SIZE))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(foreground)
+            .child(text)
+    });
+    let detail = item.detail.clone().map(|detail| match detail {
+        Detail::Text(text) => div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(NOTICE_TEXT_SIZE))
+            .text_color(foreground.opacity(0.7))
+            .child(text)
+            .into_any_element(),
+        Detail::Meter(level) => div()
+            .flex_none()
+            .w(px(METER_WIDTH))
+            .h(px(METER_HEIGHT))
+            .rounded_full()
+            .bg(foreground.opacity(0.25))
+            .child(
+                div()
+                    .h_full()
+                    .w(px(METER_WIDTH * level))
+                    .rounded_full()
+                    .bg(foreground),
+            )
+            .into_any_element(),
+    });
+    let place = |rect: Rect| {
+        h_flex()
+            .absolute()
+            .left(px(rect.x))
+            .top(px(rect.y))
+            .w(px(rect.width))
+            .h(px(rect.height))
+            .overflow_hidden()
+            .items_center()
+            .gap(px(GLYPH_GAP))
+            .opacity(opacity)
+    };
+    match layout {
+        EarLayout::Split { left, right } => div()
+            .absolute()
+            .size_full()
+            .child(place(left).child(icon).children(text))
+            .child(place(right).justify_end().children(detail))
+            .into_any_element(),
+        EarLayout::Inline(rect) => place(rect)
+            .justify_center()
+            .child(icon)
+            .children(text)
+            .children(detail)
+            .into_any_element(),
     }
 }
 

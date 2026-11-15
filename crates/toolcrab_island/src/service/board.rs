@@ -1,0 +1,368 @@
+//! What the closed island shows: at most one timed notice, else the top compact activity.
+//! Pure; the caller passes the clock.
+//!
+//! Rules:
+//! - No queue. A notice of the kind that shows now replaces it in place and restarts its
+//!   timer. A notice of another kind replaces it only with an equal or higher priority;
+//!   a lower one is dropped.
+//! - A notice shows until exactly `posted + duration`.
+//! - A notice that comes while the island is open is dropped; opening the island drops the
+//!   notice that shows.
+//! - Activities stay until their feature clears them. The shown one has the highest priority;
+//!   among equals, the one set first. A notice covers the activity; it returns afterwards.
+
+use std::time::Instant;
+
+use toolcrab_core::notice::{Activity, Notice};
+
+/// What `post` did with a notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Posted {
+    /// It shows now (nothing, or another kind, showed before).
+    Shown,
+    /// It replaced the notice of its kind in place.
+    Updated,
+    /// It was dropped.
+    Dropped,
+}
+
+/// The item the closed island shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Item<'a> {
+    Notice(&'a Notice),
+    Activity(&'a Activity),
+}
+
+impl Item<'_> {
+    /// Stays the same while one notice kind or one activity shows (for in-place updates).
+    pub fn key(&self) -> &'static str {
+        match self {
+            Item::Notice(notice) => notice.kind,
+            Item::Activity(activity) => activity.id,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Board {
+    notice: Option<(Notice, Instant)>,
+    /// In the order first set.
+    activities: Vec<Activity>,
+    show_activities: bool,
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Self {
+            notice: None,
+            activities: Vec::new(),
+            show_activities: true,
+        }
+    }
+}
+
+impl Board {
+    /// Offers `notice` at `now`; `open` says whether the island is open.
+    pub fn post(&mut self, notice: Notice, now: Instant, open: bool) -> Posted {
+        if open {
+            return Posted::Dropped;
+        }
+        self.expire(now);
+        let posted = match &self.notice {
+            Some((shown, _)) if shown.kind == notice.kind => Posted::Updated,
+            Some((shown, _)) if notice.priority < shown.priority => return Posted::Dropped,
+            _ => Posted::Shown,
+        };
+        let until = now + notice.duration;
+        self.notice = Some((notice, until));
+        posted
+    }
+
+    /// Sets the activity `activity.id`, or replaces it keeping its place.
+    pub fn set_activity(&mut self, activity: Activity) {
+        match self.activities.iter_mut().find(|old| old.id == activity.id) {
+            Some(old) => *old = activity,
+            None => self.activities.push(activity),
+        }
+    }
+
+    pub fn clear_activity(&mut self, id: &str) {
+        self.activities.retain(|activity| activity.id != id);
+    }
+
+    /// `[island] show_activities`: off hides the activities (they are still kept).
+    pub fn set_show_activities(&mut self, on: bool) {
+        self.show_activities = on;
+    }
+
+    /// Drops the notice that shows (the island opened).
+    pub fn dismiss(&mut self) {
+        self.notice = None;
+    }
+
+    /// Drops the notice once its time is over. True when one went.
+    pub fn expire(&mut self, now: Instant) -> bool {
+        if self.notice.as_ref().is_some_and(|(_, until)| now >= *until) {
+            self.notice = None;
+            return true;
+        }
+        false
+    }
+
+    /// The notice that shows at `now`.
+    pub fn notice(&self, now: Instant) -> Option<&Notice> {
+        self.notice
+            .as_ref()
+            .filter(|(_, until)| now < *until)
+            .map(|(notice, _)| notice)
+    }
+
+    /// The activity that shows when no notice covers it.
+    pub fn activity(&self) -> Option<&Activity> {
+        if !self.show_activities {
+            return None;
+        }
+        // `max_by_key` keeps the last of equals; scanning in reverse keeps the first set.
+        self.activities
+            .iter()
+            .rev()
+            .max_by_key(|activity| activity.priority)
+    }
+
+    /// What the closed island shows at `now`.
+    pub fn current(&self, now: Instant) -> Option<Item<'_>> {
+        self.notice(now)
+            .map(Item::Notice)
+            .or_else(|| self.activity().map(Item::Activity))
+    }
+
+    /// When the notice that shows ends.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.notice.as_ref().map(|(_, until)| *until)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use toolcrab_core::notice::{Glyph, Priority};
+
+    const MS: Duration = Duration::from_millis(1);
+
+    fn notice(kind: &'static str, priority: Priority) -> Notice {
+        Notice {
+            priority,
+            ..Notice::new(kind, Glyph::Clipboard, kind)
+        }
+    }
+
+    fn activity(id: &'static str, priority: Priority) -> Activity {
+        Activity {
+            id,
+            glyph: Glyph::Coffee,
+            text: None,
+            priority,
+        }
+    }
+
+    fn key(board: &Board, now: Instant) -> Option<&'static str> {
+        board.current(now).map(|item| item.key())
+    }
+
+    #[test]
+    fn an_empty_board_shows_nothing_and_has_no_deadline() {
+        let board = Board::default();
+        assert_eq!(board.current(Instant::now()), None);
+        assert_eq!(board.deadline(), None);
+    }
+
+    #[test]
+    fn a_notice_shows_until_exactly_its_duration() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        let posted = notice("copy", Priority::Normal);
+        let duration = posted.duration;
+        assert_eq!(board.post(posted, start, false), Posted::Shown);
+        assert_eq!(board.deadline(), Some(start + duration));
+        assert_eq!(key(&board, start), Some("copy"));
+        assert_eq!(
+            key(&board, start + duration - MS),
+            Some("copy"),
+            "1 ms before"
+        );
+        assert!(!board.expire(start + duration - MS));
+        assert_eq!(key(&board, start + duration), None, "at the exact end");
+        assert!(board.expire(start + duration));
+        assert_eq!(board.deadline(), None);
+        assert!(!board.expire(start + duration), "only once");
+    }
+
+    #[test]
+    fn a_zero_duration_notice_never_shows() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        let mut zero = notice("copy", Priority::Normal);
+        zero.duration = Duration::ZERO;
+        board.post(zero, start, false);
+        assert_eq!(key(&board, start), None);
+    }
+
+    #[test]
+    fn priorities_lower_is_dropped_equal_and_higher_replace() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        board.post(notice("volume", Priority::Normal), start, false);
+        assert_eq!(
+            board.post(notice("copy", Priority::Low), start + MS, false),
+            Posted::Dropped
+        );
+        assert_eq!(key(&board, start + MS), Some("volume"));
+        assert_eq!(
+            board.post(notice("copy", Priority::Normal), start + MS, false),
+            Posted::Shown,
+            "equal replaces"
+        );
+        assert_eq!(key(&board, start + MS), Some("copy"));
+        assert_eq!(
+            board.post(notice("alarm", Priority::High), start + 2 * MS, false),
+            Posted::Shown
+        );
+        assert_eq!(
+            board.post(notice("copy", Priority::Normal), start + 3 * MS, false),
+            Posted::Dropped,
+            "lower than the high one"
+        );
+        assert_eq!(key(&board, start + 3 * MS), Some("alarm"));
+    }
+
+    #[test]
+    fn a_lower_notice_shows_once_the_higher_one_expired() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        let high = notice("alarm", Priority::High);
+        let end = start + high.duration;
+        board.post(high, start, false);
+        assert_eq!(
+            board.post(notice("copy", Priority::Low), end - MS, false),
+            Posted::Dropped
+        );
+        assert_eq!(
+            board.post(notice("copy", Priority::Low), end, false),
+            Posted::Shown
+        );
+    }
+
+    #[test]
+    fn the_same_kind_updates_in_place_and_restarts_the_timer() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        let first = notice("volume", Priority::Normal).meter(0.2);
+        let duration = first.duration;
+        board.post(first, start, false);
+        let later = start + duration - MS;
+        let mut second = notice("volume", Priority::Low).meter(0.6);
+        second.text = "louder".into();
+        assert_eq!(
+            board.post(second, later, false),
+            Posted::Updated,
+            "even with a lower priority: it is the same thing"
+        );
+        let Some(Item::Notice(shown)) = board.current(later) else {
+            panic!("no notice");
+        };
+        assert_eq!(shown.text, "louder");
+        assert_eq!(board.deadline(), Some(later + duration));
+        assert_eq!(
+            key(&board, start + duration),
+            Some("volume"),
+            "timer restarted"
+        );
+        assert_eq!(key(&board, later + duration), None);
+    }
+
+    #[test]
+    fn the_same_kind_after_expiry_is_shown_again_not_updated() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        let first = notice("copy", Priority::Normal);
+        let end = start + first.duration;
+        board.post(first, start, false);
+        assert_eq!(
+            board.post(notice("copy", Priority::Normal), end, false),
+            Posted::Shown
+        );
+    }
+
+    #[test]
+    fn a_notice_covers_the_activity_and_the_activity_returns() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        board.set_activity(activity("awake.keep", Priority::Normal));
+        assert_eq!(key(&board, start), Some("awake.keep"));
+        assert_eq!(board.deadline(), None, "an activity has no timer");
+        let copy = notice("copy", Priority::Low);
+        let end = start + copy.duration;
+        board.post(copy, start, false);
+        assert_eq!(
+            key(&board, start),
+            Some("copy"),
+            "even a low notice covers it"
+        );
+        assert_eq!(key(&board, end - MS), Some("copy"));
+        assert_eq!(key(&board, end), Some("awake.keep"));
+    }
+
+    #[test]
+    fn the_highest_activity_shows_and_equals_keep_the_first_set() {
+        let mut board = Board::default();
+        let now = Instant::now();
+        board.set_activity(activity("a", Priority::Normal));
+        board.set_activity(activity("b", Priority::Normal));
+        assert_eq!(key(&board, now), Some("a"), "first set wins a tie");
+        board.set_activity(activity("c", Priority::High));
+        assert_eq!(key(&board, now), Some("c"));
+        board.set_activity(activity("d", Priority::Low));
+        assert_eq!(key(&board, now), Some("c"));
+        board.clear_activity("c");
+        assert_eq!(key(&board, now), Some("a"));
+        board.set_activity(activity("a", Priority::Normal));
+        assert_eq!(key(&board, now), Some("a"), "replacing keeps the place");
+        board.clear_activity("a");
+        board.clear_activity("b");
+        assert_eq!(key(&board, now), Some("d"));
+        board.clear_activity("d");
+        board.clear_activity("unknown");
+        assert_eq!(key(&board, now), None);
+    }
+
+    #[test]
+    fn hidden_activities_are_kept_and_come_back() {
+        let mut board = Board::default();
+        let now = Instant::now();
+        board.set_activity(activity("awake.keep", Priority::Normal));
+        board.set_show_activities(false);
+        assert_eq!(key(&board, now), None);
+        board.post(notice("copy", Priority::Normal), now, false);
+        assert_eq!(key(&board, now), Some("copy"), "notices still show");
+        board.dismiss();
+        board.set_show_activities(true);
+        assert_eq!(key(&board, now), Some("awake.keep"));
+    }
+
+    #[test]
+    fn a_notice_while_open_is_dropped_and_opening_drops_the_shown_one() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        assert_eq!(
+            board.post(notice("copy", Priority::High), start, true),
+            Posted::Dropped
+        );
+        assert_eq!(key(&board, start), None, "not shown after closing either");
+        board.post(notice("copy", Priority::Normal), start, false);
+        board.set_activity(activity("awake.keep", Priority::Normal));
+        board.dismiss();
+        assert_eq!(key(&board, start + MS), Some("awake.keep"));
+        assert_eq!(board.deadline(), None);
+    }
+}

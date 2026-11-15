@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use gpui::{App, Global};
 use toolcrab_core::Settings;
+use toolcrab_core::notice::Notifier;
 use toolcrab_island::ui::{BuildSections, Island, OpenSettings};
 use toolcrab_island::{ID, IslandSettings, default_enabled, shown_sections, toggle_section};
 use toolcrab_ui::Presentation;
@@ -16,6 +17,20 @@ use crate::{Features, popover, quick, settings, settings_window};
 struct IslandUi(Option<Island>);
 
 impl Global for IslandUi {}
+
+/// Where the features post closed-island notices and activities.
+pub struct Notices(pub Notifier);
+
+impl Global for Notices {}
+
+/// Whether `[island]` lets a notice of `kind` show. Unknown kinds (the debug notice) show.
+pub fn allows_notice(kind: &str, settings: &IslandSettings) -> bool {
+    match kind {
+        toolcrab_clipboard::service::COPIED_NOTICE => settings.notify_copy,
+        toolcrab_audio::service::VOLUME_NOTICE => settings.notify_volume,
+        _ => true,
+    }
+}
 
 /// Whether feature `id` should run: as the config says; the island, when the config does not
 /// say, only on a screen with a notch.
@@ -83,12 +98,24 @@ pub fn sync(cx: &mut App) {
                         Rc::new(|cx| cx.defer(popover::close)),
                         cx,
                     );
+                    island.set_show_activities(settings.show_activities, cx);
+                    if let Some(notices) = cx.try_global::<Notices>() {
+                        let notifier = notices.0.clone();
+                        island.connect_notices(
+                            &notifier,
+                            Rc::new(|notice, cx| allows_notice(notice.kind, &island_settings(cx))),
+                            cx,
+                        );
+                    }
                     cx.set_global(IslandUi(Some(island)));
                 }
                 Err(error) => eprintln!("toolcrab: cannot open the island: {error:#}"),
             }
         }
         (false, true) => {
+            if let Some(notices) = cx.try_global::<Notices>() {
+                notices.0.disconnect();
+            }
             if let Some(island) = cx.global_mut::<IslandUi>().0.take() {
                 island.close(cx);
             }
@@ -159,6 +186,18 @@ fn apply_close_on_leave(cx: &mut App) {
     }
 }
 
+/// Saves one of the "On the closed island" switches (`notify_copy`, `notify_volume`,
+/// `show_activities`). The notice switches apply at the next notice; activities at once.
+pub fn set_closed_island_key(key: &'static str, on: bool, cx: &mut App) {
+    settings::update(cx, |settings| settings.set_key(ID, key, on));
+    if key == "show_activities"
+        && let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref())
+    {
+        let island = island.clone();
+        island.set_show_activities(on, cx);
+    }
+}
+
 /// Saves `[island] open_on_hover` (keeping the section's other keys) and applies it.
 pub fn set_open_on_hover(on: bool, cx: &mut App) {
     settings::update(cx, |settings| settings.set_key(ID, "open_on_hover", on));
@@ -187,6 +226,21 @@ mod tests {
             !feature_enabled(&settings, ID, true),
             "turned off with a notch"
         );
+    }
+
+    #[test]
+    fn each_notice_kind_follows_its_switch_and_others_always_show() {
+        use toolcrab_audio::service::VOLUME_NOTICE;
+        use toolcrab_clipboard::service::COPIED_NOTICE;
+        let mut settings = IslandSettings::default();
+        assert!(allows_notice(COPIED_NOTICE, &settings));
+        assert!(allows_notice(VOLUME_NOTICE, &settings));
+        settings.notify_copy = false;
+        assert!(!allows_notice(COPIED_NOTICE, &settings));
+        assert!(allows_notice(VOLUME_NOTICE, &settings), "independent");
+        settings.notify_volume = false;
+        assert!(!allows_notice(VOLUME_NOTICE, &settings));
+        assert!(allows_notice("debug.notice", &settings));
     }
 
     #[test]

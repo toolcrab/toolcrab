@@ -1,10 +1,12 @@
 //! Core building blocks shared by all features: the `Feature` trait, the `Registry` that
-//! starts, stops and dispatches commands to features, the app `Settings` and a safe file write.
+//! starts, stops and dispatches commands to features, the app `Settings`, a safe file write and
+//! the `notice` channel from features to the closed island.
 //! Knows nothing about UI or the OS.
 
 pub mod choice;
 mod commands;
 mod files;
+pub mod notice;
 mod settings;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

@@ -12,6 +12,27 @@ pub const CLOSED_EAR: f32 = 6.0;
 pub const CAPSULE_WIDTH: f32 = 180.0;
 pub const CAPSULE_INSET: f32 = 6.0;
 
+// Closed-island notices and activities: they widen the closed shape into "ears" beside the
+// notch (icon and text left, detail or meter right), or show inline in the capsule.
+pub const GLYPH_SIZE: f32 = 14.0;
+/// Between the icon and the text, and between the text and the detail in a capsule.
+pub const GLYPH_GAP: f32 = 6.0;
+pub const NOTICE_TEXT_SIZE: f32 = 12.0;
+pub const METER_WIDTH: f32 = 36.0;
+pub const METER_HEIGHT: f32 = 5.0;
+/// Between the shape's outer edge and the content of an ear.
+pub const EAR_PADDING: f32 = 10.0;
+/// Between the content of an ear and the notch.
+pub const EAR_NOTCH_GAP: f32 = 8.0;
+/// The most one ear adds to each side of the notch; longer text is truncated.
+pub const MAX_EAR_WIDTH: f32 = 120.0;
+/// Without a notch: room inside the capsule's ends, and the widest it grows for an item.
+pub const CAPSULE_PADDING: f32 = 12.0;
+pub const MAX_CAPSULE_WIDTH: f32 = 320.0;
+/// The ears grow and shrink with this spring (a small bounce).
+pub const EARS_RESPONSE: f32 = 0.35;
+pub const EARS_DAMPING: f32 = 0.8;
+
 // Peek (hover affordance).
 pub const PEEK_EXTRA_WIDTH: f32 = 16.0;
 pub const PEEK_EXTRA_HEIGHT: f32 = 6.0;

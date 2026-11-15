@@ -393,12 +393,47 @@ fn island_page(cx: &App) -> SettingPage {
                 .description("How long the pointer may be away before the island closes."),
         );
     }
+    let closed_switch = |key: &'static str, read: fn(&toolcrab_island::IslandSettings) -> bool| {
+        SettingField::switch(
+            move |cx| read(&crate::island::island_settings(cx)),
+            move |on, cx| crate::island::set_closed_island_key(key, on, cx),
+        )
+    };
+    let closed = SettingGroup::new()
+        .title("On the closed island")
+        .item(
+            SettingItem::new(
+                "Copied",
+                closed_switch("notify_copy", |settings| settings.notify_copy),
+            )
+            .description(
+                "Shows \"Copied\" and the kind (Text, Image, files) when another app copies,                  never the content.",
+            ),
+        )
+        .item(
+            SettingItem::new(
+                "Volume",
+                closed_switch("notify_volume", |settings| settings.notify_volume),
+            )
+            .description(
+                "Shows the system volume when it or the mute changes. The macOS volume display \
+                 still shows.",
+            ),
+        )
+        .item(
+            SettingItem::new(
+                "Activities",
+                closed_switch("show_activities", |settings| settings.show_activities),
+            )
+            .description("Small icons that stay while something runs, like keep awake."),
+        );
     SettingPage::new("Island")
         .group(quick_group(
             crate::quick::Place::Island,
             "Quick strip in the island",
         ))
         .group(shown)
+        .group(closed)
         .group(behaviour)
         .group(
             SettingGroup::new()

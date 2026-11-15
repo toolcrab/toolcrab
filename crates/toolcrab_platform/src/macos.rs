@@ -26,6 +26,7 @@ mod paste;
 mod pasteboard;
 mod tap;
 mod thumbnail;
+mod volume;
 
 pub(crate) use audio::MacAudioSource;
 pub(crate) use hotkey::register_hotkey;

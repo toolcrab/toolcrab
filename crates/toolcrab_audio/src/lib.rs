@@ -75,6 +75,12 @@ pub struct AudioFeature {
 }
 
 impl AudioFeature {
+    /// Posts the volume notice to `notifier` when the system volume or output mute changes.
+    pub fn with_notifier(self, notifier: toolcrab_core::notice::Notifier) -> Self {
+        self.shared.set_notifier(notifier);
+        self
+    }
+
     /// A read handle for the UI, valid whether or not the feature runs.
     pub fn audio_handle(&self) -> AudioHandle {
         AudioHandle {
@@ -429,6 +435,8 @@ pub(crate) mod tests {
         output_muted: Option<bool>,
         input_muted: Option<bool>,
         mic_calls: Vec<bool>,
+        /// The system output volume as the next snapshot reports it.
+        output_volume: Option<f32>,
     }
 
     /// Delivers updates synchronously and records taps.
@@ -492,15 +500,16 @@ pub(crate) mod tests {
 
     impl FakeSource {
         fn emit(&self, processes: Vec<AudioProcess>, output: Option<&str>) {
-            let (output_muted, input_muted) = {
+            let (output_muted, input_muted, output_volume) = {
                 let state = self.0.lock().unwrap();
-                (state.output_muted, state.input_muted)
+                (state.output_muted, state.input_muted, state.output_volume)
             };
             let snapshot = AudioSnapshot {
                 processes,
                 default_output: output.map(str::to_string),
                 output_muted,
                 input_muted,
+                output_volume,
             };
             let callback = {
                 let mut state = self.0.lock().unwrap();
@@ -539,6 +548,17 @@ pub(crate) mod tests {
             let state = self.0.lock().unwrap();
             let found = state.meters.iter().find(|(on, _)| on == pids);
             found.expect("a meter on these pids").1.clone()
+        }
+
+        /// The system volume changes (the volume keys); the watcher reports it.
+        fn external_volume(&self, volume: Option<f32>) {
+            let (processes, output) = {
+                let mut state = self.0.lock().unwrap();
+                state.output_volume = volume;
+                let snapshot = &state.snapshot;
+                (snapshot.processes.clone(), snapshot.default_output.clone())
+            };
+            self.emit(processes, output.as_deref());
         }
 
         /// The device's mute changes outside Toolcrab (the mute key); the watcher reports it.
@@ -1120,6 +1140,98 @@ pub(crate) mod tests {
         let error = run(&mut setup.registry, MUTE_ALL, json!({ "muted": true })).unwrap_err();
         assert!(error.message.contains("said no"), "{}", error.message);
         assert_eq!(setup.handle.output_muted(), Some(false));
+    }
+
+    /// A running feature on a device with mute and volume, whose notices are collected.
+    fn with_notices(name: &str) -> (Setup, Arc<Mutex<Vec<toolcrab_core::notice::Notice>>>) {
+        use toolcrab_core::notice::{Glance, Notifier};
+        let notifier = Notifier::default();
+        let got: Arc<Mutex<Vec<_>>> = Arc::default();
+        let sink = got.clone();
+        notifier.connect(Box::new(move |glance| {
+            if let Glance::Notice(notice) = glance {
+                sink.lock().unwrap().push(notice);
+            }
+        }));
+        let mut setup = setup(name);
+        setup.source.0.lock().unwrap().output_muted = Some(false);
+        setup.source.0.lock().unwrap().output_volume = Some(0.5);
+        setup.registry = Registry::default();
+        let dir = setup.dir.path().to_path_buf();
+        let owner: OwnerLookup = Arc::new(owners);
+        let feature = AudioFeature {
+            fake: Some((setup.source.clone(), owner, dir)),
+            ..AudioFeature::default()
+        }
+        .with_notifier(notifier);
+        setup.handle = feature.audio_handle();
+        setup.registry.register(Box::new(feature));
+        started(&mut setup);
+        wait_until("first snapshot", || {
+            setup.handle.output_muted() == Some(false)
+        });
+        (setup, got)
+    }
+
+    fn meters(
+        got: &Mutex<Vec<toolcrab_core::notice::Notice>>,
+    ) -> Vec<(toolcrab_core::notice::Glyph, Option<f32>)> {
+        use toolcrab_core::notice::Detail;
+        got.lock()
+            .unwrap()
+            .iter()
+            .map(|notice| {
+                assert_eq!(notice.kind, service::VOLUME_NOTICE);
+                let level = match notice.detail {
+                    Some(Detail::Meter(level)) => Some(level),
+                    _ => None,
+                };
+                (notice.glyph, level)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn system_volume_and_mute_changes_post_a_notice_but_other_snapshots_do_not() {
+        use toolcrab_core::notice::Glyph::{Speaker, SpeakerMuted};
+        let (mut setup, got) = with_notices("au-notice");
+        setup.source.emit(scene(), None);
+        setup.source.emit(scene(), Some("speakers"));
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("rows", || setup.handle.apps().len() == 4);
+        assert!(
+            meters(&got).is_empty(),
+            "first state, device appearing, same state"
+        );
+        setup.source.external_volume(Some(0.75));
+        wait_until("volume notice", || meters(&got).len() == 1);
+        assert_eq!(meters(&got), [(Speaker, Some(0.75))]);
+        setup.source.external_mute(Some(true));
+        wait_until("mute notice", || meters(&got).len() == 2);
+        assert_eq!(meters(&got)[1], (SpeakerMuted, Some(0.0)));
+        run(&mut setup.registry, MUTE_ALL, json!({ "muted": false })).unwrap();
+        wait_until("quick button notice", || meters(&got).len() == 3);
+        assert_eq!(meters(&got)[2], (Speaker, Some(0.75)));
+        setup
+            .source
+            .emit(vec![process(101, None, true)], Some("speakers"));
+        wait_until("rows changed", || setup.handle.apps().len() == 1);
+        assert_eq!(
+            meters(&got).len(),
+            3,
+            "a process change is not a volume change"
+        );
+    }
+
+    #[test]
+    fn a_new_default_device_posts_no_notice() {
+        let (setup, got) = with_notices("au-notice-device");
+        setup.source.emit(scene(), Some("speakers"));
+        setup.source.0.lock().unwrap().output_volume = Some(0.1);
+        setup.source.emit(scene(), Some("headphones"));
+        setup.source.external_volume(Some(0.2));
+        wait_until("volume on the new device", || meters(&got).len() == 1);
+        assert_eq!(meters(&got)[0].1, Some(0.2));
     }
 
     #[test]

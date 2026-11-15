@@ -10,6 +10,7 @@ mod apps;
 mod debounce;
 mod meters;
 mod store;
+mod system;
 mod volume;
 
 #[cfg(test)]
@@ -22,6 +23,7 @@ pub use meters::{
     record_failure, retry_delay, smooth, waiting_targets,
 };
 pub use store::VolumeStore;
+pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 pub use volume::{
     Action, MAX_VOLUME, NEVER_CONTROLLED, Setting, TapTarget, can_heal, not_controllable_reason,
     plan, resolve,
@@ -34,6 +36,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use toolcrab_core::notice::Notifier;
 use toolcrab_platform::{
     AudioSnapshot, AudioSource, AudioWatch, TapError, TapLevels, TapMeter, VolumeTap,
 };
@@ -122,6 +125,8 @@ pub struct Shared {
     store: Mutex<Option<VolumeStore>>,
     control: Mutex<Option<mpsc::Sender<Message>>>,
     on_change: Mutex<Option<OnChange>>,
+    /// Where the volume notice goes.
+    notifier: Mutex<Notifier>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -131,6 +136,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    pub fn set_notifier(&self, notifier: Notifier) {
+        *lock(&self.notifier) = notifier;
+    }
+
     pub fn set_on_change(&self, on_change: OnChange) {
         *lock(&self.on_change) = Some(on_change);
     }
@@ -491,6 +500,7 @@ impl AudioService {
             meter_taps: BTreeMap::new(),
             meter_failed: BTreeMap::new(),
             output: None,
+            system: None,
         };
         let thread = thread::Builder::new()
             .name("toolcrab-audio-control".into())
@@ -545,6 +555,8 @@ struct Controller {
     meter_taps: BTreeMap<String, ActiveTap>,
     meter_failed: BTreeMap<String, FailedStart>,
     output: Option<String>,
+    /// The system output of the last snapshot, for the volume notice.
+    system: Option<SystemOutput>,
 }
 
 impl Controller {
@@ -595,6 +607,15 @@ impl Controller {
                 Message::Update(Ok(snapshot)) => {
                     *lock(&self.shared.rows) =
                         group(&snapshot.processes, self.owner.as_ref(), self.self_pid);
+                    let system = SystemOutput {
+                        device: snapshot.default_output.clone(),
+                        muted: snapshot.output_muted,
+                        volume: snapshot.output_volume,
+                    };
+                    if let Some(notice) = volume_notice(self.system.as_ref(), &system) {
+                        lock(&self.shared.notifier).notice(notice);
+                    }
+                    self.system = Some(system);
                     self.output = snapshot.default_output;
                     *lock(&self.shared.output_muted) = snapshot.output_muted;
                     *lock(&self.shared.input_muted) = snapshot.input_muted;

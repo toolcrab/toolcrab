@@ -1,13 +1,15 @@
 //! The island: a black shape on the notch (or a capsule in the menu bar on screens without
 //! one) that opens like the iPhone's Dynamic Island and shows the sections of the running
 //! features. `service` is the pure part (state machine, spring, geometry); `ui` is the window.
-//! It knows nothing about other features: the app hands it their sections.
+//! It knows nothing about other features: the app hands it their sections, and features post
+//! closed-island notices and activities through `toolcrab_core::notice`.
 
 pub mod service;
 pub mod ui;
 
 use anyhow::Result;
 use serde_json::Value;
+use toolcrab_core::notice::Notifier;
 use toolcrab_core::{Command, CommandSpec, Feature};
 
 pub const ID: &str = "island";
@@ -26,6 +28,12 @@ pub struct IslandSettings {
     pub close_delay_ms: i64,
     /// The section ids the island shows, in tab order; `None` (key absent) = `DEFAULT_SECTIONS`.
     pub sections: Option<Vec<String>>,
+    /// The closed island shows "Copied" when another app copies something.
+    pub notify_copy: bool,
+    /// The closed island shows the system output volume when it or the mute changes.
+    pub notify_volume: bool,
+    /// The closed island shows compact activities (keep awake).
+    pub show_activities: bool,
 }
 
 impl Default for IslandSettings {
@@ -36,6 +44,9 @@ impl Default for IslandSettings {
             close_on_leave: true,
             close_delay_ms: 1000,
             sections: None,
+            notify_copy: true,
+            notify_volume: true,
+            show_activities: true,
         }
     }
 }
@@ -90,7 +101,64 @@ pub fn default_enabled(has_notch: bool) -> bool {
 
 /// The island feature. It has no background work: running means the app shows the window.
 #[derive(Default)]
-pub struct IslandFeature;
+pub struct IslandFeature {
+    /// Where the debug command posts its notice.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    notifier: Notifier,
+}
+
+impl IslandFeature {
+    /// `notifier` is the one the app connects to the island window.
+    pub fn new(notifier: Notifier) -> Self {
+        Self { notifier }
+    }
+}
+
+/// Debug builds only: `island.notice {text, detail?, percent?}` shows a notice without a real
+/// event, when the app runs with `TOOLCRAB_DEBUG_ISLAND=1`.
+#[cfg(debug_assertions)]
+pub const DEBUG_NOTICE: &str = "island.notice";
+
+#[cfg(debug_assertions)]
+fn debug_commands(enabled: bool) -> Vec<CommandSpec> {
+    if !enabled {
+        return Vec::new();
+    }
+    vec![CommandSpec {
+        name: DEBUG_NOTICE.into(),
+        description: "Debug build only: show a notice on the closed island.".into(),
+        params: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "description": "Text left of the notch." },
+                "detail": { "type": "string", "description": "Text right of the notch." },
+                "percent": { "type": "integer", "description": "A meter right of the notch, 0 to 100." },
+            },
+            "required": ["text"],
+            "x-positional": ["text"],
+        }),
+    }]
+}
+
+#[cfg(debug_assertions)]
+fn debug_notice(args: &Value) -> toolcrab_core::notice::Notice {
+    use toolcrab_core::notice::{Glyph, Notice};
+    let text = args["text"].as_str().unwrap_or_default();
+    let notice = Notice::new("debug.notice", Glyph::Clipboard, text);
+    match (args["percent"].as_i64(), args["detail"].as_str()) {
+        (Some(percent), _) => Notice {
+            glyph: Glyph::Speaker,
+            ..notice.meter(percent as f32 / 100.0)
+        },
+        (None, Some(detail)) => notice.detail(detail),
+        (None, None) => notice,
+    }
+}
+
+#[cfg(debug_assertions)]
+fn debug_env() -> bool {
+    std::env::var_os("TOOLCRAB_DEBUG_ISLAND").is_some_and(|value| value == "1")
+}
 
 impl Feature for IslandFeature {
     fn id(&self) -> &'static str {
@@ -112,10 +180,18 @@ impl Feature for IslandFeature {
     fn stop(&mut self) {}
 
     fn commands(&self) -> Vec<CommandSpec> {
+        #[cfg(debug_assertions)]
+        return debug_commands(debug_env());
+        #[cfg(not(debug_assertions))]
         Vec::new()
     }
 
     fn handle(&mut self, command: Command) -> Result<Value> {
+        #[cfg(debug_assertions)]
+        if command.name == DEBUG_NOTICE {
+            self.notifier.notice(debug_notice(&command.args));
+            return Ok(serde_json::json!({ "posted": true }));
+        }
         anyhow::bail!("unknown command `{}`", command.name)
     }
 }
@@ -265,8 +341,73 @@ mod tests {
     }
 
     #[test]
-    fn the_feature_has_no_commands() {
-        let mut feature = IslandFeature;
+    fn the_closed_island_switches_default_on_and_read_back() {
+        let mut settings = toolcrab_core::Settings::default();
+        let read =
+            |settings: &toolcrab_core::Settings| settings.section::<IslandSettings>(ID).unwrap();
+        let section = read(&settings);
+        assert!(section.notify_copy && section.notify_volume && section.show_activities);
+        settings.set_key(ID, "notify_copy", false);
+        settings.set_key(ID, "notify_volume", false);
+        settings.set_key(ID, "show_activities", false);
+        let section = read(&settings);
+        assert!(!section.notify_copy && !section.notify_volume && !section.show_activities);
+        assert!(section.open_on_hover, "other keys keep their defaults");
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_debug_notice_is_listed_only_when_asked_for() {
+        assert!(debug_commands(false).is_empty());
+        let specs = debug_commands(true);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].name, DEBUG_NOTICE);
+        assert!(toolcrab_core::validate_args(&specs[0], &serde_json::json!({})).is_err());
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_debug_notice_posts_text_detail_or_a_meter() {
+        use std::sync::{Arc, Mutex};
+        use toolcrab_core::notice::{Detail, Glance, Glyph};
+        let notifier = Notifier::default();
+        let got: Arc<Mutex<Vec<Glance>>> = Arc::default();
+        let sink = got.clone();
+        notifier.connect(Box::new(move |glance| sink.lock().unwrap().push(glance)));
+        let mut feature = IslandFeature::new(notifier);
+        for args in [
+            serde_json::json!({ "text": "Hi" }),
+            serde_json::json!({ "text": "Hi", "detail": "there" }),
+            serde_json::json!({ "text": "Vol", "percent": 150 }),
+        ] {
+            feature.handle(Command::new(DEBUG_NOTICE, args)).unwrap();
+        }
+        let got = got.lock().unwrap();
+        let notices: Vec<_> = got
+            .iter()
+            .map(|glance| match glance {
+                Glance::Notice(notice) => {
+                    (notice.text.as_str(), notice.glyph, notice.detail.clone())
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            [
+                ("Hi", Glyph::Clipboard, None),
+                ("Hi", Glyph::Clipboard, Some(Detail::Text("there".into()))),
+                ("Vol", Glyph::Speaker, Some(Detail::Meter(1.0))),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_feature_has_no_commands_without_the_debug_switch() {
+        let mut feature = IslandFeature::default();
+        #[cfg(debug_assertions)]
+        assert!(debug_commands(false).is_empty());
+        #[cfg(not(debug_assertions))]
         assert!(feature.commands().is_empty());
         assert!(feature.start().is_ok());
         assert!(

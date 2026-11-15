@@ -58,6 +58,12 @@ pub struct ClipboardFeature {
 }
 
 impl ClipboardFeature {
+    /// Posts "Copied" to `notifier` when another app copies something.
+    pub fn with_notifier(self, notifier: toolcrab_core::notice::Notifier) -> Self {
+        self.shared.set_notifier(notifier);
+        self
+    }
+
     /// A read handle for the UI, valid whether or not the feature runs.
     pub fn clipboard_handle(&self) -> ClipboardHandle {
         ClipboardHandle {
@@ -141,6 +147,11 @@ impl Feature for ClipboardFeature {
         let (Some(service), Some(writer)) = (&self.service, &self.writer) else {
             anyhow::bail!("the clipboard is not running");
         };
+        if command.name == COPY {
+            return self.shared.own_write(writer.as_ref(), || {
+                commands::handle(service, writer.as_ref(), &command)
+            });
+        }
         commands::handle(service, writer.as_ref(), &command)
     }
 }
@@ -300,6 +311,128 @@ mod tests {
             ("clipboard", "Clipboard history", false)
         );
         assert!(!info.description.is_empty());
+    }
+
+    /// Like `setup`, with the notices the feature posts collected.
+    fn with_notices(
+        name: &str,
+    ) -> (
+        Registry,
+        FakePasteboard,
+        toolcrab_core::testing::TempDir,
+        Arc<std::sync::Mutex<Vec<toolcrab_core::notice::Notice>>>,
+    ) {
+        use toolcrab_core::notice::{Glance, Notifier};
+        let pasteboard = FakePasteboard::new();
+        let dir = test_dir(name);
+        let notifier = Notifier::default();
+        let got: Arc<std::sync::Mutex<Vec<_>>> = Arc::default();
+        let sink = got.clone();
+        notifier.connect(Box::new(move |glance| {
+            if let Glance::Notice(notice) = glance {
+                sink.lock().unwrap().push(notice);
+            }
+        }));
+        let feature = ClipboardFeature {
+            fake: Some((pasteboard.clone(), dir.to_path_buf())),
+            ..ClipboardFeature::default()
+        }
+        .with_notifier(notifier);
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        assert!(registry.sync(&|_| true).is_empty());
+        (registry, pasteboard, dir, got)
+    }
+
+    /// The detail texts of the notices so far, after waiting (2 s at most) for `count` of them.
+    fn notice_details(
+        got: &std::sync::Mutex<Vec<toolcrab_core::notice::Notice>>,
+        count: usize,
+    ) -> Vec<String> {
+        use toolcrab_core::notice::Detail;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while got.lock().unwrap().len() < count && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        got.lock()
+            .unwrap()
+            .iter()
+            .map(|notice| {
+                assert_eq!(notice.kind, service::COPIED_NOTICE);
+                assert_eq!(notice.text, "Copied");
+                match &notice.detail {
+                    Some(Detail::Text(text)) => text.clone(),
+                    other => panic!("{other:?}"),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn another_apps_copy_posts_copied_with_the_kind_only() {
+        let (mut registry, pasteboard, _dir, got) = with_notices("feat-notice-other");
+        pasteboard.copy_text("a secret plan, never shown");
+        assert_eq!(notice_details(&got, 1), ["Text"]);
+        pasteboard.copy_text("https://example.com/page");
+        assert_eq!(notice_details(&got, 2), ["Text", "Link"]);
+        pasteboard.copy_text("https://example.com/page");
+        assert_eq!(
+            notice_details(&got, 3),
+            ["Text", "Link", "Link"],
+            "copied again: a new copy"
+        );
+        let paths = vec![PathBuf::from("/tmp/a.txt"), PathBuf::from("/tmp/b.txt")];
+        pasteboard.copy(content(PasteboardContent::Files(paths)));
+        assert_eq!(notice_details(&got, 4)[3], "2 files");
+        wait_list(&mut registry, |items| items.len() == 3);
+    }
+
+    #[test]
+    fn concealed_and_empty_copies_post_nothing() {
+        let (mut registry, pasteboard, _dir, got) = with_notices("feat-notice-hidden");
+        // Each one is left long enough for several polls (5 ms) to read it.
+        for read in [
+            PasteboardRead::Concealed,
+            PasteboardRead::Empty,
+            content(text("   ")),
+        ] {
+            pasteboard.copy(read);
+            thread::sleep(Duration::from_millis(40));
+        }
+        assert!(got.lock().unwrap().is_empty());
+        pasteboard.copy_text("after");
+        assert_eq!(notice_details(&got, 1), ["Text"]);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(got.lock().unwrap().len(), 1);
+        assert_eq!(
+            previews(&wait_list(&mut registry, |items| !items.is_empty())),
+            ["after"]
+        );
+    }
+
+    #[test]
+    fn toolcrabs_own_copy_is_recorded_without_a_notice() {
+        let (mut registry, pasteboard, _dir, got) = with_notices("feat-notice-own");
+        pasteboard.copy_text("older");
+        notice_details(&got, 1);
+        pasteboard.copy_text("newer");
+        notice_details(&got, 2);
+        wait_list(&mut registry, |items| items.len() == 2);
+        run(&mut registry, commands::COPY, json!({ "entry": "2" })).unwrap();
+        let items = wait_list(&mut registry, |items| items[0]["preview"] == "older");
+        assert_eq!(
+            previews(&items),
+            ["older", "newer"],
+            "recorded: moved to the top"
+        );
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(got.lock().unwrap().len(), 2, "no notice for our own write");
+        pasteboard.copy_text("newer");
+        assert_eq!(
+            notice_details(&got, 3).len(),
+            3,
+            "the next copy of another app posts again"
+        );
     }
 
     #[test]
