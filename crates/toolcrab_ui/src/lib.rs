@@ -43,6 +43,9 @@ pub mod tokens {
     pub const TEXT_SMALL: f32 = 11.0;
     /// The popover never grows closer than this to the bottom of the visible screen.
     pub const SCREEN_MARGIN: f32 = 28.0;
+    /// The popover is at most this share of the visible screen height (without menu bar and
+    /// Dock); longer content scrolls.
+    pub const POPOVER_MAX_SCREEN_FRACTION: f32 = 0.5;
     /// The popover is never shorter than this, unless the screen is.
     pub const MIN_PANEL_HEIGHT: f32 = 220.0;
     /// Height of one mixer row.

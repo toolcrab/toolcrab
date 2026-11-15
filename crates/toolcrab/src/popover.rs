@@ -1,7 +1,8 @@
 //! The popover window shown under the tray icon: a tab strip (when more than one feature
 //! with a section runs), the chosen section, and a footer with Settings and Quit. Its height
-//! fits the tallest section, so switching tabs never resizes the window; it changes only when
-//! content changes.
+//! is decided when it opens (the tallest section, at most half the visible screen) and stays
+//! while it is open: a search shows fewer rows in the same window, and longer lists scroll.
+//! Resizing an open window showed one stretched frame (see `open`).
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -227,13 +228,18 @@ fn origin(anchor: ScreenRect, screen_width: f32) -> (f32, f32) {
     (x, y)
 }
 
-/// Window height for a body `body` points tall on a screen whose visible part is
-/// `screen_height` tall: the content plus padding and footer, at least `MIN_PANEL_HEIGHT`, at
-/// most the visible screen minus `SCREEN_MARGIN`. A screen too small for the minimum wins.
+/// Window height for a body `body` points tall when the visible screen (without menu bar and
+/// Dock) is `screen_height` tall: the content plus padding and footer, at least
+/// `MIN_PANEL_HEIGHT`, at most `POPOVER_MAX_SCREEN_FRACTION` of the visible screen (more
+/// content scrolls). On a screen so small that half of it is below the minimum, the minimum
+/// is used, and never more than the screen minus `SCREEN_MARGIN`.
 fn popover_height(body: f32, screen_height: f32) -> f32 {
     let wanted = 2.0 * tokens::PANEL_PADDING + body + tokens::GAP + FOOTER_HEIGHT;
-    let most = screen_height - tokens::SCREEN_MARGIN;
-    wanted.max(tokens::MIN_PANEL_HEIGHT).min(most)
+    let room = (screen_height - tokens::SCREEN_MARGIN).max(0.0);
+    let most = (screen_height * tokens::POPOVER_MAX_SCREEN_FRACTION)
+        .max(tokens::MIN_PANEL_HEIGHT)
+        .min(room);
+    wanted.max(tokens::MIN_PANEL_HEIGHT.min(most)).min(most)
 }
 
 fn visible_screen_height(cx: &App) -> f32 {
@@ -321,6 +327,8 @@ fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Resul
     let saved = saved_section(cx);
     let active = pick_section(&ids, wanted.or(saved.as_deref()));
     let heights: Vec<f32> = ids.iter().map(|id| first_section_height(id, cx)).collect();
+    // Fixed while open: resizing an open window drew one frame of the old picture scaled to
+    // the new size (the resize came after that frame's layout), so the height is set here only.
     let height = popover_height(body_height(&heights), visible_screen_height(cx));
 
     let options = WindowOptions {
@@ -338,7 +346,7 @@ fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Resul
     };
     let mut created = None;
     let window = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| Popover::new(&ids, active, height, window, cx));
+        let view = cx.new(|cx| Popover::new(&ids, active, window, cx));
         created = Some(view.clone());
         cx.new(|cx| Root::new(view, window, cx))
     })?;
@@ -353,8 +361,6 @@ pub struct Popover {
     sections: Vec<Section>,
     active: usize,
     focus: FocusHandle,
-    /// The window height last asked for, to resize only when it changes.
-    height: f32,
     /// When the last tab switch started, for the `TOOLCRAB_DEBUG_TIMING` log.
     switched_at: Option<Instant>,
     _activation: Subscription,
@@ -363,13 +369,7 @@ pub struct Popover {
 }
 
 impl Popover {
-    fn new(
-        ids: &[&str],
-        active: usize,
-        height: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(ids: &[&str], active: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Clicking outside makes the popover lose key status, which closes it.
         let activation = cx.observe_window_activation(window, |_, window, _| {
             if !window.is_window_active() {
@@ -394,7 +394,6 @@ impl Popover {
             sections,
             active,
             focus,
-            height,
             switched_at: None,
             _activation: activation,
             _appearance: theme::follow_system(window),
@@ -443,30 +442,6 @@ impl Popover {
         self.show(index, window, cx);
     }
 
-    /// Resizes the window when the content height changed, after this frame (not in the middle
-    /// of it). The top edge stays where it is. The height covers every section, so a tab
-    /// switch alone never gets here with a new value.
-    fn fit_height(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let heights: Vec<f32> = self
-            .sections
-            .iter()
-            .map(|section| (section.height)(cx))
-            .collect();
-        let body = body_height(&heights);
-        let height = popover_height(body, visible_screen_height(cx));
-        if (height - self.height).abs() < 0.5 {
-            return;
-        }
-        self.height = height;
-        cx.defer_in(window, move |_, window, _| {
-            if let Err(error) =
-                toolcrab_platform::set_window_height_keep_top(window, f64::from(height))
-            {
-                eprintln!("toolcrab: cannot resize the popover: {error:#}");
-            }
-        });
-    }
-
     fn render_tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let entity = cx.entity();
         toolcrab_ui::tab_strip(
@@ -498,7 +473,6 @@ impl Render for Popover {
                 );
             });
         }
-        self.fit_height(window, cx);
         let section = self.sections.get(self.active);
         let body = match section {
             Some(section) => section.view.clone().into_any_element(),
@@ -660,39 +634,43 @@ mod tests {
     }
 
     #[test]
-    fn content_that_exactly_fits_is_not_cut_one_row_more_is() {
-        let most = SCREEN - tokens::SCREEN_MARGIN;
-        // A body that makes the window exactly as tall as allowed.
-        let exact = most - chrome();
-        assert_eq!(popover_height(exact, SCREEN), most);
+    fn height_stops_at_half_the_visible_screen_exactly_there() {
+        let half = SCREEN * tokens::POPOVER_MAX_SCREEN_FRACTION;
+        let exact = half - chrome();
+        assert_eq!(popover_height(exact, SCREEN), half, "exactly at half");
         assert_eq!(
-            popover_height(exact + tokens::ROW_HEIGHT, SCREEN),
-            most,
-            "capped; the list scrolls"
+            popover_height(exact + 1.0, SCREEN),
+            half,
+            "one point over: the list scrolls"
         );
-        assert_eq!(popover_height(exact - 1.0, SCREEN), most - 1.0);
+        assert_eq!(
+            popover_height(exact - 1.0, SCREEN),
+            half - 1.0,
+            "one point under"
+        );
+        assert_eq!(
+            popover_height(section_height(50), SCREEN),
+            half,
+            "many rows"
+        );
     }
 
     #[test]
-    fn fifty_rows_on_a_laptop_screen_are_capped() {
+    fn a_small_screen_keeps_the_minimum_and_a_tiny_one_wins_over_it() {
+        // Half of 400 is below the minimum: the minimum is used.
         assert_eq!(
-            popover_height(section_height(50), 900.0),
-            900.0 - tokens::SCREEN_MARGIN
+            popover_height(section_height(30), 400.0),
+            tokens::MIN_PANEL_HEIGHT
         );
-    }
-
-    #[test]
-    fn tiny_screen_wins_over_the_minimum() {
+        // A screen smaller than the minimum plus the margin: the screen wins.
         assert_eq!(
             popover_height(section_height(0), 200.0),
             200.0 - tokens::SCREEN_MARGIN
         );
         assert_eq!(
-            popover_height(
-                section_height(0),
-                tokens::MIN_PANEL_HEIGHT + tokens::SCREEN_MARGIN
-            ),
-            tokens::MIN_PANEL_HEIGHT
+            popover_height(section_height(0), 0.0),
+            0.0,
+            "no screen, no window"
         );
     }
 
@@ -739,7 +717,8 @@ mod tests {
         let mixer = toolcrab_audio::ui::logic::mixer_height(3, false);
         assert_eq!(
             popover_height(body_height(&[tall_clipboard, mixer]), 900.0),
-            900.0 - tokens::SCREEN_MARGIN
+            450.0,
+            "half of the visible screen"
         );
     }
 
