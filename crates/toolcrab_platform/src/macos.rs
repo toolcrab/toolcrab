@@ -25,6 +25,7 @@ mod owner;
 mod paste;
 mod pasteboard;
 mod tap;
+mod thumbnail;
 
 pub(crate) use audio::MacAudioSource;
 pub(crate) use hotkey::register_hotkey;
@@ -39,6 +40,7 @@ pub(crate) use paste::{
     accessibility_granted, paste_into_frontmost, request_accessibility, this_app_is_active,
 };
 pub(crate) use pasteboard::MacPasteboard;
+pub(crate) use thumbnail::file_thumbnail;
 
 struct TargetIvars {
     on_event: Box<dyn Fn(TrayEvent)>,

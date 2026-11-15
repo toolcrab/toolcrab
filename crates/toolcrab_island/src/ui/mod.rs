@@ -712,13 +712,6 @@ impl Render for IslandView {
         let now = self.now();
         let progress = self.progress.value(now);
         let peek = self.peek.value(now).max(0.0);
-        let animating = !self.progress.settled(now)
-            || !self.peek.settled(now)
-            || !self.content_width.settled(now)
-            || !self.content_height.settled(now);
-        if animating {
-            window.request_animation_frame();
-        }
         if self.built {
             let (width, height) = (self.wanted_width(cx), self.wanted_content_height(cx));
             if (width - self.content_width.target()).abs() > 0.5
@@ -726,6 +719,15 @@ impl Render for IslandView {
             {
                 self.resize(width, height);
             }
+        }
+        // After the resize above: a size change that starts in this frame must ask for the next
+        // frame, or the shape waits for some other redraw and then jumps to its end.
+        let animating = !self.progress.settled(now)
+            || !self.peek.settled(now)
+            || !self.content_width.settled(now)
+            || !self.content_height.settled(now);
+        if animating {
+            window.request_animation_frame();
         }
         // The views of a finished opening go (the mixer's meters stop with them).
         if self.progress.target() == 0.0 && !animating && self.built {

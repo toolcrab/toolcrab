@@ -56,8 +56,10 @@ pub mod tokens {
 
     /// A clipboard card in the island: size, the bar at its bottom, the space between cards.
     pub const CARD_WIDTH: f32 = 150.0;
-    pub const CARD_HEIGHT: f32 = 170.0;
+    pub const CARD_HEIGHT: f32 = 186.0;
     pub const CARD_BAR_HEIGHT: f32 = 30.0;
+    /// The dim line above the bar: what a click does, and the ⌘N hint.
+    pub const CARD_HINT_HEIGHT: f32 = 16.0;
     pub const CARD_GAP: f32 = 8.0;
     /// Text size and the most lines a text card shows.
     pub const CARD_TEXT: f32 = 12.0;
@@ -75,6 +77,8 @@ pub mod tokens {
 
     // Checked when compiling: an icon button must fit in a row.
     const _: () = assert!(ROW_HEIGHT > ICON_BUTTON);
+    // A card keeps room for its preview above the hint line and the bar.
+    const _: () = assert!(CARD_HEIGHT - CARD_BAR_HEIGHT - CARD_HINT_HEIGHT >= 120.0);
 }
 
 /// A small ghost button showing only `icon`, with `tooltip` naming the action and its key.

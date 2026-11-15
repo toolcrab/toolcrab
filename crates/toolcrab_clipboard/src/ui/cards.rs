@@ -2,9 +2,10 @@
 //! image or files on top, meta and actions at the bottom), and a large preview of an image
 //! card the pointer rests on. The popover keeps its list (`ClipboardSection`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::prelude::*;
@@ -18,9 +19,10 @@ use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex
 use toolcrab_ui::{CloseSection, Lucide, Section, icon_button, tokens};
 
 use super::cards_logic::{
-    CardContent, ISLAND_WIDTH, PreviewTimer, card_at, card_content, edge_fades, island_height,
-    open_target, open_tooltip, pinned_first, pixel_size, preview_size, scroll_to_show,
-    target_missing,
+    CardContent, FilePreview, ISLAND_WIDTH, PreviewTimer, THUMBNAIL_CAP, THUMBNAIL_HEIGHT,
+    THUMBNAIL_WIDTH, ThumbnailKey, badge, card_at, card_content, click_hint, edge_fades,
+    file_preview, island_height, open_target, open_tooltip, pinned_first, pixel_size, png_size,
+    preview_size, scroll_to_show, target_missing, thumbnail_file,
 };
 use super::row::relative_time;
 use super::selection::{self, Selection};
@@ -69,6 +71,10 @@ pub struct ClipboardCards {
     preview: PreviewTimer,
     /// Image files drawn by this view, dropped from GPUI's image cache when it goes.
     images: BTreeSet<PathBuf>,
+    /// File previews of this opening (in memory, at most `THUMBNAIL_CAP`), by file and time.
+    thumbnails: HashMap<ThumbnailKey, Thumbnail>,
+    /// The preview key of each file entry seen (`None`: its first file is gone).
+    keys: HashMap<String, Option<ThumbnailKey>>,
     _preview_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -97,6 +103,11 @@ impl ClipboardCards {
                 for path in std::mem::take(&mut this.images) {
                     ImageSource::from(path).remove_asset(cx);
                 }
+                for (_, thumbnail) in std::mem::take(&mut this.thumbnails) {
+                    if let Thumbnail::Ready(image, _) = thumbnail {
+                        ImageSource::from(image).remove_asset(cx);
+                    }
+                }
             }),
         ];
         Self {
@@ -109,6 +120,8 @@ impl ClipboardCards {
             scroll: ScrollHandle::new(),
             preview: PreviewTimer::default(),
             images: BTreeSet::new(),
+            thumbnails: HashMap::new(),
+            keys: HashMap::new(),
             _preview_task: None,
             _subscriptions: subscriptions,
         }
@@ -137,8 +150,73 @@ impl ClipboardCards {
             .find(|entry| entry.id == id)?;
         match card_content(entry) {
             CardContent::Image { size } => Some(preview_size(size)),
+            CardContent::Files { .. } => match self.thumbnail_of(entry) {
+                Some(Thumbnail::Ready(_, size)) => Some(preview_size(Some(*size))),
+                _ => None,
+            },
             _ => None,
         }
+    }
+
+    /// The cached preview of a file entry, if one was asked for.
+    fn thumbnail_of(&self, entry: &Entry) -> Option<&Thumbnail> {
+        let key = self.keys.get(&entry.id)?.as_ref()?;
+        self.thumbnails.get(key)
+    }
+
+    /// Asks Quick Look (off the main thread) for the previews of visible file entries not yet
+    /// asked, and forgets those of entries no longer visible.
+    fn request_thumbnails(&mut self, visible: &[Entry], cx: &mut Context<Self>) {
+        let ids: BTreeSet<&str> = visible.iter().map(|entry| entry.id.as_str()).collect();
+        self.keys.retain(|id, _| ids.contains(id.as_str()));
+        for entry in visible {
+            let Some((path, _)) = thumbnail_file(entry) else {
+                continue;
+            };
+            let key = self.keys.entry(entry.id.clone()).or_insert_with(|| {
+                // Read once per entry and opening, not per frame.
+                let modified = std::fs::metadata(&path).ok()?.modified().ok();
+                let modified = modified
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|age| age.as_secs());
+                Some(ThumbnailKey { path, modified })
+            });
+            let Some(key) = key.clone() else {
+                continue;
+            };
+            if self.thumbnails.contains_key(&key) || self.thumbnails.len() >= THUMBNAIL_CAP {
+                continue;
+            }
+            self.thumbnails.insert(key.clone(), Thumbnail::Loading);
+            cx.spawn(async move |this, cx| {
+                let path = key.path.clone();
+                let png = cx
+                    .background_executor()
+                    .spawn(async move {
+                        toolcrab_platform::file_thumbnail(
+                            &path,
+                            f64::from(THUMBNAIL_WIDTH),
+                            f64::from(THUMBNAIL_HEIGHT),
+                            2.0,
+                        )
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let thumbnail = match png.ok().and_then(|png| Some((png_size(&png)?, png))) {
+                        Some((size, png)) => Thumbnail::Ready(
+                            Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)),
+                            size,
+                        ),
+                        None => Thumbnail::Failed,
+                    };
+                    this.thumbnails.insert(key, thumbnail);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let wanted: BTreeSet<&ThumbnailKey> = self.keys.values().flatten().collect();
+        self.thumbnails.retain(|key, _| wanted.contains(key));
     }
 
     pub fn height(&self, cx: &App) -> f32 {
@@ -260,7 +338,12 @@ impl ClipboardCards {
         let visible = self.visible(cx);
         let card = card_at(x, y, offset, visible.len())
             .map(|index| &visible[index])
-            .filter(|entry| matches!(card_content(entry), CardContent::Image { .. }))
+            .filter(|entry| {
+                matches!(
+                    card_content(entry),
+                    CardContent::Image { .. } | CardContent::Files { .. }
+                )
+            })
             .map(|entry| entry.id.clone());
         self.hover_card(card, cx);
     }
@@ -275,6 +358,7 @@ impl ClipboardCards {
 impl Render for ClipboardCards {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = self.visible(cx);
+        self.request_thumbnails(&visible, cx);
         let selected = self.selection.sync(&ids(&visible));
         let now = unix_now();
         let model = self.model.read(cx);
@@ -284,13 +368,17 @@ impl Render for ClipboardCards {
             .map(|entry| model.handle.image_path(entry))
             .collect();
         self.images.extend(image_paths.iter().flatten().cloned());
+        let paste = model.pastes();
 
         let search = div()
             .h(px(tokens::SEARCH_HEIGHT))
             .child(Input::new(&self.search).small());
         let preview = self.preview.shown().and_then(|id| {
             let index = visible.iter().position(|entry| entry.id == id)?;
-            let path = image_paths[index].clone()?;
+            let source: ImageSource = match self.thumbnail_of(&visible[index]) {
+                Some(Thumbnail::Ready(image, _)) => image.clone().into(),
+                _ => image_paths[index].clone()?.into(),
+            };
             let (width, height) = self.preview_box(cx)?;
             Some(
                 div()
@@ -299,7 +387,7 @@ impl Render for ClipboardCards {
                     .flex()
                     .justify_center()
                     .child(
-                        img(path)
+                        img(source)
                             .w(px(width))
                             .h(px(height))
                             .rounded(px(tokens::RADIUS_CONTROL))
@@ -333,7 +421,15 @@ impl Render for ClipboardCards {
                     .zip(image_paths)
                     .enumerate()
                     .map(|(index, (entry, path))| {
-                        self.render_card(entry, path, index, selected == Some(index), now, cx)
+                        self.render_card(
+                            entry,
+                            path,
+                            index,
+                            selected == Some(index),
+                            paste,
+                            now,
+                            cx,
+                        )
                     })
                     .collect();
                 let offset = -self.scroll.offset().x.as_f32();
@@ -401,7 +497,79 @@ impl Render for ClipboardCards {
     }
 }
 
+/// A file preview of this opening.
+enum Thumbnail {
+    Loading,
+    /// The PNG and its pixel size.
+    Ready(Arc<gpui::Image>, (u32, u32)),
+    Failed,
+}
+
 impl ClipboardCards {
+    fn file_state(&self, entry: &Entry) -> FilePreview {
+        let exists = self.keys.get(&entry.id).is_none_or(|key| key.is_some());
+        let cached = self.thumbnail_of(entry).map(|thumbnail| match thumbnail {
+            Thumbnail::Loading => None,
+            Thumbnail::Ready(..) => Some(true),
+            Thumbnail::Failed => Some(false),
+        });
+        file_preview(exists, cached)
+    }
+
+    fn file_ready(&self, entry: &Entry) -> Option<Arc<gpui::Image>> {
+        match self.thumbnail_of(entry) {
+            Some(Thumbnail::Ready(image, _)) if self.file_state(entry) == FilePreview::Ready => {
+                Some(image.clone())
+            }
+            _ => None,
+        }
+    }
+
+    fn file_missing(&self, entry: &Entry) -> bool {
+        self.file_state(entry) == FilePreview::Missing
+    }
+
+    /// A file card's preview: the Quick Look image with a "+N" badge, or the missing placeholder.
+    fn render_file_preview(
+        &self,
+        entry: &Entry,
+        muted: gpui::Hsla,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = cx.theme();
+        let extra = thumbnail_file(entry).map_or(0, |(_, extra)| extra);
+        match self.file_ready(entry) {
+            Some(image) => div()
+                .relative()
+                .size_full()
+                .p_1()
+                .bg(theme.muted)
+                .child(img(image).size_full().object_fit(ObjectFit::Contain))
+                .when_some(badge(extra), |this, badge| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .top_1()
+                            .right_1()
+                            .px_1()
+                            .rounded(px(4.0))
+                            .bg(theme.background.opacity(0.85))
+                            .text_size(px(tokens::TEXT_SMALL))
+                            .child(badge),
+                    )
+                })
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(muted)
+                .child("File missing")
+                .into_any_element(),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_card(
         &self,
@@ -409,6 +577,7 @@ impl ClipboardCards {
         image_path: Option<PathBuf>,
         index: usize,
         selected: bool,
+        paste: bool,
         now: u64,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -426,6 +595,11 @@ impl ClipboardCards {
         let open = open_target(entry, image_path.clone());
 
         let preview = match content {
+            CardContent::Files { .. }
+                if self.file_ready(entry).is_some() || self.file_missing(entry) =>
+            {
+                self.render_file_preview(entry, muted, cx)
+            }
             CardContent::Text { lines, more } | CardContent::Files { names: lines, more } => {
                 let files = matches!(card_content(entry), CardContent::Files { .. });
                 div()
@@ -500,7 +674,9 @@ impl ClipboardCards {
         };
         let (pin_id, delete_id, open_id) = (id.clone(), id.clone(), id.clone());
         // The bar is narrow: a card with the Open button leaves out the ⌘N hint.
-        let hint = (index < 9 && open.is_none()).then(|| format!("⌘{}", index + 1));
+        let hint = (index < 9).then(|| format!("⌘{}", index + 1));
+        let click = click_hint(paste);
+        let open_close = self.close.clone();
         let open_button = open.map(|target| {
             let missing = target_missing(&target, |path| path.exists());
             icon_button(
@@ -509,10 +685,12 @@ impl ClipboardCards {
                 open_tooltip(missing),
             )
             .disabled(missing)
-            .on_click(move |_, _, cx| {
-                // Opening is not choosing: no copy, no paste, the island stays open.
+            .on_click(move |_, window, cx| {
+                // Opening is not choosing: no copy, no paste. The island closes, as the user
+                // goes on in the opened app.
                 cx.stop_propagation();
                 super::open_entry(&target);
+                open_close(window, cx);
             })
         });
 
@@ -540,6 +718,19 @@ impl ClipboardCards {
             })
             .child(div().flex_1().min_h_0().child(preview))
             .child(
+                // What a click does, without a tooltip (a tooltip over the card took its hover).
+                h_flex()
+                    .h(px(tokens::CARD_HINT_HEIGHT))
+                    .flex_none()
+                    .px_2()
+                    .justify_between()
+                    .items_center()
+                    .text_size(px(tokens::TEXT_SMALL - 1.0))
+                    .text_color(muted.opacity(0.8))
+                    .child(click)
+                    .children(hint),
+            )
+            .child(
                 h_flex()
                     .h(px(tokens::CARD_BAR_HEIGHT))
                     .flex_none()
@@ -551,7 +742,6 @@ impl ClipboardCards {
                     .text_size(px(tokens::TEXT_SMALL))
                     .text_color(muted)
                     .child(div().flex_1().min_w_0().truncate().child(meta))
-                    .when_some(hint, |this, hint| this.child(div().child(hint)))
                     .children(open_button)
                     .child(
                         icon_button(

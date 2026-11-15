@@ -583,6 +583,7 @@ impl ClipboardSection {
         let pin_id = id.clone();
         let delete_id = id.clone();
         let open_id = id.clone();
+        let open_close = self.close.clone();
         let group = SharedString::from(format!("row-{id}"));
         // Row buttons are always there but quiet; they come forward on hover and selection.
         // A pinned star stays fully visible so pins can be seen at a glance.
@@ -652,10 +653,12 @@ impl ClipboardSection {
                     open_tooltip(missing),
                 )
                 .disabled(missing)
-                .on_click(move |_, _, cx| {
-                    // Opening is not choosing: no copy, and the popover stays.
+                .on_click(move |_, window, cx| {
+                    // Opening is not choosing: no copy. The popover closes, as the user goes
+                    // on in the opened app.
                     cx.stop_propagation();
                     open_entry(&target);
+                    open_close(window, cx);
                 })
             })))
             .child(

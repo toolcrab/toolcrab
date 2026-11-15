@@ -415,6 +415,25 @@ pub fn unfocus_overlay(window: &dyn raw_window_handle::HasWindowHandle) -> Resul
     }
 }
 
+/// A PNG preview of a file that fits in `width` × `height` points at `scale` pixels per point:
+/// Quick Look's thumbnail (images, PDF, a video still, documents), else the file type's icon.
+/// Blocks for up to a few seconds: call it off the main thread.
+pub fn file_thumbnail(
+    path: &std::path::Path,
+    width: f64,
+    height: f64,
+    scale: f64,
+) -> Result<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    return macos::file_thumbnail(path, width, height, scale);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (path, width, height, scale);
+        anyhow::bail!("file previews are not implemented for this OS yet")
+    }
+}
+
 /// Opens a file in its default app (an image in Preview, and so on).
 pub fn open_file(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "macos")]

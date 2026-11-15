@@ -241,6 +241,40 @@ mod tests {
     }
 
     #[test]
+    fn a_smaller_size_after_a_larger_one_moves_through_the_sizes_between() {
+        let resize = Spring {
+            response: RESIZE_RESPONSE,
+            damping: RESIZE_DAMPING,
+        };
+        let mut height = Animated::at(300.0);
+        height.retarget(200.0, Motion::Spring(resize), 1.0);
+        assert!(!height.settled(1.0), "a new target is not settled at once");
+        let mut last = 300.0;
+        for frame in 1..=12 {
+            let value = height.value(1.0 + frame as f32 / 60.0);
+            assert!(value < last, "frame {frame}: keeps shrinking");
+            assert!(
+                value > 200.0 && value < 300.0,
+                "frame {frame}: {value} between"
+            );
+            last = value;
+        }
+        assert!((height.value(3.0) - 200.0).abs() < 0.5, "and arrives");
+    }
+
+    #[test]
+    fn a_larger_size_after_a_smaller_one_also_moves_through_the_sizes_between() {
+        let resize = Spring {
+            response: RESIZE_RESPONSE,
+            damping: RESIZE_DAMPING,
+        };
+        let mut width = Animated::at(480.0);
+        width.retarget(560.0, Motion::Spring(resize), 0.0);
+        let value = width.value(0.05);
+        assert!(value > 480.0 && value < 560.0, "{value}");
+    }
+
+    #[test]
     fn a_resting_value_is_settled() {
         let value = Animated::at(0.4);
         assert!(value.settled(0.0));

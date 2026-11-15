@@ -10,7 +10,15 @@ pub(crate) fn app_icon_png(pid: i32, pixels: u32) -> Option<Vec<u8>> {
     autoreleasepool(|_| {
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
         let icon = app.icon()?;
-        let tiff = icon.TIFFRepresentation()?;
+        image_png(&icon, pixels)
+    })
+}
+
+/// `image` as PNG, from the bitmap closest to `pixels` wide (at least that big when there is
+/// one).
+pub(crate) fn image_png(image: &objc2_app_kit::NSImage, pixels: u32) -> Option<Vec<u8>> {
+    autoreleasepool(|_| {
+        let tiff = image.TIFFRepresentation()?;
         // The TIFF holds one bitmap per icon size; pick the best fit instead of scaling.
         let reps = NSBitmapImageRep::imageRepsWithData(&tiff);
         let sizes: Vec<i64> = reps.iter().map(|rep| rep.pixelsWide() as i64).collect();
@@ -54,22 +62,32 @@ pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
 }
 
 /// Opens `path` in its default app. The path is one argument, never parsed by a shell.
+/// Returns once `open` started; it finishes in the background.
 pub(crate) fn open_file(path: &std::path::Path) -> anyhow::Result<()> {
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg(path)
-        .status()?;
-    anyhow::ensure!(status.success(), "`open` failed for {}", path.display());
-    Ok(())
+    let mut command = std::process::Command::new("/usr/bin/open");
+    command.arg(path);
+    spawn_and_reap(command)
 }
 
-/// Shows `paths` selected in Finder.
+/// Shows `paths` selected in Finder. Returns once `open -R` started.
 pub(crate) fn reveal_files(paths: &[std::path::PathBuf]) -> anyhow::Result<()> {
     anyhow::ensure!(!paths.is_empty(), "no files to show");
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg("-R")
-        .args(paths)
-        .status()?;
-    anyhow::ensure!(status.success(), "`open -R` failed");
+    let mut command = std::process::Command::new("/usr/bin/open");
+    command.arg("-R").args(paths);
+    spawn_and_reap(command)
+}
+
+/// Starts `command` without waiting; a small thread waits for it so no zombie process stays,
+/// and reports a failure on stderr.
+fn spawn_and_reap(mut command: std::process::Command) -> anyhow::Result<()> {
+    let mut child = command.spawn()?;
+    std::thread::Builder::new()
+        .name("toolcrab-open".into())
+        .spawn(move || match child.wait() {
+            Ok(status) if status.success() => {}
+            Ok(status) => eprintln!("toolcrab: `open` ended with {status}"),
+            Err(error) => eprintln!("toolcrab: cannot wait for `open`: {error}"),
+        })?;
     Ok(())
 }
 

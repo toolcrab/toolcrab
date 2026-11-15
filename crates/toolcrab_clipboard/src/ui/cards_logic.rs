@@ -8,7 +8,7 @@ use toolcrab_ui::tokens;
 use crate::service::{Entry, EntryKind};
 
 /// Resting on an image card this long shows the large preview.
-pub const PREVIEW_DELAY: Duration = Duration::from_millis(600);
+pub const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 /// The clipboard island's width: three full cards and a hint of the fourth.
 pub const ISLAND_WIDTH: f32 = 560.0;
 /// Small images are shown at most this many times their size.
@@ -237,6 +237,78 @@ pub fn target_missing(target: &OpenTarget, exists: impl Fn(&std::path::Path) -> 
     match target {
         OpenTarget::Open(path) => !exists(path),
         OpenTarget::Reveal(paths) => !paths.iter().any(|path| exists(path)),
+    }
+}
+
+/// File previews are made at this size (points; the large preview's box) and shown fitted in
+/// the card too, so one preview serves both.
+pub const THUMBNAIL_WIDTH: f32 = tokens::PREVIEW_MAX_WIDTH;
+pub const THUMBNAIL_HEIGHT: f32 = tokens::PREVIEW_MAX_HEIGHT;
+/// At most this many file previews are kept per opening of the island.
+pub const THUMBNAIL_CAP: usize = 64;
+
+/// The file a file entry's preview shows (its first file) and how many more files it holds.
+pub fn thumbnail_file(entry: &Entry) -> Option<(std::path::PathBuf, usize)> {
+    match &entry.kind {
+        EntryKind::Files { paths } => paths.first().map(|first| (first.clone(), paths.len() - 1)),
+        _ => None,
+    }
+}
+
+/// The "+N" badge for the files beyond the first.
+pub fn badge(extra: usize) -> Option<String> {
+    (extra > 0).then(|| format!("+{extra}"))
+}
+
+/// What identifies one generated file preview: the file and its modification time (a changed
+/// file gets a new preview).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ThumbnailKey {
+    pub path: std::path::PathBuf,
+    pub modified: Option<u64>,
+}
+
+/// Where a file card's preview stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilePreview {
+    /// The file is gone: the "missing" placeholder.
+    Missing,
+    /// Quick Look is working: the file names meanwhile.
+    Loading,
+    /// The preview (a thumbnail, or the type icon when Quick Look cannot render the file).
+    Ready,
+    /// Not even an icon came: the file names.
+    Names,
+}
+
+/// The preview state of a file card from whether the file exists and what the cache holds
+/// (`None`: nothing asked yet, `Some(true)`: a preview, `Some(false)`: it failed).
+pub fn file_preview(exists: bool, cached: Option<Option<bool>>) -> FilePreview {
+    match (exists, cached) {
+        (false, _) => FilePreview::Missing,
+        (true, None | Some(None)) => FilePreview::Loading,
+        (true, Some(Some(true))) => FilePreview::Ready,
+        (true, Some(Some(false))) => FilePreview::Names,
+    }
+}
+
+/// The pixel size of a PNG from its header; `None` for anything that is not a PNG.
+pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// The card's dim hint of what a click does (the same rule as the popover's row tooltip).
+pub fn click_hint(paste: bool) -> &'static str {
+    if paste {
+        "Click to paste"
+    } else {
+        "Click to copy"
     }
 }
 
@@ -541,6 +613,111 @@ mod tests {
             assert_eq!(timer.shown(), Some("a"), "frame {frame}");
         }
         assert_eq!(timer.deadline(), None, "no timer restarts");
+    }
+
+    #[test]
+    fn moving_inside_the_same_card_does_not_restart_the_wait() {
+        let mut timer = PreviewTimer::default();
+        let start = Instant::now();
+        timer.hover(Some("a"), start);
+        for ms in [20, 60, 100, 140] {
+            timer.hover(Some("a"), start + Duration::from_millis(ms));
+        }
+        assert_eq!(timer.deadline(), Some(start + PREVIEW_DELAY));
+        assert!(!timer.tick(start + Duration::from_millis(149)));
+        assert!(
+            timer.tick(start + Duration::from_millis(150)),
+            "150 ms after the first touch"
+        );
+        assert_eq!(PREVIEW_DELAY, Duration::from_millis(150));
+    }
+
+    #[test]
+    fn file_entries_preview_their_first_file_with_a_badge_for_the_rest() {
+        let one = entry(
+            "f",
+            EntryKind::Files {
+                paths: vec!["/a.pdf".into()],
+            },
+            false,
+        );
+        assert_eq!(thumbnail_file(&one), Some(("/a.pdf".into(), 0)));
+        let three = entry(
+            "g",
+            EntryKind::Files {
+                paths: vec!["/a".into(), "/b".into(), "/c".into()],
+            },
+            false,
+        );
+        assert_eq!(thumbnail_file(&three), Some(("/a".into(), 2)));
+        let none = entry("h", EntryKind::Files { paths: vec![] }, false);
+        assert_eq!(thumbnail_file(&none), None);
+        assert_eq!(
+            thumbnail_file(&text("t", "x")),
+            None,
+            "text gets no file preview"
+        );
+        assert_eq!(
+            thumbnail_file(&image("i")),
+            None,
+            "images use their stored PNG"
+        );
+        assert_eq!(badge(0), None);
+        assert_eq!(badge(1), Some("+1".into()));
+        assert_eq!(badge(12), Some("+12".into()));
+    }
+
+    #[test]
+    fn a_changed_file_gets_a_new_preview_key() {
+        let old = ThumbnailKey {
+            path: "/a".into(),
+            modified: Some(1),
+        };
+        let new = ThumbnailKey {
+            path: "/a".into(),
+            modified: Some(2),
+        };
+        assert_ne!(old, new);
+        assert_eq!(
+            old,
+            ThumbnailKey {
+                path: "/a".into(),
+                modified: Some(1)
+            }
+        );
+    }
+
+    #[test]
+    fn the_file_preview_state_follows_the_file_and_the_cache() {
+        assert_eq!(
+            file_preview(false, Some(Some(true))),
+            FilePreview::Missing,
+            "gone wins"
+        );
+        assert_eq!(file_preview(true, None), FilePreview::Loading);
+        assert_eq!(file_preview(true, Some(None)), FilePreview::Loading);
+        assert_eq!(file_preview(true, Some(Some(true))), FilePreview::Ready);
+        assert_eq!(file_preview(true, Some(Some(false))), FilePreview::Names);
+    }
+
+    #[test]
+    fn png_size_reads_the_header_and_refuses_other_data() {
+        let mut header = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        header.extend_from_slice(b"IHDR");
+        header.extend_from_slice(&640u32.to_be_bytes());
+        header.extend_from_slice(&480u32.to_be_bytes());
+        assert_eq!(png_size(&header), Some((640, 480)));
+        assert_eq!(png_size(&header[..23]), None, "too short");
+        assert_eq!(png_size(b"GIF89a....................."), None);
+        let mut zero = header.clone();
+        zero[16..20].copy_from_slice(&0u32.to_be_bytes());
+        assert_eq!(png_size(&zero), None, "a zero size");
+    }
+
+    #[test]
+    fn the_click_hint_tells_the_truth_about_pasting() {
+        assert_eq!(click_hint(true), "Click to paste");
+        assert_eq!(click_hint(false), "Click to copy");
     }
 
     #[test]

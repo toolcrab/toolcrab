@@ -37,6 +37,7 @@ objc2-app-kit = { version = "0.3", default-features = false }
 objc2-core-audio = { version = "0.3", default-features = false }
 objc2-core-foundation = { version = "0.3", default-features = false }
 objc2-core-graphics = { version = "0.3", default-features = false }
+objc2-quick-look-thumbnailing = { version = "0.3", default-features = false }
 libc = "0.2"
 block2 = "0.6"
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }

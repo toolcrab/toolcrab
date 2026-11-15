@@ -23,6 +23,15 @@ objc2-core-audio = { workspace = true, features = [
     "objc2-core-audio-types",
 ] }
 objc2-core-foundation = { workspace = true, features = ["std", "CFString"] }
+objc2-quick-look-thumbnailing = { workspace = true, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "QLThumbnailGenerationRequest",
+    "QLThumbnailGenerator",
+    "QLThumbnailRepresentation",
+] }
 objc2-core-graphics = { workspace = true, features = [
     "std",
     "CGEvent",
