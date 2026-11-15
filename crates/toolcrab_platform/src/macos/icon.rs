@@ -53,6 +53,26 @@ pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Opens `path` in its default app. The path is one argument, never parsed by a shell.
+pub(crate) fn open_file(path: &std::path::Path) -> anyhow::Result<()> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg(path)
+        .status()?;
+    anyhow::ensure!(status.success(), "`open` failed for {}", path.display());
+    Ok(())
+}
+
+/// Shows `paths` selected in Finder.
+pub(crate) fn reveal_files(paths: &[std::path::PathBuf]) -> anyhow::Result<()> {
+    anyhow::ensure!(!paths.is_empty(), "no files to show");
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .args(paths)
+        .status()?;
+    anyhow::ensure!(status.success(), "`open -R` failed");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

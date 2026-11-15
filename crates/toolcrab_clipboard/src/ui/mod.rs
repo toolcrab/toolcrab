@@ -28,6 +28,7 @@ use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, icon_button, toke
 
 use crate::ClipboardHandle;
 use crate::service::{Entry, matches};
+use cards_logic::{OpenTarget, open_target, open_tooltip, target_missing};
 use paste::{PASTE_DELAY, effective_paste, row_tooltip, should_paste};
 use row::{Row, RowContent};
 use selection::Selection;
@@ -364,6 +365,17 @@ impl ClipboardSection {
 /// Copies the entry (the `clipboard.copy` command), closes the window (`close`) and, when
 /// pasting is on, sends ⌘V to the active app once the window gave up focus. Toolcrab is never
 /// activated on this path, so the app the user worked in stays the active one.
+/// Opens an entry's file in its default app, or shows several files in Finder.
+fn open_entry(target: &OpenTarget) {
+    let result = match target {
+        OpenTarget::Open(path) => toolcrab_platform::open_file(path),
+        OpenTarget::Reveal(paths) => toolcrab_platform::reveal_files(paths),
+    };
+    if let Err(error) = result {
+        eprintln!("toolcrab: cannot open the entry: {error:#}");
+    }
+}
+
 fn choose(
     model: &Entity<ClipboardModel>,
     dispatch: &Dispatch,
@@ -421,9 +433,15 @@ impl Render for ClipboardSection {
         let all_pinned = model.entries.iter().all(|entry| entry.pinned);
         let now = unix_now();
         let paste = model.pastes();
-        let rows: Vec<Row> = visible
+        let rows: Vec<(Row, Option<OpenTarget>)> = visible
             .iter()
-            .map(|entry| row::row(entry, model.handle.image_path(entry), now))
+            .map(|entry| {
+                let image = model.handle.image_path(entry);
+                (
+                    row::row(entry, image.clone(), now),
+                    open_target(entry, image),
+                )
+            })
             .collect();
 
         let dispatch = self.dispatch.clone();
@@ -465,8 +483,8 @@ impl Render for ClipboardSection {
                 let items: Vec<_> = rows
                     .into_iter()
                     .enumerate()
-                    .map(|(index, row)| {
-                        self.render_row(row, index, selected == Some(index), paste, cx)
+                    .map(|(index, (row, open))| {
+                        self.render_row(row, open, index, selected == Some(index), paste, cx)
                     })
                     .collect();
                 // The rows are direct children of the tracked element, so `scroll_to_item`
@@ -505,6 +523,7 @@ impl ClipboardSection {
     fn render_row(
         &self,
         row: Row,
+        open: Option<OpenTarget>,
         index: usize,
         selected: bool,
         paste: bool,
@@ -563,6 +582,7 @@ impl ClipboardSection {
         };
         let pin_id = id.clone();
         let delete_id = id.clone();
+        let open_id = id.clone();
         let group = SharedString::from(format!("row-{id}"));
         // Row buttons are always there but quiet; they come forward on hover and selection.
         // A pinned star stays fully visible so pins can be seen at a glance.
@@ -624,6 +644,20 @@ impl ClipboardSection {
                     }),
                 ),
             )
+            .child(quiet(group.clone(), selected).children(open.map(|target| {
+                let missing = target_missing(&target, |path| path.exists());
+                icon_button(
+                    SharedString::from(format!("open-{open_id}")),
+                    Lucide::ExternalLink,
+                    open_tooltip(missing),
+                )
+                .disabled(missing)
+                .on_click(move |_, _, cx| {
+                    // Opening is not choosing: no copy, and the popover stays.
+                    cx.stop_propagation();
+                    open_entry(&target);
+                })
+            })))
             .child(
                 quiet(group, selected).child(
                     icon_button(

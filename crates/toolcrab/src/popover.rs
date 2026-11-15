@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyBinding, Subscription, WeakEntity, Window, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, actions, div, point, px, size,
+    App, Bounds, Context, FocusHandle, Global, KeyBinding, Subscription, WeakEntity, Window,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, div, point, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Root, Sizable, h_flex, v_flex};
@@ -174,10 +174,48 @@ pub fn toggle(
             }
         }
     }
+    // The popover and the island never show together.
+    crate::island::collapse(cx);
     match open(anchor, wanted, cx) {
         Ok(open) => *popover = Some(open),
         Err(error) => eprintln!("toolcrab: cannot open popover: {error:#}"),
     }
+}
+
+/// The app's popover (it may already be closed by losing focus).
+struct PopoverUi(Option<OpenPopover>);
+
+impl Global for PopoverUi {}
+
+/// `toggle` on the app's one popover.
+pub fn toggle_app(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) {
+    let mut popover = take_popover(cx);
+    toggle(&mut popover, anchor, wanted, cx);
+    cx.set_global(PopoverUi(popover));
+}
+
+fn take_popover(cx: &mut App) -> Option<OpenPopover> {
+    if !cx.has_global::<PopoverUi>() {
+        return None;
+    }
+    cx.global_mut::<PopoverUi>().0.take()
+}
+
+/// True while the popover window is open.
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<PopoverUi>()
+        .and_then(|ui| ui.0.as_ref())
+        .is_some_and(|open| open.view.upgrade().is_some())
+}
+
+/// Closes the popover if it is open (the island is opening).
+pub fn close(cx: &mut App) {
+    let Some(open) = take_popover(cx) else {
+        return;
+    };
+    let _ = open
+        .window
+        .update(cx, |_, window, _| window.remove_window());
 }
 
 /// Top-left corner of the popover: centred under the icon, moved left or right as needed to

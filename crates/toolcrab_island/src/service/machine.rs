@@ -66,6 +66,9 @@ pub struct Machine {
     armed: bool,
     /// Whether hovering may open the island (`[island] open_on_hover`).
     open_on_hover: bool,
+    /// Hovering does nothing (the tray popover is open; only one of them shows at a time).
+    /// Clicks and the hotkey still open the island.
+    hover_blocked: bool,
 }
 
 impl Machine {
@@ -81,6 +84,15 @@ impl Machine {
             button_down: false,
             armed: true,
             open_on_hover,
+            hover_blocked: false,
+        }
+    }
+
+    /// Blocks or allows opening by hover. Blocking ends a peek.
+    pub fn set_hover_blocked(&mut self, blocked: bool) {
+        self.hover_blocked = blocked;
+        if blocked && self.phase == Phase::Peek {
+            self.phase = Phase::Closed;
         }
     }
 
@@ -107,8 +119,10 @@ impl Machine {
     /// When the caller must send the next `Tick`, if a delay is running.
     pub fn next_deadline(&self) -> Option<Instant> {
         match self.phase {
-            Phase::Closed if self.inside && self.armed => self.entered_at.map(|at| at + PEEK_DELAY),
-            Phase::Peek if self.inside && self.open_on_hover => {
+            Phase::Closed if self.inside && self.armed && !self.hover_blocked => {
+                self.entered_at.map(|at| at + PEEK_DELAY)
+            }
+            Phase::Peek if self.inside && self.open_on_hover && !self.hover_blocked => {
                 self.entered_at.map(|at| at + HOVER_OPEN_DELAY)
             }
             Phase::Expanded { .. } if self.close_on_leave && !self.button_down => {
@@ -367,6 +381,40 @@ mod tests {
             Phase::Closed,
             "released outside after the delay"
         );
+    }
+
+    #[test]
+    fn while_the_popover_is_open_hover_does_nothing_but_a_click_opens() {
+        let mut machine = Machine::new(true);
+        machine.set_hover_blocked(true);
+        let now = Instant::now();
+        machine.step(Event::Pointer(true), now);
+        assert_eq!(machine.next_deadline(), None);
+        machine.step(Event::Tick, now + Duration::from_secs(2));
+        assert_eq!(machine.phase(), Phase::Closed, "no peek, no open");
+        assert_eq!(machine.step(Event::Click, now), Effect::Focus);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
+        let mut machine = Machine::new(true);
+        assert_eq!(
+            machine.step(Event::Hotkey, now),
+            Effect::Focus,
+            "the hotkey too"
+        );
+    }
+
+    #[test]
+    fn blocking_ends_a_peek_and_unblocking_allows_hover_again() {
+        let (mut machine, start) = hovered(true);
+        machine.step(Event::Tick, start + PEEK_DELAY);
+        assert_eq!(machine.phase(), Phase::Peek);
+        machine.set_hover_blocked(true);
+        assert_eq!(machine.phase(), Phase::Closed);
+        machine.set_hover_blocked(false);
+        let back = start + Duration::from_secs(1);
+        machine.step(Event::Pointer(false), back);
+        machine.step(Event::Pointer(true), back);
+        machine.step(Event::Tick, back + HOVER_OPEN_DELAY);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
     }
 
     #[test]

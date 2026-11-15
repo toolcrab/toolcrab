@@ -25,7 +25,7 @@ pub const MAX_EXPANDED_WIDTH: f32 = 640.0;
 pub const SCREEN_EDGE_MARGIN: f32 = 16.0;
 pub const EXPANDED_RADIUS: f32 = 24.0;
 pub const EXPANDED_EAR: f32 = 12.0;
-pub const MIN_EXPANDED_HEIGHT: f32 = 160.0;
+pub const MIN_EXPANDED_HEIGHT: f32 = 96.0;
 pub const MAX_EXPANDED_HEIGHT: f32 = 600.0;
 /// Space between the shape's edge and the content.
 pub const CONTENT_PADDING: f32 = 14.0;

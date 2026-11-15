@@ -415,6 +415,30 @@ pub fn unfocus_overlay(window: &dyn raw_window_handle::HasWindowHandle) -> Resul
     }
 }
 
+/// Opens a file in its default app (an image in Preview, and so on).
+pub fn open_file(path: &std::path::Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::open_file(path);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        anyhow::bail!("opening files is not implemented for this OS yet")
+    }
+}
+
+/// Shows several files selected in the file manager.
+pub fn reveal_files(paths: &[PathBuf]) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::reveal_files(paths);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = paths;
+        anyhow::bail!("revealing files is not implemented for this OS yet")
+    }
+}
+
 /// The System Settings pane where audio capture is allowed for apps.
 pub const AUDIO_CAPTURE_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture";

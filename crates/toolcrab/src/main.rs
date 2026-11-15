@@ -219,7 +219,6 @@ fn start_tray(cx: &mut App) -> anyhow::Result<()> {
     cx.spawn(async move |cx| {
         let _hotkey = hotkey;
         let _island_hotkey = island_hotkey;
-        let mut popover = None;
         while let Some(event) = events.next().await {
             let (anchor, wanted) = match event {
                 AppEvent::Tray(TrayEvent::Click(click)) if click.button == TrayButton::Left => {
@@ -250,7 +249,7 @@ fn start_tray(cx: &mut App) -> anyhow::Result<()> {
                     (anchor, Some(popover::CLIPBOARD_SECTION))
                 }
             };
-            cx.update(|cx| popover::toggle(&mut popover, anchor, wanted, cx));
+            cx.update(|cx| popover::toggle_app(anchor, wanted, cx));
         }
     })
     .detach();

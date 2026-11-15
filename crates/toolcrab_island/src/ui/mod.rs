@@ -59,6 +59,12 @@ pub type BuildSections = Rc<dyn Fn(CloseSection, &mut Window, &mut App) -> Vec<S
 /// Opens the settings page that chooses the island's sections.
 pub type OpenSettings = Rc<dyn Fn(&mut App)>;
 
+/// Asked before hover may open the island (false while the tray popover is open).
+pub type HoverAllowed = Rc<dyn Fn(&App) -> bool>;
+
+/// Called when the island opens (the app closes its tray popover then).
+pub type OnOpen = Rc<dyn Fn(&mut App)>;
+
 const EMPTY_TEXT: &str = "Nothing is chosen for the island yet.";
 const CHOOSE_LABEL: &str = "Choose what the island shows…";
 /// Height of the empty state (text and button).
@@ -151,6 +157,30 @@ impl Island {
         });
     }
 
+    /// Connects the island to the tray popover: `hover_allowed` is asked before hover may open
+    /// it, and `on_open` runs whenever it opens.
+    pub fn set_popover_hooks(&self, hover_allowed: HoverAllowed, on_open: OnOpen, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, _, cx| {
+            let _ = view.update(cx, |view, _| {
+                view.hover_allowed = Some(hover_allowed);
+                view.on_open = Some(on_open);
+            });
+        });
+    }
+
+    /// Closes the island at once (the tray popover is opening).
+    pub fn collapse(&self, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                let before = view.machine.phase();
+                let effect = view.machine.close();
+                view.after_step(before, effect, window, cx);
+            });
+        });
+    }
+
     /// Rebuilds the sections of an open island (what it shows changed in the settings).
     pub fn reload(&self, cx: &mut App) {
         let view = self.view.clone();
@@ -231,6 +261,8 @@ pub struct IslandView {
     active: usize,
     build_sections: BuildSections,
     open_settings: OpenSettings,
+    hover_allowed: Option<HoverAllowed>,
+    on_open: Option<OnOpen>,
     /// This opening's content exists (sections, or the empty state when none are chosen).
     built: bool,
     /// The phase of the last debug dump.
@@ -294,6 +326,8 @@ impl IslandView {
             active: 0,
             build_sections,
             open_settings,
+            hover_allowed: None,
+            on_open: None,
             built: false,
             dumped: None,
             content_width: Animated::at(EXPANDED_WIDTH),
@@ -398,6 +432,11 @@ impl IslandView {
         };
         let local = (x as f32 - self.frame.x, y as f32 - self.frame.y);
         self.pointer_at = Some(local);
+        let allowed = self
+            .hover_allowed
+            .as_ref()
+            .is_none_or(|allowed| allowed(cx));
+        self.machine.set_hover_blocked(!allowed);
         let inside = self.zone().contains(local.0, local.1);
         let event = match event {
             PointerEvent::Moved(..) => Event::Pointer(inside),
@@ -453,6 +492,11 @@ impl IslandView {
                 "toolcrab: island: {:.3} s {before:?} → {phase:?}",
                 self.epoch.elapsed().as_secs_f32()
             );
+        }
+        let opened =
+            matches!(phase, Phase::Expanded { .. }) && !matches!(before, Phase::Expanded { .. });
+        if opened && let Some(on_open) = self.on_open.clone() {
+            on_open(cx);
         }
         if matches!(phase, Phase::Expanded { .. }) && !self.built {
             self.build(window, cx);
@@ -533,17 +577,17 @@ impl IslandView {
         }
     }
 
-    /// The tab strip (with more than one section) plus the tallest section, or the empty
-    /// state.
+    /// The tab strip (with more than one section) plus the shown section, or the empty state.
     fn wanted_content_height(&self, cx: &App) -> f32 {
         if self.sections.is_empty() {
             return EMPTY_HEIGHT + 2.0 * CARD_PADDING;
         }
+        // The shown section's own height: the island hugs its content and resizes (with the
+        // size spring) on a tab switch, unlike the popover, which keeps one height for all tabs.
         let tallest = self
             .sections
-            .iter()
-            .map(|section| (section.height)(cx))
-            .fold(0.0, f32::max);
+            .get(self.active)
+            .map_or(0.0, |section| (section.height)(cx));
         let strip = if self.sections.len() > 1 {
             tokens::TAB_BUTTON + tokens::GAP
         } else {

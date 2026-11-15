@@ -69,6 +69,13 @@ pub fn sync(cx: &mut App) {
                 Ok(island) => {
                     let settings = island_settings(cx);
                     island.set_close_on_leave(settings.close_on_leave, settings.close_delay(), cx);
+                    // Only one of popover and island shows: hover waits while the popover is
+                    // open, and an island that opens (click, hotkey) closes the popover.
+                    island.set_popover_hooks(
+                        Rc::new(|cx| !popover::is_open(cx)),
+                        Rc::new(|cx| cx.defer(popover::close)),
+                        cx,
+                    );
                     cx.set_global(IslandUi(Some(island)));
                 }
                 Err(error) => eprintln!("toolcrab: cannot open the island: {error:#}"),
@@ -80,6 +87,14 @@ pub fn sync(cx: &mut App) {
             }
         }
         _ => {}
+    }
+}
+
+/// Closes the island at once (the tray popover is opening).
+pub fn collapse(cx: &mut App) {
+    if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
+        let island = island.clone();
+        island.collapse(cx);
     }
 }
 

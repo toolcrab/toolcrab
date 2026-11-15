@@ -105,7 +105,12 @@ pub fn preview_size(size: Option<(u32, u32)>) -> (f32, f32) {
 }
 
 /// When the large preview shows: after the pointer rested on one image card for
-/// `PREVIEW_DELAY`; it goes when the pointer leaves that card.
+/// `PREVIEW_DELAY`. It stays while the pointer stays on that card and goes when the pointer
+/// leaves the cards or moves to a card without an image. Moving to another image card while a
+/// preview shows switches to it at once (the user is already looking at previews).
+/// The caller reports the card under the pointer from the pointer position against the row,
+/// not from element hover, and shows the preview below the row, so showing it never moves or
+/// covers the card under the pointer.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PreviewTimer {
     resting: Option<(String, Instant)>,
@@ -123,7 +128,9 @@ impl PreviewTimer {
                     .is_some_and(|(resting, _)| resting == id) => {}
             Some(id) => {
                 self.resting = Some((id.to_string(), now));
-                self.shown = None;
+                if self.shown.is_some() {
+                    self.shown = Some(id.to_string());
+                }
             }
             None => {
                 self.resting = None;
@@ -185,16 +192,75 @@ pub fn edge_fades(offset: f32, content: f32, viewport: f32) -> (bool, bool) {
     (more_left, more_right)
 }
 
-/// The section's height in the island: search, gap, then the cards (or the empty text), plus
-/// the large preview above the cards while it shows.
+/// The card under a point `x`, `y` of the row's visible area (its top left is 0, 0) when the
+/// row is scrolled by `offset`, among `count` cards; `None` in a gap, below or past the cards.
+pub fn card_at(x: f32, y: f32, offset: f32, count: usize) -> Option<usize> {
+    if !(0.0..=tokens::CARD_HEIGHT).contains(&y) || x < 0.0 {
+        return None;
+    }
+    let along = x + offset;
+    let step = tokens::CARD_WIDTH + tokens::CARD_GAP;
+    let index = (along / step).floor();
+    if index < 0.0 {
+        return None;
+    }
+    let index = index as usize;
+    let inside = along - index as f32 * step <= tokens::CARD_WIDTH;
+    (inside && index < count).then_some(index)
+}
+
+/// What the Open button does for an entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenTarget {
+    /// Open one file in its default app (an image entry's stored PNG, or the one copied file).
+    Open(std::path::PathBuf),
+    /// Show several copied files in Finder.
+    Reveal(Vec<std::path::PathBuf>),
+}
+
+/// The Open action of `entry` (`image_path` is its stored PNG); `None` for text and links,
+/// and for an image without a stored file.
+pub fn open_target(entry: &Entry, image_path: Option<std::path::PathBuf>) -> Option<OpenTarget> {
+    match &entry.kind {
+        EntryKind::Text { .. } | EntryKind::Link { .. } => None,
+        EntryKind::Image { .. } => image_path.map(OpenTarget::Open),
+        EntryKind::Files { paths } => match paths.as_slice() {
+            [] => None,
+            [one] => Some(OpenTarget::Open(one.clone())),
+            many => Some(OpenTarget::Reveal(many.to_vec())),
+        },
+    }
+}
+
+/// True when the files the target points at are gone (all of them, for a reveal).
+pub fn target_missing(target: &OpenTarget, exists: impl Fn(&std::path::Path) -> bool) -> bool {
+    match target {
+        OpenTarget::Open(path) => !exists(path),
+        OpenTarget::Reveal(paths) => !paths.iter().any(|path| exists(path)),
+    }
+}
+
+pub const OPEN_TOOLTIP: &str = "Open in default app";
+pub const OPEN_MISSING_TOOLTIP: &str = "The file is no longer there";
+
+pub fn open_tooltip(missing: bool) -> &'static str {
+    if missing {
+        OPEN_MISSING_TOOLTIP
+    } else {
+        OPEN_TOOLTIP
+    }
+}
+
+/// The section's height in the island: search, gap, the cards (or the empty text), and the
+/// large preview below the cards while it shows.
 pub fn island_height(preview: Option<(f32, f32)>, has_cards: bool) -> f32 {
     let row = if has_cards {
         tokens::CARD_HEIGHT
     } else {
         tokens::EMPTY_STATE_HEIGHT
     };
-    let preview = preview.map_or(0.0, |(_, height)| height + tokens::GAP);
-    tokens::SEARCH_HEIGHT + tokens::GAP + preview + row
+    let preview = preview.map_or(0.0, |(_, height)| tokens::GAP + height);
+    tokens::SEARCH_HEIGHT + tokens::GAP + row + preview
 }
 
 /// `entries` with pinned ones first, each group in its order.
@@ -383,14 +449,19 @@ mod tests {
     }
 
     #[test]
-    fn moving_to_another_card_restarts_the_wait() {
+    fn moving_to_another_card_before_the_preview_restarts_the_wait() {
         let mut timer = PreviewTimer::default();
         let start = Instant::now();
         timer.hover(Some("a"), start);
-        timer.tick(start + PREVIEW_DELAY);
-        timer.hover(Some("b"), start + PREVIEW_DELAY);
-        assert_eq!(timer.shown(), None);
-        assert_eq!(timer.deadline(), Some(start + PREVIEW_DELAY * 2));
+        let moved = start + PREVIEW_DELAY / 2;
+        timer.hover(Some("b"), moved);
+        assert!(
+            !timer.tick(start + PREVIEW_DELAY),
+            "a's time does not count for b"
+        );
+        assert_eq!(timer.deadline(), Some(moved + PREVIEW_DELAY));
+        assert!(timer.tick(moved + PREVIEW_DELAY));
+        assert_eq!(timer.shown(), Some("b"));
     }
 
     #[test]
@@ -454,6 +525,142 @@ mod tests {
             island_height(Some((420.0, 236.0)), true),
             base + 236.0 + tokens::GAP + tokens::CARD_HEIGHT
         );
+    }
+
+    #[test]
+    fn a_shown_preview_stays_while_the_pointer_stays() {
+        // The 6c loop: shown, the pointer did not move, next tick → it must still show.
+        let mut timer = PreviewTimer::default();
+        let start = Instant::now();
+        timer.hover(Some("a"), start);
+        timer.tick(start + PREVIEW_DELAY);
+        for frame in 1..=10 {
+            let now = start + PREVIEW_DELAY + Duration::from_millis(8) * frame;
+            timer.hover(Some("a"), now);
+            timer.tick(now);
+            assert_eq!(timer.shown(), Some("a"), "frame {frame}");
+        }
+        assert_eq!(timer.deadline(), None, "no timer restarts");
+    }
+
+    #[test]
+    fn another_image_card_switches_at_once_once_a_preview_shows() {
+        let mut timer = PreviewTimer::default();
+        let start = Instant::now();
+        timer.hover(Some("a"), start);
+        timer.tick(start + PREVIEW_DELAY);
+        timer.hover(Some("b"), start + PREVIEW_DELAY);
+        assert_eq!(timer.shown(), Some("b"));
+        timer.hover(None, start + PREVIEW_DELAY);
+        assert_eq!(timer.shown(), None, "a text card or a gap ends it");
+    }
+
+    #[test]
+    fn card_at_finds_the_card_under_the_pointer_and_not_the_gaps() {
+        let step = tokens::CARD_WIDTH + tokens::CARD_GAP;
+        assert_eq!(card_at(0.0, 0.0, 0.0, 5), Some(0));
+        assert_eq!(
+            card_at(tokens::CARD_WIDTH, 10.0, 0.0, 5),
+            Some(0),
+            "right edge"
+        );
+        assert_eq!(
+            card_at(tokens::CARD_WIDTH + 1.0, 10.0, 0.0, 5),
+            None,
+            "in the gap"
+        );
+        assert_eq!(card_at(step, 10.0, 0.0, 5), Some(1));
+        assert_eq!(
+            card_at(10.0, 10.0, step, 5),
+            Some(1),
+            "scrolled by one card"
+        );
+        assert_eq!(
+            card_at(10.0, tokens::CARD_HEIGHT, 0.0, 5),
+            Some(0),
+            "bottom edge"
+        );
+        assert_eq!(
+            card_at(10.0, tokens::CARD_HEIGHT + 1.0, 0.0, 5),
+            None,
+            "below the row"
+        );
+        assert_eq!(card_at(10.0, -1.0, 0.0, 5), None, "above the row");
+        assert_eq!(card_at(-1.0, 10.0, 0.0, 5), None);
+        assert_eq!(
+            card_at(2.0 * step + 5.0, 10.0, 0.0, 2),
+            None,
+            "past the last card"
+        );
+        assert_eq!(card_at(10.0, 10.0, 0.0, 0), None, "no cards");
+    }
+
+    fn image(id: &str) -> Entry {
+        entry(
+            id,
+            EntryKind::Image {
+                file: "x.png".into(),
+                sha256: "s".into(),
+                width: Some(1),
+                height: Some(1),
+            },
+            false,
+        )
+    }
+
+    #[test]
+    fn open_targets_per_entry_kind() {
+        assert_eq!(open_target(&text("t", "hi"), None), None);
+        let link = entry(
+            "l",
+            EntryKind::Link {
+                url: "https://example.com".into(),
+            },
+            false,
+        );
+        assert_eq!(open_target(&link, None), None);
+        let png = PathBuf::from("/data/images/x.png");
+        assert_eq!(
+            open_target(&image("i"), Some(png.clone())),
+            Some(OpenTarget::Open(png))
+        );
+        assert_eq!(open_target(&image("i"), None), None, "no stored file");
+        let one = entry(
+            "f",
+            EntryKind::Files {
+                paths: vec!["/a".into()],
+            },
+            false,
+        );
+        assert_eq!(open_target(&one, None), Some(OpenTarget::Open("/a".into())));
+        let two = entry(
+            "g",
+            EntryKind::Files {
+                paths: vec!["/a".into(), "/b".into()],
+            },
+            false,
+        );
+        assert_eq!(
+            open_target(&two, None),
+            Some(OpenTarget::Reveal(vec!["/a".into(), "/b".into()]))
+        );
+        let none = entry("h", EntryKind::Files { paths: vec![] }, false);
+        assert_eq!(open_target(&none, None), None);
+    }
+
+    #[test]
+    fn a_missing_file_disables_open() {
+        let open = OpenTarget::Open("/gone".into());
+        assert!(target_missing(&open, |_| false));
+        assert!(!target_missing(&open, |_| true));
+        let reveal = OpenTarget::Reveal(vec!["/gone".into(), "/here".into()]);
+        assert!(
+            !target_missing(&reveal, |path| path == std::path::Path::new("/here")),
+            "one is enough"
+        );
+        assert!(target_missing(&reveal, |_| false));
+        assert_eq!(open_tooltip(false), "Open in default app");
+        assert_eq!(open_tooltip(true), "The file is no longer there");
     }
 
     #[test]

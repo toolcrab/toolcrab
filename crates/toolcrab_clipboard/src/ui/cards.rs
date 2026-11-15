@@ -14,12 +14,13 @@ use gpui::{
     px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme, IconName, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use toolcrab_ui::{CloseSection, Lucide, Section, icon_button, tokens};
 
 use super::cards_logic::{
-    CardContent, ISLAND_WIDTH, PreviewTimer, card_content, edge_fades, island_height, pinned_first,
-    pixel_size, preview_size, scroll_to_show,
+    CardContent, ISLAND_WIDTH, PreviewTimer, card_at, card_content, edge_fades, island_height,
+    open_target, open_tooltip, pinned_first, pixel_size, preview_size, scroll_to_show,
+    target_missing,
 };
 use super::row::relative_time;
 use super::selection::{self, Selection};
@@ -244,6 +245,26 @@ impl ClipboardCards {
         cx.notify();
     }
 
+    /// The card under the pointer, from its position against the row (not from element hover,
+    /// which the preview could take away), drives the preview.
+    fn on_row_pointer(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bounds = self.scroll.bounds();
+        let x = (event.position.x - bounds.origin.x).as_f32();
+        let y = (event.position.y - bounds.origin.y).as_f32();
+        let offset = -self.scroll.offset().x.as_f32();
+        let visible = self.visible(cx);
+        let card = card_at(x, y, offset, visible.len())
+            .map(|index| &visible[index])
+            .filter(|entry| matches!(card_content(entry), CardContent::Image { .. }))
+            .map(|entry| entry.id.clone());
+        self.hover_card(card, cx);
+    }
+
     /// GPUI already turns a vertical wheel into sideways scrolling for a row that scrolls only
     /// sideways; this only redraws so the edge fades follow the position.
     fn on_wheel(&mut self, _: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -262,12 +283,11 @@ impl Render for ClipboardCards {
             .iter()
             .map(|entry| model.handle.image_path(entry))
             .collect();
-        let paste = model.pastes();
         self.images.extend(image_paths.iter().flatten().cloned());
 
         let search = div()
             .h(px(tokens::SEARCH_HEIGHT))
-            .child(Input::new(&self.search));
+            .child(Input::new(&self.search).small());
         let preview = self.preview.shown().and_then(|id| {
             let index = visible.iter().position(|entry| entry.id == id)?;
             let path = image_paths[index].clone()?;
@@ -313,15 +333,7 @@ impl Render for ClipboardCards {
                     .zip(image_paths)
                     .enumerate()
                     .map(|(index, (entry, path))| {
-                        self.render_card(
-                            entry,
-                            path,
-                            index,
-                            selected == Some(index),
-                            paste,
-                            now,
-                            cx,
-                        )
+                        self.render_card(entry, path, index, selected == Some(index), now, cx)
                     })
                     .collect();
                 let offset = -self.scroll.offset().x.as_f32();
@@ -344,9 +356,16 @@ impl Render for ClipboardCards {
                         ))
                 };
                 div()
+                    .id("clipboard-cards-area")
                     .relative()
                     .h(px(tokens::CARD_HEIGHT))
                     .flex_none()
+                    .on_mouse_move(cx.listener(Self::on_row_pointer))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !hovered {
+                            this.hover_card(None, cx);
+                        }
+                    }))
                     .child(
                         div()
                             .id("clipboard-cards")
@@ -377,8 +396,8 @@ impl Render for ClipboardCards {
             .size_full()
             .gap(px(tokens::GAP))
             .child(search)
-            .children(preview)
             .child(row)
+            .children(preview)
     }
 }
 
@@ -390,7 +409,6 @@ impl ClipboardCards {
         image_path: Option<PathBuf>,
         index: usize,
         selected: bool,
-        paste: bool,
         now: u64,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -405,7 +423,7 @@ impl ClipboardCards {
             CardContent::Image { size: Some(size) } => pixel_size(*size),
             _ => relative_time(entry.created_at, now),
         };
-        let is_image = matches!(content, CardContent::Image { .. });
+        let open = open_target(entry, image_path.clone());
 
         let preview = match content {
             CardContent::Text { lines, more } | CardContent::Files { names: lines, more } => {
@@ -468,7 +486,6 @@ impl ClipboardCards {
 
         let id = entry.id.clone();
         let pinned = entry.pinned;
-        let entity = cx.entity();
         let (choose_model, choose_dispatch, choose_close) = (
             self.model.clone(),
             self.dispatch.clone(),
@@ -481,9 +498,23 @@ impl ClipboardCards {
         } else {
             (crate::PIN, IconName::Star)
         };
-        let (pin_id, delete_id, hover_id) = (id.clone(), id.clone(), id.clone());
-        let hint = (index < 9).then(|| format!("⌘{}", index + 1));
-        let tooltip = super::paste::row_tooltip(paste);
+        let (pin_id, delete_id, open_id) = (id.clone(), id.clone(), id.clone());
+        // The bar is narrow: a card with the Open button leaves out the ⌘N hint.
+        let hint = (index < 9 && open.is_none()).then(|| format!("⌘{}", index + 1));
+        let open_button = open.map(|target| {
+            let missing = target_missing(&target, |path| path.exists());
+            icon_button(
+                SharedString::from(format!("card-open-{open_id}")),
+                Lucide::ExternalLink,
+                open_tooltip(missing),
+            )
+            .disabled(missing)
+            .on_click(move |_, _, cx| {
+                // Opening is not choosing: no copy, no paste, the island stays open.
+                cx.stop_propagation();
+                super::open_entry(&target);
+            })
+        });
 
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
@@ -497,13 +528,6 @@ impl ClipboardCards {
             .overflow_hidden()
             .cursor_pointer()
             .hover(move |style| style.border_color(ring))
-            .tooltip(move |window, cx| {
-                gpui_component::tooltip::Tooltip::new(tooltip).build(window, cx)
-            })
-            .on_hover(move |hovered, _, cx| {
-                let card = (*hovered && is_image).then(|| hover_id.clone());
-                entity.update(cx, |this, cx| this.hover_card(card, cx));
-            })
             .on_click(move |_, window, cx| {
                 choose(
                     &choose_model,
@@ -528,6 +552,7 @@ impl ClipboardCards {
                     .text_color(muted)
                     .child(div().flex_1().min_w_0().truncate().child(meta))
                     .when_some(hint, |this, hint| this.child(div().child(hint)))
+                    .children(open_button)
                     .child(
                         icon_button(
                             SharedString::from(format!("card-pin-{pin_id}")),
