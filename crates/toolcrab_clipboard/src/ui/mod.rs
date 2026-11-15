@@ -1,0 +1,723 @@
+//! The clipboard section of the menu-bar popover (gpui + gpui-component). Reads go through a
+//! `ClipboardHandle`; every change is a command sent through `Dispatch`, the same commands the
+//! CLI and MCP use. Keys are GPUI actions bound to the section's key context (see `init`).
+
+pub mod paste;
+pub mod row;
+pub mod selection;
+
+use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use futures::StreamExt;
+use gpui::prelude::*;
+use gpui::{
+    App, Context, Entity, KeyBinding, ObjectFit, ScrollHandle, SharedString, Subscription, Window,
+    actions, div, img, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
+use serde_json::json;
+use toolcrab_core::Command;
+
+use toolcrab_ui::{Lucide, PopoverSection, icon_button, tokens};
+
+use crate::ClipboardHandle;
+use crate::service::{Entry, matches};
+use paste::{PASTE_DELAY, effective_paste, row_tooltip, should_paste};
+use row::{Row, RowContent};
+use selection::Selection;
+
+const CONTEXT: &str = "ClipboardSection";
+
+actions!(
+    clipboard,
+    [
+        /// Select the row above.
+        SelectPrevious,
+        /// Select the row below.
+        SelectNext,
+        /// Copy the selected row and close.
+        CopySelected,
+        /// Delete the selected row.
+        DeleteSelected,
+        /// Pin or unpin the selected row.
+        TogglePinSelected,
+        /// Clear the search, or close when it is empty.
+        Dismiss,
+    ]
+);
+
+/// Copy the `n`-th visible row (1-based) and close.
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, gpui::Action)]
+#[action(namespace = clipboard, no_json)]
+pub struct CopyNth {
+    pub n: usize,
+}
+
+const NUMBER_KEYS: [&str; 9] = [
+    "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+];
+
+/// Registers the section's key bindings. Call once, after `gpui_component::init`.
+pub fn init(cx: &mut App) {
+    cx.bind_keys(key_bindings());
+}
+
+/// Every key is bound twice: for the section, and for the search field inside it. The field
+/// binds up, down, enter, escape and cmd-backspace itself; GPUI prefers the binding of the
+/// deepest context, and at equal depth the one registered last, so ours must name the field's
+/// context and come after gpui-component's.
+fn key_bindings() -> Vec<KeyBinding> {
+    let mut bindings = Vec::new();
+    for context in [CONTEXT, "ClipboardSection > Input"] {
+        bindings.push(KeyBinding::new("up", SelectPrevious, Some(context)));
+        bindings.push(KeyBinding::new("down", SelectNext, Some(context)));
+        bindings.push(KeyBinding::new("enter", CopySelected, Some(context)));
+        bindings.push(KeyBinding::new(
+            "cmd-backspace",
+            DeleteSelected,
+            Some(context),
+        ));
+        bindings.push(KeyBinding::new("cmd-p", TogglePinSelected, Some(context)));
+        bindings.push(KeyBinding::new("escape", Dismiss, Some(context)));
+        for (index, keys) in NUMBER_KEYS.into_iter().enumerate() {
+            bindings.push(KeyBinding::new(
+                keys,
+                CopyNth { n: index + 1 },
+                Some(context),
+            ));
+        }
+    }
+    bindings
+}
+
+/// Runs a command in the app; true when it succeeded. The app reports errors itself.
+pub type Dispatch = Rc<dyn Fn(Command, &mut App) -> bool>;
+
+/// The history as a GPUI entity, refreshed whenever the service reports a change.
+pub struct ClipboardModel {
+    handle: ClipboardHandle,
+    entries: Vec<Entry>,
+    /// `[clipboard] paste_on_select`, kept here by the app.
+    paste_on_select: bool,
+}
+
+impl ClipboardModel {
+    /// Creates the model and starts listening for history changes. Create it once per app.
+    pub fn new(handle: ClipboardHandle, cx: &mut App) -> Entity<Self> {
+        // The service calls back on its own thread; a channel brings the news to the UI thread.
+        let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
+        handle.on_change(move || {
+            let _ = sender.unbounded_send(());
+        });
+        let model = cx.new(|_| Self {
+            entries: handle.entries(),
+            handle,
+            paste_on_select: true,
+        });
+        let weak = model.downgrade();
+        cx.spawn(async move |cx| {
+            while changes.next().await.is_some() {
+                let refreshed = weak.update(cx, |model, cx| {
+                    model.entries = model.handle.entries();
+                    cx.notify();
+                });
+                if refreshed.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        model
+    }
+}
+
+impl ClipboardModel {
+    /// How many entries the history has.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Whether choosing an entry should also paste it (the setting; the permission is
+    /// checked when choosing).
+    pub fn set_paste_on_select(&mut self, on: bool) {
+        self.paste_on_select = on;
+    }
+
+    /// True when choosing an entry pastes it now: the setting is on and the system allows it.
+    pub fn pastes(&self) -> bool {
+        effective_paste(
+            self.paste_on_select,
+            toolcrab_platform::accessibility_granted(),
+        )
+    }
+}
+
+const CLEAR_TOOLTIP: &str = "Clear unpinned entries";
+const DELETE_TOOLTIP: &str = "Delete (⌘⌫)";
+
+/// Tooltip of a row's pin button.
+pub fn pin_tooltip(pinned: bool) -> &'static str {
+    if pinned { "Unpin (⌘P)" } else { "Pin (⌘P)" }
+}
+
+/// Height the section needs for `rows` visible rows (search field, gap, rows or the empty
+/// text), so the popover can size itself to fit.
+pub fn section_height(rows: usize) -> f32 {
+    let list = match rows {
+        0 => tokens::EMPTY_STATE_HEIGHT,
+        rows => rows as f32 * tokens::ROW_HEIGHT + (rows - 1) as f32 * tokens::ROW_GAP,
+    };
+    tokens::SEARCH_HEIGHT + tokens::GAP + list
+}
+
+/// The clipboard's popover section. `model` is the app's one `ClipboardModel`.
+pub fn popover_section(
+    model: Entity<ClipboardModel>,
+    dispatch: Dispatch,
+    window: &mut Window,
+    cx: &mut App,
+) -> PopoverSection {
+    let view = cx.new(|cx| ClipboardSection::new(model, dispatch, window, cx));
+    let height_view = view.clone();
+    let focus_view = view.clone();
+    PopoverSection {
+        id: "clipboard",
+        title: "Clipboard history",
+        icon: Lucide::Clipboard.into(),
+        view: view.into(),
+        height: Rc::new(move |cx| section_height(height_view.read(cx).visible_count(cx))),
+        focus: Rc::new(move |window, cx| {
+            let search = focus_view.read(cx).search.clone();
+            search.update(cx, |state, cx| state.focus(window, cx));
+        }),
+    }
+}
+
+/// The section view: search field and "Clear", then the scrollable rows with a keyboard
+/// selection. A new section starts with an empty query and the field focused.
+pub struct ClipboardSection {
+    model: Entity<ClipboardModel>,
+    dispatch: Dispatch,
+    search: Entity<InputState>,
+    query: String,
+    selection: Selection,
+    scroll: ScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ClipboardSection {
+    pub fn new(
+        model: Entity<ClipboardModel>,
+        dispatch: Dispatch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search history"));
+        search.update(cx, |state, cx| state.focus(window, cx));
+        let subscriptions = vec![
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.query = search.read(cx).value().to_string();
+                    this.selection.reset();
+                    this.scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            model,
+            dispatch,
+            search,
+            query: String::new(),
+            selection: Selection::default(),
+            scroll: ScrollHandle::new(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// How many rows are visible with the current query.
+    pub fn visible_count(&self, cx: &App) -> usize {
+        self.visible(cx).len()
+    }
+
+    /// The entries that match the query, in display order.
+    fn visible(&self, cx: &App) -> Vec<Entry> {
+        self.model
+            .read(cx)
+            .entries
+            .iter()
+            .filter(|entry| matches(entry, &self.query))
+            .cloned()
+            .collect()
+    }
+
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let visible = self.visible(cx);
+        if let Some(index) = self.selection.move_by(delta, &ids(&visible)) {
+            self.scroll.scroll_to_item(index);
+        }
+        cx.notify();
+    }
+
+    /// The selected entry, fitted to what is visible now.
+    fn selected(&mut self, cx: &App) -> Option<Entry> {
+        let visible = self.visible(cx);
+        let index = self.selection.sync(&ids(&visible))?;
+        visible.into_iter().nth(index)
+    }
+
+    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(-1, cx);
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(1, cx);
+    }
+
+    fn copy_selected(&mut self, _: &CopySelected, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.selected(cx) {
+            choose(&self.model, &self.dispatch, &entry.id, window, cx);
+        }
+    }
+
+    fn copy_nth(&mut self, action: &CopyNth, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.visible(cx);
+        if let Some(id) = selection::nth(&ids(&visible), action.n) {
+            choose(&self.model, &self.dispatch, id, window, cx);
+        }
+    }
+
+    fn delete_selected(&mut self, _: &DeleteSelected, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.selected(cx) {
+            (self.dispatch)(command(crate::DELETE, &entry.id), cx);
+        }
+    }
+
+    fn toggle_pin_selected(
+        &mut self,
+        _: &TogglePinSelected,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = self.selected(cx) {
+            let name = if entry.pinned {
+                crate::UNPIN
+            } else {
+                crate::PIN
+            };
+            (self.dispatch)(command(name, &entry.id), cx);
+        }
+    }
+
+    fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if self.query.is_empty() {
+            window.remove_window();
+            return;
+        }
+        // `set_value` emits no change event, so the query is reset here too.
+        self.search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.query.clear();
+        self.selection.reset();
+        cx.notify();
+    }
+}
+
+/// Copies the entry (the `clipboard.copy` command), closes the popover and, when pasting is
+/// on, sends ⌘V to the active app once the popover is gone. Toolcrab is never activated on
+/// this path, so the app the user worked in stays the active one.
+fn choose(
+    model: &Entity<ClipboardModel>,
+    dispatch: &Dispatch,
+    id: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let paste = model.read(cx).pastes();
+    let pasteboard = toolcrab_platform::system_pasteboard().ok();
+    let before = pasteboard
+        .as_ref()
+        .map(|pasteboard| pasteboard.change_count());
+    if !dispatch(command(crate::COPY, id), cx) {
+        return;
+    }
+    window.remove_window();
+    let (true, Some(pasteboard), Some(before)) = (paste, pasteboard, before) else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(PASTE_DELAY).await;
+        if should_paste(
+            before,
+            pasteboard.change_count(),
+            toolcrab_platform::this_app_is_active(),
+        ) && let Err(error) = toolcrab_platform::paste_into_frontmost()
+        {
+            eprintln!("toolcrab: cannot paste: {error:#}");
+        }
+    })
+    .detach();
+}
+
+fn ids(entries: &[Entry]) -> Vec<&str> {
+    entries.iter().map(|entry| entry.id.as_str()).collect()
+}
+
+fn command(name: &str, id: &str) -> Command {
+    Command::new(name, json!({ "entry": id }))
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+impl Render for ClipboardSection {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible = self.visible(cx);
+        let selected = self.selection.sync(&ids(&visible));
+        let model = self.model.read(cx);
+        let history_is_empty = model.entries.is_empty();
+        let all_pinned = model.entries.iter().all(|entry| entry.pinned);
+        let now = unix_now();
+        let paste = model.pastes();
+        let rows: Vec<Row> = visible
+            .iter()
+            .map(|entry| row::row(entry, model.handle.image_path(entry), now))
+            .collect();
+
+        let dispatch = self.dispatch.clone();
+        let header = h_flex()
+            .h(px(tokens::SEARCH_HEIGHT))
+            .gap(px(tokens::GAP))
+            .items_center()
+            .child(div().flex_1().child(Input::new(&self.search).small()))
+            .child(
+                Button::new("clipboard-clear")
+                    .label("Clear")
+                    .ghost()
+                    .xsmall()
+                    .tooltip(CLEAR_TOOLTIP)
+                    .disabled(all_pinned)
+                    .on_click(move |_, _, cx| {
+                        dispatch(Command::new(crate::CLEAR, json!({})), cx);
+                    }),
+            );
+
+        let empty_text = if history_is_empty {
+            Some("Nothing copied yet")
+        } else if rows.is_empty() {
+            Some("No matches")
+        } else {
+            None
+        };
+        let body = match empty_text {
+            Some(text) => div()
+                .h(px(tokens::EMPTY_STATE_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(tokens::TEXT_BODY))
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+                .into_any_element(),
+            None => {
+                let items: Vec<_> = rows
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, row)| {
+                        self.render_row(row, index, selected == Some(index), paste, cx)
+                    })
+                    .collect();
+                // The rows are direct children of the tracked element, so `scroll_to_item`
+                // can find them by index.
+                div()
+                    .id("clipboard-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::ROW_GAP))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(items)
+                    .into_any_element()
+            }
+        };
+
+        v_flex()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::copy_selected))
+            .on_action(cx.listener(Self::copy_nth))
+            .on_action(cx.listener(Self::delete_selected))
+            .on_action(cx.listener(Self::toggle_pin_selected))
+            .on_action(cx.listener(Self::dismiss))
+            .size_full()
+            .gap(px(tokens::GAP))
+            .child(header)
+            .child(body)
+    }
+}
+
+impl ClipboardSection {
+    fn render_row(
+        &self,
+        row: Row,
+        index: usize,
+        selected: bool,
+        paste: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let hover = theme.list_hover;
+        let muted = theme.muted_foreground;
+        let link = theme.link;
+        let selected_bg = theme.accent;
+        // ⌘1 … ⌘9 copy the first nine visible rows.
+        let number_hint = (index < 9).then(|| format!("⌘{}", index + 1));
+
+        let content = match row.content {
+            RowContent::Text(text) => div().truncate().child(text).into_any_element(),
+            RowContent::Link(url) => div()
+                .truncate()
+                .text_color(link)
+                .underline()
+                .child(url)
+                .into_any_element(),
+            RowContent::Files(names) => div()
+                .truncate()
+                .child(format!("📄 {names}"))
+                .into_any_element(),
+            RowContent::Image { path, size } => h_flex()
+                .gap_2()
+                .items_center()
+                .when_some(path, |this, path| {
+                    this.child(
+                        img(path)
+                            .size(px(tokens::ICON_BUTTON))
+                            .rounded_sm()
+                            .object_fit(ObjectFit::Contain),
+                    )
+                })
+                .child(
+                    div()
+                        .text_color(muted)
+                        .child(size.unwrap_or_else(|| "image".into())),
+                )
+                .into_any_element(),
+        };
+
+        let id = row.id.clone();
+        let model = self.model.clone();
+        let copy = self.dispatch.clone();
+        let pin = self.dispatch.clone();
+        let delete = self.dispatch.clone();
+        let pinned = row.pinned;
+        let (pin_command, pin_icon) = if pinned {
+            (crate::UNPIN, IconName::StarFill)
+        } else {
+            (crate::PIN, IconName::Star)
+        };
+        let pin_id = id.clone();
+        let delete_id = id.clone();
+        let group = SharedString::from(format!("row-{id}"));
+        // Row buttons are always there but quiet; they come forward on hover and selection.
+        // A pinned star stays fully visible so pins can be seen at a glance.
+        let quiet = |group: SharedString, keep_visible: bool| {
+            div()
+                .when(!keep_visible, |this| this.opacity(0.45))
+                .group_hover(group, |style| style.opacity(1.0))
+        };
+
+        h_flex()
+            .id(group.clone())
+            .group(group.clone())
+            .h(px(tokens::ROW_HEIGHT))
+            .flex_none()
+            .gap_1()
+            .px_2()
+            .rounded(px(tokens::RADIUS_CONTROL))
+            .items_center()
+            .cursor_pointer()
+            .when(selected, |this| this.bg(selected_bg))
+            .hover(move |style| style.bg(hover))
+            .tooltip(move |window, cx| Tooltip::new(row_tooltip(paste)).build(window, cx))
+            .on_click(move |_, window, cx| {
+                choose(&model, &copy, &id, window, cx);
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(tokens::TEXT_BODY))
+                    .child(content),
+            )
+            .child(
+                div()
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(muted)
+                    .child(row.age),
+            )
+            .when_some(number_hint, |this, hint| {
+                this.child(
+                    div()
+                        .w(px(tokens::ICON_BUTTON))
+                        .text_size(px(tokens::TEXT_SMALL))
+                        .text_color(muted)
+                        .child(hint),
+                )
+            })
+            .child(
+                quiet(group.clone(), pinned || selected).child(
+                    icon_button(
+                        SharedString::from(format!("pin-{pin_id}")),
+                        pin_icon,
+                        pin_tooltip(pinned),
+                    )
+                    .on_click(move |_, _, cx| {
+                        // The row underneath copies on click; this button must not.
+                        cx.stop_propagation();
+                        pin(command(pin_command, &pin_id), cx);
+                    }),
+                ),
+            )
+            .child(
+                quiet(group, selected).child(
+                    icon_button(
+                        SharedString::from(format!("delete-{delete_id}")),
+                        IconName::Close,
+                        DELETE_TOOLTIP,
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        delete(command(crate::DELETE, &delete_id), cx);
+                    }),
+                ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Action, KeyContext, Keymap, Keystroke};
+    use gpui_component::input::{DeleteToBeginningOfLine, Enter, Escape, MoveDown, MoveUp};
+
+    /// gpui-component's search-field bindings first (as `gpui_component::init` adds them),
+    /// then ours, then the winner for `keys` with focus at `stack`.
+    fn winner(keys: &'static str, stack: &[&str]) -> String {
+        let mut bindings = vec![
+            KeyBinding::new("up", MoveUp, Some("Input")),
+            KeyBinding::new("down", MoveDown, Some("Input")),
+            KeyBinding::new(
+                "enter",
+                Enter {
+                    secondary: false,
+                    shift: false,
+                },
+                Some("Input"),
+            ),
+            KeyBinding::new("escape", Escape, Some("Input")),
+            KeyBinding::new("cmd-backspace", DeleteToBeginningOfLine, Some("Input")),
+        ];
+        bindings.extend(key_bindings());
+        let keymap = Keymap::new(bindings);
+        let stack: Vec<KeyContext> = stack
+            .iter()
+            .map(|c| KeyContext::parse(c).unwrap())
+            .collect();
+        let (found, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+        found
+            .first()
+            .map(|binding| binding.action().name().to_string())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn section_keys_win_over_the_search_field() {
+        let in_field = ["ClipboardSection", "Input"];
+        for (keys, action) in [
+            ("up", SelectPrevious.name()),
+            ("down", SelectNext.name()),
+            ("enter", CopySelected.name()),
+            ("escape", Dismiss.name()),
+            ("cmd-backspace", DeleteSelected.name()),
+            ("cmd-p", TogglePinSelected.name()),
+            ("cmd-1", CopyNth { n: 1 }.name()),
+            ("cmd-9", CopyNth { n: 9 }.name()),
+        ] {
+            assert_eq!(winner(keys, &in_field), action, "{keys}");
+        }
+    }
+
+    #[test]
+    fn section_keys_work_without_the_field_focused() {
+        assert_eq!(winner("down", &["ClipboardSection"]), SelectNext.name());
+        assert_eq!(winner("escape", &["ClipboardSection"]), Dismiss.name());
+    }
+
+    #[test]
+    fn a_search_field_elsewhere_keeps_its_own_keys() {
+        assert_eq!(winner("up", &["Settings", "Input"]), MoveUp.name());
+        assert_eq!(winner("escape", &["Input"]), Escape.name());
+    }
+
+    #[test]
+    fn cmd_zero_and_plain_digits_are_not_bound() {
+        assert_eq!(winner("cmd-0", &["ClipboardSection", "Input"]), "");
+        assert_eq!(winner("1", &["ClipboardSection", "Input"]), "");
+    }
+
+    #[test]
+    fn copy_nth_binds_the_right_number() {
+        let mut bindings = key_bindings();
+        bindings.retain(|binding| binding.action().name() == CopyNth { n: 1 }.name());
+        let numbers: Vec<usize> = bindings
+            .iter()
+            .take(9)
+            .map(|binding| {
+                binding
+                    .action()
+                    .as_any()
+                    .downcast_ref::<CopyNth>()
+                    .unwrap()
+                    .n
+            })
+            .collect();
+        assert_eq!(numbers, (1..=9).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn pin_tooltip_names_the_action_for_each_state() {
+        assert_eq!(pin_tooltip(false), "Pin (⌘P)");
+        assert_eq!(pin_tooltip(true), "Unpin (⌘P)");
+        assert_eq!(DELETE_TOOLTIP, "Delete (⌘⌫)");
+    }
+
+    #[test]
+    fn section_height_for_zero_one_and_many_rows() {
+        let chrome = tokens::SEARCH_HEIGHT + tokens::GAP;
+        assert_eq!(section_height(0), chrome + tokens::EMPTY_STATE_HEIGHT);
+        assert_eq!(section_height(1), chrome + tokens::ROW_HEIGHT);
+        assert_eq!(
+            section_height(2),
+            chrome + 2.0 * tokens::ROW_HEIGHT + tokens::ROW_GAP
+        );
+        assert_eq!(
+            section_height(50),
+            chrome + 50.0 * tokens::ROW_HEIGHT + 49.0 * tokens::ROW_GAP
+        );
+    }
+}

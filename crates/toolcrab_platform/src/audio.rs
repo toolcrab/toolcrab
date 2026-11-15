@@ -1,0 +1,492 @@
+//! Which processes use audio output, which app owns them, and volume taps on them. Portable
+//! types and pure sample math only; the macOS backend talks to the Core Audio HAL.
+
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+
+/// A process that holds an audio connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioProcess {
+    pub pid: i32,
+    /// Bundle id reported by the audio system, when the process has one.
+    pub bundle_id: Option<String>,
+    /// Short process name from the kernel, for a fallback label.
+    pub name: Option<String>,
+    /// True while the process has an output stream running. That is not "audible": a browser
+    /// keeps its stream running for a while in silence.
+    pub is_playing: bool,
+}
+
+/// What the audio system looks like right now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AudioSnapshot {
+    pub processes: Vec<AudioProcess>,
+    /// Unique id of the default output device, if there is one.
+    pub default_output: Option<String>,
+    /// The system output mute of that device: `None` when there is no device or it has no
+    /// mute control.
+    pub output_muted: Option<bool>,
+}
+
+/// A regular app (one with a Dock icon), as the owner of audio processes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppInfo {
+    pub pid: i32,
+    pub bundle_id: Option<String>,
+    pub name: String,
+}
+
+/// Called with a full snapshot, now and after every change.
+pub type OnAudioUpdate = Box<dyn Fn(Result<AudioSnapshot>) + Send>;
+
+/// The system's audio processes. Implementations must be usable from a background thread.
+pub trait AudioSource: Send {
+    /// Every process that holds an audio connection right now.
+    fn processes(&self) -> Result<Vec<AudioProcess>>;
+
+    /// Calls `on_update` with a snapshot at once, then after every change of the process list,
+    /// of a process's playing state or of the default output device. A burst of changes gives
+    /// one call. Calls come from one background thread. Dropping the returned value stops
+    /// watching.
+    fn watch(&self, on_update: OnAudioUpdate) -> Result<Box<dyn AudioWatch>>;
+
+    /// Starts a volume tap on the processes `pids` (an app and its helpers) towards the current
+    /// default output, at `gain`. While the tap exists the processes are heard only through it.
+    /// Dropping the tap ends it and their sound returns to normal. Never call it on the main
+    /// thread: it talks to the audio server.
+    fn start_tap(&self, pids: &[i32], gain: f32) -> Result<Box<dyn VolumeTap>, TapError>;
+
+    /// Starts a passive tap that only measures the level of `pids`; their sound is not changed
+    /// (the tap is "unmuted" and nothing is played). The gain of its meter is unused. Same
+    /// threading rules as `start_tap`.
+    fn start_meter(&self, pids: &[i32]) -> Result<Box<dyn VolumeTap>, TapError>;
+
+    /// Sets the system output mute of the default output device (what the mute key does).
+    /// Fails when there is no device or it has no mute control. The new state arrives through
+    /// `watch`. Quick, but it talks to the audio server, so not on the main thread.
+    fn set_output_mute(&self, muted: bool) -> Result<()>;
+}
+
+/// A running volume tap. Dropping it stops the tap.
+pub trait VolumeTap: Send {
+    /// The gain and the levels, shared with the audio thread.
+    fn meter(&self) -> std::sync::Arc<TapMeter>;
+}
+
+/// Why a tap could not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TapError {
+    /// None of the processes has an audio object any more.
+    ProcessesGone,
+    /// There is no default output device.
+    NoOutputDevice,
+    /// The audio server refused a step. The usual cause is a missing audio-capture permission.
+    Refused { step: &'static str, status: i32 },
+}
+
+impl std::fmt::Display for TapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TapError::ProcessesGone => f.write_str("the app's audio processes are gone"),
+            TapError::NoOutputDevice => f.write_str("there is no audio output device"),
+            TapError::Refused { step, status } => write!(
+                f,
+                "macOS refused the audio tap ({step}, error {status}); the audio capture permission is \
+                 probably missing: allow Toolcrab in System Settings > Privacy & Security > Screen & \
+                 System Audio Recording"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TapError {}
+
+/// Output louder than this (about -60 dB) counts as audible.
+pub const AUDIBLE_THRESHOLD: f32 = 0.001;
+
+/// Gain and levels shared between a tap's realtime audio thread and readers. Only atomics, so
+/// the audio thread never waits or allocates.
+#[derive(Debug)]
+pub struct TapMeter {
+    gain: AtomicU32,
+    peak_in: AtomicU32,
+    peak_out: AtomicU32,
+    /// Like `peak_out`, read separately by the UI's level display.
+    peak_display: AtomicU32,
+    /// Microseconds after `started` of the last audible buffer, plus one (0 = never).
+    last_audible: AtomicU64,
+    started: Instant,
+}
+
+/// Peak levels (0.0–1.0 and up) since the previous read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TapLevels {
+    pub input_peak: f32,
+    pub output_peak: f32,
+}
+
+impl TapMeter {
+    pub fn new(gain: f32) -> Self {
+        Self {
+            gain: AtomicU32::new(gain.to_bits()),
+            peak_in: AtomicU32::new(0),
+            peak_out: AtomicU32::new(0),
+            peak_display: AtomicU32::new(0),
+            last_audible: AtomicU64::new(0),
+            started: Instant::now(),
+        }
+    }
+
+    pub fn gain(&self) -> f32 {
+        f32::from_bits(self.gain.load(Ordering::Relaxed))
+    }
+
+    pub fn set_gain(&self, gain: f32) {
+        self.gain.store(gain.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Records one buffer's peaks (called on the audio thread).
+    pub fn record(&self, peak_in: f32, peak_out: f32, now: Instant) {
+        // Non-negative floats order like their bit patterns, so `fetch_max` on bits works.
+        self.peak_in
+            .fetch_max(peak_in.max(0.0).to_bits(), Ordering::Relaxed);
+        self.peak_out
+            .fetch_max(peak_out.max(0.0).to_bits(), Ordering::Relaxed);
+        self.peak_display
+            .fetch_max(peak_out.max(0.0).to_bits(), Ordering::Relaxed);
+        if peak_out > AUDIBLE_THRESHOLD {
+            let micros = now.saturating_duration_since(self.started).as_micros() as u64;
+            self.last_audible.store(micros + 1, Ordering::Relaxed);
+        }
+    }
+
+    /// The peaks since the previous call, which resets them.
+    pub fn take_levels(&self) -> TapLevels {
+        TapLevels {
+            input_peak: f32::from_bits(self.peak_in.swap(0, Ordering::Relaxed)),
+            output_peak: f32::from_bits(self.peak_out.swap(0, Ordering::Relaxed)),
+        }
+    }
+
+    /// The output peak since the previous call of this method, which resets it. Independent
+    /// of `take_levels`, so the level display and `audio list` do not steal each other's peaks.
+    pub fn take_display_peak(&self) -> f32 {
+        f32::from_bits(self.peak_display.swap(0, Ordering::Relaxed))
+    }
+
+    /// True when output was audible within `hold` before `now`.
+    pub fn audible(&self, now: Instant, hold: Duration) -> bool {
+        let stored = self.last_audible.load(Ordering::Relaxed);
+        // Both times are cut to whole microseconds, so the comparison is exact at the boundary.
+        let now = now.saturating_duration_since(self.started).as_micros() as u64;
+        stored != 0
+            && audible_within(
+                Duration::from_micros(stored - 1),
+                Duration::from_micros(now),
+                hold,
+            )
+    }
+}
+
+/// True when the last audible moment (`last`, measured from the same start as `now`) is at most
+/// `hold` ago.
+pub fn audible_within(last: Duration, now: Duration, hold: Duration) -> bool {
+    now.saturating_sub(last) <= hold
+}
+
+/// The largest absolute sample of a buffer (0.0 for an empty one).
+pub fn peak_of(samples: &[f32]) -> f32 {
+    samples
+        .iter()
+        .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
+}
+
+/// Copies `input` × `gain` into `output` for one buffer. If the result would go above 1.0 the
+/// whole buffer is scaled down to peak at 1.0 (a simple limiter, so boosting never clips).
+/// Output samples beyond the input are silenced. Returns the input and output peaks.
+pub fn process_buffer(input: &[f32], output: &mut [f32], gain: f32) -> (f32, f32) {
+    let shared = input.len().min(output.len());
+    let mut peak_in = 0.0f32;
+    for (target, &sample) in output[..shared].iter_mut().zip(input) {
+        peak_in = peak_in.max(sample.abs());
+        *target = sample * gain;
+    }
+    for target in &mut output[shared..] {
+        *target = 0.0;
+    }
+    let mut peak_out = peak_in * gain;
+    if peak_out > 1.0 {
+        let scale = 1.0 / peak_out;
+        for target in &mut output[..shared] {
+            *target *= scale;
+        }
+        peak_out = 1.0;
+    }
+    (peak_in, peak_out)
+}
+
+/// An active watch; dropping it removes the listeners.
+pub trait AudioWatch: Send {}
+
+/// How long a burst of change notifications is merged.
+pub const MERGE_WINDOW: Duration = Duration::from_millis(200);
+
+/// A burst never delays an update longer than this, even if notifications keep coming.
+pub const MAX_MERGE: Duration = Duration::from_secs(1);
+
+/// After a first notification, swallows further ones until `window` passes without any (or
+/// `max` in total). False when the channel closed.
+pub fn merge_burst(notifications: &Receiver<()>, window: Duration, max: Duration) -> bool {
+    let deadline = Instant::now() + max;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        match notifications.recv_timeout(window.min(left)) {
+            Ok(()) => continue,
+            Err(RecvTimeoutError::Timeout) => return true,
+            Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::thread;
+
+    const WINDOW: Duration = Duration::from_millis(40);
+
+    #[test]
+    fn peak_of_takes_the_loudest_sample_either_sign() {
+        assert_eq!(peak_of(&[]), 0.0);
+        assert_eq!(peak_of(&[0.0, 0.0]), 0.0);
+        assert_eq!(peak_of(&[0.2, -0.7, 0.5]), 0.7);
+        assert_eq!(peak_of(&[1.5]), 1.5, "not clamped");
+    }
+
+    #[test]
+    fn display_peak_and_levels_are_read_independently() {
+        let meter = TapMeter::new(1.0);
+        let now = Instant::now();
+        meter.record(0.4, 0.3, now);
+        meter.record(0.1, 0.6, now);
+        assert_eq!(meter.take_levels().output_peak, 0.6);
+        assert_eq!(meter.take_display_peak(), 0.6, "not stolen by take_levels");
+        assert_eq!(meter.take_display_peak(), 0.0, "reset by its own read");
+        meter.record(0.0, 0.2, now);
+        assert_eq!(meter.take_display_peak(), 0.2);
+        assert_eq!(
+            meter.take_levels().output_peak,
+            0.2,
+            "not stolen by the display"
+        );
+    }
+
+    #[test]
+    fn quiet_channel_ends_the_burst_after_one_window() {
+        let (_sender, receiver) = mpsc::channel::<()>();
+        let started = Instant::now();
+        assert!(merge_burst(&receiver, WINDOW, Duration::from_secs(5)));
+        let took = started.elapsed();
+        assert!(took >= WINDOW && took < WINDOW * 5, "{took:?}");
+    }
+
+    #[test]
+    fn queued_notifications_are_swallowed() {
+        let (sender, receiver) = mpsc::channel();
+        for _ in 0..100 {
+            sender.send(()).unwrap();
+        }
+        assert!(merge_burst(&receiver, WINDOW, Duration::from_secs(5)));
+        assert!(receiver.try_recv().is_err(), "nothing left over");
+    }
+
+    #[test]
+    fn endless_notifications_stop_at_max() {
+        let (sender, receiver) = mpsc::channel();
+        let feeder = thread::spawn(move || {
+            for _ in 0..200 {
+                if sender.send(()).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let started = Instant::now();
+        assert!(merge_burst(&receiver, WINDOW, Duration::from_millis(150)));
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(150) && took < Duration::from_millis(400),
+            "{took:?}"
+        );
+        drop(receiver);
+        feeder.join().unwrap();
+    }
+
+    #[test]
+    fn closed_channel_reports_false() {
+        let (sender, receiver) = mpsc::channel::<()>();
+        drop(sender);
+        assert!(!merge_burst(&receiver, WINDOW, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn unity_gain_copies_samples_and_reports_peaks() {
+        let input = [0.5, -0.25, 0.0, -0.75];
+        let mut output = [9.0; 4];
+        assert_eq!(process_buffer(&input, &mut output, 1.0), (0.75, 0.75));
+        assert_eq!(output, input);
+    }
+
+    #[test]
+    fn gain_scales_down_and_zero_silences() {
+        let input = [0.5, -1.0];
+        let mut output = [0.0; 2];
+        assert_eq!(process_buffer(&input, &mut output, 0.04), (1.0, 0.04));
+        assert_eq!(output, [0.02, -0.04]);
+        assert_eq!(process_buffer(&input, &mut output, 0.0), (1.0, 0.0));
+        assert_eq!(output, [0.0, -0.0]);
+    }
+
+    #[test]
+    fn boost_below_full_scale_is_not_limited() {
+        let input = [0.4, -0.25];
+        let mut output = [0.0; 2];
+        assert_eq!(process_buffer(&input, &mut output, 2.0), (0.4, 0.8));
+        assert_eq!(output, [0.8, -0.5]);
+    }
+
+    #[test]
+    fn boost_exactly_to_full_scale_is_not_limited() {
+        let mut output = [0.0; 1];
+        assert_eq!(process_buffer(&[0.5], &mut output, 2.0), (0.5, 1.0));
+        assert_eq!(output, [1.0]);
+    }
+
+    #[test]
+    fn boost_above_full_scale_is_limited_to_one_keeping_proportions() {
+        let input = [0.8, -0.4];
+        let mut output = [0.0; 2];
+        assert_eq!(process_buffer(&input, &mut output, 2.0), (0.8, 1.0));
+        assert_eq!(output, [1.0, -0.5]);
+    }
+
+    #[test]
+    fn longer_output_is_padded_with_silence_and_shorter_is_cut() {
+        let mut long = [7.0; 4];
+        process_buffer(&[0.5, 0.5], &mut long, 1.0);
+        assert_eq!(long, [0.5, 0.5, 0.0, 0.0]);
+        let mut short = [7.0; 1];
+        assert_eq!(
+            process_buffer(&[0.1, 0.9], &mut short, 1.0),
+            (0.1, 0.1),
+            "peak of what was copied"
+        );
+        assert_eq!(short, [0.1]);
+    }
+
+    #[test]
+    fn empty_buffers() {
+        let mut output = [3.0; 2];
+        assert_eq!(process_buffer(&[], &mut output, 1.0), (0.0, 0.0));
+        assert_eq!(output, [0.0, 0.0]);
+        assert_eq!(process_buffer(&[0.5], &mut [], 1.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn meter_keeps_the_highest_peak_until_read() {
+        let meter = TapMeter::new(1.0);
+        let now = Instant::now();
+        meter.record(0.2, 0.1, now);
+        meter.record(0.5, 0.05, now);
+        meter.record(0.3, 0.4, now);
+        assert_eq!(
+            meter.take_levels(),
+            TapLevels {
+                input_peak: 0.5,
+                output_peak: 0.4
+            }
+        );
+        assert_eq!(
+            meter.take_levels(),
+            TapLevels {
+                input_peak: 0.0,
+                output_peak: 0.0
+            },
+            "reset by the read"
+        );
+    }
+
+    #[test]
+    fn meter_gain_is_shared_and_never_negative() {
+        let meter = TapMeter::new(0.25);
+        assert_eq!(meter.gain(), 0.25);
+        meter.set_gain(1.5);
+        assert_eq!(meter.gain(), 1.5);
+        meter.set_gain(-1.0);
+        assert_eq!(meter.gain(), 0.0);
+    }
+
+    #[test]
+    fn audible_follows_output_above_threshold_with_a_hold() {
+        let meter = TapMeter::new(1.0);
+        let hold = Duration::from_millis(500);
+        let start = Instant::now();
+        assert!(!meter.audible(start, hold), "never audible yet");
+        meter.record(1.0, AUDIBLE_THRESHOLD, start);
+        assert!(
+            !meter.audible(start, hold),
+            "at the threshold is not audible"
+        );
+        meter.record(1.0, AUDIBLE_THRESHOLD * 2.0, start);
+        assert!(meter.audible(start, hold));
+        assert!(
+            meter.audible(start + hold, hold),
+            "still at the end of the hold"
+        );
+        assert!(
+            !meter.audible(start + hold + Duration::from_millis(5), hold),
+            "after the hold"
+        );
+    }
+
+    #[test]
+    fn audible_within_boundaries() {
+        let hold = Duration::from_secs(1);
+        let s = Duration::from_secs;
+        assert!(audible_within(s(10), s(10), hold));
+        assert!(audible_within(s(10), s(11), hold));
+        assert!(!audible_within(s(10), s(12), hold));
+        assert!(
+            audible_within(s(10), s(9), hold),
+            "a clock that went back counts as now"
+        );
+    }
+
+    #[test]
+    fn tap_error_messages() {
+        assert_eq!(
+            TapError::ProcessesGone.to_string(),
+            "the app's audio processes are gone"
+        );
+        let refused = TapError::Refused {
+            step: "create the tap",
+            status: 560947818,
+        }
+        .to_string();
+        assert!(
+            refused.contains("create the tap, error 560947818"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("Screen & System Audio Recording"),
+            "{refused}"
+        );
+    }
+}

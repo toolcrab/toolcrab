@@ -1,0 +1,807 @@
+//! The popover window shown under the tray icon: a tab strip (when more than one feature
+//! with a section runs), the chosen section, and a footer with Settings and Quit. Its height
+//! fits the tallest section, so switching tabs never resizes the window; it changes only when
+//! content changes.
+
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui::prelude::*;
+use gpui::{
+    App, Bounds, Context, FocusHandle, KeyBinding, Subscription, WeakEntity, Window, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, actions, div, point, px, size,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::{ActiveTheme, IconName, Root, Selectable, Sizable, h_flex, v_flex};
+use serde::{Deserialize, Serialize};
+use toolcrab_clipboard::ui::section_height;
+use toolcrab_platform::ScreenRect;
+use toolcrab_ui::{PopoverSection, tokens};
+
+use crate::settings_window::SettingsPage;
+use crate::{AudioUi, ClipboardUi, Features, settings, settings_window, theme};
+
+const WIDTH: f32 = tokens::PANEL_WIDTH;
+/// Footer: top border, gap above the buttons, buttons.
+const FOOTER_HEIGHT: f32 = 1.0 + tokens::GAP + tokens::FOOTER_BUTTON_HEIGHT;
+/// The sections in tab order, by feature id. A section shows while its feature runs.
+const SECTION_IDS: [&str; 2] = ["clipboard", "audio"];
+pub const CLIPBOARD_SECTION: &str = "clipboard";
+
+actions!(
+    popover,
+    [
+        /// Close the popover.
+        ClosePopover,
+        /// Show the next section.
+        NextSection,
+        /// Show the previous section.
+        PreviousSection,
+    ]
+);
+
+/// Registers the popover's own keys (Esc closes it when no section handles Esc first;
+/// ⌃⇥ / ⌃⇧⇥ switch sections, since ⌘⇥ belongs to the system's app switcher).
+pub fn init(cx: &mut App) {
+    cx.bind_keys(key_bindings());
+}
+
+fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("escape", ClosePopover, Some("Popover")),
+        KeyBinding::new("ctrl-tab", NextSection, Some("Popover")),
+        KeyBinding::new("ctrl-shift-tab", PreviousSection, Some("Popover")),
+    ]
+}
+
+/// `[popover]` in `config.toml`.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct PopoverSettings {
+    /// The id of the section shown last; the tray icon opens it again.
+    section: Option<String>,
+}
+
+/// The open popover, kept so a second request can close it or switch its section.
+pub struct OpenPopover {
+    window: WindowHandle<Root>,
+    /// Weak, so the view goes (and saves the shown section) when the window closes.
+    view: WeakEntity<Popover>,
+}
+
+/// What a tray click or a hotkey press does.
+#[derive(Debug, PartialEq, Eq)]
+enum Request {
+    Open,
+    Close,
+    Switch(usize),
+}
+
+/// `open` is the open popover's section ids and the shown one; `wanted` is the section asked
+/// for (the hotkey asks for the clipboard, a tray click for none). An open popover closes,
+/// unless it shows another section than the one asked for and has that one.
+fn request(open: Option<(&[&str], usize)>, wanted: Option<&str>) -> Request {
+    let Some((ids, active)) = open else {
+        return Request::Open;
+    };
+    match wanted.and_then(|wanted| ids.iter().position(|id| *id == wanted)) {
+        Some(index) if index != active => Request::Switch(index),
+        _ => Request::Close,
+    }
+}
+
+/// The section to show first: `wanted` when it is among `ids`, else the first one.
+fn pick_section(ids: &[&str], wanted: Option<&str>) -> usize {
+    wanted
+        .and_then(|wanted| ids.iter().position(|id| *id == wanted))
+        .unwrap_or(0)
+}
+
+/// The index `delta` steps from `index` among `len` sections, wrapping at both ends.
+fn cycle(index: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (index as isize + delta).rem_euclid(len as isize) as usize
+}
+
+/// Height of the popover body for sections that want `sections` points each: the tab strip
+/// (with more than one section), then room for the tallest one, so every tab fits without a
+/// resize. No section: the short "Toolcrab" text.
+fn body_height(sections: &[f32]) -> f32 {
+    let strip = if sections.len() > 1 {
+        tokens::TAB_BUTTON + tokens::GAP
+    } else {
+        0.0
+    };
+    let tallest = sections
+        .iter()
+        .copied()
+        .fold(None, |tallest: Option<f32>, height| {
+            Some(tallest.map_or(height, |tallest| tallest.max(height)))
+        });
+    strip + tallest.unwrap_or(tokens::EMPTY_STATE_HEIGHT)
+}
+
+/// Which settings page the footer's "Settings" opens: the page of the section on show.
+fn settings_page_for(section: Option<&str>) -> SettingsPage {
+    match section {
+        Some("clipboard") => SettingsPage::Clipboard,
+        Some("audio") => SettingsPage::Audio,
+        _ => SettingsPage::General,
+    }
+}
+
+/// Opens the popover under `anchor` on the `wanted` section (else the last one shown), closes
+/// it, or switches it to `wanted` (see `request`). `popover` may hold an already closed one.
+pub fn toggle(
+    popover: &mut Option<OpenPopover>,
+    anchor: ScreenRect,
+    wanted: Option<&str>,
+    cx: &mut App,
+) {
+    if let Some(open) = popover.take()
+        && let Some(view) = open.view.upgrade()
+    {
+        let (ids, active) = {
+            let view = view.read(cx);
+            (view.ids(), view.active)
+        };
+        match request(Some((&ids, active)), wanted) {
+            Request::Switch(index) => {
+                let switched = open.window.update(cx, |_, window, cx| {
+                    view.update(cx, |view, cx| view.show(index, window, cx))
+                });
+                if switched.is_ok() {
+                    *popover = Some(open);
+                    return;
+                }
+            }
+            // Fails when the window is already gone (closed on deactivation); then a new one opens.
+            _ => {
+                if open
+                    .window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+        }
+    }
+    match open(anchor, wanted, cx) {
+        Ok(open) => *popover = Some(open),
+        Err(error) => eprintln!("toolcrab: cannot open popover: {error:#}"),
+    }
+}
+
+/// Top-left corner of the popover: centred under the icon, moved left or right as needed to
+/// stay on a screen `screen_width` wide (pinned to the left edge if the screen is narrower).
+fn origin(anchor: ScreenRect, screen_width: f32) -> (f32, f32) {
+    let centered_x = anchor.x as f32 + anchor.width as f32 / 2.0 - WIDTH / 2.0;
+    let x = centered_x.min(screen_width - WIDTH).max(0.0);
+    let y = (anchor.y + anchor.height) as f32;
+    (x, y)
+}
+
+/// Window height for a body `body` points tall on a screen whose visible part is
+/// `screen_height` tall: the content plus padding and footer, at least `MIN_PANEL_HEIGHT`, at
+/// most the visible screen minus `SCREEN_MARGIN`. A screen too small for the minimum wins.
+fn popover_height(body: f32, screen_height: f32) -> f32 {
+    let wanted = 2.0 * tokens::PANEL_PADDING + body + tokens::GAP + FOOTER_HEIGHT;
+    let most = screen_height - tokens::SCREEN_MARGIN;
+    wanted.max(tokens::MIN_PANEL_HEIGHT).min(most)
+}
+
+fn visible_screen_height(cx: &App) -> f32 {
+    cx.primary_display().map_or(800.0, |display| {
+        display.visible_bounds().size.height.as_f32()
+    })
+}
+
+/// The ids of the sections whose features run, in tab order.
+fn running_section_ids(cx: &App) -> Vec<&'static str> {
+    let features = &cx.global::<Features>().0;
+    SECTION_IDS
+        .into_iter()
+        .filter(|id| features.is_running(id))
+        .collect()
+}
+
+/// The section shown last, from `[popover] section`.
+fn saved_section(cx: &App) -> Option<String> {
+    settings::get(cx)
+        .section::<PopoverSettings>("popover")
+        .ok()
+        .and_then(|section| section.section)
+}
+
+/// Saves `id` as `[popover] section` when it differs from what is saved.
+fn remember_section(id: &str, cx: &mut App) {
+    if saved_section(cx).as_deref() == Some(id) {
+        return;
+    }
+    settings::update(cx, |settings| {
+        let value = PopoverSettings {
+            section: Some(id.to_string()),
+        };
+        if let Err(error) = settings.set_section("popover", &value) {
+            eprintln!("toolcrab: {error:#}");
+        }
+    });
+}
+
+/// The section's height before its view exists (a new popover starts with an empty search).
+fn first_section_height(id: &str, cx: &App) -> f32 {
+    match id {
+        "audio" => cx.global::<AudioUi>().0.read(cx).wanted_height(),
+        _ => section_height(cx.global::<ClipboardUi>().0.read(cx).len()),
+    }
+}
+
+/// Builds the view of every running section, in tab order.
+fn build_sections(ids: &[&str], window: &mut Window, cx: &mut App) -> Vec<PopoverSection> {
+    ids.iter()
+        .map(|id| match *id {
+            "audio" => {
+                let model = cx.global::<AudioUi>().0.clone();
+                toolcrab_audio::ui::popover_section(model, window, cx)
+            }
+            _ => {
+                let model = cx.global::<ClipboardUi>().0.clone();
+                toolcrab_clipboard::ui::popover_section(model, Rc::new(crate::dispatch), window, cx)
+            }
+        })
+        .collect()
+}
+
+fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Result<OpenPopover> {
+    let screen_width = cx
+        .primary_display()
+        .map_or(f32::MAX, |display| display.bounds().size.width.as_f32());
+    let (x, y) = origin(anchor, screen_width);
+    let ids = running_section_ids(cx);
+    let saved = saved_section(cx);
+    let active = pick_section(&ids, wanted.or(saved.as_deref()));
+    let heights: Vec<f32> = ids.iter().map(|id| first_section_height(id, cx)).collect();
+    let height = popover_height(body_height(&heights), visible_screen_height(cx));
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(x), px(y)),
+            size(px(WIDTH), px(height)),
+        ))),
+        titlebar: None,
+        kind: WindowKind::PopUp,
+        focus: true,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        ..Default::default()
+    };
+    let mut created = None;
+    let window = cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| Popover::new(&ids, active, height, window, cx));
+        created = Some(view.clone());
+        cx.new(|cx| Root::new(view, window, cx))
+    })?;
+    let view = created.ok_or_else(|| anyhow::anyhow!("the popover view was not created"))?;
+    Ok(OpenPopover {
+        window,
+        view: view.downgrade(),
+    })
+}
+
+pub struct Popover {
+    sections: Vec<PopoverSection>,
+    active: usize,
+    focus: FocusHandle,
+    /// The window height last asked for, to resize only when it changes.
+    height: f32,
+    /// When the last tab switch started, for the `TOOLCRAB_DEBUG_TIMING` log.
+    switched_at: Option<Instant>,
+    _activation: Subscription,
+    _appearance: Subscription,
+    _remember: Subscription,
+}
+
+impl Popover {
+    fn new(
+        ids: &[&str],
+        active: usize,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Clicking outside makes the popover lose key status, which closes it.
+        let activation = cx.observe_window_activation(window, |_, window, _| {
+            if !window.is_window_active() {
+                window.remove_window();
+            }
+        });
+        let sections = build_sections(ids, window, cx);
+        let focus = cx.focus_handle();
+        // Saved when the popover goes, not on every switch: a switch does no file work.
+        let remember = cx.on_release(|popover: &mut Self, cx| {
+            if let Some(section) = popover.sections.get(popover.active) {
+                remember_section(section.id, cx);
+            }
+        });
+        let mut popover = Self {
+            sections,
+            active,
+            focus,
+            height,
+            switched_at: None,
+            _activation: activation,
+            _appearance: theme::follow_system(window),
+            _remember: remember,
+        };
+        popover.show(active, window, cx);
+        popover
+    }
+
+    fn ids(&self) -> Vec<&'static str> {
+        self.sections.iter().map(|section| section.id).collect()
+    }
+
+    /// Shows section `index` and gives it focus. Only swaps which existing view is drawn; the
+    /// window keeps its size.
+    fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(section) = self.sections.get(index) else {
+            // Without a section nothing else takes focus, and Esc needs a focused element.
+            window.focus(&self.focus, cx);
+            return;
+        };
+        if debug_timing() {
+            self.switched_at = Some(Instant::now());
+        }
+        self.active = index;
+        (section.focus)(window, cx);
+        cx.notify();
+    }
+
+    fn close(&mut self, _: &ClosePopover, window: &mut Window, _: &mut Context<Self>) {
+        window.remove_window();
+    }
+
+    fn next_section(&mut self, _: &NextSection, window: &mut Window, cx: &mut Context<Self>) {
+        let index = cycle(self.active, self.sections.len(), 1);
+        self.show(index, window, cx);
+    }
+
+    fn previous_section(
+        &mut self,
+        _: &PreviousSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = cycle(self.active, self.sections.len(), -1);
+        self.show(index, window, cx);
+    }
+
+    /// Resizes the window when the content height changed, after this frame (not in the middle
+    /// of it). The top edge stays where it is. The height covers every section, so a tab
+    /// switch alone never gets here with a new value.
+    fn fit_height(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let heights: Vec<f32> = self
+            .sections
+            .iter()
+            .map(|section| (section.height)(cx))
+            .collect();
+        let body = body_height(&heights);
+        let height = popover_height(body, visible_screen_height(cx));
+        if (height - self.height).abs() < 0.5 {
+            return;
+        }
+        self.height = height;
+        cx.defer_in(window, move |_, window, _| {
+            if let Err(error) =
+                toolcrab_platform::set_window_height_keep_top(window, f64::from(height))
+            {
+                eprintln!("toolcrab: cannot resize the popover: {error:#}");
+            }
+        });
+    }
+
+    fn render_tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let entity = cx.entity();
+        h_flex()
+            .h(px(tokens::TAB_BUTTON))
+            .flex_none()
+            .gap_1()
+            .children(self.sections.iter().enumerate().map(|(index, section)| {
+                let entity = entity.clone();
+                Button::new(("section-tab", index))
+                    .icon(section.icon.clone())
+                    .ghost()
+                    .small()
+                    .size(px(tokens::TAB_BUTTON))
+                    .selected(index == self.active)
+                    .tooltip(format!("{} (⌃⇥ next)", section.title))
+                    .on_click(move |_, window, cx| {
+                        entity.update(cx, |popover, cx| popover.show(index, window, cx));
+                    })
+            }))
+    }
+}
+
+/// `TOOLCRAB_DEBUG_TIMING=1` logs how long a tab switch takes to draw.
+fn debug_timing() -> bool {
+    std::env::var_os("TOOLCRAB_DEBUG_TIMING").is_some_and(|value| value == "1")
+}
+
+impl Render for Popover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(started) = self.switched_at.take() {
+            eprintln!(
+                "toolcrab: timing: tab switch → render {:?}",
+                started.elapsed()
+            );
+            window.on_next_frame(move |_, _| {
+                eprintln!(
+                    "toolcrab: timing: tab switch → frame {:?}",
+                    started.elapsed()
+                );
+            });
+        }
+        self.fit_height(window, cx);
+        let section = self.sections.get(self.active);
+        let body = match section {
+            Some(section) => section.view.clone().into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground)
+                .child("Toolcrab")
+                .into_any_element(),
+        };
+        let settings_page = settings_page_for(section.map(|section| section.id));
+        let tabs = (self.sections.len() > 1).then(|| self.render_tabs(cx));
+        v_flex()
+            .key_context("Popover")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::close))
+            .on_action(cx.listener(Self::next_section))
+            .on_action(cx.listener(Self::previous_section))
+            .size_full()
+            .p(px(tokens::PANEL_PADDING))
+            .gap(px(tokens::GAP))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .children(tabs)
+            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                h_flex()
+                    .h(px(FOOTER_HEIGHT))
+                    .flex_none()
+                    .gap(px(tokens::GAP))
+                    .pt(px(tokens::GAP))
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div().flex_1().child(
+                            Button::new("settings")
+                                .icon(IconName::Settings)
+                                .label("Settings")
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .h(px(tokens::FOOTER_BUTTON_HEIGHT))
+                                .tooltip("Open the settings of this section")
+                                .on_click(move |_, window, cx| {
+                                    settings_window::show(settings_page, cx);
+                                    // Do not rely on deactivation alone: a non-key popover would stay open.
+                                    window.remove_window();
+                                }),
+                        ),
+                    )
+                    .child(
+                        div().flex_1().child(
+                            Button::new("quit")
+                                .icon(toolcrab_ui::power_icon())
+                                .label("Quit")
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .h(px(tokens::FOOTER_BUTTON_HEIGHT))
+                                .tooltip("Quit Toolcrab")
+                                .on_click(|_, _, cx| cx.quit()),
+                        ),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn icon_at(x: f64) -> ScreenRect {
+        ScreenRect {
+            x,
+            y: 0.0,
+            width: 30.0,
+            height: 24.0,
+        }
+    }
+
+    #[test]
+    fn centred_under_an_icon_in_the_middle() {
+        assert_eq!(
+            origin(icon_at(1000.0), 1728.0),
+            (1015.0 - WIDTH / 2.0, 24.0)
+        );
+    }
+
+    #[test]
+    fn icon_at_far_left_pins_to_left_edge() {
+        assert_eq!(origin(icon_at(0.0), 1728.0), (0.0, 24.0));
+    }
+
+    #[test]
+    fn icon_at_far_right_pins_to_right_edge() {
+        assert_eq!(origin(icon_at(1698.0), 1728.0), (1728.0 - WIDTH, 24.0));
+    }
+
+    #[test]
+    fn exactly_fitting_on_either_side_is_not_moved() {
+        // Centre at WIDTH / 2: the popover touches the left edge exactly.
+        let left = icon_at(f64::from(WIDTH / 2.0) - 15.0);
+        assert_eq!(origin(left, 1728.0).0, 0.0);
+        // Centre at screen - WIDTH / 2: touches the right edge exactly.
+        let right = icon_at(1728.0 - f64::from(WIDTH / 2.0) - 15.0);
+        assert_eq!(origin(right, 1728.0).0, 1728.0 - WIDTH);
+    }
+
+    #[test]
+    fn screen_narrower_than_popover_pins_to_left_edge() {
+        assert_eq!(origin(icon_at(100.0), WIDTH - 1.0).0, 0.0);
+        assert_eq!(origin(icon_at(100.0), WIDTH).0, 0.0);
+    }
+
+    #[test]
+    fn popover_starts_right_below_the_icon() {
+        let icon = ScreenRect {
+            x: 500.0,
+            y: 5.0,
+            width: 30.0,
+            height: 22.0,
+        };
+        assert_eq!(origin(icon, 1728.0).1, 27.0);
+    }
+
+    #[test]
+    fn unknown_screen_width_only_clamps_left() {
+        assert_eq!(origin(icon_at(1e6), f32::MAX).0, 1e6 + 15.0 - WIDTH / 2.0);
+    }
+
+    const SCREEN: f32 = 1080.0;
+
+    fn chrome() -> f32 {
+        2.0 * tokens::PANEL_PADDING + tokens::GAP + FOOTER_HEIGHT
+    }
+
+    #[test]
+    fn zero_or_one_row_gives_the_minimum_height() {
+        assert_eq!(
+            popover_height(section_height(0), SCREEN),
+            tokens::MIN_PANEL_HEIGHT
+        );
+        assert_eq!(
+            popover_height(section_height(1), SCREEN),
+            tokens::MIN_PANEL_HEIGHT
+        );
+    }
+
+    #[test]
+    fn height_grows_with_rows_above_the_minimum() {
+        let ten = popover_height(section_height(10), SCREEN);
+        assert_eq!(ten, chrome() + section_height(10));
+        assert_eq!(
+            popover_height(section_height(11), SCREEN) - ten,
+            tokens::ROW_HEIGHT + tokens::ROW_GAP
+        );
+    }
+
+    #[test]
+    fn content_that_exactly_fits_is_not_cut_one_row_more_is() {
+        let most = SCREEN - tokens::SCREEN_MARGIN;
+        // A body that makes the window exactly as tall as allowed.
+        let exact = most - chrome();
+        assert_eq!(popover_height(exact, SCREEN), most);
+        assert_eq!(
+            popover_height(exact + tokens::ROW_HEIGHT, SCREEN),
+            most,
+            "capped; the list scrolls"
+        );
+        assert_eq!(popover_height(exact - 1.0, SCREEN), most - 1.0);
+    }
+
+    #[test]
+    fn fifty_rows_on_a_laptop_screen_are_capped() {
+        assert_eq!(
+            popover_height(section_height(50), 900.0),
+            900.0 - tokens::SCREEN_MARGIN
+        );
+    }
+
+    #[test]
+    fn tiny_screen_wins_over_the_minimum() {
+        assert_eq!(
+            popover_height(section_height(0), 200.0),
+            200.0 - tokens::SCREEN_MARGIN
+        );
+        assert_eq!(
+            popover_height(
+                section_height(0),
+                tokens::MIN_PANEL_HEIGHT + tokens::SCREEN_MARGIN
+            ),
+            tokens::MIN_PANEL_HEIGHT
+        );
+    }
+
+    #[test]
+    fn no_section_uses_the_short_body_and_one_section_its_own_height() {
+        assert_eq!(body_height(&[]), tokens::EMPTY_STATE_HEIGHT);
+        assert_eq!(body_height(&[100.0]), 100.0, "no tab strip");
+        assert_eq!(body_height(&[0.0]), 0.0);
+    }
+
+    #[test]
+    fn two_sections_share_the_tallest_height_plus_the_strip() {
+        let strip = tokens::TAB_BUTTON + tokens::GAP;
+        assert_eq!(body_height(&[100.0, 300.0]), 300.0 + strip);
+        assert_eq!(
+            body_height(&[300.0, 100.0]),
+            300.0 + strip,
+            "order does not matter"
+        );
+        assert_eq!(body_height(&[120.0, 120.0]), 120.0 + strip);
+    }
+
+    #[test]
+    fn switching_tabs_needs_no_resize() {
+        // The height depends on all sections, not on which one is shown.
+        let clipboard = section_height(2);
+        let mixer = toolcrab_audio::ui::logic::mixer_height(12, false);
+        let both = [clipboard, mixer];
+        let height = popover_height(body_height(&both), SCREEN);
+        assert_eq!(
+            height,
+            popover_height(body_height(&[clipboard, mixer]), SCREEN)
+        );
+        assert_eq!(
+            height,
+            chrome() + tokens::TAB_BUTTON + tokens::GAP + mixer,
+            "the mixer (capped at 8 rows) is the taller one"
+        );
+    }
+
+    #[test]
+    fn the_common_height_still_stops_at_the_screen() {
+        let tall_clipboard = section_height(60);
+        let mixer = toolcrab_audio::ui::logic::mixer_height(3, false);
+        assert_eq!(
+            popover_height(body_height(&[tall_clipboard, mixer]), 900.0),
+            900.0 - tokens::SCREEN_MARGIN
+        );
+    }
+
+    #[test]
+    fn settings_button_opens_the_page_of_the_shown_section() {
+        assert_eq!(
+            settings_page_for(Some("clipboard")),
+            SettingsPage::Clipboard
+        );
+        assert_eq!(settings_page_for(Some("audio")), SettingsPage::Audio);
+        assert_eq!(settings_page_for(None), SettingsPage::General);
+        assert_eq!(settings_page_for(Some("unknown")), SettingsPage::General);
+    }
+
+    const BOTH: [&str; 2] = ["clipboard", "audio"];
+
+    #[test]
+    fn pick_section_takes_the_wanted_one_else_the_first() {
+        assert_eq!(pick_section(&BOTH, Some("audio")), 1);
+        assert_eq!(pick_section(&BOTH, Some("clipboard")), 0);
+        assert_eq!(pick_section(&BOTH, None), 0);
+        assert_eq!(pick_section(&BOTH, Some("gone")), 0, "unknown id");
+        assert_eq!(
+            pick_section(&["audio"], Some("clipboard")),
+            0,
+            "disabled feature"
+        );
+        assert_eq!(pick_section(&[], Some("audio")), 0);
+    }
+
+    #[test]
+    fn cycle_wraps_at_both_ends() {
+        assert_eq!(cycle(0, 2, 1), 1);
+        assert_eq!(cycle(1, 2, 1), 0);
+        assert_eq!(cycle(0, 2, -1), 1);
+        assert_eq!(cycle(0, 1, 1), 0, "one section stays");
+        assert_eq!(cycle(0, 0, 1), 0, "no sections");
+        assert_eq!(cycle(2, 3, -1), 1);
+    }
+
+    #[test]
+    fn a_closed_popover_opens() {
+        assert_eq!(request(None, None), Request::Open);
+        assert_eq!(request(None, Some("clipboard")), Request::Open);
+    }
+
+    #[test]
+    fn the_hotkey_switches_an_open_popover_to_the_clipboard_else_closes_it() {
+        assert_eq!(
+            request(Some((&BOTH, 1)), Some("clipboard")),
+            Request::Switch(0)
+        );
+        assert_eq!(
+            request(Some((&BOTH, 0)), Some("clipboard")),
+            Request::Close,
+            "already shown"
+        );
+        assert_eq!(
+            request(Some((&["audio"], 0)), Some("clipboard")),
+            Request::Close,
+            "not running"
+        );
+    }
+
+    #[test]
+    fn a_tray_click_on_an_open_popover_closes_it() {
+        assert_eq!(request(Some((&BOTH, 0)), None), Request::Close);
+        assert_eq!(request(Some((&BOTH, 1)), None), Request::Close);
+        assert_eq!(request(Some((&[], 0)), None), Request::Close);
+    }
+
+    #[test]
+    fn section_keys_reach_the_popover_from_inside_any_section() {
+        use gpui::{Action, KeyContext, Keymap, Keystroke};
+        let keymap = Keymap::new(key_bindings());
+        let winner = |keys: &'static str, stack: &[&str]| {
+            let stack: Vec<KeyContext> = stack
+                .iter()
+                .map(|c| KeyContext::parse(c).unwrap())
+                .collect();
+            let (found, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+            found
+                .first()
+                .map(|binding| binding.action().name())
+                .unwrap_or_default()
+        };
+        let in_search = ["Popover", "ClipboardSection", "Input"];
+        assert_eq!(winner("ctrl-tab", &in_search), NextSection.name());
+        assert_eq!(
+            winner("ctrl-shift-tab", &["Popover", "MixerSection"]),
+            PreviousSection.name()
+        );
+        assert_eq!(winner("tab", &in_search), "", "plain Tab is not taken");
+        assert_eq!(winner("cmd-tab", &in_search), "", "the system app switcher");
+        assert_eq!(
+            winner("ctrl-tab", &["Settings"]),
+            "",
+            "only inside the popover"
+        );
+    }
+
+    #[test]
+    fn popover_settings_round_trip_through_the_config() {
+        let mut settings = toolcrab_core::Settings::default();
+        assert_eq!(
+            settings.section::<PopoverSettings>("popover").unwrap(),
+            PopoverSettings::default()
+        );
+        let value = PopoverSettings {
+            section: Some("audio".into()),
+        };
+        settings.set_section("popover", &value).unwrap();
+        assert_eq!(
+            settings.section::<PopoverSettings>("popover").unwrap(),
+            value
+        );
+    }
+}

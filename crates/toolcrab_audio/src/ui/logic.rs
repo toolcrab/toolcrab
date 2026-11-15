@@ -1,0 +1,834 @@
+//! The mixer's pure rules: which apps get a row and in what order, how a dragged value snaps,
+//! what the keys do, texts and heights. No gpui, so all of it is tested.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
+
+use toolcrab_platform::TapError;
+use toolcrab_ui::tokens;
+
+use crate::SortMode;
+use crate::service::{AudioApp, MAX_VOLUME};
+
+/// A dragged value this close to 100 % lands on 100 %.
+pub const SNAP_ZONE: u16 = 3;
+/// ← / → change the volume by this much; with ⇧ by `FINE_STEP`.
+pub const STEP: i32 = 5;
+pub const FINE_STEP: i32 = 1;
+/// How often levels are read and the indicators redrawn while the mixer is on screen (12.5 Hz).
+pub const LEVEL_REFRESH: Duration = Duration::from_millis(80);
+/// The mixer counts as hidden when it has not been drawn for this long (another tab, or the
+/// popover closed); then it stops renewing the meters' lease.
+pub const SHOWN_WITHIN: Duration = Duration::from_millis(250);
+/// Levels below this show no indicator at all.
+pub const LEVEL_SHOWN: f32 = 0.02;
+/// The shortest indicator bar, as a share of the full height, so a quiet sound stays visible.
+pub const MIN_BAR: f32 = 0.2;
+/// The mixer grows up to this many rows; more rows scroll.
+pub const MAX_VISIBLE_ROWS: usize = 8;
+
+pub const MUTE_TOOLTIP: &str = "Mute (M)";
+pub const UNMUTE_TOOLTIP: &str = "Unmute (M)";
+pub const RESET_TOOLTIP: &str = "Reset to 100 % (R)";
+pub const SLIDER_TOOLTIP: &str = "Volume (← → by 5, ⇧ by 1; ↑ ↓ select)";
+pub const EMPTY_TEXT: &str = "No apps are using audio";
+pub const PERMISSION_TEXT: &str = "Toolcrab may not change app volumes. Allow it in System \
+     Settings → Privacy & Security → Screen & System Audio Recording.";
+
+/// The key that identifies a row: the bundle id, or the pid for an app without one.
+pub fn row_key(app: &AudioApp) -> String {
+    match &app.bundle_id {
+        Some(bundle_id) => bundle_id.clone(),
+        None => format!("pid:{}", app.pid),
+    }
+}
+
+/// Only regular apps get a row; daemons and helpers without an owning app do not.
+pub fn is_listed(app: &AudioApp) -> bool {
+    app.has_owner
+}
+
+/// True when the app's setting differs from the default (volume changed or muted).
+fn is_changed(app: &AudioApp) -> bool {
+    app.volume != 100 || app.muted
+}
+
+/// The row keys in display order. `previous` is the order already shown: its rows keep their
+/// places for as long as the popover is open, rows of apps that quit drop out and new apps go
+/// to the end. Nothing else moves a row (not sound, a volume change or a stream starting); the
+/// level bars show what plays. Without `previous` (the mixer is shown for the first time in
+/// this popover) the rows are sorted: changed or muted first, then apps with an open stream,
+/// then by name (case-insensitive), then by key.
+pub fn mixer_order(apps: &[AudioApp], previous: Option<&[String]>) -> Vec<String> {
+    let mut listed: Vec<&AudioApp> = apps.iter().filter(|app| is_listed(app)).collect();
+    listed.sort_by_cached_key(|app| {
+        (
+            !is_changed(app),
+            !app.playing,
+            app.name.to_lowercase(),
+            row_key(app),
+        )
+    });
+    let sorted: Vec<String> = listed.into_iter().map(row_key).collect();
+    let Some(previous) = previous else {
+        return sorted;
+    };
+    let mut order: Vec<String> = previous
+        .iter()
+        .filter(|key| sorted.contains(key))
+        .cloned()
+        .collect();
+    for key in sorted {
+        if !order.contains(&key) {
+            order.push(key);
+        }
+    }
+    order
+}
+
+/// In "playing apps first", an app stays in the playing group this long after it goes silent,
+/// so pauses between tracks do not reshuffle the rows.
+pub const AUDIBLE_HOLD: Duration = Duration::from_secs(5);
+/// In "playing apps first", rows change groups at most this often.
+pub const REGROUP_EVERY: Duration = Duration::from_secs(1);
+
+pub const MUTE_ALL_TOOLTIP: &str = "Mute all sound";
+pub const UNMUTE_ALL_TOOLTIP: &str = "Unmute all sound";
+pub const NO_MUTE_CONTROL_TOOLTIP: &str = "This output device has no mute control";
+
+/// How the mute-all button looks for an output mute state: (tooltip, muted look, disabled).
+/// `None` = the device has no mute control: a disabled button that says so.
+pub fn mute_all_button(output_muted: Option<bool>) -> (&'static str, bool, bool) {
+    match output_muted {
+        Some(true) => (UNMUTE_ALL_TOOLTIP, true, false),
+        Some(false) => (MUTE_ALL_TOOLTIP, false, false),
+        None => (NO_MUTE_CONTROL_TOOLTIP, false, true),
+    }
+}
+
+pub const SORT_ON_TOOLTIP: &str = "Playing apps first: on";
+pub const SORT_OFF_TOOLTIP: &str = "Playing apps first: off";
+
+pub fn sort_tooltip(mode: SortMode) -> &'static str {
+    match mode {
+        SortMode::ActiveFirst => SORT_ON_TOOLTIP,
+        SortMode::Fixed => SORT_OFF_TOOLTIP,
+    }
+}
+
+/// Group of a row in "playing apps first": 0 playing (heard within `AUDIBLE_HOLD`), 1 changed
+/// or muted, 2 the rest. Playing wins over changed.
+pub fn active_group(heard_recently: bool, app: &AudioApp) -> u8 {
+    if heard_recently {
+        0
+    } else if is_changed(app) {
+        1
+    } else {
+        2
+    }
+}
+
+/// The mixer's row order for one popover, in either sort mode. Pure: the caller passes the
+/// clock, which apps are audible now and whether a row control is held.
+#[derive(Debug, Default)]
+pub struct MixerOrder {
+    /// The mode of the last call; `None` before the first.
+    mode: Option<SortMode>,
+    order: Vec<String>,
+    /// When each app was last audible.
+    heard_at: HashMap<String, Instant>,
+    /// The group each row is shown in now ("playing apps first").
+    groups: BTreeMap<String, u8>,
+    regrouped_at: Option<Instant>,
+}
+
+impl MixerOrder {
+    /// The row keys in display order now.
+    /// - `Fixed`: as `mixer_order`: sorted at the first call (and when switched to), then fixed.
+    /// - `ActiveFirst`: by `active_group`, then name, then key. Rows never move while `held` (a
+    ///   slider or another row control is pressed; new rows go to the end meanwhile), and
+    ///   groups change at most once per `REGROUP_EVERY`.
+    ///
+    /// Switching the mode sorts once at once.
+    pub fn update(
+        &mut self,
+        mode: SortMode,
+        apps: &[AudioApp],
+        audible: &BTreeSet<String>,
+        now: Instant,
+        held: bool,
+    ) -> &[String] {
+        let switched = self.mode != Some(mode);
+        self.mode = Some(mode);
+        for key in audible {
+            self.heard_at.insert(key.clone(), now);
+        }
+        match mode {
+            SortMode::Fixed => {
+                let previous = (!switched).then_some(self.order.as_slice());
+                self.order = mixer_order(apps, previous);
+            }
+            SortMode::ActiveFirst if held && !switched => {
+                self.order = mixer_order(apps, Some(&self.order));
+            }
+            SortMode::ActiveFirst => self.regroup(apps, now, switched),
+        }
+        &self.order
+    }
+
+    fn regroup(&mut self, apps: &[AudioApp], now: Instant, switched: bool) {
+        let limited = !switched
+            && self
+                .regrouped_at
+                .is_some_and(|at| now.saturating_duration_since(at) < REGROUP_EVERY);
+        let mut groups = BTreeMap::new();
+        let mut moved = false;
+        let mut listed: Vec<(u8, String, String)> = Vec::new();
+        for app in apps.iter().filter(|app| is_listed(app)) {
+            let key = row_key(app);
+            let heard = self
+                .heard_at
+                .get(&key)
+                .is_some_and(|at| now.saturating_duration_since(*at) <= AUDIBLE_HOLD);
+            let wanted = active_group(heard, app);
+            let group = match self.groups.get(&key) {
+                Some(&shown) if limited => shown,
+                Some(&shown) => {
+                    moved |= shown != wanted;
+                    wanted
+                }
+                None => wanted,
+            };
+            groups.insert(key.clone(), group);
+            listed.push((group, app.name.to_lowercase(), key));
+        }
+        if moved || switched {
+            self.regrouped_at = Some(now);
+        }
+        listed.sort();
+        self.groups = groups;
+        self.order = listed.into_iter().map(|(_, _, key)| key).collect();
+    }
+}
+
+/// The volume a dragged slider value stands for: rounded, kept in 0–200, and pulled to 100
+/// within `SNAP_ZONE` on either side.
+pub fn snap(value: f32) -> u16 {
+    if !value.is_finite() {
+        return 100;
+    }
+    let volume = value.round().clamp(0.0, f32::from(MAX_VOLUME)) as u16;
+    if volume.abs_diff(100) <= SNAP_ZONE {
+        100
+    } else {
+        volume
+    }
+}
+
+/// `volume` moved by `delta` points (a key press), kept in 0–200. Keys do not snap, so ⇧→
+/// from 100 reaches 101.
+pub fn step(volume: u16, delta: i32) -> u16 {
+    (i32::from(volume) + delta).clamp(0, i32::from(MAX_VOLUME)) as u16
+}
+
+/// The percent label, such as "85%".
+pub fn percent_text(volume: u16) -> String {
+    format!("{volume}%")
+}
+
+/// Above 100 % the sound is amplified (and can clip), so the slider turns orange.
+pub fn is_boosted(volume: u16) -> bool {
+    volume > 100
+}
+
+/// The reset button shows only when there is something to reset.
+pub fn shows_reset(app: &AudioApp) -> bool {
+    app.volume != 100 || app.muted
+}
+
+pub fn mute_tooltip(muted: bool) -> &'static str {
+    if muted { UNMUTE_TOOLTIP } else { MUTE_TOOLTIP }
+}
+
+/// True when some tap was refused, which usually means the audio-capture permission is missing.
+pub fn permission_refused(apps: &[AudioApp]) -> bool {
+    apps.iter()
+        .any(|app| matches!(app.tap_error, Some(TapError::Refused { .. })))
+}
+
+/// The selection after moving `delta` rows in `order`: none selected starts at the first row
+/// (down) or the last (up); the ends do not wrap. A selection that is gone starts over.
+pub fn move_selection(order: &[String], selected: Option<&str>, delta: isize) -> Option<String> {
+    if order.is_empty() {
+        return None;
+    }
+    let last = order.len() - 1;
+    let index = match selected.and_then(|key| order.iter().position(|k| k == key)) {
+        Some(index) => index.saturating_add_signed(delta).min(last),
+        None if delta < 0 => last,
+        None => 0,
+    };
+    Some(order[index].clone())
+}
+
+/// True while the section is on screen: it was drawn within `SHOWN_WITHIN`.
+pub fn on_screen(since_drawn: Duration) -> bool {
+    since_drawn < SHOWN_WITHIN
+}
+
+/// The three bar heights of the level indicator (shares of its full height, left, middle,
+/// right), or `None` below `LEVEL_SHOWN`: a silent app shows no indicator. The middle bar
+/// follows the level; the side bars are shorter, so it reads as an equalizer.
+pub fn bar_heights(level: f32) -> Option<[f32; 3]> {
+    if level.is_nan() || level < LEVEL_SHOWN {
+        return None;
+    }
+    let level = level.min(1.0);
+    let bar = |share: f32| (level * share).max(MIN_BAR);
+    Some([bar(0.7), bar(1.0), bar(0.45)])
+}
+
+/// Height of the mixer's header row (the sort button) and the gap under it.
+pub const HEADER_HEIGHT: f32 = tokens::ICON_BUTTON + tokens::GAP;
+
+/// Height of the mixer for `rows` rows (at most `MAX_VISIBLE_ROWS`, more scroll), with or
+/// without the permission notice, below the header.
+pub fn mixer_height(rows: usize, notice: bool) -> f32 {
+    let list = match rows.min(MAX_VISIBLE_ROWS) {
+        0 => tokens::EMPTY_STATE_HEIGHT,
+        rows => rows as f32 * tokens::MIXER_ROW_HEIGHT + (rows - 1) as f32 * tokens::ROW_GAP,
+    };
+    let notice = if notice {
+        tokens::NOTICE_HEIGHT + tokens::GAP
+    } else {
+        0.0
+    };
+    HEADER_HEIGHT + notice + list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(name: &str, bundle_id: Option<&str>) -> AudioApp {
+        AudioApp {
+            name: name.into(),
+            bundle_id: bundle_id.map(Into::into),
+            pid: 100,
+            playing: false,
+            audible: None,
+            volume: 100,
+            muted: false,
+            controllable: true,
+            reason: None,
+            tap_error: None,
+            has_owner: true,
+        }
+    }
+
+    fn keys(list: &[&str]) -> Vec<String> {
+        list.iter().map(|key| key.to_string()).collect()
+    }
+
+    #[test]
+    fn row_key_is_the_bundle_id_or_the_pid() {
+        assert_eq!(
+            row_key(&app("Music", Some("com.apple.Music"))),
+            "com.apple.Music"
+        );
+        let mut no_bundle = app("Tool", None);
+        no_bundle.pid = 42;
+        assert_eq!(row_key(&no_bundle), "pid:42");
+    }
+
+    #[test]
+    fn only_apps_with_an_owner_are_listed() {
+        let mut daemon = app("coreaudiod", Some("com.apple.audio.coreaudiod"));
+        daemon.has_owner = false;
+        let music = app("Music", Some("com.apple.Music"));
+        assert_eq!(
+            mixer_order(&[daemon, music], None),
+            keys(&["com.apple.Music"])
+        );
+    }
+
+    #[test]
+    fn first_order_is_changed_then_open_stream_then_name_ignoring_case() {
+        let mut stream_z = app("zoom-like", Some("z.stream"));
+        stream_z.playing = true;
+        let mut stream_c = app("chrome", Some("c.stream"));
+        stream_c.playing = true;
+        let mut quiet = app("Quiet", Some("q.changed"));
+        quiet.volume = 40;
+        let mut muted = app("muted", Some("m.muted"));
+        muted.muted = true;
+        let mut loud_and_playing = app("Boost", Some("b.changed"));
+        loud_and_playing.volume = 150;
+        loud_and_playing.playing = true;
+        let plain_b = app("beta", Some("b.plain"));
+        let plain_a = app("Alpha", Some("a.plain"));
+        let apps = [
+            plain_b,
+            stream_z,
+            plain_a,
+            quiet,
+            muted,
+            stream_c,
+            loud_and_playing,
+        ];
+        assert_eq!(
+            mixer_order(&apps, None),
+            keys(&[
+                "b.changed",
+                "m.muted",
+                "q.changed",
+                "c.stream",
+                "z.stream",
+                "a.plain",
+                "b.plain"
+            ])
+        );
+    }
+
+    #[test]
+    fn equal_names_are_ordered_by_key_so_the_order_is_stable() {
+        let apps = [app("Same", Some("b.two")), app("Same", Some("a.one"))];
+        assert_eq!(mixer_order(&apps, None), keys(&["a.one", "b.two"]));
+        let swapped = [app("Same", Some("a.one")), app("Same", Some("b.two"))];
+        assert_eq!(
+            mixer_order(&swapped, None),
+            keys(&["a.one", "b.two"]),
+            "input order"
+        );
+    }
+
+    #[test]
+    fn a_shown_order_stays_through_level_stream_and_volume_changes() {
+        let alpha = app("Alpha", Some("a"));
+        let beta = app("Beta", Some("b"));
+        let first = mixer_order(&[alpha.clone(), beta.clone()], None);
+        assert_eq!(first, keys(&["a", "b"]));
+        // Beta starts playing, becomes audible, gets a new volume and is muted.
+        let mut changed = beta.clone();
+        changed.playing = true;
+        changed.audible = Some(true);
+        changed.volume = 30;
+        changed.muted = true;
+        let mut quiet_alpha = alpha.clone();
+        quiet_alpha.playing = false;
+        assert_eq!(mixer_order(&[quiet_alpha, changed], Some(&first)), first);
+    }
+
+    #[test]
+    fn new_apps_go_to_the_end_and_quit_apps_drop_out() {
+        let previous = keys(&["gone", "b", "a"]);
+        let mut playing_new = app("Aardvark", Some("new"));
+        playing_new.playing = true;
+        let apps = [app("Alpha", Some("a")), app("Beta", Some("b")), playing_new];
+        assert_eq!(
+            mixer_order(&apps, Some(&previous)),
+            keys(&["b", "a", "new"])
+        );
+    }
+
+    #[test]
+    fn several_new_apps_are_appended_in_sorted_order() {
+        let previous = keys(&["a"]);
+        let mut changed = app("Zed", Some("z"));
+        changed.volume = 50;
+        let apps = [app("Alpha", Some("a")), app("Mid", Some("m")), changed];
+        assert_eq!(mixer_order(&apps, Some(&previous)), keys(&["a", "z", "m"]));
+    }
+
+    #[test]
+    fn the_next_popover_sorts_again() {
+        let alpha = app("Alpha", Some("a"));
+        let mut beta = app("Beta", Some("b"));
+        beta.volume = 60;
+        let shown = keys(&["a", "b"]);
+        assert_eq!(
+            mixer_order(&[alpha.clone(), beta.clone()], Some(&shown)),
+            shown
+        );
+        assert_eq!(
+            mixer_order(&[alpha, beta], None),
+            keys(&["b", "a"]),
+            "a new popover re-sorts"
+        );
+    }
+
+    fn audible(list: &[&str]) -> BTreeSet<String> {
+        list.iter().map(|key| key.to_string()).collect()
+    }
+
+    fn changed(name: &str, key: &str) -> AudioApp {
+        let mut app = app(name, Some(key));
+        app.volume = 50;
+        app
+    }
+
+    #[test]
+    fn active_first_groups_playing_then_changed_then_the_rest() {
+        let apps = [
+            app("beta", Some("b")),
+            changed("Zed", "z"),
+            app("Alpha", Some("a")),
+            changed("Mid", "m"),
+            app("Yak", Some("y")),
+        ];
+        let mut order = MixerOrder::default();
+        let now = Instant::now();
+        // Mid is both playing and changed: it is in the playing group.
+        let shown = order.update(
+            SortMode::ActiveFirst,
+            &apps,
+            &audible(&["y", "m"]),
+            now,
+            false,
+        );
+        assert_eq!(shown, keys(&["m", "y", "z", "a", "b"]));
+        assert_eq!(active_group(true, &changed("x", "x")), 0);
+        assert_eq!(active_group(false, &changed("x", "x")), 1);
+        assert_eq!(active_group(false, &app("x", Some("x"))), 2);
+    }
+
+    #[test]
+    fn a_silent_app_keeps_its_playing_group_for_five_seconds() {
+        let apps = [app("Alpha", Some("a")), app("Beta", Some("b"))];
+        let mut order = MixerOrder::default();
+        let start = Instant::now();
+        order.update(SortMode::ActiveFirst, &apps, &audible(&["b"]), start, false);
+        let silent = audible(&[]);
+        let at_hold = order.update(
+            SortMode::ActiveFirst,
+            &apps,
+            &silent,
+            start + AUDIBLE_HOLD,
+            false,
+        );
+        assert_eq!(at_hold, keys(&["b", "a"]), "still playing at 5 s");
+        let after = start + AUDIBLE_HOLD + Duration::from_millis(1);
+        assert_eq!(
+            order.update(SortMode::ActiveFirst, &apps, &silent, after, false),
+            keys(&["a", "b"]),
+            "back by name after 5 s"
+        );
+    }
+
+    #[test]
+    fn rows_do_not_move_while_a_control_is_held() {
+        let apps = [app("Alpha", Some("a")), app("Beta", Some("b"))];
+        let mut order = MixerOrder::default();
+        let start = Instant::now();
+        order.update(SortMode::ActiveFirst, &apps, &audible(&[]), start, false);
+        let later = start + Duration::from_secs(10);
+        let mut with_new = apps.to_vec();
+        with_new.push(app("Aardvark", Some("new")));
+        assert_eq!(
+            order.update(
+                SortMode::ActiveFirst,
+                &with_new,
+                &audible(&["b"]),
+                later,
+                true
+            ),
+            keys(&["a", "b", "new"]),
+            "held: Beta stays, the new row goes to the end"
+        );
+        let released = later + Duration::from_millis(10);
+        assert_eq!(
+            order.update(
+                SortMode::ActiveFirst,
+                &with_new,
+                &audible(&[]),
+                released,
+                false
+            ),
+            keys(&["b", "new", "a"]),
+            "after release the groups apply"
+        );
+    }
+
+    #[test]
+    fn groups_change_at_most_once_per_second() {
+        let apps = [
+            app("Alpha", Some("a")),
+            app("Beta", Some("b")),
+            app("Cat", Some("c")),
+        ];
+        let mut order = MixerOrder::default();
+        let start = Instant::now();
+        order.update(SortMode::ActiveFirst, &apps, &audible(&[]), start, false);
+        let first = start + Duration::from_secs(10);
+        assert_eq!(
+            order.update(SortMode::ActiveFirst, &apps, &audible(&["c"]), first, false),
+            keys(&["c", "a", "b"])
+        );
+        let soon = first + REGROUP_EVERY - Duration::from_millis(1);
+        assert_eq!(
+            order.update(SortMode::ActiveFirst, &apps, &audible(&["b"]), soon, false),
+            keys(&["c", "a", "b"]),
+            "Beta must wait"
+        );
+        assert_eq!(
+            order.update(
+                SortMode::ActiveFirst,
+                &apps,
+                &audible(&[]),
+                first + REGROUP_EVERY,
+                false
+            ),
+            keys(&["b", "c", "a"]),
+            "one second later Beta moves up"
+        );
+    }
+
+    #[test]
+    fn fixed_mode_is_todays_frozen_order() {
+        let alpha = app("Alpha", Some("a"));
+        let mut beta = app("Beta", Some("b"));
+        let mut order = MixerOrder::default();
+        let now = Instant::now();
+        let first = order
+            .update(
+                SortMode::Fixed,
+                &[alpha.clone(), beta.clone()],
+                &audible(&["b"]),
+                now,
+                false,
+            )
+            .to_vec();
+        assert_eq!(first, keys(&["a", "b"]), "audibility does not count");
+        beta.volume = 10;
+        let later = now + Duration::from_secs(20);
+        assert_eq!(
+            order.update(
+                SortMode::Fixed,
+                &[alpha, beta],
+                &audible(&["b"]),
+                later,
+                false
+            ),
+            first
+        );
+    }
+
+    #[test]
+    fn switching_the_mode_sorts_once_at_once() {
+        let alpha = app("Alpha", Some("a"));
+        let beta = changed("Beta", "b");
+        let apps = [alpha, beta];
+        let mut order = MixerOrder::default();
+        let now = Instant::now();
+        order.update(SortMode::Fixed, &apps, &audible(&[]), now, false);
+        assert_eq!(
+            order.update(SortMode::ActiveFirst, &apps, &audible(&["a"]), now, true),
+            keys(&["a", "b"]),
+            "on: playing Alpha first, even with a control held"
+        );
+        assert_eq!(
+            order.update(SortMode::Fixed, &apps, &audible(&["a"]), now, false),
+            keys(&["b", "a"]),
+            "off: today's sort (changed first), applied at once"
+        );
+        let later = now + Duration::from_secs(30);
+        assert_eq!(
+            order.update(SortMode::Fixed, &apps, &audible(&[]), later, false),
+            keys(&["b", "a"]),
+            "and fixed from then on"
+        );
+    }
+
+    #[test]
+    fn mute_all_button_for_on_off_and_no_mute_control() {
+        assert_eq!(
+            mute_all_button(Some(false)),
+            ("Mute all sound", false, false)
+        );
+        assert_eq!(
+            mute_all_button(Some(true)),
+            ("Unmute all sound", true, false)
+        );
+        assert_eq!(
+            mute_all_button(None),
+            ("This output device has no mute control", false, true)
+        );
+    }
+
+    #[test]
+    fn sort_tooltip_says_the_state() {
+        assert_eq!(
+            sort_tooltip(SortMode::ActiveFirst),
+            "Playing apps first: on"
+        );
+        assert_eq!(sort_tooltip(SortMode::Fixed), "Playing apps first: off");
+    }
+
+    #[test]
+    fn no_apps_give_no_rows() {
+        assert!(mixer_order(&[], Some(&keys(&["a"]))).is_empty());
+        assert!(mixer_order(&[], None).is_empty());
+    }
+
+    #[test]
+    fn snap_pulls_values_within_three_points_to_100() {
+        for value in [97.0, 98.4, 100.0, 102.6, 103.0] {
+            assert_eq!(snap(value), 100, "{value}");
+        }
+        assert_eq!(snap(96.0), 96, "just outside below");
+        assert_eq!(snap(104.0), 104, "just outside above");
+        assert_eq!(snap(96.6), 100, "rounds to 97 first");
+        assert_eq!(snap(103.6), 104, "rounds to 104 first");
+    }
+
+    #[test]
+    fn snap_keeps_the_ends_and_clamps_out_of_range_values() {
+        assert_eq!(snap(0.0), 0);
+        assert_eq!(snap(200.0), 200);
+        assert_eq!(snap(-5.0), 0);
+        assert_eq!(snap(250.0), 200);
+        assert_eq!(snap(f32::NAN), 100, "a broken value means no change");
+        assert_eq!(snap(f32::INFINITY), 100);
+    }
+
+    #[test]
+    fn step_moves_by_the_delta_and_stops_at_the_ends() {
+        assert_eq!(step(100, STEP), 105);
+        assert_eq!(step(100, -FINE_STEP), 99);
+        assert_eq!(step(100, FINE_STEP), 101, "keys do not snap back to 100");
+        assert_eq!(step(198, STEP), 200);
+        assert_eq!(step(200, FINE_STEP), 200);
+        assert_eq!(step(3, -STEP), 0);
+        assert_eq!(step(0, -FINE_STEP), 0);
+    }
+
+    #[test]
+    fn percent_text_and_boost_at_the_boundaries() {
+        assert_eq!(percent_text(0), "0%");
+        assert_eq!(percent_text(100), "100%");
+        assert_eq!(percent_text(200), "200%");
+        assert!(!is_boosted(100));
+        assert!(is_boosted(101));
+        assert!(!is_boosted(0));
+    }
+
+    #[test]
+    fn reset_shows_only_when_something_differs_from_the_default() {
+        let plain = app("A", Some("a"));
+        assert!(!shows_reset(&plain));
+        let mut quieter = plain.clone();
+        quieter.volume = 99;
+        assert!(shows_reset(&quieter));
+        let mut louder = plain.clone();
+        louder.volume = 101;
+        assert!(shows_reset(&louder));
+        let mut muted = plain;
+        muted.muted = true;
+        assert!(shows_reset(&muted), "muted at 100 %");
+    }
+
+    #[test]
+    fn mute_tooltip_names_what_a_click_does() {
+        assert_eq!(mute_tooltip(false), "Mute (M)");
+        assert_eq!(mute_tooltip(true), "Unmute (M)");
+    }
+
+    #[test]
+    fn only_a_refused_tap_means_a_missing_permission() {
+        let mut refused = app("A", Some("a"));
+        refused.tap_error = Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        });
+        let mut gone = app("B", Some("b"));
+        gone.tap_error = Some(TapError::ProcessesGone);
+        let fine = app("C", Some("c"));
+        assert!(permission_refused(&[fine.clone(), refused]));
+        assert!(!permission_refused(&[fine, gone]));
+        assert!(!permission_refused(&[]));
+    }
+
+    #[test]
+    fn selection_moves_within_the_rows_without_wrapping() {
+        let order = keys(&["a", "b", "c"]);
+        assert_eq!(move_selection(&order, None, 1).as_deref(), Some("a"));
+        assert_eq!(move_selection(&order, None, -1).as_deref(), Some("c"));
+        assert_eq!(move_selection(&order, Some("a"), 1).as_deref(), Some("b"));
+        assert_eq!(
+            move_selection(&order, Some("a"), -1).as_deref(),
+            Some("a"),
+            "top stays"
+        );
+        assert_eq!(
+            move_selection(&order, Some("c"), 1).as_deref(),
+            Some("c"),
+            "bottom stays"
+        );
+        assert_eq!(
+            move_selection(&order, Some("gone"), 1).as_deref(),
+            Some("a")
+        );
+        assert_eq!(move_selection(&[], Some("a"), 1), None);
+    }
+
+    #[test]
+    fn on_screen_until_not_drawn_for_a_quarter_second() {
+        assert!(on_screen(Duration::ZERO));
+        assert!(on_screen(SHOWN_WITHIN - Duration::from_millis(1)));
+        assert!(!on_screen(SHOWN_WITHIN), "hidden");
+        assert!(!on_screen(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn silent_apps_show_no_indicator() {
+        assert_eq!(bar_heights(0.0), None);
+        assert_eq!(bar_heights(LEVEL_SHOWN - 0.001), None);
+        assert_eq!(bar_heights(f32::NAN), None);
+        assert_eq!(bar_heights(-1.0), None);
+        assert!(bar_heights(LEVEL_SHOWN).is_some(), "at the threshold");
+    }
+
+    #[test]
+    fn bars_follow_the_level_with_the_middle_one_tallest() {
+        assert_eq!(
+            bar_heights(LEVEL_SHOWN),
+            Some([MIN_BAR; 3]),
+            "quiet: all at the minimum"
+        );
+        assert_eq!(bar_heights(1.0), Some([0.7, 1.0, 0.45]));
+        assert_eq!(bar_heights(5.0), bar_heights(1.0), "clamped");
+        let half = bar_heights(0.5).unwrap();
+        assert_eq!(half, [0.35, 0.5, 0.225]);
+        let louder = bar_heights(0.8).unwrap();
+        for (quiet, loud) in half.iter().zip(louder) {
+            assert!(loud >= *quiet);
+        }
+    }
+
+    #[test]
+    fn mixer_height_for_zero_one_and_many_rows_with_and_without_notice() {
+        assert_eq!(
+            mixer_height(0, false),
+            HEADER_HEIGHT + tokens::EMPTY_STATE_HEIGHT
+        );
+        assert_eq!(
+            mixer_height(1, false),
+            HEADER_HEIGHT + tokens::MIXER_ROW_HEIGHT
+        );
+        assert_eq!(
+            mixer_height(3, false),
+            HEADER_HEIGHT + 3.0 * tokens::MIXER_ROW_HEIGHT + 2.0 * tokens::ROW_GAP
+        );
+        assert_eq!(
+            mixer_height(1, true) - mixer_height(1, false),
+            tokens::NOTICE_HEIGHT + tokens::GAP
+        );
+        assert_eq!(
+            mixer_height(MAX_VISIBLE_ROWS + 1, false),
+            mixer_height(MAX_VISIBLE_ROWS, false),
+            "capped"
+        );
+        assert!(mixer_height(MAX_VISIBLE_ROWS, false) > mixer_height(MAX_VISIBLE_ROWS - 1, false));
+        assert_eq!(mixer_height(40, true), mixer_height(MAX_VISIBLE_ROWS, true));
+    }
+}

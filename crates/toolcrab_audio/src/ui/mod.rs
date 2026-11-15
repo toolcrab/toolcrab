@@ -1,0 +1,847 @@
+//! The mixer section of the menu-bar popover (gpui + gpui-component): one row per app with a
+//! volume slider, a mute toggle and a reset button. Every change goes through `AudioHandle`
+//! (the same service calls the commands use), which returns at once; the new state comes back
+//! through the handle's change notification.
+
+pub mod logic;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use futures::StreamExt;
+use gpui::prelude::*;
+use gpui::{
+    AnyView, App, Context, Entity, FocusHandle, Image, ImageFormat, KeyBinding, MouseButton,
+    ObjectFit, ScrollHandle, SharedString, Subscription, Task, Window, actions, div, img, px,
+    relative,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::slider::{Slider, SliderEvent, SliderState};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use toolcrab_ui::{Lucide, PopoverSection, icon_button, tokens};
+
+use crate::service::{AudioApp, MAX_VOLUME};
+use crate::{AudioHandle, SortMode};
+use logic::{
+    EMPTY_TEXT, FINE_STEP, LEVEL_REFRESH, LEVEL_SHOWN, MixerOrder, PERMISSION_TEXT, RESET_TOOLTIP,
+    SHOWN_WITHIN, SLIDER_TOOLTIP, STEP, bar_heights, is_boosted, is_listed, mixer_height,
+    move_selection, mute_tooltip, on_screen, percent_text, permission_refused, row_key,
+    shows_reset, snap, sort_tooltip, step,
+};
+
+const CONTEXT: &str = "MixerSection";
+/// Icons are fetched at twice their size for Retina screens.
+const ICON_PIXELS: u32 = (tokens::APP_ICON * 2.0) as u32;
+const NAME_WIDTH: f32 = 84.0;
+/// Wide enough for "200%" in the monospaced font.
+const PERCENT_WIDTH: f32 = 32.0;
+
+actions!(
+    audio,
+    [
+        /// Select the row above.
+        SelectPrevious,
+        /// Select the row below.
+        SelectNext,
+        /// Lower the selected app's volume by 5.
+        VolumeDown,
+        /// Raise the selected app's volume by 5.
+        VolumeUp,
+        /// Lower the selected app's volume by 1.
+        VolumeDownFine,
+        /// Raise the selected app's volume by 1.
+        VolumeUpFine,
+        /// Mute or unmute the selected app.
+        ToggleMute,
+        /// Set the selected app back to 100 %.
+        ResetVolume,
+    ]
+);
+
+/// Registers the mixer's key bindings. Call once, after `gpui_component::init`.
+pub fn init(cx: &mut App) {
+    cx.bind_keys(key_bindings());
+}
+
+fn key_bindings() -> Vec<KeyBinding> {
+    let context = Some(CONTEXT);
+    vec![
+        KeyBinding::new("up", SelectPrevious, context),
+        KeyBinding::new("down", SelectNext, context),
+        KeyBinding::new("left", VolumeDown, context),
+        KeyBinding::new("right", VolumeUp, context),
+        KeyBinding::new("shift-left", VolumeDownFine, context),
+        KeyBinding::new("shift-right", VolumeUpFine, context),
+        KeyBinding::new("m", ToggleMute, context),
+        KeyBinding::new("r", ResetVolume, context),
+        KeyBinding::new("backspace", ResetVolume, context),
+    ]
+}
+
+/// The app list as a GPUI entity, refreshed whenever the service reports a change, plus the
+/// app icons (fetched once per bundle id, off the main thread).
+pub struct AudioModel {
+    handle: AudioHandle,
+    apps: Vec<AudioApp>,
+    /// `None` while an icon loads or when the app has none.
+    icons: HashMap<String, Option<Arc<Image>>>,
+    /// `[audio] sort`, kept here by the app.
+    sort: SortMode,
+    /// The system output mute (`None`: the device has no mute control).
+    output_muted: Option<bool>,
+    /// Saves a sort mode chosen with the mixer's button (set by the app).
+    on_sort_change: Option<OnSortChange>,
+}
+
+/// Called with the new mode after the mixer's sort button was clicked.
+pub type OnSortChange = Rc<dyn Fn(SortMode, &mut App)>;
+
+impl AudioModel {
+    /// Creates the model and starts listening for changes. Create it once per app: the
+    /// handle keeps one change listener.
+    pub fn new(handle: AudioHandle, cx: &mut App) -> Entity<Self> {
+        // The service calls back on its own threads; a channel brings the news to the UI thread.
+        let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
+        handle.on_change(move || {
+            let _ = sender.unbounded_send(());
+        });
+        let model = cx.new(|cx| {
+            let mut model = Self {
+                apps: handle.apps(),
+                output_muted: handle.output_muted(),
+                handle,
+                icons: HashMap::new(),
+                sort: SortMode::default(),
+                on_sort_change: None,
+            };
+            // Icons load in the background from the start, not when the mixer is first shown.
+            model.load_icons(cx);
+            model
+        });
+        let weak = model.downgrade();
+        cx.spawn(async move |cx| {
+            while changes.next().await.is_some() {
+                if weak.update(cx, |model, cx| model.refresh(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        model
+    }
+
+    pub fn handle(&self) -> &AudioHandle {
+        &self.handle
+    }
+
+    pub fn sort_mode(&self) -> SortMode {
+        self.sort
+    }
+
+    /// Sets the sort mode (from the settings); the mixer re-sorts at once.
+    pub fn set_sort_mode(&mut self, mode: SortMode, cx: &mut Context<Self>) {
+        self.sort = mode;
+        cx.notify();
+    }
+
+    /// `save` is called when the user picks a mode with the mixer's button.
+    pub fn set_on_sort_change(&mut self, save: OnSortChange) {
+        self.on_sort_change = Some(save);
+    }
+
+    /// How tall the mixer wants to be now (its rows and the permission notice).
+    pub fn wanted_height(&self) -> f32 {
+        let rows = self.apps.iter().filter(|app| is_listed(app)).count();
+        mixer_height(rows, permission_refused(&self.apps))
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.apps = self.handle.apps();
+        self.output_muted = self.handle.output_muted();
+        self.load_icons(cx);
+        cx.notify();
+    }
+
+    fn load_icons(&mut self, cx: &mut Context<Self>) {
+        for app in self.apps.iter().filter(|app| is_listed(app)) {
+            let Some(bundle_id) = app.bundle_id.clone() else {
+                continue;
+            };
+            if self.icons.contains_key(&bundle_id) {
+                continue;
+            }
+            self.icons.insert(bundle_id.clone(), None);
+            let pid = app.pid;
+            cx.spawn(async move |model, cx| {
+                let png = cx
+                    .background_executor()
+                    .spawn(async move { toolcrab_platform::app_icon_png(pid, ICON_PIXELS) })
+                    .await;
+                let Some(png) = png else { return };
+                let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));
+                let _ = model.update(cx, |model, cx| {
+                    model.icons.insert(bundle_id, Some(image));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+/// The mixer's popover section. `model` is the app's one `AudioModel`.
+pub fn popover_section(
+    model: Entity<AudioModel>,
+    window: &mut Window,
+    cx: &mut App,
+) -> PopoverSection {
+    let view = cx.new(|cx| MixerSection::new(model, window, cx));
+    let height_view = view.clone();
+    let focus_view = view.clone();
+    PopoverSection {
+        id: "audio",
+        title: "Volume mixer",
+        icon: Lucide::Volume2.into(),
+        view: AnyView::from(view),
+        height: Rc::new(move |cx| height_view.read(cx).height(cx)),
+        focus: Rc::new(move |window, cx| {
+            let focus = focus_view.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        }),
+    }
+}
+
+struct RowSlider {
+    state: Entity<SliderState>,
+    _events: Subscription,
+}
+
+/// The section view: an optional permission notice, then the rows.
+pub struct MixerSection {
+    model: Entity<AudioModel>,
+    sliders: HashMap<String, RowSlider>,
+    /// Row keys in display order (see `MixerOrder`).
+    order: Vec<String>,
+    sorter: MixerOrder,
+    /// The pointer button is down on a row control; rows must not move under it.
+    pressed: bool,
+    /// The row whose slider is held down.
+    dragging: Option<String>,
+    selected: Option<String>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    /// When the section was last drawn; it is not drawn while another section is shown.
+    drawn_at: Instant,
+    /// The smoothed level of each metered app, read on the timer.
+    levels: BTreeMap<String, f32>,
+    _model: Subscription,
+    _levels: Task<()>,
+}
+
+impl MixerSection {
+    pub fn new(model: Entity<AudioModel>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Levels are measured, not reported, so they are read on a timer, only while shown.
+        let levels = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LEVEL_REFRESH).await;
+                let alive = this.update(cx, |this, cx| {
+                    if on_screen(this.drawn_at.elapsed()) {
+                        this.read_levels(cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            sliders: HashMap::new(),
+            order: Vec::new(),
+            sorter: MixerOrder::default(),
+            pressed: false,
+            dragging: None,
+            selected: None,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            // Not drawn yet: a section created behind another tab must not count as shown.
+            drawn_at: Instant::now()
+                .checked_sub(SHOWN_WITHIN)
+                .unwrap_or_else(Instant::now),
+            levels: BTreeMap::new(),
+            _model: cx.observe(&model, |_, _, cx| cx.notify()),
+            model,
+            _levels: levels,
+        }
+    }
+
+    /// Reads the levels and the app list (for `audible`).
+    fn read_levels(&mut self, cx: &mut Context<Self>) {
+        self.levels = self.model.read(cx).handle.levels();
+        self.model.update(cx, |model, cx| model.refresh(cx));
+        cx.notify();
+    }
+
+    /// How tall the section wants to be now.
+    pub fn height(&self, cx: &App) -> f32 {
+        self.model.read(cx).wanted_height()
+    }
+
+    fn app(&self, key: &str, cx: &App) -> Option<AudioApp> {
+        self.model
+            .read(cx)
+            .apps
+            .iter()
+            .find(|app| row_key(app) == key)
+            .cloned()
+    }
+
+    fn selected_app(&self, cx: &App) -> Option<AudioApp> {
+        let app = self.app(self.selected.as_deref()?, cx)?;
+        app.controllable.then_some(app)
+    }
+
+    /// Runs `change` with the app's bundle id, reports a refusal, and reads the new state at
+    /// once so the next frame does not draw the old value.
+    fn change(
+        &mut self,
+        app: &AudioApp,
+        change: impl FnOnce(&AudioHandle, &str) -> Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bundle_id) = &app.bundle_id else {
+            return;
+        };
+        let handle = self.model.read(cx).handle.clone();
+        if let Err(error) = change(&handle, bundle_id) {
+            eprintln!("toolcrab: {error}");
+        }
+        self.model.update(cx, |model, cx| model.refresh(cx));
+    }
+
+    fn set_volume(&mut self, app: &AudioApp, volume: u16, cx: &mut Context<Self>) {
+        self.change(
+            app,
+            |handle, id| handle.set_volume(id, i64::from(volume)),
+            cx,
+        );
+    }
+
+    fn toggle_mute(&mut self, app: &AudioApp, cx: &mut Context<Self>) {
+        let muted = !app.muted;
+        self.change(app, |handle, id| handle.set_muted(id, muted), cx);
+    }
+
+    fn reset(&mut self, app: &AudioApp, cx: &mut Context<Self>) {
+        self.change(app, |handle, id| handle.reset(Some(id)), cx);
+    }
+
+    fn on_slider(
+        &mut self,
+        key: &str,
+        state: &Entity<SliderState>,
+        event: &SliderEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SliderEvent::Change(value) => {
+                let volume = snap(value.end());
+                self.dragging = Some(key.to_string());
+                self.selected = Some(key.to_string());
+                if value.end() != f32::from(volume) {
+                    state.update(cx, |state, cx| {
+                        state.set_value(f32::from(volume), window, cx)
+                    });
+                }
+                if let Some(app) = self.app(key, cx) {
+                    self.set_volume(&app, volume, cx);
+                }
+            }
+            SliderEvent::Release(_) => {
+                self.dragging = None;
+                cx.notify();
+            }
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.selected = move_selection(&self.order, self.selected.as_deref(), delta);
+        if let Some(index) = self
+            .selected
+            .as_ref()
+            .and_then(|key| self.order.iter().position(|k| k == key))
+        {
+            self.scroll.scroll_to_item(index);
+        }
+        cx.notify();
+    }
+
+    fn step_selected(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if let Some(app) = self.selected_app(cx) {
+            self.set_volume(&app, step(app.volume, delta), cx);
+        }
+    }
+
+    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(-1, cx);
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(1, cx);
+    }
+
+    fn volume_down(&mut self, _: &VolumeDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_selected(-STEP, cx);
+    }
+
+    fn volume_up(&mut self, _: &VolumeUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_selected(STEP, cx);
+    }
+
+    fn volume_down_fine(&mut self, _: &VolumeDownFine, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_selected(-FINE_STEP, cx);
+    }
+
+    fn volume_up_fine(&mut self, _: &VolumeUpFine, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_selected(FINE_STEP, cx);
+    }
+
+    fn toggle_mute_selected(&mut self, _: &ToggleMute, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(app) = self.selected_app(cx) {
+            self.toggle_mute(&app, cx);
+        }
+    }
+
+    fn reset_selected(&mut self, _: &ResetVolume, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(app) = self.selected_app(cx) {
+            self.reset(&app, cx);
+        }
+    }
+
+    /// Creates a slider for each new row, drops those of gone rows, and moves each slider to
+    /// its app's volume, except the one being dragged (the pointer owns it).
+    fn sync_sliders(&mut self, apps: &[AudioApp], window: &mut Window, cx: &mut Context<Self>) {
+        self.sliders.retain(|key, _| self.order.contains(key));
+        for app in apps.iter().filter(|app| is_listed(app)) {
+            let key = row_key(app);
+            let volume = f32::from(app.volume);
+            if let Some(slider) = self.sliders.get(&key) {
+                if self.dragging.as_deref() != Some(key.as_str())
+                    && slider.state.read(cx).value().end() != volume
+                {
+                    slider
+                        .state
+                        .update(cx, |state, cx| state.set_value(volume, window, cx));
+                }
+                continue;
+            }
+            let state = cx.new(|_| {
+                SliderState::new()
+                    .min(0.0)
+                    .max(f32::from(MAX_VOLUME))
+                    .step(1.0)
+                    .default_value(volume)
+            });
+            let event_key = key.clone();
+            let events = cx.subscribe_in(&state, window, move |this, state, event, window, cx| {
+                this.on_slider(&event_key, state, event, window, cx);
+            });
+            self.sliders.insert(
+                key,
+                RowSlider {
+                    state,
+                    _events: events,
+                },
+            );
+        }
+    }
+}
+
+impl Render for MixerSection {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn_at = Instant::now();
+        // Renews the meters' lease while shown; returns at once (the controller starts them).
+        self.model.read(cx).handle.keep_metering();
+        let apps = self.model.read(cx).apps.clone();
+        let audible: BTreeSet<String> = apps
+            .iter()
+            .map(row_key)
+            .filter(|key| {
+                let level = self.levels.get(key).copied().unwrap_or(0.0);
+                level >= LEVEL_SHOWN
+                    || apps
+                        .iter()
+                        .any(|app| row_key(app) == *key && app.audible == Some(true))
+            })
+            .collect();
+        let mode = self.model.read(cx).sort;
+        let held = self.dragging.is_some() || self.pressed;
+        self.order = self
+            .sorter
+            .update(mode, &apps, &audible, Instant::now(), held)
+            .to_vec();
+        self.sync_sliders(&apps, window, cx);
+
+        let notice = permission_refused(&apps).then(|| render_notice(cx));
+        let body = if self.order.is_empty() {
+            div()
+                .h(px(tokens::EMPTY_STATE_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(tokens::TEXT_BODY))
+                .text_color(cx.theme().muted_foreground)
+                .child(EMPTY_TEXT)
+                .into_any_element()
+        } else {
+            let rows: Vec<_> = self
+                .order
+                .iter()
+                .filter_map(|key| apps.iter().find(|app| row_key(app) == *key))
+                .map(|app| self.render_row(app, cx))
+                .collect();
+            div()
+                .id("mixer-rows")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::ROW_GAP))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .children(rows)
+                .into_any_element()
+        };
+
+        v_flex()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::volume_down))
+            .on_action(cx.listener(Self::volume_up))
+            .on_action(cx.listener(Self::volume_down_fine))
+            .on_action(cx.listener(Self::volume_up_fine))
+            .on_action(cx.listener(Self::toggle_mute_selected))
+            .on_action(cx.listener(Self::reset_selected))
+            .size_full()
+            .gap(px(tokens::GAP))
+            .child(self.render_header(cx))
+            .children(notice)
+            .child(body)
+    }
+}
+
+impl MixerSection {
+    /// The header row: the sort toggle at the right.
+    fn render_header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let mode = self.model.read(cx).sort;
+        let output_muted = self.model.read(cx).output_muted;
+        let model = self.model.clone();
+        let mute_model = self.model.clone();
+        let (mute_tip, all_muted, no_control) = logic::mute_all_button(output_muted);
+        let mute_icon = if all_muted {
+            Lucide::VolumeX
+        } else {
+            Lucide::Volume2
+        };
+        h_flex()
+            .h(px(tokens::ICON_BUTTON))
+            .flex_none()
+            .justify_end()
+            .gap_1()
+            .child(
+                icon_button("mixer-mute-all", mute_icon, mute_tip)
+                    .when(all_muted, |this| this.danger())
+                    .disabled(no_control)
+                    .on_click(move |_, _, cx| {
+                        let handle = mute_model.read(cx).handle.clone();
+                        if let Err(error) = handle.mute_all(None) {
+                            eprintln!("toolcrab: {error}");
+                        }
+                        mute_model.update(cx, |model, cx| model.refresh(cx));
+                    }),
+            )
+            .child(
+                icon_button(
+                    "mixer-sort",
+                    Lucide::ArrowDownWideNarrow,
+                    sort_tooltip(mode),
+                )
+                .selected(mode == SortMode::ActiveFirst)
+                .on_click(move |_, _, cx| {
+                    let mode = match mode {
+                        SortMode::Fixed => SortMode::ActiveFirst,
+                        SortMode::ActiveFirst => SortMode::Fixed,
+                    };
+                    let save = model.update(cx, |model, cx| {
+                        model.set_sort_mode(mode, cx);
+                        model.on_sort_change.clone()
+                    });
+                    if let Some(save) = save {
+                        save(mode, cx);
+                    }
+                }),
+            )
+    }
+}
+
+/// Full height of the level indicator; its bars are 2 pt wide with 1 pt between them.
+const INDICATOR_HEIGHT: f32 = 10.0;
+
+/// Three bottom-aligned bars whose heights (shares of `INDICATOR_HEIGHT`) follow the level.
+fn level_indicator(bars: [f32; 3], color: gpui::Hsla) -> impl IntoElement {
+    h_flex()
+        .flex_none()
+        .h(px(INDICATOR_HEIGHT))
+        .items_end()
+        .gap(px(1.0))
+        .children(bars.map(|share| {
+            div()
+                .w(px(2.0))
+                .h(px(INDICATOR_HEIGHT * share))
+                .rounded(px(1.0))
+                .bg(color)
+        }))
+}
+
+/// The inline notice shown when the audio server refused a tap (permission missing).
+fn render_notice(cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    v_flex()
+        .h(px(tokens::NOTICE_HEIGHT))
+        .flex_none()
+        .gap_1()
+        .p_2()
+        .rounded(px(tokens::RADIUS_CONTROL))
+        .border_1()
+        .border_color(theme.warning)
+        .text_size(px(tokens::TEXT_SMALL))
+        .child(PERMISSION_TEXT)
+        .child(
+            Button::new("open-audio-privacy")
+                .icon(Lucide::ExternalLink)
+                .label("Open System Settings")
+                .xsmall()
+                .tooltip("Open Privacy & Security → Screen & System Audio Recording")
+                .on_click(|_, _, _| {
+                    let url = toolcrab_platform::AUDIO_CAPTURE_SETTINGS_URL;
+                    if let Err(error) = toolcrab_platform::open_url(url) {
+                        eprintln!("toolcrab: {error:#}");
+                    }
+                }),
+        )
+}
+
+impl MixerSection {
+    fn render_row(&self, app: &AudioApp, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let key = row_key(app);
+        let selected = self.selected.as_deref() == Some(key.as_str());
+        let level = self.levels.get(&key).copied().unwrap_or(0.0);
+        let boosted = is_boosted(app.volume);
+        let controllable = app.controllable;
+        let reason = app.reason.clone().map(SharedString::from);
+        let icon = app
+            .bundle_id
+            .as_ref()
+            .and_then(|id| self.model.read(cx).icons.get(id).cloned().flatten());
+        let slider = self.sliders.get(&key).map(|slider| slider.state.clone());
+        let entity = cx.entity();
+
+        let icon = match icon {
+            Some(image) => img(image)
+                .size(px(tokens::APP_ICON))
+                .flex_none()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div()
+                .size(px(tokens::APP_ICON))
+                .flex_none()
+                .into_any_element(),
+        };
+        let name = h_flex()
+            .id(SharedString::from(format!("name-{key}")))
+            .w(px(NAME_WIDTH))
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .text_size(px(tokens::TEXT_BODY))
+            .child(div().min_w_0().truncate().child(app.name.clone()))
+            .when_some(bar_heights(level), |this, bars| {
+                this.child(level_indicator(bars, theme.success))
+            })
+            .when_some(reason.clone(), |this, reason| {
+                this.tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+            });
+
+        let slider_tip = match reason.clone().filter(|_| !controllable) {
+            Some(reason) => reason,
+            None => SharedString::from(SLIDER_TOOLTIP),
+        };
+        // The mark at 100 % sits under the slider, at the middle of a 0–200 track.
+        let mark = div()
+            .absolute()
+            .left(relative(0.5))
+            .top(px(6.0))
+            .w(px(1.0))
+            .h(px(12.0))
+            .bg(theme.muted_foreground.opacity(0.6));
+        let slider = div()
+            .id(SharedString::from(format!("slider-{key}")))
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(mark)
+            .when_some(slider, |this, state| {
+                this.child(
+                    Slider::new(&state)
+                        .disabled(!controllable)
+                        .when(boosted, |this| this.bg(theme.warning)),
+                )
+            })
+            .tooltip(move |window, cx| Tooltip::new(slider_tip.clone()).build(window, cx));
+
+        let percent = div()
+            .w(px(PERCENT_WIDTH))
+            .flex_none()
+            .text_right()
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(tokens::TEXT_SMALL))
+            .text_color(if boosted {
+                theme.warning
+            } else {
+                theme.muted_foreground
+            })
+            .child(percent_text(app.volume));
+
+        let reset_app = app.clone();
+        let reset_entity = entity.clone();
+        let reset = if shows_reset(app) && controllable {
+            icon_button(
+                SharedString::from(format!("reset-{key}")),
+                Lucide::RotateCcw,
+                RESET_TOOLTIP,
+            )
+            .on_click(move |_, _, cx| {
+                reset_entity.update(cx, |this, cx| this.reset(&reset_app, cx));
+            })
+            .into_any_element()
+        } else {
+            // Keeps the mute buttons in one column.
+            div()
+                .size(px(tokens::ICON_BUTTON))
+                .flex_none()
+                .into_any_element()
+        };
+
+        let mute_app = app.clone();
+        let mute_icon = if app.muted {
+            Lucide::VolumeX
+        } else {
+            Lucide::Volume2
+        };
+        let mute = icon_button(
+            SharedString::from(format!("mute-{key}")),
+            mute_icon,
+            mute_tooltip(app.muted),
+        )
+        .when(app.muted, |this| this.danger())
+        .disabled(!controllable)
+        .on_click(move |_, _, cx| {
+            entity.update(cx, |this, cx| this.toggle_mute(&mute_app, cx));
+        });
+
+        let select_key = key.clone();
+        let select_entity = cx.entity();
+        let press = cx.entity();
+        let release = cx.entity();
+        let release_out = cx.entity();
+        let set_pressed = |entity: Entity<Self>, pressed: bool, cx: &mut App| {
+            entity.update(cx, |this, cx| {
+                if this.pressed != pressed {
+                    this.pressed = pressed;
+                    cx.notify();
+                }
+            });
+        };
+        h_flex()
+            .id(SharedString::from(format!("row-{key}")))
+            // Seen before the row's controls handle the press (they stop it from bubbling).
+            .capture_any_mouse_down(move |_, _, cx| set_pressed(press.clone(), true, cx))
+            .capture_any_mouse_up(move |_, _, cx| set_pressed(release.clone(), false, cx))
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                set_pressed(release_out.clone(), false, cx)
+            })
+            .h(px(tokens::MIXER_ROW_HEIGHT))
+            .flex_none()
+            .gap_1()
+            .px_1()
+            .rounded(px(tokens::RADIUS_CONTROL))
+            .items_center()
+            .when(selected, |this| this.bg(theme.accent))
+            .when(!controllable, |this| this.opacity(0.5))
+            .on_click(move |_, window, cx| {
+                select_entity.update(cx, |this, cx| {
+                    this.selected = Some(select_key.clone());
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                });
+            })
+            .child(icon)
+            .child(name)
+            .child(slider)
+            .child(percent)
+            .child(reset)
+            .child(mute)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Action, KeyContext, Keymap, Keystroke};
+
+    fn winner(keys: &'static str) -> String {
+        let keymap = Keymap::new(key_bindings());
+        let stack = [
+            KeyContext::parse("Popover").unwrap(),
+            KeyContext::parse(CONTEXT).unwrap(),
+        ];
+        let (found, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+        found
+            .first()
+            .map(|binding| binding.action().name().to_string())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn every_mixer_key_runs_its_action() {
+        for (keys, action) in [
+            ("up", SelectPrevious.name()),
+            ("down", SelectNext.name()),
+            ("left", VolumeDown.name()),
+            ("right", VolumeUp.name()),
+            ("shift-left", VolumeDownFine.name()),
+            ("shift-right", VolumeUpFine.name()),
+            ("m", ToggleMute.name()),
+            ("r", ResetVolume.name()),
+            ("backspace", ResetVolume.name()),
+        ] {
+            assert_eq!(winner(keys), action, "{keys}");
+        }
+    }
+
+    #[test]
+    fn other_keys_and_other_contexts_are_not_bound() {
+        assert_eq!(winner("cmd-1"), "", "⌘1–⌘9 stay clipboard-only");
+        assert_eq!(winner("escape"), "", "Esc is left to the popover");
+        let keymap = Keymap::new(key_bindings());
+        let elsewhere = [KeyContext::parse("ClipboardSection").unwrap()];
+        let (found, _) = keymap.bindings_for_input(&[Keystroke::parse("m").unwrap()], &elsewhere);
+        assert!(found.is_empty(), "M types in the clipboard search");
+    }
+}

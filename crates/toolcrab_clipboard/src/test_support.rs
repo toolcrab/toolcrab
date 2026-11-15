@@ -1,0 +1,61 @@
+//! Test helpers shared by the service and feature tests.
+
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead};
+
+/// A pasteboard the test controls. Clones share the same state: (change count, content).
+#[derive(Clone)]
+pub(crate) struct FakePasteboard(pub(crate) Arc<Mutex<(i64, PasteboardRead)>>);
+
+impl FakePasteboard {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(Mutex::new((0, PasteboardRead::Empty))))
+    }
+
+    /// Simulates a copy: bumps the change count and sets the content.
+    pub(crate) fn copy(&self, read: PasteboardRead) {
+        let mut state = self.0.lock().unwrap();
+        state.0 += 1;
+        state.1 = read;
+    }
+
+    pub(crate) fn copy_text(&self, text: &str) {
+        self.copy(content(PasteboardContent::Text(text.into())));
+    }
+
+    /// What the pasteboard holds now.
+    pub(crate) fn current(&self) -> PasteboardRead {
+        self.0.lock().unwrap().1.clone()
+    }
+
+    pub(crate) fn set_count(&self, count: i64) {
+        self.0.lock().unwrap().0 = count;
+    }
+}
+
+impl Pasteboard for FakePasteboard {
+    fn change_count(&self) -> i64 {
+        self.0.lock().unwrap().0
+    }
+
+    fn read(&self) -> Result<PasteboardRead> {
+        Ok(self.0.lock().unwrap().1.clone())
+    }
+
+    /// Like a real write: the content is replaced and the change count goes up, and the
+    /// written content carries no source app.
+    fn write(&self, written: &PasteboardContent) -> Result<()> {
+        self.copy(content(written.clone()));
+        Ok(())
+    }
+}
+
+/// Content without a source app.
+pub(crate) fn content(content: PasteboardContent) -> PasteboardRead {
+    PasteboardRead::Content {
+        content,
+        source_app: None,
+    }
+}

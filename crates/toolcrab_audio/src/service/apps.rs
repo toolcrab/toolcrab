@@ -1,0 +1,357 @@
+//! From audio processes to app rows: helpers grouped under their app, names cleaned, sorted.
+//! Pure logic.
+
+use std::cmp::Ordering;
+use std::sync::Arc;
+
+use toolcrab_platform::{AppInfo, AudioProcess};
+
+/// One app in the list. Several audio processes of one app (helpers) make one row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppRow {
+    /// Display name, without invisible format characters.
+    pub name: String,
+    pub bundle_id: Option<String>,
+    /// The app's pid, or the process pid when no owning app was found.
+    pub pid: i32,
+    /// True when any of its processes has an output stream running (which may be silent).
+    pub playing: bool,
+    /// Every process of this row that holds an audio connection, sorted.
+    pub pids: Vec<i32>,
+    /// True when the row is a regular app (with a Dock icon); false for daemons and helpers
+    /// whose owner was not found.
+    pub has_owner: bool,
+}
+
+/// Finds the owning app of a process (`toolcrab_platform::owning_app` in the app).
+pub type OwnerLookup = Arc<dyn Fn(i32) -> Option<AppInfo> + Send + Sync>;
+
+/// Rows keyed by who they stand for, so helpers of one app land in the same row.
+#[derive(PartialEq, Eq)]
+enum RowKey {
+    App(i32),
+    /// No owning app found: the process stands for itself.
+    Process(i32),
+}
+
+/// `name` without leading and trailing invisible format characters (direction marks,
+/// zero-width spaces, byte order mark), which some apps put in their names.
+pub fn clean_name(name: &str) -> String {
+    let invisible = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    name.trim_matches(|c: char| invisible(c) || c.is_whitespace())
+        .to_string()
+}
+
+/// Groups `processes` into app rows, sorted: playing first, then by name (case-insensitive),
+/// then bundle id, then pid. Processes of `self_pid` (Toolcrab) are left out; a process
+/// without an owning app keeps a row of its own, named after the process.
+pub fn group(
+    processes: &[AudioProcess],
+    owner: &dyn Fn(i32) -> Option<AppInfo>,
+    self_pid: i32,
+) -> Vec<AppRow> {
+    let mut rows: Vec<(RowKey, AppRow)> = Vec::new();
+    for process in processes {
+        if process.pid == self_pid {
+            continue;
+        }
+        let (key, row) = match owner(process.pid) {
+            Some(app) if app.pid == self_pid => continue,
+            Some(app) => (
+                RowKey::App(app.pid),
+                AppRow {
+                    name: clean_name(&app.name),
+                    bundle_id: app.bundle_id.or_else(|| process.bundle_id.clone()),
+                    pid: app.pid,
+                    playing: process.is_playing,
+                    pids: vec![process.pid],
+                    has_owner: true,
+                },
+            ),
+            None => (
+                RowKey::Process(process.pid),
+                AppRow {
+                    name: clean_name(
+                        &process
+                            .name
+                            .clone()
+                            .or_else(|| process.bundle_id.clone())
+                            .unwrap_or_else(|| format!("Process {}", process.pid)),
+                    ),
+                    bundle_id: process.bundle_id.clone(),
+                    pid: process.pid,
+                    playing: process.is_playing,
+                    pids: vec![process.pid],
+                    has_owner: false,
+                },
+            ),
+        };
+        match rows.iter_mut().find(|(existing, _)| *existing == key) {
+            Some((_, existing)) => {
+                existing.playing |= row.playing;
+                if !existing.pids.contains(&process.pid) {
+                    existing.pids.push(process.pid);
+                }
+            }
+            None => rows.push((key, row)),
+        }
+    }
+    let mut rows: Vec<AppRow> = rows.into_iter().map(|(_, row)| row).collect();
+    for row in &mut rows {
+        row.pids.sort_unstable();
+    }
+    rows.sort_by(compare);
+    rows
+}
+
+fn compare(a: &AppRow, b: &AppRow) -> Ordering {
+    b.playing
+        .cmp(&a.playing)
+        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        .then_with(|| a.bundle_id.cmp(&b.bundle_id))
+        .then_with(|| a.pid.cmp(&b.pid))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) const SELF: i32 = 999;
+
+    pub(crate) fn process(pid: i32, bundle: Option<&str>, playing: bool) -> AudioProcess {
+        AudioProcess {
+            pid,
+            bundle_id: bundle.map(str::to_string),
+            name: Some(format!("proc{pid}")),
+            is_playing: playing,
+        }
+    }
+
+    pub(crate) fn app(pid: i32, bundle: &str, name: &str) -> AppInfo {
+        AppInfo {
+            pid,
+            bundle_id: Some(bundle.into()),
+            name: name.into(),
+        }
+    }
+
+    /// Browser at 100 with helpers 101–103, Music at 200, Toolcrab itself at SELF.
+    pub(crate) fn owners(pid: i32) -> Option<AppInfo> {
+        match pid {
+            100..=103 => Some(app(100, "com.example.Browser", "Browser")),
+            200 => Some(app(200, "com.apple.Music", "Music")),
+            300 => Some(app(300, "org.example.Zeta", "zeta")),
+            301 => Some(app(301, "org.example.Alpha", "Alpha")),
+            400 => Some(app(400, "com.one.Player", "Player")),
+            401 => Some(app(401, "com.two.Player", "Player")),
+            500 => Some(app(500, "jp.example.Ongaku", "音楽 Ünïcode")),
+            510 => Some(app(510, "net.whatsapp.WhatsApp", "\u{200E}WhatsApp")),
+            520 => Some(app(520, "us.zoom.xos", "zoom.us")),
+            900 => Some(app(SELF, "org.toolcrab.Toolcrab", "Toolcrab")),
+            _ => None,
+        }
+    }
+
+    fn names(rows: &[AppRow]) -> Vec<(&str, bool)> {
+        rows.iter()
+            .map(|row| (row.name.as_str(), row.playing))
+            .collect()
+    }
+
+    #[test]
+    fn zero_processes_give_zero_rows() {
+        assert_eq!(group(&[], &owners, SELF), Vec::new());
+    }
+
+    #[test]
+    fn helpers_of_one_app_make_one_row_playing_if_any_plays() {
+        let processes = [
+            process(103, Some("com.example.Browser.helper"), false),
+            process(102, Some("com.example.Browser.helper"), true),
+            process(101, Some("com.example.Browser.helper"), false),
+        ];
+        assert_eq!(
+            group(&processes, &owners, SELF),
+            [AppRow {
+                name: "Browser".into(),
+                bundle_id: Some("com.example.Browser".into()),
+                pid: 100,
+                playing: true,
+                pids: vec![101, 102, 103],
+                has_owner: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn nothing_playing_keeps_the_row_not_playing() {
+        let processes = [process(101, None, false), process(103, None, false)];
+        assert_eq!(
+            names(&group(&processes, &owners, SELF)),
+            [("Browser", false)]
+        );
+    }
+
+    #[test]
+    fn playing_first_then_name_case_insensitive() {
+        let processes = [
+            process(300, None, false), // zeta
+            process(200, None, true),  // Music
+            process(301, None, false), // Alpha
+            process(101, None, true),  // Browser
+        ];
+        assert_eq!(
+            names(&group(&processes, &owners, SELF)),
+            [
+                ("Browser", true),
+                ("Music", true),
+                ("Alpha", false),
+                ("zeta", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn same_name_different_bundle_ids_are_two_rows_ordered_by_bundle_id() {
+        let processes = [process(401, None, false), process(400, None, false)];
+        let rows = group(&processes, &owners, SELF);
+        let bundles: Vec<_> = rows.iter().map(|row| row.bundle_id.as_deref()).collect();
+        assert_eq!(bundles, [Some("com.one.Player"), Some("com.two.Player")]);
+    }
+
+    #[test]
+    fn unicode_name_is_kept_and_invisible_marks_are_removed() {
+        let rows = group(
+            &[process(500, None, true), process(510, None, false)],
+            &owners,
+            SELF,
+        );
+        assert_eq!(names(&rows), [("音楽 Ünïcode", true), ("WhatsApp", false)]);
+    }
+
+    #[test]
+    fn invisible_marks_do_not_change_the_sort_order() {
+        // Without cleaning, U+200E would sort WhatsApp after every letter.
+        let rows = group(
+            &[process(510, None, false), process(300, None, false)],
+            &owners,
+            SELF,
+        );
+        assert_eq!(names(&rows), [("WhatsApp", false), ("zeta", false)]);
+    }
+
+    #[test]
+    fn clean_name_cases() {
+        for (raw, clean) in [
+            ("\u{200E}WhatsApp", "WhatsApp"),
+            ("\u{FEFF}\u{200B}Name\u{200F}", "Name"),
+            ("  Spaced  ", "Spaced"),
+            ("Mid\u{200E}dle", "Mid\u{200E}dle"),
+            ("\u{202A}\u{202C}", ""),
+            ("", ""),
+            ("Привет", "Привет"),
+        ] {
+            assert_eq!(clean_name(raw), clean, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn process_without_owner_gets_its_own_row_named_after_the_process() {
+        let mut nameless = process(700, Some("com.example.daemon"), false);
+        nameless.name = None;
+        let mut anonymous = process(701, None, false);
+        anonymous.name = None;
+        let rows = group(
+            &[process(600, None, true), nameless, anonymous],
+            &owners,
+            SELF,
+        );
+        let summary: Vec<(&str, Option<&str>, bool)> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.bundle_id.as_deref(), r.has_owner))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("proc600", None, false),
+                ("com.example.daemon", Some("com.example.daemon"), false),
+                ("Process 701", None, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn process_that_vanished_before_the_lookup_still_shows() {
+        let rows = group(&[process(650, Some("com.gone.App"), true)], &|_| None, SELF);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].bundle_id.as_deref(), Some("com.gone.App"));
+        assert!(!rows[0].has_owner);
+    }
+
+    #[test]
+    fn two_audio_objects_with_the_same_pid_make_one_row_with_one_pid() {
+        let rows = group(
+            &[process(600, None, false), process(600, None, true)],
+            &owners,
+            SELF,
+        );
+        assert_eq!(names(&rows), [("proc600", true)]);
+        assert_eq!(rows[0].pids, [600]);
+    }
+
+    #[test]
+    fn toolcrab_itself_is_left_out() {
+        let processes = [
+            process(SELF, None, true),
+            process(900, None, true),
+            process(200, None, false),
+        ];
+        assert_eq!(names(&group(&processes, &owners, SELF)), [("Music", false)]);
+    }
+
+    #[test]
+    fn app_bundle_id_falls_back_to_the_process_bundle_id() {
+        let owner = |_: i32| {
+            Some(AppInfo {
+                pid: 42,
+                bundle_id: None,
+                name: "App".into(),
+            })
+        };
+        let rows = group(&[process(1, Some("com.process.id"), false)], &owner, SELF);
+        assert_eq!(rows[0].bundle_id.as_deref(), Some("com.process.id"));
+    }
+
+    #[test]
+    fn order_is_stable_across_refreshes_with_play_and_stop() {
+        let quiet = [
+            process(300, None, false),
+            process(200, None, false),
+            process(301, None, false),
+        ];
+        let first = names(&group(&quiet, &owners, SELF))
+            .into_iter()
+            .map(|(n, _)| n.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(first, ["Alpha", "Music", "zeta"]);
+        let music_plays = [
+            process(300, None, false),
+            process(200, None, true),
+            process(301, None, false),
+        ];
+        assert_eq!(
+            names(&group(&music_plays, &owners, SELF)),
+            [("Music", true), ("Alpha", false), ("zeta", false)]
+        );
+        let reordered = [
+            process(301, None, false),
+            process(300, None, false),
+            process(200, None, false),
+        ];
+        let again = names(&group(&reordered, &owners, SELF))
+            .into_iter()
+            .map(|(n, _)| n.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(again, first);
+    }
+}

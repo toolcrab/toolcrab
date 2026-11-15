@@ -1,0 +1,69 @@
+[package]
+name = "toolcrab_platform"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+raw-window-handle.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+libc.workspace = true
+objc2.workspace = true
+objc2-core-audio-types.workspace = true
+objc2-core-audio = { workspace = true, features = [
+    "std",
+    "AudioHardware",
+    "objc2",
+    "objc2-foundation",
+    "block2",
+    "dispatch2",
+    "objc2-core-audio-types",
+] }
+objc2-core-foundation = { workspace = true, features = ["std", "CFString"] }
+objc2-core-graphics = { workspace = true, features = [
+    "std",
+    "CGEvent",
+    "CGEventSource",
+    "CGEventTypes",
+    "CGRemoteOperation",
+] }
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSGeometry",
+    "NSObject",
+    "NSString",
+    "NSURL",
+    "NSUUID",
+    "NSValue",
+] }
+objc2-app-kit = { workspace = true, features = [
+    "std",
+    "NSApplication",
+    "NSBitmapImageRep",
+    "NSButton",
+    "NSControl",
+    "NSEvent",
+    "NSImage",
+    "NSImageRep",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPasteboard",
+    "NSPasteboardItem",
+    "NSRunningApplication",
+    "libc",
+    "NSResponder",
+    "NSScreen",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "NSWindow",
+    "objc2-core-foundation",
+] }

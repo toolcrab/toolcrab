@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+toolcrab_audio = { path = "crates/toolcrab_audio" }
+toolcrab_clipboard = { path = "crates/toolcrab_clipboard" }
+toolcrab_core = { path = "crates/toolcrab_core" }
+toolcrab_ipc = { path = "crates/toolcrab_ipc" }
+toolcrab_platform = { path = "crates/toolcrab_platform" }
+toolcrab_ui = { path = "crates/toolcrab_ui" }
+anyhow = "1"
+base64 = "0.22"
+gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui-component = "=0.9.1"
+# Icon SVGs used by gpui-component (search field, dropdown caret).
+gpui-kit-assets = "=0.9.1"
+# font-kit: without it macOS renders no text. runtime_shaders: Metal shaders compile at launch,
+# so the build does not need Xcode's separately downloaded Metal Toolchain.
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "runtime_shaders"] }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+toml = "1"
+uuid = { version = "1", features = ["v4"] }
+objc2 = "0.6"
+raw-window-handle = "0.6"
+objc2-foundation = { version = "0.3", default-features = false }
+objc2-app-kit = { version = "0.3", default-features = false }
+objc2-core-audio = { version = "0.3", default-features = false }
+objc2-core-foundation = { version = "0.3", default-features = false }
+objc2-core-graphics = { version = "0.3", default-features = false }
+libc = "0.2"
+block2 = "0.6"
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }

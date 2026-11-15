@@ -1,0 +1,393 @@
+//! Named commands that features offer to the CLI and to agents, and the argument check that
+//! runs before a feature sees a command.
+//!
+//! A command's `params` is a small subset of JSON Schema:
+//!
+//! ```json
+//! {
+//!   "type": "object",
+//!   "properties": {
+//!     "entry": { "type": "string", "description": "Index or id" },
+//!     "limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
+//!     "type":  { "type": "string", "enum": ["text", "image"] },
+//!     "all":   { "type": "boolean" }
+//!   },
+//!   "required": ["entry"],
+//!   "x-positional": ["entry"]
+//! }
+//! ```
+//!
+//! Supported per property: `type` (`string`, `integer`, `boolean`), `description`, `enum`
+//! (strings), `minimum` / `maximum` (integers). `x-positional` lists the properties the CLI
+//! takes as positional words, in order; other tools ignore it. Any other keyword is ignored.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+/// Describes one command: its full name (`<feature id>.<command>`, e.g. `clipboard.list`), a
+/// one-line description and the parameter schema described in this module's docs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandSpec {
+    pub name: String,
+    pub description: String,
+    pub params: Value,
+}
+
+impl CommandSpec {
+    /// A spec without parameters.
+    pub fn without_params(name: &str, description: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            description: description.to_string(),
+            params: json!({ "type": "object", "properties": {} }),
+        }
+    }
+
+    /// The parameter schemas by name (empty when the spec has none).
+    pub fn properties(&self) -> Map<String, Value> {
+        self.params["properties"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Names of the required parameters.
+    pub fn required(&self) -> Vec<String> {
+        string_list(&self.params["required"])
+    }
+
+    /// Names of the positional parameters, in CLI order.
+    pub fn positional(&self) -> Vec<String> {
+        string_list(&self.params["x-positional"])
+    }
+}
+
+fn string_list(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A request to run a command. `args` is a JSON object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Command {
+    pub name: String,
+    pub args: Value,
+}
+
+impl Command {
+    pub fn new(name: &str, args: Value) -> Self {
+        Self {
+            name: name.to_string(),
+            args,
+        }
+    }
+}
+
+/// Why a command did not run or failed. Stable codes, shared by the CLI and agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// No feature has the id before the dot.
+    UnknownFeature,
+    /// The feature exists but is disabled or failed to start.
+    FeatureNotRunning,
+    /// The feature has no command with this name.
+    UnknownCommand,
+    /// The arguments do not match the command's schema.
+    InvalidArgs,
+    /// The command ran and failed (for example: no such entry).
+    Failed,
+    /// The app could not answer in time.
+    Unavailable,
+}
+
+impl ErrorCode {
+    /// The code as written in the protocol, e.g. `"unknown_feature"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ErrorCode::UnknownFeature => "unknown_feature",
+            ErrorCode::FeatureNotRunning => "feature_not_running",
+            ErrorCode::UnknownCommand => "unknown_command",
+            ErrorCode::InvalidArgs => "invalid_args",
+            ErrorCode::Failed => "failed",
+            ErrorCode::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// An error with a code and a human-readable message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl CommandError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+/// Checks `args` against `spec.params`: an object, no unknown keys, every required key, and
+/// each value of the declared type, inside its `enum` and `minimum` / `maximum`.
+/// The error message names the offending parameter.
+pub fn validate_args(spec: &CommandSpec, args: &Value) -> Result<(), String> {
+    let Some(args) = args.as_object() else {
+        return Err("arguments must be a JSON object".to_string());
+    };
+    let properties = spec.properties();
+    for key in args.keys() {
+        if !properties.contains_key(key) {
+            return Err(format!("unknown parameter `{key}`"));
+        }
+    }
+    for key in spec.required() {
+        if !args.contains_key(&key) {
+            return Err(format!("missing required parameter `{key}`"));
+        }
+    }
+    for (key, value) in args {
+        check_value(key, &properties[key], value)?;
+    }
+    Ok(())
+}
+
+fn check_value(key: &str, schema: &Value, value: &Value) -> Result<(), String> {
+    match schema["type"].as_str() {
+        Some("string") => {
+            let Some(text) = value.as_str() else {
+                return Err(format!("`{key}` must be a string"));
+            };
+            if let Some(allowed) = schema["enum"].as_array()
+                && !allowed.iter().any(|option| option.as_str() == Some(text))
+            {
+                let options: Vec<&str> = allowed.iter().filter_map(Value::as_str).collect();
+                return Err(format!("`{key}` must be one of: {}", options.join(", ")));
+            }
+        }
+        Some("integer") => {
+            let Some(number) = value.as_i64() else {
+                return Err(format!("`{key}` must be an integer"));
+            };
+            if let Some(minimum) = schema["minimum"].as_i64()
+                && number < minimum
+            {
+                return Err(format!("`{key}` must be at least {minimum}"));
+            }
+            if let Some(maximum) = schema["maximum"].as_i64()
+                && number > maximum
+            {
+                return Err(format!("`{key}` must be at most {maximum}"));
+            }
+        }
+        Some("boolean") => {
+            if !value.is_boolean() {
+                return Err(format!("`{key}` must be true or false"));
+            }
+        }
+        _ => return Err(format!("`{key}` has an unsupported schema type")),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec() -> CommandSpec {
+        CommandSpec {
+            name: "demo.run".into(),
+            description: "Demo".into(),
+            params: json!({
+                "type": "object",
+                "properties": {
+                    "entry": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["text", "image"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                    "offset": { "type": "integer" },
+                    "all": { "type": "boolean" },
+                    "weird": { "type": "number" },
+                },
+                "required": ["entry"],
+                "x-positional": ["entry"],
+            }),
+        }
+    }
+
+    fn check(args: Value) -> Result<(), String> {
+        validate_args(&spec(), &args)
+    }
+
+    #[test]
+    fn valid_args_pass() {
+        assert_eq!(check(json!({ "entry": "1" })), Ok(()));
+        assert_eq!(
+            check(
+                json!({ "entry": "ж👋", "kind": "image", "limit": 5, "offset": -3, "all": false })
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn args_must_be_an_object() {
+        for args in [json!(null), json!([]), json!("x"), json!(1)] {
+            assert_eq!(
+                check(args.clone()),
+                Err("arguments must be a JSON object".into()),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_key_is_rejected() {
+        assert_eq!(
+            check(json!({ "entry": "1", "Limit": 5 })),
+            Err("unknown parameter `Limit`".into())
+        );
+    }
+
+    #[test]
+    fn missing_required_key_is_rejected() {
+        assert_eq!(
+            check(json!({ "limit": 5 })),
+            Err("missing required parameter `entry`".into())
+        );
+        assert_eq!(
+            check(json!({})),
+            Err("missing required parameter `entry`".into())
+        );
+    }
+
+    #[test]
+    fn wrong_types_are_rejected() {
+        for (args, message) in [
+            (json!({ "entry": 1 }), "`entry` must be a string"),
+            (json!({ "entry": null }), "`entry` must be a string"),
+            (
+                json!({ "entry": "1", "limit": "5" }),
+                "`limit` must be an integer",
+            ),
+            (
+                json!({ "entry": "1", "limit": 5.5 }),
+                "`limit` must be an integer",
+            ),
+            (
+                json!({ "entry": "1", "limit": 5.0 }),
+                "`limit` must be an integer",
+            ),
+            (
+                json!({ "entry": "1", "all": "true" }),
+                "`all` must be true or false",
+            ),
+            (
+                json!({ "entry": "1", "all": 1 }),
+                "`all` must be true or false",
+            ),
+        ] {
+            assert_eq!(check(args.clone()), Err(message.into()), "{args}");
+        }
+    }
+
+    #[test]
+    fn integer_beyond_i64_is_rejected() {
+        assert_eq!(
+            check(json!({ "entry": "1", "offset": u64::MAX })),
+            Err("`offset` must be an integer".into())
+        );
+    }
+
+    #[test]
+    fn integer_bounds_are_inclusive() {
+        let limit = |n: i64| check(json!({ "entry": "1", "limit": n }));
+        assert_eq!(limit(0), Err("`limit` must be at least 1".into()));
+        assert_eq!(limit(1), Ok(()));
+        assert_eq!(limit(500), Ok(()));
+        assert_eq!(limit(1000), Ok(()));
+        assert_eq!(limit(1001), Err("`limit` must be at most 1000".into()));
+        assert_eq!(limit(i64::MIN), Err("`limit` must be at least 1".into()));
+    }
+
+    #[test]
+    fn integer_without_bounds_accepts_extremes() {
+        for n in [i64::MIN, -1, 0, i64::MAX] {
+            assert_eq!(check(json!({ "entry": "1", "offset": n })), Ok(()), "{n}");
+        }
+    }
+
+    #[test]
+    fn enum_values_are_exact() {
+        let kind = |k: &str| check(json!({ "entry": "1", "kind": k }));
+        assert_eq!(kind("text"), Ok(()));
+        for bad in ["Text", "", "text ", "video"] {
+            assert_eq!(
+                kind(bad),
+                Err("`kind` must be one of: text, image".into()),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_schema_type_is_rejected_not_ignored() {
+        assert_eq!(
+            check(json!({ "entry": "1", "weird": 1.5 })),
+            Err("`weird` has an unsupported schema type".into())
+        );
+    }
+
+    #[test]
+    fn spec_without_params_accepts_only_empty_object() {
+        let spec = CommandSpec::without_params("demo.ping", "Ping");
+        assert_eq!(validate_args(&spec, &json!({})), Ok(()));
+        assert_eq!(
+            validate_args(&spec, &json!({ "x": 1 })),
+            Err("unknown parameter `x`".into())
+        );
+        assert!(spec.required().is_empty());
+        assert!(spec.positional().is_empty());
+    }
+
+    #[test]
+    fn spec_accessors_read_the_schema() {
+        let spec = spec();
+        assert_eq!(spec.required(), ["entry"]);
+        assert_eq!(spec.positional(), ["entry"]);
+        let mut keys: Vec<_> = spec.properties().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["all", "entry", "kind", "limit", "offset", "weird"]);
+    }
+
+    #[test]
+    fn error_codes_serialize_as_protocol_strings() {
+        for code in [
+            ErrorCode::UnknownFeature,
+            ErrorCode::FeatureNotRunning,
+            ErrorCode::UnknownCommand,
+            ErrorCode::InvalidArgs,
+            ErrorCode::Failed,
+            ErrorCode::Unavailable,
+        ] {
+            assert_eq!(serde_json::to_value(code).unwrap(), json!(code.as_str()));
+        }
+    }
+}

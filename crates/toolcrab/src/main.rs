@@ -1,0 +1,337 @@
+//! Toolcrab entry. Without arguments: starts GPUI as a menu-bar app (no Dock icon), loads
+//! settings, starts features and the IPC socket, and toggles a popover under the tray icon on
+//! left click. With arguments: a CLI client of the running app (no GPUI, no tray icon).
+
+mod cli;
+mod ipc;
+mod mcp;
+mod popover;
+mod settings;
+mod settings_window;
+mod theme;
+
+use futures::StreamExt;
+use futures::channel::mpsc;
+use futures::channel::mpsc::UnboundedSender;
+use gpui::{App, Entity, Global, QuitMode, WindowingRequest};
+use toolcrab_audio::ui::AudioModel;
+use toolcrab_audio::{AudioFeature, AudioHandle, AudioSettings, SortMode};
+use toolcrab_clipboard::ui::ClipboardModel;
+use toolcrab_clipboard::{ClipboardFeature, ClipboardHandle, ClipboardSettings};
+use toolcrab_core::{Command, Feature, Registry};
+
+use settings_window::SettingsPage;
+use toolcrab_platform::{
+    Hotkey, HotkeyRegistration, ScreenRect, TrayButton, TrayEvent, TrayMenuItem,
+};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "mcp") {
+        std::process::exit(mcp::run(&args[1..]));
+    }
+    if !args.is_empty() {
+        std::process::exit(cli::run(&args));
+    }
+    gpui_platform::application()
+        .with_assets(toolcrab_ui::Assets)
+        // On macOS "headless" means the Accessory policy: no Dock icon, windows still work. Set
+        // here, not in `run`, so the policy is applied before launch and the Dock icon never flashes.
+        .with_windowing(WindowingRequest::Headless)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            gpui_component::init(cx);
+            // After gpui-component, so the clipboard's key bindings win over the search field's.
+            toolcrab_clipboard::ui::init(cx);
+            toolcrab_audio::ui::init(cx);
+            popover::init(cx);
+            settings::init(cx);
+            // The socket goes first: it is how a second instance notices the first one, before
+            // it starts a second clipboard watcher. Commands are only handled once this
+            // callback returns, when the features below exist.
+            if let Err(error) = ipc::start(cx) {
+                eprintln!("toolcrab: {error:#}");
+                // Nothing is started yet, so a plain exit is clean and gives scripts a status.
+                std::process::exit(1);
+            }
+            start_features(cx);
+            if let Err(error) = start_tray(cx) {
+                eprintln!("toolcrab: {error:#}");
+                cx.quit();
+            }
+        });
+}
+
+/// All features, kept for the app's lifetime so a settings change can re-sync them.
+struct Features(Registry);
+
+impl Global for Features {}
+
+/// Every feature of the app, constructed but not started (constructing one is cheap), plus
+/// what their UI needs. The app registers these; `toolcrab mcp` reads their command specs.
+struct AppFeatures {
+    features: Vec<Box<dyn Feature>>,
+    clipboard: ClipboardHandle,
+    audio: AudioHandle,
+}
+
+fn all_features() -> AppFeatures {
+    let clipboard = ClipboardFeature::default();
+    let audio = AudioFeature::default();
+    AppFeatures {
+        clipboard: clipboard.clipboard_handle(),
+        audio: audio.audio_handle(),
+        features: vec![Box::new(clipboard), Box::new(audio)],
+    }
+}
+
+/// The clipboard history as a GPUI entity, for the popover section.
+struct ClipboardUi(Entity<ClipboardModel>);
+
+impl Global for ClipboardUi {}
+
+/// The app list of the audio feature as a GPUI entity, for the mixer section and settings.
+struct AudioUi(Entity<AudioModel>);
+
+impl Global for AudioUi {}
+
+/// Registers every feature, starts the enabled ones and stops them all when the app quits.
+fn start_features(cx: &mut App) {
+    let AppFeatures {
+        features,
+        clipboard,
+        audio,
+    } = all_features();
+    // Created before the first sync so the models also hear about the initial load.
+    let model = ClipboardModel::new(clipboard, cx);
+    let paste_on_select = clipboard_settings(cx).paste_on_select;
+    model.update(cx, |model, _| model.set_paste_on_select(paste_on_select));
+    cx.set_global(ClipboardUi(model));
+    let model = AudioModel::new(audio, cx);
+    let sort = audio_settings(cx).sort_mode();
+    model.update(cx, |model, cx| {
+        model.set_sort_mode(sort, cx);
+        model.set_on_sort_change(std::rc::Rc::new(save_sort_mode));
+    });
+    cx.set_global(AudioUi(model));
+    let mut registry = Registry::default();
+    for feature in features {
+        registry.register(feature);
+    }
+    let settings = settings::get(cx);
+    for error in registry.sync(&|id| settings.feature_enabled(id)) {
+        eprintln!("toolcrab: {error:#}");
+    }
+    cx.set_global(Features(registry));
+    cx.on_app_quit(|cx| {
+        cx.global_mut::<Features>().0.sync(&|_| false);
+        async {}
+    })
+    .detach();
+}
+
+/// Runs a command for the UI through the registry. Errors are printed; true on success.
+fn dispatch(command: Command, cx: &mut App) -> bool {
+    match cx.global_mut::<Features>().0.dispatch(command) {
+        Ok(_) => true,
+        Err(error) => {
+            eprintln!("toolcrab: {}", error.message);
+            false
+        }
+    }
+}
+
+/// Turns a feature on or off from the settings window: saves `[features]`, re-syncs the
+/// registry and redraws. A feature that fails to start is shown in an alert and saved as off.
+fn set_feature_enabled(id: &'static str, enabled: bool, cx: &mut App) {
+    settings::update(cx, |settings| {
+        settings.features.insert(id.to_string(), enabled);
+    });
+    let settings = settings::get(cx).clone();
+    let errors = cx
+        .global_mut::<Features>()
+        .0
+        .sync(&|feature| settings.feature_enabled(feature));
+    if let Some(error) = errors.into_iter().next() {
+        settings::update(cx, |settings| {
+            settings.features.insert(id.to_string(), false);
+        });
+        let detail = format!("{error:#}");
+        // The switch is changed inside the settings window's own event handling; the alert
+        // needs that window, so it waits until the handling is over.
+        cx.defer(move |cx| settings_window::show_error("Could not start the feature", &detail, cx));
+    }
+    cx.refresh_windows();
+}
+
+/// What happened on the tray icon or the hotkey.
+enum AppEvent {
+    Tray(TrayEvent),
+    Hotkey,
+}
+
+const MENU_SETTINGS: &str = "settings";
+const MENU_QUIT: &str = "quit";
+
+/// The tray icon's right-click menu.
+fn tray_menu() -> Vec<TrayMenuItem> {
+    vec![
+        TrayMenuItem::Action {
+            id: MENU_SETTINGS.into(),
+            title: "Settings…".into(),
+        },
+        TrayMenuItem::Separator,
+        TrayMenuItem::Action {
+            id: MENU_QUIT.into(),
+            title: "Quit Toolcrab".into(),
+        },
+    ]
+}
+
+/// Creates the tray icon (with its right-click menu), registers the clipboard hotkey and starts
+/// a foreground task that toggles the popover on a left click (last section shown) or a hotkey
+/// press (the clipboard section).
+fn start_tray(cx: &mut App) -> anyhow::Result<()> {
+    // The tray and hotkey callbacks run inside AppKit event handling, where GPUI's `cx` is not
+    // available, so they travel to a GPUI task through a channel.
+    let (sender, mut events) = mpsc::unbounded::<AppEvent>();
+    let tray_sender = sender.clone();
+    let tray = toolcrab_platform::create_tray(
+        tray_menu(),
+        Box::new(move |event| {
+            let _ = tray_sender.unbounded_send(AppEvent::Tray(event));
+        }),
+    )?;
+    let hotkey = register_clipboard_hotkey(cx, sender);
+
+    cx.spawn(async move |cx| {
+        let _hotkey = hotkey;
+        let mut popover = None;
+        while let Some(event) = events.next().await {
+            let (anchor, wanted) = match event {
+                AppEvent::Tray(TrayEvent::Click(click)) if click.button == TrayButton::Left => {
+                    (click.anchor, None)
+                }
+                AppEvent::Tray(TrayEvent::Click(_)) => continue,
+                AppEvent::Tray(TrayEvent::Menu(id)) => {
+                    cx.update(|cx| match id.as_str() {
+                        MENU_SETTINGS => settings_window::show(SettingsPage::General, cx),
+                        MENU_QUIT => cx.quit(),
+                        _ => {}
+                    });
+                    continue;
+                }
+                // With the icon hidden (full menu bar), a far-right anchor puts the popover at
+                // the right edge of the screen under the menu bar.
+                AppEvent::Hotkey => {
+                    let anchor = tray.anchor().unwrap_or(ScreenRect {
+                        x: f64::from(u32::MAX),
+                        y: 0.0,
+                        width: 0.0,
+                        height: 24.0,
+                    });
+                    (anchor, Some(popover::CLIPBOARD_SECTION))
+                }
+            };
+            cx.update(|cx| popover::toggle(&mut popover, anchor, wanted, cx));
+        }
+    })
+    .detach();
+    Ok(())
+}
+
+/// Saves `[clipboard] paste_on_select` (keeping the section's other keys) and tells the popover.
+fn set_paste_on_select(on: bool, cx: &mut App) {
+    settings::update(cx, |settings| {
+        settings.set_key("clipboard", "paste_on_select", on)
+    });
+    let model = cx.global::<ClipboardUi>().0.clone();
+    model.update(cx, |model, _| model.set_paste_on_select(on));
+}
+
+/// The `[audio]` section, or its defaults (with a message) when it is broken.
+fn audio_settings(cx: &App) -> AudioSettings {
+    settings::get(cx)
+        .section::<AudioSettings>("audio")
+        .unwrap_or_else(|error| {
+            let message = format!("{error:#}")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            eprintln!("toolcrab: {message}; using audio defaults");
+            AudioSettings::default()
+        })
+}
+
+/// Saves `[audio] sort` (keeping the section's other keys).
+fn save_sort_mode(mode: SortMode, cx: &mut App) {
+    settings::update(cx, |settings| {
+        settings.set_key("audio", "sort", mode.as_config())
+    });
+}
+
+/// Sets the sort mode from the settings window: saves it and re-sorts an open mixer.
+fn set_sort_mode(mode: SortMode, cx: &mut App) {
+    save_sort_mode(mode, cx);
+    let model = cx.global::<AudioUi>().0.clone();
+    model.update(cx, |model, cx| model.set_sort_mode(mode, cx));
+}
+
+/// The `[clipboard]` section, or its defaults (with a message) when it is broken.
+fn clipboard_settings(cx: &App) -> ClipboardSettings {
+    settings::get(cx)
+        .section::<ClipboardSettings>("clipboard")
+        .unwrap_or_else(|error| {
+            // TOML errors span several lines; keep the message on one.
+            let message = format!("{error:#}")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            eprintln!("toolcrab: {message}; using clipboard defaults");
+            ClipboardSettings::default()
+        })
+}
+
+/// Registers `[clipboard] hotkey`. An empty value means no hotkey; a bad or taken one is
+/// reported in one line and the app runs without it.
+fn register_clipboard_hotkey(
+    cx: &App,
+    sender: UnboundedSender<AppEvent>,
+) -> Option<Box<dyn HotkeyRegistration>> {
+    let text = clipboard_settings(cx).hotkey;
+    let hotkey = match Hotkey::parse(&text) {
+        Ok(Some(hotkey)) => hotkey,
+        Ok(None) => return None,
+        Err(problem) => {
+            eprintln!("toolcrab: no clipboard hotkey: {problem}");
+            return None;
+        }
+    };
+    let on_press = Box::new(move || {
+        let _ = sender.unbounded_send(AppEvent::Hotkey);
+    });
+    match toolcrab_platform::register_hotkey(hotkey, on_press) {
+        Ok(registration) => Some(registration),
+        Err(error) => {
+            eprintln!("toolcrab: no clipboard hotkey `{text}`: {error:#}");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_menu_has_settings_separator_quit() {
+        let menu = tray_menu();
+        assert_eq!(
+            toolcrab_platform::menu_choice(&menu, 0),
+            Some(MENU_SETTINGS)
+        );
+        assert_eq!(menu[1], TrayMenuItem::Separator);
+        assert_eq!(toolcrab_platform::menu_choice(&menu, 2), Some(MENU_QUIT));
+        assert_eq!(menu.len(), 3);
+    }
+}

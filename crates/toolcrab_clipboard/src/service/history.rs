@@ -1,0 +1,602 @@
+//! The clipboard history list: newest first, duplicates merged, a limit on unpinned entries.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// How many unpinned entries are kept. Pinned entries do not count.
+pub const MAX_UNPINNED: usize = 50;
+
+/// One remembered copy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: String,
+    pub kind: EntryKind,
+    /// Unix time in seconds of the latest copy of this content.
+    pub created_at: u64,
+    /// Pinned entries are never dropped by the limit.
+    pub pinned: bool,
+    /// Bundle id of the app the copy came from, when known.
+    pub source_app: Option<String>,
+}
+
+/// What was copied.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum EntryKind {
+    Text {
+        text: String,
+    },
+    /// Text that is exactly one http(s) URL.
+    Link {
+        url: String,
+    },
+    /// PNG stored as `images/<file>`; `sha256` detects duplicates. Size is `None` when the
+    /// PNG header could not be read.
+    Image {
+        file: String,
+        sha256: String,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    Files {
+        paths: Vec<PathBuf>,
+    },
+}
+
+impl EntryKind {
+    /// True when both describe the same copied content (text compared without surrounding
+    /// whitespace, images by hash, files by the exact path list).
+    fn same_content(&self, other: &EntryKind) -> bool {
+        use EntryKind::*;
+        match (self, other) {
+            (Text { text: a } | Link { url: a }, Text { text: b } | Link { url: b }) => {
+                a.trim() == b.trim()
+            }
+            (Image { sha256: a, .. }, Image { sha256: b, .. }) => a == b,
+            (Files { paths: a }, Files { paths: b }) => a == b,
+            _ => false,
+        }
+    }
+
+    /// The image file name, for kinds that own one.
+    pub fn image_file(&self) -> Option<&str> {
+        match self {
+            EntryKind::Image { file, .. } => Some(file),
+            _ => None,
+        }
+    }
+}
+
+/// The history. Kept internally in copy order (newest first) and shown pinned-first, so an
+/// unpinned entry returns to its copy-order place.
+#[derive(Debug, Default)]
+pub struct History {
+    entries: Vec<Entry>,
+}
+
+impl History {
+    /// A history with these entries in copy order, newest first (as saved on disk).
+    pub fn from_entries(entries: Vec<Entry>) -> Self {
+        Self { entries }
+    }
+
+    /// The entries as shown: pinned first, then the rest; each group newest first.
+    pub fn entries(&self) -> Vec<Entry> {
+        let (pinned, unpinned): (Vec<&Entry>, Vec<&Entry>) =
+            self.entries.iter().partition(|entry| entry.pinned);
+        pinned.into_iter().chain(unpinned).cloned().collect()
+    }
+
+    /// The entries in copy order, newest first: what is saved.
+    pub fn in_copy_order(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// Puts `entry` on top of its group. If the same content is already present, that entry
+    /// moves up instead, keeping its id, pin and stored data; its time is updated, and its
+    /// source app too when the new copy names one. Then drops the oldest unpinned entries
+    /// beyond `MAX_UNPINNED`.
+    ///
+    /// Returns the image file names no entry refers to any more, for the caller to delete.
+    pub fn add(&mut self, entry: Entry) -> Vec<String> {
+        let mut orphans = Vec::new();
+        let existing = self
+            .entries
+            .iter()
+            .position(|old| old.kind.same_content(&entry.kind));
+        match existing {
+            Some(index) => {
+                let mut old = self.entries.remove(index);
+                if let Some(file) = entry.kind.image_file()
+                    && old.kind.image_file() != Some(file)
+                {
+                    orphans.push(file.to_string());
+                }
+                old.created_at = entry.created_at;
+                if entry.source_app.is_some() {
+                    old.source_app = entry.source_app;
+                }
+                self.entries.insert(0, old);
+            }
+            None => self.entries.insert(0, entry),
+        }
+        orphans.extend(self.trim());
+        orphans
+    }
+
+    /// Pins or unpins the entry with `id`; `None` when there is no such entry. Unpinning can
+    /// push the oldest unpinned entry over the limit; its image is returned as orphan.
+    pub fn set_pinned(&mut self, id: &str, pinned: bool) -> Option<Vec<String>> {
+        let entry = self.entries.iter_mut().find(|entry| entry.id == id)?;
+        entry.pinned = pinned;
+        Some(self.trim())
+    }
+
+    /// Removes the entry with `id`. Returns its image file (if any) as orphan, or `None` when
+    /// there is no such entry.
+    pub fn delete(&mut self, id: &str) -> Option<Vec<String>> {
+        let index = self.entries.iter().position(|entry| entry.id == id)?;
+        let removed = self.entries.remove(index);
+        Some(
+            removed
+                .kind
+                .image_file()
+                .map(str::to_string)
+                .into_iter()
+                .collect(),
+        )
+    }
+
+    /// Removes every unpinned entry, or every entry when `all`. Returns how many were removed
+    /// and the image files they owned.
+    pub fn clear(&mut self, all: bool) -> (usize, Vec<String>) {
+        let mut orphans = Vec::new();
+        let before = self.entries.len();
+        self.entries.retain(|entry| {
+            let keep = entry.pinned && !all;
+            if !keep && let Some(file) = entry.kind.image_file() {
+                orphans.push(file.to_string());
+            }
+            keep
+        });
+        (before - self.entries.len(), orphans)
+    }
+
+    /// Drops unpinned entries beyond the limit (oldest first) and returns their images.
+    fn trim(&mut self) -> Vec<String> {
+        let mut orphans = Vec::new();
+        let mut unpinned = 0;
+        self.entries.retain(|entry| {
+            if entry.pinned {
+                return true;
+            }
+            unpinned += 1;
+            if unpinned <= MAX_UNPINNED {
+                return true;
+            }
+            if let Some(file) = entry.kind.image_file() {
+                orphans.push(file.to_string());
+            }
+            false
+        });
+        orphans
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn text(id: &str, text: &str) -> Entry {
+        Entry {
+            id: id.to_string(),
+            kind: EntryKind::Text {
+                text: text.to_string(),
+            },
+            created_at: 100,
+            pinned: false,
+            source_app: None,
+        }
+    }
+
+    fn pinned(mut entry: Entry) -> Entry {
+        entry.pinned = true;
+        entry
+    }
+
+    pub(crate) fn image(id: &str, sha256: &str) -> Entry {
+        Entry {
+            id: id.to_string(),
+            kind: EntryKind::Image {
+                file: format!("{id}.png"),
+                sha256: sha256.to_string(),
+                width: Some(1),
+                height: Some(1),
+            },
+            created_at: 100,
+            pinned: false,
+            source_app: None,
+        }
+    }
+
+    fn files(id: &str, paths: &[&str]) -> Entry {
+        Entry {
+            id: id.to_string(),
+            kind: EntryKind::Files {
+                paths: paths.iter().map(PathBuf::from).collect(),
+            },
+            created_at: 100,
+            pinned: false,
+            source_app: None,
+        }
+    }
+
+    fn ids(history: &History) -> Vec<String> {
+        history.entries().into_iter().map(|e| e.id).collect()
+    }
+
+    fn has(ids: &[String], id: &str) -> bool {
+        ids.iter().any(|candidate| candidate == id)
+    }
+
+    /// History holding unpinned text entries `e0` (newest) .. `e{n-1}` (oldest).
+    fn history_of(n: usize) -> History {
+        History::from_entries(
+            (0..n)
+                .map(|i| text(&format!("e{i}"), &format!("t{i}")))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn add_to_empty_history() {
+        let mut history = History::default();
+        assert!(history.add(text("a", "hello")).is_empty());
+        assert_eq!(history.entries(), [text("a", "hello")]);
+    }
+
+    #[test]
+    fn new_entries_go_on_top() {
+        let mut history = History::default();
+        history.add(text("a", "1"));
+        history.add(text("b", "2"));
+        history.add(text("c", "3"));
+        assert_eq!(ids(&history), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn duplicate_from_the_middle_moves_to_top_keeping_id_and_original_text() {
+        let mut history = history_of(5);
+        let mut again = text("new-id", "  t2\n");
+        again.created_at = 999;
+        again.source_app = Some("com.apple.TextEdit".into());
+        history.add(again);
+        assert_eq!(ids(&history), ["e2", "e0", "e1", "e3", "e4"]);
+        let top = &history.entries()[0];
+        assert_eq!(top.kind, EntryKind::Text { text: "t2".into() });
+        assert_eq!(top.created_at, 999);
+        assert_eq!(top.source_app.as_deref(), Some("com.apple.TextEdit"));
+    }
+
+    #[test]
+    fn duplicate_of_top_entry_keeps_order() {
+        let mut history = history_of(3);
+        history.add(text("x", "t0"));
+        assert_eq!(ids(&history), ["e0", "e1", "e2"]);
+    }
+
+    #[test]
+    fn duplicate_of_last_entry_moves_to_top() {
+        let mut history = history_of(3);
+        history.add(text("x", "t2"));
+        assert_eq!(ids(&history), ["e2", "e0", "e1"]);
+    }
+
+    #[test]
+    fn texts_differing_inside_are_not_duplicates() {
+        let mut history = History::default();
+        history.add(text("a", "hello world"));
+        history.add(text("b", "hello  world"));
+        history.add(text("c", "Hello world"));
+        assert_eq!(ids(&history), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn text_and_link_with_same_content_are_duplicates() {
+        let mut history = History::default();
+        history.add(Entry {
+            kind: EntryKind::Link {
+                url: "https://a.b".into(),
+            },
+            ..text("link", "")
+        });
+        history.add(text("t", " https://a.b "));
+        assert_eq!(ids(&history), ["link"]);
+    }
+
+    #[test]
+    fn duplicate_of_pinned_entry_stays_pinned() {
+        let mut history = History::from_entries(vec![text("a", "1"), pinned(text("p", "2"))]);
+        history.add(text("x", "2"));
+        assert_eq!(ids(&history), ["p", "a"]);
+        assert!(history.entries()[0].pinned);
+        assert!(!history.entries()[1].pinned);
+    }
+
+    #[test]
+    fn duplicate_image_moves_to_top_and_new_file_is_orphan() {
+        let mut history = History::from_entries(vec![image("a", "h1"), image("b", "h2")]);
+        let orphans = history.add(image("c", "h2"));
+        assert_eq!(ids(&history), ["b", "a"]);
+        assert_eq!(history.entries()[0].kind.image_file(), Some("b.png"));
+        assert_eq!(orphans, ["c.png"]);
+    }
+
+    #[test]
+    fn images_with_different_hash_are_kept_apart() {
+        let mut history = History::from_entries(vec![image("a", "h1")]);
+        assert!(history.add(image("b", "h2")).is_empty());
+        assert_eq!(ids(&history), ["b", "a"]);
+    }
+
+    #[test]
+    fn same_files_are_duplicates_but_other_order_or_subset_is_not() {
+        let mut history = History::from_entries(vec![files("ab", &["/a", "/b"])]);
+        history.add(files("ba", &["/b", "/a"]));
+        history.add(files("a", &["/a"]));
+        history.add(files("ab2", &["/a", "/b"]));
+        assert_eq!(ids(&history), ["ab", "a", "ba"]);
+    }
+
+    #[test]
+    fn different_kinds_are_never_duplicates() {
+        let mut history = History::default();
+        history.add(text("t", "/a"));
+        history.add(files("f", &["/a"]));
+        assert_eq!(ids(&history), ["f", "t"]);
+    }
+
+    #[test]
+    fn limit_keeps_exactly_max_unpinned() {
+        let mut history = history_of(MAX_UNPINNED - 1);
+        assert!(history.add(text("new", "new")).is_empty());
+        assert_eq!(history.entries().len(), MAX_UNPINNED);
+        assert_eq!(
+            history.entries().last().unwrap().id,
+            format!("e{}", MAX_UNPINNED - 2)
+        );
+    }
+
+    #[test]
+    fn one_over_the_limit_drops_the_oldest_unpinned() {
+        let mut history = history_of(MAX_UNPINNED);
+        history.add(text("new", "new"));
+        assert_eq!(history.entries().len(), MAX_UNPINNED);
+        assert_eq!(history.entries()[0].id, "new");
+        assert_eq!(
+            history.entries().last().unwrap().id,
+            format!("e{}", MAX_UNPINNED - 2)
+        );
+        assert!(!has(&ids(&history), &format!("e{}", MAX_UNPINNED - 1)));
+    }
+
+    #[test]
+    fn duplicate_at_the_limit_drops_nothing() {
+        let mut history = history_of(MAX_UNPINNED);
+        history.add(text("x", &format!("t{}", MAX_UNPINNED - 1)));
+        assert_eq!(history.entries().len(), MAX_UNPINNED);
+        assert_eq!(history.entries()[0].id, format!("e{}", MAX_UNPINNED - 1));
+    }
+
+    #[test]
+    fn pinned_entries_do_not_count_are_never_dropped_and_come_first() {
+        // Pinned entries spread through a full history: newest, middle, oldest.
+        let mut entries: Vec<Entry> = (0..MAX_UNPINNED)
+            .map(|i| text(&format!("e{i}"), &format!("t{i}")))
+            .collect();
+        entries.insert(0, pinned(text("p-top", "pt")));
+        entries.insert(25, pinned(text("p-mid", "pm")));
+        entries.push(pinned(text("p-end", "pe")));
+        let mut history = History::from_entries(entries);
+        assert_eq!(&ids(&history)[..4], ["p-top", "p-mid", "p-end", "e0"]);
+
+        history.add(text("new1", "n1"));
+        history.add(text("new2", "n2"));
+
+        let ids = ids(&history);
+        assert_eq!(ids.len(), MAX_UNPINNED + 3);
+        assert_eq!(&ids[..5], ["p-top", "p-mid", "p-end", "new2", "new1"]);
+        // The two oldest unpinned ones went: e49 and e48; e47 is now last.
+        assert_eq!(ids.last().map(String::as_str), Some("e47"));
+        assert!(!has(&ids, "e49") && !has(&ids, "e48"));
+    }
+
+    #[test]
+    fn interleaved_pin_add_unpin_keeps_pinned_first_newest_first() {
+        let mut history = History::default();
+        for (id, text_) in [("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")] {
+            history.add(text(id, text_));
+        }
+        assert_eq!(ids(&history), ["d", "c", "b", "a"]);
+        history.set_pinned("b", true);
+        assert_eq!(ids(&history), ["b", "d", "c", "a"]);
+        history.set_pinned("a", true);
+        // Both pinned keep their recency order: b is newer than a.
+        assert_eq!(ids(&history), ["b", "a", "d", "c"]);
+        history.add(text("e", "5"));
+        assert_eq!(ids(&history), ["b", "a", "e", "d", "c"]);
+        history.add(text("x", "1")); // copy of pinned `a` again: newest pinned
+        assert_eq!(ids(&history), ["a", "b", "e", "d", "c"]);
+        history.set_pinned("a", false);
+        // Unpinned `a` is the newest copy, so it heads the unpinned group.
+        assert_eq!(ids(&history), ["b", "a", "e", "d", "c"]);
+        history.set_pinned("b", false);
+        // No pinned entries left: plain copy order, b was copied before c, d and e.
+        assert_eq!(ids(&history), ["a", "e", "d", "c", "b"]);
+    }
+
+    #[test]
+    fn unpinned_entry_returns_to_its_place_in_copy_order() {
+        let mut history = History::from_entries(vec![
+            text("n1", "newest"),
+            pinned(text("p", "middle")),
+            text("n2", "oldest"),
+        ]);
+        assert_eq!(ids(&history), ["p", "n1", "n2"]);
+        history.set_pinned("p", false);
+        assert_eq!(ids(&history), ["n1", "p", "n2"]);
+        assert_eq!(
+            history
+                .in_copy_order()
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            ["n1", "p", "n2"]
+        );
+    }
+
+    #[test]
+    fn set_pinned_unknown_id_is_none_and_changes_nothing() {
+        let mut history = history_of(3);
+        assert_eq!(history.set_pinned("nope", true), None);
+        assert_eq!(ids(&history), ["e0", "e1", "e2"]);
+    }
+
+    #[test]
+    fn pinning_at_the_limit_frees_a_slot_unpinning_drops_the_oldest() {
+        let mut history = history_of(MAX_UNPINNED);
+        assert_eq!(history.set_pinned("e10", true), Some(vec![]));
+        history.add(text("new", "new"));
+        assert_eq!(
+            history.entries().len(),
+            MAX_UNPINNED + 1,
+            "e10 no longer counts"
+        );
+        assert!(has(&ids(&history), "e49"));
+        // Unpinning e10 makes 51 unpinned: the oldest (e49) goes.
+        assert_eq!(history.set_pinned("e10", false), Some(vec![]));
+        assert_eq!(history.entries().len(), MAX_UNPINNED);
+        assert!(!has(&ids(&history), "e49"));
+    }
+
+    #[test]
+    fn unpinning_over_the_limit_returns_the_dropped_image() {
+        let mut entries: Vec<Entry> = vec![pinned(text("p", "pinned"))];
+        entries.extend((0..MAX_UNPINNED - 1).map(|i| text(&format!("e{i}"), &format!("t{i}"))));
+        entries.push(image("old-img", "h"));
+        let mut history = History::from_entries(entries);
+        assert_eq!(
+            history.set_pinned("p", false),
+            Some(vec!["old-img.png".to_string()])
+        );
+    }
+
+    #[test]
+    fn delete_from_the_middle_keeps_the_rest_in_order() {
+        let mut history = history_of(5);
+        assert_eq!(history.delete("e2"), Some(vec![]));
+        assert_eq!(ids(&history), ["e0", "e1", "e3", "e4"]);
+    }
+
+    #[test]
+    fn delete_the_last_remaining_entry() {
+        let mut history = history_of(1);
+        assert_eq!(history.delete("e0"), Some(vec![]));
+        assert!(history.entries().is_empty());
+        assert_eq!(history.delete("e0"), None);
+    }
+
+    #[test]
+    fn delete_pinned_and_image_entries() {
+        let mut history = History::from_entries(vec![pinned(image("img", "h")), text("t", "x")]);
+        assert_eq!(history.delete("img"), Some(vec!["img.png".to_string()]));
+        assert_eq!(ids(&history), ["t"]);
+    }
+
+    #[test]
+    fn delete_unknown_id_is_none() {
+        let mut history = history_of(2);
+        assert_eq!(history.delete("nope"), None);
+        assert_eq!(history.delete(""), None);
+        assert_eq!(ids(&history), ["e0", "e1"]);
+    }
+
+    #[test]
+    fn clear_removes_unpinned_only_and_reports_their_images() {
+        let mut history = History::from_entries(vec![
+            pinned(text("p", "keep")),
+            pinned(image("pi", "h1")),
+            image("i", "h2"),
+            text("t", "x"),
+        ]);
+        assert_eq!(history.clear(false), (2, vec!["i.png".to_string()]));
+        assert_eq!(ids(&history), ["p", "pi"]);
+    }
+
+    #[test]
+    fn clear_all_removes_pinned_too() {
+        let mut history = History::from_entries(vec![
+            pinned(image("pi", "h1")),
+            image("i", "h2"),
+            text("t", "x"),
+        ]);
+        assert_eq!(
+            history.clear(true),
+            (3, vec!["pi.png".to_string(), "i.png".to_string()])
+        );
+        assert!(history.entries().is_empty());
+    }
+
+    #[test]
+    fn clear_on_empty_or_all_pinned_history_removes_nothing() {
+        assert_eq!(History::default().clear(false), (0, vec![]));
+        assert_eq!(History::default().clear(true), (0, vec![]));
+        let mut history = History::from_entries(vec![pinned(text("p", "x"))]);
+        assert_eq!(history.clear(false), (0, vec![]));
+        assert_eq!(ids(&history), ["p"]);
+    }
+
+    #[test]
+    fn duplicate_without_source_app_keeps_the_old_one() {
+        let mut first = text("a", "same");
+        first.source_app = Some("com.apple.Notes".into());
+        let mut history = History::from_entries(vec![first]);
+        history.add(text("b", "same"));
+        assert_eq!(
+            history.entries()[0].source_app.as_deref(),
+            Some("com.apple.Notes")
+        );
+        let mut again = text("c", "same");
+        again.source_app = Some("com.apple.Safari".into());
+        history.add(again);
+        assert_eq!(
+            history.entries()[0].source_app.as_deref(),
+            Some("com.apple.Safari")
+        );
+    }
+
+    #[test]
+    fn many_pinned_entries_beyond_the_limit_are_all_kept() {
+        let mut history = History::from_entries(
+            (0..MAX_UNPINNED + 5)
+                .map(|i| pinned(text(&format!("p{i}"), &format!("t{i}"))))
+                .collect(),
+        );
+        history.add(text("new", "new"));
+        assert_eq!(history.entries().len(), MAX_UNPINNED + 6);
+    }
+
+    #[test]
+    fn dropped_image_entry_is_reported_as_orphan() {
+        let mut entries = vec![image("img-new", "h-new")];
+        entries.extend((1..MAX_UNPINNED - 1).map(|i| text(&format!("e{i}"), &format!("t{i}"))));
+        entries.push(image("img-old", "h-old"));
+        let mut history = History::from_entries(entries);
+        assert_eq!(history.entries().len(), MAX_UNPINNED);
+
+        let orphans = history.add(text("new", "new"));
+        assert_eq!(orphans, ["img-old.png"]);
+        assert_eq!(history.entries()[1].id, "img-new");
+    }
+}

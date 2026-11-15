@@ -1,0 +1,326 @@
+//! A volume tap or a passive meter tap for one app, built from Core Audio parts (macOS 14.4+):
+//!
+//! 1. a private process tap on the app's processes. A volume tap is "muted when tapped", so
+//!    the app is heard only through us; a meter tap is "unmuted", so the app sounds as before;
+//! 2. a private aggregate device: the current default output (it gives the clock) plus that
+//!    tap as input;
+//! 3. an IO block on the aggregate device. A volume tap copies the tap's samples × gain to the
+//!    output; a meter tap only measures the peak and writes silence.
+//!
+//! The IO block runs on the audio server's realtime thread: it reads the gain and writes the
+//! levels through atomics only (`TapMeter`), and never allocates or locks. Teardown runs in
+//! `Drop` on the caller's thread, in order: stop the device, destroy the IO proc, the aggregate
+//! device, then the tap. If Toolcrab crashes, the audio server drops the private tap and
+//! device with the process, and the app is heard normally again.
+
+use std::ptr::NonNull;
+use std::sync::Arc;
+use std::time::Instant;
+
+use block2::RcBlock;
+use objc2::AnyThread;
+use objc2::rc::{Retained, autoreleasepool};
+use objc2_core_audio::{
+    AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID,
+    AudioDeviceStart, AudioDeviceStop, AudioHardwareCreateAggregateDevice,
+    AudioHardwareCreateProcessTap, AudioHardwareDestroyAggregateDevice,
+    AudioHardwareDestroyProcessTap, AudioObjectID, CATapDescription, CATapMuteBehavior,
+    kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceMainSubDeviceKey,
+    kAudioAggregateDeviceNameKey, kAudioAggregateDeviceSubDeviceListKey,
+    kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
+    kAudioAggregateDeviceUIDKey, kAudioSubDeviceUIDKey, kAudioSubTapDriftCompensationKey,
+    kAudioSubTapUIDKey,
+};
+use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp};
+use objc2_core_foundation::CFDictionary;
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString};
+
+use super::audio::{default_output, process_object};
+use crate::audio::{TapError, TapMeter, VolumeTap, peak_of, process_buffer};
+
+/// The Core Audio objects of one tap. `Drop` releases whatever was created, in reverse order.
+struct MacVolumeTap {
+    tap: AudioObjectID,
+    aggregate: AudioObjectID,
+    io_proc: AudioDeviceIOProcID,
+    started: bool,
+    meter: Arc<TapMeter>,
+}
+
+impl VolumeTap for MacVolumeTap {
+    fn meter(&self) -> Arc<TapMeter> {
+        self.meter.clone()
+    }
+}
+
+impl Drop for MacVolumeTap {
+    fn drop(&mut self) {
+        // SAFETY: each id was returned by the matching create call and is released once; calls
+        // for parts that were never created are skipped.
+        unsafe {
+            if self.started {
+                AudioDeviceStop(self.aggregate, self.io_proc);
+            }
+            if self.io_proc.is_some() {
+                AudioDeviceDestroyIOProcID(self.aggregate, self.io_proc);
+            }
+            if self.aggregate != 0 {
+                AudioHardwareDestroyAggregateDevice(self.aggregate);
+            }
+            if self.tap != 0 {
+                AudioHardwareDestroyProcessTap(self.tap);
+            }
+        }
+    }
+}
+
+/// What a tap is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Volume,
+    Meter,
+}
+
+fn refused(step: &'static str, status: i32) -> TapError {
+    TapError::Refused { step, status }
+}
+
+pub(crate) fn start(pids: &[i32], gain: f32, kind: Kind) -> Result<Box<dyn VolumeTap>, TapError> {
+    autoreleasepool(|_| {
+        let objects: Vec<AudioObjectID> =
+            pids.iter().filter_map(|&pid| process_object(pid)).collect();
+        if objects.is_empty() {
+            return Err(TapError::ProcessesGone);
+        }
+        let (_, output_uid) = default_output().ok_or(TapError::NoOutputDevice)?;
+        let mut parts = MacVolumeTap {
+            tap: 0,
+            aggregate: 0,
+            io_proc: None,
+            started: false,
+            meter: Arc::new(TapMeter::new(gain)),
+        };
+
+        let numbers: Vec<Retained<NSNumber>> = objects
+            .iter()
+            .map(|&object| NSNumber::numberWithUnsignedInt(object))
+            .collect();
+        let processes = NSArray::from_retained_slice(&numbers);
+        // SAFETY: a freshly allocated description initialised with an array of NSNumbers that
+        // hold process object ids, as the initialiser requires.
+        let description = unsafe {
+            CATapDescription::initStereoMixdownOfProcesses(CATapDescription::alloc(), &processes)
+        };
+        // SAFETY: plain property setters and getters on the description we own.
+        let tap_uid = unsafe {
+            description.setPrivate(true);
+            description.setMuteBehavior(match kind {
+                Kind::Volume => CATapMuteBehavior::MutedWhenTapped,
+                Kind::Meter => CATapMuteBehavior::Unmuted,
+            });
+            description.UUID().UUIDString()
+        };
+        // SAFETY: a valid description and a writable id.
+        let status = unsafe { AudioHardwareCreateProcessTap(Some(&description), &mut parts.tap) };
+        if status != 0 {
+            return Err(refused("create the tap", status));
+        }
+
+        let aggregate = aggregate_description(&tap_uid, &output_uid, kind);
+        // SAFETY: NSDictionary is toll-free bridged to CFDictionary, so the pointer cast is the
+        // documented way to pass it; the dictionary outlives the call.
+        let status = unsafe {
+            let dictionary = &*(Retained::as_ptr(&aggregate) as *const CFDictionary);
+            AudioHardwareCreateAggregateDevice(dictionary, NonNull::from(&mut parts.aggregate))
+        };
+        if status != 0 {
+            return Err(refused("create the aggregate device", status));
+        }
+
+        let meter = parts.meter.clone();
+        let block = RcBlock::new(
+            move |_now: NonNull<AudioTimeStamp>,
+                  input: NonNull<AudioBufferList>,
+                  _input_time: NonNull<AudioTimeStamp>,
+                  output: NonNull<AudioBufferList>,
+                  _output_time: NonNull<AudioTimeStamp>| {
+                // SAFETY: the audio server passes valid buffer lists for the duration of the call.
+                unsafe {
+                    match kind {
+                        Kind::Volume => copy_with_gain(input, output, &meter),
+                        Kind::Meter => measure(input, output, &meter),
+                    }
+                };
+            },
+        );
+        // SAFETY: valid out-pointer and device; the audio server copies the block, so ours can be
+        // dropped at the end of this function.
+        let status = unsafe {
+            AudioDeviceCreateIOProcIDWithBlock(
+                NonNull::from(&mut parts.io_proc),
+                parts.aggregate,
+                None,
+                RcBlock::as_ptr(&block),
+            )
+        };
+        if status != 0 || parts.io_proc.is_none() {
+            return Err(refused("create the IO proc", status));
+        }
+        // SAFETY: the device and IO proc were created above.
+        let status = unsafe { AudioDeviceStart(parts.aggregate, parts.io_proc) };
+        if status != 0 {
+            return Err(refused("start the audio device", status));
+        }
+        parts.started = true;
+        Ok(Box::new(parts) as Box<dyn VolumeTap>)
+    })
+}
+
+/// The settings of the private aggregate device: the default output as main device and the
+/// tap as input, with drift compensation (the tap and the device run on different clocks).
+fn aggregate_description(
+    tap_uid: &NSString,
+    output_uid: &str,
+    kind: Kind,
+) -> Retained<NSDictionary<NSString, NSObject>> {
+    let key =
+        |key: &std::ffi::CStr| NSString::from_str(key.to_str().expect("Core Audio keys are ASCII"));
+    let text = |value: &str| NSString::from_str(value).into_super();
+    let flag = |value: bool| NSNumber::numberWithBool(value).into_super().into_super();
+    let entry = |pairs: &[(&std::ffi::CStr, Retained<NSObject>)]| {
+        let keys: Vec<Retained<NSString>> = pairs.iter().map(|(name, _)| key(name)).collect();
+        let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+        let values: Vec<Retained<NSObject>> =
+            pairs.iter().map(|(_, value)| value.clone()).collect();
+        NSDictionary::from_retained_objects(&key_refs, &values)
+    };
+
+    let output = entry(&[(kAudioSubDeviceUIDKey, text(output_uid))]);
+    let tap = entry(&[
+        (
+            kAudioSubTapUIDKey,
+            NSString::from_str(&tap_uid.to_string()).into_super(),
+        ),
+        (kAudioSubTapDriftCompensationKey, flag(true)),
+    ]);
+    let unique = format!("org.toolcrab.Toolcrab.tap.{}", tap_uid);
+    entry(&[
+        (kAudioAggregateDeviceUIDKey, text(&unique)),
+        (
+            kAudioAggregateDeviceNameKey,
+            text(match kind {
+                Kind::Volume => "Toolcrab volume",
+                Kind::Meter => "Toolcrab meter",
+            }),
+        ),
+        (kAudioAggregateDeviceIsPrivateKey, flag(true)),
+        (kAudioAggregateDeviceMainSubDeviceKey, text(output_uid)),
+        (
+            kAudioAggregateDeviceSubDeviceListKey,
+            NSArray::from_retained_slice(&[output]).into_super(),
+        ),
+        (
+            kAudioAggregateDeviceTapListKey,
+            NSArray::from_retained_slice(&[tap]).into_super(),
+        ),
+        (kAudioAggregateDeviceTapAutoStartKey, flag(true)),
+    ])
+}
+
+/// Copies each input buffer to the output buffer at the same position (the tap gives one
+/// stereo stream; the speakers take one). Samples are 32-bit floats, the format the audio
+/// server uses for IO procs.
+///
+/// # Safety
+/// Both lists must be valid `AudioBufferList`s whose buffers hold `mDataByteSize` bytes.
+unsafe fn copy_with_gain(
+    input: NonNull<AudioBufferList>,
+    output: NonNull<AudioBufferList>,
+    meter: &TapMeter,
+) {
+    let gain = meter.gain();
+    let (mut peak_in, mut peak_out) = (0.0f32, 0.0f32);
+    // SAFETY: the caller guarantees valid lists; `buffers` reads exactly `mNumberBuffers` entries.
+    let (inputs, outputs) = unsafe { (buffers(input), buffers(output)) };
+    for (index, target) in outputs.iter().enumerate() {
+        // SAFETY: each buffer's data holds `mDataByteSize` bytes of f32 samples.
+        let out = unsafe { samples_mut(target) };
+        let source = inputs
+            .get(index)
+            .map(|buffer| unsafe { samples(buffer) })
+            .unwrap_or(&[]);
+        let (buffer_in, buffer_out) = process_buffer(source, out, gain);
+        peak_in = peak_in.max(buffer_in);
+        peak_out = peak_out.max(buffer_out);
+    }
+    meter.record(peak_in, peak_out, Instant::now());
+}
+
+/// Measures the input peak and writes silence to the output (a meter tap plays nothing; the
+/// app is heard directly).
+///
+/// # Safety
+/// Both lists must be valid `AudioBufferList`s whose buffers hold `mDataByteSize` bytes.
+unsafe fn measure(
+    input: NonNull<AudioBufferList>,
+    output: NonNull<AudioBufferList>,
+    meter: &TapMeter,
+) {
+    // SAFETY: the caller guarantees valid lists; `buffers` reads exactly `mNumberBuffers` entries.
+    let (inputs, outputs) = unsafe { (buffers(input), buffers(output)) };
+    let mut peak = 0.0f32;
+    for buffer in inputs {
+        // SAFETY: each buffer's data holds `mDataByteSize` bytes of f32 samples.
+        peak = peak.max(peak_of(unsafe { samples(buffer) }));
+    }
+    for buffer in outputs {
+        // SAFETY: as above, writable.
+        unsafe { samples_mut(buffer) }.fill(0.0);
+    }
+    meter.record(peak, peak, Instant::now());
+}
+
+/// The buffers of a list (the list stores them inline after its count).
+///
+/// # Safety
+/// `list` must be a valid `AudioBufferList` for the returned lifetime.
+unsafe fn buffers<'a>(list: NonNull<AudioBufferList>) -> &'a [AudioBuffer] {
+    // SAFETY: an AudioBufferList is followed by `mNumberBuffers` AudioBuffers in memory.
+    unsafe {
+        let list = list.as_ptr();
+        std::slice::from_raw_parts(
+            (&raw const (*list).mBuffers).cast::<AudioBuffer>(),
+            (*list).mNumberBuffers as usize,
+        )
+    }
+}
+
+/// # Safety
+/// The buffer's data must hold `mDataByteSize` bytes of f32 samples (or be null).
+unsafe fn samples<'a>(buffer: &AudioBuffer) -> &'a [f32] {
+    if buffer.mData.is_null() {
+        return &[];
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        std::slice::from_raw_parts(
+            buffer.mData.cast::<f32>(),
+            buffer.mDataByteSize as usize / size_of::<f32>(),
+        )
+    }
+}
+
+/// # Safety
+/// The buffer's data must hold `mDataByteSize` writable bytes of f32 samples (or be null).
+unsafe fn samples_mut<'a>(buffer: &AudioBuffer) -> &'a mut [f32] {
+    if buffer.mData.is_null() {
+        return &mut [];
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        std::slice::from_raw_parts_mut(
+            buffer.mData.cast::<f32>(),
+            buffer.mDataByteSize as usize / size_of::<f32>(),
+        )
+    }
+}

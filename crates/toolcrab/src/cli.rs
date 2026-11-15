@@ -1,0 +1,1081 @@
+//! CLI client mode: `toolcrab <feature> <command> [positional...] [--key value] [--flag]`.
+//! It asks the running app for its command specs, builds a `Command` from argv with them,
+//! sends it over the socket and prints the result. It never starts GPUI.
+//!
+//! Rules (all derived from the specs, nothing per command):
+//! - `--key value` or `--key=value`; `-` in a key stands for `_` in the parameter name.
+//! - A boolean parameter is a bare `--flag` (or `--flag=true|false`).
+//! - Words that are not options fill the spec's `x-positional` parameters in order.
+//! - A value may start with a single `-` (e.g. `-5`); a value starting with `--` must be
+//!   written as `--key=--value`. Everything after a lone `--` is positional.
+//! - `--json`, `--out <path>` and `--help` belong to the CLI itself.
+//!
+//! Exit codes: 0 ok, 1 command error, 2 usage error, 3 app not running.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+use toolcrab_core::{COMMANDS_COMMAND, Command, CommandSpec};
+use toolcrab_ipc::{NotRunning, Request, Response};
+
+pub const EXIT_OK: i32 = 0;
+pub const EXIT_COMMAND_ERROR: i32 = 1;
+pub const EXIT_USAGE: i32 = 2;
+pub const EXIT_NOT_RUNNING: i32 = 3;
+
+/// One parsed CLI call.
+#[derive(Debug, PartialEq)]
+pub struct Invocation {
+    pub command: Command,
+    /// Print the raw JSON result.
+    pub json: bool,
+    /// Write the result's file (`path`) or `text` to this path.
+    pub out: Option<PathBuf>,
+}
+
+/// Runs the CLI with `args` (without the program name) and returns the exit code.
+pub fn run(args: &[String]) -> i32 {
+    let socket = match crate::ipc::socket_path() {
+        Ok(socket) => socket,
+        Err(error) => {
+            eprintln!("toolcrab: {error:#}");
+            return EXIT_COMMAND_ERROR;
+        }
+    };
+    let specs = fetch_specs(&socket);
+    if let Some(topic) = help_topic(args) {
+        // Help works without the app; it then explains how to get the command list.
+        return print_help(&topic, specs.as_deref().ok());
+    }
+    let specs = match specs {
+        Ok(specs) => specs,
+        Err(failure) => return fail(failure),
+    };
+    let invocation = match parse(args, &specs) {
+        Ok(invocation) => invocation,
+        Err(message) => {
+            eprintln!("toolcrab: {message}\nRun `toolcrab --help` for usage.");
+            return EXIT_USAGE;
+        }
+    };
+    match send(&socket, &invocation.command) {
+        Ok(Response {
+            ok: true, result, ..
+        }) => print_result(&invocation, &result.unwrap_or(Value::Null), &specs),
+        Ok(Response { error, .. }) => {
+            let error = error.unwrap_or(toolcrab_ipc::ErrorBody {
+                code: "unknown".into(),
+                message: "toolcrab answered with an error but no message".into(),
+            });
+            eprintln!("toolcrab: {}", error.message);
+            exit_code_for(&error.code)
+        }
+        Err(failure) => fail(failure),
+    }
+}
+
+fn fail(failure: Failure) -> i32 {
+    eprintln!("toolcrab: {}", failure.message);
+    failure.exit
+}
+
+/// Why the CLI stops early: what to print and the exit code.
+struct Failure {
+    exit: i32,
+    message: String,
+}
+
+/// Sends a command to the app.
+fn send(socket: &Path, command: &Command) -> Result<Response, Failure> {
+    toolcrab_ipc::send(socket, &Request::new(&command.name, command.args.clone())).map_err(
+        |error| {
+            let exit = if error.is::<NotRunning>() {
+                EXIT_NOT_RUNNING
+            } else {
+                EXIT_COMMAND_ERROR
+            };
+            Failure {
+                exit,
+                message: format!("{error:#}"),
+            }
+        },
+    )
+}
+
+/// The specs of every available command, asked from the running app.
+fn fetch_specs(socket: &Path) -> Result<Vec<CommandSpec>, Failure> {
+    let response = send(
+        socket,
+        &Command::new(COMMANDS_COMMAND, Value::Object(Map::new())),
+    )?;
+    let specs = response
+        .result
+        .and_then(|result| serde_json::from_value(result).ok());
+    specs.ok_or_else(|| Failure {
+        exit: EXIT_COMMAND_ERROR,
+        message: "the app sent an invalid command list".into(),
+    })
+}
+
+/// Errors that mean the call itself was wrong get the usage exit code.
+fn exit_code_for(code: &str) -> i32 {
+    match code {
+        "unknown_feature" | "unknown_command" | "invalid_args" => EXIT_USAGE,
+        _ => EXIT_COMMAND_ERROR,
+    }
+}
+
+/// `Some(topic words)` when the call asks for help (`--help` / `-h` before any lone `--`).
+pub fn help_topic(args: &[String]) -> Option<Vec<String>> {
+    let options = args.iter().take_while(|arg| *arg != "--");
+    if !options.clone().any(|arg| arg == "--help" || arg == "-h") {
+        return None;
+    }
+    Some(
+        args.iter()
+            .take_while(|arg| !arg.starts_with('-'))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// Builds the `Command` for `args` using the specs. When no spec has the name (unknown or
+/// disabled feature, unknown command), the command is sent without arguments so the app can
+/// say exactly what is wrong.
+pub fn parse(args: &[String], specs: &[CommandSpec]) -> Result<Invocation, String> {
+    let (name, rest) = command_name(args)?;
+    let spec = specs.iter().find(|spec| spec.name == name);
+    let properties = spec.map(CommandSpec::properties).unwrap_or_default();
+    let mut positional = spec
+        .map(CommandSpec::positional)
+        .unwrap_or_default()
+        .into_iter();
+    let mut values = Map::new();
+    let mut json = false;
+    let mut out = None;
+    let mut only_positional = false;
+    let mut words = rest.iter();
+
+    while let Some(word) = words.next() {
+        if only_positional || !word.starts_with("--") {
+            if spec.is_none() {
+                continue;
+            }
+            let Some(key) = positional.next() else {
+                return Err(format!("unexpected argument `{word}`"));
+            };
+            let value = convert(&key, &properties[&key], word)?;
+            insert(&mut values, &key, value)?;
+            continue;
+        }
+        if word == "--" {
+            only_positional = true;
+            continue;
+        }
+        let (flag, inline_value) = match word.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_string())),
+            None => (word.as_str(), None),
+        };
+        match flag {
+            "--json" => {
+                if json {
+                    return Err("`--json` given twice".into());
+                }
+                if inline_value.is_some() {
+                    return Err("`--json` takes no value".into());
+                }
+                json = true;
+            }
+            "--out" => {
+                if out.is_some() {
+                    return Err("`--out` given twice".into());
+                }
+                out = Some(PathBuf::from(option_value(flag, inline_value, &mut words)?));
+            }
+            _ if spec.is_none() => {}
+            _ => {
+                let key = flag.trim_start_matches("--").replace('-', "_");
+                let Some(schema) = properties.get(&key) else {
+                    return Err(format!(
+                        "unknown option `{flag}` for `{}`",
+                        cli_words(&name)
+                    ));
+                };
+                let value = if schema["type"] == "boolean" && inline_value.is_none() {
+                    Value::Bool(true)
+                } else {
+                    let text = option_value(flag, inline_value, &mut words)?;
+                    convert(&key, schema, &text)?
+                };
+                insert(&mut values, &key, value)?;
+            }
+        }
+    }
+    Ok(Invocation {
+        command: Command::new(&name, Value::Object(values)),
+        json,
+        out,
+    })
+}
+
+/// The command name and the words after it: `commands …` or `<feature> <command> …`.
+fn command_name(args: &[String]) -> Result<(String, &[String]), String> {
+    let Some(first) = args.first() else {
+        return Err("missing command".into());
+    };
+    if first.starts_with('-') {
+        return Err(format!("expected a command, got `{first}`"));
+    }
+    if first == COMMANDS_COMMAND {
+        return Ok((first.clone(), &args[1..]));
+    }
+    match args.get(1) {
+        Some(command) if !command.starts_with('-') => {
+            Ok((format!("{first}.{command}"), &args[2..]))
+        }
+        _ => Err(format!(
+            "missing command after `{first}`; see `toolcrab {first} --help`"
+        )),
+    }
+}
+
+/// The value of `--flag`: written inline (`--flag=value`) or the next word.
+fn option_value<'a>(
+    flag: &str,
+    inline_value: Option<String>,
+    words: &mut impl Iterator<Item = &'a String>,
+) -> Result<String, String> {
+    if let Some(value) = inline_value {
+        return Ok(value);
+    }
+    match words.next() {
+        Some(value) if !value.starts_with("--") => Ok(value.clone()),
+        _ => Err(format!("missing value for `{flag}`")),
+    }
+}
+
+/// Converts a word to the parameter's JSON type. Range and enum checks happen in the app.
+fn convert(key: &str, schema: &Value, text: &str) -> Result<Value, String> {
+    let flag = format!("--{}", key.replace('_', "-"));
+    match schema["type"].as_str() {
+        Some("integer") => text
+            .parse::<i64>()
+            .map(Value::from)
+            .map_err(|_| format!("`{flag}` expects an integer, got `{text}`")),
+        Some("boolean") => match text {
+            "true" => Ok(Value::Bool(true)),
+            "false" => Ok(Value::Bool(false)),
+            _ => Err(format!("`{flag}` expects true or false, got `{text}`")),
+        },
+        _ => Ok(Value::String(text.to_string())),
+    }
+}
+
+fn insert(values: &mut Map<String, Value>, key: &str, value: Value) -> Result<(), String> {
+    if values.insert(key.to_string(), value).is_some() {
+        return Err(format!("`{}` given twice", key.replace('_', "-")));
+    }
+    Ok(())
+}
+
+/// `clipboard.list` → `clipboard list`.
+fn cli_words(name: &str) -> String {
+    name.replacen('.', " ", 1)
+}
+
+fn print_result(invocation: &Invocation, result: &Value, specs: &[CommandSpec]) -> i32 {
+    if let Some(out) = &invocation.out
+        && let Err(message) = write_out(result, out)
+    {
+        eprintln!("toolcrab: {message}");
+        return EXIT_COMMAND_ERROR;
+    }
+    if invocation.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(result).expect("plain JSON")
+        );
+    } else if invocation.command.name == COMMANDS_COMMAND {
+        print!("{}", command_list(specs));
+    } else {
+        println!("{}", render(result));
+    }
+    EXIT_OK
+}
+
+/// `--out`: copy the file at `result.path`, or write `result.text`.
+fn write_out(result: &Value, out: &Path) -> Result<(), String> {
+    if let Some(path) = result["path"].as_str() {
+        fs::copy(path, out)
+            .map_err(|error| format!("cannot copy {path} to {}: {error}", out.display()))?;
+    } else if let Some(text) = result["text"].as_str() {
+        fs::write(out, text).map_err(|error| format!("cannot write {}: {error}", out.display()))?;
+    } else {
+        return Err("this result has no file or text to write with `--out`".into());
+    }
+    Ok(())
+}
+
+/// Human-readable result: a `text` field as is, lists one line per item (well-known fields
+/// `index`, `type`, `pinned`, `playing`, `name`, `preview`), other objects as `key: value` lines in the app's field order
+/// (serde_json keeps insertion order in this build: gpui enables `preserve_order`).
+pub fn render(result: &Value) -> String {
+    match result {
+        Value::String(text) => text.clone(),
+        Value::Array(items) if items.is_empty() => "(none)".into(),
+        Value::Array(items) => items.iter().map(summary).collect::<Vec<_>>().join("\n"),
+        Value::Object(object) => {
+            if let Some(text) = object.get("text").and_then(Value::as_str) {
+                return text.to_string();
+            }
+            object
+                .iter()
+                .map(|(key, value)| match value {
+                    Value::Array(items) => {
+                        let lines: Vec<String> = items
+                            .iter()
+                            .map(|item| format!("  {}", scalar(item)))
+                            .collect();
+                        format!("{key}:\n{}", lines.join("\n"))
+                    }
+                    _ => format!("{key}: {}", scalar(value)),
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        other => scalar(other),
+    }
+}
+
+fn summary(item: &Value) -> String {
+    let Some(object) = item.as_object() else {
+        return scalar(item);
+    };
+    let mut parts = Vec::new();
+    if let Some(index) = object.get("index") {
+        parts.push(format!("{:>3}", scalar(index)));
+    }
+    if let Some(kind) = object.get("type") {
+        parts.push(format!("{:<6}", scalar(kind)));
+    }
+    if object.get("pinned") == Some(&Value::Bool(true)) {
+        parts.push("📌".into());
+    }
+    match object.get("playing") {
+        Some(Value::Bool(true)) => parts.push("▶".into()),
+        Some(Value::Bool(false)) => parts.push(" ".into()),
+        _ => {}
+    }
+    if let Some(name) = object.get("name") {
+        parts.push(scalar(name));
+    }
+    if let Some(volume) = object.get("volume").and_then(Value::as_u64)
+        && volume != 100
+    {
+        parts.push(format!("{volume}%"));
+    }
+    if object.get("muted") == Some(&Value::Bool(true)) {
+        parts.push("muted".into());
+    }
+    if let Some(preview) = object.get("preview") {
+        parts.push(scalar(preview));
+    }
+    if parts.is_empty() {
+        return serde_json::to_string(item).expect("plain JSON");
+    }
+    parts.join("  ")
+}
+
+fn scalar(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => "-".into(),
+        other => other.to_string(),
+    }
+}
+
+fn print_help(topic: &[String], specs: Option<&[CommandSpec]>) -> i32 {
+    let Some(specs) = specs else {
+        print!("{}", general_help(None));
+        return EXIT_OK;
+    };
+    match topic {
+        [] => print!("{}", general_help(Some(specs))),
+        [feature] => match feature_help(feature, specs) {
+            Some(text) => print!("{text}"),
+            None => {
+                eprintln!("toolcrab: no commands for `{feature}` (unknown or disabled feature)");
+                return EXIT_USAGE;
+            }
+        },
+        [feature, command, ..] => {
+            let name = format!("{feature}.{command}");
+            match specs.iter().find(|spec| spec.name == name) {
+                Some(spec) => print!("{}", command_help(spec)),
+                None => {
+                    eprintln!(
+                        "toolcrab: no command `{}` (unknown, or its feature is disabled)",
+                        cli_words(&name)
+                    );
+                    return EXIT_USAGE;
+                }
+            }
+        }
+    }
+    EXIT_OK
+}
+
+const USAGE: &str = "\
+Toolcrab: menu-bar utilities with a command interface for scripts and agents.
+
+Usage:
+  toolcrab                                  start the app (menu-bar icon)
+  toolcrab <feature> <command> [args...]    run a command in the running app
+  toolcrab commands [--json]                list every command (--json: with parameter schemas)
+  toolcrab mcp                              MCP server on stdin/stdout for desktop agents
+  toolcrab <feature> --help                 commands of one feature
+  toolcrab <feature> <command> --help       parameters of one command
+
+Options for every command:
+  --json          print the raw JSON result
+  --out <path>    write the result's file or text to <path>
+
+Exit codes: 0 ok, 1 command failed, 2 usage error, 3 app not running.
+";
+
+/// General usage, plus the command list when the app is running.
+pub fn general_help(specs: Option<&[CommandSpec]>) -> String {
+    match specs {
+        Some(specs) => format!("{USAGE}\nCommands:\n{}", command_list(specs)),
+        None => format!(
+            "{USAGE}\nThe command list comes from the running app: start it with `toolcrab`, \
+             then run `toolcrab --help` again.\n"
+        ),
+    }
+}
+
+/// One line per command: usage and description.
+pub fn command_list(specs: &[CommandSpec]) -> String {
+    specs
+        .iter()
+        .map(|spec| format!("  {}\n      {}\n", usage_line(spec), spec.description))
+        .collect()
+}
+
+/// The commands of one feature, or `None` when it has none.
+pub fn feature_help(feature: &str, specs: &[CommandSpec]) -> Option<String> {
+    let prefix = format!("{feature}.");
+    let own: Vec<CommandSpec> = specs
+        .iter()
+        .filter(|spec| spec.name.starts_with(&prefix))
+        .cloned()
+        .collect();
+    (!own.is_empty()).then(|| format!("Commands of `{feature}`:\n{}", command_list(&own)))
+}
+
+/// Usage line, description and one line per parameter.
+pub fn command_help(spec: &CommandSpec) -> String {
+    let mut text = format!("Usage: {}\n\n{}\n", usage_line(spec), spec.description);
+    let properties = spec.properties();
+    if !properties.is_empty() {
+        text.push_str("\nParameters:\n");
+    }
+    let required = spec.required();
+    for (key, schema) in &properties {
+        let mut notes = vec![value_hint(schema)];
+        if required.contains(key) {
+            notes.push("required".into());
+        }
+        if let Some(minimum) = schema["minimum"].as_i64() {
+            notes.push(format!("min {minimum}"));
+        }
+        if let Some(maximum) = schema["maximum"].as_i64() {
+            notes.push(format!("max {maximum}"));
+        }
+        let description = schema["description"].as_str().unwrap_or_default();
+        text.push_str(&format!(
+            "  {:<12} {} ({})\n",
+            key.replace('_', "-"),
+            description,
+            notes.join(", ")
+        ));
+    }
+    text
+}
+
+/// `toolcrab clipboard get <entry> [--type <text|image>] [--flag]`.
+pub fn usage_line(spec: &CommandSpec) -> String {
+    let mut line = format!("toolcrab {}", cli_words(&spec.name));
+    let positional = spec.positional();
+    let required = spec.required();
+    let properties = spec.properties();
+    for key in &positional {
+        if required.contains(key) {
+            line.push_str(&format!(" <{key}>"));
+        } else {
+            line.push_str(&format!(" [{key}]"));
+        }
+    }
+    for (key, schema) in &properties {
+        if positional.contains(key) {
+            continue;
+        }
+        let flag = format!("--{}", key.replace('_', "-"));
+        let part = if schema["type"] == "boolean" {
+            flag
+        } else {
+            format!("{flag} {}", value_hint(schema))
+        };
+        if required.contains(key) {
+            line.push_str(&format!(" {part}"));
+        } else {
+            line.push_str(&format!(" [{part}]"));
+        }
+    }
+    line
+}
+
+fn value_hint(schema: &Value) -> String {
+    if let Some(options) = schema["enum"].as_array() {
+        let options: Vec<&str> = options.iter().filter_map(Value::as_str).collect();
+        return format!("<{}>", options.join("|"));
+    }
+    format!("<{}>", schema["type"].as_str().unwrap_or("value"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn specs() -> Vec<CommandSpec> {
+        vec![
+            CommandSpec::without_params("commands", "List commands."),
+            CommandSpec {
+                name: "clipboard.list".into(),
+                description: "List entries.".into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "type": { "type": "string", "enum": ["text", "image"], "description": "Only this type." },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                        "source_app": { "type": "string" },
+                        "pinned": { "type": "boolean" },
+                    },
+                }),
+            },
+            CommandSpec {
+                name: "clipboard.get".into(),
+                description: "Get one entry.".into(),
+                params: json!({
+                    "type": "object",
+                    "properties": { "entry": { "type": "string", "description": "Index or id." } },
+                    "required": ["entry"],
+                    "x-positional": ["entry"],
+                }),
+            },
+        ]
+    }
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    fn parse_ok(words: &[&str]) -> Invocation {
+        parse(&args(words), &specs()).unwrap_or_else(|e| panic!("{words:?}: {e}"))
+    }
+
+    fn parse_err(words: &[&str]) -> String {
+        parse(&args(words), &specs()).expect_err(&format!("{words:?} must fail"))
+    }
+
+    fn command(name: &str, args: Value) -> Invocation {
+        Invocation {
+            command: Command::new(name, args),
+            json: false,
+            out: None,
+        }
+    }
+
+    #[test]
+    fn feature_and_command_become_a_dotted_name() {
+        assert_eq!(
+            parse_ok(&["clipboard", "list"]),
+            command("clipboard.list", json!({}))
+        );
+    }
+
+    #[test]
+    fn builtin_commands_has_no_feature_word() {
+        assert_eq!(parse_ok(&["commands"]), command("commands", json!({})));
+        let invocation = parse_ok(&["commands", "--json"]);
+        assert!(invocation.json);
+    }
+
+    #[test]
+    fn options_with_space_or_equals() {
+        assert_eq!(
+            parse_ok(&["clipboard", "list", "--type", "image", "--limit=5"]),
+            command("clipboard.list", json!({ "type": "image", "limit": 5 }))
+        );
+    }
+
+    #[test]
+    fn dash_in_option_means_underscore_in_parameter() {
+        assert_eq!(
+            parse_ok(&["clipboard", "list", "--source-app", "com.apple.Notes"]),
+            command("clipboard.list", json!({ "source_app": "com.apple.Notes" }))
+        );
+        assert_eq!(
+            parse_err(&[
+                "clipboard",
+                "list",
+                "--source_app",
+                "x",
+                "--source-app",
+                "y"
+            ]),
+            "`source-app` given twice"
+        );
+    }
+
+    #[test]
+    fn boolean_flag_bare_or_with_value() {
+        assert_eq!(
+            parse_ok(&["clipboard", "list", "--pinned"]).command.args,
+            json!({ "pinned": true })
+        );
+        assert_eq!(
+            parse_ok(&["clipboard", "list", "--pinned=false"])
+                .command
+                .args,
+            json!({ "pinned": false })
+        );
+        assert_eq!(
+            parse_err(&["clipboard", "list", "--pinned=yes"]),
+            "`--pinned` expects true or false, got `yes`"
+        );
+    }
+
+    #[test]
+    fn bare_boolean_does_not_eat_the_next_word() {
+        assert_eq!(
+            parse_err(&["clipboard", "list", "--pinned", "true"]),
+            "unexpected argument `true`"
+        );
+    }
+
+    #[test]
+    fn positional_fills_x_positional() {
+        assert_eq!(
+            parse_ok(&["clipboard", "get", "3"]),
+            command("clipboard.get", json!({ "entry": "3" }))
+        );
+        assert_eq!(
+            parse_ok(&["clipboard", "get", "--entry", "abc"]),
+            command("clipboard.get", json!({ "entry": "abc" }))
+        );
+    }
+
+    #[test]
+    fn positional_and_option_for_the_same_parameter_is_repeated() {
+        assert_eq!(
+            parse_err(&["clipboard", "get", "3", "--entry", "4"]),
+            "`entry` given twice"
+        );
+    }
+
+    #[test]
+    fn too_many_positionals() {
+        assert_eq!(
+            parse_err(&["clipboard", "get", "1", "2"]),
+            "unexpected argument `2`"
+        );
+        assert_eq!(
+            parse_err(&["clipboard", "list", "x"]),
+            "unexpected argument `x`"
+        );
+    }
+
+    #[test]
+    fn missing_value() {
+        assert_eq!(
+            parse_err(&["clipboard", "list", "--type"]),
+            "missing value for `--type`"
+        );
+        assert_eq!(
+            parse_err(&["clipboard", "list", "--type", "--json"]),
+            "missing value for `--type`"
+        );
+        assert_eq!(
+            parse_err(&["clipboard", "get", "1", "--out"]),
+            "missing value for `--out`"
+        );
+    }
+
+    #[test]
+    fn empty_inline_value_is_a_value() {
+        assert_eq!(
+            parse_ok(&["clipboard", "list", "--type="]).command.args,
+            json!({ "type": "" })
+        );
+    }
+
+    #[test]
+    fn value_starting_with_dashes_needs_equals() {
+        assert_eq!(
+            parse_ok(&["clipboard", "list", "--type=--x"]).command.args,
+            json!({ "type": "--x" })
+        );
+    }
+
+    #[test]
+    fn single_dash_value_is_taken() {
+        assert_eq!(
+            parse_ok(&["clipboard", "list", "--limit", "-5"])
+                .command
+                .args,
+            json!({ "limit": -5 })
+        );
+        assert_eq!(
+            parse_ok(&["clipboard", "get", "-1"]).command.args,
+            json!({ "entry": "-1" })
+        );
+    }
+
+    #[test]
+    fn unknown_option() {
+        assert_eq!(
+            parse_err(&["clipboard", "list", "--colour", "red"]),
+            "unknown option `--colour` for `clipboard list`"
+        );
+        assert_eq!(
+            parse_ok(&["clipboard", "list", "--"]).command.args,
+            json!({})
+        );
+    }
+
+    #[test]
+    fn repeated_options() {
+        assert_eq!(
+            parse_err(&["clipboard", "list", "--limit", "1", "--limit", "2"]),
+            "`limit` given twice"
+        );
+        assert_eq!(
+            parse_err(&["clipboard", "list", "--json", "--json"]),
+            "`--json` given twice"
+        );
+        assert_eq!(
+            parse_err(&["clipboard", "get", "1", "--out", "a", "--out=b"]),
+            "`--out` given twice"
+        );
+    }
+
+    #[test]
+    fn json_takes_no_value() {
+        assert_eq!(
+            parse_err(&["clipboard", "list", "--json=true"]),
+            "`--json` takes no value"
+        );
+    }
+
+    #[test]
+    fn integer_parsing() {
+        let limit = |text: &str| parse(&args(&["clipboard", "list", "--limit", text]), &specs());
+        assert_eq!(limit("0").unwrap().command.args, json!({ "limit": 0 }));
+        assert_eq!(limit("+7").unwrap().command.args, json!({ "limit": 7 }));
+        assert_eq!(
+            limit("9223372036854775807").unwrap().command.args,
+            json!({ "limit": i64::MAX })
+        );
+        assert_eq!(
+            limit("-9223372036854775808").unwrap().command.args,
+            json!({ "limit": i64::MIN })
+        );
+        for bad in [
+            "9223372036854775808",
+            "abc",
+            "1.5",
+            "1e3",
+            "",
+            " 1",
+            "５",
+            "0x10",
+        ] {
+            assert_eq!(
+                limit(bad).unwrap_err(),
+                format!("`--limit` expects an integer, got `{bad}`"),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn range_is_left_to_the_app() {
+        assert_eq!(
+            parse_ok(&["clipboard", "list", "--limit", "5000"])
+                .command
+                .args,
+            json!({ "limit": 5000 })
+        );
+    }
+
+    #[test]
+    fn double_dash_makes_the_rest_positional() {
+        assert_eq!(
+            parse_ok(&["clipboard", "get", "--", "--weird-id"])
+                .command
+                .args,
+            json!({ "entry": "--weird-id" })
+        );
+        assert_eq!(
+            parse_ok(&["clipboard", "get", "--json", "--", "--json"]),
+            Invocation {
+                command: Command::new("clipboard.get", json!({ "entry": "--json" })),
+                json: true,
+                out: None
+            }
+        );
+    }
+
+    #[test]
+    fn unicode_values_pass_unchanged() {
+        assert_eq!(
+            parse_ok(&["clipboard", "get", "ид-👋"]).command.args,
+            json!({ "entry": "ид-👋" })
+        );
+        assert_eq!(
+            parse_ok(&["clipboard", "get", "1", "--out", "/tmp/файл.png"]).out,
+            Some(PathBuf::from("/tmp/файл.png"))
+        );
+    }
+
+    #[test]
+    fn client_flags_anywhere_after_the_command() {
+        let invocation = parse_ok(&["clipboard", "get", "--json", "2", "--out=/tmp/x"]);
+        assert_eq!(
+            invocation,
+            Invocation {
+                command: Command::new("clipboard.get", json!({ "entry": "2" })),
+                json: true,
+                out: Some(PathBuf::from("/tmp/x")),
+            }
+        );
+    }
+
+    #[test]
+    fn missing_or_flag_like_command_words() {
+        assert_eq!(parse_err(&[]), "missing command");
+        assert_eq!(parse_err(&["--json"]), "expected a command, got `--json`");
+        assert_eq!(
+            parse_err(&["clipboard"]),
+            "missing command after `clipboard`; see `toolcrab clipboard --help`"
+        );
+        assert_eq!(
+            parse_err(&["clipboard", "--json"]),
+            "missing command after `clipboard`; see `toolcrab clipboard --help`"
+        );
+    }
+
+    #[test]
+    fn unknown_command_is_sent_bare_for_the_app_to_explain() {
+        for words in [
+            &["clipboard", "nope"][..],
+            &["clipboard", "nope", "--anything", "x", "extra"],
+            &["audio", "list", "--json"],
+        ] {
+            let invocation = parse_ok(words);
+            assert_eq!(invocation.command.args, json!({}), "{words:?}");
+            assert_eq!(
+                invocation.command.name,
+                format!("{}.{}", words[0], words[1])
+            );
+        }
+        assert!(parse_ok(&["audio", "list", "--json"]).json);
+    }
+
+    #[test]
+    fn required_parameters_are_left_to_the_app() {
+        assert_eq!(parse_ok(&["clipboard", "get"]).command.args, json!({}));
+    }
+
+    #[test]
+    fn help_topic_detection() {
+        let topic = |words: &[&str]| help_topic(&args(words));
+        assert_eq!(topic(&["--help"]), Some(vec![]));
+        assert_eq!(topic(&["-h"]), Some(vec![]));
+        assert_eq!(topic(&["clipboard", "--help"]), Some(args(&["clipboard"])));
+        assert_eq!(
+            topic(&["clipboard", "list", "--help"]),
+            Some(args(&["clipboard", "list"]))
+        );
+        assert_eq!(
+            topic(&["clipboard", "list", "--limit", "3", "-h"]),
+            Some(args(&["clipboard", "list"]))
+        );
+        assert_eq!(topic(&["clipboard", "list"]), None);
+        assert_eq!(
+            topic(&["clipboard", "get", "--", "--help"]),
+            None,
+            "after -- it is a value"
+        );
+        assert_eq!(topic(&["clipboard", "get", "--help=x"]), None);
+    }
+
+    #[test]
+    fn exit_codes_for_app_errors() {
+        for (code, exit) in [
+            ("unknown_feature", EXIT_USAGE),
+            ("unknown_command", EXIT_USAGE),
+            ("invalid_args", EXIT_USAGE),
+            ("feature_not_running", EXIT_COMMAND_ERROR),
+            ("failed", EXIT_COMMAND_ERROR),
+            ("unavailable", EXIT_COMMAND_ERROR),
+            ("version_mismatch", EXIT_COMMAND_ERROR),
+            ("something_new", EXIT_COMMAND_ERROR),
+        ] {
+            assert_eq!(exit_code_for(code), exit, "{code}");
+        }
+    }
+
+    #[test]
+    fn usage_lines_come_from_the_specs() {
+        let specs = specs();
+        assert_eq!(usage_line(&specs[0]), "toolcrab commands");
+        assert_eq!(
+            usage_line(&specs[1]),
+            "toolcrab clipboard list [--type <text|image>] [--limit <integer>] [--source-app <string>] [--pinned]"
+        );
+        assert_eq!(usage_line(&specs[2]), "toolcrab clipboard get <entry>");
+    }
+
+    #[test]
+    fn command_help_lists_parameters() {
+        assert_eq!(
+            command_help(&specs()[2]),
+            "Usage: toolcrab clipboard get <entry>\n\nGet one entry.\n\nParameters:\n  entry        Index or id. (<string>, required)\n"
+        );
+        let list_help = command_help(&specs()[1]);
+        assert!(
+            list_help.contains("  limit         (<integer>, min 1, max 1000)\n"),
+            "{list_help}"
+        );
+        assert!(
+            list_help.contains("  type         Only this type. (<text|image>)\n"),
+            "{list_help}"
+        );
+    }
+
+    #[test]
+    fn feature_help_lists_only_that_feature() {
+        let text = feature_help("clipboard", &specs()).unwrap();
+        assert!(text.starts_with("Commands of `clipboard`:\n"));
+        assert!(text.contains("toolcrab clipboard list"));
+        assert!(text.contains("toolcrab clipboard get <entry>"));
+        assert!(!text.contains("toolcrab commands"));
+        assert_eq!(feature_help("audio", &specs()), None);
+        assert_eq!(
+            feature_help("clip", &specs()),
+            None,
+            "prefix of a feature id"
+        );
+    }
+
+    #[test]
+    fn general_help_with_and_without_the_app() {
+        let running = general_help(Some(&specs()));
+        assert!(running.starts_with(USAGE));
+        assert!(running.contains("toolcrab clipboard get <entry>\n      Get one entry."));
+        let stopped = general_help(None);
+        assert!(stopped.starts_with(USAGE));
+        assert!(stopped.contains("start it with `toolcrab`"));
+        assert!(!stopped.contains("clipboard"));
+    }
+
+    #[test]
+    fn render_text_result_as_is() {
+        assert_eq!(
+            render(&json!({ "type": "text", "text": "a\nb 👋" })),
+            "a\nb 👋"
+        );
+    }
+
+    #[test]
+    fn render_list_one_line_per_item() {
+        let result = json!([
+            { "index": 1, "type": "text", "pinned": true, "preview": "hello" },
+            { "index": 12, "type": "image", "pinned": false, "preview": "2x1 image" },
+        ]);
+        assert_eq!(
+            render(&result),
+            "  1  text    📌  hello\n 12  image   2x1 image"
+        );
+    }
+
+    #[test]
+    fn render_empty_list() {
+        assert_eq!(render(&json!([])), "(none)");
+    }
+
+    #[test]
+    fn render_object_as_key_value_lines() {
+        assert_eq!(
+            render(&json!({ "type": "image", "path": "/x.png", "width": 2, "height": null })),
+            "type: image\npath: /x.png\nwidth: 2\nheight: -"
+        );
+        assert_eq!(
+            render(&json!({ "type": "files", "paths": ["/a", "/b"] })),
+            "type: files\npaths:\n  /a\n  /b"
+        );
+    }
+
+    #[test]
+    fn render_scalars_and_unknown_items() {
+        assert_eq!(render(&json!(null)), "-");
+        assert_eq!(render(&json!(42)), "42");
+        assert_eq!(render(&json!("plain")), "plain");
+        assert_eq!(render(&json!([1, "a", { "x": 1 }])), "1\na\n{\"x\":1}");
+    }
+
+    #[test]
+    fn write_out_copies_a_file_or_writes_text() {
+        let dir = toolcrab_core::testing::TempDir::new("cli-out");
+        let source = dir.join("source.png");
+        fs::write(&source, [1, 2, 3]).unwrap();
+
+        let copied = dir.join("copy.png");
+        write_out(&json!({ "path": source }), &copied).unwrap();
+        assert_eq!(fs::read(&copied).unwrap(), [1, 2, 3]);
+
+        let text = dir.join("text.txt");
+        write_out(&json!({ "type": "text", "text": "héllo" }), &text).unwrap();
+        assert_eq!(fs::read_to_string(&text).unwrap(), "héllo");
+
+        let error =
+            write_out(&json!({ "type": "files", "paths": [] }), &dir.join("x")).unwrap_err();
+        assert_eq!(
+            error,
+            "this result has no file or text to write with `--out`"
+        );
+
+        let missing =
+            write_out(&json!({ "path": dir.join("gone.png") }), &dir.join("y")).unwrap_err();
+        assert!(missing.starts_with("cannot copy"), "{missing}");
+
+        let bad_target =
+            write_out(&json!({ "text": "x" }), &dir.join("no-dir").join("t.txt")).unwrap_err();
+        assert!(bad_target.starts_with("cannot write"), "{bad_target}");
+    }
+
+    #[test]
+    fn render_audio_list_marks_playing_apps() {
+        let result = json!([
+            { "name": "Browser", "bundle_id": "com.example.Browser", "pid": 1, "playing": true, "volume": 100, "muted": false },
+            { "name": "Музыка", "bundle_id": null, "pid": 2, "playing": false, "volume": 100, "muted": false },
+        ]);
+        assert_eq!(render(&result), "▶  Browser\n   Музыка");
+        let changed = json!([{ "name": "Music", "playing": false, "volume": 20, "muted": true }]);
+        assert_eq!(render(&changed), "   Music  20%  muted");
+    }
+}

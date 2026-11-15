@@ -1,0 +1,362 @@
+//! Passive level meters: which apps get one, how long the UI's request lasts, and how a peak
+//! becomes the smoothed level the mixer draws. Pure logic.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use super::volume::TapTarget;
+
+/// Meters run while the UI renewed its request within this time (it renews about 12 times a
+/// second while the mixer is on screen), so they stop well within a second after it is hidden.
+pub const METER_LEASE: Duration = Duration::from_millis(600);
+
+/// Peaks below this many dB under full scale show as level 0.
+pub const LEVEL_FLOOR_DB: f32 = -50.0;
+/// How fast a shown level falls after the sound gets quieter, per second (0–1 scale).
+pub const LEVEL_RELEASE_PER_SECOND: f32 = 1.5;
+
+/// A failed tap is tried again after 1 s, then 2, 4, 8, 16 and at most every 30 s.
+pub const RETRY_FIRST: Duration = Duration::from_secs(1);
+pub const RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// A tap (meter or volume) that could not start, and when to try it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedStart {
+    pub target: TapTarget,
+    /// Failed starts in a row on this target (at least 1).
+    pub attempts: u32,
+    pub retry_at: Instant,
+}
+
+/// The wait before the next try after `attempts` failures in a row.
+pub fn retry_delay(attempts: u32) -> Duration {
+    let doublings = attempts.saturating_sub(1).min(16);
+    (RETRY_FIRST * 2u32.pow(doublings)).min(RETRY_MAX)
+}
+
+/// The record after a failed start on `target` at `now`: the count goes on for the same
+/// target and starts over for a new one.
+pub fn record_failure(
+    previous: Option<&FailedStart>,
+    target: TapTarget,
+    now: Instant,
+) -> FailedStart {
+    let attempts = match previous {
+        Some(previous) if previous.target == target => previous.attempts.saturating_add(1),
+        _ => 1,
+    };
+    FailedStart {
+        retry_at: now + retry_delay(attempts),
+        target,
+        attempts,
+    }
+}
+
+/// The failed targets still waiting at `now`; the others may be tried again.
+pub fn waiting_targets(
+    failed: &BTreeMap<String, FailedStart>,
+    now: Instant,
+) -> BTreeMap<String, TapTarget> {
+    failed
+        .iter()
+        .filter(|(_, failed)| now < failed.retry_at)
+        .map(|(app, failed)| (app.clone(), failed.target.clone()))
+        .collect()
+}
+
+/// One step to bring the meters in line with what is wanted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeterAction {
+    Create { app: String, target: TapTarget },
+    Destroy { app: String },
+}
+
+/// True while the UI's request (`until`) has not run out at `now`.
+pub fn lease_active(until: Option<Instant>, now: Instant) -> bool {
+    until.is_some_and(|until| now < until)
+}
+
+/// The steps from the `current` meters to the wanted ones. `playing` maps each controllable
+/// app with an open output stream to its pids; apps in `volume_taps` already have a volume
+/// tap (whose meter is used instead, so they never get a second tap); `failed` holds targets
+/// whose meter could not start and must wait (see `waiting_targets`); a changed target is tried
+/// at once. Without `metering`
+/// or an output device every meter goes.
+pub fn plan_meters(
+    playing: &BTreeMap<String, Vec<i32>>,
+    volume_taps: &BTreeSet<String>,
+    current: &BTreeMap<String, TapTarget>,
+    failed: &BTreeMap<String, TapTarget>,
+    metering: bool,
+    output: Option<&str>,
+) -> Vec<MeterAction> {
+    let target_of = |app: &str| -> Option<TapTarget> {
+        if !metering || volume_taps.contains(app) {
+            return None;
+        }
+        let pids = playing.get(app).filter(|pids| !pids.is_empty())?;
+        Some(TapTarget {
+            pids: pids.clone(),
+            output: output?.to_string(),
+        })
+    };
+    let mut actions = Vec::new();
+    for (app, target) in current {
+        let wanted = target_of(app);
+        if wanted.as_ref() != Some(target) {
+            actions.push(MeterAction::Destroy { app: app.clone() });
+            if let Some(target) = wanted
+                && failed.get(app) != Some(&target)
+            {
+                actions.push(MeterAction::Create {
+                    app: app.clone(),
+                    target,
+                });
+            }
+        }
+    }
+    for app in playing.keys() {
+        if current.contains_key(app) {
+            continue;
+        }
+        if let Some(target) = target_of(app)
+            && failed.get(app) != Some(&target)
+        {
+            actions.push(MeterAction::Create {
+                app: app.clone(),
+                target,
+            });
+        }
+    }
+    actions
+}
+
+/// A peak (1.0 = full scale) on a 0–1 scale that follows loudness: decibels from
+/// `LEVEL_FLOOR_DB` (0) to 0 dB (1), clamped.
+pub fn display_level(peak: f32) -> f32 {
+    if !peak.is_finite() || peak <= 0.0 {
+        return 0.0;
+    }
+    let db = 20.0 * peak.log10();
+    ((db - LEVEL_FLOOR_DB) / -LEVEL_FLOOR_DB).clamp(0.0, 1.0)
+}
+
+/// The next shown level: it jumps up at once to a louder `peak` (fast attack) and falls by at
+/// most `LEVEL_RELEASE_PER_SECOND` × `elapsed` towards a quieter one (slow release).
+pub fn smooth(previous: f32, peak: f32, elapsed: Duration) -> f32 {
+    let target = display_level(peak);
+    if target >= previous {
+        return target;
+    }
+    let fallen = previous - LEVEL_RELEASE_PER_SECOND * elapsed.as_secs_f32();
+    fallen.max(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(pids: &[i32]) -> TapTarget {
+        TapTarget {
+            pids: pids.to_vec(),
+            output: "speakers".into(),
+        }
+    }
+
+    fn playing(apps: &[(&str, &[i32])]) -> BTreeMap<String, Vec<i32>> {
+        apps.iter()
+            .map(|(app, pids)| (app.to_string(), pids.to_vec()))
+            .collect()
+    }
+
+    fn create(app: &str, pids: &[i32]) -> MeterAction {
+        MeterAction::Create {
+            app: app.into(),
+            target: target(pids),
+        }
+    }
+
+    fn destroy(app: &str) -> MeterAction {
+        MeterAction::Destroy { app: app.into() }
+    }
+
+    const NONE: &BTreeSet<String> = &BTreeSet::new();
+
+    #[test]
+    fn every_playing_app_gets_a_meter_while_metering() {
+        let apps = playing(&[("a", &[1]), ("b", &[2, 3])]);
+        assert_eq!(
+            plan_meters(
+                &apps,
+                NONE,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                true,
+                Some("speakers")
+            ),
+            [create("a", &[1]), create("b", &[2, 3])]
+        );
+    }
+
+    #[test]
+    fn nothing_is_metered_without_the_request_or_an_output() {
+        let apps = playing(&[("a", &[1])]);
+        let none = BTreeMap::new();
+        assert!(plan_meters(&apps, NONE, &none, &none, false, Some("speakers")).is_empty());
+        assert!(plan_meters(&apps, NONE, &none, &none, true, None).is_empty());
+        let current = BTreeMap::from([("a".to_string(), target(&[1]))]);
+        assert_eq!(
+            plan_meters(&apps, NONE, &current, &none, false, Some("speakers")),
+            [destroy("a")],
+            "the request ran out"
+        );
+    }
+
+    #[test]
+    fn an_app_with_a_volume_tap_gets_no_second_tap() {
+        let apps = playing(&[("a", &[1])]);
+        let volume = BTreeSet::from(["a".to_string()]);
+        let none = BTreeMap::new();
+        assert!(plan_meters(&apps, &volume, &none, &none, true, Some("speakers")).is_empty());
+        let current = BTreeMap::from([("a".to_string(), target(&[1]))]);
+        assert_eq!(
+            plan_meters(&apps, &volume, &current, &none, true, Some("speakers")),
+            [destroy("a")],
+            "the meter goes before the volume tap starts"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_meter_stays_and_a_changed_one_is_rebuilt() {
+        let current = BTreeMap::from([("a".to_string(), target(&[1]))]);
+        let none = BTreeMap::new();
+        let same = playing(&[("a", &[1])]);
+        assert!(plan_meters(&same, NONE, &current, &none, true, Some("speakers")).is_empty());
+        let helper = playing(&[("a", &[1, 2])]);
+        assert_eq!(
+            plan_meters(&helper, NONE, &current, &none, true, Some("speakers")),
+            [destroy("a"), create("a", &[1, 2])]
+        );
+    }
+
+    #[test]
+    fn a_stopped_stream_removes_its_meter() {
+        let current = BTreeMap::from([("a".to_string(), target(&[1]))]);
+        let none = BTreeMap::new();
+        assert_eq!(
+            plan_meters(
+                &BTreeMap::new(),
+                NONE,
+                &current,
+                &none,
+                true,
+                Some("speakers")
+            ),
+            [destroy("a")]
+        );
+    }
+
+    #[test]
+    fn a_failed_meter_is_not_retried_until_its_target_changes() {
+        let failed = BTreeMap::from([("a".to_string(), target(&[1]))]);
+        let none = BTreeMap::new();
+        let same = playing(&[("a", &[1])]);
+        assert!(plan_meters(&same, NONE, &none, &failed, true, Some("speakers")).is_empty());
+        let changed = playing(&[("a", &[1, 2])]);
+        assert_eq!(
+            plan_meters(&changed, NONE, &none, &failed, true, Some("speakers")),
+            [create("a", &[1, 2])]
+        );
+    }
+
+    #[test]
+    fn retry_delay_doubles_from_one_second_up_to_thirty() {
+        let secs = |attempts| retry_delay(attempts).as_secs();
+        assert_eq!([1, 2, 3, 4, 5].map(secs), [1, 2, 4, 8, 16]);
+        assert_eq!(secs(6), 30, "32 is capped");
+        assert_eq!(secs(1000), 30);
+        assert_eq!(secs(u32::MAX), 30, "no overflow");
+        assert_eq!(secs(0), 1, "treated as the first");
+    }
+
+    #[test]
+    fn failures_count_on_for_one_target_and_start_over_for_a_new_one() {
+        let now = Instant::now();
+        let first = record_failure(None, target(&[1]), now);
+        assert_eq!((first.attempts, first.retry_at), (1, now + RETRY_FIRST));
+        let second = record_failure(Some(&first), target(&[1]), now);
+        assert_eq!(
+            (second.attempts, second.retry_at),
+            (2, now + Duration::from_secs(2))
+        );
+        let moved = record_failure(Some(&second), target(&[1, 2]), now);
+        assert_eq!(moved.attempts, 1, "a helper joined: start over");
+    }
+
+    #[test]
+    fn a_failed_meter_waits_until_its_retry_time_then_is_tried_again() {
+        let now = Instant::now();
+        let failed = BTreeMap::from([("a".to_string(), record_failure(None, target(&[1]), now))]);
+        let apps = playing(&[("a", &[1])]);
+        let none = BTreeMap::new();
+        let early = waiting_targets(&failed, now + Duration::from_millis(999));
+        assert!(plan_meters(&apps, NONE, &none, &early, true, Some("speakers")).is_empty());
+        let due = waiting_targets(&failed, now + RETRY_FIRST);
+        assert!(due.is_empty(), "due exactly at its time");
+        assert_eq!(
+            plan_meters(&apps, NONE, &none, &due, true, Some("speakers")),
+            [create("a", &[1])]
+        );
+    }
+
+    #[test]
+    fn lease_runs_until_its_end_but_not_at_it() {
+        let now = Instant::now();
+        assert!(lease_active(Some(now + METER_LEASE), now));
+        assert!(lease_active(Some(now + Duration::from_millis(1)), now));
+        assert!(!lease_active(Some(now), now), "ends exactly at its time");
+        assert!(!lease_active(Some(now), now + Duration::from_secs(5)));
+        assert!(!lease_active(None, now), "never asked");
+    }
+
+    #[test]
+    fn display_level_follows_decibels_between_the_floor_and_full_scale() {
+        assert_eq!(display_level(0.0), 0.0);
+        assert_eq!(display_level(-1.0), 0.0);
+        assert_eq!(display_level(f32::NAN), 0.0);
+        assert_eq!(display_level(1.0), 1.0);
+        assert_eq!(display_level(2.0), 1.0, "a boosted peak is clamped");
+        assert!(
+            (display_level(10f32.powf(-25.0 / 20.0)) - 0.5).abs() < 1e-4,
+            "-25 dB is half"
+        );
+        assert_eq!(display_level(10f32.powf(-50.0 / 20.0)), 0.0, "at the floor");
+        assert_eq!(display_level(0.001), 0.0, "below the floor (-60 dB)");
+    }
+
+    #[test]
+    fn smoothing_attacks_at_once_and_releases_slowly() {
+        let step = Duration::from_millis(100);
+        assert_eq!(smooth(0.0, 1.0, step), 1.0, "attack is instant");
+        let after_one = smooth(1.0, 0.0, step);
+        assert!((after_one - 0.85).abs() < 1e-5, "{after_one}");
+        assert_eq!(smooth(0.1, 0.0, step), 0.0, "never below the target");
+        assert_eq!(smooth(0.5, 0.0, Duration::ZERO), 0.5, "no time, no fall");
+        let quieter = display_level(10f32.powf(-25.0 / 20.0));
+        assert_eq!(
+            smooth(0.9, 10f32.powf(-25.0 / 20.0), Duration::from_secs(1)),
+            quieter
+        );
+    }
+
+    #[test]
+    fn silence_reaches_zero_within_a_second_from_full() {
+        let mut level = 1.0;
+        for _ in 0..6 {
+            level = smooth(level, 0.0, Duration::from_millis(100));
+        }
+        assert!(level > 0.0, "still falling after 0.6 s: {level}");
+        level = smooth(level, 0.0, Duration::from_millis(100));
+        assert_eq!(level, 0.0, "silent after 0.7 s");
+    }
+}

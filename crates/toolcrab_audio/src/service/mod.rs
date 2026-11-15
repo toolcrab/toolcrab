@@ -1,0 +1,802 @@
+//! The audio service: keeps the list of apps that use audio and the volume taps for the apps
+//! whose volume was changed. No UI; must not import gpui.
+//!
+//! Threads: the platform's watcher thread reports audio changes; a controller thread of ours
+//! owns the taps and creates, rebuilds and removes them (that talks to the audio server, so it
+//! never runs on the main thread). Commands run on the main thread: they change the settings
+//! and the gains (atomics) directly and ask the controller for the rest through a channel.
+
+mod apps;
+mod debounce;
+mod meters;
+mod store;
+mod volume;
+
+#[cfg(test)]
+pub(crate) use apps::tests as test_support;
+
+pub use apps::{AppRow, OwnerLookup, clean_name, group};
+pub use debounce::Debounce;
+pub use meters::{
+    FailedStart, METER_LEASE, MeterAction, display_level, lease_active, plan_meters,
+    record_failure, retry_delay, smooth, waiting_targets,
+};
+pub use store::VolumeStore;
+pub use volume::{
+    Action, MAX_VOLUME, NEVER_CONTROLLED, Setting, TapTarget, can_heal, not_controllable_reason,
+    plan, resolve,
+};
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use toolcrab_platform::{
+    AudioSnapshot, AudioSource, AudioWatch, TapError, TapLevels, TapMeter, VolumeTap,
+};
+
+/// Called after the app list or a volume changed, on whichever thread changed it.
+pub type OnChange = Arc<dyn Fn() + Send + Sync>;
+
+/// How long output stays "audible" after the last loud buffer.
+pub const AUDIBLE_HOLD: Duration = Duration::from_millis(1500);
+
+/// How long a command waits for a new tap to start before it answers.
+const TAP_START_WAIT: Duration = Duration::from_secs(3);
+
+/// How long after the last change (a dragged slider) the volumes file is written.
+const SAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// How a change is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Apply {
+    /// Return at once; the volumes file is written a moment later. For the UI.
+    Async,
+    /// Save now and wait (up to 3 s) for a new tap, so its failure is the answer. For the CLI.
+    Wait,
+}
+
+/// One app as the UI and the commands see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioApp {
+    pub name: String,
+    pub bundle_id: Option<String>,
+    pub pid: i32,
+    /// An output stream is running; it may be silent.
+    pub playing: bool,
+    /// Measured sound in the last 1.5 s; known for apps with a volume tap, and for apps with
+    /// an open stream while the mixer is on screen (`None` otherwise).
+    pub audible: Option<bool>,
+    pub volume: u16,
+    pub muted: bool,
+    pub controllable: bool,
+    /// Why the app cannot be controlled, or why its tap failed.
+    pub reason: Option<String>,
+    /// The last tap failure of this app, if any.
+    pub tap_error: Option<TapError>,
+    pub has_owner: bool,
+}
+
+enum Message {
+    Update(Result<AudioSnapshot>),
+    /// Re-plan the taps. `retry` forgets an earlier failure of that app; `reply` gets the
+    /// outcome for it.
+    Reconcile {
+        retry: Option<String>,
+        reply: Option<mpsc::Sender<Result<(), String>>>,
+    },
+    /// Set the system output mute; `reply` gets the outcome.
+    SetOutputMute {
+        muted: bool,
+        reply: Option<mpsc::Sender<Result<(), String>>>,
+    },
+    /// Write the volumes file once changes have paused.
+    SaveSoon,
+    Stop,
+}
+
+/// The state readers and commands share; lives as long as the feature.
+#[derive(Default)]
+pub struct Shared {
+    rows: Mutex<Vec<AppRow>>,
+    settings: Mutex<BTreeMap<String, Setting>>,
+    meters: Mutex<BTreeMap<String, Arc<TapMeter>>>,
+    /// Meters of the passive taps (level only, sound untouched), by bundle id.
+    passive: Mutex<BTreeMap<String, Arc<TapMeter>>>,
+    /// Until when the UI wants passive meters (see `keep_metering`).
+    metering_until: Mutex<Option<Instant>>,
+    /// The system output mute from the last snapshot (`None`: no mute control or not running).
+    output_muted: Mutex<Option<bool>>,
+    /// The last shown level of each metered app and when it was computed.
+    levels: Mutex<BTreeMap<String, (f32, Instant)>>,
+    errors: Mutex<BTreeMap<String, TapError>>,
+    /// The setting before a change whose tap is still starting; restored if it fails.
+    previous: Mutex<BTreeMap<String, Setting>>,
+    store: Mutex<Option<VolumeStore>>,
+    control: Mutex<Option<mpsc::Sender<Message>>>,
+    on_change: Mutex<Option<OnChange>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Shared {
+    pub fn set_on_change(&self, on_change: OnChange) {
+        *lock(&self.on_change) = Some(on_change);
+    }
+
+    fn notify(&self) {
+        let on_change = lock(&self.on_change).clone();
+        if let Some(on_change) = on_change {
+            on_change();
+        }
+    }
+
+    /// The raw rows (all apps, including daemons).
+    pub fn rows(&self) -> Vec<AppRow> {
+        lock(&self.rows).clone()
+    }
+
+    /// Every app with its volume state; empty while the service is stopped.
+    pub fn apps(&self) -> Vec<AudioApp> {
+        let rows = self.rows();
+        let settings = lock(&self.settings).clone();
+        let mut meters = lock(&self.passive).clone();
+        // A volume tap's meter wins; an app never has both for long.
+        meters.extend(lock(&self.meters).clone());
+        let errors = lock(&self.errors).clone();
+        let now = Instant::now();
+        rows.into_iter()
+            .map(|row| {
+                let key = row.bundle_id.clone().unwrap_or_default();
+                let setting = settings.get(&key).copied().unwrap_or_default();
+                let denied = not_controllable_reason(&row);
+                AudioApp {
+                    audible: meters
+                        .get(&key)
+                        .map(|meter| meter.audible(now, AUDIBLE_HOLD)),
+                    volume: setting.volume,
+                    muted: setting.muted,
+                    controllable: denied.is_none(),
+                    reason: denied.or_else(|| errors.get(&key).map(|error| error.to_string())),
+                    tap_error: errors.get(&key).cloned(),
+                    name: row.name,
+                    bundle_id: row.bundle_id,
+                    pid: row.pid,
+                    playing: row.playing,
+                    has_owner: row.has_owner,
+                }
+            })
+            .collect()
+    }
+
+    /// How many apps have a remembered (non-default) volume.
+    pub fn saved_count(&self) -> usize {
+        lock(&self.settings).len()
+    }
+
+    /// True while at least one tap runs.
+    pub fn has_taps(&self) -> bool {
+        !lock(&self.meters).is_empty()
+    }
+
+    /// The system output mute: `None` when the output device has no mute control (or the
+    /// service is not running).
+    pub fn output_muted(&self) -> Option<bool> {
+        *lock(&self.output_muted)
+    }
+
+    /// Mutes (or unmutes) all sound: the system output mute of the default device, as the mute
+    /// key does. `muted: None` toggles. With `Apply::Wait` the answer waits (up to 3 s) for the
+    /// audio server; with `Apply::Async` it returns at once and the state arrives with the next
+    /// update. Returns the state asked for.
+    pub fn mute_all(&self, muted: Option<bool>, apply: Apply) -> Result<bool, String> {
+        let Some(control) = lock(&self.control).clone() else {
+            return Err("per-app audio is not running".into());
+        };
+        let Some(current) = self.output_muted() else {
+            return Err("this output device has no mute control".into());
+        };
+        let muted = muted.unwrap_or(!current);
+        let (reply, answer) = mpsc::channel();
+        let reply = (apply == Apply::Wait).then_some(reply);
+        if control
+            .send(Message::SetOutputMute { muted, reply })
+            .is_err()
+        {
+            return Err("per-app audio stopped".into());
+        }
+        if apply == Apply::Wait {
+            match answer.recv_timeout(TAP_START_WAIT) {
+                Ok(outcome) => outcome?,
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err("the audio server did not answer within 3 seconds".into());
+                }
+                Err(RecvTimeoutError::Disconnected) => return Err("per-app audio stopped".into()),
+            }
+        }
+        Ok(muted)
+    }
+
+    /// Asks for passive level meters on every app with an open stream, for `METER_LEASE` from
+    /// now. The UI calls it repeatedly while the mixer is on screen; when the calls stop, the
+    /// meters stop. Returns at once; the meters start on the controller thread.
+    pub fn keep_metering(&self) {
+        let now = Instant::now();
+        let was_active = {
+            let mut until = lock(&self.metering_until);
+            let was_active = lease_active(*until, now);
+            *until = Some(now + METER_LEASE);
+            was_active
+        };
+        if !was_active && let Some(control) = lock(&self.control).clone() {
+            let _ = control.send(Message::Reconcile {
+                retry: None,
+                reply: None,
+            });
+        }
+    }
+
+    fn metering(&self, now: Instant) -> bool {
+        debug_meter() || lease_active(*lock(&self.metering_until), now)
+    }
+
+    /// The smoothed level (0–1) of every metered app (volume tap or passive meter), from the
+    /// peaks since the previous call. One reader only: the mixer.
+    pub fn levels(&self) -> BTreeMap<String, f32> {
+        let now = Instant::now();
+        let mut meters = lock(&self.passive).clone();
+        meters.extend(lock(&self.meters).clone());
+        let mut levels = lock(&self.levels);
+        levels.retain(|app, _| meters.contains_key(app));
+        meters
+            .into_iter()
+            .map(|(app, meter)| {
+                let peak = meter.take_display_peak();
+                let (previous, at) = levels.get(&app).copied().unwrap_or((0.0, now));
+                let level = smooth(previous, peak, now.saturating_duration_since(at));
+                levels.insert(app.clone(), (level, now));
+                (app, level)
+            })
+            .collect()
+    }
+
+    /// The peaks of the app's tap since the last call, if it has a tap.
+    pub fn take_levels(&self, bundle_id: &str) -> Option<TapLevels> {
+        let meter = lock(&self.meters).get(bundle_id).cloned();
+        let meter = meter.or_else(|| lock(&self.passive).get(bundle_id).cloned());
+        meter.map(|meter| meter.take_levels())
+    }
+
+    /// Changes the volume setting of `app` (bundle id or name). A new gain reaches an existing
+    /// tap at once. With `Apply::Wait`, a tap that must be started is waited for (up to 3 s),
+    /// so its failure (such as a missing permission) is the error; with `Apply::Async` the
+    /// call returns at once and a failure shows up in `apps()` later. Either way a failed tap
+    /// puts the app's previous setting back.
+    pub fn update(
+        &self,
+        app: &str,
+        change: impl FnOnce(&mut Setting),
+        apply: Apply,
+    ) -> Result<AudioApp, String> {
+        let rows = self.rows();
+        let row = resolve(&rows, app)?;
+        if let Some(reason) = not_controllable_reason(row) {
+            return Err(format!("{} cannot be controlled: {reason}", row.name));
+        }
+        let key = row
+            .bundle_id
+            .clone()
+            .expect("controllable rows have a bundle id");
+        let needs_new_tap = {
+            let mut settings = lock(&self.settings);
+            let entry = settings.entry(key.clone()).or_default();
+            let before = *entry;
+            change(entry);
+            let setting = *entry;
+            if setting.is_default() {
+                settings.remove(&key);
+            }
+            let has_tap = self.sync_gain(&settings, &key);
+            let needs_new_tap = !has_tap && !setting.is_default();
+            if needs_new_tap {
+                lock(&self.previous).entry(key.clone()).or_insert(before);
+            }
+            needs_new_tap
+        };
+        lock(&self.errors).remove(&key);
+        self.persist(apply);
+        let outcome = self.reconcile(Some(key.clone()), needs_new_tap && apply == Apply::Wait);
+        self.notify();
+        outcome?;
+        Ok(self
+            .apps()
+            .into_iter()
+            .find(|app| app.bundle_id.as_deref() == Some(key.as_str()))
+            .expect("the app was just resolved"))
+    }
+
+    /// Sets `app` back to 100 % and unmuted, or every app when `app` is `None`. An app that
+    /// is not running can be named by its bundle id. Returns the bundle ids that were reset.
+    pub fn reset(&self, app: Option<&str>, apply: Apply) -> Result<Vec<String>, String> {
+        let reset: Vec<String> = {
+            let mut settings = lock(&self.settings);
+            match app {
+                None => std::mem::take(&mut *settings).into_keys().collect(),
+                Some(app) => {
+                    let key = match resolve(&self.rows(), app) {
+                        Ok(row) => row.bundle_id.clone().unwrap_or_default(),
+                        Err(error) => {
+                            let stored = settings
+                                .keys()
+                                .find(|key| key.eq_ignore_ascii_case(app.trim()))
+                                .cloned();
+                            stored.ok_or(error)?
+                        }
+                    };
+                    settings.remove(&key).map(|_| key).into_iter().collect()
+                }
+            }
+        };
+        self.persist(apply);
+        {
+            let settings = lock(&self.settings);
+            for key in &reset {
+                self.sync_gain(&settings, key);
+            }
+        }
+        for key in &reset {
+            lock(&self.errors).remove(key);
+        }
+        let _ = self.reconcile(None, false);
+        self.notify();
+        Ok(reset)
+    }
+
+    /// Sets the gain of `app`'s tap, if it has one, from its current setting; true when it has
+    /// one. Every gain write goes through here with the settings lock held (lock order:
+    /// settings, then meters, then previous), so the last write always matches the last setting
+    /// and a tap created meanwhile never keeps an older gain.
+    fn sync_gain(&self, settings: &BTreeMap<String, Setting>, app: &str) -> bool {
+        let meter = lock(&self.meters).get(app).cloned();
+        if let Some(meter) = &meter {
+            meter.set_gain(settings.get(app).copied().unwrap_or_default().gain());
+        }
+        meter.is_some()
+    }
+
+    fn persist(&self, apply: Apply) {
+        match apply {
+            Apply::Wait => self.save(),
+            Apply::Async => {
+                if let Some(control) = lock(&self.control).clone() {
+                    let _ = control.send(Message::SaveSoon);
+                }
+            }
+        }
+    }
+
+    fn save(&self) {
+        let store = lock(&self.store).clone();
+        if let Some(store) = store
+            && let Err(error) = store.save(&lock(&self.settings))
+        {
+            eprintln!("toolcrab: cannot save the app volumes: {error:#}");
+        }
+    }
+
+    /// Asks the controller to re-plan; with `wait`, returns its outcome for `retry`.
+    fn reconcile(&self, retry: Option<String>, wait: bool) -> Result<(), String> {
+        let Some(control) = lock(&self.control).clone() else {
+            return Err("per-app audio is not running".into());
+        };
+        let (reply, answer) = mpsc::channel();
+        let reply = wait.then_some(reply);
+        if control.send(Message::Reconcile { retry, reply }).is_err() {
+            return Err("per-app audio stopped".into());
+        }
+        if !wait {
+            return Ok(());
+        }
+        match answer.recv_timeout(TAP_START_WAIT) {
+            Ok(outcome) => outcome,
+            Err(RecvTimeoutError::Timeout) => {
+                Err("the audio tap did not start within 3 seconds; check `audio list` later".into())
+            }
+            Err(RecvTimeoutError::Disconnected) => Err("per-app audio stopped".into()),
+        }
+    }
+}
+
+/// `TOOLCRAB_DEBUG_METER=1`: meters run without the mixer on screen, and their starts and
+/// stops are logged. For diagnosing meters from the command line.
+fn debug_meter() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("TOOLCRAB_DEBUG_METER").is_some_and(|v| v == "1"))
+}
+
+/// Runs the controller thread while it exists.
+pub struct AudioService {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl AudioService {
+    /// Loads the remembered volumes from `store`, starts watching `source` and applies the
+    /// volumes to apps as they appear.
+    pub fn start(
+        source: Box<dyn AudioSource>,
+        owner: OwnerLookup,
+        self_pid: i32,
+        shared: Arc<Shared>,
+        store: VolumeStore,
+    ) -> Result<Self> {
+        let settings = store.load().unwrap_or_else(|error| {
+            eprintln!("toolcrab: app volumes start empty: {error:#}");
+            BTreeMap::new()
+        });
+        *lock(&shared.settings) = settings;
+        *lock(&shared.store) = Some(store);
+
+        let (sender, messages) = mpsc::channel();
+        let updates = sender.clone();
+        let watch = source.watch(Box::new(move |update| {
+            let _ = updates.send(Message::Update(update));
+        }))?;
+        *lock(&shared.control) = Some(sender);
+        let controller = Controller {
+            source,
+            owner,
+            self_pid,
+            shared: shared.clone(),
+            taps: BTreeMap::new(),
+            failed: BTreeMap::new(),
+            refused: BTreeMap::new(),
+            meter_taps: BTreeMap::new(),
+            meter_failed: BTreeMap::new(),
+            output: None,
+        };
+        let thread = thread::Builder::new()
+            .name("toolcrab-audio-control".into())
+            .spawn(move || controller.run(messages, watch))
+            .context("cannot start the audio controller thread")?;
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for AudioService {
+    fn drop(&mut self) {
+        if let Some(control) = lock(&self.shared.control).take() {
+            let _ = control.send(Message::Stop);
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        lock(&self.shared.rows).clear();
+        lock(&self.shared.meters).clear();
+        lock(&self.shared.passive).clear();
+        lock(&self.shared.levels).clear();
+        *lock(&self.shared.output_muted) = None;
+        *lock(&self.shared.metering_until) = None;
+        lock(&self.shared.errors).clear();
+        lock(&self.shared.previous).clear();
+        self.shared.notify();
+    }
+}
+
+struct ActiveTap {
+    /// Only held: dropping it removes the tap. Its gain is set through `Shared::meters`.
+    _tap: Box<dyn VolumeTap>,
+    target: TapTarget,
+}
+
+struct Controller {
+    source: Box<dyn AudioSource>,
+    owner: OwnerLookup,
+    self_pid: i32,
+    shared: Arc<Shared>,
+    taps: BTreeMap<String, ActiveTap>,
+    /// Volume taps that failed in a way that can heal, retried with a backoff.
+    failed: BTreeMap<String, FailedStart>,
+    /// Volume taps the audio server refused (permission); retried only on the user's next
+    /// change of that app, or when its target changes.
+    refused: BTreeMap<String, TapTarget>,
+    /// Passive meter taps, by bundle id.
+    meter_taps: BTreeMap<String, ActiveTap>,
+    meter_failed: BTreeMap<String, FailedStart>,
+    output: Option<String>,
+}
+
+impl Controller {
+    fn run(mut self, messages: mpsc::Receiver<Message>, watch: Box<dyn AudioWatch>) {
+        let mut saving = Debounce::new(SAVE_DELAY);
+        loop {
+            let now = Instant::now();
+            // Wake when a save is due, when the meters' lease runs out (to stop them) and when a
+            // failed meter may be tried again.
+            let lease = (!self.meter_taps.is_empty() && !debug_meter()).then(|| {
+                lock(&self.shared.metering_until)
+                    .map_or(Duration::ZERO, |until| until.saturating_duration_since(now))
+            });
+            let retry = self
+                .meter_failed
+                .values()
+                .chain(self.failed.values())
+                .map(|failed| failed.retry_at.saturating_duration_since(now))
+                .min();
+            let wait = [saving.wait(now), lease, retry].into_iter().flatten().min();
+            let message = match wait {
+                Some(wait) => match messages.recv_timeout(wait) {
+                    Ok(message) => message,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if saving.take_due(Instant::now()) {
+                            self.shared.save();
+                        }
+                        let now = Instant::now();
+                        if self.failed.values().any(|failed| failed.retry_at <= now) {
+                            // Also re-plans the meters.
+                            self.reconcile();
+                            self.shared.notify();
+                        } else if !self.meter_taps.is_empty() || !self.meter_failed.is_empty() {
+                            let volume_apps: BTreeSet<String> = self.taps.keys().cloned().collect();
+                            self.reconcile_meters(&volume_apps);
+                            self.shared.notify();
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                },
+                None => match messages.recv() {
+                    Ok(message) => message,
+                    Err(_) => break,
+                },
+            };
+            match message {
+                Message::Update(Ok(snapshot)) => {
+                    *lock(&self.shared.rows) =
+                        group(&snapshot.processes, self.owner.as_ref(), self.self_pid);
+                    self.output = snapshot.default_output;
+                    *lock(&self.shared.output_muted) = snapshot.output_muted;
+                    self.reconcile();
+                    self.shared.notify();
+                }
+                Message::Update(Err(error)) => {
+                    eprintln!("toolcrab: cannot read audio processes: {error:#}")
+                }
+                Message::Reconcile { retry, reply } => {
+                    if let Some(app) = &retry {
+                        self.failed.remove(app);
+                        self.refused.remove(app);
+                    }
+                    self.reconcile();
+                    if let (Some(app), Some(reply)) = (retry, reply) {
+                        let _ = reply.send(self.outcome(&app));
+                    }
+                    self.shared.notify();
+                }
+                Message::SetOutputMute { muted, reply } => {
+                    let outcome = self
+                        .source
+                        .set_output_mute(muted)
+                        .map_err(|error| format!("{error:#}"));
+                    if outcome.is_ok() {
+                        // Shown at once; the watcher confirms it with the next snapshot.
+                        *lock(&self.shared.output_muted) = Some(muted);
+                        self.shared.notify();
+                    } else if let Err(error) = &outcome {
+                        eprintln!("toolcrab: cannot change the output mute: {error}");
+                    }
+                    if let Some(reply) = reply {
+                        let _ = reply.send(outcome);
+                    }
+                }
+                Message::SaveSoon => saving.poke(Instant::now()),
+                Message::Stop => break,
+            }
+        }
+        if saving.wait(Instant::now()).is_some() {
+            self.shared.save();
+        }
+        // Removing every tap gives every app its normal sound back.
+        self.taps.clear();
+        self.meter_taps.clear();
+        lock(&self.shared.meters).clear();
+        lock(&self.shared.passive).clear();
+        drop(watch);
+    }
+
+    /// How starting a tap for `app` went.
+    fn outcome(&self, app: &str) -> Result<(), String> {
+        if self.taps.contains_key(app) {
+            return Ok(());
+        }
+        if let Some(error) = lock(&self.shared.errors).get(app) {
+            return Err(error.to_string());
+        }
+        if self.output.is_none() {
+            return Err("there is no audio output device".into());
+        }
+        Ok(())
+    }
+
+    fn reconcile(&mut self) {
+        let apps: BTreeMap<String, Vec<i32>> = lock(&self.shared.rows)
+            .iter()
+            .filter(|row| not_controllable_reason(row).is_none())
+            .filter_map(|row| Some((row.bundle_id.clone()?, row.pids.clone())))
+            .collect();
+        let settings = lock(&self.shared.settings).clone();
+        // Apps that keep or get a volume tap lose their meter before it starts, so no app has
+        // two taps.
+        let volume_apps: BTreeSet<String> = self
+            .taps
+            .keys()
+            .cloned()
+            .chain(
+                settings
+                    .iter()
+                    // An app whose volume tap failed gets no tap now, so it keeps its meter.
+                    .filter(|(app, setting)| {
+                        !setting.is_default()
+                            && apps.contains_key(*app)
+                            && !self.failed.contains_key(*app)
+                            && !self.refused.contains_key(*app)
+                    })
+                    .map(|(app, _)| app.clone()),
+            )
+            .collect();
+        self.reconcile_meters(&volume_apps);
+        let current: BTreeMap<String, TapTarget> = self
+            .taps
+            .iter()
+            .map(|(app, tap)| (app.clone(), tap.target.clone()))
+            .collect();
+        // Failed taps that must still wait: refused ones until the user changes something,
+        // the others until their retry time.
+        let mut blocked = waiting_targets(&self.failed, Instant::now());
+        blocked.extend(self.refused.clone());
+        for action in plan(&apps, &settings, &current, &blocked, self.output.as_deref()) {
+            match action {
+                // The planned gain comes from a settings copy that a caller may have changed
+                // since; the current setting is applied instead.
+                Action::Gain { app, .. } => {
+                    let settings = lock(&self.shared.settings);
+                    self.shared.sync_gain(&settings, &app);
+                }
+                Action::Destroy { app } => {
+                    self.taps.remove(&app);
+                    lock(&self.shared.meters).remove(&app);
+                }
+                Action::Rebuild { app, target, gain } => {
+                    self.taps.remove(&app);
+                    lock(&self.shared.meters).remove(&app);
+                    self.create(app, target, gain);
+                }
+                Action::Create { app, target, gain } => self.create(app, target, gain),
+            }
+        }
+        // An app whose volume tap just went (reset to 100 %) gets its meter back now.
+        let volume_apps: BTreeSet<String> = self.taps.keys().cloned().collect();
+        self.reconcile_meters(&volume_apps);
+    }
+
+    /// Starts and stops passive meters. `volume_apps` have (or are about to get) a volume tap.
+    fn reconcile_meters(&mut self, volume_apps: &BTreeSet<String>) {
+        let now = Instant::now();
+        let metering = self.shared.metering(now);
+        if !metering {
+            // The next time the mixer opens, failed meters are tried again.
+            self.meter_failed.clear();
+        }
+        let playing: BTreeMap<String, Vec<i32>> = lock(&self.shared.rows)
+            .iter()
+            .filter(|row| row.playing && not_controllable_reason(row).is_none())
+            .filter_map(|row| Some((row.bundle_id.clone()?, row.pids.clone())))
+            .collect();
+        let current: BTreeMap<String, TapTarget> = self
+            .meter_taps
+            .iter()
+            .map(|(app, tap)| (app.clone(), tap.target.clone()))
+            .collect();
+        for action in plan_meters(
+            &playing,
+            volume_apps,
+            &current,
+            &waiting_targets(&self.meter_failed, now),
+            metering,
+            self.output.as_deref(),
+        ) {
+            match action {
+                MeterAction::Destroy { app } => {
+                    if debug_meter() {
+                        eprintln!("toolcrab: meter: stop {app}");
+                    }
+                    self.meter_taps.remove(&app);
+                    lock(&self.shared.passive).remove(&app);
+                }
+                MeterAction::Create { app, target } => {
+                    let started = Instant::now();
+                    let result = self.source.start_meter(&target.pids);
+                    if debug_meter() {
+                        let outcome = result.as_ref().err().map_or("ok".into(), |e| e.to_string());
+                        eprintln!(
+                            "toolcrab: meter: start {app} on {:?} in {:?}: {outcome}",
+                            target.pids,
+                            started.elapsed()
+                        );
+                    }
+                    match result {
+                        Ok(tap) => {
+                            lock(&self.shared.passive).insert(app.clone(), tap.meter());
+                            self.meter_failed.remove(&app);
+                            self.meter_taps.insert(app, ActiveTap { _tap: tap, target });
+                        }
+                        // No notice in the window: without a meter the row just shows no level.
+                        Err(error) => {
+                            let failed =
+                                record_failure(self.meter_failed.get(&app), target, Instant::now());
+                            eprintln!(
+                                "toolcrab: no level meter for {app} ({error}); trying again in {:?}",
+                                retry_delay(failed.attempts)
+                            );
+                            self.meter_failed.insert(app, failed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn create(&mut self, app: String, target: TapTarget, gain: f32) {
+        match self.source.start_tap(&target.pids, gain) {
+            Ok(tap) => {
+                {
+                    let settings = lock(&self.shared.settings);
+                    lock(&self.shared.meters).insert(app.clone(), tap.meter());
+                    self.shared.sync_gain(&settings, &app);
+                    lock(&self.shared.previous).remove(&app);
+                }
+                lock(&self.shared.errors).remove(&app);
+                self.failed.remove(&app);
+                self.refused.remove(&app);
+                self.taps.insert(app, ActiveTap { _tap: tap, target });
+            }
+            Err(error) => {
+                let heals = can_heal(&error);
+                if heals {
+                    let failed =
+                        record_failure(self.failed.get(&app), target.clone(), Instant::now());
+                    eprintln!(
+                        "toolcrab: no volume control for {app} ({error}); trying again in {:?}",
+                        retry_delay(failed.attempts)
+                    );
+                    self.failed.insert(app.clone(), failed);
+                } else {
+                    eprintln!("toolcrab: no volume control for {app}: {error}");
+                    self.refused.insert(app.clone(), target.clone());
+                }
+                // The change did not happen, so the app keeps (and shows) its earlier setting.
+                let previous = lock(&self.shared.previous).remove(&app);
+                if let Some(previous) = previous {
+                    let mut settings = lock(&self.shared.settings);
+                    if previous.is_default() {
+                        settings.remove(&app);
+                    } else {
+                        settings.insert(app.clone(), previous);
+                    }
+                }
+                self.shared.save();
+                lock(&self.shared.errors).insert(app, error);
+            }
+        }
+    }
+}

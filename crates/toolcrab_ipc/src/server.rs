@@ -1,0 +1,453 @@
+//! The socket server inside the app. One thread accepts connections; every connection gets
+//! its own short-lived thread, so a slow client never blocks the others.
+
+use std::fs;
+use std::io::{BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use serde_json::Value;
+use toolcrab_core::{Command, CommandError};
+
+use crate::lines::{Line, read_line, skip_rest_of_line};
+use crate::protocol::{MAX_REQUEST_BYTES, Response, answer, codes};
+
+/// A connection that sends nothing (or does not read its answer) for this long is closed.
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Runs one command. Called on a connection thread, so it must be thread-safe.
+pub type Handler = Arc<dyn Fn(Command) -> Result<Value, CommandError> + Send + Sync>;
+
+/// Another instance answers on the socket.
+#[derive(Debug)]
+pub struct AlreadyRunning;
+
+impl std::fmt::Display for AlreadyRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("toolcrab is already running")
+    }
+}
+
+impl std::error::Error for AlreadyRunning {}
+
+/// Listens while it exists. Dropping it stops listening and removes the socket file.
+pub struct Server {
+    path: PathBuf,
+    stopping: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    /// Listens on `path` (mode 0600), creating its directory. A socket file left by a crashed
+    /// run is replaced; if a live instance answers on it, the error is an `AlreadyRunning`.
+    pub fn start(path: &Path, handler: Handler) -> Result<Server> {
+        if path.exists() {
+            if UnixStream::connect(path).is_ok() {
+                return Err(AlreadyRunning.into());
+            }
+            fs::remove_file(path)
+                .with_context(|| format!("cannot remove stale socket {}", path.display()))?;
+        }
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+        }
+        let listener = UnixListener::bind(path)
+            .with_context(|| format!("cannot listen on {}", path.display()))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("cannot restrict {}", path.display()))?;
+
+        let stopping = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let stopping = stopping.clone();
+            thread::spawn(move || accept_loop(listener, handler, &stopping))
+        };
+        Ok(Server {
+            path: path.to_path_buf(),
+            stopping,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        // `accept` blocks; one connection of our own wakes it up to see the flag.
+        let _ = UnixStream::connect(&self.path);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn accept_loop(listener: UnixListener, handler: Handler, stopping: &AtomicBool) {
+    for stream in listener.incoming() {
+        if stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        match stream {
+            Ok(stream) => {
+                let handler = handler.clone();
+                thread::spawn(move || serve(stream, &handler));
+            }
+            Err(error) => eprintln!("toolcrab: ipc accept failed: {error}"),
+        }
+    }
+}
+
+/// Answers every request line of one connection until it closes or goes quiet.
+fn serve(stream: UnixStream, handler: &Handler) {
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+    loop {
+        let (response, keep_open) = match read_line(&mut reader, MAX_REQUEST_BYTES) {
+            Ok(Line::Request(line)) => (answer(&line, handler.as_ref()), true),
+            Ok(Line::TooLong) => {
+                // The client may still be writing; read past its line so it can finish and
+                // read our answer.
+                let line_ended = skip_rest_of_line(&mut reader);
+                let message = format!("a request line may have at most {MAX_REQUEST_BYTES} bytes");
+                (
+                    Response::failure(codes::REQUEST_TOO_LARGE, message),
+                    line_ended,
+                )
+            }
+            Ok(Line::End) | Err(_) => return,
+        };
+        let mut bytes = serde_json::to_vec(&response).expect("responses are plain JSON");
+        bytes.push(b'\n');
+        if writer.write_all(&bytes).is_err() || !keep_open {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::Request;
+    use crate::{NotRunning, send, test_dir};
+    use serde_json::json;
+    use std::io::{BufRead, Read};
+    use std::time::Instant;
+    use toolcrab_core::ErrorCode;
+
+    fn echo_handler() -> Handler {
+        Arc::new(|command: Command| {
+            match command.name.as_str() {
+                "fail" => return Err(CommandError::new(ErrorCode::Failed, "it failed")),
+                "panic" => panic!("handler panicked on purpose"),
+                "slow" => thread::sleep(Duration::from_millis(300)),
+                _ => {}
+            }
+            Ok(json!({ "name": command.name, "args": command.args }))
+        })
+    }
+
+    /// A socket path in a fresh directory; keep the guard alive while the socket is used.
+    fn socket(name: &str) -> (toolcrab_core::testing::TempDir, PathBuf) {
+        let dir = test_dir(name);
+        let path = dir.join("t.sock");
+        (dir, path)
+    }
+
+    /// Sends raw bytes on a fresh connection and returns the first answer line, if any.
+    fn raw(path: &Path, bytes: &[u8]) -> Option<Response> {
+        let mut stream = UnixStream::connect(path).unwrap();
+        stream.write_all(bytes).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut reply = Vec::new();
+        BufReader::new(stream)
+            .read_until(b'\n', &mut reply)
+            .unwrap();
+        (!reply.is_empty()).then(|| serde_json::from_slice(&reply).unwrap())
+    }
+
+    #[test]
+    fn round_trip() {
+        let (_dir, path) = socket("round");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let response = send(&path, &Request::new("a.b", json!({ "x": "日本" }))).unwrap();
+        assert_eq!(
+            response,
+            Response::success(json!({ "name": "a.b", "args": { "x": "日本" } }))
+        );
+    }
+
+    #[test]
+    fn handler_error_reaches_the_client() {
+        let (_dir, path) = socket("fail");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let response = send(&path, &Request::new("fail", json!({}))).unwrap();
+        assert_eq!(response, Response::failure("failed", "it failed"));
+    }
+
+    #[test]
+    fn wrong_version_gets_a_clear_error() {
+        let (_dir, path) = socket("version");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let mut request = Request::new("a.b", json!({}));
+        request.version = 2;
+        let response = send(&path, &request).unwrap();
+        assert_eq!(response.error.unwrap().code, codes::VERSION_MISMATCH);
+    }
+
+    #[test]
+    fn malformed_json_gets_bad_request_and_connection_stays_usable() {
+        let (_dir, path) = socket("malformed");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let mut stream = UnixStream::connect(&path).unwrap();
+        stream
+            .write_all(b"{oops\n{\"version\":1,\"command\":\"a\"}\n")
+            .unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let lines: Vec<Response> = BufReader::new(stream)
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].error.as_ref().unwrap().code, codes::BAD_REQUEST);
+        assert!(lines[1].ok);
+    }
+
+    #[test]
+    fn last_line_without_newline_is_answered() {
+        let (_dir, path) = socket("no-newline");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let response = raw(&path, br#"{"version":1,"command":"x"}"#).unwrap();
+        assert!(response.ok);
+    }
+
+    #[test]
+    fn line_at_the_size_limit_is_accepted() {
+        let (_dir, path) = socket("at-limit");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let prefix = r#"{"version":1,"command":"x","args":{"p":""#;
+        let suffix = r#""}}"#;
+        let padding = "a".repeat(MAX_REQUEST_BYTES - prefix.len() - suffix.len());
+        let line = format!("{prefix}{padding}{suffix}");
+        assert_eq!(line.len(), MAX_REQUEST_BYTES);
+        let response = raw(&path, format!("{line}\n").as_bytes()).unwrap();
+        assert!(response.ok, "{:?}", response.error);
+    }
+
+    #[test]
+    fn line_one_byte_over_the_limit_is_refused() {
+        let (_dir, path) = socket("over-limit");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let line = "a".repeat(MAX_REQUEST_BYTES + 1);
+        let response = raw(&path, format!("{line}\n").as_bytes()).unwrap();
+        assert_eq!(response.error.unwrap().code, codes::REQUEST_TOO_LARGE);
+    }
+
+    #[test]
+    fn huge_line_without_newline_is_refused() {
+        let (_dir, path) = socket("huge");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let response = raw(&path, &vec![b'x'; 3 * MAX_REQUEST_BYTES]);
+        assert_eq!(
+            response.unwrap().error.unwrap().code,
+            codes::REQUEST_TOO_LARGE
+        );
+        // The server still serves others.
+        assert!(send(&path, &Request::new("x", json!({}))).unwrap().ok);
+    }
+
+    #[test]
+    fn connection_stays_usable_after_an_oversized_line() {
+        let (_dir, path) = socket("after-big");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let mut stream = UnixStream::connect(&path).unwrap();
+        let mut bytes = vec![b'x'; 2 * MAX_REQUEST_BYTES];
+        bytes.extend(b"\n{\"version\":1,\"command\":\"next\"}\n");
+        stream.write_all(&bytes).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let lines: Vec<Response> = BufReader::new(stream)
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0].error.as_ref().unwrap().code,
+            codes::REQUEST_TOO_LARGE
+        );
+        assert_eq!(lines[1].result.as_ref().unwrap()["name"], "next");
+    }
+
+    #[test]
+    fn oversized_request_through_send_gets_the_error_answer() {
+        let (_dir, path) = socket("send-big");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let request = Request::new("x", json!({ "p": "a".repeat(MAX_REQUEST_BYTES) }));
+        let response = send(&path, &request).unwrap();
+        assert_eq!(response.error.unwrap().code, codes::REQUEST_TOO_LARGE);
+    }
+
+    #[test]
+    fn silent_client_does_not_block_others() {
+        let (_dir, path) = socket("silent");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let _silent = UnixStream::connect(&path).unwrap();
+        let started = Instant::now();
+        assert!(send(&path, &Request::new("x", json!({}))).unwrap().ok);
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn silent_client_is_disconnected_after_the_timeout() {
+        let (_dir, path) = socket("timeout");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let stream = UnixStream::connect(&path).unwrap();
+        let started = Instant::now();
+        let mut rest = Vec::new();
+        BufReader::new(stream).read_to_end(&mut rest).unwrap();
+        let waited = started.elapsed();
+        assert!(rest.is_empty());
+        assert!(
+            waited >= IO_TIMEOUT - Duration::from_millis(100),
+            "{waited:?}"
+        );
+        assert!(waited < IO_TIMEOUT + Duration::from_secs(2), "{waited:?}");
+    }
+
+    #[test]
+    fn panicking_handler_closes_only_that_connection() {
+        let (_dir, path) = socket("panic");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let error = send(&path, &Request::new("panic", json!({}))).unwrap_err();
+        assert!(error.to_string().contains("without an answer"), "{error:#}");
+        assert!(send(&path, &Request::new("x", json!({}))).unwrap().ok);
+    }
+
+    #[test]
+    fn concurrent_clients_each_get_their_own_answer() {
+        let (_dir, path) = socket("concurrent");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let started = Instant::now();
+        let clients: Vec<_> = (0..20)
+            .map(|i| {
+                let path = path.clone();
+                thread::spawn(move || {
+                    let response = send(&path, &Request::new("slow", json!({ "i": i }))).unwrap();
+                    response.result.unwrap()["args"]["i"].as_i64().unwrap()
+                })
+            })
+            .collect();
+        let mut answers: Vec<i64> = clients.into_iter().map(|c| c.join().unwrap()).collect();
+        answers.sort();
+        assert_eq!(answers, (0..20).collect::<Vec<_>>());
+        // 20 × 300 ms one after another would take 6 s.
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn socket_file_is_private_and_removed_on_drop() {
+        let (_dir, path) = socket("mode");
+        let server = Server::start(&path, echo_handler()).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(server);
+        assert!(!path.exists());
+        let error = send(&path, &Request::new("x", json!({}))).unwrap_err();
+        assert!(error.is::<NotRunning>());
+    }
+
+    #[test]
+    fn stale_socket_file_is_replaced() {
+        let (_dir, path) = socket("stale");
+        // A bound socket whose listener is gone: what a crashed run leaves behind.
+        drop(UnixListener::bind(&path).unwrap());
+        assert!(path.exists());
+        assert!(
+            send(&path, &Request::new("x", json!({})))
+                .unwrap_err()
+                .is::<NotRunning>()
+        );
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        assert!(send(&path, &Request::new("x", json!({}))).unwrap().ok);
+    }
+
+    #[test]
+    fn plain_file_at_the_socket_path_is_replaced() {
+        let (_dir, path) = socket("plain-file");
+        fs::write(&path, b"junk").unwrap();
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        assert!(send(&path, &Request::new("x", json!({}))).unwrap().ok);
+    }
+
+    #[test]
+    fn second_server_on_a_live_socket_fails_and_first_keeps_working() {
+        let (_dir, path) = socket("second");
+        let _first = Server::start(&path, echo_handler()).unwrap();
+        let error = Server::start(&path, echo_handler()).err().unwrap();
+        assert!(error.is::<AlreadyRunning>());
+        assert_eq!(error.to_string(), "toolcrab is already running");
+        assert!(send(&path, &Request::new("x", json!({}))).unwrap().ok);
+    }
+
+    #[test]
+    fn missing_directory_is_created() {
+        let tmp = test_dir("mkdir");
+        let path = tmp.join("a").join("t.sock");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        assert!(send(&path, &Request::new("x", json!({}))).unwrap().ok);
+    }
+
+    #[test]
+    fn too_long_socket_path_is_an_error_not_a_panic() {
+        let tmp = test_dir("long");
+        let path = tmp.join("x".repeat(120));
+        let error = Server::start(&path, echo_handler()).err().unwrap();
+        assert!(
+            error.to_string().starts_with("cannot listen on"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn client_without_server_reports_not_running() {
+        let tmp = test_dir("no-server");
+        let path = tmp.join("t.sock");
+        let error = send(&path, &Request::new("x", json!({}))).unwrap_err();
+        assert!(error.is::<NotRunning>());
+    }
+
+    #[test]
+    fn several_requests_on_one_connection() {
+        let (_dir, path) = socket("many");
+        let _server = Server::start(&path, echo_handler()).unwrap();
+        let mut stream = UnixStream::connect(&path).unwrap();
+        for i in 0..3 {
+            stream
+                .write_all(format!("{{\"version\":1,\"command\":\"c{i}\"}}\n").as_bytes())
+                .unwrap();
+        }
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let names: Vec<String> = BufReader::new(stream)
+            .lines()
+            .map(|line| {
+                let response: Response = serde_json::from_str(&line.unwrap()).unwrap();
+                response.result.unwrap()["name"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(names, ["c0", "c1", "c2"]);
+    }
+}

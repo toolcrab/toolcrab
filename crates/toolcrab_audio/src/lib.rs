@@ -1,0 +1,1742 @@
+//! Per-app audio feature: lists the apps that use audio and changes their volume with Core
+//! Audio process taps. `service` holds the logic (no gpui); `ui` is the popover's mixer.
+
+pub mod service;
+pub mod ui;
+
+use std::sync::Arc;
+
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+use toolcrab_core::{Command, CommandSpec, Feature};
+
+use service::{
+    Apply, AudioApp, AudioService, MAX_VOLUME, OwnerLookup, Setting, Shared, VolumeStore,
+};
+
+/// How the mixer orders its rows (`[audio] sort`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SortMode {
+    /// Sorted once when the mixer opens, then fixed until the popover closes.
+    #[default]
+    Fixed,
+    /// Playing apps first, then changed or muted ones, kept calm (see `ui::logic::MixerOrder`).
+    ActiveFirst,
+}
+
+impl SortMode {
+    /// The word in the config file.
+    pub fn as_config(self) -> &'static str {
+        match self {
+            SortMode::Fixed => "fixed",
+            SortMode::ActiveFirst => "active_first",
+        }
+    }
+
+    /// Reads the config word; anything unknown is the default.
+    pub fn from_config(word: &str) -> SortMode {
+        match word {
+            "active_first" => SortMode::ActiveFirst,
+            _ => SortMode::Fixed,
+        }
+    }
+}
+
+/// The `[audio]` section of the config.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct AudioSettings {
+    /// `"fixed"` or `"active_first"`; see `sort_mode`.
+    pub sort: String,
+}
+
+impl AudioSettings {
+    pub fn sort_mode(&self) -> SortMode {
+        SortMode::from_config(&self.sort)
+    }
+}
+
+pub const LIST: &str = "audio.list";
+pub const SET: &str = "audio.set";
+pub const MUTE: &str = "audio.mute";
+pub const RESET: &str = "audio.reset";
+pub const MUTE_ALL: &str = "audio.mute_all";
+pub const STATUS: &str = "audio.status";
+
+/// The `Feature` that runs an `AudioService` while enabled. Constructing it starts nothing.
+#[derive(Default)]
+pub struct AudioFeature {
+    shared: Arc<Shared>,
+    service: Option<AudioService>,
+    /// Tests use a fake audio source, owner lookup and directory instead of the system ones.
+    #[cfg(test)]
+    fake: Option<(tests::FakeSource, OwnerLookup, std::path::PathBuf)>,
+}
+
+impl AudioFeature {
+    /// A read handle for the UI, valid whether or not the feature runs.
+    pub fn audio_handle(&self) -> AudioHandle {
+        AudioHandle {
+            shared: self.shared.clone(),
+        }
+    }
+}
+
+/// Cheap-to-clone read access to the app list.
+#[derive(Clone)]
+pub struct AudioHandle {
+    shared: Arc<Shared>,
+}
+
+impl AudioHandle {
+    /// Every app using audio with its volume state; empty while the feature is stopped.
+    pub fn apps(&self) -> Vec<AudioApp> {
+        self.shared.apps()
+    }
+
+    /// Calls `callback` after every change of the list or a volume.
+    pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
+        self.shared.set_on_change(Arc::new(callback));
+    }
+
+    /// Sets an app's volume (0–200) without waiting; the same path `audio.set` uses.
+    pub fn set_volume(&self, bundle_id: &str, volume: i64) -> Result<(), String> {
+        let change = |setting: &mut Setting| *setting = Setting::new(volume, setting.muted);
+        self.shared
+            .update(bundle_id, change, Apply::Async)
+            .map(|_| ())
+    }
+
+    /// Mutes or unmutes an app without waiting; the same path `audio.mute` uses.
+    pub fn set_muted(&self, bundle_id: &str, muted: bool) -> Result<(), String> {
+        self.shared
+            .update(bundle_id, |setting| setting.muted = muted, Apply::Async)
+            .map(|_| ())
+    }
+
+    /// Resets one app (or all with `None`) without waiting; the same path `audio.reset` uses.
+    pub fn reset(&self, bundle_id: Option<&str>) -> Result<(), String> {
+        self.shared.reset(bundle_id, Apply::Async).map(|_| ())
+    }
+
+    /// How many apps have a remembered volume.
+    pub fn saved_count(&self) -> usize {
+        self.shared.saved_count()
+    }
+
+    /// Keeps passive level meters running for about a second; call it repeatedly while the
+    /// mixer is on screen. Returns at once.
+    pub fn keep_metering(&self) {
+        self.shared.keep_metering();
+    }
+
+    /// The smoothed level (0–1) of every metered app by bundle id. One reader only: the mixer.
+    pub fn levels(&self) -> std::collections::BTreeMap<String, f32> {
+        self.shared.levels()
+    }
+
+    /// The system output mute (`None`: the device has no mute control, or not running).
+    pub fn output_muted(&self) -> Option<bool> {
+        self.shared.output_muted()
+    }
+
+    /// Mutes or unmutes all sound (the system output mute) without waiting; `None` toggles.
+    /// The same path `audio.mute_all` uses.
+    pub fn mute_all(&self, muted: Option<bool>) -> Result<bool, String> {
+        self.shared.mute_all(muted, Apply::Async)
+    }
+
+    /// True while at least one app's volume is being changed (a tap runs).
+    pub fn has_taps(&self) -> bool {
+        self.shared.has_taps()
+    }
+}
+
+impl Feature for AudioFeature {
+    fn id(&self) -> &'static str {
+        "audio"
+    }
+
+    fn name(&self) -> &'static str {
+        "Per-app audio"
+    }
+
+    fn description(&self) -> &'static str {
+        "Shows which apps play sound and changes their volume."
+    }
+
+    fn start(&mut self) -> Result<()> {
+        let self_pid = std::process::id() as i32;
+        #[cfg(test)]
+        if let Some((source, owner, dir)) = &self.fake {
+            let store = VolumeStore::new(dir.clone());
+            let service = AudioService::start(
+                Box::new(source.clone()),
+                owner.clone(),
+                self_pid,
+                self.shared.clone(),
+                store,
+            )?;
+            self.service = Some(service);
+            return Ok(());
+        }
+        let source = toolcrab_platform::system_audio_source()?;
+        let owner: OwnerLookup = Arc::new(toolcrab_platform::owning_app);
+        let store = VolumeStore::new(toolcrab_platform::app_data_dir()?.join("audio"));
+        self.service = Some(AudioService::start(
+            source,
+            owner,
+            self_pid,
+            self.shared.clone(),
+            store,
+        )?);
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.service = None;
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        let app = json!({ "type": "string", "description": "Bundle id or exact app name." });
+        vec![
+            CommandSpec {
+                name: LIST.into(),
+                description: "List apps that use audio, playing first. `playing` = an output stream is open (it may \
+                              be silent: browsers keep one open); `audible` = sound was measured in the last 1.5 s, \
+                              known for apps whose volume is changed, and for every app with an open stream \
+                              while the mixer is open in the popover (null otherwise)."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "playing": { "type": "boolean", "description": "Only apps with an open output stream." },
+                        "all": { "type": "boolean", "description": "Also system processes that are not apps." },
+                    },
+                }),
+            },
+            CommandSpec {
+                name: SET.into(),
+                description: "Set an app's volume in percent: 100 = its own volume, 0 = silent, up to 200 = twice as loud."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "app": app,
+                        "volume": { "type": "integer", "minimum": 0, "maximum": MAX_VOLUME, "description": "Percent." },
+                    },
+                    "required": ["app", "volume"],
+                    "x-positional": ["app", "volume"],
+                }),
+            },
+            CommandSpec {
+                name: MUTE.into(),
+                description: "Mute or unmute an app (its volume is kept). Use this to silence music.".into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "app": app,
+                        "muted": { "type": "boolean", "description": "False to unmute; default true." },
+                    },
+                    "required": ["app"],
+                    "x-positional": ["app"],
+                }),
+            },
+            CommandSpec {
+                name: MUTE_ALL.into(),
+                description: "Mute or unmute all sound: the system output mute of the current output device (what \
+                              the keyboard mute key does). Without `muted` it toggles. Fails when the device has \
+                              no mute control."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "muted": { "type": "boolean", "description": "True to mute, false to unmute; omit to toggle." },
+                    },
+                }),
+            },
+            CommandSpec {
+                name: STATUS.into(),
+                description: "The system audio state: `output_muted` = the output device is muted (null when it has \
+                              no mute control)."
+                    .into(),
+                params: json!({ "type": "object", "properties": {} }),
+            },
+            CommandSpec {
+                name: RESET.into(),
+                description: "Set an app (or, without `app`, every app) back to 100 % and unmuted.".into(),
+                params: json!({
+                    "type": "object",
+                    "properties": { "app": app },
+                    "x-positional": ["app"],
+                }),
+            },
+        ]
+    }
+
+    fn handle(&mut self, command: Command) -> Result<Value> {
+        let app = command.args["app"].as_str().unwrap_or_default();
+        let fail = |message: String| anyhow::anyhow!(message);
+        match command.name.as_str() {
+            LIST => {
+                let only_playing = command.args["playing"].as_bool().unwrap_or(false);
+                let all = command.args["all"].as_bool().unwrap_or(false);
+                Ok(list(&self.shared, only_playing, all))
+            }
+            SET => {
+                let volume = command.args["volume"].as_i64().unwrap_or(100);
+                let changed = self
+                    .shared
+                    .update(
+                        app,
+                        |setting| *setting = Setting::new(volume, setting.muted),
+                        Apply::Wait,
+                    )
+                    .map_err(fail)?;
+                Ok(app_json(&changed, None))
+            }
+            MUTE => {
+                let muted = command.args["muted"].as_bool().unwrap_or(true);
+                let changed = self
+                    .shared
+                    .update(app, |setting| setting.muted = muted, Apply::Wait)
+                    .map_err(fail)?;
+                Ok(app_json(&changed, None))
+            }
+            MUTE_ALL => {
+                let muted = command.args["muted"].as_bool();
+                let muted = self.shared.mute_all(muted, Apply::Wait).map_err(fail)?;
+                Ok(json!({ "output_muted": muted }))
+            }
+            STATUS => {
+                if self.service.is_none() {
+                    bail!("per-app audio is not running");
+                }
+                Ok(json!({ "output_muted": self.shared.output_muted() }))
+            }
+            RESET => {
+                let target = command.args["app"].as_str();
+                let reset = self.shared.reset(target, Apply::Wait).map_err(fail)?;
+                Ok(json!({ "reset": reset }))
+            }
+            other => bail!("unknown command `{other}`"),
+        }
+    }
+}
+
+fn list(shared: &Shared, only_playing: bool, all: bool) -> Value {
+    Value::Array(
+        shared
+            .apps()
+            .iter()
+            .filter(|app| all || app.has_owner)
+            .filter(|app| app.playing || !only_playing)
+            .map(|app| {
+                let levels = app
+                    .bundle_id
+                    .as_deref()
+                    .and_then(|id| shared.take_levels(id));
+                app_json(app, levels)
+            })
+            .collect(),
+    )
+}
+
+/// One app in command results. `level` (input and output peak since the last read, 0–1) is
+/// only present for apps with a tap; it shows the gain at work.
+fn app_json(app: &AudioApp, levels: Option<toolcrab_platform::TapLevels>) -> Value {
+    let mut value = json!({
+        "name": app.name,
+        "bundle_id": app.bundle_id,
+        "pid": app.pid,
+        "playing": app.playing,
+        "audible": app.audible,
+        "volume": app.volume,
+        "muted": app.muted,
+        "controllable": app.controllable,
+        "reason": app.reason,
+    });
+    if let Some(levels) = levels {
+        value["level"] = json!({ "input": levels.input_peak, "output": levels.output_peak });
+    }
+    value
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    use toolcrab_core::{ErrorCode, Registry};
+    use toolcrab_platform::{
+        AudioProcess, AudioSnapshot, AudioSource, AudioWatch, OnAudioUpdate, TapError, TapMeter,
+        VolumeTap,
+    };
+
+    pub(crate) use toolcrab_core::testing::TempDir;
+
+    /// What the fake audio system did, for the asserts.
+    #[derive(Default)]
+    pub(crate) struct FakeState {
+        callback: Option<OnAudioUpdate>,
+        snapshot: AudioSnapshot,
+        watches: usize,
+        /// Live taps: pids → meter.
+        taps: Vec<(Vec<i32>, Arc<TapMeter>)>,
+        /// Every `start_tap` call, in order.
+        started: Vec<Vec<i32>>,
+        fail_with: Option<TapError>,
+        /// Live passive meters: pids → meter.
+        meters: Vec<(Vec<i32>, Arc<TapMeter>)>,
+        fail_meters: bool,
+        /// Each `set_output_mute` call, in order.
+        mute_calls: Vec<bool>,
+        mute_fails: bool,
+        /// The device's mute as the next snapshot reports it (`None`: no mute control).
+        output_muted: Option<bool>,
+    }
+
+    /// Delivers updates synchronously and records taps.
+    #[derive(Clone, Default)]
+    pub(crate) struct FakeSource(Arc<Mutex<FakeState>>);
+
+    struct FakeWatch(Arc<Mutex<FakeState>>);
+
+    impl AudioWatch for FakeWatch {}
+
+    impl Drop for FakeWatch {
+        fn drop(&mut self) {
+            let mut state = self.0.lock().unwrap();
+            state.watches -= 1;
+            state.callback = None;
+        }
+    }
+
+    struct FakeTap {
+        state: Arc<Mutex<FakeState>>,
+        meter: Arc<TapMeter>,
+    }
+
+    /// Removes itself from `FakeState::meters` when dropped.
+    struct FakeMeter {
+        state: Arc<Mutex<FakeState>>,
+        meter: Arc<TapMeter>,
+    }
+
+    impl VolumeTap for FakeMeter {
+        fn meter(&self) -> Arc<TapMeter> {
+            self.meter.clone()
+        }
+    }
+
+    impl Drop for FakeMeter {
+        fn drop(&mut self) {
+            self.state
+                .lock()
+                .unwrap()
+                .meters
+                .retain(|(_, meter)| !Arc::ptr_eq(meter, &self.meter));
+        }
+    }
+
+    impl VolumeTap for FakeTap {
+        fn meter(&self) -> Arc<TapMeter> {
+            self.meter.clone()
+        }
+    }
+
+    impl Drop for FakeTap {
+        fn drop(&mut self) {
+            self.state
+                .lock()
+                .unwrap()
+                .taps
+                .retain(|(_, meter)| !Arc::ptr_eq(meter, &self.meter));
+        }
+    }
+
+    impl FakeSource {
+        fn emit(&self, processes: Vec<AudioProcess>, output: Option<&str>) {
+            let output_muted = self.0.lock().unwrap().output_muted;
+            let snapshot = AudioSnapshot {
+                processes,
+                default_output: output.map(str::to_string),
+                output_muted,
+            };
+            let callback = {
+                let mut state = self.0.lock().unwrap();
+                state.snapshot = snapshot.clone();
+                state.callback.take()
+            };
+            if let Some(callback) = callback {
+                callback(Ok(snapshot));
+                let mut state = self.0.lock().unwrap();
+                if state.watches > 0 {
+                    state.callback = Some(callback);
+                }
+            }
+        }
+
+        /// Live taps as (pids, gain rounded to 4 places, to compare floats exactly).
+        fn taps(&self) -> Vec<(Vec<i32>, f32)> {
+            let round = |gain: f32| (gain * 10_000.0).round() / 10_000.0;
+            self.0
+                .lock()
+                .unwrap()
+                .taps
+                .iter()
+                .map(|(pids, meter)| (pids.clone(), round(meter.gain())))
+                .collect()
+        }
+
+        /// Live passive meters as their pids.
+        fn meters(&self) -> Vec<Vec<i32>> {
+            let state = self.0.lock().unwrap();
+            state.meters.iter().map(|(pids, _)| pids.clone()).collect()
+        }
+
+        /// The meter of the passive tap on `pids`.
+        fn meter_on(&self, pids: &[i32]) -> Arc<TapMeter> {
+            let state = self.0.lock().unwrap();
+            let found = state.meters.iter().find(|(on, _)| on == pids);
+            found.expect("a meter on these pids").1.clone()
+        }
+
+        /// The device's mute changes outside Toolcrab (the mute key); the watcher reports it.
+        fn external_mute(&self, muted: Option<bool>) {
+            let (processes, output) = {
+                let mut state = self.0.lock().unwrap();
+                state.output_muted = muted;
+                let snapshot = &state.snapshot;
+                (snapshot.processes.clone(), snapshot.default_output.clone())
+            };
+            self.emit(processes, output.as_deref());
+        }
+
+        fn mute_calls(&self) -> Vec<bool> {
+            self.0.lock().unwrap().mute_calls.clone()
+        }
+
+        fn fail_meters(&self, fail: bool) {
+            self.0.lock().unwrap().fail_meters = fail;
+        }
+
+        fn started(&self) -> Vec<Vec<i32>> {
+            self.0.lock().unwrap().started.clone()
+        }
+
+        fn fail_taps(&self, error: Option<TapError>) {
+            self.0.lock().unwrap().fail_with = error;
+        }
+    }
+
+    impl AudioSource for FakeSource {
+        fn processes(&self) -> Result<Vec<AudioProcess>> {
+            Ok(self.0.lock().unwrap().snapshot.processes.clone())
+        }
+
+        fn watch(&self, on_update: OnAudioUpdate) -> Result<Box<dyn AudioWatch>> {
+            let snapshot = self.0.lock().unwrap().snapshot.clone();
+            on_update(Ok(snapshot));
+            let mut state = self.0.lock().unwrap();
+            state.callback = Some(on_update);
+            state.watches += 1;
+            Ok(Box::new(FakeWatch(self.0.clone())))
+        }
+
+        fn start_tap(&self, pids: &[i32], gain: f32) -> Result<Box<dyn VolumeTap>, TapError> {
+            let mut state = self.0.lock().unwrap();
+            state.started.push(pids.to_vec());
+            if let Some(error) = &state.fail_with {
+                return Err(error.clone());
+            }
+            let meter = Arc::new(TapMeter::new(gain));
+            state.taps.push((pids.to_vec(), meter.clone()));
+            Ok(Box::new(FakeTap {
+                state: self.0.clone(),
+                meter,
+            }))
+        }
+
+        fn set_output_mute(&self, muted: bool) -> Result<()> {
+            let (processes, output) = {
+                let mut state = self.0.lock().unwrap();
+                state.mute_calls.push(muted);
+                if state.mute_fails {
+                    anyhow::bail!("the audio server said no");
+                }
+                if state.output_muted.is_none() {
+                    anyhow::bail!("this output device has no mute control");
+                }
+                state.output_muted = Some(muted);
+                let snapshot = &state.snapshot;
+                (snapshot.processes.clone(), snapshot.default_output.clone())
+            };
+            // Like the real watcher: the device reports its new state.
+            self.emit(processes, output.as_deref());
+            Ok(())
+        }
+
+        fn start_meter(&self, pids: &[i32]) -> Result<Box<dyn VolumeTap>, TapError> {
+            let mut state = self.0.lock().unwrap();
+            if state.fail_meters {
+                return Err(TapError::Refused {
+                    step: "create the tap",
+                    status: 1,
+                });
+            }
+            let meter = Arc::new(TapMeter::new(1.0));
+            state.meters.push((pids.to_vec(), meter.clone()));
+            Ok(Box::new(FakeMeter {
+                state: self.0.clone(),
+                meter,
+            }))
+        }
+    }
+
+    use crate::service::test_support::{owners, process};
+
+    struct Setup {
+        registry: Registry,
+        source: FakeSource,
+        handle: AudioHandle,
+        dir: TempDir,
+    }
+
+    fn setup(name: &str) -> Setup {
+        let dir = TempDir::new(name);
+        let source = FakeSource::default();
+        let owner: OwnerLookup = Arc::new(owners);
+        let feature = AudioFeature {
+            fake: Some((source.clone(), owner, dir.path().to_path_buf())),
+            ..AudioFeature::default()
+        };
+        let handle = feature.audio_handle();
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        Setup {
+            registry,
+            source,
+            handle,
+            dir,
+        }
+    }
+
+    fn start(setup: &mut Setup) {
+        assert!(setup.registry.sync(&|_| true).is_empty());
+    }
+
+    fn run(
+        registry: &mut Registry,
+        name: &str,
+        args: Value,
+    ) -> Result<Value, toolcrab_core::CommandError> {
+        registry.dispatch(Command::new(name, args))
+    }
+
+    /// Waits until the controller thread has caught up (2 s at most).
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn wait_until_within(what: &str, limit: Duration, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + limit;
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Browser helpers 101 and 102, Music 200, a daemon 600, Zoom 520.
+    fn scene() -> Vec<AudioProcess> {
+        vec![
+            process(101, None, true),
+            process(102, None, false),
+            process(200, None, false),
+            process(600, Some("com.example.daemon"), false),
+            process(520, None, false),
+        ]
+    }
+
+    fn started(setup: &mut Setup) {
+        start(setup);
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("rows", || setup.handle.apps().len() == 4);
+    }
+
+    /// Music (200) and Zoom (520) play too; the browser (101, 102) plays; the daemon does not.
+    fn loud_scene() -> Vec<AudioProcess> {
+        vec![
+            process(101, None, true),
+            process(102, None, false),
+            process(200, None, true),
+            process(600, Some("com.example.daemon"), false),
+            process(520, None, true),
+        ]
+    }
+
+    fn metered(setup: &mut Setup) {
+        start(setup);
+        setup.source.emit(loud_scene(), Some("speakers"));
+        wait_until("rows", || setup.handle.apps().len() == 4);
+        setup.handle.keep_metering();
+        wait_until("meters", || setup.source.meters().len() == 2);
+    }
+
+    #[test]
+    fn meters_start_only_on_request_for_playing_controllable_apps() {
+        let mut setup = setup("au-meter-start");
+        start(&mut setup);
+        setup.source.emit(loud_scene(), Some("speakers"));
+        wait_until("rows", || setup.handle.apps().len() == 4);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            setup.source.meters().is_empty(),
+            "nothing before the mixer asks"
+        );
+        setup.handle.keep_metering();
+        wait_until("meters", || setup.source.meters().len() == 2);
+        let mut meters = setup.source.meters();
+        meters.sort();
+        // Zoom plays but is deny-listed; the daemon is silent.
+        assert_eq!(meters, [vec![101, 102], vec![200]]);
+        assert!(setup.source.taps().is_empty(), "no volume taps");
+    }
+
+    #[test]
+    fn a_metered_app_reports_audible_and_a_level() {
+        let mut setup = setup("au-meter-level");
+        metered(&mut setup);
+        let music = |setup: &Setup| {
+            setup
+                .handle
+                .apps()
+                .into_iter()
+                .find(|app| app.name == "Music")
+                .unwrap()
+        };
+        assert_eq!(music(&setup).audible, Some(false), "known, silent so far");
+        setup
+            .source
+            .meter_on(&[200])
+            .record(0.5, 0.5, Instant::now());
+        assert_eq!(music(&setup).audible, Some(true));
+        let levels = setup.handle.levels();
+        assert_eq!(levels["com.apple.Music"], service::display_level(0.5));
+        assert_eq!(levels["com.example.Browser"], 0.0);
+        assert!(!levels.contains_key("us.zoom.xos"));
+        let browser = setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|a| a.name == "Browser")
+            .unwrap();
+        assert_eq!(browser.audible, Some(false));
+    }
+
+    #[test]
+    fn meters_stop_about_a_second_after_the_requests_stop() {
+        let mut setup = setup("au-meter-lease");
+        metered(&mut setup);
+        let started = Instant::now();
+        wait_until_within("meters stopped", Duration::from_secs(3), || {
+            setup.source.meters().is_empty()
+        });
+        let took = started.elapsed();
+        assert!(
+            took >= service::METER_LEASE - Duration::from_millis(100),
+            "too early: {took:?}"
+        );
+        assert!(
+            took < service::METER_LEASE + Duration::from_millis(500),
+            "too late: {took:?}"
+        );
+        let music = setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|a| a.name == "Music")
+            .unwrap();
+        assert_eq!(music.audible, None, "unknown again");
+    }
+
+    #[test]
+    fn renewed_requests_keep_the_meters_running() {
+        let mut setup = setup("au-meter-renew");
+        metered(&mut setup);
+        let first = setup.source.meter_on(&[200]);
+        for _ in 0..15 {
+            std::thread::sleep(Duration::from_millis(100));
+            setup.handle.keep_metering();
+        }
+        assert!(
+            Arc::ptr_eq(&first, &setup.source.meter_on(&[200])),
+            "the same meter after 1.5 s, longer than one lease"
+        );
+    }
+
+    #[test]
+    fn a_volume_change_replaces_the_meter_and_a_reset_brings_it_back() {
+        let mut setup = setup("au-meter-volume");
+        metered(&mut setup);
+        setup.handle.set_volume("com.apple.Music", 50).unwrap();
+        wait_until("volume tap", || setup.handle.has_taps());
+        wait_until("meter gone", || setup.source.meters() == [vec![101, 102]]);
+        assert_eq!(setup.source.taps(), [(vec![200], 0.25)]);
+        let state = setup.source.0.lock().unwrap();
+        assert_eq!(state.meters.len() + state.taps.len(), 2, "one tap per app");
+        drop(state);
+        setup.handle.reset(Some("com.apple.Music")).unwrap();
+        wait_until("meter back", || setup.source.meters().len() == 2);
+        assert!(setup.source.taps().is_empty());
+    }
+
+    #[test]
+    fn failed_meters_show_no_level_and_no_error() {
+        let mut setup = setup("au-meter-fail");
+        start(&mut setup);
+        setup.source.fail_meters(true);
+        setup.source.emit(loud_scene(), Some("speakers"));
+        wait_until("rows", || setup.handle.apps().len() == 4);
+        setup.handle.keep_metering();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(setup.source.meters().is_empty());
+        for app in setup.handle.apps() {
+            assert_eq!(app.tap_error, None, "{}", app.name);
+            assert_eq!(app.audible, None, "{}", app.name);
+        }
+        assert!(setup.handle.levels().is_empty());
+        setup.handle.set_volume("com.apple.Music", 50).unwrap();
+        wait_until("volume still works", || setup.handle.has_taps());
+    }
+
+    #[test]
+    fn sort_mode_reads_its_config_word_and_defaults_to_fixed() {
+        for mode in [SortMode::Fixed, SortMode::ActiveFirst] {
+            assert_eq!(SortMode::from_config(mode.as_config()), mode);
+        }
+        for word in ["", "Active_First", "playing", " active_first"] {
+            assert_eq!(SortMode::from_config(word), SortMode::Fixed, "{word:?}");
+        }
+    }
+
+    #[test]
+    fn audio_settings_round_trip_through_the_config() {
+        let mut settings = toolcrab_core::Settings::default();
+        let read = |settings: &toolcrab_core::Settings| {
+            settings
+                .section::<AudioSettings>("audio")
+                .map(|section| section.sort_mode())
+        };
+        assert_eq!(read(&settings).unwrap(), SortMode::Fixed, "no section");
+        settings.set_key("audio", "future", 7);
+        settings.set_key("audio", "sort", SortMode::ActiveFirst.as_config());
+        assert_eq!(read(&settings).unwrap(), SortMode::ActiveFirst);
+        assert_eq!(
+            settings.other["audio"]["future"].as_integer(),
+            Some(7),
+            "other keys kept"
+        );
+        settings.set_key("audio", "sort", "sideways");
+        assert_eq!(read(&settings).unwrap(), SortMode::Fixed, "unknown word");
+        settings.set_key("audio", "sort", 3);
+        assert!(
+            read(&settings).is_err(),
+            "not a string: the caller uses the default"
+        );
+    }
+
+    /// Renews the meters' lease, as the mixer does while shown, until `done` (3 s at most).
+    fn keep_metering_until(setup: &Setup, what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            setup.handle.keep_metering();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_failed_meter_is_tried_again_while_the_mixer_stays_open() {
+        let mut setup = setup("au-meter-retry");
+        start(&mut setup);
+        setup.source.fail_meters(true);
+        setup.source.emit(loud_scene(), Some("speakers"));
+        wait_until("rows", || setup.handle.apps().len() == 4);
+        setup.handle.keep_metering();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(setup.source.meters().is_empty());
+        setup.source.fail_meters(false);
+        let fixed = Instant::now();
+        keep_metering_until(&setup, "retried meters", || {
+            setup.source.meters().len() == 2
+        });
+        let took = fixed.elapsed();
+        assert!(
+            took < Duration::from_millis(1500),
+            "retried after about 1 s: {took:?}"
+        );
+    }
+
+    #[test]
+    fn a_stream_that_opens_or_moves_while_the_mixer_is_open_gets_a_meter() {
+        let mut setup = setup("au-meter-open");
+        start(&mut setup);
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("rows", || setup.handle.apps().len() == 4);
+        keep_metering_until(&setup, "browser meter", || {
+            setup.source.meters() == [vec![101, 102]]
+        });
+        // Music starts playing later.
+        setup.source.emit(loud_scene(), Some("speakers"));
+        keep_metering_until(&setup, "music meter", || setup.source.meters().len() == 2);
+        // The browser's sound moves to a new helper.
+        let mut moved = loud_scene();
+        moved.push(process(103, None, true));
+        setup.source.emit(moved, Some("speakers"));
+        keep_metering_until(&setup, "rebuilt browser meter", || {
+            setup.source.meters().contains(&vec![101, 102, 103])
+        });
+        assert_eq!(
+            setup.source.meters().len(),
+            2,
+            "the old browser meter is gone"
+        );
+        // Music stops: its meter goes.
+        setup.source.emit(scene(), Some("speakers"));
+        keep_metering_until(&setup, "music meter gone", || {
+            setup.source.meters().len() == 1
+        });
+    }
+
+    #[test]
+    fn an_app_whose_volume_tap_failed_keeps_a_meter() {
+        let mut setup = setup("au-meter-voltap-fail");
+        metered(&mut setup);
+        setup.source.fail_taps(Some(TapError::ProcessesGone));
+        setup.handle.set_volume("com.apple.Music", 50).unwrap();
+        keep_metering_until(&setup, "tap failure shown", || {
+            setup
+                .handle
+                .apps()
+                .iter()
+                .any(|app| app.name == "Music" && app.tap_error.is_some())
+        });
+        keep_metering_until(&setup, "music meter back", || {
+            setup.source.meters().contains(&vec![200])
+        });
+        assert!(setup.source.taps().is_empty());
+    }
+
+    /// Started with a device whose mute is off.
+    fn with_mute(name: &str) -> Setup {
+        let mut setup = setup(name);
+        setup.source.0.lock().unwrap().output_muted = Some(false);
+        started(&mut setup);
+        wait_until("mute state", || setup.handle.output_muted() == Some(false));
+        setup
+    }
+
+    #[test]
+    fn mute_all_toggles_and_takes_an_explicit_state() {
+        let mut setup = with_mute("au-mute-all");
+        let toggled = run(&mut setup.registry, MUTE_ALL, json!({})).unwrap();
+        assert_eq!(toggled, json!({ "output_muted": true }));
+        assert_eq!(setup.handle.output_muted(), Some(true));
+        let again = run(&mut setup.registry, MUTE_ALL, json!({})).unwrap();
+        assert_eq!(again, json!({ "output_muted": false }), "toggle back");
+        run(&mut setup.registry, MUTE_ALL, json!({ "muted": false })).unwrap();
+        assert_eq!(
+            setup.handle.output_muted(),
+            Some(false),
+            "explicit false keeps it off"
+        );
+        run(&mut setup.registry, MUTE_ALL, json!({ "muted": true })).unwrap();
+        run(&mut setup.registry, MUTE_ALL, json!({ "muted": true })).unwrap();
+        assert_eq!(
+            setup.handle.output_muted(),
+            Some(true),
+            "explicit true twice stays on"
+        );
+        assert_eq!(setup.source.mute_calls(), [true, false, false, true, true]);
+        assert_eq!(
+            run(&mut setup.registry, STATUS, json!({})).unwrap(),
+            json!({ "output_muted": true })
+        );
+        assert!(setup.source.taps().is_empty(), "no app is tapped for this");
+    }
+
+    #[test]
+    fn the_ui_path_returns_at_once_and_the_state_follows() {
+        let setup = with_mute("au-mute-all-ui");
+        assert_eq!(setup.handle.mute_all(None), Ok(true));
+        wait_until("muted", || setup.handle.output_muted() == Some(true));
+        assert_eq!(setup.handle.mute_all(Some(false)), Ok(false));
+        wait_until("unmuted", || setup.handle.output_muted() == Some(false));
+    }
+
+    #[test]
+    fn a_device_without_mute_control_is_reported_and_not_touched() {
+        let mut setup = setup("au-mute-none");
+        started(&mut setup);
+        assert_eq!(setup.handle.output_muted(), None);
+        assert_eq!(
+            run(&mut setup.registry, STATUS, json!({})).unwrap(),
+            json!({ "output_muted": null })
+        );
+        let error = run(&mut setup.registry, MUTE_ALL, json!({})).unwrap_err();
+        assert!(
+            error.message.contains("no mute control"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            setup.handle.mute_all(Some(true)),
+            Err("this output device has no mute control".into())
+        );
+        assert!(setup.source.mute_calls().is_empty());
+    }
+
+    #[test]
+    fn a_failed_mute_is_the_command_error_and_changes_nothing() {
+        let mut setup = with_mute("au-mute-fail");
+        setup.source.0.lock().unwrap().mute_fails = true;
+        let error = run(&mut setup.registry, MUTE_ALL, json!({ "muted": true })).unwrap_err();
+        assert!(error.message.contains("said no"), "{}", error.message);
+        assert_eq!(setup.handle.output_muted(), Some(false));
+    }
+
+    #[test]
+    fn an_outside_change_arrives_through_the_watcher() {
+        let setup = with_mute("au-mute-outside");
+        setup.source.external_mute(Some(true));
+        wait_until("mute key seen", || {
+            setup.handle.output_muted() == Some(true)
+        });
+        // A new default device without a mute control.
+        setup.source.external_mute(None);
+        setup.source.emit(scene(), Some("headphones"));
+        wait_until("new device read", || setup.handle.output_muted().is_none());
+        setup.source.external_mute(Some(false));
+        wait_until("a device with mute again", || {
+            setup.handle.output_muted() == Some(false)
+        });
+    }
+
+    #[test]
+    fn mute_all_and_status_need_the_feature_running() {
+        let mut setup = with_mute("au-mute-stopped");
+        setup.registry.sync(&|_| false);
+        let status = run(&mut setup.registry, STATUS, json!({})).unwrap_err();
+        let mute = run(&mut setup.registry, MUTE_ALL, json!({})).unwrap_err();
+        assert!(
+            status.message.contains("not running") || status.message.contains("not enabled"),
+            "{}",
+            status.message
+        );
+        assert!(
+            mute.message.contains("not running") || mute.message.contains("not enabled"),
+            "{}",
+            mute.message
+        );
+        assert_eq!(setup.handle.output_muted(), None, "cleared on stop");
+        assert!(
+            setup
+                .handle
+                .mute_all(None)
+                .unwrap_err()
+                .contains("not running")
+        );
+    }
+
+    #[test]
+    fn metadata_for_the_modules_page() {
+        let setup = setup("au-meta");
+        let info = &setup.registry.features()[0];
+        assert_eq!(
+            (info.id, info.name, info.running),
+            ("audio", "Per-app audio", false)
+        );
+        assert!(!info.description.is_empty());
+    }
+
+    #[test]
+    fn list_shows_apps_only_by_default_and_all_with_all() {
+        let mut setup = setup("au-list");
+        started(&mut setup);
+        let apps = run(&mut setup.registry, LIST, json!({})).unwrap();
+        let names: Vec<&str> = apps
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Browser", "Music", "zoom.us"]);
+        let all = run(&mut setup.registry, LIST, json!({ "all": true })).unwrap();
+        let all_names: Vec<&str> = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(all_names, ["Browser", "Music", "proc600", "zoom.us"]);
+    }
+
+    #[test]
+    fn list_item_shape() {
+        let mut setup = setup("au-shape");
+        started(&mut setup);
+        let apps = run(&mut setup.registry, LIST, json!({})).unwrap();
+        assert_eq!(
+            apps[0],
+            json!({
+                "name": "Browser", "bundle_id": "com.example.Browser", "pid": 100, "playing": true,
+                "audible": null, "volume": 100, "muted": false, "controllable": true, "reason": null,
+            })
+        );
+        let zoom = &apps[2];
+        assert_eq!(zoom["controllable"], false);
+        assert!(zoom["reason"].as_str().unwrap().contains("call app"));
+    }
+
+    #[test]
+    fn playing_filter() {
+        let mut setup = setup("au-playing");
+        started(&mut setup);
+        let playing = run(&mut setup.registry, LIST, json!({ "playing": true })).unwrap();
+        assert_eq!(playing.as_array().unwrap().len(), 1);
+        assert_eq!(playing[0]["name"], "Browser");
+    }
+
+    #[test]
+    fn default_volume_creates_no_tap() {
+        let mut setup = setup("au-lazy");
+        started(&mut setup);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 100 }),
+        )
+        .unwrap();
+        run(
+            &mut setup.registry,
+            MUTE,
+            json!({ "app": "Music", "muted": false }),
+        )
+        .unwrap();
+        assert_eq!(setup.source.started(), Vec::<Vec<i32>>::new());
+    }
+
+    #[test]
+    fn set_creates_one_tap_over_all_helpers_with_the_curve_gain() {
+        let mut setup = setup("au-set");
+        started(&mut setup);
+        let result = run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "com.example.Browser", "volume": 20 }),
+        )
+        .unwrap();
+        assert_eq!(result["volume"], 20);
+        assert_eq!(setup.source.taps(), [(vec![101, 102], 0.04)]);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "browser", "volume": 150 }),
+        )
+        .unwrap();
+        assert_eq!(
+            setup.source.taps(),
+            [(vec![101, 102], 1.5)],
+            "same tap, new gain"
+        );
+        assert_eq!(setup.source.started().len(), 1);
+    }
+
+    #[test]
+    fn mute_keeps_the_volume_and_unmute_restores_its_gain() {
+        let mut setup = setup("au-mute");
+        started(&mut setup);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 50 }),
+        )
+        .unwrap();
+        let muted = run(&mut setup.registry, MUTE, json!({ "app": "Music" })).unwrap();
+        assert_eq!(
+            (muted["volume"].clone(), muted["muted"].clone()),
+            (json!(50), json!(true))
+        );
+        assert_eq!(setup.source.taps(), [(vec![200], 0.0)]);
+        run(
+            &mut setup.registry,
+            MUTE,
+            json!({ "app": "Music", "muted": false }),
+        )
+        .unwrap();
+        assert_eq!(setup.source.taps(), [(vec![200], 0.25)]);
+    }
+
+    #[test]
+    fn back_to_100_removes_the_tap() {
+        let mut setup = setup("au-back");
+        started(&mut setup);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 50 }),
+        )
+        .unwrap();
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 100 }),
+        )
+        .unwrap();
+        wait_until("tap removed", || setup.source.taps().is_empty());
+    }
+
+    #[test]
+    fn reset_one_and_reset_all() {
+        let mut setup = setup("au-reset");
+        started(&mut setup);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 50 }),
+        )
+        .unwrap();
+        run(&mut setup.registry, MUTE, json!({ "app": "Browser" })).unwrap();
+        assert_eq!(setup.source.taps().len(), 2);
+        assert_eq!(
+            run(&mut setup.registry, RESET, json!({ "app": "Music" })).unwrap(),
+            json!({ "reset": ["com.apple.Music"] })
+        );
+        wait_until("music tap removed", || setup.source.taps().len() == 1);
+        assert_eq!(
+            run(&mut setup.registry, RESET, json!({})).unwrap(),
+            json!({ "reset": ["com.example.Browser"] })
+        );
+        wait_until("all taps removed", || setup.source.taps().is_empty());
+        assert_eq!(
+            run(&mut setup.registry, RESET, json!({})).unwrap(),
+            json!({ "reset": [] })
+        );
+    }
+
+    #[test]
+    fn bad_apps_and_values_are_typed_errors() {
+        let mut setup = setup("au-bad");
+        started(&mut setup);
+        let cases = [
+            (
+                SET,
+                json!({ "app": "Spotify", "volume": 50 }),
+                ErrorCode::Failed,
+                "no app `Spotify` uses audio now; apps: Browser, Music, zoom.us",
+            ),
+            (
+                SET,
+                json!({ "app": "zoom.us", "volume": 50 }),
+                ErrorCode::Failed,
+                "zoom.us cannot be controlled: it is a call app; changing its audio can break calls",
+            ),
+            (
+                SET,
+                json!({ "app": "proc600", "volume": 50 }),
+                ErrorCode::Failed,
+                "no app `proc600` uses audio now; apps: Browser, Music, zoom.us",
+            ),
+            (
+                SET,
+                json!({ "app": "Music", "volume": 201 }),
+                ErrorCode::InvalidArgs,
+                "`volume` must be at most 200",
+            ),
+            (
+                SET,
+                json!({ "app": "Music", "volume": -1 }),
+                ErrorCode::InvalidArgs,
+                "`volume` must be at least 0",
+            ),
+            (
+                SET,
+                json!({ "app": "Music" }),
+                ErrorCode::InvalidArgs,
+                "missing required parameter `volume`",
+            ),
+            (
+                MUTE,
+                json!({ "app": "Music", "muted": "yes" }),
+                ErrorCode::InvalidArgs,
+                "`muted` must be true or false",
+            ),
+            (
+                RESET,
+                json!({ "app": "Spotify" }),
+                ErrorCode::Failed,
+                "no app `Spotify` uses audio now; apps: Browser, Music, zoom.us",
+            ),
+        ];
+        for (name, args, code, message) in cases {
+            let error = run(&mut setup.registry, name, args.clone()).unwrap_err();
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (code, message),
+                "{name} {args}"
+            );
+        }
+        assert!(setup.source.started().is_empty(), "no tap was attempted");
+    }
+
+    #[test]
+    fn daemon_with_a_bundle_id_can_be_controlled_by_bundle_id() {
+        let mut setup = setup("au-daemon");
+        started(&mut setup);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "com.example.daemon", "volume": 10 }),
+        )
+        .unwrap();
+        assert_eq!(setup.source.taps(), [(vec![600], 0.01)]);
+    }
+
+    #[test]
+    fn volume_limits_at_both_ends() {
+        let mut setup = setup("au-limits");
+        started(&mut setup);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 0 }),
+        )
+        .unwrap();
+        assert_eq!(setup.source.taps(), [(vec![200], 0.0)]);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 200 }),
+        )
+        .unwrap();
+        assert_eq!(setup.source.taps(), [(vec![200], 2.0)]);
+    }
+
+    #[test]
+    fn failed_tap_is_reported_kept_and_not_retried_until_asked() {
+        let mut setup = setup("au-fail");
+        started(&mut setup);
+        setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 7,
+        }));
+        let error = run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 50 }),
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("permission is probably missing"),
+            "{}",
+            error.message
+        );
+        // Another snapshot does not retry the same target.
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("rows again", || setup.handle.apps().len() == 4);
+        assert_eq!(setup.source.started().len(), 1);
+        let music = setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|a| a.name == "Music")
+            .unwrap();
+        assert_eq!(music.volume, 100, "the failed change was put back");
+        assert!(music.reason.unwrap().contains("refused"));
+        assert!(matches!(music.tap_error, Some(TapError::Refused { .. })));
+        // The user tries again: it is retried once.
+        setup.source.fail_taps(None);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 60 }),
+        )
+        .unwrap();
+        assert_eq!(setup.source.started().len(), 2);
+        assert_eq!(setup.source.taps(), [(vec![200], 0.36)]);
+    }
+
+    #[test]
+    fn helper_appearing_rebuilds_and_app_quitting_removes_the_tap() {
+        let mut setup = setup("au-churn");
+        started(&mut setup);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Browser", "volume": 50 }),
+        )
+        .unwrap();
+        let mut more = scene();
+        more.push(process(103, None, true));
+        setup.source.emit(more, Some("speakers"));
+        wait_until("rebuilt tap", || {
+            setup.source.taps() == [(vec![101, 102, 103], 0.25)]
+        });
+        let without_browser: Vec<AudioProcess> = scene()
+            .into_iter()
+            .filter(|p| !(100..=103).contains(&p.pid))
+            .collect();
+        setup.source.emit(without_browser, Some("speakers"));
+        wait_until("tap removed on quit", || setup.source.taps().is_empty());
+        // It comes back: the remembered volume is applied again.
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("tap again", || {
+            setup.source.taps() == [(vec![101, 102], 0.25)]
+        });
+    }
+
+    #[test]
+    fn output_change_rebuilds_and_no_output_removes() {
+        let mut setup = setup("au-output");
+        started(&mut setup);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 50 }),
+        )
+        .unwrap();
+        setup.source.emit(scene(), Some("headphones"));
+        wait_until("rebuilt", || {
+            setup.source.started().len() == 2 && setup.source.taps().len() == 1
+        });
+        setup.source.emit(scene(), None);
+        wait_until("removed", || setup.source.taps().is_empty());
+    }
+
+    #[test]
+    fn stop_removes_every_tap_and_empties_the_list() {
+        let mut setup = setup("au-stop");
+        started(&mut setup);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 50 }),
+        )
+        .unwrap();
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Browser", "volume": 150 }),
+        )
+        .unwrap();
+        setup.registry.sync(&|_| false);
+        assert!(setup.source.taps().is_empty());
+        assert_eq!(setup.handle.apps(), Vec::new());
+        assert_eq!(setup.source.0.lock().unwrap().watches, 0);
+    }
+
+    #[test]
+    fn volumes_are_remembered_across_a_restart_and_defaults_are_not_stored() {
+        let mut setup = setup("au-persist");
+        started(&mut setup);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 30 }),
+        )
+        .unwrap();
+        run(&mut setup.registry, MUTE, json!({ "app": "Browser" })).unwrap();
+        run(
+            &mut setup.registry,
+            MUTE,
+            json!({ "app": "Browser", "muted": false }),
+        )
+        .unwrap();
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(setup.dir.path().join("volumes.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved,
+            json!({ "version": 1, "apps": { "com.apple.Music": { "volume": 30, "muted": false } } })
+        );
+        setup.registry.sync(&|_| false);
+        started(&mut setup);
+        wait_until("tap from the stored volume", || {
+            setup.source.taps() == [(vec![200], 0.09)]
+        });
+    }
+
+    #[test]
+    fn levels_and_audible_appear_for_tapped_apps_only() {
+        let mut setup = setup("au-levels");
+        started(&mut setup);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 50 }),
+        )
+        .unwrap();
+        let meter = setup.source.0.lock().unwrap().taps[0].1.clone();
+        meter.record(0.8, 0.2, Instant::now());
+        let apps = run(&mut setup.registry, LIST, json!({})).unwrap();
+        let music = apps
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "Music")
+            .unwrap()
+            .clone();
+        assert_eq!(music["audible"], true);
+        assert_eq!(music["level"], json!({ "input": 0.8f32, "output": 0.2f32 }));
+        let browser = apps
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == "Browser")
+            .unwrap()
+            .clone();
+        assert_eq!(browser["audible"], Value::Null);
+        assert!(browser.get("level").is_none());
+    }
+
+    #[test]
+    fn disabled_feature_reports_not_running() {
+        let mut setup = setup("au-off");
+        assert!(setup.registry.sync(&|_| false).is_empty());
+        assert_eq!(
+            run(&mut setup.registry, LIST, json!({})).unwrap_err().code,
+            ErrorCode::FeatureNotRunning
+        );
+    }
+
+    fn saved_file(dir: &TempDir) -> Option<Value> {
+        let bytes = std::fs::read(dir.path().join("volumes.json")).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// A setup whose volumes file already holds Music at 30 % and Browser at 50 %, as after a
+    /// restart, with taps failing with `error` from the start.
+    fn saved_volumes_failing(name: &str, error: TapError) -> Setup {
+        let setup = setup(name);
+        std::fs::write(
+            setup.dir.path().join("volumes.json"),
+            r#"{"version":1,"apps":{"com.apple.Music":{"volume":30,"muted":false},"com.example.Browser":{"volume":50,"muted":false}}}"#,
+        )
+        .unwrap();
+        setup.source.fail_taps(Some(error));
+        setup
+    }
+
+    fn starts_on(setup: &Setup, pids: &[i32]) -> usize {
+        setup
+            .source
+            .started()
+            .iter()
+            .filter(|started| *started == pids)
+            .count()
+    }
+
+    #[test]
+    fn a_saved_volume_heals_when_its_failure_goes_away() {
+        let mut setup = saved_volumes_failing("au-heal", TapError::ProcessesGone);
+        started(&mut setup);
+        wait_until("first try", || starts_on(&setup, &[200]) == 1);
+        assert!(setup.source.taps().is_empty());
+        setup.source.fail_taps(None);
+        let healed = Instant::now();
+        wait_until_within("healed", Duration::from_secs(3), || {
+            setup.source.taps().len() == 2
+        });
+        assert!(
+            healed.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            healed.elapsed()
+        );
+        let mut taps = setup.source.taps();
+        taps.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(taps, [(vec![101, 102], 0.25), (vec![200], 0.09)]);
+        let music = setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|a| a.name == "Music")
+            .unwrap();
+        assert_eq!(
+            (music.volume, music.tap_error),
+            (30, None),
+            "the saved volume stays"
+        );
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(setup.source.taps().len(), 2, "no duplicate taps");
+        assert_eq!(starts_on(&setup, &[200]), 2, "tried twice in all");
+    }
+
+    #[test]
+    fn a_healable_failure_backs_off_between_tries() {
+        let mut setup = saved_volumes_failing("au-backoff", TapError::NoOutputDevice);
+        started(&mut setup);
+        wait_until("first try", || starts_on(&setup, &[200]) == 1);
+        let first = Instant::now();
+        wait_until_within("second try", Duration::from_secs(3), || {
+            starts_on(&setup, &[200]) == 2
+        });
+        let gap = first.elapsed();
+        assert!(
+            gap >= Duration::from_millis(900) && gap < Duration::from_millis(1500),
+            "{gap:?}"
+        );
+        let second = Instant::now();
+        wait_until_within("third try", Duration::from_secs(4), || {
+            starts_on(&setup, &[200]) == 3
+        });
+        let gap = second.elapsed();
+        assert!(
+            gap >= Duration::from_millis(1900) && gap < Duration::from_millis(2600),
+            "{gap:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_tap_is_not_retried_until_the_user_changes_it() {
+        let mut setup = saved_volumes_failing(
+            "au-refused",
+            TapError::Refused {
+                step: "create the tap",
+                status: 1,
+            },
+        );
+        started(&mut setup);
+        wait_until("first try", || starts_on(&setup, &[200]) == 1);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(starts_on(&setup, &[200]), 1, "no retry loop");
+        assert!(setup.handle.apps().iter().any(|a| a.name == "Music"
+            && matches!(a.tap_error, Some(TapError::Refused { .. }))));
+        setup.source.fail_taps(None);
+        setup.handle.set_volume("com.apple.Music", 40).unwrap();
+        wait_until("retried on the user's change", || {
+            setup.source.taps().contains(&(vec![200], 0.16))
+        });
+    }
+
+    #[test]
+    fn a_new_target_is_tried_at_once_despite_the_backoff() {
+        let mut setup = saved_volumes_failing("au-heal-target", TapError::ProcessesGone);
+        started(&mut setup);
+        wait_until("first browser try", || starts_on(&setup, &[101, 102]) == 1);
+        let mut moved = scene();
+        moved.push(process(103, None, true));
+        let changed = Instant::now();
+        setup.source.emit(moved, Some("speakers"));
+        wait_until("new target tried", || {
+            starts_on(&setup, &[101, 102, 103]) == 1
+        });
+        assert!(
+            changed.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            changed.elapsed()
+        );
+    }
+
+    #[test]
+    fn ui_path_changes_the_gain_live_and_saves_later_once() {
+        let mut setup = setup("au-ui-save");
+        started(&mut setup);
+        setup.handle.set_volume("com.apple.Music", 50).unwrap();
+        // The service's own view of the tap: the fake records it a moment earlier.
+        wait_until("tap", || setup.handle.has_taps());
+        // A slider drag: many changes in a row.
+        for volume in [60, 70, 80, 90, 120] {
+            setup.handle.set_volume("com.apple.Music", volume).unwrap();
+        }
+        assert_eq!(
+            setup.source.taps(),
+            [(vec![200], 1.2)],
+            "the gain follows at once"
+        );
+        assert_eq!(
+            saved_file(&setup.dir),
+            None,
+            "nothing written during the drag"
+        );
+        wait_until("debounced save", || saved_file(&setup.dir).is_some());
+        assert_eq!(
+            saved_file(&setup.dir).unwrap(),
+            json!({ "version": 1, "apps": { "com.apple.Music": { "volume": 120, "muted": false } } })
+        );
+    }
+
+    #[test]
+    fn ui_path_returns_at_once_and_a_failed_tap_reverts_the_row() {
+        let mut setup = setup("au-ui-fail");
+        started(&mut setup);
+        setup.handle.set_volume("com.apple.Music", 40).unwrap();
+        wait_until("first tap", || setup.source.taps().len() == 1);
+        setup.handle.reset(Some("com.apple.Music")).unwrap();
+        wait_until("tap removed", || setup.source.taps().is_empty());
+        setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        }));
+        let started_at = Instant::now();
+        setup.handle.set_muted("com.apple.Music", true).unwrap();
+        assert!(
+            started_at.elapsed() < Duration::from_millis(500),
+            "did not wait"
+        );
+        wait_until("failure shown", || {
+            setup
+                .handle
+                .apps()
+                .iter()
+                .any(|a| a.name == "Music" && a.tap_error.is_some())
+        });
+        let music = setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|a| a.name == "Music")
+            .unwrap();
+        assert_eq!(
+            (music.volume, music.muted),
+            (100, false),
+            "back to the value before the change"
+        );
+    }
+
+    #[test]
+    fn ui_reset_all_and_saved_count() {
+        let mut setup = setup("au-ui-reset");
+        started(&mut setup);
+        assert_eq!(setup.handle.saved_count(), 0);
+        setup.handle.set_volume("com.apple.Music", 30).unwrap();
+        setup.handle.set_muted("com.example.Browser", true).unwrap();
+        assert_eq!(setup.handle.saved_count(), 2);
+        assert!(
+            setup.handle.set_volume("us.zoom.xos", 30).is_err(),
+            "denied apps stay denied"
+        );
+        wait_until("two taps", || setup.source.taps().len() == 2);
+        assert!(setup.handle.has_taps());
+        setup.handle.reset(None).unwrap();
+        assert_eq!(setup.handle.saved_count(), 0);
+        wait_until("no taps", || setup.source.taps().is_empty());
+        assert!(!setup.handle.has_taps());
+    }
+
+    #[test]
+    fn pending_save_is_written_when_the_feature_stops() {
+        let mut setup = setup("au-ui-stop-save");
+        started(&mut setup);
+        setup.handle.set_volume("com.apple.Music", 70).unwrap();
+        setup.registry.sync(&|_| false);
+        assert_eq!(
+            saved_file(&setup.dir).unwrap()["apps"]["com.apple.Music"]["volume"],
+            json!(70)
+        );
+    }
+}

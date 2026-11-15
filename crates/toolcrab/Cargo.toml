@@ -1,0 +1,24 @@
+[package]
+name = "toolcrab"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+gpui_platform.workspace = true
+toolcrab_audio.workspace = true
+toolcrab_clipboard.workspace = true
+toolcrab_core.workspace = true
+toolcrab_ipc.workspace = true
+toolcrab_platform.workspace = true
+toolcrab_ui.workspace = true
+
+[dev-dependencies]
+toolcrab_core = { workspace = true, features = ["test-support"] }

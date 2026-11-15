@@ -1,0 +1,548 @@
+//! App settings and their TOML config file:
+//!
+//! ```toml
+//! theme = "dark"
+//!
+//! [features]
+//! clipboard = false
+//!
+//! [clipboard]          # a feature's own section; core does not know its keys
+//! hotkey = "cmd+shift+v"
+//! ```
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::write_atomically;
+
+/// All user settings. A key missing from the file takes its default value. Everything else
+/// in the file is kept untouched and written back on save, so older and newer versions of the
+/// app can share one file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: ThemeMode,
+    /// Feature id → enabled. A feature missing here is enabled.
+    pub features: BTreeMap<String, bool>,
+    /// The rest of the file as raw TOML: per-feature sections (`[clipboard]`) and keys this
+    /// version does not know. Read a section with `section`.
+    #[serde(flatten)]
+    pub other: BTreeMap<String, toml::Value>,
+}
+
+/// Light / dark appearance of the app's windows. In the file the value is lowercase and
+/// case-sensitive: `"dark"` is valid, `"Dark"` is an error.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    /// Follow the macOS appearance, also when it changes while the app runs.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Settings {
+    /// Reads settings from `path`. A missing file gives the defaults.
+    /// A file that cannot be read, is not valid TOML or has an invalid value is an error.
+    pub fn load(path: &Path) -> Result<Settings> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Settings::default());
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
+        };
+        toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))
+    }
+
+    /// Writes settings to `path`, creating its directory, without ever leaving a
+    /// half-written file.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        write_atomically(path, toml::to_string(self)?.as_bytes())
+    }
+
+    /// The section `[id]` read as `T`. A missing section gives `T::default()`; with
+    /// `#[serde(default)]` on `T`, missing keys take their defaults and unknown keys are
+    /// ignored. A section that does not fit `T` is an error naming the section.
+    pub fn section<T: DeserializeOwned + Default>(&self, id: &str) -> Result<T> {
+        match self.other.get(id) {
+            None => Ok(T::default()),
+            Some(value) => value
+                .clone()
+                .try_into()
+                .with_context(|| format!("invalid [{id}] section in the config")),
+        }
+    }
+
+    /// Writes `value` as the section `[id]`, replacing the whole section (keys `T` does not
+    /// know are dropped from that one section; other sections are untouched).
+    pub fn set_section<T: Serialize>(&mut self, id: &str, value: &T) -> Result<()> {
+        let table = toml::Value::try_from(value)
+            .with_context(|| format!("cannot store the [{id}] section"))?;
+        self.other.insert(id.to_string(), table);
+        Ok(())
+    }
+
+    /// Sets one `key` in section `[id]`, keeping the section's other keys (also ones this
+    /// version does not know). A missing section, or a value there that is not a table, becomes
+    /// a table holding only `key`.
+    pub fn set_key(&mut self, id: &str, key: &str, value: impl Into<toml::Value>) {
+        let section = self
+            .other
+            .entry(id.to_string())
+            .or_insert_with(|| toml::Value::Table(Default::default()));
+        if !section.is_table() {
+            *section = toml::Value::Table(Default::default());
+        }
+        if let toml::Value::Table(table) = section {
+            table.insert(key.to_string(), value.into());
+        }
+    }
+
+    /// Whether the feature with this id should run. Features not listed are enabled.
+    pub fn feature_enabled(&self, id: &str) -> bool {
+        self.features.get(id).copied().unwrap_or(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir;
+
+    /// Writes `text` as a config file and loads it.
+    fn load_text(name: &str, text: &str) -> Result<Settings> {
+        let tmp = test_dir(name);
+        let path = tmp.join("config.toml");
+        fs::write(&path, text).unwrap();
+        Settings::load(&path)
+    }
+
+    fn features(pairs: &[(&str, bool)]) -> BTreeMap<String, bool> {
+        pairs.iter().map(|&(id, on)| (id.to_string(), on)).collect()
+    }
+
+    #[test]
+    fn default_theme_is_system_and_no_features_listed() {
+        let settings = Settings::default();
+        assert_eq!(settings.theme, ThemeMode::System);
+        assert!(settings.features.is_empty());
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let tmp = test_dir("missing");
+        let path = tmp.join("config.toml");
+        assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn missing_directory_gives_defaults() {
+        let tmp = test_dir("missing-dir");
+        let path = tmp.join("nope").join("config.toml");
+        assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn empty_file_gives_defaults() {
+        assert_eq!(load_text("empty", "").unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn file_with_only_unknown_keys_gives_defaults_and_keeps_them() {
+        let text = "future_option = 42\n[future_table]\nx = \"y\"\n";
+        let settings = load_text("only-unknown", text).unwrap();
+        assert_eq!(settings.theme, ThemeMode::System);
+        assert!(settings.features.is_empty());
+        let keys: Vec<&str> = settings.other.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["future_option", "future_table"]);
+    }
+
+    #[test]
+    fn unknown_key_next_to_known_one_is_ignored() {
+        let settings = load_text("unknown", "theme = \"light\"\nfuture_option = 42\n").unwrap();
+        assert_eq!(settings.theme, ThemeMode::Light);
+    }
+
+    #[test]
+    fn every_theme_value_loads() {
+        for (word, mode) in [
+            ("system", ThemeMode::System),
+            ("light", ThemeMode::Light),
+            ("dark", ThemeMode::Dark),
+        ] {
+            let settings =
+                load_text(&format!("theme-{word}"), &format!("theme = \"{word}\"")).unwrap();
+            assert_eq!(settings.theme, mode, "theme = {word}");
+        }
+    }
+
+    #[test]
+    fn invalid_theme_values_are_errors() {
+        for text in [
+            "theme = \"purple\"",
+            "theme = \"Dark\"",
+            "theme = \"DARK\"",
+            "theme = \"\"",
+            "theme = 3",
+            "theme = true",
+            "theme = [\"dark\"]",
+        ] {
+            assert!(
+                load_text("invalid-theme", text).is_err(),
+                "{text} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn toml_syntax_error_is_an_error_naming_the_file() {
+        let error = load_text("syntax", "theme = \"dark").unwrap_err();
+        assert!(
+            error.to_string().starts_with("invalid config "),
+            "{error:#}"
+        );
+        assert!(error.to_string().ends_with("config.toml"), "{error:#}");
+    }
+
+    #[test]
+    fn half_written_file_is_an_error() {
+        assert!(load_text("half", "theme = \"da").is_err());
+        assert!(load_text("half-table", "[features\nclipboard = false").is_err());
+    }
+
+    #[test]
+    fn unreadable_path_is_an_error() {
+        let dir = test_dir("unreadable");
+        fs::create_dir(dir.join("config.toml")).unwrap();
+        let error = Settings::load(&dir.join("config.toml")).unwrap_err();
+        assert!(error.to_string().starts_with("cannot read "), "{error:#}");
+    }
+
+    #[test]
+    fn non_utf8_file_is_an_error() {
+        let tmp = test_dir("non-utf8");
+        let path = tmp.join("config.toml");
+        fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+        assert!(Settings::load(&path).is_err());
+    }
+
+    #[test]
+    fn every_theme_round_trips_through_the_file() {
+        for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
+            let tmp = test_dir("round-trip");
+            let path = tmp.join("config.toml");
+            let settings = Settings {
+                theme: mode,
+                features: BTreeMap::new(),
+                ..Settings::default()
+            };
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap(), settings, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn saved_file_uses_lowercase_words_and_a_features_table() {
+        let tmp = test_dir("format");
+        let path = tmp.join("config.toml");
+        let settings = Settings {
+            theme: ThemeMode::Dark,
+            features: features(&[("clipboard", false), ("audio", true)]),
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "theme = \"dark\"\n\n[features]\naudio = true\nclipboard = false\n"
+        );
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+    }
+
+    #[test]
+    fn save_replaces_existing_file_and_creates_missing_directory() {
+        let tmp = test_dir("replace");
+        let path = tmp.join("nested").join("config.toml");
+        Settings {
+            theme: ThemeMode::Dark,
+            features: features(&[("clipboard", false)]),
+            ..Settings::default()
+        }
+        .save(&path)
+        .unwrap();
+        Settings::default().save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+        assert!(!path.with_extension("toml.tmp").exists());
+    }
+
+    #[test]
+    fn save_fails_when_parent_cannot_be_created() {
+        let dir = test_dir("blocked");
+        fs::write(dir.join("file"), "").unwrap();
+        assert!(
+            Settings::default()
+                .save(&dir.join("file").join("config.toml"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn features_table_loads() {
+        let settings =
+            load_text("features", "[features]\nclipboard = false\naudio = true\n").unwrap();
+        assert_eq!(
+            settings.features,
+            features(&[("clipboard", false), ("audio", true)])
+        );
+        assert_eq!(settings.theme, ThemeMode::System);
+    }
+
+    #[test]
+    fn empty_features_table_loads_as_empty() {
+        let settings = load_text("features-empty", "[features]\n").unwrap();
+        assert!(settings.features.is_empty());
+    }
+
+    #[test]
+    fn non_bool_feature_value_is_an_error() {
+        for text in [
+            "[features]\nclipboard = \"no\"",
+            "[features]\nclipboard = 0",
+            "features = 1",
+        ] {
+            assert!(
+                load_text("features-bad", text).is_err(),
+                "{text} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn feature_enabled_follows_the_table_and_defaults_to_enabled() {
+        let settings = Settings {
+            theme: ThemeMode::System,
+            features: features(&[("clipboard", false), ("audio", true)]),
+            ..Settings::default()
+        };
+        assert!(!settings.feature_enabled("clipboard"));
+        assert!(settings.feature_enabled("audio"));
+        assert!(settings.feature_enabled("island"), "unlisted feature");
+        assert!(settings.feature_enabled(""), "empty id is unlisted");
+        assert!(
+            settings.feature_enabled("Clipboard"),
+            "ids are case-sensitive"
+        );
+    }
+
+    #[derive(Debug, Default, PartialEq, Deserialize)]
+    #[serde(default)]
+    struct Demo {
+        hotkey: String,
+        count: u32,
+    }
+
+    #[test]
+    fn missing_section_reads_as_default() {
+        let settings = load_text("section-missing", "theme = \"dark\"").unwrap();
+        assert_eq!(settings.section::<Demo>("demo").unwrap(), Demo::default());
+    }
+
+    #[test]
+    fn section_reads_typed_values_with_defaults_for_missing_keys() {
+        let settings = load_text(
+            "section-typed",
+            "[demo]\nhotkey = \"cmd+k\"\nextra = true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            settings.section::<Demo>("demo").unwrap(),
+            Demo {
+                hotkey: "cmd+k".into(),
+                count: 0
+            }
+        );
+    }
+
+    #[test]
+    fn empty_section_reads_as_default() {
+        let settings = load_text("section-empty", "[demo]\n").unwrap();
+        assert_eq!(settings.section::<Demo>("demo").unwrap(), Demo::default());
+    }
+
+    #[test]
+    fn broken_section_is_an_error_but_the_rest_loads() {
+        for text in [
+            "theme = \"dark\"\n[demo]\ncount = \"many\"\n",
+            "theme = \"dark\"\n[demo]\nhotkey = 5\n",
+            "theme = \"dark\"\ndemo = 3\n",
+            "theme = \"dark\"\ndemo = \"x\"\n",
+        ] {
+            let settings = load_text("section-broken", text).unwrap();
+            assert_eq!(settings.theme, ThemeMode::Dark, "{text}");
+            let error = settings.section::<Demo>("demo").unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "invalid [demo] section in the config",
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_sections_and_keys_survive_load_then_save() {
+        let tmp = test_dir("round-trip-other");
+        let path = tmp.join("config.toml");
+        let text = "theme = \"light\"\nfuture_option = 42\n\n[features]\nclipboard = false\n\n[clipboard]\nhotkey = \"cmd+shift+v\"\nfuture_key = [1, 2]\n\n[audio]\nvolume = 0.5\n";
+        fs::write(&path, text).unwrap();
+        let mut settings = Settings::load(&path).unwrap();
+        // What the settings window does when the theme changes.
+        settings.theme = ThemeMode::Dark;
+        settings.save(&path).unwrap();
+        let reloaded = Settings::load(&path).unwrap();
+        assert_eq!(reloaded.theme, ThemeMode::Dark);
+        assert_eq!(reloaded.features, features(&[("clipboard", false)]));
+        assert_eq!(reloaded.other, settings.other);
+        let saved = fs::read_to_string(&path).unwrap();
+        for part in [
+            "future_option = 42",
+            "[clipboard]",
+            "hotkey = \"cmd+shift+v\"",
+            "future_key = [1, 2]",
+            "[audio]",
+            "volume = 0.5",
+        ] {
+            assert!(saved.contains(part), "{part} missing from:\n{saved}");
+        }
+    }
+
+    #[test]
+    fn known_keys_are_not_duplicated_into_other() {
+        let settings =
+            load_text("no-dup", "theme = \"dark\"\n[features]\nclipboard = true\n").unwrap();
+        assert!(settings.other.is_empty());
+    }
+
+    #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+    #[serde(default)]
+    struct Popover {
+        section: String,
+    }
+
+    #[test]
+    fn set_section_round_trips_and_keeps_other_sections() {
+        let tmp = test_dir("set-section");
+        let path = tmp.join("config.toml");
+        fs::write(
+            &path,
+            "theme = \"dark\"\n[clipboard]\nhotkey = \"ctrl+opt+cmd+v\"\n",
+        )
+        .unwrap();
+        let mut settings = Settings::load(&path).unwrap();
+        settings
+            .set_section(
+                "popover",
+                &Popover {
+                    section: "audio".into(),
+                },
+            )
+            .unwrap();
+        settings.save(&path).unwrap();
+        let reloaded = Settings::load(&path).unwrap();
+        assert_eq!(
+            reloaded.section::<Popover>("popover").unwrap(),
+            Popover {
+                section: "audio".into()
+            }
+        );
+        assert_eq!(
+            reloaded.other["clipboard"]["hotkey"].as_str(),
+            Some("ctrl+opt+cmd+v")
+        );
+        assert_eq!(reloaded.theme, ThemeMode::Dark);
+    }
+
+    #[test]
+    fn set_section_replaces_the_previous_value() {
+        let mut settings = Settings::default();
+        settings
+            .set_section(
+                "popover",
+                &Popover {
+                    section: "clipboard".into(),
+                },
+            )
+            .unwrap();
+        settings
+            .set_section(
+                "popover",
+                &Popover {
+                    section: "audio".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            settings.section::<Popover>("popover").unwrap().section,
+            "audio"
+        );
+        assert_eq!(settings.other.len(), 1);
+    }
+
+    #[test]
+    fn set_key_keeps_the_other_keys_of_the_section_and_other_sections() {
+        let tmp = test_dir("set-key");
+        let path = tmp.join("config.toml");
+        fs::write(
+            &path,
+            "[clipboard]\nhotkey = \"cmd+shift+v\"\nfuture = 1\n[popover]\nsection = \"audio\"\n",
+        )
+        .unwrap();
+        let mut settings = Settings::load(&path).unwrap();
+        settings.set_key("clipboard", "paste_on_select", false);
+        settings.save(&path).unwrap();
+        let saved: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["clipboard"]["hotkey"].as_str(), Some("cmd+shift+v"));
+        assert_eq!(
+            saved["clipboard"]["future"].as_integer(),
+            Some(1),
+            "unknown key kept"
+        );
+        assert_eq!(saved["clipboard"]["paste_on_select"].as_bool(), Some(false));
+        assert_eq!(saved["popover"]["section"].as_str(), Some("audio"));
+    }
+
+    #[test]
+    fn set_key_creates_a_missing_section_and_replaces_a_non_table() {
+        let mut settings = Settings::default();
+        settings.set_key("clipboard", "paste_on_select", true);
+        assert_eq!(
+            settings.other["clipboard"]["paste_on_select"].as_bool(),
+            Some(true)
+        );
+        settings.set_key("clipboard", "paste_on_select", false);
+        assert_eq!(
+            settings.other["clipboard"]["paste_on_select"].as_bool(),
+            Some(false),
+            "overwritten"
+        );
+        settings
+            .other
+            .insert("broken".into(), toml::Value::Integer(5));
+        settings.set_key("broken", "on", true);
+        assert_eq!(settings.other["broken"]["on"].as_bool(), Some(true));
+        assert_eq!(settings.other["broken"].as_table().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn set_section_of_a_non_table_value_is_an_error() {
+        let mut settings = Settings::default();
+        assert!(settings.set_section("x", &Option::<u8>::None).is_err());
+    }
+}

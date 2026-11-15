@@ -1,0 +1,402 @@
+//! The settings window: one normal window with a sidebar of pages made of setting rows.
+
+use gpui::prelude::*;
+use gpui::{
+    App, Bounds, Context, Entity, Global, PromptLevel, SharedString, Subscription, TitlebarOptions,
+    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, px, size,
+};
+use gpui_component::button::Button;
+use gpui_component::setting::{
+    SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
+};
+use gpui_component::{ActiveTheme, Disableable, Root, Sizable, v_flex};
+use toolcrab_core::ThemeMode;
+
+use toolcrab_audio::SortMode;
+use toolcrab_audio::service::NEVER_CONTROLLED;
+use toolcrab_clipboard::ClipboardSettings;
+use toolcrab_ui::tokens;
+
+use crate::{AudioUi, Features, settings, theme};
+
+/// The open settings window, so a second request raises it instead of opening another.
+#[derive(Clone)]
+struct SettingsWindow(WindowHandle<Root>, Entity<SettingsView>);
+
+impl Global for SettingsWindow {}
+
+/// Settings pages other windows open directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPage {
+    General,
+    Clipboard,
+    Audio,
+}
+
+impl SettingsPage {
+    /// Position in the sidebar: General, Modules, Clipboard, Audio (see `SettingsView::render`).
+    fn index(self) -> usize {
+        match self {
+            SettingsPage::General => 0,
+            SettingsPage::Clipboard => 2,
+            SettingsPage::Audio => 3,
+        }
+    }
+}
+
+/// Shows the settings window on `page`, opening it if needed, and brings the app to the front.
+pub fn show(page: SettingsPage, cx: &mut App) {
+    // An Accessory app is not active by default, so its new window would open behind others.
+    cx.activate(true);
+
+    if let Some(SettingsWindow(window, view)) = cx.try_global::<SettingsWindow>().cloned()
+        && window
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    {
+        view.update(cx, |view, cx| view.go_to(page, cx));
+        return;
+    }
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(tokens::SETTINGS_WIDTH), px(tokens::SETTINGS_HEIGHT)),
+            cx,
+        ))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Toolcrab Settings".into()),
+            ..Default::default()
+        }),
+        kind: WindowKind::Normal,
+        focus: true,
+        ..Default::default()
+    };
+    let mut created = None;
+    let opened = cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| SettingsView {
+            page,
+            generation: 0,
+            _appearance: theme::follow_system(window),
+            // The Accessibility state is read on every redraw; coming back from System
+            // Settings activates this window, which redraws it.
+            _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+        });
+        created = Some(view.clone());
+        cx.new(|cx| Root::new(view, window, cx))
+    });
+    match (opened, created) {
+        (Ok(window), Some(view)) => cx.set_global(SettingsWindow(window, view)),
+        (Err(error), _) => eprintln!("toolcrab: cannot open settings: {error:#}"),
+        (Ok(_), None) => {}
+    }
+}
+
+struct SettingsView {
+    page: SettingsPage,
+    /// Part of the settings element's id. gpui-component keeps the selected page in state keyed
+    /// by that id, so a new id is how an open window jumps to another page.
+    generation: usize,
+    _appearance: Subscription,
+    _activation: Subscription,
+}
+
+impl SettingsView {
+    fn go_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.page = page;
+        self.generation += 1;
+        cx.notify();
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = SharedString::from(format!("settings-{}", self.generation));
+        gpui::div()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(
+                Settings::new(id)
+                    .sidebar_width(px(tokens::SETTINGS_SIDEBAR))
+                    .default_selected_index(SelectIndex {
+                        page_ix: self.page.index(),
+                        group_ix: None,
+                    })
+                    .page(general_page())
+                    .page(modules_page(cx))
+                    .page(clipboard_page(cx))
+                    .page(audio_page()),
+            )
+    }
+}
+
+fn general_page() -> SettingPage {
+    let theme_options = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark]
+        .into_iter()
+        .map(|mode| (theme_value(mode), theme_label(mode)))
+        .collect();
+    let theme_field = SettingField::dropdown(
+        theme_options,
+        |cx| theme_value(settings::get(cx).theme),
+        |value, cx| {
+            let mode = theme_from_value(&value);
+            settings::update(cx, |settings| settings.theme = mode);
+        },
+    );
+    SettingPage::new("General").group(
+        SettingGroup::new().item(
+            SettingItem::new("Theme", theme_field)
+                .description("Light, dark, or follow the macOS appearance."),
+        ),
+    )
+}
+
+/// One switch per feature; turning it on or off takes effect at once.
+fn modules_page(cx: &App) -> SettingPage {
+    let items = cx
+        .global::<Features>()
+        .0
+        .features()
+        .into_iter()
+        .map(|feature| {
+            let id = feature.id;
+            let field = SettingField::switch(
+                move |cx| cx.global::<Features>().0.is_running(id),
+                move |enabled, cx| crate::set_feature_enabled(id, enabled, cx),
+            );
+            SettingItem::new(feature.name, field).description(feature.description)
+        });
+    SettingPage::new("Modules").group(SettingGroup::new().items(items))
+}
+
+const ACCESSIBILITY_WHY: &str =
+    "Pasting needs Accessibility, so Toolcrab may press ⌘V for you in the active app.";
+
+/// The `[clipboard]` settings: paste on choose (a switch) and the rest read-only, which are edited in `config.toml`.
+fn clipboard_page(cx: &App) -> SettingPage {
+    let hotkey = match settings::get(cx).section::<ClipboardSettings>("clipboard") {
+        Ok(section) if section.hotkey.trim().is_empty() => "None".to_string(),
+        Ok(section) => section.hotkey,
+        Err(_) => "Invalid [clipboard] section".to_string(),
+    };
+    let hotkey_field = SettingField::render(move |_, _, _| div().text_sm().child(hotkey.clone()));
+    let path = settings::config_path(cx);
+    let path_text = path.as_ref().map_or_else(
+        || "Unknown (HOME is not set)".to_string(),
+        |path| path.display().to_string(),
+    );
+    let file_field = SettingField::render(move |_, _, _| {
+        let path = path.clone();
+        v_flex()
+            .gap_1()
+            .items_end()
+            .child(div().text_xs().child(path_text.clone()))
+            .child(
+                Button::new("reveal-config")
+                    .label("Reveal in Finder")
+                    .small()
+                    .disabled(path.is_none())
+                    .on_click(move |_, _, _| {
+                        if let Some(path) = &path
+                            && let Err(error) = toolcrab_platform::reveal_in_file_manager(path)
+                        {
+                            eprintln!("toolcrab: {error:#}");
+                        }
+                    }),
+            )
+    });
+    let paste_field = SettingField::switch(
+        |cx| crate::clipboard_settings(cx).paste_on_select,
+        crate::set_paste_on_select,
+    );
+    let access_field = SettingField::render(|_, _, _| {
+        if toolcrab_platform::accessibility_granted() {
+            return div()
+                .text_xs()
+                .child("Accessibility: allowed")
+                .into_any_element();
+        }
+        v_flex()
+            .gap_1()
+            .items_end()
+            .child(div().text_xs().child(ACCESSIBILITY_WHY))
+            .child(
+                Button::new("allow-accessibility")
+                    .label("Allow in System Settings…")
+                    .small()
+                    .tooltip("Shows the system's Accessibility prompt for Toolcrab")
+                    .on_click(|_, _, _| {
+                        toolcrab_platform::request_accessibility();
+                    }),
+            )
+            .into_any_element()
+    });
+    SettingPage::new("Clipboard").group(
+        SettingGroup::new()
+            .item(
+                SettingItem::new(
+                    "Paste into the active app after choosing an entry",
+                    paste_field,
+                )
+                .description("Without the permission below, choosing an entry only copies it."),
+            )
+            .item(SettingItem::new("Permission", access_field))
+            .item(SettingItem::new("Global hotkey", hotkey_field).description(
+                "Opens the clipboard from any app. Change it as `[clipboard] hotkey` in the config \
+                 file, then restart Toolcrab.",
+            ))
+            .item(
+                SettingItem::new("Config file", file_field)
+                    .description("Settings that have no control here yet live in this file."),
+            ),
+    )
+}
+
+/// The apps whose volume Toolcrab never changes, and a reset of every remembered volume.
+fn audio_page() -> SettingPage {
+    let never: Vec<String> = NEVER_CONTROLLED
+        .iter()
+        .map(|(bundle_id, reason)| format!("{bundle_id}: {reason}"))
+        .collect();
+    let never_field = SettingField::render(move |_, _, _| {
+        v_flex()
+            .gap_1()
+            .text_xs()
+            .children(never.iter().map(|line| div().child(line.clone())))
+    });
+    let reset_field = SettingField::render(|_, _, cx| {
+        let running = cx.global::<Features>().0.is_running("audio");
+        let saved = cx.global::<AudioUi>().0.read(cx).handle().saved_count();
+        Button::new("reset-volumes")
+            .label(reset_label(saved))
+            .small()
+            .disabled(!running || saved == 0)
+            .tooltip("Set every app back to 100 % and unmuted, and forget the saved volumes")
+            .on_click(|_, window, cx| {
+                let handle = cx.global::<AudioUi>().0.read(cx).handle().clone();
+                if let Err(error) = handle.reset(None) {
+                    eprintln!("toolcrab: {error}");
+                }
+                window.refresh();
+            })
+    });
+    let sort_field = SettingField::switch(
+        |cx| cx.global::<AudioUi>().0.read(cx).sort_mode() == SortMode::ActiveFirst,
+        |on, cx| {
+            let mode = if on {
+                SortMode::ActiveFirst
+            } else {
+                SortMode::Fixed
+            };
+            crate::set_sort_mode(mode, cx);
+        },
+    );
+    SettingPage::new("Audio").group(
+        SettingGroup::new()
+            .item(
+                SettingItem::new("Playing apps first", sort_field).description(
+                    "Off: the mixer keeps its order while it is open. On: apps that play move to \
+                 the top, then apps with a changed volume.",
+                ),
+            )
+            .item(SettingItem::new("Saved volumes", reset_field).description(
+                "Volumes you changed are remembered per app. Turn on Per-app audio in \
+                     Modules to reset them.",
+            ))
+            .item(
+                SettingItem::new("Never controlled", never_field)
+                    .description("Bundle ids starting with these are left alone, with the reason."),
+            ),
+    )
+}
+
+/// The reset button's label with the number of saved entries.
+fn reset_label(saved: usize) -> String {
+    format!("Reset all volumes ({saved} saved)")
+}
+
+/// Shows an alert on the settings window, or prints the message when it is closed.
+pub fn show_error(message: &str, detail: &str, cx: &mut App) {
+    if let Some(SettingsWindow(window, _)) = cx.try_global::<SettingsWindow>().cloned()
+        && window
+            .update(cx, |_, window, cx| {
+                // The only answer is "OK", so the answer channel is not needed.
+                drop(window.prompt(PromptLevel::Critical, message, Some(detail), &["OK"], cx));
+            })
+            .is_ok()
+    {
+        return;
+    }
+    eprintln!("toolcrab: {message}: {detail}");
+}
+
+/// Dropdown value of a theme mode; matches the word in the config file.
+fn theme_value(mode: ThemeMode) -> SharedString {
+    match mode {
+        ThemeMode::System => "system".into(),
+        ThemeMode::Light => "light".into(),
+        ThemeMode::Dark => "dark".into(),
+    }
+}
+
+fn theme_label(mode: ThemeMode) -> SharedString {
+    match mode {
+        ThemeMode::System => "System".into(),
+        ThemeMode::Light => "Light".into(),
+        ThemeMode::Dark => "Dark".into(),
+    }
+}
+
+fn theme_from_value(value: &str) -> ThemeMode {
+    match value {
+        "light" => ThemeMode::Light,
+        "dark" => ThemeMode::Dark,
+        _ => ThemeMode::System,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_theme_mode_round_trips_through_its_dropdown_value() {
+        for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
+            assert_eq!(theme_from_value(&theme_value(mode)), mode, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn dropdown_values_are_distinct_and_match_the_config_words() {
+        let values: Vec<_> = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark]
+            .map(theme_value)
+            .into_iter()
+            .collect();
+        assert_eq!(values, ["system", "light", "dark"]);
+    }
+
+    #[test]
+    fn reset_label_counts_the_saved_entries() {
+        assert_eq!(reset_label(0), "Reset all volumes (0 saved)");
+        assert_eq!(reset_label(1), "Reset all volumes (1 saved)");
+        assert_eq!(reset_label(12), "Reset all volumes (12 saved)");
+    }
+
+    #[test]
+    fn every_page_has_its_own_sidebar_position() {
+        let pages = [
+            SettingsPage::General,
+            SettingsPage::Clipboard,
+            SettingsPage::Audio,
+        ];
+        assert_eq!(pages.map(SettingsPage::index), [0, 2, 3], "1 is Modules");
+    }
+
+    #[test]
+    fn unknown_dropdown_value_falls_back_to_system() {
+        for value in ["", "Dark", "purple", " light"] {
+            assert_eq!(theme_from_value(value), ThemeMode::System, "{value:?}");
+        }
+    }
+}

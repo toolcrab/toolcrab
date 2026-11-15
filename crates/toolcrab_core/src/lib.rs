@@ -1,0 +1,582 @@
+//! Core building blocks shared by all features: the `Feature` trait, the `Registry` that
+//! starts, stops and dispatches commands to features, the app `Settings` and a safe file write.
+//! Knows nothing about UI or the OS.
+
+mod commands;
+mod files;
+mod settings;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
+
+pub use commands::{Command, CommandError, CommandSpec, ErrorCode, validate_args};
+pub use files::write_atomically;
+pub use settings::{Settings, ThemeMode};
+
+use anyhow::Result;
+use serde_json::Value;
+
+/// Name of the built-in command that lists all available commands.
+pub const COMMANDS_COMMAND: &str = "commands";
+
+/// One independent piece of the app (clipboard history, volume mixer, ...).
+///
+/// Threading contract: every method runs on the main (UI) thread and must not block.
+/// Slow work (polling, audio, disk) belongs on the feature service's own thread.
+pub trait Feature {
+    /// Stable unique id, used in settings and logs (for example `"clipboard"`).
+    fn id(&self) -> &'static str;
+
+    /// Name shown in the settings window.
+    fn name(&self) -> &'static str {
+        self.id()
+    }
+
+    /// One-line description shown in the settings window.
+    fn description(&self) -> &'static str {
+        ""
+    }
+
+    /// Starts the feature. On error the feature counts as stopped.
+    fn start(&mut self) -> Result<()>;
+
+    /// Stops the feature and releases what `start` acquired.
+    fn stop(&mut self);
+
+    /// Commands this feature offers while running. Names start with `<id>.`.
+    fn commands(&self) -> Vec<CommandSpec> {
+        Vec::new()
+    }
+
+    /// Runs one of `commands()`. The registry has already checked the name and validated the
+    /// arguments against the spec.
+    fn handle(&mut self, command: Command) -> Result<Value> {
+        anyhow::bail!("unknown command `{}`", command.name)
+    }
+}
+
+/// What the settings window shows about one feature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub running: bool,
+}
+
+/// Holds all registered features and whether each one is running.
+#[derive(Default)]
+pub struct Registry {
+    entries: Vec<Entry>,
+}
+
+struct Entry {
+    feature: Box<dyn Feature>,
+    running: bool,
+}
+
+impl Registry {
+    /// Adds a feature in the stopped state. Call `sync` to start it.
+    pub fn register(&mut self, feature: Box<dyn Feature>) {
+        self.entries.push(Entry {
+            feature,
+            running: false,
+        });
+    }
+
+    /// Starts every enabled feature that is not running and stops every running feature that is
+    /// disabled. Calling it again with the same `enabled` changes nothing.
+    ///
+    /// Returns the errors of features that failed to start; those stay stopped, the others are
+    /// still synced.
+    pub fn sync(&mut self, enabled: &dyn Fn(&str) -> bool) -> Vec<anyhow::Error> {
+        let mut errors = Vec::new();
+        for entry in &mut self.entries {
+            let id = entry.feature.id();
+            let want = enabled(id);
+            if want && !entry.running {
+                match entry.feature.start() {
+                    Ok(()) => entry.running = true,
+                    Err(error) => {
+                        errors.push(error.context(format!("feature `{id}` failed to start")))
+                    }
+                }
+            } else if !want && entry.running {
+                entry.feature.stop();
+                entry.running = false;
+            }
+        }
+        errors
+    }
+
+    /// Every registered feature, in registration order.
+    pub fn features(&self) -> Vec<FeatureInfo> {
+        self.entries
+            .iter()
+            .map(|entry| FeatureInfo {
+                id: entry.feature.id(),
+                name: entry.feature.name(),
+                description: entry.feature.description(),
+                running: entry.running,
+            })
+            .collect()
+    }
+
+    /// Whether the feature with this id is registered and running.
+    pub fn is_running(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.running && entry.feature.id() == id)
+    }
+
+    /// Specs of the built-in `commands` command and of every command of running features.
+    pub fn commands(&self) -> Vec<CommandSpec> {
+        let mut specs = vec![commands_spec()];
+        for entry in self.entries.iter().filter(|entry| entry.running) {
+            specs.extend(entry.feature.commands());
+        }
+        specs
+    }
+
+    /// Validates and runs a command. `commands` is built in; any other name is routed by the
+    /// part before the first dot to the feature with that id.
+    pub fn dispatch(&mut self, command: Command) -> Result<Value, CommandError> {
+        use ErrorCode::*;
+        if command.name == COMMANDS_COMMAND {
+            validate_args(&commands_spec(), &command.args)
+                .map_err(|message| CommandError::new(InvalidArgs, message))?;
+            return Ok(serde_json::to_value(self.commands()).expect("specs are plain JSON"));
+        }
+        let Some((feature_id, _)) = command.name.split_once('.') else {
+            let message = format!("unknown command `{}`", command.name);
+            return Err(CommandError::new(UnknownCommand, message));
+        };
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.feature.id() == feature_id)
+        else {
+            return Err(CommandError::new(
+                UnknownFeature,
+                format!("unknown feature `{feature_id}`"),
+            ));
+        };
+        if !entry.running {
+            let message = format!("feature `{feature_id}` is disabled or not running");
+            return Err(CommandError::new(FeatureNotRunning, message));
+        }
+        let Some(spec) = entry
+            .feature
+            .commands()
+            .into_iter()
+            .find(|spec| spec.name == command.name)
+        else {
+            let message = format!("unknown command `{}`", command.name);
+            return Err(CommandError::new(UnknownCommand, message));
+        };
+        validate_args(&spec, &command.args)
+            .map_err(|message| CommandError::new(InvalidArgs, message))?;
+        entry
+            .feature
+            .handle(command)
+            .map_err(|error| CommandError::new(Failed, format!("{error:#}")))
+    }
+}
+
+fn commands_spec() -> CommandSpec {
+    CommandSpec::without_params(
+        COMMANDS_COMMAND,
+        "List every available command with its parameters.",
+    )
+}
+
+#[cfg(test)]
+pub(crate) use testing::TempDir;
+
+/// A test directory guard; see `testing::TempDir`.
+#[cfg(test)]
+pub(crate) fn test_dir(name: &str) -> TempDir {
+    TempDir::new(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    type Log = Rc<RefCell<Vec<String>>>;
+
+    /// Records every `start` / `stop` call into a shared log, e.g. `"a:start"`. Its `start`
+    /// fails while the shared `fail` flag is set.
+    struct FakeFeature {
+        id: &'static str,
+        fail: Rc<Cell<bool>>,
+        log: Log,
+    }
+
+    impl Feature for FakeFeature {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+
+        fn start(&mut self) -> Result<()> {
+            self.log.borrow_mut().push(format!("{}:start", self.id));
+            if self.fail.get() {
+                anyhow::bail!("boom");
+            }
+            Ok(())
+        }
+
+        fn stop(&mut self) {
+            self.log.borrow_mut().push(format!("{}:stop", self.id));
+        }
+
+        fn commands(&self) -> Vec<CommandSpec> {
+            vec![
+                CommandSpec {
+                    name: format!("{}.echo", self.id),
+                    description: "Echo".into(),
+                    params: serde_json::json!({
+                        "type": "object",
+                        "properties": { "text": { "type": "string" } },
+                        "required": ["text"],
+                    }),
+                },
+                CommandSpec::without_params(&format!("{}.fail", self.id), "Fail"),
+            ]
+        }
+
+        fn handle(&mut self, command: Command) -> Result<Value> {
+            self.log
+                .borrow_mut()
+                .push(format!("{}:handle", command.name));
+            if command.name.ends_with(".fail") {
+                anyhow::bail!("it failed");
+            }
+            Ok(command.args["text"].clone())
+        }
+    }
+
+    /// A feature that keeps the default `commands` and `handle`.
+    struct Bare;
+
+    impl Feature for Bare {
+        fn id(&self) -> &'static str {
+            "bare"
+        }
+
+        fn start(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn stop(&mut self) {}
+    }
+
+    /// A registry with one fake per id. Returns the shared log and one `fail` flag per id.
+    fn registry(ids: &[&'static str]) -> (Registry, Log, Vec<Rc<Cell<bool>>>) {
+        let log = Log::default();
+        let mut registry = Registry::default();
+        let mut flags = Vec::new();
+        for &id in ids {
+            let fail = Rc::new(Cell::new(false));
+            flags.push(fail.clone());
+            registry.register(Box::new(FakeFeature {
+                id,
+                fail,
+                log: log.clone(),
+            }));
+        }
+        (registry, log, flags)
+    }
+
+    #[test]
+    fn sync_with_zero_features_does_nothing() {
+        let mut registry = Registry::default();
+        assert!(registry.sync(&|_| true).is_empty());
+        assert!(registry.sync(&|_| false).is_empty());
+    }
+
+    #[test]
+    fn registered_feature_is_not_started_before_sync() {
+        let (_registry, log, _) = registry(&["a"]);
+        assert!(log.borrow().is_empty());
+    }
+
+    #[test]
+    fn starts_enabled_features_only() {
+        let (mut registry, log, _) = registry(&["a", "b", "c"]);
+        let errors = registry.sync(&|id| id != "b");
+        assert!(errors.is_empty());
+        assert_eq!(*log.borrow(), ["a:start", "c:start"]);
+    }
+
+    #[test]
+    fn stops_disabled_running_features() {
+        let (mut registry, log, _) = registry(&["a", "b"]);
+        registry.sync(&|_| true);
+        registry.sync(&|id| id == "b");
+        assert_eq!(*log.borrow(), ["a:start", "b:start", "a:stop"]);
+    }
+
+    #[test]
+    fn sync_is_idempotent() {
+        let (mut registry, log, _) = registry(&["a", "b"]);
+        registry.sync(&|id| id == "a");
+        registry.sync(&|id| id == "a");
+        registry.sync(&|_| false);
+        registry.sync(&|_| false);
+        assert_eq!(*log.borrow(), ["a:start", "a:stop"]);
+    }
+
+    #[test]
+    fn stopped_feature_starts_again() {
+        let (mut registry, log, _) = registry(&["a"]);
+        registry.sync(&|_| true);
+        registry.sync(&|_| false);
+        registry.sync(&|_| true);
+        assert_eq!(*log.borrow(), ["a:start", "a:stop", "a:start"]);
+    }
+
+    #[test]
+    fn interleaved_enable_disable_of_two_features_in_registration_order() {
+        let (mut registry, log, _) = registry(&["a", "b"]);
+        registry.sync(&|id| id == "a");
+        registry.sync(&|id| id == "b");
+        registry.sync(&|_| true);
+        registry.sync(&|id| id == "b");
+        registry.sync(&|_| false);
+        assert_eq!(
+            *log.borrow(),
+            [
+                "a:start", // a on
+                "a:stop", "b:start", // a off, b on
+                "a:start", // both on
+                "a:stop",  // only b
+                "b:stop",  // none
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_start_returns_error_naming_the_feature_and_others_still_start() {
+        let (mut registry, log, flags) = registry(&["bad", "good"]);
+        flags[0].set(true);
+        let errors = registry.sync(&|_| true);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].to_string(), "feature `bad` failed to start");
+        assert_eq!(errors[0].root_cause().to_string(), "boom");
+        assert_eq!(*log.borrow(), ["bad:start", "good:start"]);
+    }
+
+    #[test]
+    fn failed_feature_stays_stopped_so_disable_does_not_call_stop() {
+        let (mut registry, log, flags) = registry(&["bad"]);
+        flags[0].set(true);
+        registry.sync(&|_| true);
+        registry.sync(&|_| false);
+        assert_eq!(*log.borrow(), ["bad:start"]);
+    }
+
+    #[test]
+    fn failed_feature_starts_on_later_sync_once_it_stops_failing() {
+        let (mut registry, log, flags) = registry(&["flaky"]);
+        flags[0].set(true);
+        assert_eq!(registry.sync(&|_| true).len(), 1);
+        flags[0].set(false);
+        assert!(registry.sync(&|_| true).is_empty());
+        // Now running: another sync must not start it a third time.
+        registry.sync(&|_| true);
+        assert_eq!(*log.borrow(), ["flaky:start", "flaky:start"]);
+    }
+
+    use serde_json::json;
+
+    fn names(specs: &[CommandSpec]) -> Vec<&str> {
+        specs.iter().map(|spec| spec.name.as_str()).collect()
+    }
+
+    fn code(result: Result<Value, CommandError>) -> (ErrorCode, String) {
+        let error = result.unwrap_err();
+        (error.code, error.message)
+    }
+
+    #[test]
+    fn commands_lists_builtin_first_then_running_features_only() {
+        let (mut registry, _, _) = registry(&["a", "b"]);
+        assert_eq!(names(&registry.commands()), ["commands"]);
+        registry.sync(&|id| id == "b");
+        assert_eq!(
+            names(&registry.commands()),
+            ["commands", "b.echo", "b.fail"]
+        );
+        registry.sync(&|_| true);
+        assert_eq!(
+            names(&registry.commands()),
+            ["commands", "a.echo", "a.fail", "b.echo", "b.fail"]
+        );
+    }
+
+    #[test]
+    fn failed_feature_has_no_commands_listed() {
+        let (mut registry, _, flags) = registry(&["a"]);
+        flags[0].set(true);
+        registry.sync(&|_| true);
+        assert_eq!(names(&registry.commands()), ["commands"]);
+    }
+
+    #[test]
+    fn builtin_commands_returns_the_spec_list_as_json() {
+        let (mut registry, _, _) = registry(&["a"]);
+        registry.sync(&|_| true);
+        let result = registry
+            .dispatch(Command::new("commands", json!({})))
+            .unwrap();
+        assert_eq!(result, serde_json::to_value(registry.commands()).unwrap());
+        assert_eq!(result[1]["name"], "a.echo");
+    }
+
+    #[test]
+    fn builtin_commands_rejects_arguments() {
+        let (mut registry, _, _) = registry(&[]);
+        let (code, message) = code(registry.dispatch(Command::new("commands", json!({ "x": 1 }))));
+        assert_eq!(
+            (code, message.as_str()),
+            (ErrorCode::InvalidArgs, "unknown parameter `x`")
+        );
+    }
+
+    #[test]
+    fn dispatch_routes_to_the_feature_and_returns_its_result() {
+        let (mut registry, log, _) = registry(&["a", "b"]);
+        registry.sync(&|_| true);
+        let result = registry.dispatch(Command::new("b.echo", json!({ "text": "hi ✓" })));
+        assert_eq!(result, Ok(json!("hi ✓")));
+        assert_eq!(log.borrow().last().unwrap(), "b.echo:handle");
+    }
+
+    #[test]
+    fn dispatch_errors_have_distinct_codes() {
+        let (mut registry, log, _) = registry(&["a", "off"]);
+        registry.sync(&|id| id == "a");
+        let cases = [
+            ("nope", ErrorCode::UnknownCommand, "unknown command `nope`"),
+            ("", ErrorCode::UnknownCommand, "unknown command ``"),
+            (
+                "zzz.list",
+                ErrorCode::UnknownFeature,
+                "unknown feature `zzz`",
+            ),
+            (".echo", ErrorCode::UnknownFeature, "unknown feature ``"),
+            ("A.echo", ErrorCode::UnknownFeature, "unknown feature `A`"),
+            (
+                "off.echo",
+                ErrorCode::FeatureNotRunning,
+                "feature `off` is disabled or not running",
+            ),
+            (
+                "a.nope",
+                ErrorCode::UnknownCommand,
+                "unknown command `a.nope`",
+            ),
+            ("a.", ErrorCode::UnknownCommand, "unknown command `a.`"),
+            (
+                "a.echo.x",
+                ErrorCode::UnknownCommand,
+                "unknown command `a.echo.x`",
+            ),
+        ];
+        for (name, want_code, want_message) in cases {
+            let (code, message) =
+                code(registry.dispatch(Command::new(name, json!({ "text": "x" }))));
+            assert_eq!(
+                (code, message.as_str()),
+                (want_code, want_message),
+                "{name:?}"
+            );
+        }
+        assert!(
+            !log.borrow().iter().any(|line| line.contains("handle")),
+            "no feature saw a bad command: {:?}",
+            log.borrow()
+        );
+    }
+
+    #[test]
+    fn invalid_args_never_reach_the_feature() {
+        let (mut registry, log, _) = registry(&["a"]);
+        registry.sync(&|_| true);
+        let (code, message) = code(registry.dispatch(Command::new("a.echo", json!({}))));
+        assert_eq!(code, ErrorCode::InvalidArgs);
+        assert_eq!(message, "missing required parameter `text`");
+        assert_eq!(*log.borrow(), ["a:start"]);
+    }
+
+    #[test]
+    fn feature_error_becomes_failed_with_its_message() {
+        let (mut registry, _, _) = registry(&["a"]);
+        registry.sync(&|_| true);
+        let (code, message) = code(registry.dispatch(Command::new("a.fail", json!({}))));
+        assert_eq!((code, message.as_str()), (ErrorCode::Failed, "it failed"));
+    }
+
+    #[test]
+    fn stopped_feature_is_not_running_again() {
+        let (mut registry, _, _) = registry(&["a"]);
+        registry.sync(&|_| true);
+        registry.sync(&|_| false);
+        let (code, _) = code(registry.dispatch(Command::new("a.echo", json!({ "text": "x" }))));
+        assert_eq!(code, ErrorCode::FeatureNotRunning);
+    }
+
+    #[test]
+    fn feature_with_default_commands_offers_none() {
+        let mut registry = Registry::default();
+        registry.register(Box::new(Bare));
+        registry.sync(&|_| true);
+        assert_eq!(names(&registry.commands()), ["commands"]);
+        let (code, _) = code(registry.dispatch(Command::new("bare.x", json!({}))));
+        assert_eq!(code, ErrorCode::UnknownCommand);
+        let error = Bare.handle(Command::new("bare.x", json!({}))).unwrap_err();
+        assert_eq!(error.to_string(), "unknown command `bare.x`");
+    }
+
+    #[test]
+    fn features_lists_metadata_and_running_state_in_registration_order() {
+        let (mut registry, _, flags) = registry(&["a", "b", "c"]);
+        flags[2].set(true);
+        registry.sync(&|id| id != "b");
+        let info = registry.features();
+        let summary: Vec<(&str, &str, &str, bool)> = info
+            .iter()
+            .map(|f| (f.id, f.name, f.description, f.running))
+            .collect();
+        // The fakes keep the default name (the id) and an empty description.
+        assert_eq!(
+            summary,
+            [
+                ("a", "a", "", true),
+                ("b", "b", "", false),
+                ("c", "c", "", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn features_of_an_empty_registry() {
+        assert!(Registry::default().features().is_empty());
+    }
+
+    #[test]
+    fn is_running_follows_sync_and_unknown_ids_are_not_running() {
+        let (mut registry, _, flags) = registry(&["a", "bad"]);
+        flags[1].set(true);
+        assert!(!registry.is_running("a"));
+        registry.sync(&|_| true);
+        assert!(registry.is_running("a"));
+        assert!(!registry.is_running("bad"), "failed start");
+        assert!(!registry.is_running("zzz"));
+        assert!(!registry.is_running(""));
+        registry.sync(&|_| false);
+        assert!(!registry.is_running("a"));
+    }
+}

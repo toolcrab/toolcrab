@@ -1,0 +1,1015 @@
+//! Clipboard history feature: remembers copied text, links, images and files, saved under
+//! `<app data>/clipboard/`. `service` holds the logic and must not import gpui or
+//! gpui-component; `ui` holds the popover section.
+
+mod commands;
+pub mod service;
+#[cfg(test)]
+mod test_support;
+pub mod ui;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use serde_json::Value;
+use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_platform::Pasteboard;
+
+use service::{ClipboardService, Entry, Shared};
+
+pub use commands::{CLEAR, COPY, DELETE, PIN, UNPIN};
+
+/// The `[clipboard]` section of the config, read at launch.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct ClipboardSettings {
+    /// System-wide hotkey that opens the popover, e.g. `"ctrl+opt+cmd+v"`; empty for none.
+    /// The default avoids ⌘⇧V, which many apps use for "Paste and Match Style".
+    pub hotkey: String,
+    /// After an entry is chosen in the popover, paste it into the active app (needs the
+    /// Accessibility permission; without it the entry is only copied).
+    pub paste_on_select: bool,
+}
+
+impl Default for ClipboardSettings {
+    fn default() -> Self {
+        Self {
+            hotkey: "ctrl+opt+cmd+v".into(),
+            paste_on_select: true,
+        }
+    }
+}
+
+/// How often the pasteboard is checked for a new copy.
+const POLL_INTERVAL: Duration = Duration::from_millis(800);
+
+/// The `Feature` that runs a `ClipboardService` while enabled. Constructing it starts nothing.
+#[derive(Default)]
+pub struct ClipboardFeature {
+    shared: Arc<Shared>,
+    service: Option<ClipboardService>,
+    /// Written by the `copy` command while running.
+    writer: Option<Box<dyn Pasteboard>>,
+    /// Tests start the service on a fake pasteboard and a temp dir instead of the system ones.
+    #[cfg(test)]
+    fake: Option<(test_support::FakePasteboard, PathBuf)>,
+}
+
+impl ClipboardFeature {
+    /// A read handle for the UI, valid whether or not the feature runs.
+    pub fn clipboard_handle(&self) -> ClipboardHandle {
+        ClipboardHandle {
+            shared: self.shared.clone(),
+        }
+    }
+}
+
+/// Typed, cheap-to-clone read access to the history for the UI. Changes go through commands.
+#[derive(Clone)]
+pub struct ClipboardHandle {
+    shared: Arc<Shared>,
+}
+
+impl ClipboardHandle {
+    /// The entries, pinned first then newest first; empty while the feature is stopped.
+    pub fn entries(&self) -> Vec<Entry> {
+        self.shared.entries()
+    }
+
+    /// The stored PNG of an image entry, while the feature runs.
+    pub fn image_path(&self, entry: &Entry) -> Option<PathBuf> {
+        entry
+            .kind
+            .image_file()
+            .and_then(|file| self.shared.image_path(file))
+    }
+
+    /// Calls `callback` after every history change, from whichever thread made it.
+    pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
+        self.shared.set_on_change(Arc::new(callback));
+    }
+}
+
+impl Feature for ClipboardFeature {
+    fn id(&self) -> &'static str {
+        "clipboard"
+    }
+
+    fn name(&self) -> &'static str {
+        "Clipboard history"
+    }
+
+    fn description(&self) -> &'static str {
+        "Remembers copied text, links, images and files."
+    }
+
+    fn start(&mut self) -> Result<()> {
+        #[cfg(test)]
+        if let Some((pasteboard, dir)) = &self.fake {
+            let interval = Duration::from_millis(5);
+            let reader = Box::new(pasteboard.clone());
+            let service =
+                ClipboardService::start(reader, dir.clone(), interval, self.shared.clone());
+            self.service = Some(service);
+            self.writer = Some(Box::new(pasteboard.clone()));
+            return Ok(());
+        }
+        let dir = toolcrab_platform::app_data_dir()?.join("clipboard");
+        let reader = toolcrab_platform::system_pasteboard()?;
+        self.writer = Some(toolcrab_platform::system_pasteboard()?);
+        self.service = Some(ClipboardService::start(
+            reader,
+            dir,
+            POLL_INTERVAL,
+            self.shared.clone(),
+        ));
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.service = None;
+        self.writer = None;
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        commands::specs()
+    }
+
+    fn handle(&mut self, command: Command) -> Result<Value> {
+        let (Some(service), Some(writer)) = (&self.service, &self.writer) else {
+            anyhow::bail!("the clipboard is not running");
+        };
+        commands::handle(service, writer.as_ref(), &command)
+    }
+}
+
+/// A test directory that is removed when the returned guard is dropped.
+#[cfg(test)]
+pub(crate) fn test_dir(name: &str) -> toolcrab_core::testing::TempDir {
+    toolcrab_core::testing::TempDir::new(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{FakePasteboard, content};
+    use serde_json::json;
+    use std::thread;
+    use std::time::Instant;
+    use toolcrab_core::{ErrorCode, Registry};
+    use toolcrab_platform::{PasteboardContent, PasteboardRead};
+
+    /// A registry with the clipboard on a fake pasteboard, synced with `enabled`.
+    fn registry(
+        name: &str,
+        enabled: bool,
+    ) -> (Registry, FakePasteboard, toolcrab_core::testing::TempDir) {
+        let (registry, pasteboard, dir, _) = setup(name, enabled);
+        (registry, pasteboard, dir)
+    }
+
+    /// Like `registry`, plus the UI read handle.
+    fn setup(
+        name: &str,
+        enabled: bool,
+    ) -> (
+        Registry,
+        FakePasteboard,
+        toolcrab_core::testing::TempDir,
+        ClipboardHandle,
+    ) {
+        let pasteboard = FakePasteboard::new();
+        let dir = test_dir(name);
+        let feature = ClipboardFeature {
+            fake: Some((pasteboard.clone(), dir.to_path_buf())),
+            ..ClipboardFeature::default()
+        };
+        let handle = feature.clipboard_handle();
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        assert!(registry.sync(&|_| enabled).is_empty());
+        (registry, pasteboard, dir, handle)
+    }
+
+    /// Polls `list` until `done` holds for it (2 s at most); returns the last list.
+    fn wait_list(registry: &mut Registry, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let listed = run(registry, commands::LIST, json!({})).unwrap();
+            let items = listed.as_array().unwrap().clone();
+            if done(&items) || Instant::now() > deadline {
+                return items;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// `(index, id, pinned, preview)` of every listed entry.
+    fn summary(items: &[Value]) -> Vec<(u64, String, bool, String)> {
+        items
+            .iter()
+            .map(|item| {
+                (
+                    item["index"].as_u64().unwrap(),
+                    item["id"].as_str().unwrap().to_string(),
+                    item["pinned"].as_bool().unwrap(),
+                    item["preview"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn previews(items: &[Value]) -> Vec<String> {
+        items
+            .iter()
+            .map(|item| item["preview"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn id_at(registry: &mut Registry, index: usize) -> String {
+        let listed = run(registry, commands::LIST, json!({})).unwrap();
+        listed[index - 1]["id"].as_str().unwrap().to_string()
+    }
+
+    /// Stops and starts the feature again, so the history is reloaded from disk.
+    fn restart(registry: &mut Registry, expected: usize) -> Vec<Value> {
+        registry.sync(&|_| false);
+        registry.sync(&|_| true);
+        wait_list(registry, |items| items.len() == expected)
+    }
+
+    fn run(
+        registry: &mut Registry,
+        name: &str,
+        args: Value,
+    ) -> Result<Value, toolcrab_core::CommandError> {
+        registry.dispatch(Command::new(name, args))
+    }
+
+    /// Copies each text and waits until the history has that many entries.
+    fn copy_all(
+        registry: &mut Registry,
+        pasteboard: &FakePasteboard,
+        copies: &[PasteboardContent],
+    ) {
+        for (count, copy) in copies.iter().enumerate() {
+            pasteboard.copy(content(copy.clone()));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let listed = run(registry, commands::LIST, json!({})).unwrap();
+                if listed.as_array().unwrap().len() == count + 1 {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "copy {count} not recorded");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    fn text(text: &str) -> PasteboardContent {
+        PasteboardContent::Text(text.into())
+    }
+
+    #[test]
+    fn running_feature_offers_all_commands() {
+        let (registry, _, _dir) = registry("feat-specs", true);
+        let names: Vec<String> = registry.commands().into_iter().map(|s| s.name).collect();
+        assert_eq!(
+            names,
+            [
+                "commands",
+                "clipboard.list",
+                "clipboard.get",
+                "clipboard.copy",
+                "clipboard.pin",
+                "clipboard.unpin",
+                "clipboard.delete",
+                "clipboard.clear",
+            ]
+        );
+    }
+
+    #[test]
+    fn feature_metadata_for_settings() {
+        let (registry, _, _dir) = registry("feat-meta", false);
+        let info = &registry.features()[0];
+        assert_eq!(
+            (info.id, info.name, info.running),
+            ("clipboard", "Clipboard history", false)
+        );
+        assert!(!info.description.is_empty());
+    }
+
+    #[test]
+    fn copy_older_text_moves_it_to_top_keeping_id_and_source_app() {
+        let (mut registry, pasteboard, _dir) = registry("feat-copy-text", true);
+        pasteboard.copy(PasteboardRead::Content {
+            content: text("oldest"),
+            source_app: Some("com.apple.Notes".into()),
+        });
+        wait_list(&mut registry, |items| items.len() == 1);
+        copy_all_more(
+            &mut registry,
+            &pasteboard,
+            &[text("middle"), text("newest")],
+            1,
+        );
+        let oldest_id = id_at(&mut registry, 3);
+
+        let result = run(&mut registry, commands::COPY, json!({ "entry": "3" })).unwrap();
+        assert_eq!(result, json!({ "id": oldest_id, "type": "text" }));
+        assert_eq!(pasteboard.current(), content(text("oldest")));
+
+        let items = wait_list(&mut registry, |items| items[0]["preview"] == "oldest");
+        assert_eq!(previews(&items), ["oldest", "newest", "middle"]);
+        assert_eq!(items[0]["id"], oldest_id.as_str());
+        assert_eq!(
+            items[0]["source_app"], "com.apple.Notes",
+            "the write carried no source app"
+        );
+    }
+
+    #[test]
+    fn copy_pinned_entry_keeps_pin_and_top_place() {
+        let (mut registry, pasteboard, _dir) = registry("feat-copy-pinned", true);
+        copy_all(
+            &mut registry,
+            &pasteboard,
+            &[text("a"), text("b"), text("c")],
+        );
+        run(&mut registry, commands::PIN, json!({ "entry": "3" })).unwrap();
+        let pinned_id = id_at(&mut registry, 1);
+        run(&mut registry, commands::COPY, json!({ "entry": pinned_id })).unwrap();
+        // The copy comes back through the poll; give it time, then check nothing moved.
+        thread::sleep(Duration::from_millis(100));
+        let items = wait_list(&mut registry, |_| true);
+        assert_eq!(
+            summary(&items)
+                .into_iter()
+                .map(|(i, _, p, t)| (i, p, t))
+                .collect::<Vec<_>>(),
+            [
+                (1, true, "a".into()),
+                (2, false, "c".into()),
+                (3, false, "b".into())
+            ]
+        );
+        assert_eq!(items[0]["id"], pinned_id.as_str());
+    }
+
+    #[test]
+    fn copy_image_writes_its_png_and_files_write_paths() {
+        let (mut registry, pasteboard, _dir) = registry("feat-copy-image", true);
+        let png = service_png();
+        let paths = vec![
+            std::path::PathBuf::from("/tmp/a.txt"),
+            std::path::PathBuf::from("/tmp/b c.txt"),
+        ];
+        copy_all(
+            &mut registry,
+            &pasteboard,
+            &[
+                PasteboardContent::Image(png.clone()),
+                PasteboardContent::Files(paths.clone()),
+                text("top"),
+            ],
+        );
+        let image_id = id_at(&mut registry, 3);
+        assert_eq!(
+            run(&mut registry, commands::COPY, json!({ "entry": "3" })).unwrap(),
+            json!({ "id": image_id, "type": "image" })
+        );
+        assert_eq!(pasteboard.current(), content(PasteboardContent::Image(png)));
+        let items = wait_list(&mut registry, |items| items[0]["type"] == "image");
+        assert_eq!(items[0]["id"], image_id.as_str(), "same image keeps its id");
+        assert_eq!(items.len(), 3);
+
+        run(&mut registry, commands::COPY, json!({ "entry": "3" })).unwrap();
+        assert_eq!(
+            pasteboard.current(),
+            content(PasteboardContent::Files(paths))
+        );
+    }
+
+    #[test]
+    fn copy_image_whose_file_is_gone_fails() {
+        let (mut registry, pasteboard, dir) = registry("feat-copy-gone", true);
+        copy_all(
+            &mut registry,
+            &pasteboard,
+            &[PasteboardContent::Image(service_png())],
+        );
+        let id = id_at(&mut registry, 1);
+        std::fs::remove_file(dir.join("images").join(format!("{id}.png"))).unwrap();
+        let error = run(&mut registry, commands::COPY, json!({ "entry": "1" })).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Failed);
+        assert!(
+            error.message.starts_with("cannot read"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn entry_commands_reject_bad_values() {
+        let (mut registry, pasteboard, _dir) = registry("feat-bad-entry", true);
+        copy_all(&mut registry, &pasteboard, &[text("only")]);
+        for name in [
+            commands::COPY,
+            commands::PIN,
+            commands::UNPIN,
+            commands::DELETE,
+        ] {
+            for (args, code, message) in [
+                (
+                    json!({}),
+                    ErrorCode::InvalidArgs,
+                    "missing required parameter `entry`".to_string(),
+                ),
+                (
+                    json!({ "entry": 1 }),
+                    ErrorCode::InvalidArgs,
+                    "`entry` must be a string".to_string(),
+                ),
+                (
+                    json!({ "entry": "0" }),
+                    ErrorCode::Failed,
+                    "entry indexes start at 1".to_string(),
+                ),
+                (
+                    json!({ "entry": "2" }),
+                    ErrorCode::Failed,
+                    "no entry 2: the history has 1 entries".to_string(),
+                ),
+                (
+                    json!({ "entry": "nope" }),
+                    ErrorCode::Failed,
+                    "no entry with id `nope`".to_string(),
+                ),
+            ] {
+                let error = run(&mut registry, name, args.clone()).unwrap_err();
+                assert_eq!(
+                    (error.code, error.message),
+                    (code, message),
+                    "{name} {args}"
+                );
+            }
+        }
+        assert_eq!(
+            previews(&wait_list(&mut registry, |_| true)),
+            ["only"],
+            "nothing changed"
+        );
+    }
+
+    #[test]
+    fn pin_moves_entry_first_and_shifts_indexes() {
+        let (mut registry, pasteboard, _dir) = registry("feat-pin", true);
+        copy_all(
+            &mut registry,
+            &pasteboard,
+            &[text("a"), text("b"), text("c"), text("d")],
+        );
+        let id_b = id_at(&mut registry, 3);
+        assert_eq!(
+            run(&mut registry, commands::PIN, json!({ "entry": "3" })).unwrap(),
+            json!({ "id": id_b, "pinned": true })
+        );
+        let items = wait_list(&mut registry, |_| true);
+        assert_eq!(previews(&items), ["b", "d", "c", "a"]);
+        // Index 1 now means `b`.
+        assert_eq!(
+            run(&mut registry, commands::GET, json!({ "entry": "1" })).unwrap(),
+            json!({ "type": "text", "text": "b" })
+        );
+        // Pin by id, an entry from the end.
+        let id_a = id_at(&mut registry, 4);
+        run(&mut registry, commands::PIN, json!({ "entry": id_a })).unwrap();
+        assert_eq!(
+            previews(&wait_list(&mut registry, |_| true)),
+            ["b", "a", "d", "c"]
+        );
+        // Pinning twice changes nothing.
+        run(&mut registry, commands::PIN, json!({ "entry": "1" })).unwrap();
+        assert_eq!(
+            previews(&wait_list(&mut registry, |_| true)),
+            ["b", "a", "d", "c"]
+        );
+        // Unpin `b`: it returns to its copy-order place among the unpinned.
+        assert_eq!(
+            run(&mut registry, commands::UNPIN, json!({ "entry": "1" })).unwrap(),
+            json!({ "id": id_b, "pinned": false })
+        );
+        let items = wait_list(&mut registry, |_| true);
+        assert_eq!(
+            summary(&items)
+                .into_iter()
+                .map(|(i, _, p, t)| (i, p, t))
+                .collect::<Vec<_>>(),
+            [
+                (1, true, "a".into()),
+                (2, false, "d".into()),
+                (3, false, "c".into()),
+                (4, false, "b".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn filtered_list_indexes_follow_pinned_first_order() {
+        let (mut registry, pasteboard, _dir) = registry("feat-filter-pin", true);
+        copy_all(
+            &mut registry,
+            &pasteboard,
+            &[
+                text("t1"),
+                PasteboardContent::Image(service_png()),
+                text("t2"),
+            ],
+        );
+        run(&mut registry, commands::PIN, json!({ "entry": "3" })).unwrap();
+        let texts = run(&mut registry, commands::LIST, json!({ "type": "text" })).unwrap();
+        let found: Vec<(u64, String)> = texts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["index"].as_u64().unwrap(),
+                    i["preview"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(found, [(1, "t1".into()), (2, "t2".into())]);
+    }
+
+    #[test]
+    fn delete_by_index_and_id_removes_image_file() {
+        let (mut registry, pasteboard, dir) = registry("feat-delete", true);
+        copy_all(
+            &mut registry,
+            &pasteboard,
+            &[
+                PasteboardContent::Image(service_png()),
+                text("b"),
+                text("c"),
+            ],
+        );
+        let image_id = id_at(&mut registry, 3);
+        let png = dir.join("images").join(format!("{image_id}.png"));
+        assert!(png.exists());
+
+        assert_eq!(
+            run(
+                &mut registry,
+                commands::DELETE,
+                json!({ "entry": image_id })
+            )
+            .unwrap(),
+            json!({ "id": image_id, "deleted": true })
+        );
+        assert!(!png.exists());
+        run(&mut registry, commands::DELETE, json!({ "entry": "1" })).unwrap();
+        assert_eq!(previews(&wait_list(&mut registry, |_| true)), ["b"]);
+        run(&mut registry, commands::DELETE, json!({ "entry": "1" })).unwrap();
+        assert_eq!(wait_list(&mut registry, |_| true), Vec::<Value>::new());
+    }
+
+    #[test]
+    fn clear_keeps_pinned_and_clear_all_removes_everything_with_images() {
+        let (mut registry, pasteboard, dir) = registry("feat-clear", true);
+        copy_all(
+            &mut registry,
+            &pasteboard,
+            &[
+                PasteboardContent::Image(service_png()),
+                text("b"),
+                PasteboardContent::Image(service_png2()),
+                text("d"),
+            ],
+        );
+        run(&mut registry, commands::PIN, json!({ "entry": "4" })).unwrap();
+        assert_eq!(
+            run(&mut registry, commands::CLEAR, json!({})).unwrap(),
+            json!({ "removed": 3 })
+        );
+        let items = wait_list(&mut registry, |_| true);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["type"], "image");
+        assert_eq!(
+            std::fs::read_dir(dir.join("images")).unwrap().count(),
+            1,
+            "unpinned image deleted"
+        );
+
+        assert_eq!(
+            run(&mut registry, commands::CLEAR, json!({ "all": false })).unwrap(),
+            json!({ "removed": 0 })
+        );
+        assert_eq!(
+            run(&mut registry, commands::CLEAR, json!({ "all": true })).unwrap(),
+            json!({ "removed": 1 })
+        );
+        assert_eq!(wait_list(&mut registry, |_| true), Vec::<Value>::new());
+        assert_eq!(std::fs::read_dir(dir.join("images")).unwrap().count(), 0);
+        assert_eq!(
+            run(&mut registry, commands::CLEAR, json!({ "all": true })).unwrap(),
+            json!({ "removed": 0 })
+        );
+        let error = run(&mut registry, commands::CLEAR, json!({ "all": "yes" })).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgs);
+    }
+
+    #[test]
+    fn every_change_survives_a_restart() {
+        let (mut registry, pasteboard, _dir) = registry("feat-persist", true);
+        copy_all(
+            &mut registry,
+            &pasteboard,
+            &[text("a"), text("b"), text("c"), text("d"), text("e")],
+        );
+        run(&mut registry, commands::PIN, json!({ "entry": "4" })).unwrap(); // b
+        run(&mut registry, commands::DELETE, json!({ "entry": "3" })).unwrap(); // d
+        let before = summary(&wait_list(&mut registry, |_| true));
+        assert_eq!(
+            before
+                .iter()
+                .map(|(_, _, p, t)| (*p, t.as_str()))
+                .collect::<Vec<_>>(),
+            [(true, "b"), (false, "e"), (false, "c"), (false, "a")]
+        );
+        assert_eq!(summary(&restart(&mut registry, 4)), before);
+
+        run(&mut registry, commands::UNPIN, json!({ "entry": "1" })).unwrap();
+        let unpinned = summary(&wait_list(&mut registry, |_| true));
+        assert_eq!(summary(&restart(&mut registry, 4)), unpinned);
+
+        run(&mut registry, commands::CLEAR, json!({})).unwrap();
+        assert_eq!(restart(&mut registry, 0), Vec::<Value>::new());
+    }
+
+    #[test]
+    fn handle_reports_changes_and_is_empty_while_stopped() {
+        let (mut registry, pasteboard, _dir, handle) = setup("feat-handle", true);
+        let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = changes.clone();
+        handle.on_change(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        copy_all(&mut registry, &pasteboard, &[text("a")]);
+        let after_copy = changes.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(after_copy >= 1, "copy notified");
+        assert_eq!(handle.entries().len(), 1);
+
+        run(&mut registry, commands::PIN, json!({ "entry": "1" })).unwrap();
+        assert_eq!(
+            changes.load(std::sync::atomic::Ordering::SeqCst),
+            after_copy + 1,
+            "pin notified"
+        );
+        assert!(handle.entries()[0].pinned);
+
+        // A failed command changes nothing and does not notify.
+        let _ = run(&mut registry, commands::DELETE, json!({ "entry": "nope" }));
+        assert_eq!(
+            changes.load(std::sync::atomic::Ordering::SeqCst),
+            after_copy + 1
+        );
+
+        registry.sync(&|_| false);
+        assert_eq!(handle.entries(), Vec::new());
+        assert_eq!(
+            changes.load(std::sync::atomic::Ordering::SeqCst),
+            after_copy + 2,
+            "stop notified"
+        );
+
+        registry.sync(&|_| true);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while handle.entries().is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(handle.entries().len(), 1, "loaded again");
+        assert!(
+            changes.load(std::sync::atomic::Ordering::SeqCst) >= after_copy + 3,
+            "load notified"
+        );
+    }
+
+    #[test]
+    fn handle_image_path_only_while_running() {
+        let (mut registry, pasteboard, dir, handle) = setup("feat-handle-img", true);
+        copy_all(
+            &mut registry,
+            &pasteboard,
+            &[PasteboardContent::Image(service_png()), text("t")],
+        );
+        let entries = handle.entries();
+        let id = &entries[1].id;
+        assert_eq!(
+            handle.image_path(&entries[1]),
+            Some(dir.join("images").join(format!("{id}.png")))
+        );
+        assert_eq!(handle.image_path(&entries[0]), None, "text has no image");
+        registry.sync(&|_| false);
+        assert_eq!(handle.image_path(&entries[1]), None);
+    }
+
+    #[test]
+    fn disabled_feature_offers_nothing_and_reports_not_running() {
+        let (mut registry, _, _dir) = registry("feat-off", false);
+        let names: Vec<String> = registry.commands().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["commands"]);
+        let error = run(&mut registry, commands::LIST, json!({})).unwrap_err();
+        assert_eq!(error.code, ErrorCode::FeatureNotRunning);
+    }
+
+    #[test]
+    fn empty_history_lists_nothing_and_get_fails() {
+        let (mut registry, _, _dir) = registry("feat-empty", true);
+        assert_eq!(
+            run(&mut registry, commands::LIST, json!({})).unwrap(),
+            json!([])
+        );
+        let error = run(&mut registry, commands::GET, json!({ "entry": "1" })).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Failed);
+        assert_eq!(error.message, "no entry 1: the history has 0 entries");
+    }
+
+    #[test]
+    fn copies_are_listed_newest_first_and_filters_keep_indexes() {
+        let (mut registry, pasteboard, _dir) = registry("feat-list", true);
+        let png = service_png();
+        copy_all(
+            &mut registry,
+            &pasteboard,
+            &[text("one"), PasteboardContent::Image(png), text("three")],
+        );
+        let all = run(&mut registry, commands::LIST, json!({})).unwrap();
+        let summary: Vec<(u64, &str, &str)> = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["index"].as_u64().unwrap(),
+                    i["type"].as_str().unwrap(),
+                    i["preview"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (1, "text", "three"),
+                (2, "image", "2x1 image"),
+                (3, "text", "one")
+            ]
+        );
+
+        let images = run(&mut registry, commands::LIST, json!({ "type": "image" })).unwrap();
+        assert_eq!(images.as_array().unwrap().len(), 1);
+        assert_eq!(images[0]["index"], 2);
+    }
+
+    #[test]
+    fn limit_is_validated_before_the_feature() {
+        let (mut registry, _, _dir) = registry("feat-limit", true);
+        for (limit, ok) in [(0, false), (1, true), (1000, true), (1001, false)] {
+            let result = run(&mut registry, commands::LIST, json!({ "limit": limit }));
+            assert_eq!(result.is_ok(), ok, "limit {limit}: {result:?}");
+            if let Err(error) = result {
+                assert_eq!(error.code, ErrorCode::InvalidArgs);
+            }
+        }
+    }
+
+    #[test]
+    fn get_by_index_and_by_id_and_image_path_points_at_the_stored_png() {
+        let (mut registry, pasteboard, dir) = registry("feat-get", true);
+        let png = service_png();
+        copy_all(
+            &mut registry,
+            &pasteboard,
+            &[PasteboardContent::Image(png.clone()), text("hi 👋")],
+        );
+        assert_eq!(
+            run(&mut registry, commands::GET, json!({ "entry": "1" })).unwrap(),
+            json!({ "type": "text", "text": "hi 👋" })
+        );
+        let listed = run(&mut registry, commands::LIST, json!({})).unwrap();
+        let image_id = listed[1]["id"].as_str().unwrap().to_string();
+        let image = run(&mut registry, commands::GET, json!({ "entry": image_id })).unwrap();
+        let path = std::path::PathBuf::from(image["path"].as_str().unwrap());
+        assert!(path.is_absolute());
+        assert!(path.starts_with(&dir));
+        assert_eq!(std::fs::read(&path).unwrap(), png);
+        assert_eq!(
+            (image["width"].clone(), image["height"].clone()),
+            (json!(2), json!(1))
+        );
+    }
+
+    #[test]
+    fn bad_get_arguments() {
+        let (mut registry, pasteboard, _dir) = registry("feat-bad-get", true);
+        copy_all(&mut registry, &pasteboard, &[text("only")]);
+        let cases = [
+            (
+                json!({}),
+                ErrorCode::InvalidArgs,
+                "missing required parameter `entry`",
+            ),
+            (
+                json!({ "entry": 1 }),
+                ErrorCode::InvalidArgs,
+                "`entry` must be a string",
+            ),
+            (
+                json!({ "entry": "0" }),
+                ErrorCode::Failed,
+                "entry indexes start at 1",
+            ),
+            (
+                json!({ "entry": "2" }),
+                ErrorCode::Failed,
+                "no entry 2: the history has 1 entries",
+            ),
+            (
+                json!({ "entry": "zzz" }),
+                ErrorCode::Failed,
+                "no entry with id `zzz`",
+            ),
+            (
+                json!({ "entry": "1", "x": 1 }),
+                ErrorCode::InvalidArgs,
+                "unknown parameter `x`",
+            ),
+        ];
+        for (args, code, message) in cases {
+            let error = run(&mut registry, commands::GET, args.clone()).unwrap_err();
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (code, message),
+                "{args}"
+            );
+        }
+    }
+
+    /// Like `copy_all` for a history that already has `already` entries.
+    fn copy_all_more(
+        registry: &mut Registry,
+        pasteboard: &FakePasteboard,
+        copies: &[PasteboardContent],
+        already: usize,
+    ) {
+        for (offset, copy) in copies.iter().enumerate() {
+            pasteboard.copy(content(copy.clone()));
+            let want = already + offset + 1;
+            let items = wait_list(registry, |items| items.len() == want);
+            assert_eq!(items.len(), want, "copy {offset} not recorded");
+        }
+    }
+
+    /// A different 1 × 2 PNG header.
+    fn service_png2() -> Vec<u8> {
+        let mut png = service_png();
+        png[16..24].copy_from_slice(&[0, 0, 0, 1, 0, 0, 0, 2]);
+        png
+    }
+
+    /// A 2 × 1 PNG header, enough for the size to be read.
+    fn service_png() -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        png.extend(2u32.to_be_bytes());
+        png.extend(1u32.to_be_bytes());
+        png.extend([8, 6, 0, 0, 0]);
+        png
+    }
+
+    fn settings_from(text: &str) -> toolcrab_core::Settings {
+        // A counter, not the text length: two texts of one length in parallel tests would share
+        // (and delete) one directory.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = test_dir(&format!("cfg-{n}"));
+        let path = tmp.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        toolcrab_core::Settings::load(&path).unwrap()
+    }
+
+    #[test]
+    fn clipboard_settings_default_hotkey() {
+        let settings = settings_from("theme = \"dark\"\n");
+        assert_eq!(
+            settings.section::<ClipboardSettings>("clipboard").unwrap(),
+            ClipboardSettings {
+                hotkey: "ctrl+opt+cmd+v".into(),
+                paste_on_select: true,
+            }
+        );
+    }
+
+    #[test]
+    fn paste_on_select_defaults_on_and_reads_an_explicit_value() {
+        let section = |text| {
+            settings_from(text)
+                .section::<ClipboardSettings>("clipboard")
+                .map(|section| section.paste_on_select)
+        };
+        assert!(
+            section("[clipboard]\nhotkey = \"\"\n").unwrap(),
+            "missing key"
+        );
+        assert!(!section("[clipboard]\npaste_on_select = false\n").unwrap());
+        assert!(section("[clipboard]\npaste_on_select = true\n").unwrap());
+        assert!(
+            section("[clipboard]\npaste_on_select = \"yes\"\n").is_err(),
+            "not a bool"
+        );
+    }
+
+    #[test]
+    fn clipboard_settings_custom_and_empty_hotkey() {
+        let custom = settings_from("[clipboard]\nhotkey = \"ctrl+opt+c\"\nfuture = 1\n");
+        assert_eq!(
+            custom
+                .section::<ClipboardSettings>("clipboard")
+                .unwrap()
+                .hotkey,
+            "ctrl+opt+c"
+        );
+        let empty = settings_from("[clipboard]\nhotkey = \"\"\n");
+        assert_eq!(
+            empty
+                .section::<ClipboardSettings>("clipboard")
+                .unwrap()
+                .hotkey,
+            ""
+        );
+        let no_key = settings_from("[clipboard]\n");
+        assert_eq!(
+            no_key
+                .section::<ClipboardSettings>("clipboard")
+                .unwrap()
+                .hotkey,
+            "ctrl+opt+cmd+v"
+        );
+    }
+
+    #[test]
+    fn broken_clipboard_section_is_an_error() {
+        let settings = settings_from("[clipboard]\nhotkey = 5\n");
+        assert!(settings.section::<ClipboardSettings>("clipboard").is_err());
+    }
+
+    /// Loads `text`, saves it unchanged (as a theme change in the settings window would) and
+    /// returns the hotkey read back plus the saved file.
+    fn hotkey_after_round_trip(name: &str, text: &str) -> (String, String) {
+        let tmp = test_dir(name);
+        let path = tmp.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        let mut settings = toolcrab_core::Settings::load(&path).unwrap();
+        settings.theme = toolcrab_core::ThemeMode::Dark;
+        settings.save(&path).unwrap();
+        let reloaded = toolcrab_core::Settings::load(&path).unwrap();
+        let hotkey = reloaded
+            .section::<ClipboardSettings>("clipboard")
+            .unwrap()
+            .hotkey;
+        (hotkey, std::fs::read_to_string(&path).unwrap())
+    }
+
+    #[test]
+    fn explicit_old_hotkey_survives_a_save() {
+        let (hotkey, saved) =
+            hotkey_after_round_trip("rt-explicit", "[clipboard]\nhotkey = \"cmd+shift+v\"\n");
+        assert_eq!(hotkey, "cmd+shift+v");
+        assert!(saved.contains("[clipboard]"), "{saved}");
+    }
+
+    #[test]
+    fn missing_section_stays_missing_and_reads_the_new_default() {
+        let (hotkey, saved) = hotkey_after_round_trip("rt-missing", "theme = \"light\"\n");
+        assert_eq!(hotkey, "ctrl+opt+cmd+v");
+        assert!(
+            !saved.contains("[clipboard]"),
+            "a default is not written: {saved}"
+        );
+    }
+
+    #[test]
+    fn default_hotkey_parses_to_ctrl_opt_cmd_v() {
+        let hotkey = toolcrab_platform::Hotkey::parse(&ClipboardSettings::default().hotkey)
+            .unwrap()
+            .unwrap();
+        let m = hotkey.modifiers;
+        assert_eq!(
+            (m.command, m.option, m.control, m.shift),
+            (true, true, true, false)
+        );
+        assert_eq!(hotkey.key, toolcrab_platform::Key::Letter('v'));
+    }
+}

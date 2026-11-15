@@ -1,0 +1,335 @@
+//! Portable access to OS services. The public API has no OS types in it; each backend module
+//! holds the OS-specific code, and all `unsafe` / FFI lives in those modules.
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+
+mod audio;
+mod hotkey;
+#[cfg(target_os = "macos")]
+mod macos;
+
+pub use audio::{
+    AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSnapshot, AudioSource, AudioWatch,
+    OnAudioUpdate, TapError, TapLevels, TapMeter, VolumeTap, audible_within, process_buffer,
+};
+
+pub use hotkey::{Hotkey, Key, Modifiers};
+
+/// Mouse button that clicked the tray icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayButton {
+    Left,
+    Right,
+}
+
+/// Rectangle on screen in points. Origin is the top-left corner of the primary screen,
+/// y grows down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// One entry of the tray icon's right-click menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrayMenuItem {
+    /// A clickable item; `id` comes back in `TrayEvent::Menu`.
+    Action {
+        id: String,
+        title: String,
+    },
+    Separator,
+}
+
+/// What happened on the tray icon.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TrayEvent {
+    /// A left click, or a right click when the tray has no menu.
+    Click(TrayClick),
+    /// The menu item with this id was chosen.
+    Menu(String),
+}
+
+/// The id of the menu item at `position` (its index in `items`), if that is an action item.
+pub fn menu_choice(items: &[TrayMenuItem], position: isize) -> Option<&str> {
+    let index = usize::try_from(position).ok()?;
+    match items.get(index)? {
+        TrayMenuItem::Action { id, .. } => Some(id),
+        TrayMenuItem::Separator => None,
+    }
+}
+
+/// A click on the tray icon.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrayClick {
+    pub button: TrayButton,
+    /// Frame of the tray icon, for placing a popover under it.
+    pub anchor: ScreenRect,
+}
+
+/// The app's icon in the menu bar (system tray). Dropping it removes the icon.
+pub trait Tray {
+    /// The icon's frame now, for placing a popover under it without a click. `None` when the
+    /// icon is not laid out (for example hidden by a full menu bar).
+    fn anchor(&self) -> Option<ScreenRect>;
+}
+
+/// Adds the app's icon to the menu bar. A right click shows `menu` (when it is not empty);
+/// `on_event` runs on the main thread for clicks and chosen menu items. Must be called on the
+/// main thread after the app has launched.
+pub fn create_tray(
+    menu: Vec<TrayMenuItem>,
+    on_event: Box<dyn Fn(TrayEvent)>,
+) -> Result<Box<dyn Tray>> {
+    #[cfg(target_os = "macos")]
+    return macos::create_tray(menu, on_event);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (menu, on_event);
+        anyhow::bail!("the tray is not implemented for this OS yet")
+    }
+}
+
+/// Shows `path` in the file manager (Finder on macOS), or its folder when the file does not
+/// exist yet.
+pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::reveal_in_file_manager(path);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        anyhow::bail!("revealing files is not implemented for this OS yet")
+    }
+}
+
+/// Sets a window's content height, keeping its top edge where it is. Main thread only.
+pub fn set_window_height_keep_top(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    height: f64,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_window_height_keep_top(window, height);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, height);
+        anyhow::bail!("window resizing is not implemented for this OS yet")
+    }
+}
+
+/// Directory for the app's own files (config, history). On macOS
+/// `~/Library/Application Support/toolcrab`. It may not exist yet.
+pub fn app_data_dir() -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    return macos::app_data_dir();
+
+    #[cfg(not(target_os = "macos"))]
+    anyhow::bail!("the app data directory is not defined for this OS yet")
+}
+
+/// What one copy put on the pasteboard, already reduced to the one form worth keeping.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PasteboardContent {
+    Text(String),
+    /// PNG bytes (other image formats are converted to PNG).
+    Image(Vec<u8>),
+    Files(Vec<PathBuf>),
+}
+
+/// Result of reading the pasteboard.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PasteboardRead {
+    /// Nothing we can store (no text, image or files).
+    Empty,
+    /// The copying app marked the content as secret (`org.nspasteboard.ConcealedType`);
+    /// the content was not read.
+    Concealed,
+    Content {
+        content: PasteboardContent,
+        /// Bundle id of the copying app, when it declared one (`org.nspasteboard.source`).
+        source_app: Option<String>,
+    },
+}
+
+/// The system clipboard. Safe to use from a background thread.
+pub trait Pasteboard: Send {
+    /// A number that changes whenever the pasteboard content changes. It can also go down
+    /// (for example when the pasteboard server restarts), so compare for inequality.
+    fn change_count(&self) -> i64;
+
+    /// Reads the current content. When several forms are present, files win over an image and
+    /// an image wins over text (a Finder copy also carries the file names as text).
+    fn read(&self) -> Result<PasteboardRead>;
+
+    /// Replaces the pasteboard content: text as plain text, an image as PNG, files as file
+    /// URLs. Bumps the change count like any copy.
+    fn write(&self, content: &PasteboardContent) -> Result<()>;
+}
+
+/// The system's general pasteboard.
+pub fn system_pasteboard() -> Result<Box<dyn Pasteboard>> {
+    #[cfg(target_os = "macos")]
+    return Ok(Box::new(macos::MacPasteboard));
+
+    #[cfg(not(target_os = "macos"))]
+    anyhow::bail!("the pasteboard is not implemented for this OS yet")
+}
+
+/// A registered system-wide hotkey. Dropping it unregisters the hotkey.
+pub trait HotkeyRegistration {}
+
+/// Registers `hotkey` for the whole system. `on_press` runs on the main thread on every press.
+/// Fails when the combination is taken by another app. Main thread only.
+pub fn register_hotkey(
+    hotkey: Hotkey,
+    on_press: Box<dyn Fn()>,
+) -> Result<Box<dyn HotkeyRegistration>> {
+    #[cfg(target_os = "macos")]
+    return macos::register_hotkey(hotkey, on_press);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (hotkey, on_press);
+        anyhow::bail!("hotkeys are not implemented for this OS yet")
+    }
+}
+
+/// The icon of the running app `pid` as PNG bytes, about `pixels` wide; `None` when the app
+/// is gone or has no icon. Cache it: it takes a few milliseconds.
+pub fn app_icon_png(pid: i32, pixels: u32) -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    return macos::app_icon_png(pid, pixels);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, pixels);
+        None
+    }
+}
+
+/// Opens `url` with the system, for example a System Settings pane.
+pub fn open_url(url: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::open_url(url);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = url;
+        anyhow::bail!("opening URLs is not implemented for this OS yet")
+    }
+}
+
+/// True when this app may control others (Accessibility in Privacy & Security), which posting
+/// a ⌘V needs. Cheap enough to call on every redraw.
+pub fn accessibility_granted() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::accessibility_granted();
+
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Asks the system to show its Accessibility prompt for this app (it offers to open System
+/// Settings). Call only on an explicit user action. Returns whether access is granted now.
+pub fn request_accessibility() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::request_accessibility();
+
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// True when Toolcrab itself is the active app (for example its settings window is in front).
+pub fn this_app_is_active() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::this_app_is_active();
+
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Sends ⌘V to the app that has keyboard focus. Needs `accessibility_granted()`; without it
+/// the system drops the keys silently.
+pub fn paste_into_frontmost() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::paste_into_frontmost();
+
+    #[cfg(not(target_os = "macos"))]
+    anyhow::bail!("pasting is not implemented for this OS yet")
+}
+
+/// The system output mute of the default output device now; `None` when there is no device or
+/// it has no mute control. Talks to the audio server: not for the main thread.
+pub fn output_mute() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    return macos::output_mute();
+
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// The System Settings pane where audio capture is allowed for apps.
+pub const AUDIO_CAPTURE_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture";
+
+/// The system's audio processes (Core Audio on macOS).
+pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
+    #[cfg(target_os = "macos")]
+    return Ok(Box::new(macos::MacAudioSource));
+
+    #[cfg(not(target_os = "macos"))]
+    anyhow::bail!("audio is not implemented for this OS yet")
+}
+
+/// The regular app (with a Dock icon) a process belongs to; helper processes map to their app.
+/// Safe to call from any thread.
+pub fn owning_app(pid: i32) -> Option<AppInfo> {
+    #[cfg(target_os = "macos")]
+    return macos::owning_app(pid);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu() -> Vec<TrayMenuItem> {
+        vec![
+            TrayMenuItem::Action {
+                id: "settings".into(),
+                title: "Settings…".into(),
+            },
+            TrayMenuItem::Separator,
+            TrayMenuItem::Action {
+                id: "quit".into(),
+                title: "Quit Toolcrab".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn menu_choice_maps_positions_to_ids() {
+        assert_eq!(menu_choice(&menu(), 0), Some("settings"));
+        assert_eq!(menu_choice(&menu(), 2), Some("quit"));
+    }
+
+    #[test]
+    fn separators_and_out_of_range_positions_choose_nothing() {
+        assert_eq!(menu_choice(&menu(), 1), None, "separator");
+        assert_eq!(menu_choice(&menu(), 3), None, "one past the end");
+        assert_eq!(menu_choice(&menu(), -1), None, "negative tag");
+        assert_eq!(menu_choice(&menu(), isize::MAX), None);
+        assert_eq!(menu_choice(&[], 0), None, "empty menu");
+    }
+}

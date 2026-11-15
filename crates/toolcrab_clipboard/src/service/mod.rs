@@ -1,0 +1,550 @@
+//! The clipboard history service: a background thread that watches the pasteboard, records
+//! new copies into the history and saves it. No UI.
+
+mod content;
+mod history;
+mod search;
+mod secrets;
+mod store;
+
+pub use history::{Entry, EntryKind, MAX_UNPINNED};
+pub use search::matches;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead};
+
+use history::History;
+use store::Store;
+
+/// Called after the history changed, on the thread that changed it (the service thread for
+/// new copies and the initial load, the caller's thread for pin / delete / clear).
+pub type OnChange = Arc<dyn Fn() + Send + Sync>;
+
+/// The history as readers see it. One `Shared` lives as long as the feature; a running
+/// service fills it, a stopping one empties it.
+#[derive(Default)]
+pub struct Shared {
+    history: Mutex<History>,
+    /// The history directory while a service runs.
+    dir: Mutex<Option<PathBuf>>,
+    /// False when a broken `history.json` could not be moved aside: saving would overwrite it.
+    save_enabled: AtomicBool,
+    on_change: Mutex<Option<OnChange>>,
+}
+
+impl Shared {
+    /// A copy of the current entries: pinned first, then newest first.
+    pub fn entries(&self) -> Vec<Entry> {
+        lock(&self.history).entries()
+    }
+
+    /// Where the PNG of an image entry is stored, while the service runs.
+    pub fn image_path(&self, file: &str) -> Option<PathBuf> {
+        let dir = lock(&self.dir).clone()?;
+        Some(Store::new(dir).image_path(file))
+    }
+
+    /// Sets the callback for history changes, replacing an earlier one.
+    pub fn set_on_change(&self, on_change: OnChange) {
+        *lock(&self.on_change) = Some(on_change);
+    }
+
+    /// Must be called without holding the history lock: the callback may read entries.
+    fn notify(&self) {
+        let on_change = lock(&self.on_change).clone();
+        if let Some(on_change) = on_change {
+            on_change();
+        }
+    }
+}
+
+/// Runs while it exists; dropping it stops the thread, waits for it and empties `Shared`.
+pub struct ClipboardService {
+    shared: Arc<Shared>,
+    store: Store,
+    // Dropping the sender wakes the thread at once, so stop never waits a poll interval.
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ClipboardService {
+    /// Starts watching `pasteboard`, keeping the history in `dir` and publishing it in
+    /// `shared`. Checks for a new copy every `poll_interval`. What is on the pasteboard right
+    /// now is not recorded. The saved history is loaded on the service thread, so `entries`
+    /// can be empty briefly.
+    pub fn start(
+        pasteboard: Box<dyn Pasteboard>,
+        dir: PathBuf,
+        poll_interval: Duration,
+        shared: Arc<Shared>,
+    ) -> Self {
+        let (stop, stopped) = mpsc::channel();
+        let start_count = pasteboard.change_count();
+        let store = Store::new(dir.clone());
+        *lock(&shared.dir) = Some(dir);
+        shared.save_enabled.store(true, Ordering::SeqCst);
+        let worker = Worker {
+            pasteboard,
+            store: store.clone(),
+            shared: shared.clone(),
+        };
+        let thread = thread::spawn(move || worker.run(start_count, poll_interval, stopped));
+        Self {
+            shared,
+            store,
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+
+    /// A copy of the current entries: pinned first, then newest first.
+    pub fn entries(&self) -> Vec<Entry> {
+        self.shared.entries()
+    }
+
+    /// Where the PNG of an image entry (`EntryKind::Image::file`) is stored.
+    pub fn image_path(&self, file: &str) -> PathBuf {
+        self.store.image_path(file)
+    }
+
+    /// Pins or unpins an entry and saves. False when there is no entry with `id`.
+    pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<bool> {
+        let changed =
+            self.change(|history| history.set_pinned(id, pinned).map(|orphans| ((), orphans)))?;
+        Ok(changed.is_some())
+    }
+
+    /// Deletes an entry (and its image) and saves. False when there is no entry with `id`.
+    pub fn delete(&self, id: &str) -> Result<bool> {
+        let changed = self.change(|history| history.delete(id).map(|orphans| ((), orphans)))?;
+        Ok(changed.is_some())
+    }
+
+    /// Removes unpinned entries, or all when `all`, and saves. Returns how many went.
+    pub fn clear(&self, all: bool) -> Result<usize> {
+        let removed = self.change(|history| Some(history.clear(all)))?;
+        Ok(removed.unwrap_or(0))
+    }
+
+    /// Applies `apply`; when it changed something (`Some((result, orphans))`), deletes the
+    /// orphan images, saves and notifies.
+    fn change<R>(
+        &self,
+        apply: impl FnOnce(&mut History) -> Option<(R, Vec<String>)>,
+    ) -> Result<Option<R>> {
+        let result = {
+            let mut history = lock(&self.shared.history);
+            let Some((result, orphans)) = apply(&mut history) else {
+                return Ok(None);
+            };
+            self.store.delete_images(&orphans);
+            save(&self.shared, &self.store, &history)?;
+            result
+        };
+        self.shared.notify();
+        Ok(Some(result))
+    }
+}
+
+impl Drop for ClipboardService {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        *lock(&self.shared.history) = History::default();
+        *lock(&self.shared.dir) = None;
+        self.shared.notify();
+    }
+}
+
+/// A panic on another thread must not make every later reader panic too.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Saves while the caller holds the history lock, so two writers never interleave their
+/// writes (both use the same temp file).
+fn save(shared: &Shared, store: &Store, history: &History) -> Result<()> {
+    if shared.save_enabled.load(Ordering::SeqCst) {
+        store.save(history.in_copy_order())?;
+    }
+    Ok(())
+}
+
+/// Everything the service thread owns.
+struct Worker {
+    pasteboard: Box<dyn Pasteboard>,
+    store: Store,
+    shared: Arc<Shared>,
+}
+
+impl Worker {
+    fn run(self, start_count: i64, poll_interval: Duration, stopped: mpsc::Receiver<()>) {
+        match self.store.load() {
+            Ok(entries) => *lock(&self.shared.history) = History::from_entries(entries),
+            Err(error) => {
+                eprintln!("toolcrab: clipboard history starts empty: {error:#}");
+                let can_save = !self.store.has_history_file();
+                self.shared.save_enabled.store(can_save, Ordering::SeqCst);
+            }
+        }
+        self.shared.notify();
+
+        let mut last_count = start_count;
+        loop {
+            match stopped.recv_timeout(poll_interval) {
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+            }
+            // Compare for inequality: the count also goes down when the pasteboard server
+            // restarts.
+            let count = self.pasteboard.change_count();
+            if count == last_count {
+                continue;
+            }
+            last_count = count;
+            match self.record() {
+                Ok(true) => self.shared.notify(),
+                Ok(false) => {}
+                Err(error) => eprintln!("toolcrab: clipboard copy not recorded: {error:#}"),
+            }
+        }
+    }
+
+    /// Reads the pasteboard and stores the copy if it passes the limits and the secrets
+    /// filter. True when the history changed.
+    fn record(&self) -> Result<bool> {
+        let PasteboardRead::Content {
+            content,
+            source_app,
+        } = self.pasteboard.read()?
+        else {
+            return Ok(false);
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let Some(kind) = content::kind_for(&content, &id) else {
+            return Ok(false);
+        };
+        if let (Some(file), PasteboardContent::Image(png)) = (kind.image_file(), &content) {
+            self.store.write_image(file, png)?;
+        }
+        let entry = Entry {
+            id,
+            kind,
+            created_at: unix_now(),
+            pinned: false,
+            source_app,
+        };
+        let mut history = lock(&self.shared.history);
+        let orphans = history.add(entry);
+        self.store.delete_images(&orphans);
+        save(&self.shared, &self.store, &history)?;
+        Ok(true)
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir;
+    use crate::test_support::{FakePasteboard, content};
+    use std::fs;
+    use std::time::Instant;
+
+    const POLL: Duration = Duration::from_millis(5);
+
+    fn start(pasteboard: &FakePasteboard, dir: &std::path::Path) -> ClipboardService {
+        ClipboardService::start(
+            Box::new(pasteboard.clone()),
+            dir.to_path_buf(),
+            POLL,
+            Arc::default(),
+        )
+    }
+
+    /// Waits up to 2 s until `done` holds for the entries; returns the last entries seen.
+    fn wait_for(service: &ClipboardService, done: impl Fn(&[Entry]) -> bool) -> Vec<Entry> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let entries = service.entries();
+            if done(&entries) || Instant::now() > deadline {
+                return entries;
+            }
+            thread::sleep(POLL);
+        }
+    }
+
+    /// Lets the service poll a few times, for checks that something did NOT happen.
+    fn settle() {
+        thread::sleep(POLL * 20);
+    }
+
+    fn texts(entries: &[Entry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| match &entry.kind {
+                EntryKind::Text { text } => text.clone(),
+                EntryKind::Link { url } => url.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    fn saved_texts(dir: &std::path::Path) -> Vec<String> {
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("history.json")).unwrap()).unwrap();
+        json["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["kind"]["text"].as_str().unwrap_or("?").to_string())
+            .collect()
+    }
+
+    #[test]
+    fn new_text_is_recorded_and_saved() {
+        let dir = test_dir("svc-new");
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        pasteboard.copy(PasteboardRead::Content {
+            content: PasteboardContent::Text("hello".into()),
+            source_app: Some("com.apple.Notes".into()),
+        });
+        let entries = wait_for(&service, |e| !e.is_empty());
+        assert_eq!(texts(&entries), ["hello"]);
+        assert_eq!(entries[0].source_app.as_deref(), Some("com.apple.Notes"));
+        assert!(!entries[0].pinned);
+        assert!(entries[0].created_at > 1_700_000_000);
+        drop(service);
+        assert_eq!(saved_texts(&dir), ["hello"]);
+    }
+
+    #[test]
+    fn content_present_at_start_is_not_recorded() {
+        let dir = test_dir("svc-initial");
+        let pasteboard = FakePasteboard::new();
+        pasteboard.copy_text("was already there");
+        let service = start(&pasteboard, &dir);
+        settle();
+        assert_eq!(service.entries(), []);
+        assert!(!dir.join("history.json").exists());
+    }
+
+    #[test]
+    fn unchanged_count_is_not_read_again() {
+        let dir = test_dir("svc-unchanged");
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        pasteboard.copy_text("a");
+        wait_for(&service, |e| e.len() == 1);
+        // Same count, different content: a real pasteboard never does this, so it proves the
+        // service only reads on a count change.
+        pasteboard.0.lock().unwrap().1 = content(PasteboardContent::Text("b".into()));
+        settle();
+        assert_eq!(texts(&service.entries()), ["a"]);
+    }
+
+    #[test]
+    fn count_going_down_counts_as_a_change() {
+        let dir = test_dir("svc-count-down");
+        let pasteboard = FakePasteboard::new();
+        pasteboard.set_count(100);
+        let service = start(&pasteboard, &dir);
+        {
+            let mut state = pasteboard.0.lock().unwrap();
+            state.0 = 1;
+            state.1 = content(PasteboardContent::Text("after restart".into()));
+        }
+        let entries = wait_for(&service, |e| !e.is_empty());
+        assert_eq!(texts(&entries), ["after restart"]);
+    }
+
+    #[test]
+    fn duplicate_moves_to_top_keeping_its_id() {
+        let dir = test_dir("svc-duplicate");
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        for text in ["a", "b", "c"] {
+            pasteboard.copy_text(text);
+            wait_for(&service, |e| {
+                texts(e).first().map(String::as_str) == Some(text)
+            });
+        }
+        let id_of_b = service.entries()[1].id.clone();
+        pasteboard.copy_text(" b ");
+        let entries = wait_for(&service, |e| texts(e) == ["b", "c", "a"]);
+        assert_eq!(texts(&entries), ["b", "c", "a"]);
+        assert_eq!(entries[0].id, id_of_b);
+    }
+
+    #[test]
+    fn concealed_copy_is_skipped() {
+        let dir = test_dir("svc-concealed");
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        pasteboard.copy(PasteboardRead::Concealed);
+        pasteboard.copy_text("after");
+        let entries = wait_for(&service, |e| !e.is_empty());
+        settle();
+        assert_eq!(texts(&service.entries()), ["after"], "{entries:?}");
+    }
+
+    #[test]
+    fn secret_copy_is_skipped() {
+        let dir = test_dir("svc-secret");
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        pasteboard.copy_text("ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789");
+        settle();
+        pasteboard.copy_text("after");
+        wait_for(&service, |e| !e.is_empty());
+        assert_eq!(texts(&service.entries()), ["after"]);
+        drop(service);
+        let saved = fs::read_to_string(dir.join("history.json")).unwrap();
+        assert!(!saved.contains("ghp_"), "{saved}");
+    }
+
+    #[test]
+    fn empty_pasteboard_is_skipped() {
+        let dir = test_dir("svc-empty");
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        pasteboard.copy(PasteboardRead::Empty);
+        settle();
+        assert_eq!(service.entries(), []);
+    }
+
+    #[test]
+    fn image_copy_writes_png_file() {
+        let dir = test_dir("svc-image");
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        let png = content::tests::png_header(3, 2);
+        pasteboard.copy(content(PasteboardContent::Image(png.clone())));
+        let entries = wait_for(&service, |e| !e.is_empty());
+        let EntryKind::Image {
+            file,
+            width,
+            height,
+            ..
+        } = &entries[0].kind
+        else {
+            panic!("not an image: {entries:?}");
+        };
+        assert_eq!(file, &format!("{}.png", entries[0].id));
+        assert_eq!((*width, *height), (Some(3), Some(2)));
+        assert_eq!(fs::read(dir.join("images").join(file)).unwrap(), png);
+    }
+
+    #[test]
+    fn duplicate_image_keeps_one_file() {
+        let dir = test_dir("svc-image-dup");
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        let png = content::tests::png_header(1, 1);
+        pasteboard.copy(content(PasteboardContent::Image(png.clone())));
+        wait_for(&service, |e| e.len() == 1);
+        pasteboard.copy_text("between");
+        wait_for(&service, |e| e.len() == 2);
+        pasteboard.copy(content(PasteboardContent::Image(png)));
+        let entries = wait_for(&service, |e| matches!(e[0].kind, EntryKind::Image { .. }));
+        assert_eq!(entries.len(), 2);
+        let files: Vec<_> = fs::read_dir(dir.join("images")).unwrap().collect();
+        assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn failed_image_write_skips_the_entry_and_keeps_running() {
+        let dir = test_dir("svc-image-fail");
+        fs::write(dir.join("images"), b"a file where the directory should be").unwrap();
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        pasteboard.copy(content(PasteboardContent::Image(
+            content::tests::png_header(1, 1),
+        )));
+        settle();
+        pasteboard.copy_text("still works");
+        let entries = wait_for(&service, |e| !e.is_empty());
+        assert_eq!(texts(&entries), ["still works"]);
+    }
+
+    #[test]
+    fn files_copy_is_recorded() {
+        let dir = test_dir("svc-files");
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        let paths = vec![PathBuf::from("/tmp/a.txt"), PathBuf::from("/tmp/b c.txt")];
+        pasteboard.copy(content(PasteboardContent::Files(paths.clone())));
+        let entries = wait_for(&service, |e| !e.is_empty());
+        assert_eq!(entries[0].kind, EntryKind::Files { paths });
+    }
+
+    #[test]
+    fn history_survives_a_restart() {
+        let dir = test_dir("svc-restart");
+        let pasteboard = FakePasteboard::new();
+        let first = start(&pasteboard, &dir);
+        pasteboard.copy_text("one");
+        wait_for(&first, |e| e.len() == 1);
+        pasteboard.copy_text("two");
+        let before = wait_for(&first, |e| e.len() == 2);
+        drop(first);
+
+        let second = start(&pasteboard, &dir);
+        let after = wait_for(&second, |e| e.len() == 2);
+        assert_eq!(after, before);
+        settle();
+        // The text still on the pasteboard at restart is not recorded again.
+        assert_eq!(second.entries(), before);
+    }
+
+    #[test]
+    fn broken_history_starts_empty_and_keeps_the_broken_file() {
+        let dir = test_dir("svc-broken");
+        fs::write(dir.join("history.json"), b"{ not json").unwrap();
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        pasteboard.copy_text("fresh");
+        wait_for(&service, |e| !e.is_empty());
+        drop(service);
+        assert_eq!(
+            fs::read(dir.join("history.json.broken")).unwrap(),
+            b"{ not json"
+        );
+        assert_eq!(saved_texts(&dir), ["fresh"]);
+    }
+
+    #[test]
+    fn stop_is_prompt_even_with_a_long_poll_interval() {
+        let dir = test_dir("svc-stop");
+        let service = ClipboardService::start(
+            Box::new(FakePasteboard::new()),
+            dir.to_path_buf(),
+            Duration::from_secs(60),
+            Arc::default(),
+        );
+        let started = Instant::now();
+        drop(service);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+}
