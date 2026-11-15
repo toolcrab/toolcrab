@@ -292,6 +292,31 @@ pub fn file_preview(exists: bool, cached: Option<Option<bool>>) -> FilePreview {
     }
 }
 
+/// Space between a card's preview area and the picture in it.
+pub const PREVIEW_INSET: f32 = 4.0;
+
+/// The box a card's picture (image or file preview) is fitted into: the card without its
+/// border, the hint line, the bar and the inset.
+pub fn card_picture_box() -> (f32, f32) {
+    let border = 2.0;
+    (
+        tokens::CARD_WIDTH - border - 2.0 * PREVIEW_INSET,
+        tokens::CARD_HEIGHT
+            - border
+            - tokens::CARD_HINT_HEIGHT
+            - tokens::CARD_BAR_HEIGHT
+            - 2.0 * PREVIEW_INSET,
+    )
+}
+
+/// The size a picture of `size` pixels is drawn at in a card (fitted, aspect kept); `None`
+/// when its size is unknown.
+pub fn card_picture_size(size: Option<(u32, u32)>) -> Option<(f32, f32)> {
+    let (width, height) = size?;
+    let (box_width, box_height) = card_picture_box();
+    fit(width as f32, height as f32, box_width, box_height)
+}
+
 /// The pixel size of a PNG from its header; `None` for anything that is not a PNG.
 pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -698,6 +723,47 @@ mod tests {
         assert_eq!(file_preview(true, Some(None)), FilePreview::Loading);
         assert_eq!(file_preview(true, Some(Some(true))), FilePreview::Ready);
         assert_eq!(file_preview(true, Some(Some(false))), FilePreview::Names);
+    }
+
+    fn assert_fits(size: (f32, f32), source: (f32, f32), bounds: (f32, f32)) {
+        assert!(
+            size.0 <= bounds.0 + 1e-3 && size.1 <= bounds.1 + 1e-3,
+            "{size:?} in {bounds:?}"
+        );
+        let aspect = source.0 / source.1;
+        assert!(
+            (size.0 / size.1 - aspect).abs() < 1e-3,
+            "aspect kept: {size:?}"
+        );
+    }
+
+    #[test]
+    fn a_portrait_page_fits_inside_the_card_picture_box() {
+        let page = (1240.0, 1754.0);
+        let size = card_picture_size(Some((1240, 1754))).unwrap();
+        let bounds = card_picture_box();
+        assert_fits(size, page, bounds);
+        assert_eq!(
+            size.1, bounds.1,
+            "height-bound: it fills the height, not more"
+        );
+        let (width, height) = preview_size(Some((1240, 1754)));
+        assert_fits(
+            (width, height),
+            page,
+            (tokens::PREVIEW_MAX_WIDTH, tokens::PREVIEW_MAX_HEIGHT),
+        );
+        assert_eq!(height, tokens::PREVIEW_MAX_HEIGHT);
+    }
+
+    #[test]
+    fn the_card_picture_box_stays_above_the_hint_and_the_bar() {
+        let (_, height) = card_picture_box();
+        assert!(height + tokens::CARD_HINT_HEIGHT + tokens::CARD_BAR_HEIGHT < tokens::CARD_HEIGHT);
+        let landscape = card_picture_size(Some((1920, 1080))).unwrap();
+        assert_eq!(landscape.0, card_picture_box().0, "width-bound");
+        assert_eq!(card_picture_size(None), None);
+        assert_eq!(card_picture_size(Some((0, 10))), None);
     }
 
     #[test]

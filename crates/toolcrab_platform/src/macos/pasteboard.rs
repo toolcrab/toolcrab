@@ -7,6 +7,7 @@ use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSURL, ns_string};
 
+use crate::pasteboard_kind::{ReadAs, read_as};
 use crate::{Pasteboard, PasteboardContent, PasteboardRead};
 
 /// Stateless handle: every call asks for the general pasteboard again, so no Objective-C
@@ -76,14 +77,28 @@ fn read_general() -> Result<PasteboardRead> {
         return Ok(PasteboardRead::Concealed);
     }
 
-    let content = if let Some(files) = read_files(&pasteboard) {
-        PasteboardContent::Files(files)
-    } else if let Some(png) = read_png(&pasteboard)? {
-        PasteboardContent::Image(png)
-    } else if let Some(text) = pasteboard.stringForType(ns_string!("public.utf8-plain-text")) {
-        PasteboardContent::Text(text.to_string())
-    } else {
-        return Ok(PasteboardRead::Empty);
+    // Every type of every item: a file URL may sit on any item, the icon on another.
+    let mut all: Vec<String> = types.iter().map(|kind| kind.to_string()).collect();
+    if let Some(items) = pasteboard.pasteboardItems() {
+        for item in items.iter() {
+            all.extend(item.types().iter().map(|kind| kind.to_string()));
+        }
+    }
+    let content = match read_as(all.iter().map(String::as_str)) {
+        ReadAs::Files => match read_files(&pasteboard) {
+            Some(files) => PasteboardContent::Files(files),
+            // File references we cannot turn into paths: nothing, never their icon.
+            None => return Ok(PasteboardRead::Empty),
+        },
+        ReadAs::Image => match read_png(&pasteboard)? {
+            Some(png) => PasteboardContent::Image(png),
+            None => return Ok(PasteboardRead::Empty),
+        },
+        ReadAs::Text => match pasteboard.stringForType(ns_string!("public.utf8-plain-text")) {
+            Some(text) => PasteboardContent::Text(text.to_string()),
+            None => return Ok(PasteboardRead::Empty),
+        },
+        ReadAs::Nothing => return Ok(PasteboardRead::Empty),
     };
     let source_app = pasteboard
         .stringForType(source_type())

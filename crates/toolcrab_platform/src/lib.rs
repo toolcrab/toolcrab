@@ -9,6 +9,7 @@ mod audio;
 mod hotkey;
 #[cfg(target_os = "macos")]
 mod macos;
+pub mod pasteboard_kind;
 
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSnapshot, AudioSource, AudioWatch,

@@ -19,10 +19,11 @@ use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex
 use toolcrab_ui::{CloseSection, Lucide, Section, icon_button, tokens};
 
 use super::cards_logic::{
-    CardContent, FilePreview, ISLAND_WIDTH, PreviewTimer, THUMBNAIL_CAP, THUMBNAIL_HEIGHT,
-    THUMBNAIL_WIDTH, ThumbnailKey, badge, card_at, card_content, click_hint, edge_fades,
-    file_preview, island_height, open_target, open_tooltip, pinned_first, pixel_size, png_size,
-    preview_size, scroll_to_show, target_missing, thumbnail_file,
+    CardContent, FilePreview, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer, THUMBNAIL_CAP,
+    THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, card_at, card_content,
+    card_picture_box, card_picture_size, click_hint, edge_fades, file_preview, island_height,
+    open_target, open_tooltip, pinned_first, pixel_size, png_size, preview_size, scroll_to_show,
+    target_missing, thumbnail_file,
 };
 use super::row::relative_time;
 use super::selection::{self, Selection};
@@ -497,6 +498,28 @@ impl Render for ClipboardCards {
     }
 }
 
+/// A picture fitted into the card's preview area: drawn at `size` (its fitted size) when
+/// known, else contained in the area; centred, on a neutral background, clipped.
+fn picture(source: ImageSource, size: Option<(f32, f32)>, background: gpui::Hsla) -> gpui::Div {
+    let image = img(source)
+        .object_fit(ObjectFit::Contain)
+        .with_fallback(|| div().child("Image missing").into_any_element());
+    let image = match size {
+        Some((width, height)) => image.w(px(width)).h(px(height)),
+        None => image.size_full(),
+    };
+    div()
+        .relative()
+        .size_full()
+        .p(px(PREVIEW_INSET))
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(background)
+        .child(image)
+}
+
 /// A file preview of this opening.
 enum Thumbnail {
     Loading,
@@ -538,13 +561,12 @@ impl ClipboardCards {
     ) -> gpui::AnyElement {
         let theme = cx.theme();
         let extra = thumbnail_file(entry).map_or(0, |(_, extra)| extra);
+        let size = match self.thumbnail_of(entry) {
+            Some(Thumbnail::Ready(_, size)) => card_picture_size(Some(*size)),
+            _ => None,
+        };
         match self.file_ready(entry) {
-            Some(image) => div()
-                .relative()
-                .size_full()
-                .p_1()
-                .bg(theme.muted)
-                .child(img(image).size_full().object_fit(ObjectFit::Contain))
+            Some(image) => picture(image.into(), size, theme.muted)
                 .when_some(badge(extra), |this, badge| {
                     this.child(
                         div()
@@ -588,6 +610,8 @@ impl ClipboardCards {
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
         let fade_color = theme.secondary;
+        // The hint line and the bar sit on the card's own colour, so nothing shows through.
+        let card_background = theme.secondary;
         let meta = match &content {
             CardContent::Image { size: Some(size) } => pixel_size(*size),
             _ => relative_time(entry.created_at, now),
@@ -641,18 +665,12 @@ impl ClipboardCards {
                         .child("Image missing")
                         .into_any_element()
                 };
+                let size = match card_content(entry) {
+                    CardContent::Image { size } => card_picture_size(size),
+                    _ => None,
+                };
                 match image_path {
-                    Some(path) => div()
-                        .size_full()
-                        .p_1()
-                        .bg(theme.muted)
-                        .child(
-                            img(path)
-                                .size_full()
-                                .object_fit(ObjectFit::Contain)
-                                .with_fallback(placeholder),
-                        )
-                        .into_any_element(),
+                    Some(path) => picture(path.into(), size, theme.muted).into_any_element(),
                     None => placeholder(),
                 }
             }
@@ -716,12 +734,20 @@ impl ClipboardCards {
                     cx,
                 );
             })
-            .child(div().flex_1().min_h_0().child(preview))
+            // A definite, clipped area: no picture can grow under the hint line or the bar.
+            .child(
+                div()
+                    .h(px(card_picture_box().1 + 2.0 * PREVIEW_INSET))
+                    .flex_none()
+                    .overflow_hidden()
+                    .child(preview),
+            )
             .child(
                 // What a click does, without a tooltip (a tooltip over the card took its hover).
                 h_flex()
                     .h(px(tokens::CARD_HINT_HEIGHT))
                     .flex_none()
+                    .bg(card_background)
                     .px_2()
                     .justify_between()
                     .items_center()
@@ -734,6 +760,7 @@ impl ClipboardCards {
                 h_flex()
                     .h(px(tokens::CARD_BAR_HEIGHT))
                     .flex_none()
+                    .bg(card_background)
                     .px_2()
                     .gap_1()
                     .items_center()
