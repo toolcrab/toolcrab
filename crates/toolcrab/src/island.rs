@@ -1,9 +1,10 @@
 //! Runs the island window while the island feature runs, and gives it the sections of the
 //! other running features (the island crate knows none of them).
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{App, Global};
+use gpui::{App, Global, Subscription};
 use toolcrab_core::Settings;
 use toolcrab_core::notice::Notifier;
 use toolcrab_island::ui::{BuildSections, Island, OpenSettings};
@@ -13,8 +14,8 @@ use toolcrab_ui::Presentation;
 use crate::settings_window::SettingsPage;
 use crate::{Features, popover, quick, settings, settings_window};
 
-/// The open island window, if the feature runs.
-struct IslandUi(Option<Island>);
+/// The open island window, if the feature runs, and what keeps its quick strip current.
+struct IslandUi(Option<Island>, Vec<Subscription>);
 
 impl Global for IslandUi {}
 
@@ -86,15 +87,19 @@ pub fn sync(cx: &mut App) {
                 Ok(island) => {
                     let settings = island_settings(cx);
                     island.set_close_on_leave(settings.close_on_leave, settings.close_delay(), cx);
-                    // Only one of popover and island shows: hover waits while the popover is
-                    // open, and an island that opens (click, hotkey) closes the popover.
+                    let built: Built = Rc::default();
+                    let record = built.clone();
                     island.set_quick_builder(
-                        Rc::new(|cx| {
+                        Rc::new(move |show_section, cx| {
                             let ids = quick::shown(quick::Place::Island, cx);
-                            quick::build(&ids, cx)
+                            *record.borrow_mut() = (ids.clone(), quick::widths(&ids, cx));
+                            quick::build(&ids, show_section, cx)
                         }),
                         cx,
                     );
+                    let follow = follow_quick(island.clone(), built, cx);
+                    // Only one of popover and island shows: hover waits while the popover is
+                    // open, and an island that opens (click, hotkey) closes the popover.
                     island.set_popover_hooks(
                         Rc::new(|cx| !popover::is_open(cx)),
                         Rc::new(|cx| cx.defer(popover::close)),
@@ -114,7 +119,7 @@ pub fn sync(cx: &mut App) {
                             cx,
                         );
                     }
-                    cx.set_global(IslandUi(Some(island)));
+                    cx.set_global(IslandUi(Some(island), follow));
                 }
                 Err(error) => eprintln!("toolcrab: cannot open the island: {error:#}"),
             }
@@ -123,12 +128,36 @@ pub fn sync(cx: &mut App) {
             if let Some(notices) = cx.try_global::<Notices>() {
                 notices.0.disconnect();
             }
-            if let Some(island) = cx.global_mut::<IslandUi>().0.take() {
+            let ui = cx.global_mut::<IslandUi>();
+            ui.1.clear();
+            if let Some(island) = ui.0.take() {
                 island.close(cx);
             }
         }
         _ => {}
     }
+}
+
+/// The quick items of the island's last build and their widths.
+type Built = Rc<RefCell<(Vec<&'static str>, Vec<f32>)>>;
+
+/// Rebuilds the open island's quick strip when a timer or playback change alters its items
+/// (a timer starts or goes, something starts playing); other changes cost a comparison.
+fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription> {
+    let check = Rc::new(move |cx: &mut App| {
+        let ids = quick::shown(quick::Place::Island, cx);
+        let widths = quick::widths(&ids, cx);
+        if *built.borrow() != (ids, widths) {
+            island.reload_quick(cx);
+        }
+    });
+    let timers = cx.global::<crate::timer::TimerUi>().0.clone();
+    let audio = cx.global::<crate::AudioUi>().0.clone();
+    let on_audio = check.clone();
+    vec![
+        cx.observe(&timers, move |_, cx| check(cx)),
+        cx.observe(&audio, move |_, cx| on_audio(cx)),
+    ]
 }
 
 /// Rebuilds an open island (what it shows changed in the settings).

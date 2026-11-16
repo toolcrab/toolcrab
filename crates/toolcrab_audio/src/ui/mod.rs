@@ -108,6 +108,8 @@ pub struct AudioModel {
     manual_order: Vec<String>,
     /// Saves a new manual order (set by the app).
     on_order_change: Option<OnOrderChange>,
+    /// The last update at which an app played or had just stopped (`None`: none yet).
+    played_at: Option<Instant>,
 }
 
 /// Called with the list to save after the user reordered the rows.
@@ -126,8 +128,10 @@ impl AudioModel {
             let _ = sender.unbounded_send(());
         });
         let model = cx.new(|cx| {
+            let apps = handle.apps();
             let mut model = Self {
-                apps: handle.apps(),
+                played_at: apps.iter().any(|app| app.playing).then(Instant::now),
+                apps,
                 output_muted: handle.output_muted(),
                 input_muted: handle.input_muted(),
                 handle,
@@ -202,8 +206,23 @@ impl AudioModel {
         mixer_height(rows, permission_refused(&self.apps))
     }
 
+    /// Every app using audio, as last reported.
+    pub fn apps(&self) -> &[AudioApp] {
+        &self.apps
+    }
+
+    /// The last update that saw an app playing or saw the last one stop; while an app plays,
+    /// `apps` says so and this may be older.
+    pub fn played_at(&self) -> Option<Instant> {
+        self.played_at
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        let was_playing = self.apps.iter().any(|app| app.playing);
         self.apps = self.handle.apps();
+        if was_playing || self.apps.iter().any(|app| app.playing) {
+            self.played_at = Some(Instant::now());
+        }
         self.output_muted = self.handle.output_muted();
         self.input_muted = self.handle.input_muted();
         self.load_icons(cx);

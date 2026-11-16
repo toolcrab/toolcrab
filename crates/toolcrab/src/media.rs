@@ -4,8 +4,9 @@
 
 use anyhow::{Result, bail};
 use gpui::prelude::*;
-use gpui::{App, Context, Window, div, px};
+use gpui::{App, Context, Entity, Subscription, Window, div, px};
 use serde_json::{Value, json};
+use toolcrab_audio::ui::AudioModel;
 use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::{MediaKey, MediaKeyError};
 use toolcrab_ui::{Lucide, QuickItem, tokens};
@@ -111,9 +112,27 @@ pub fn tooltip(action: &str, allowed: bool) -> String {
     }
 }
 
+/// The play button's action, naming the apps that play now (each once, in their order).
+pub fn play_action(playing: &[&str]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for name in playing {
+        if !names.contains(name) {
+            names.push(name);
+        }
+    }
+    match names.as_slice() {
+        [] => "Play / Pause".into(),
+        names => format!("Play / Pause — {}", names.join(", ")),
+    }
+}
+
 /// The quick-strip item: previous, play / pause and next in one group (it drags as one).
 pub fn quick_item(cx: &mut App) -> QuickItem {
-    let view = cx.new(|_| MediaButtons);
+    let audio = cx.global::<crate::AudioUi>().0.clone();
+    let view = cx.new(|cx| MediaButtons {
+        _audio: cx.observe(&audio, |_, _, cx| cx.notify()),
+        audio,
+    });
     QuickItem {
         id: QUICK_ID,
         title: "Media controls",
@@ -122,17 +141,35 @@ pub fn quick_item(cx: &mut App) -> QuickItem {
     }
 }
 
-struct MediaButtons;
+struct MediaButtons {
+    /// For the names of the playing apps.
+    audio: Entity<AudioModel>,
+    _audio: Subscription,
+}
 
 impl Render for MediaButtons {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Read at every draw, so coming back from System Settings shows the new state.
         let allowed = toolcrab_platform::accessibility_granted();
+        let playing: Vec<&str> = self
+            .audio
+            .read(cx)
+            .apps()
+            .iter()
+            .filter(|app| app.playing)
+            .map(|app| app.name.as_str())
+            .collect();
+        let play = play_action(&playing);
         div()
             .flex()
             .gap(px(tokens::QUICK_GAP))
             .when(!allowed, |this| this.opacity(0.5))
             .children(BUTTONS.map(|(id, icon, action, command)| {
+                let action = if command == PLAY_PAUSE {
+                    play.as_str()
+                } else {
+                    action
+                };
                 toolcrab_ui::quick_toggle(id, icon, false, false, "")
                     .tooltip(tooltip(action, allowed))
                     .on_click(move |_, _, cx| {
@@ -211,5 +248,23 @@ mod tests {
         );
         assert_eq!(tooltip("Next", false), NEEDS_ACCESS);
         assert!(tooltip("Next", true).starts_with("Next"));
+    }
+
+    #[test]
+    fn the_play_tooltip_names_each_playing_app_once() {
+        assert_eq!(play_action(&[]), "Play / Pause", "nothing plays");
+        assert_eq!(
+            play_action(&["Google Chrome"]),
+            "Play / Pause — Google Chrome"
+        );
+        assert_eq!(
+            play_action(&["Music", "Google Chrome", "Music"]),
+            "Play / Pause — Music, Google Chrome"
+        );
+        assert_eq!(
+            tooltip(&play_action(&["Music"]), false),
+            NEEDS_ACCESS,
+            "without permission the names give way"
+        );
     }
 }

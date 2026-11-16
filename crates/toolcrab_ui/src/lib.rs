@@ -118,6 +118,10 @@ pub type SectionFocus = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Closes the window a section is shown in (the popover goes away, the island collapses).
 pub type CloseSection = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Shows the section with this feature id in the panel a quick item sits in; false when that
+/// panel does not show it.
+pub type ShowSection = Rc<dyn Fn(&str, &mut Window, &mut App) -> bool>;
+
 /// One section (for example the clipboard or the mixer), offered by a feature's `ui` module
 /// and shown in the popover or the island, one at a time, chosen in a tab strip.
 pub struct Section {
@@ -143,8 +147,9 @@ pub enum Presentation {
 }
 
 /// One item of the quick strip, offered by a feature's `ui` module: a toggle button (icon,
-/// active state, tooltip) or a small read-only indicator (icon and short text, such as
-/// "GPU 37 %"). The strip shows the items the user chose, above the tabs, whatever tab is open.
+/// active state, tooltip), a small read-only indicator (icon and short text, such as
+/// "GPU 37 %") or a group of buttons that drags as one. The strip shows the items the user
+/// chose (and a few that show by themselves), above the tabs, whatever tab is open.
 pub struct QuickItem {
     /// Stable id used in `[popover] quick` and `[island] quick`, e.g. `"audio.output_mute"`.
     pub id: &'static str,

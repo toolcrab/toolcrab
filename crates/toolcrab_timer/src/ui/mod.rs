@@ -1,4 +1,4 @@
-//! The timer section (popover and island) and its quick-strip button (gpui + gpui-component).
+//! The timer section (popover and island) and its quick-strip item (gpui + gpui-component).
 //! Every change goes through a command; the views redraw once a second only while drawn and a
 //! timer runs. The model keeps the island activity's time current while a timer runs.
 
@@ -17,7 +17,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_ui::{Lucide, QuickItem, Section, icon_button, tokens};
+use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, icon_button, tokens};
 
 use crate::service::duration::parse_start;
 use crate::service::timers::{State, Timer};
@@ -444,27 +444,53 @@ impl Render for TimerSection {
     }
 }
 
-/// The quick-strip button: the time left of the nearest timer, or the icon alone.
-pub fn quick_item(model: Entity<TimerModel>, dispatch: Dispatch, cx: &mut App) -> QuickItem {
+/// The quick-strip item. Built while timers exist, it is a group: the time left of the nearest
+/// timer (a click opens the Timer tab via `show_section`, when the panel has it), pause or
+/// resume, and cancel (dismiss when done). Built without timers, it is one button that starts
+/// a timer of the default length, then pauses / resumes the nearest one.
+pub fn quick_item(
+    model: Entity<TimerModel>,
+    dispatch: Dispatch,
+    show_section: ShowSection,
+    cx: &mut App,
+) -> QuickItem {
+    let timers = model.read(cx).handle.shared().timers().len();
     let view = cx.new(|cx| QuickTimer {
         _model: cx.observe(&model, |_, _, cx| cx.notify()),
         model,
         dispatch,
+        show_section,
+        group: timers > 0,
         _tick: None,
     });
     QuickItem {
         id: QUICK_ID,
         title: "Timer",
         view: view.into(),
-        width: quick_width(),
+        width: quick_item_width(timers),
     }
 }
 
 struct QuickTimer {
     model: Entity<TimerModel>,
     dispatch: Dispatch,
+    show_section: ShowSection,
+    /// Laid out as a group: its width was fixed when it was built.
+    group: bool,
     _tick: Option<Task<()>>,
     _model: Subscription,
+}
+
+/// The command of a click on the single quick button.
+fn action_command(action: QuickAction, default: Duration) -> Command {
+    match action {
+        QuickAction::Start => command(
+            crate::START,
+            json!({ "duration": format!("{}s", default.as_secs()) }),
+        ),
+        QuickAction::Pause(id) => command(crate::PAUSE, json!({ "id": id })),
+        QuickAction::Resume(id) => command(crate::RESUME, json!({ "id": id })),
+    }
 }
 
 impl Render for QuickTimer {
@@ -477,30 +503,74 @@ impl Render for QuickTimer {
         self._tick = tick_while_running(timers.iter().any(Timer::is_running), cx);
         let (text, tooltip) = quick_text(&timers, now, default);
         let action = quick_action(&timers);
+        let group = if self.group {
+            quick_group(&timers, now)
+        } else {
+            None
+        };
         let dispatch = self.dispatch.clone();
-        let button = Button::new("quick-timer")
+        let show_section = self.show_section.clone();
+        let opens_tab = group.is_some();
+        let (text, tooltip) = match &group {
+            Some(group) => (group.text.clone(), group.tooltip.clone()),
+            None => (text, tooltip),
+        };
+        let time = Button::new("quick-timer")
             .icon(Lucide::Timer)
             .ghost()
             .small()
             .tab_stop(true)
             .tooltip(format!("{tooltip} ({})", toolcrab_ui::sortable::DRAG_HINT))
             .when(!text.is_empty(), |this| this.label(text))
-            .on_click(move |_, _, cx| {
-                let command = match action {
-                    QuickAction::Start => command(
-                        crate::START,
-                        json!({ "duration": format!("{}s", default.as_secs()) }),
-                    ),
-                    QuickAction::Pause(id) => command(crate::PAUSE, json!({ "id": id })),
-                    QuickAction::Resume(id) => command(crate::RESUME, json!({ "id": id })),
-                };
-                dispatch(command, cx);
+            .on_click(move |_, window, cx| {
+                if opens_tab && show_section(crate::ID, window, cx) {
+                    return;
+                }
+                dispatch(action_command(action, default), cx);
             });
-        div()
-            .w(px(quick_width()))
+        let buttons = group.map(|group| {
+            let target = json!({ "id": group.id });
+            let toggle = group.toggle.map(|toggle| {
+                let (icon, tip) = match toggle {
+                    QuickAction::Resume(_) => (Lucide::Play, "Resume"),
+                    _ => (Lucide::Pause, "Pause"),
+                };
+                let dispatch = self.dispatch.clone();
+                toolcrab_ui::quick_toggle("quick-timer-toggle", icon, false, false, tip).on_click(
+                    move |_, _, cx| {
+                        dispatch(action_command(toggle, default), cx);
+                    },
+                )
+            });
+            let (name, tip) = match group.close {
+                QuickClose::Cancel => (crate::CANCEL, "Cancel"),
+                QuickClose::Dismiss => (crate::DISMISS, "Dismiss"),
+            };
+            let dispatch = self.dispatch.clone();
+            let close =
+                toolcrab_ui::quick_toggle("quick-timer-close", Lucide::X, false, false, tip)
+                    .on_click(move |_, _, cx| {
+                        dispatch(command(name, target.clone()), cx);
+                    });
+            (toggle, close)
+        });
+        let width = if self.group {
+            quick_item_width(1)
+        } else {
+            quick_width()
+        };
+        h_flex()
+            .w(px(width))
             .h(px(tokens::QUICK_ITEM_HEIGHT))
             .flex_none()
+            .gap(px(tokens::QUICK_GAP))
             .font_family(cx.theme().mono_font_family.clone())
-            .child(button)
+            .child(div().w(px(quick_width())).flex_none().child(time))
+            .children(buttons.map(|(toggle, close)| {
+                h_flex()
+                    .gap(px(tokens::QUICK_GAP))
+                    .children(toggle)
+                    .child(close)
+            }))
     }
 }

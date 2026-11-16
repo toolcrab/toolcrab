@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use toolcrab_clipboard::ui::section_height;
 use toolcrab_platform::ScreenRect;
 use toolcrab_ui::sortable::{Sortable, arrange};
-use toolcrab_ui::{CloseSection, Presentation, QuickItem, Section, quick_strip_height, tokens};
+use toolcrab_ui::{
+    CloseSection, Presentation, QuickItem, Section, ShowSection, quick_strip_height, tokens,
+};
 
 use crate::settings_window::SettingsPage;
 use crate::{AudioUi, ClipboardUi, Features, quick, settings, settings_window, theme};
@@ -398,7 +400,7 @@ fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Resul
     let active = pick_section(&ids, wanted.or(saved.as_deref()));
     let heights: Vec<f32> = ids.iter().map(|id| first_section_height(id, cx)).collect();
     let quick_ids = quick::shown(quick::Place::Popover, cx);
-    let strip = quick_strip_height(&quick::widths(&quick_ids), CONTENT_WIDTH);
+    let strip = quick_strip_height(&quick::widths(&quick_ids, cx), CONTENT_WIDTH);
     // Fixed while open: resizing an open window drew one frame of the old picture scaled to
     // the new size (the resize came after that frame's layout), so the height is set here only.
     let height = popover_height(body_height(&heights) + strip, visible_screen_height(cx));
@@ -450,7 +452,19 @@ impl Popover {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let quick = quick::build(quick_ids, cx);
+        let popover = cx.weak_entity();
+        let show_section: ShowSection = Rc::new(move |id, window, cx| {
+            popover
+                .update(cx, |popover, cx| {
+                    let index = popover.sections.iter().position(|section| section.id == id);
+                    if let Some(index) = index {
+                        popover.show(index, window, cx);
+                    }
+                    index.is_some()
+                })
+                .unwrap_or(false)
+        });
+        let quick = quick::build(quick_ids, show_section, cx);
         // Clicking outside makes the popover lose key status, which closes it.
         let activation = cx.observe_window_activation(window, |_, window, _| {
             if !window.is_window_active() {

@@ -144,6 +144,81 @@ pub fn quick_width() -> f32 {
     8.0 * tokens::QUICK_CHAR_WIDTH + 14.0 + 2.0 * tokens::QUICK_GAP + 4.0
 }
 
+/// The quick item's width while `timers` exist: the time and two buttons, else the button alone.
+pub fn quick_item_width(timers: usize) -> f32 {
+    match timers {
+        0 => quick_width(),
+        _ => quick_width() + 2.0 * (tokens::QUICK_GAP + tokens::QUICK_TOGGLE_WIDTH),
+    }
+}
+
+/// What the quick group shows for the nearest timer: its time and the buttons beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickGroup {
+    pub id: u32,
+    /// The time left, or "Done".
+    pub text: String,
+    /// The label (when set), the time left and how many other timers run.
+    pub tooltip: String,
+    /// Pause or resume; `None` for a done timer.
+    pub toggle: Option<QuickAction>,
+    /// Cancel, or dismiss for a done timer.
+    pub close: QuickClose,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickClose {
+    Cancel,
+    Dismiss,
+}
+
+/// The group's timer: the nearest running one, else the paused one with the least time left,
+/// else the done one that ended last; `None` without timers.
+pub fn quick_group(timers: &[Timer], now: SystemTime) -> Option<QuickGroup> {
+    let id = match quick_action(timers) {
+        QuickAction::Pause(id) | QuickAction::Resume(id) => id,
+        QuickAction::Start => {
+            timers
+                .iter()
+                .filter_map(|timer| match timer.state {
+                    State::Done { ended_at } => Some((ended_at, timer.id)),
+                    _ => None,
+                })
+                .max()?
+                .1
+        }
+    };
+    let timer = timers.iter().find(|timer| timer.id == id)?;
+    let text = remaining_text(timer, now);
+    let others = timers
+        .iter()
+        .filter(|other| other.id != id && other.is_running())
+        .count();
+    let mut tooltip = match (&timer.label, timer.is_done()) {
+        (Some(label), true) => format!("“{label}” is done"),
+        (None, true) => "Timer done".into(),
+        (Some(label), false) => format!("“{label}”, {text} left"),
+        (None, false) => format!("{text} left"),
+    };
+    match others {
+        0 => {}
+        1 => tooltip.push_str("; 1 other timer running"),
+        others => tooltip.push_str(&format!("; {others} other timers running")),
+    }
+    let (toggle, close) = match timer.state {
+        State::Running { .. } => (Some(QuickAction::Pause(id)), QuickClose::Cancel),
+        State::Paused { .. } => (Some(QuickAction::Resume(id)), QuickClose::Cancel),
+        State::Done { .. } => (None, QuickClose::Dismiss),
+    };
+    Some(QuickGroup {
+        id,
+        text,
+        tooltip,
+        toggle,
+        close,
+    })
+}
+
 /// The section's height: presets, the input (and its hint), then the rows up to
 /// `VISIBLE_ROWS` (more scroll) or the empty text.
 pub fn section_height(rows: usize, hint: bool) -> f32 {
@@ -247,6 +322,85 @@ mod tests {
             (String::new(), "Start a 25:00 timer".into())
         );
         assert!(quick_width() >= 8.0 * tokens::QUICK_CHAR_WIDTH);
+    }
+
+    #[test]
+    fn the_quick_group_follows_the_nearest_timer_through_pause_and_done() {
+        assert_eq!(quick_group(&[], at(0)), None, "no timers, no group");
+        assert_eq!(quick_item_width(0), quick_width(), "the button alone");
+        assert_eq!(
+            quick_item_width(1),
+            quick_width() + 2.0 * (tokens::QUICK_GAP + tokens::QUICK_TOGGLE_WIDTH)
+        );
+        assert_eq!(quick_item_width(5), quick_item_width(1));
+
+        let mut timers = timers();
+        let group = quick_group(&timers.timers, at(0)).unwrap();
+        assert_eq!(
+            (group.id, group.text.as_str(), group.toggle, group.close),
+            (2, "1:00", Some(QuickAction::Pause(2)), QuickClose::Cancel)
+        );
+        assert_eq!(group.tooltip, "1:00 left; 1 other timer running");
+
+        timers.pause(2, at(0)).unwrap();
+        let group = quick_group(&timers.timers, at(0)).unwrap();
+        assert_eq!(group.id, 1, "a running timer comes before a paused one");
+        assert_eq!(
+            group.tooltip, "“tea”, 10:00 left",
+            "the paused one does not run"
+        );
+
+        timers.pause(1, at(0)).unwrap();
+        let group = quick_group(&timers.timers, at(0)).unwrap();
+        assert_eq!(
+            (group.id, group.toggle),
+            (2, Some(QuickAction::Resume(2))),
+            "least time left"
+        );
+
+        timers.resume(2, at(0)).unwrap();
+        timers.refresh(at(60));
+        let group = quick_group(&timers.timers, at(60)).unwrap();
+        assert_eq!(group.id, 1, "a paused timer comes before a done one");
+
+        timers.cancel(1).unwrap();
+        let group = quick_group(&timers.timers, at(60)).unwrap();
+        assert_eq!(
+            (group.id, group.text.as_str(), group.toggle, group.close),
+            (2, "Done", None, QuickClose::Dismiss),
+            "only a done timer left"
+        );
+        assert_eq!(group.tooltip, "Timer done");
+    }
+
+    #[test]
+    fn the_quick_group_picks_the_done_timer_that_ended_last_and_counts_three_others() {
+        let mut timers = Timers::default();
+        timers
+            .start(Duration::from_secs(10), Some("eggs".into()), at(0))
+            .unwrap();
+        timers.start(Duration::from_secs(20), None, at(0)).unwrap();
+        timers.refresh(at(30));
+        let group = quick_group(&timers.timers, at(30)).unwrap();
+        assert_eq!(group.id, 2, "ended at 20 s, after the one at 10 s");
+        for _ in 0..3 {
+            timers
+                .start(Duration::from_secs(600), None, at(30))
+                .unwrap();
+        }
+        timers
+            .start(Duration::from_secs(60), Some("tea".into()), at(30))
+            .unwrap();
+        let group = quick_group(&timers.timers, at(30)).unwrap();
+        assert_eq!(
+            group.tooltip, "“tea”, 1:00 left; 3 other timers running",
+            "done timers are not counted"
+        );
+        let done_with_label = timers.timers.iter().find(|t| t.id == 1).unwrap().clone();
+        assert_eq!(
+            quick_group(&[done_with_label], at(30)).unwrap().tooltip,
+            "“eggs” is done"
+        );
     }
 
     #[test]

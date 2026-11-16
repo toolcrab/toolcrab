@@ -24,7 +24,9 @@ use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
 use toolcrab_core::notice::{Detail, Glance, Glyph, Notice, Notifier};
 use toolcrab_platform::{PointerEvent, PointerWatch, ScreenWatch};
 use toolcrab_ui::sortable::{Sortable, arrange};
-use toolcrab_ui::{CloseSection, Lucide, QuickItem, Section, quick_strip_height, tokens};
+use toolcrab_ui::{
+    CloseSection, Lucide, QuickItem, Section, ShowSection, quick_strip_height, tokens,
+};
 
 use crate::service::board::{Board, Item};
 use crate::service::geometry::{
@@ -71,8 +73,9 @@ pub type OnOpen = Rc<dyn Fn(&mut App)>;
 /// Saves a new order of the shown tabs or quick items (ids in the new order).
 pub type SaveOrder = Rc<dyn Fn(Vec<gpui::SharedString>, &mut App)>;
 
-/// Builds the quick-strip items chosen for the island, for one opening.
-pub type BuildQuick = Rc<dyn Fn(&mut App) -> Vec<QuickItem>>;
+/// Builds the quick-strip items shown in the island, for one opening (or after `reload_quick`);
+/// the `ShowSection` opens one of the island's tabs.
+pub type BuildQuick = Rc<dyn Fn(ShowSection, &mut App) -> Vec<QuickItem>>;
 
 /// Asked for every notice before it may show (the app checks `[island] notify_*` there).
 pub type AllowNotice = Rc<dyn Fn(&Notice, &App) -> bool>;
@@ -169,9 +172,8 @@ impl Island {
         });
     }
 
-    /// Connects the island to the tray popover: `hover_allowed` is asked before hover may open
-    /// it, and `on_open` runs whenever it opens.
-    /// Gives the island its quick strip (items above the tabs); built at every opening.
+    /// Gives the island its quick strip (items above the tabs); built at every opening and by
+    /// `reload_quick`.
     pub fn set_quick_builder(&self, build: BuildQuick, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
@@ -187,6 +189,8 @@ impl Island {
         });
     }
 
+    /// Connects the island to the tray popover: `hover_allowed` is asked before hover may open
+    /// it, and `on_open` runs whenever it opens.
     pub fn set_popover_hooks(&self, hover_allowed: HoverAllowed, on_open: OnOpen, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
@@ -231,6 +235,20 @@ impl Island {
                 let before = view.machine.phase();
                 let effect = view.machine.close();
                 view.after_step(before, effect, window, cx);
+            });
+        });
+    }
+
+    /// Rebuilds the quick strip of an open island (the items it shows changed); the island
+    /// moves to its new size. Does nothing while it is closed.
+    pub fn reload_quick(&self, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, _, cx| {
+            let _ = view.update(cx, |view, cx| {
+                if view.built {
+                    view.make_quick(cx);
+                    cx.notify();
+                }
             });
         });
     }
@@ -735,11 +753,7 @@ impl IslandView {
             });
         });
         self.sections = (self.build_sections)(close, window, cx);
-        self.quick = self
-            .build_quick
-            .clone()
-            .map(|build| build(cx))
-            .unwrap_or_default();
+        self.make_quick(cx);
         self.built = true;
         self.active = self.active.min(self.sections.len().saturating_sub(1));
         let (width, height) = (self.wanted_width(cx), self.wanted_content_height(cx));
@@ -750,6 +764,27 @@ impl IslandView {
         } else {
             self.resize(width, height);
         }
+    }
+
+    /// Builds the quick strip, with a way for its items to open a tab here.
+    fn make_quick(&mut self, cx: &mut Context<Self>) {
+        let entity = cx.entity().downgrade();
+        let show_section: ShowSection = Rc::new(move |id, window, cx| {
+            entity
+                .update(cx, |view, cx| {
+                    let index = view.sections.iter().position(|section| section.id == id);
+                    if let Some(index) = index {
+                        view.show(index, window, cx);
+                    }
+                    index.is_some()
+                })
+                .unwrap_or(false)
+        });
+        self.quick = self
+            .build_quick
+            .clone()
+            .map(|build| build(show_section, cx))
+            .unwrap_or_default();
     }
 
     /// The widest width the shown sections ask for, within the island's bounds.
