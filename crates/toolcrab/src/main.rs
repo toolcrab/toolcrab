@@ -13,6 +13,7 @@ mod popover;
 mod quick;
 mod settings;
 mod settings_window;
+mod tabs;
 mod theme;
 
 use futures::StreamExt;
@@ -50,6 +51,7 @@ fn main() {
             toolcrab_clipboard::ui::init(cx);
             toolcrab_audio::ui::init(cx);
             toolcrab_island::ui::init(cx);
+            toolcrab_ui::sortable::init(cx);
             popover::init(cx);
             settings::init(cx);
             // The socket goes first: it is how a second instance notices the first one, before
@@ -151,10 +153,12 @@ fn start_features(cx: &mut App) {
     model.update(cx, |model, _| model.set_paste_on_select(paste_on_select));
     cx.set_global(ClipboardUi(model));
     let model = AudioModel::new(audio, cx);
-    let sort = audio_settings(cx).sort_mode();
+    let audio_config = audio_settings(cx);
     model.update(cx, |model, cx| {
-        model.set_sort_mode(sort, cx);
+        model.set_sort_mode(audio_config.sort_mode(), cx);
         model.set_on_sort_change(std::rc::Rc::new(save_sort_mode));
+        model.set_manual_order(audio_config.order, cx);
+        model.set_on_order_change(std::rc::Rc::new(save_mixer_order));
     });
     cx.set_global(AudioUi(model));
     let mut registry = Registry::default();
@@ -321,6 +325,17 @@ fn save_sort_mode(mode: SortMode, cx: &mut App) {
     settings::update(cx, |settings| {
         settings.set_key("audio", "sort", mode.as_config())
     });
+}
+
+fn save_mixer_order(order: Vec<String>, cx: &mut App) {
+    settings::update(cx, |settings| settings.set_key("audio", "order", order));
+}
+
+/// Goes back to the automatic mixer order: clears `[audio] order` and re-sorts at once.
+fn reset_mixer_order(cx: &mut App) {
+    save_mixer_order(Vec::new(), cx);
+    let model = cx.global::<AudioUi>().0.clone();
+    model.update(cx, |model, cx| model.set_manual_order(Vec::new(), cx));
 }
 
 /// Sets the sort mode from the settings window: saves it and re-sorts an open mixer.

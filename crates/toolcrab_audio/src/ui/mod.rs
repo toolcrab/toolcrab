@@ -21,6 +21,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use toolcrab_ui::sortable::Sortable;
 use toolcrab_ui::{Lucide, QuickItem, Section, icon_button, tokens};
 
 use crate::service::{AudioApp, MAX_VOLUME};
@@ -58,6 +59,10 @@ actions!(
         ToggleMute,
         /// Set the selected app back to 100 %.
         ResetVolume,
+        /// Move the selected row one place up (the order becomes manual).
+        MoveRowUp,
+        /// Move the selected row one place down (the order becomes manual).
+        MoveRowDown,
     ]
 );
 
@@ -78,6 +83,8 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("m", ToggleMute, context),
         KeyBinding::new("r", ResetVolume, context),
         KeyBinding::new("backspace", ResetVolume, context),
+        KeyBinding::new("alt-shift-up", MoveRowUp, context),
+        KeyBinding::new("alt-shift-down", MoveRowDown, context),
     ]
 }
 
@@ -96,7 +103,14 @@ pub struct AudioModel {
     input_muted: Option<bool>,
     /// Saves a sort mode chosen with the mixer's button (set by the app).
     on_sort_change: Option<OnSortChange>,
+    /// `[audio] order`: the rows as the user put them (empty: automatic).
+    manual_order: Vec<String>,
+    /// Saves a new manual order (set by the app).
+    on_order_change: Option<OnOrderChange>,
 }
+
+/// Called with the list to save after the user reordered the rows.
+pub type OnOrderChange = Rc<dyn Fn(Vec<String>, &mut App)>;
 
 /// Called with the new mode after the mixer's sort button was clicked.
 pub type OnSortChange = Rc<dyn Fn(SortMode, &mut App)>;
@@ -119,6 +133,8 @@ impl AudioModel {
                 icons: HashMap::new(),
                 sort: SortMode::default(),
                 on_sort_change: None,
+                manual_order: Vec::new(),
+                on_order_change: None,
             };
             // Icons load in the background from the start, not when the mixer is first shown.
             model.load_icons(cx);
@@ -147,6 +163,30 @@ impl AudioModel {
     /// Sets the sort mode (from the settings); the mixer re-sorts at once.
     pub fn set_sort_mode(&mut self, mode: SortMode, cx: &mut Context<Self>) {
         self.sort = mode;
+        cx.notify();
+    }
+
+    /// Sets the manual row order (from the config; empty for the automatic order).
+    pub fn set_manual_order(&mut self, order: Vec<String>, cx: &mut Context<Self>) {
+        self.manual_order = order;
+        cx.notify();
+    }
+
+    /// `save` is called with the new list after the user reordered the rows.
+    pub fn set_on_order_change(&mut self, save: OnOrderChange) {
+        self.on_order_change = Some(save);
+    }
+
+    /// The rows were put in `shown` order: keep it as the manual order and save it.
+    fn reorder(&mut self, shown: &[String], cx: &mut Context<Self>) {
+        let saved = logic::saved_order(shown, &self.manual_order);
+        if saved == self.manual_order {
+            return;
+        }
+        self.manual_order = saved.clone();
+        if let Some(save) = self.on_order_change.clone() {
+            save(saved, cx);
+        }
         cx.notify();
     }
 
@@ -417,6 +457,23 @@ impl MixerSection {
         }
     }
 
+    fn move_row_up(&mut self, _: &MoveRowUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selected_row(-1, cx);
+    }
+
+    fn move_row_down(&mut self, _: &MoveRowDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selected_row(1, cx);
+    }
+
+    fn move_selected_row(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(key) = self.selected.clone() else {
+            return;
+        };
+        if let Some(order) = toolcrab_ui::sortable::move_by(&self.order, &key, delta) {
+            self.model.update(cx, |model, cx| model.reorder(&order, cx));
+        }
+    }
+
     fn reset_selected(&mut self, _: &ResetVolume, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(app) = self.selected_app(cx) {
             self.reset(&app, cx);
@@ -481,10 +538,11 @@ impl Render for MixerSection {
             .collect();
         let mode = self.model.read(cx).sort;
         let held = self.dragging.is_some() || self.pressed;
-        self.order = self
+        let automatic = self
             .sorter
             .update(mode, &apps, &audible, Instant::now(), held)
             .to_vec();
+        self.order = logic::with_manual_order(&self.model.read(cx).manual_order, &automatic);
         self.sync_sliders(&apps, window, cx);
 
         let notice = permission_refused(&apps).then(|| render_notice(cx));
@@ -499,11 +557,24 @@ impl Render for MixerSection {
                 .child(EMPTY_TEXT)
                 .into_any_element()
         } else {
+            let model = self.model.clone();
+            let rows_order = Sortable::new(
+                "mixer-rows",
+                self.order
+                    .iter()
+                    .map(|key| SharedString::from(key.clone()))
+                    .collect(),
+                gpui::Axis::Vertical,
+                Rc::new(move |order, _, cx| {
+                    let order: Vec<String> = order.iter().map(|key| key.to_string()).collect();
+                    model.update(cx, |model, cx| model.reorder(&order, cx));
+                }),
+            );
             let rows: Vec<_> = self
                 .order
                 .iter()
                 .filter_map(|key| apps.iter().find(|app| row_key(app) == *key))
-                .map(|app| self.render_row(app, cx))
+                .map(|app| self.render_row(app, &rows_order, cx))
                 .collect();
             div()
                 .id("mixer-rows")
@@ -529,6 +600,8 @@ impl Render for MixerSection {
             .on_action(cx.listener(Self::volume_up_fine))
             .on_action(cx.listener(Self::toggle_mute_selected))
             .on_action(cx.listener(Self::reset_selected))
+            .on_action(cx.listener(Self::move_row_up))
+            .on_action(cx.listener(Self::move_row_down))
             .size_full()
             .gap(px(tokens::GAP))
             .child(self.render_header(cx))
@@ -703,7 +776,12 @@ fn render_notice(cx: &App) -> impl IntoElement + use<> {
 }
 
 impl MixerSection {
-    fn render_row(&self, app: &AudioApp, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_row(
+        &self,
+        app: &AudioApp,
+        order: &Sortable,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let key = row_key(app);
         let selected = self.selected.as_deref() == Some(key.as_str());
@@ -857,12 +935,25 @@ impl MixerSection {
                     cx.notify();
                 });
             })
-            .child(icon)
-            .child(name)
+            .relative()
+            .child(
+                order.handle(
+                    &SharedString::from(key.clone()),
+                    app.name.clone(),
+                    h_flex()
+                        .id(SharedString::from(format!("handle-{key}")))
+                        .flex_none()
+                        .gap_1()
+                        .items_center()
+                        .child(icon)
+                        .child(name),
+                ),
+            )
             .child(slider)
             .child(percent)
             .child(reset)
             .child(mute)
+            .children(order.drop_zones(&SharedString::from(key.clone()), cx))
     }
 }
 

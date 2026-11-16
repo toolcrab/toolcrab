@@ -321,6 +321,17 @@ fn audio_page() -> SettingPage {
             crate::set_sort_mode(mode, cx);
         },
     );
+    let order_field = SettingField::render(|_, _, cx| {
+        let manual = !crate::audio_settings(cx).order.is_empty();
+        Button::new("reset-mixer-order")
+            .label("Reset to automatic order")
+            .small()
+            .disabled(!manual)
+            .on_click(|_, window, cx| {
+                crate::reset_mixer_order(cx);
+                window.refresh();
+            })
+    });
     SettingPage::new("Audio").group(
         SettingGroup::new()
             .item(
@@ -329,6 +340,10 @@ fn audio_page() -> SettingPage {
                  the top, then apps with a changed volume.",
                 ),
             )
+            .item(SettingItem::new("Row order", order_field).description(
+                "Drag an app by its icon or name (or press ⌥⇧↑ / ⌥⇧↓) to set your own order; \
+                 apps you have not placed follow it in the automatic order.",
+            ))
             .item(SettingItem::new("Saved volumes", reset_field).description(
                 "Volumes you changed are remembered per app. Turn on Per-app audio in \
                      Modules to reset them.",

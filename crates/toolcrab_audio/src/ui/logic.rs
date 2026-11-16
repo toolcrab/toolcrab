@@ -43,6 +43,48 @@ pub fn row_key(app: &AudioApp) -> String {
     }
 }
 
+/// The rows in the user's order: the keys of `manual` that are shown now, in that order, then
+/// the other shown rows in their `automatic` order. An empty `manual` keeps `automatic`.
+pub fn with_manual_order(manual: &[String], automatic: &[String]) -> Vec<String> {
+    let mut order: Vec<String> =
+        manual
+            .iter()
+            .filter(|key| automatic.contains(key))
+            .fold(Vec::new(), |mut order, key| {
+                if !order.contains(key) {
+                    order.push(key.clone());
+                }
+                order
+            });
+    order.extend(
+        automatic
+            .iter()
+            .filter(|key| !order.contains(key))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    order
+}
+
+/// The list to save after the shown rows were put in `shown` order: those rows (without
+/// rows that have no bundle id), then the saved keys of apps not shown now, so an app that
+/// comes back keeps its place.
+pub fn saved_order(shown: &[String], previous: &[String]) -> Vec<String> {
+    let mut saved: Vec<String> = shown
+        .iter()
+        .filter(|key| !key.starts_with("pid:"))
+        .cloned()
+        .collect();
+    saved.extend(
+        previous
+            .iter()
+            .filter(|key| !shown.contains(key))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    saved
+}
+
 /// Only regular apps get a row; daemons and helpers without an owning app do not.
 pub fn is_listed(app: &AudioApp) -> bool {
     app.has_owner
@@ -323,6 +365,42 @@ pub fn mixer_height(rows: usize, notice: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn list(keys: &[&str]) -> Vec<String> {
+        keys.iter().map(|key| key.to_string()).collect()
+    }
+
+    #[test]
+    fn the_manual_order_wins_and_new_apps_follow_in_the_automatic_order() {
+        let automatic = list(&["music", "browser", "chat"]);
+        assert_eq!(
+            with_manual_order(&[], &automatic),
+            automatic,
+            "no manual order yet"
+        );
+        assert_eq!(
+            with_manual_order(&list(&["chat", "music"]), &automatic),
+            list(&["chat", "music", "browser"])
+        );
+        assert_eq!(
+            with_manual_order(&list(&["gone", "browser", "browser"]), &automatic),
+            list(&["browser", "music", "chat"]),
+            "vanished and repeated keys do not show"
+        );
+        assert!(with_manual_order(&list(&["a"]), &[]).is_empty());
+    }
+
+    #[test]
+    fn the_saved_order_keeps_vanished_apps_and_skips_rows_without_a_bundle_id() {
+        assert_eq!(
+            saved_order(
+                &list(&["chat", "pid:42", "music"]),
+                &list(&["gone", "music"])
+            ),
+            list(&["chat", "music", "gone"])
+        );
+        assert!(saved_order(&[], &[]).is_empty());
+    }
 
     fn app(name: &str, bundle_id: Option<&str>) -> AudioApp {
         AudioApp {

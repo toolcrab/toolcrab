@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use gpui::App;
 use toolcrab_core::choice::{chosen, toggled};
+
 use toolcrab_ui::{QuickItem, tokens};
 
 use crate::{AudioUi, AwakeUi, Features, settings};
@@ -84,6 +85,20 @@ pub fn set_chosen(place: Place, id: &str, on: bool, cx: &mut App) {
     });
     if place == Place::Island {
         crate::island::reload(cx);
+    }
+}
+
+/// Saves the order after a drag of the shown items `shown` at `place` (nothing is written
+/// when nothing changed). Chosen but hidden ids (their feature is off) keep their places.
+pub fn set_order(place: Place, shown: &[gpui::SharedString], cx: &mut App) {
+    let current: Vec<String> =
+        configured(place, cx).unwrap_or_else(|| DEFAULT.iter().map(|id| id.to_string()).collect());
+    let shown: Vec<String> = shown.iter().map(|id| id.to_string()).collect();
+    let list = toolcrab_ui::sortable::merge_subset(&current, &shown);
+    if list != current {
+        settings::update(cx, |settings| {
+            settings.set_key(place.section(), "quick", list)
+        });
     }
 }
 

@@ -99,6 +99,11 @@ pub fn sync(cx: &mut App) {
                         cx,
                     );
                     island.set_show_activities(settings.show_activities, cx);
+                    island.set_order_savers(
+                        Rc::new(|order, cx| crate::tabs::save_order(&order, cx)),
+                        Rc::new(|order, cx| quick::set_order(quick::Place::Island, &order, cx)),
+                        cx,
+                    );
                     if let Some(notices) = cx.try_global::<Notices>() {
                         let notifier = notices.0.clone();
                         island.connect_notices(

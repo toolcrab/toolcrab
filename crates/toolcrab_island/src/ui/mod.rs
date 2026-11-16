@@ -23,6 +23,7 @@ use gpui::{
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
 use toolcrab_core::notice::{Detail, Glance, Glyph, Notice, Notifier};
 use toolcrab_platform::{PointerEvent, PointerWatch, ScreenWatch};
+use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{CloseSection, Lucide, QuickItem, Section, quick_strip_height, tokens};
 
 use crate::service::board::{Board, Item};
@@ -66,6 +67,9 @@ pub type HoverAllowed = Rc<dyn Fn(&App) -> bool>;
 
 /// Called when the island opens (the app closes its tray popover then).
 pub type OnOpen = Rc<dyn Fn(&mut App)>;
+
+/// Saves a new order of the shown tabs or quick items (ids in the new order).
+pub type SaveOrder = Rc<dyn Fn(Vec<gpui::SharedString>, &mut App)>;
 
 /// Builds the quick-strip items chosen for the island, for one opening.
 pub type BuildQuick = Rc<dyn Fn(&mut App) -> Vec<QuickItem>>;
@@ -172,6 +176,14 @@ impl Island {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
             let _ = view.update(cx, |view, _| view.build_quick = Some(build));
+        });
+    }
+
+    /// Where a dragged tab order and quick-strip order are saved.
+    pub fn set_order_savers(&self, tabs: SaveOrder, quick: SaveOrder, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, _, cx| {
+            let _ = view.update(cx, |view, _| view.save_orders = Some((tabs, quick)));
         });
     }
 
@@ -314,6 +326,8 @@ pub struct IslandView {
     hover_allowed: Option<HoverAllowed>,
     on_open: Option<OnOpen>,
     build_quick: Option<BuildQuick>,
+    /// Save the tab order and the quick-strip order after a drag.
+    save_orders: Option<(SaveOrder, SaveOrder)>,
     /// The quick strip of this opening (empty: no strip).
     quick: Vec<QuickItem>,
     /// This opening's content exists (sections, or the empty state when none are chosen).
@@ -392,6 +406,7 @@ impl IslandView {
             hover_allowed: None,
             on_open: None,
             build_quick: None,
+            save_orders: None,
             quick: Vec::new(),
             built: false,
             dumped: None,
@@ -564,7 +579,7 @@ impl IslandView {
                 });
             })
         });
-        self.update_click_through(window);
+        self.update_click_through(window, cx);
         cx.notify();
     }
 
@@ -613,7 +628,8 @@ impl IslandView {
             .as_ref()
             .is_none_or(|allowed| allowed(cx));
         self.machine.set_hover_blocked(!allowed);
-        let inside = self.zone().contains(local.0, local.1);
+        // A drag that leaves the shape must neither close the island nor lose its release.
+        let inside = self.zone().contains(local.0, local.1) || cx.has_active_drag();
         let event = match event {
             PointerEvent::Moved(..) => Event::Pointer(inside),
             PointerEvent::Down(..) if inside => Event::Click,
@@ -628,10 +644,12 @@ impl IslandView {
     }
 
     /// The window takes clicks only while the pointer is on the island's zone.
-    fn update_click_through(&mut self, window: &mut Window) {
-        let inside = self
-            .pointer_at
-            .is_some_and(|(x, y)| self.zone().contains(x, y));
+    /// While a drag runs the window keeps the mouse, so the release (anywhere) ends the drag.
+    fn update_click_through(&mut self, window: &mut Window, cx: &App) {
+        let inside = cx.has_active_drag()
+            || self
+                .pointer_at
+                .is_some_and(|(x, y)| self.zone().contains(x, y));
         self.set_ignores_mouse(!inside, window);
     }
 
@@ -702,7 +720,7 @@ impl IslandView {
         }
         self.retarget(phase);
         self.schedule_deadline(cx);
-        self.update_click_through(window);
+        self.update_click_through(window, cx);
         cx.notify();
     }
 
@@ -852,7 +870,23 @@ impl IslandView {
 
     /// The tab strip and the shown section, or the empty state.
     fn render_content(&self, cx: &Context<Self>) -> gpui::AnyElement {
-        let quick = toolcrab_ui::quick_strip(&self.quick);
+        let entity = cx.entity();
+        let quick_order = Sortable::new(
+            "island-quick",
+            toolcrab_ui::quick_ids(&self.quick),
+            gpui::Axis::Horizontal,
+            Rc::new(move |order, _, cx| {
+                entity.update(cx, |view, cx| {
+                    let quick = std::mem::take(&mut view.quick);
+                    view.quick = arrange(quick, &order, |item| item.id);
+                    if let Some((_, save)) = view.save_orders.clone() {
+                        save(order, cx);
+                    }
+                    cx.notify();
+                });
+            }),
+        );
+        let quick = toolcrab_ui::quick_strip(&self.quick, Some(&quick_order), cx);
         let Some(section) = self.sections.get(self.active) else {
             let open_settings = self.open_settings.clone();
             return v_flex()
@@ -878,6 +912,26 @@ impl IslandView {
                 .into_any_element();
         };
         let entity = cx.entity();
+        let reorder_entity = cx.entity();
+        let tab_order = Sortable::new(
+            "tabs",
+            toolcrab_ui::section_ids(&self.sections),
+            gpui::Axis::Horizontal,
+            Rc::new(move |order, _, cx| {
+                reorder_entity.update(cx, |view, cx| {
+                    let active = view.sections.get(view.active).map(|section| section.id);
+                    let sections = std::mem::take(&mut view.sections);
+                    view.sections = arrange(sections, &order, |section| section.id);
+                    view.active = active
+                        .and_then(|id| view.sections.iter().position(|section| section.id == id))
+                        .unwrap_or(0);
+                    if let Some((save, _)) = view.save_orders.clone() {
+                        save(order, cx);
+                    }
+                    cx.notify();
+                });
+            }),
+        );
         let tabs = (self.sections.len() > 1).then(|| {
             toolcrab_ui::tab_strip(
                 &self.sections,
@@ -885,6 +939,8 @@ impl IslandView {
                 Rc::new(move |index, window, cx| {
                     entity.update(cx, |view, cx| view.show(index, window, cx));
                 }),
+                &tab_order,
+                cx,
             )
         });
         v_flex()

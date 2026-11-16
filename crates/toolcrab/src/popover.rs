@@ -17,6 +17,7 @@ use gpui_component::{ActiveTheme, IconName, Root, Sizable, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
 use toolcrab_clipboard::ui::section_height;
 use toolcrab_platform::ScreenRect;
+use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{CloseSection, Presentation, QuickItem, Section, quick_strip_height, tokens};
 
 use crate::settings_window::SettingsPage;
@@ -28,7 +29,7 @@ const CONTENT_WIDTH: f32 = WIDTH - 2.0 * tokens::PANEL_PADDING;
 /// Footer: top border, gap above the buttons, buttons.
 const FOOTER_HEIGHT: f32 = 1.0 + tokens::GAP + tokens::FOOTER_BUTTON_HEIGHT;
 /// The sections in tab order, by feature id. A section shows while its feature runs.
-const SECTION_IDS: [&str; 4] = ["clipboard", "audio", "color", "monitor"];
+pub(crate) const SECTION_IDS: [&str; 4] = ["clipboard", "audio", "color", "monitor"];
 /// Every section with its title, for the island's settings page.
 pub const SECTIONS: [(&str, &str); 4] = [
     ("clipboard", "Clipboard history"),
@@ -254,10 +255,10 @@ fn visible_screen_height(cx: &App) -> f32 {
     })
 }
 
-/// The ids of the sections whose features run, in tab order.
+/// The ids of the sections whose features run, in the shared tab order.
 pub(crate) fn running_section_ids(cx: &App) -> Vec<&'static str> {
     let features = &cx.global::<Features>().0;
-    SECTION_IDS
+    crate::tabs::order(cx)
         .into_iter()
         .filter(|id| features.is_running(id))
         .collect()
@@ -322,6 +323,7 @@ pub(crate) fn build_sections(
                 toolcrab_monitor::ui::section(
                     model,
                     Rc::new(crate::monitor::set_wide),
+                    Rc::new(crate::monitor::set_order),
                     expected,
                     window,
                     cx,
@@ -490,11 +492,51 @@ impl Popover {
 
     fn render_tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let entity = cx.entity();
+        let reorder = cx.entity();
+        let order = Sortable::new(
+            "tabs",
+            toolcrab_ui::section_ids(&self.sections),
+            gpui::Axis::Horizontal,
+            Rc::new(move |order, _, cx| {
+                reorder.update(cx, |popover, cx| {
+                    let active = popover
+                        .sections
+                        .get(popover.active)
+                        .map(|section| section.id);
+                    let sections = std::mem::take(&mut popover.sections);
+                    popover.sections = arrange(sections, &order, |section| section.id);
+                    popover.active = active
+                        .and_then(|id| popover.sections.iter().position(|s| s.id == id))
+                        .unwrap_or(0);
+                    cx.notify();
+                });
+                crate::tabs::save_order(&order, cx);
+            }),
+        );
         toolcrab_ui::tab_strip(
             &self.sections,
             self.active,
             Rc::new(move |index, window, cx| {
                 entity.update(cx, |popover, cx| popover.show(index, window, cx));
+            }),
+            &order,
+            cx,
+        )
+    }
+
+    fn quick_order(&self, cx: &Context<Self>) -> Sortable {
+        let entity = cx.entity();
+        Sortable::new(
+            "popover-quick",
+            toolcrab_ui::quick_ids(&self.quick),
+            gpui::Axis::Horizontal,
+            Rc::new(move |order, _, cx| {
+                entity.update(cx, |popover, cx| {
+                    let quick = std::mem::take(&mut popover.quick);
+                    popover.quick = arrange(quick, &order, |item| item.id);
+                    cx.notify();
+                });
+                crate::quick::set_order(crate::quick::Place::Popover, &order, cx);
             }),
         )
     }
@@ -544,7 +586,11 @@ impl Render for Popover {
             .gap(px(tokens::GAP))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .children(toolcrab_ui::quick_strip(&self.quick))
+            .children(toolcrab_ui::quick_strip(
+                &self.quick,
+                Some(&self.quick_order(cx)),
+                cx,
+            ))
             .children(tabs)
             .child(div().flex_1().min_h_0().child(body))
             .child(

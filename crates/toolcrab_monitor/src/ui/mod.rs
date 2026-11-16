@@ -11,10 +11,11 @@ use std::rc::Rc;
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyView, App, Bounds, Context, Entity, Hsla, SharedString, Subscription, Window, canvas, div,
-    fill, point, px, relative, size,
+    AnyView, App, Axis, Bounds, Context, Entity, FocusHandle, Hsla, SharedString, Subscription,
+    Window, canvas, div, fill, point, px, relative, size,
 };
 use gpui_component::{ActiveTheme, h_flex, v_flex};
+use toolcrab_ui::sortable::Sortable;
 use toolcrab_ui::{Lucide, QuickItem, Section, tokens};
 
 use crate::MonitorHandle;
@@ -97,6 +98,9 @@ fn tone_color(tone: Tone, cx: &App) -> Option<Hsla> {
 /// Saves a card's width: `full` true for full width, false for half.
 pub type ToggleWide = Rc<dyn Fn(CardId, bool, &mut App)>;
 
+/// Saves a new card order.
+pub type ReorderCards = Rc<dyn Fn(Vec<CardId>, &mut App)>;
+
 /// The island's width for the monitor: wide enough for two columns.
 pub const ISLAND_WIDTH: f32 = 600.0;
 
@@ -104,11 +108,13 @@ pub const ISLAND_WIDTH: f32 = 600.0;
 pub fn section(
     model: Entity<MonitorModel>,
     toggle_wide: ToggleWide,
+    reorder: ReorderCards,
     expected_width: f32,
     window: &mut Window,
     cx: &mut App,
 ) -> Section {
-    let view = cx.new(|cx| MonitorSection::new(model, toggle_wide, expected_width, window, cx));
+    let view =
+        cx.new(|cx| MonitorSection::new(model, toggle_wide, reorder, expected_width, window, cx));
     let height_view = view.clone();
     Section {
         id: crate::ID,
@@ -127,6 +133,9 @@ pub fn section(
 pub struct MonitorSection {
     model: Entity<MonitorModel>,
     toggle_wide: ToggleWide,
+    reorder: ReorderCards,
+    /// One per card (in `CardId::ALL` order), so ⌥⇧ + arrows can move a focused card.
+    focus: Vec<FocusHandle>,
     /// The section's width at the last paint.
     width: Rc<Cell<f32>>,
     _model: Subscription,
@@ -136,6 +145,7 @@ impl MonitorSection {
     fn new(
         model: Entity<MonitorModel>,
         toggle_wide: ToggleWide,
+        reorder: ReorderCards,
         expected_width: f32,
         _: &mut Window,
         cx: &mut Context<Self>,
@@ -144,6 +154,11 @@ impl MonitorSection {
             _model: cx.observe(&model, |_, _, cx| cx.notify()),
             model,
             toggle_wide,
+            reorder,
+            focus: CardId::ALL
+                .iter()
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
             width: Rc::new(Cell::new(expected_width)),
         }
     }
@@ -339,20 +354,56 @@ impl Render for MonitorSection {
         let show_models = shared.shows_models();
         let rows = layout_rows(shared, self.width.get());
         let two_columns = columns(self.width.get()) == 2;
-        let card_of = |id: CardId| card(id, &snapshot, show_models);
+        let reorder = self.reorder.clone();
+        let order = Sortable::new(
+            "monitor-cards",
+            shared
+                .layout()
+                .0
+                .iter()
+                .map(|id| SharedString::from(id.name()))
+                .collect(),
+            if two_columns {
+                Axis::Horizontal
+            } else {
+                Axis::Vertical
+            },
+            Rc::new(move |order, _, cx| {
+                reorder(
+                    order
+                        .iter()
+                        .filter_map(|name| CardId::from_name(name))
+                        .collect(),
+                    cx,
+                )
+            }),
+        );
+        let item = |id: CardId| {
+            let focus = CardId::ALL
+                .iter()
+                .position(|card| *card == id)
+                .and_then(|index| self.focus.get(index));
+            let card = card(id, &snapshot, show_models);
+            let title = card.title;
+            order.item_styled(
+                id.name(),
+                title,
+                focus,
+                self.render_card(card, two_columns, cx),
+                |item| item.flex_1().min_w_0().flex(),
+                cx,
+            )
+        };
         let rows: Vec<gpui::AnyElement> = rows
             .into_iter()
             .map(|row| match row {
-                Row::Full(id) => h_flex()
-                    .w_full()
-                    .child(self.render_card(card_of(id), two_columns, cx))
-                    .into_any_element(),
+                Row::Full(id) => h_flex().w_full().child(item(id)).into_any_element(),
                 Row::Pair(left, right) => h_flex()
                     .w_full()
                     .items_stretch()
                     .gap(px(CARD_GAP))
-                    .child(self.render_card(card_of(left), two_columns, cx))
-                    .child(self.render_card(card_of(right), two_columns, cx))
+                    .child(item(left))
+                    .child(item(right))
                     .into_any_element(),
             })
             .collect();

@@ -1,6 +1,8 @@
 //! UI pieces shared by the app and the feature crates: design tokens (sizes only; colours come
 //! from gpui-component's theme), an icon button with a tooltip, the app's extra icons, and the
-//! description of a popover section.
+//! description of a popover section, and reorder by drag (`sortable`).
+
+pub mod sortable;
 
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -188,7 +190,12 @@ pub fn quick_strip_height(widths: &[f32], available: f32) -> f32 {
 }
 
 /// The strip itself (items wrap to further rows); `None` without items, so no empty row.
-pub fn quick_strip(items: &[QuickItem]) -> Option<gpui::Div> {
+/// `sortable` lets the user drag the items into another order.
+pub fn quick_strip(
+    items: &[QuickItem],
+    sortable: Option<&sortable::Sortable>,
+    cx: &App,
+) -> Option<gpui::Div> {
     if items.is_empty() {
         return None;
     }
@@ -198,13 +205,33 @@ pub fn quick_strip(items: &[QuickItem]) -> Option<gpui::Div> {
             .flex_none()
             .gap(px(tokens::QUICK_GAP))
             .children(items.iter().map(|item| {
-                gpui::div()
+                let element = gpui::div()
                     .h(px(tokens::QUICK_ITEM_HEIGHT))
                     .w(px(item.width))
                     .flex_none()
-                    .child(item.view.clone())
+                    .child(item.view.clone());
+                match sortable {
+                    Some(sortable) => sortable.item(item.id, item.title, None, element, cx),
+                    None => element.into_any_element(),
+                }
             })),
     )
+}
+
+/// The ids of quick items, for a `Sortable`.
+pub fn quick_ids(items: &[QuickItem]) -> Vec<SharedString> {
+    items
+        .iter()
+        .map(|item| SharedString::from(item.id))
+        .collect()
+}
+
+/// The ids of sections, for a `Sortable`.
+pub fn section_ids(sections: &[Section]) -> Vec<SharedString> {
+    sections
+        .iter()
+        .map(|section| SharedString::from(section.id))
+        .collect()
 }
 
 /// A toggle button for the quick strip: highlighted while `active`, red when `danger` (a
@@ -243,11 +270,14 @@ pub fn quick_indicator(icon: impl Into<Icon>, text: impl Into<SharedString>) -> 
 pub type SelectTab = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// The row of icon tabs over the sections, `active` highlighted; each tooltip names the
-/// section and the key that steps to the next one.
+/// section and the keys that step to the next one and move the focused tab. The tabs can be
+/// dragged (or moved with ⌥⇧← / ⌥⇧→) into another order with `sortable`.
 pub fn tab_strip(
     sections: &[Section],
     active: usize,
     on_select: SelectTab,
+    sortable: &sortable::Sortable,
+    cx: &App,
 ) -> impl IntoElement + use<> {
     h_flex()
         .h(px(tokens::TAB_BUTTON))
@@ -255,14 +285,16 @@ pub fn tab_strip(
         .gap_1()
         .children(sections.iter().enumerate().map(|(index, section)| {
             let on_select = on_select.clone();
-            Button::new(("section-tab", index))
+            let tab = Button::new(SharedString::from(format!("section-tab-{}", section.id)))
                 .icon(section.icon.clone())
                 .ghost()
                 .small()
                 .size(px(tokens::TAB_BUTTON))
+                .tab_stop(true)
                 .selected(index == active)
-                .tooltip(format!("{} (⌃⇥ next)", section.title))
-                .on_click(move |_, window, cx| on_select(index, window, cx))
+                .tooltip(format!("{} (⌃⇥ next, ⌥⇧← / ⌥⇧→ move)", section.title))
+                .on_click(move |_, window, cx| on_select(index, window, cx));
+            sortable.item(section.id, section.title, None, tab, cx)
         }))
 }
 

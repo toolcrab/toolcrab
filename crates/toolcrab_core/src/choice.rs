@@ -24,6 +24,27 @@ pub fn chosen<'a>(
     shown
 }
 
+/// Every id of `builtin` in the configured order: configured ids that are built in, each once,
+/// then the built-in ones the list does not name, in their built-in order.
+pub fn ordered<'a>(configured: Option<&[String]>, builtin: &[&'a str]) -> Vec<&'a str> {
+    let mut order: Vec<&'a str> = Vec::new();
+    for id in configured.into_iter().flatten() {
+        if let Some(found) = builtin.iter().find(|builtin| **builtin == id.as_str())
+            && !order.contains(found)
+        {
+            order.push(found);
+        }
+    }
+    order.extend(
+        builtin
+            .iter()
+            .filter(|id| !order.contains(id))
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+    order
+}
+
 /// The configured list after turning `id` on (appended) or off (removed), starting from
 /// `default` when the key is absent; other ids, unknown ones too, stay.
 pub fn toggled(configured: Option<&[String]>, default: &[&str], id: &str, on: bool) -> Vec<String> {
@@ -87,5 +108,18 @@ mod tests {
         );
         assert_eq!(toggled(Some(&configured), ALL, "a", false), ids(&["x"]));
         assert_eq!(toggled(Some(&[]), ALL, "b", false), Vec::<String>::new());
+    }
+
+    #[test]
+    fn ordered_keeps_the_configured_order_and_appends_the_rest() {
+        let builtin = ["clipboard", "audio", "color", "monitor"];
+        assert_eq!(ordered(None, &builtin), builtin);
+        assert_eq!(ordered(Some(&[]), &builtin), builtin);
+        assert_eq!(
+            ordered(Some(&ids(&["monitor", "x", "audio", "monitor"])), &builtin),
+            ["monitor", "audio", "clipboard", "color"],
+            "unknown and repeated ids dropped, missing appended"
+        );
+        assert_eq!(ordered(Some(&ids(&["a"])), &[]), Vec::<&str>::new());
     }
 }

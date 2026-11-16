@@ -26,7 +26,8 @@ pub struct IslandSettings {
     pub close_on_leave: bool,
     /// Milliseconds; kept between 200 and 5000 (see `close_delay`).
     pub close_delay_ms: i64,
-    /// The section ids the island shows, in tab order; `None` (key absent) = `DEFAULT_SECTIONS`.
+    /// The section ids the island shows (which ones; the order is the shared tab order);
+    /// `None` (key absent) = `DEFAULT_SECTIONS`.
     pub sections: Option<Vec<String>>,
     /// The closed island shows "Copied" when another app copies something.
     pub notify_copy: bool,
@@ -61,23 +62,17 @@ impl IslandSettings {
 /// What the island shows when `[island] sections` is absent.
 pub const DEFAULT_SECTIONS: &[&str] = &["audio"];
 
-/// The sections the island shows, in order: the configured ids (or `DEFAULT_SECTIONS` when the
-/// key is absent) that are `available` (their feature runs), each once. Unknown ids are skipped
-/// here and stay in the config. The list is the one place that decides what the island shows.
+/// The sections the island shows: those of `available` (the running sections, in the shared
+/// tab order) that `[island] sections` names (or `DEFAULT_SECTIONS` when the key is absent),
+/// in the order of `available`. Unknown ids are skipped here and stay in the config.
 pub fn shown_sections<'a>(configured: Option<&[String]>, available: &[&'a str]) -> Vec<&'a str> {
     let default: Vec<String> = DEFAULT_SECTIONS.iter().map(|id| id.to_string()).collect();
-    let wanted = configured.unwrap_or(&default);
-    let mut shown: Vec<&'a str> = Vec::new();
-    for id in wanted {
-        if let Some(available) = available
-            .iter()
-            .find(|available| **available == id.as_str())
-            && !shown.contains(available)
-        {
-            shown.push(available);
-        }
-    }
-    shown
+    let chosen = configured.unwrap_or(&default);
+    available
+        .iter()
+        .filter(|id| chosen.iter().any(|chosen| chosen == **id))
+        .copied()
+        .collect()
 }
 
 /// The configured list after turning section `id` on (appended at the end) or off (removed).
@@ -233,14 +228,20 @@ mod tests {
     const RUNNING: &[&str] = &["clipboard", "audio"];
 
     #[test]
-    fn shown_sections_follow_the_configured_order() {
+    fn shown_sections_follow_the_shared_tab_order_not_the_configured_one() {
         assert_eq!(
             shown_sections(Some(&ids(&["audio", "clipboard"])), RUNNING),
-            ["audio", "clipboard"]
+            ["clipboard", "audio"]
         );
         assert_eq!(
-            shown_sections(Some(&ids(&["clipboard", "audio"])), RUNNING),
-            ["clipboard", "audio"]
+            shown_sections(Some(&ids(&["clipboard", "audio"])), &["audio", "clipboard"]),
+            ["audio", "clipboard"],
+            "the tab order decides"
+        );
+        assert_eq!(
+            shown_sections(Some(&ids(&["audio"])), &["monitor", "audio", "clipboard"]),
+            ["audio"],
+            "only the chosen ones"
         );
     }
 
@@ -258,10 +259,10 @@ mod tests {
     }
 
     #[test]
-    fn duplicates_show_once_at_their_first_place() {
+    fn duplicates_in_the_config_show_once() {
         assert_eq!(
             shown_sections(Some(&ids(&["audio", "clipboard", "audio"])), RUNNING),
-            ["audio", "clipboard"]
+            ["clipboard", "audio"]
         );
     }
 

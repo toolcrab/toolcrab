@@ -48,6 +48,9 @@ impl SortMode {
 pub struct AudioSettings {
     /// `"fixed"` or `"active_first"`; see `sort_mode`.
     pub sort: String,
+    /// The mixer rows in the order the user dragged them (row keys: bundle ids). Empty: the
+    /// automatic order. Apps not in the list follow it in the automatic order.
+    pub order: Vec<String>,
 }
 
 impl AudioSettings {

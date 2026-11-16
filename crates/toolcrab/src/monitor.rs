@@ -50,6 +50,18 @@ pub fn set_wide(card: CardId, full: bool, cx: &mut App) {
     apply(cx);
 }
 
+/// Saves the card order `[monitor] cards` after a drag (nothing when it did not change).
+pub fn set_order(order: Vec<CardId>, cx: &mut App) {
+    let current =
+        toolcrab_monitor::service::layout::card_order(monitor_settings(cx).cards.as_deref());
+    if order == current {
+        return;
+    }
+    let list: Vec<String> = order.iter().map(|card| card.name().to_string()).collect();
+    settings::update(cx, |settings| settings.set_key(ID, "cards", list));
+    apply(cx);
+}
+
 /// Saves `[monitor] models` and applies it.
 pub fn set_models(on: bool, cx: &mut App) {
     settings::update(cx, |settings| settings.set_key(ID, "models", on));
