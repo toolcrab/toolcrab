@@ -1,4 +1,4 @@
-//! Local IPC between the running app and its CLI (and later the MCP wrapper): JSON lines
+//! Local IPC between the running app and its CLI and MCP wrapper: JSON lines
 //! over a Unix socket. See `protocol` for the format.
 
 mod client;
