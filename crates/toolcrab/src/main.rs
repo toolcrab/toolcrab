@@ -11,6 +11,7 @@ mod media;
 mod monitor;
 mod poll;
 mod popover;
+mod processes;
 mod quick;
 mod settings;
 mod settings_window;
@@ -86,6 +87,7 @@ struct AppFeatures {
     awake: toolcrab_awake::AwakeHandle,
     color: toolcrab_color::ColorHandle,
     monitor: toolcrab_monitor::MonitorHandle,
+    processes: toolcrab_processes::ProcessesHandle,
     timer: toolcrab_timer::TimerHandle,
     /// Where the features post closed-island notices and activities.
     notifier: toolcrab_core::notice::Notifier,
@@ -98,10 +100,12 @@ fn all_features() -> AppFeatures {
     let awake = toolcrab_awake::AwakeFeature::default().with_notifier(notifier.clone());
     let color = toolcrab_color::ColorFeature::default().with_notifier(notifier.clone());
     let monitor = toolcrab_monitor::MonitorFeature::default();
+    let processes = toolcrab_processes::ProcessesFeature::default();
     let timer = toolcrab_timer::TimerFeature::default().with_notifier(notifier.clone());
     AppFeatures {
         timer: timer.timer_handle(),
         monitor: monitor.monitor_handle(),
+        processes: processes.processes_handle(),
         color: color.color_handle(),
         notifier: notifier.clone(),
         clipboard: clipboard.clipboard_handle(),
@@ -114,6 +118,7 @@ fn all_features() -> AppFeatures {
             Box::new(awake),
             Box::new(color),
             Box::new(monitor),
+            Box::new(processes),
             Box::new(timer),
             Box::new(media::MediaFeature::default()),
         ],
@@ -144,6 +149,7 @@ fn start_features(cx: &mut App) {
         awake,
         color,
         monitor,
+        processes,
         timer,
         notifier,
     } = all_features();
@@ -153,6 +159,9 @@ fn start_features(cx: &mut App) {
     let model = toolcrab_monitor::ui::MonitorModel::new(monitor, cx);
     cx.set_global(monitor::MonitorUi(model));
     monitor::apply(cx);
+    let model = toolcrab_processes::ui::ProcessesModel::new(processes, cx);
+    cx.set_global(processes::ProcessesUi(model));
+    processes::apply(cx);
     cx.set_global(island::Notices(notifier));
     let model = toolcrab_color::ui::ColorModel::new(color, cx);
     cx.set_global(color::ColorUi(model));

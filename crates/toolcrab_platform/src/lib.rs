@@ -640,6 +640,100 @@ pub fn owning_app(pid: i32) -> Option<AppInfo> {
     }
 }
 
+/// One process as the kernel reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessSample {
+    pub pid: i32,
+    pub ppid: i32,
+    pub uid: u32,
+    pub name: String,
+    /// The executable; `None` for another user's process.
+    pub path: Option<String>,
+    /// Start time in microseconds since 1970: with the pid it names one process run.
+    pub started_us: i64,
+    /// User + system CPU time in nanoseconds; `None` when it cannot be read.
+    pub cpu_ns: Option<u64>,
+    /// Resident memory in bytes (0 when it cannot be read).
+    pub resident: u64,
+}
+
+/// A TCP socket in the LISTEN state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListeningPort {
+    pub port: u16,
+    /// `*` for every address, else the IPv4 or IPv6 address.
+    pub address: String,
+    pub pid: i32,
+}
+
+/// The real user id of this process.
+pub fn current_uid() -> u32 {
+    #[cfg(target_os = "macos")]
+    return macos::current_uid();
+
+    #[cfg(not(target_os = "macos"))]
+    0
+}
+
+/// Every process of the current user (other users' processes are not listed).
+pub fn user_processes() -> Vec<ProcessSample> {
+    #[cfg(target_os = "macos")]
+    return macos::user_processes();
+
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
+/// One process of any user, or `None` when no process has this pid.
+pub fn process_info(pid: i32) -> Option<ProcessSample> {
+    #[cfg(target_os = "macos")]
+    return macos::process(pid);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The TCP sockets `pid` listens on (one entry per IPv4 / IPv6 socket). Only the current
+/// user's processes can be read.
+pub fn listening_ports(pid: i32) -> Vec<ListeningPort> {
+    #[cfg(target_os = "macos")]
+    return macos::listening_ports(pid);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        Vec::new()
+    }
+}
+
+/// The current working directory of `pid`.
+pub fn working_dir(pid: i32) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return macos::working_dir(pid);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Sends SIGTERM to `pid`, or SIGKILL when `force`. Refuses pid 0 and 1; every other check
+/// (owner, protected names, pid reuse) is the caller's.
+pub fn signal_process(pid: i32, force: bool) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::signal_process(pid, force);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, force);
+        anyhow::bail!("stopping processes is not implemented for this OS yet")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

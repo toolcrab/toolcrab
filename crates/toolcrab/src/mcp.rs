@@ -70,7 +70,7 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("toolcrab: `toolcrab mcp` takes no arguments");
         return crate::cli::EXIT_USAGE;
     }
-    let specs = tool_specs();
+    let specs = tool_specs(agents_may_stop());
     match serve(
         io::stdin().lock(),
         io::stdout().lock(),
@@ -86,12 +86,26 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// Command specs of every feature, whether or not the app runs: tools are known up front.
-fn tool_specs() -> Vec<CommandSpec> {
+/// `processes.stop` is among them only when `agent_stop` (`[processes] agent_stop`).
+fn tool_specs(agent_stop: bool) -> Vec<CommandSpec> {
     crate::all_features()
         .features
         .iter()
         .flat_map(|feature| feature.commands())
+        .filter(|spec| agent_stop || spec.name != toolcrab_processes::STOP)
         .collect()
+}
+
+/// `[processes] agent_stop` in the config file; false when it cannot be read.
+fn agents_may_stop() -> bool {
+    let Ok(dir) = toolcrab_platform::app_data_dir() else {
+        return false;
+    };
+    toolcrab_core::Settings::load(&dir.join("config.toml"))
+        .and_then(|settings| {
+            settings.section::<toolcrab_processes::ProcessesSettings>(toolcrab_processes::ID)
+        })
+        .is_ok_and(|settings| settings.agent_stop)
 }
 
 /// Reads messages from `input` until it ends and writes one line per response to `output`.
@@ -339,7 +353,7 @@ mod tests {
 
     /// The real feature specs, as `toolcrab mcp` sees them.
     fn specs() -> Vec<CommandSpec> {
-        tool_specs()
+        tool_specs(false)
     }
 
     fn ask(message: Value, backend: &FakeBackend) -> Option<Value> {
@@ -476,6 +490,45 @@ mod tests {
     }
 
     #[test]
+    fn the_stop_tool_is_offered_only_with_the_agent_switch_on() {
+        let names = |agent_stop: bool| -> Vec<String> {
+            tool_specs(agent_stop)
+                .iter()
+                .map(|spec| tool_name(&spec.name))
+                .collect()
+        };
+        let off = names(false);
+        let on = names(true);
+        assert_eq!((off.len(), on.len()), (43, 44));
+        assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
+        assert!(!off.contains(&"processes_stop".into()));
+        assert!(on.contains(&"processes_stop".into()));
+        let stop = tool_specs(true)
+            .into_iter()
+            .find(|spec| spec.name == toolcrab_processes::STOP)
+            .unwrap();
+        assert!(
+            stop.description
+                .contains("Unsaved work in that process is lost")
+        );
+        let backend = FakeBackend::answering(toolcrab_processes::STOP, Ok(json!({})));
+        let refused = ask(
+            request(
+                json!(1),
+                "tools/call",
+                json!({ "name": "processes_stop", "arguments": { "port": 3000 } }),
+            ),
+            &backend,
+        )
+        .unwrap();
+        assert!(
+            refused.get("error").is_some() || refused["result"]["isError"] == true,
+            "{refused}"
+        );
+        assert!(backend.ran.borrow().is_empty(), "nothing reached the app");
+    }
+
+    #[test]
     fn requests_before_initialize_are_served() {
         let response = ask(
             request(json!(1), "tools/list", json!({})),
@@ -486,7 +539,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            41
+            43
         );
     }
 
@@ -685,6 +738,8 @@ mod tests {
                 "color_remove",
                 "color_copy",
                 "monitor_status",
+                "processes_list",
+                "processes_ports",
                 "timer_start",
                 "timer_list",
                 "timer_pause",

@@ -35,6 +35,7 @@ pub enum SettingsPage {
     Color,
     Monitor,
     Timer,
+    Processes,
 }
 
 impl SettingsPage {
@@ -49,6 +50,7 @@ impl SettingsPage {
             SettingsPage::Color => 5,
             SettingsPage::Monitor => 6,
             SettingsPage::Timer => 7,
+            SettingsPage::Processes => 8,
         }
     }
 }
@@ -139,7 +141,8 @@ impl Render for SettingsView {
                     .page(island_page(cx))
                     .page(color_page())
                     .page(monitor_page())
-                    .page(timer_page()),
+                    .page(timer_page())
+                    .page(processes_page()),
             )
     }
 }
@@ -510,6 +513,20 @@ fn timer_page() -> SettingPage {
                 "Minutes for the preset buttons, such as 5, 10, 15, 25, 45 (1–1440, at most 8).",
             )),
     )
+}
+
+/// The `[processes]` settings: whether MCP agents get the stop tool.
+fn processes_page() -> SettingPage {
+    let agent_field = SettingField::switch(
+        |cx| crate::processes::processes_settings(cx).agent_stop,
+        crate::processes::set_agent_stop,
+    );
+    SettingPage::new("Processes").group(SettingGroup::new().item(
+        SettingItem::new("Let agents stop processes (MCP)", agent_field).description(
+            "An agent could end a process with unsaved work in it. Takes effect when the \
+             agent's MCP server starts again; the CLI may always stop.",
+        ),
+    ))
 }
 
 /// The `[monitor]` settings: whether the local model runners are asked.

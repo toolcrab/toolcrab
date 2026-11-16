@@ -29,13 +29,21 @@ const CONTENT_WIDTH: f32 = WIDTH - 2.0 * tokens::PANEL_PADDING;
 /// Footer: top border, gap above the buttons, buttons.
 const FOOTER_HEIGHT: f32 = 1.0 + tokens::GAP + tokens::FOOTER_BUTTON_HEIGHT;
 /// The sections in tab order, by feature id. A section shows while its feature runs.
-pub(crate) const SECTION_IDS: [&str; 5] = ["clipboard", "audio", "color", "monitor", "timer"];
+pub(crate) const SECTION_IDS: [&str; 6] = [
+    "clipboard",
+    "audio",
+    "color",
+    "monitor",
+    "processes",
+    "timer",
+];
 /// Every section with its title, for the island's settings page.
-pub const SECTIONS: [(&str, &str); 5] = [
+pub const SECTIONS: [(&str, &str); 6] = [
     ("clipboard", "Clipboard history"),
     ("audio", "Volume mixer"),
     ("color", "Colour picker"),
     ("monitor", "System monitor"),
+    ("processes", "Processes"),
     ("timer", "Timer"),
 ];
 pub const CLIPBOARD_SECTION: &str = "clipboard";
@@ -142,6 +150,7 @@ fn settings_page_for(section: Option<&str>) -> SettingsPage {
         Some("audio") => SettingsPage::Audio,
         Some("color") => SettingsPage::Color,
         Some("monitor") => SettingsPage::Monitor,
+        Some("processes") => SettingsPage::Processes,
         Some("timer") => SettingsPage::Timer,
         _ => SettingsPage::General,
     }
@@ -297,6 +306,11 @@ fn first_section_height(id: &str, cx: &App) -> f32 {
             .0
             .read(cx)
             .wanted_height(crate::monitor::POPOVER_WIDTH),
+        "processes" => cx
+            .global::<crate::processes::ProcessesUi>()
+            .0
+            .read(cx)
+            .wanted_height(),
         "timer" => cx
             .global::<crate::timer::TimerUi>()
             .0
@@ -336,6 +350,15 @@ pub(crate) fn build_sections(
                     Rc::new(crate::monitor::set_wide),
                     Rc::new(crate::monitor::set_order),
                     expected,
+                    window,
+                    cx,
+                )
+            }
+            "processes" => {
+                let model = cx.global::<crate::processes::ProcessesUi>().0.clone();
+                toolcrab_processes::ui::section(
+                    model,
+                    Rc::new(crate::processes::save_choice),
                     window,
                     cx,
                 )
@@ -865,6 +888,10 @@ mod tests {
         assert_eq!(settings_page_for(Some("color")), SettingsPage::Color);
         assert_eq!(settings_page_for(Some("monitor")), SettingsPage::Monitor);
         assert_eq!(settings_page_for(Some("timer")), SettingsPage::Timer);
+        assert_eq!(
+            settings_page_for(Some("processes")),
+            SettingsPage::Processes
+        );
         assert_eq!(settings_page_for(None), SettingsPage::General);
         assert_eq!(settings_page_for(Some("unknown")), SettingsPage::General);
     }

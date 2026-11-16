@@ -1,0 +1,511 @@
+//! Stopping a process safely: which processes may be stopped, which process a port names, and
+//! the row's Stop → (3 s) → Force stop flow. Pure: the clock and the signals come from outside.
+
+use std::time::{Duration, Instant};
+
+use super::list::Port;
+
+/// After SIGTERM, the row offers Force stop when the process still runs this long after.
+pub const FORCE_AFTER: Duration = Duration::from_secs(3);
+/// "Stopped" stays on the row this long before the row goes.
+pub const STOPPED_SHOWN: Duration = Duration::from_millis(1500);
+
+/// Processes macOS needs for the session; never stopped from here.
+pub const PROTECTED: [&str; 7] = [
+    "loginwindow",
+    "WindowServer",
+    "Finder",
+    "Dock",
+    "SystemUIServer",
+    "launchd",
+    "kernel_task",
+];
+
+/// The process a stop would end, as read just before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub pid: i32,
+    pub uid: u32,
+    pub name: String,
+}
+
+/// This app: its pid, its user and the chain of processes that started it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Me {
+    pub pid: i32,
+    pub uid: u32,
+    pub ancestors: Vec<i32>,
+}
+
+/// Why a stop was refused or did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reason {
+    /// pid 0 or 1 (the kernel and launchd), or a negative pid (a process group).
+    System(i32),
+    Ourselves,
+    /// A process in the chain that started Toolcrab (stopping it may end Toolcrab).
+    OurParent,
+    NotYours,
+    Protected(String),
+    /// No process has the pid any more, or another one has it now.
+    Ended,
+    Failed(String),
+}
+
+impl std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Reason::System(pid) => {
+                write!(f, "pid {pid} belongs to the system and is never stopped")
+            }
+            Reason::Ourselves => f.write_str("that is Toolcrab itself; quit it from its menu"),
+            Reason::OurParent => {
+                f.write_str("that process started Toolcrab and is not stopped from here")
+            }
+            Reason::NotYours => f.write_str("that process belongs to another user"),
+            Reason::Protected(name) => {
+                write!(f, "macOS needs {name}; it is never stopped from here")
+            }
+            Reason::Ended => f.write_str("this process has ended"),
+            Reason::Failed(error) => write!(f, "the process was not stopped: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Reason {}
+
+/// Whether `target` may be stopped by `me`.
+pub fn may_stop(target: &Target, me: &Me) -> Result<(), Reason> {
+    if target.pid <= 1 {
+        return Err(Reason::System(target.pid));
+    }
+    if target.pid == me.pid {
+        return Err(Reason::Ourselves);
+    }
+    if me.ancestors.contains(&target.pid) {
+        return Err(Reason::OurParent);
+    }
+    if target.uid != me.uid {
+        return Err(Reason::NotYours);
+    }
+    if PROTECTED.contains(&target.name.as_str()) {
+        return Err(Reason::Protected(target.name.clone()));
+    }
+    Ok(())
+}
+
+/// The process to stop for "the listener on `port`": the one process listening there, or
+/// `pid` when several do and it is one of them.
+pub fn listener_on(ports: &[Port], port: u16, pid: Option<i32>) -> Result<i32, String> {
+    let mut pids: Vec<i32> = ports
+        .iter()
+        .filter(|listening| listening.port == port)
+        .map(|listening| listening.pid)
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    match (pids.as_slice(), pid) {
+        ([], _) => Err(format!("none of your processes listens on port {port}")),
+        (_, Some(pid)) if pids.contains(&pid) => Ok(pid),
+        (_, Some(pid)) => Err(format!("pid {pid} does not listen on port {port}")),
+        ([only], None) => Ok(*only),
+        (several, None) => Err(format!(
+            "several processes listen on port {port} (pids {}); name one with its pid",
+            several
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// Sends the signal and checks for the process: the real system, or a fake in tests.
+pub trait Stopper {
+    /// Stops `pid` if it is still the run that started at `started_us` (`None`: whatever runs
+    /// with that pid now) and `may_stop` allows it; the process's name on success.
+    fn stop(&self, pid: i32, started_us: Option<i64>, force: bool) -> Result<String, Reason>;
+    /// Whether the run of `pid` that started at `started_us` still exists.
+    fn alive(&self, pid: i32, started_us: i64) -> bool;
+}
+
+/// Where a row's stop stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Phase {
+    /// The inline "Stop node (pid 123)?" question.
+    Confirm {
+        force: bool,
+    },
+    /// The signal went at `since`.
+    Waiting {
+        force: bool,
+        since: Instant,
+    },
+    /// SIGTERM did not end it within `FORCE_AFTER`: Force stop is offered.
+    StillRunning,
+    /// Ended at `at`; the row goes after `STOPPED_SHOWN`.
+    Stopped {
+        at: Instant,
+    },
+    Failed(String),
+}
+
+/// One row's stop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StopFlow {
+    pub pid: i32,
+    pub started_us: i64,
+    pub name: String,
+    pub phase: Phase,
+}
+
+impl StopFlow {
+    /// The confirm for a SIGTERM.
+    pub fn ask(pid: i32, started_us: i64, name: impl Into<String>) -> Self {
+        Self {
+            pid,
+            started_us,
+            name: name.into(),
+            phase: Phase::Confirm { force: false },
+        }
+    }
+
+    /// The confirm's question.
+    pub fn question(&self) -> String {
+        let verb = match self.phase {
+            Phase::Confirm { force: true } => "Force stop",
+            _ => "Stop",
+        };
+        format!("{verb} {} (pid {})?", self.name, self.pid)
+    }
+
+    /// The confirm was answered yes: sends the signal.
+    pub fn confirm(&mut self, now: Instant, stopper: &dyn Stopper) {
+        let Phase::Confirm { force } = self.phase else {
+            return;
+        };
+        self.phase = match stopper.stop(self.pid, Some(self.started_us), force) {
+            Ok(_) => Phase::Waiting { force, since: now },
+            Err(reason) => Phase::Failed(reason.to_string()),
+        };
+    }
+
+    /// Force stop was clicked on a process SIGTERM did not end: asks again.
+    pub fn offer_force(&mut self) {
+        if self.phase == Phase::StillRunning {
+            self.phase = Phase::Confirm { force: true };
+        }
+    }
+
+    /// Looks at the process again.
+    pub fn tick(&mut self, now: Instant, stopper: &dyn Stopper) {
+        let waiting = match self.phase {
+            Phase::Waiting { force, since } => Some((force, since)),
+            Phase::StillRunning => None,
+            _ => return,
+        };
+        if !stopper.alive(self.pid, self.started_us) {
+            self.phase = Phase::Stopped { at: now };
+            return;
+        }
+        if let Some((force, since)) = waiting
+            && now.saturating_duration_since(since) >= FORCE_AFTER
+        {
+            self.phase = if force {
+                Phase::Failed("it is still running after a force stop".into())
+            } else {
+                Phase::StillRunning
+            };
+        }
+    }
+
+    /// The row's stop is over and the row may go (or come back without the flow).
+    pub fn finished(&self, now: Instant) -> bool {
+        matches!(self.phase, Phase::Stopped { at } if now.saturating_duration_since(at) >= STOPPED_SHOWN)
+    }
+
+    /// True while the flow needs a look every moment (a signal was sent).
+    pub fn watching(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Waiting { .. } | Phase::StillRunning | Phase::Stopped { .. }
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    fn me() -> Me {
+        Me {
+            pid: 500,
+            uid: 501,
+            ancestors: vec![400, 300],
+        }
+    }
+
+    fn target(pid: i32, uid: u32, name: &str) -> Target {
+        Target {
+            pid,
+            uid,
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn system_pids_ourselves_and_our_parents_are_refused() {
+        assert_eq!(
+            may_stop(&target(0, 501, "x"), &me()),
+            Err(Reason::System(0))
+        );
+        assert_eq!(
+            may_stop(&target(1, 501, "x"), &me()),
+            Err(Reason::System(1))
+        );
+        assert_eq!(
+            may_stop(&target(-5, 501, "x"), &me()),
+            Err(Reason::System(-5)),
+            "a group"
+        );
+        assert_eq!(
+            may_stop(&target(500, 501, "toolcrab"), &me()),
+            Err(Reason::Ourselves)
+        );
+        assert_eq!(
+            may_stop(&target(400, 501, "zsh"), &me()),
+            Err(Reason::OurParent)
+        );
+        assert_eq!(
+            may_stop(&target(300, 501, "Terminal"), &me()),
+            Err(Reason::OurParent)
+        );
+        assert_eq!(
+            may_stop(&target(2, 501, "x"), &me()),
+            Ok(()),
+            "the first ordinary pid"
+        );
+        assert_eq!(
+            may_stop(&target(501, 501, "x"), &me()),
+            Ok(()),
+            "next to our pid"
+        );
+    }
+
+    #[test]
+    fn another_users_process_is_refused() {
+        assert_eq!(
+            may_stop(&target(77, 0, "node"), &me()),
+            Err(Reason::NotYours)
+        );
+        assert_eq!(
+            may_stop(&target(77, 502, "node"), &me()),
+            Err(Reason::NotYours)
+        );
+        assert_eq!(may_stop(&target(77, 501, "node"), &me()), Ok(()));
+    }
+
+    #[test]
+    fn protected_names_are_refused_by_exact_name() {
+        for name in PROTECTED {
+            assert_eq!(
+                may_stop(&target(77, 501, name), &me()),
+                Err(Reason::Protected(name.into()))
+            );
+        }
+        assert_eq!(
+            may_stop(&target(77, 501, "finder"), &me()),
+            Ok(()),
+            "case matters"
+        );
+        assert_eq!(may_stop(&target(77, 501, "Finder Helper"), &me()), Ok(()));
+        assert!(
+            Reason::Protected("Dock".into())
+                .to_string()
+                .contains("Dock")
+        );
+    }
+
+    #[test]
+    fn the_first_refusal_in_order_wins() {
+        let root_launchd = target(1, 0, "launchd");
+        assert_eq!(may_stop(&root_launchd, &me()), Err(Reason::System(1)));
+        let other_parent = target(400, 0, "login");
+        assert_eq!(may_stop(&other_parent, &me()), Err(Reason::OurParent));
+    }
+
+    fn listening(port: u16, pid: i32) -> Port {
+        Port {
+            port,
+            addresses: vec!["*".into()],
+            pid,
+            name: "node".into(),
+            started_us: 0,
+            cwd: None,
+        }
+    }
+
+    #[test]
+    fn a_port_names_its_only_listener() {
+        let ports = [
+            listening(3000, 11),
+            listening(3000, 11),
+            listening(4000, 12),
+        ];
+        assert_eq!(
+            listener_on(&ports, 3000, None),
+            Ok(11),
+            "IPv4 and IPv6 of one process"
+        );
+        assert_eq!(listener_on(&ports, 3000, Some(11)), Ok(11));
+        assert!(
+            listener_on(&ports, 3000, Some(12))
+                .unwrap_err()
+                .contains("pid 12")
+        );
+    }
+
+    #[test]
+    fn a_port_without_listeners_or_with_several_needs_more() {
+        let ports = [listening(8080, 21), listening(8080, 20)];
+        assert!(
+            listener_on(&ports, 9999, None)
+                .unwrap_err()
+                .contains("port 9999")
+        );
+        assert!(listener_on(&[], 0, None).is_err());
+        let several = listener_on(&ports, 8080, None).unwrap_err();
+        assert!(several.contains("pids 20, 21"), "{several}");
+        assert_eq!(listener_on(&ports, 8080, Some(21)), Ok(21));
+    }
+
+    /// Records signals; SIGKILL ends the process, SIGTERM only when `ends_on_term`.
+    #[derive(Default)]
+    struct FakeStopper {
+        signals: RefCell<Vec<(i32, bool)>>,
+        alive: Cell<bool>,
+        ends_on_term: bool,
+        refuse: Option<Reason>,
+    }
+
+    impl Stopper for FakeStopper {
+        fn stop(&self, pid: i32, _: Option<i64>, force: bool) -> Result<String, Reason> {
+            if let Some(reason) = &self.refuse {
+                return Err(reason.clone());
+            }
+            self.signals.borrow_mut().push((pid, force));
+            if force || self.ends_on_term {
+                self.alive.set(false);
+            }
+            Ok("node".into())
+        }
+
+        fn alive(&self, _: i32, _: i64) -> bool {
+            self.alive.get()
+        }
+    }
+
+    fn stopper(ends_on_term: bool) -> FakeStopper {
+        FakeStopper {
+            alive: Cell::new(true),
+            ends_on_term,
+            ..FakeStopper::default()
+        }
+    }
+
+    #[test]
+    fn a_process_that_ends_on_sigterm_shows_stopped_then_goes() {
+        let start = Instant::now();
+        let fake = stopper(true);
+        let mut flow = StopFlow::ask(123, 9, "node");
+        assert_eq!(flow.question(), "Stop node (pid 123)?");
+        assert!(!flow.watching());
+        flow.confirm(start, &fake);
+        assert_eq!(*fake.signals.borrow(), [(123, false)]);
+        assert!(flow.watching());
+        flow.tick(start + Duration::from_millis(250), &fake);
+        let at = start + Duration::from_millis(250);
+        assert_eq!(flow.phase, Phase::Stopped { at });
+        assert!(!flow.finished(at + STOPPED_SHOWN - Duration::from_millis(1)));
+        assert!(flow.finished(at + STOPPED_SHOWN));
+    }
+
+    #[test]
+    fn force_is_offered_exactly_at_three_seconds_and_asks_again() {
+        let start = Instant::now();
+        let fake = stopper(false);
+        let mut flow = StopFlow::ask(123, 9, "node");
+        flow.confirm(start, &fake);
+        flow.tick(start + FORCE_AFTER - Duration::from_millis(1), &fake);
+        assert!(matches!(flow.phase, Phase::Waiting { force: false, .. }));
+        flow.tick(start + FORCE_AFTER, &fake);
+        assert_eq!(flow.phase, Phase::StillRunning);
+        flow.offer_force();
+        assert_eq!(flow.phase, Phase::Confirm { force: true });
+        assert_eq!(flow.question(), "Force stop node (pid 123)?");
+        let later = start + Duration::from_secs(5);
+        flow.confirm(later, &fake);
+        assert_eq!(*fake.signals.borrow(), [(123, false), (123, true)]);
+        flow.tick(later, &fake);
+        assert_eq!(flow.phase, Phase::Stopped { at: later });
+    }
+
+    #[test]
+    fn a_process_that_ends_while_force_is_offered_shows_stopped() {
+        let start = Instant::now();
+        let fake = stopper(false);
+        let mut flow = StopFlow::ask(1234, 9, "node");
+        flow.confirm(start, &fake);
+        flow.tick(start + FORCE_AFTER, &fake);
+        fake.alive.set(false);
+        flow.tick(start + Duration::from_secs(4), &fake);
+        assert!(matches!(flow.phase, Phase::Stopped { .. }));
+        assert_eq!(fake.signals.borrow().len(), 1, "no SIGKILL");
+    }
+
+    #[test]
+    fn a_refusal_or_a_survivor_of_sigkill_ends_in_an_error() {
+        let start = Instant::now();
+        let refused = FakeStopper {
+            refuse: Some(Reason::Ended),
+            ..stopper(false)
+        };
+        let mut flow = StopFlow::ask(5, 9, "node");
+        flow.confirm(start, &refused);
+        assert_eq!(flow.phase, Phase::Failed("this process has ended".into()));
+        assert!(refused.signals.borrow().is_empty());
+
+        let stubborn = FakeStopper {
+            alive: Cell::new(true),
+            ..FakeStopper::default()
+        };
+        let mut flow = StopFlow {
+            phase: Phase::Confirm { force: true },
+            ..StopFlow::ask(5, 9, "node")
+        };
+        // The fake ends a process on SIGKILL; bring it back to see the timeout.
+        flow.confirm(start, &stubborn);
+        stubborn.alive.set(true);
+        flow.tick(start + FORCE_AFTER, &stubborn);
+        assert!(matches!(flow.phase, Phase::Failed(_)));
+    }
+
+    #[test]
+    fn confirming_twice_or_ticking_a_question_does_nothing() {
+        let start = Instant::now();
+        let fake = stopper(false);
+        let mut flow = StopFlow::ask(5, 9, "node");
+        flow.tick(start + Duration::from_secs(10), &fake);
+        assert_eq!(flow.phase, Phase::Confirm { force: false });
+        flow.offer_force();
+        assert_eq!(
+            flow.phase,
+            Phase::Confirm { force: false },
+            "no force before SIGTERM"
+        );
+        flow.confirm(start, &fake);
+        flow.confirm(start, &fake);
+        assert_eq!(fake.signals.borrow().len(), 1);
+    }
+}

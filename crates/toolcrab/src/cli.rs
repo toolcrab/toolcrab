@@ -748,6 +748,47 @@ mod tests {
     }
 
     #[test]
+    fn the_processes_words_list_show_ports_and_stop() {
+        let specs = toolcrab_clipboard_specs();
+        let parsed =
+            |words: &[&str]| parse(&args(words), &specs).map(|i| (i.command.name, i.command.args));
+        assert_eq!(
+            parsed(&["processes"]),
+            Ok(("processes.list".to_string(), json!({})))
+        );
+        assert_eq!(
+            parsed(&["processes", "list", "memory", "--limit", "5"]),
+            Ok((
+                "processes.list".to_string(),
+                json!({ "sort": "memory", "limit": 5 })
+            ))
+        );
+        assert_eq!(
+            parsed(&["processes", "ports"]),
+            Ok(("processes.ports".to_string(), json!({})))
+        );
+        assert_eq!(
+            parsed(&["processes", "ports", "30"]),
+            Ok(("processes.ports".to_string(), json!({ "filter": "30" })))
+        );
+        assert_eq!(
+            parsed(&["processes", "stop", "--port", "3000"]),
+            Ok(("processes.stop".to_string(), json!({ "port": 3000 })))
+        );
+        assert_eq!(
+            parsed(&["processes", "stop", "12345", "--force"]),
+            Ok((
+                "processes.stop".to_string(),
+                json!({ "pid": 12345, "force": true })
+            ))
+        );
+        assert!(
+            parsed(&["processes", "stop", "node"]).is_err(),
+            "never by name"
+        );
+    }
+
+    #[test]
     fn a_word_without_its_own_command_may_name_a_setter() {
         let specs = toolcrab_clipboard_specs();
         let parsed =

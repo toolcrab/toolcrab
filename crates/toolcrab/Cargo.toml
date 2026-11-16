@@ -22,6 +22,7 @@ toolcrab_ipc.workspace = true
 toolcrab_monitor.workspace = true
 toolcrab_island.workspace = true
 toolcrab_platform.workspace = true
+toolcrab_processes.workspace = true
 toolcrab_timer.workspace = true
 toolcrab_ui.workspace = true
 

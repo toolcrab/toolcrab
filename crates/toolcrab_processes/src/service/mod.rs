@@ -1,0 +1,649 @@
+//! The processes logic: a sampler thread that reads the current user's processes and listening
+//! ports only while someone watches (a lease the UI and the commands renew), and the safe stop.
+//! Must not import gpui.
+
+pub mod list;
+pub mod stop;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use toolcrab_platform::{ListeningPort, ProcessSample};
+
+use list::{Port, Process, cpu_percent, merge_ports};
+use stop::{Me, Reason, Stopper, Target, may_stop};
+
+/// The lists are read this often while someone watches.
+pub const EVERY: Duration = Duration::from_secs(2);
+/// A watcher's renewal keeps the sampler going this long.
+pub const LEASE: Duration = Duration::from_secs(6);
+/// Between the two readings of a one-off sample (no lease running), for the CPU share.
+const ONE_OFF_GAP: Duration = Duration::from_millis(100);
+/// At most this many parents are followed for `Me::ancestors`.
+const MAX_ANCESTORS: usize = 32;
+
+/// Where the processes come from (the system, or a fake in tests).
+pub trait Source: Send + Sync {
+    /// The current user's processes.
+    fn processes(&self) -> Vec<ProcessSample>;
+    /// One process of any user.
+    fn process(&self, pid: i32) -> Option<ProcessSample>;
+    fn sockets(&self, pid: i32) -> Vec<ListeningPort>;
+    fn working_dir(&self, pid: i32) -> Option<String>;
+    fn signal(&self, pid: i32, force: bool) -> Result<()>;
+    /// This app's pid and user id.
+    fn me(&self) -> (i32, u32);
+}
+
+pub struct SystemSource;
+
+impl Source for SystemSource {
+    fn processes(&self) -> Vec<ProcessSample> {
+        toolcrab_platform::user_processes()
+    }
+
+    fn process(&self, pid: i32) -> Option<ProcessSample> {
+        toolcrab_platform::process_info(pid)
+    }
+
+    fn sockets(&self, pid: i32) -> Vec<ListeningPort> {
+        toolcrab_platform::listening_ports(pid)
+    }
+
+    fn working_dir(&self, pid: i32) -> Option<String> {
+        toolcrab_platform::working_dir(pid)
+    }
+
+    fn signal(&self, pid: i32, force: bool) -> Result<()> {
+        toolcrab_platform::signal_process(pid, force)
+    }
+
+    fn me(&self) -> (i32, u32) {
+        (std::process::id() as i32, toolcrab_platform::current_uid())
+    }
+}
+
+/// True while a lease that ends at `until` covers `now`.
+pub fn lease_active(until: Option<Instant>, now: Instant) -> bool {
+    until.is_some_and(|until| now < until)
+}
+
+/// One reading of the lists.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    /// In no particular order.
+    pub processes: Vec<Process>,
+    /// By port, then pid.
+    pub ports: Vec<Port>,
+}
+
+/// The CPU time of each process run at the last reading, and when it was taken.
+#[derive(Debug, Clone, Default)]
+struct CpuTimes {
+    at: Option<Instant>,
+    times: HashMap<(i32, i64), u64>,
+}
+
+pub type OnChange = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct State {
+    snapshot: Option<Snapshot>,
+    cpu: CpuTimes,
+    lease_until: Option<Instant>,
+    stopping: bool,
+}
+
+/// What the sampler, the UI and the commands share; lives as long as the feature.
+pub struct Shared {
+    state: Mutex<State>,
+    wake: Condvar,
+    source: Box<dyn Source>,
+    me: Mutex<Option<Me>>,
+    on_change: Mutex<Option<OnChange>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Shared {
+    pub fn new(source: Box<dyn Source>) -> Self {
+        Self {
+            state: Mutex::default(),
+            wake: Condvar::new(),
+            source,
+            me: Mutex::new(None),
+            on_change: Mutex::new(None),
+        }
+    }
+
+    pub fn set_on_change(&self, on_change: OnChange) {
+        *lock(&self.on_change) = Some(on_change);
+    }
+
+    fn notify(&self) {
+        let on_change = lock(&self.on_change).clone();
+        if let Some(on_change) = on_change {
+            on_change();
+        }
+    }
+
+    /// Asks for samples for `LEASE` from now and wakes the sampler.
+    pub fn keep_sampling(&self) {
+        let mut state = lock(&self.state);
+        let was_active = lease_active(state.lease_until, Instant::now());
+        state.lease_until = Some(Instant::now() + LEASE);
+        if !was_active {
+            self.wake.notify_all();
+        }
+    }
+
+    pub fn is_sampling(&self) -> bool {
+        lease_active(lock(&self.state).lease_until, Instant::now())
+    }
+
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        lock(&self.state).snapshot.clone()
+    }
+
+    /// The snapshot of the running sampler, or a fresh one read now on the caller's thread
+    /// (two readings `ONE_OFF_GAP` apart when `cpu` is wanted).
+    pub fn current(&self, cpu: bool) -> Snapshot {
+        if self.is_sampling()
+            && let Some(snapshot) = self.snapshot()
+        {
+            return snapshot;
+        }
+        if cpu {
+            self.read();
+            thread::sleep(ONE_OFF_GAP);
+        }
+        self.read()
+    }
+
+    /// Reads the lists, stores them and returns them.
+    fn read(&self) -> Snapshot {
+        let samples = self.source.processes();
+        let now = Instant::now();
+        let previous = std::mem::take(&mut lock(&self.state).cpu);
+        let elapsed = previous
+            .at
+            .map_or(Duration::ZERO, |at| now.duration_since(at));
+        let mut times = HashMap::new();
+        let processes: Vec<Process> = samples
+            .iter()
+            .map(|sample| {
+                let key = (sample.pid, sample.started_us);
+                if let Some(ns) = sample.cpu_ns {
+                    times.insert(key, ns);
+                }
+                Process {
+                    pid: sample.pid,
+                    ppid: sample.ppid,
+                    name: sample.name.clone(),
+                    path: sample.path.clone(),
+                    started_us: sample.started_us,
+                    cpu_percent: cpu_percent(
+                        previous.times.get(&key).copied(),
+                        sample.cpu_ns,
+                        elapsed,
+                    ),
+                    resident: sample.resident,
+                }
+            })
+            .collect();
+        let sockets: Vec<ListeningPort> = samples
+            .iter()
+            .flat_map(|sample| self.source.sockets(sample.pid))
+            .collect();
+        let mut cwd: HashMap<i32, Option<String>> = HashMap::new();
+        let ports = merge_ports(&sockets)
+            .into_iter()
+            .filter_map(|(port, pid, addresses)| {
+                let process = processes.iter().find(|process| process.pid == pid)?;
+                Some(Port {
+                    port,
+                    addresses,
+                    pid,
+                    name: process.name.clone(),
+                    started_us: process.started_us,
+                    cwd: cwd
+                        .entry(pid)
+                        .or_insert_with(|| self.source.working_dir(pid))
+                        .clone(),
+                })
+            })
+            .collect();
+        let snapshot = Snapshot { processes, ports };
+        {
+            let mut state = lock(&self.state);
+            state.cpu = CpuTimes {
+                at: Some(now),
+                times,
+            };
+            state.snapshot = Some(snapshot.clone());
+        }
+        self.notify();
+        snapshot
+    }
+
+    /// This app, with the processes that started it.
+    pub fn me(&self) -> Me {
+        let mut me = lock(&self.me);
+        me.get_or_insert_with(|| {
+            let (pid, uid) = self.source.me();
+            let mut ancestors = Vec::new();
+            let mut current = pid;
+            while ancestors.len() < MAX_ANCESTORS {
+                let Some(parent) = self.source.process(current).map(|process| process.ppid) else {
+                    break;
+                };
+                if parent <= 1 || ancestors.contains(&parent) {
+                    break;
+                }
+                ancestors.push(parent);
+                current = parent;
+            }
+            Me {
+                pid,
+                uid,
+                ancestors,
+            }
+        })
+        .clone()
+    }
+
+    /// Why a row's Stop would be refused (the rows hold the current user's processes only).
+    pub fn refusal(&self, pid: i32, name: &str) -> Option<Reason> {
+        let me = self.me();
+        may_stop(
+            &Target {
+                pid,
+                uid: me.uid,
+                name: name.into(),
+            },
+            &me,
+        )
+        .err()
+    }
+
+    /// The sampler loop: sleeps without a lease; with one, reads every `EVERY`.
+    fn run(&self) {
+        loop {
+            {
+                let mut state = lock(&self.state);
+                while !state.stopping && !lease_active(state.lease_until, Instant::now()) {
+                    // Without a lease the next sample starts fresh.
+                    state.cpu = CpuTimes::default();
+                    state = self
+                        .wake
+                        .wait(state)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+                if state.stopping {
+                    return;
+                }
+            }
+            let first = lock(&self.state).cpu.at.is_none();
+            self.read();
+            let state = lock(&self.state);
+            if state.stopping {
+                return;
+            }
+            // The first reading has no CPU share yet; the second follows soon.
+            let _ = self
+                .wake
+                .wait_timeout(state, if first { ONE_OFF_GAP * 5 } else { EVERY });
+        }
+    }
+
+    fn stop_thread(&self) {
+        lock(&self.state).stopping = true;
+        self.wake.notify_all();
+    }
+}
+
+impl Stopper for Shared {
+    fn stop(&self, pid: i32, started_us: Option<i64>, force: bool) -> Result<String, Reason> {
+        let process = self.source.process(pid).ok_or(Reason::Ended)?;
+        if started_us.is_some_and(|started| started != process.started_us) {
+            return Err(Reason::Ended);
+        }
+        may_stop(
+            &Target {
+                pid,
+                uid: process.uid,
+                name: process.name.clone(),
+            },
+            &self.me(),
+        )?;
+        self.source
+            .signal(pid, force)
+            .map_err(|error| Reason::Failed(format!("{error:#}")))?;
+        Ok(process.name)
+    }
+
+    fn alive(&self, pid: i32, started_us: i64) -> bool {
+        self.source
+            .process(pid)
+            .is_some_and(|process| process.started_us == started_us)
+    }
+}
+
+/// Runs the sampler thread while it exists.
+pub struct Sampler {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Sampler {
+    pub fn start(shared: Arc<Shared>) -> Result<Self> {
+        lock(&shared.state).stopping = false;
+        let worker = shared.clone();
+        let thread = thread::Builder::new()
+            .name("toolcrab-processes".into())
+            .spawn(move || worker.run())?;
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Sampler {
+    fn drop(&mut self) {
+        self.shared.stop_thread();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        {
+            let mut state = lock(&self.shared.state);
+            state.snapshot = None;
+            state.cpu = CpuTimes::default();
+            state.lease_until = None;
+        }
+        self.shared.notify();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A made-up system: processes with CPU times that grow by `step` ns per reading,
+    /// sockets per pid, and a signal log instead of signals.
+    pub(crate) struct FakeSource {
+        pub processes: Mutex<Vec<ProcessSample>>,
+        pub sockets: Mutex<Vec<ListeningPort>>,
+        pub signals: Mutex<Vec<(i32, bool)>>,
+        pub reads: AtomicUsize,
+        pub step: u64,
+    }
+
+    pub(crate) const ME: i32 = 500;
+    pub(crate) const UID: u32 = 501;
+
+    pub(crate) fn sample(pid: i32, ppid: i32, name: &str, cpu_ns: u64) -> ProcessSample {
+        ProcessSample {
+            pid,
+            ppid,
+            uid: UID,
+            name: name.into(),
+            path: Some(format!("/usr/local/bin/{name}")),
+            started_us: 1_000 + i64::from(pid),
+            cpu_ns: Some(cpu_ns),
+            resident: 1_000 * pid as u64,
+        }
+    }
+
+    impl FakeSource {
+        pub(crate) fn new() -> Self {
+            Self {
+                processes: Mutex::new(vec![
+                    sample(ME, 400, "toolcrab", 0),
+                    sample(400, 1, "zsh", 0),
+                    sample(11, 1, "node", 0),
+                    sample(12, 1, "node", 0),
+                    sample(13, 1, "Finder", 0),
+                ]),
+                sockets: Mutex::new(vec![
+                    ListeningPort {
+                        port: 3000,
+                        address: "127.0.0.1".into(),
+                        pid: 11,
+                    },
+                    ListeningPort {
+                        port: 3000,
+                        address: "::1".into(),
+                        pid: 11,
+                    },
+                    ListeningPort {
+                        port: 8080,
+                        address: "*".into(),
+                        pid: 12,
+                    },
+                ]),
+                signals: Mutex::new(Vec::new()),
+                reads: AtomicUsize::new(0),
+                step: 50_000_000,
+            }
+        }
+    }
+
+    impl Source for Arc<FakeSource> {
+        fn processes(&self) -> Vec<ProcessSample> {
+            let reads = self.reads.fetch_add(1, Ordering::SeqCst) as u64;
+            lock(&self.processes)
+                .iter()
+                .map(|process| ProcessSample {
+                    cpu_ns: process.cpu_ns.map(|ns| ns + reads * self.step),
+                    ..process.clone()
+                })
+                .collect()
+        }
+
+        fn process(&self, pid: i32) -> Option<ProcessSample> {
+            if pid == 1 {
+                return Some(ProcessSample {
+                    uid: 0,
+                    ..sample(1, 0, "launchd", 0)
+                });
+            }
+            lock(&self.processes)
+                .iter()
+                .find(|process| process.pid == pid)
+                .cloned()
+        }
+
+        fn sockets(&self, pid: i32) -> Vec<ListeningPort> {
+            lock(&self.sockets)
+                .iter()
+                .filter(|socket| socket.pid == pid)
+                .cloned()
+                .collect()
+        }
+
+        fn working_dir(&self, pid: i32) -> Option<String> {
+            (pid == 11).then(|| "/work/shop".to_string())
+        }
+
+        fn signal(&self, pid: i32, force: bool) -> Result<()> {
+            lock(&self.signals).push((pid, force));
+            Ok(())
+        }
+
+        fn me(&self) -> (i32, u32) {
+            (ME, UID)
+        }
+    }
+
+    pub(crate) fn shared() -> (Arc<Shared>, Arc<FakeSource>) {
+        let source = Arc::new(FakeSource::new());
+        (Arc::new(Shared::new(Box::new(source.clone()))), source)
+    }
+
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_first_reading_has_no_cpu_and_the_second_has_it() {
+        let (shared, _) = shared();
+        let first = shared.read();
+        assert!(
+            first
+                .processes
+                .iter()
+                .all(|process| process.cpu_percent.is_none())
+        );
+        thread::sleep(Duration::from_millis(20));
+        let second = shared.read();
+        let cpu = second.processes[0].cpu_percent.unwrap();
+        // 50 ms of CPU in a little over 20 ms of wall time, at most a few hundred percent.
+        assert!(cpu > 0.0 && cpu <= 250.0, "{cpu}");
+    }
+
+    #[test]
+    fn a_process_gone_between_readings_drops_out_and_a_new_one_starts_without_cpu() {
+        let (shared, source) = shared();
+        shared.read();
+        {
+            let mut processes = lock(&source.processes);
+            processes.retain(|process| process.pid != 12);
+            // pid 11 reused by another run.
+            processes
+                .iter_mut()
+                .find(|process| process.pid == 11)
+                .unwrap()
+                .started_us = 99;
+        }
+        thread::sleep(Duration::from_millis(5));
+        let snapshot = shared.read();
+        assert!(!snapshot.processes.iter().any(|process| process.pid == 12));
+        let reused = snapshot
+            .processes
+            .iter()
+            .find(|process| process.pid == 11)
+            .unwrap();
+        assert_eq!(reused.cpu_percent, None, "another run of pid 11");
+        let zsh = snapshot
+            .processes
+            .iter()
+            .find(|process| process.pid == 400)
+            .unwrap();
+        assert!(zsh.cpu_percent.is_some());
+        assert!(
+            !snapshot.ports.iter().any(|port| port.pid == 12),
+            "its port went with it"
+        );
+    }
+
+    #[test]
+    fn ports_carry_the_process_and_its_folder() {
+        let (shared, _) = shared();
+        let ports = shared.read().ports;
+        assert_eq!(ports.len(), 2);
+        assert_eq!(
+            (ports[0].port, ports[0].name.as_str(), ports[0].folder()),
+            (3000, "node", Some("shop"))
+        );
+        assert_eq!(ports[0].addresses, ["127.0.0.1", "::1"]);
+        assert_eq!((ports[1].port, ports[1].folder()), (8080, None));
+    }
+
+    #[test]
+    fn me_knows_its_parents_up_to_launchd() {
+        let (shared, _) = shared();
+        let me = shared.me();
+        assert_eq!((me.pid, me.uid, me.ancestors.clone()), (ME, UID, vec![400]));
+        assert_eq!(shared.refusal(400, "zsh"), Some(Reason::OurParent));
+        assert_eq!(
+            shared.refusal(13, "Finder"),
+            Some(Reason::Protected("Finder".into()))
+        );
+        assert_eq!(shared.refusal(11, "node"), None);
+    }
+
+    #[test]
+    fn stop_rereads_the_process_and_refuses_a_reused_pid() {
+        let (shared, source) = shared();
+        assert_eq!(shared.stop(11, Some(1_011), false), Ok("node".into()));
+        assert_eq!(
+            shared.stop(12, None, true),
+            Ok("node".into()),
+            "no row: whatever runs now"
+        );
+        assert_eq!(
+            shared.stop(11, Some(1_012), false),
+            Err(Reason::Ended),
+            "start time differs"
+        );
+        assert_eq!(
+            shared.stop(77, None, false),
+            Err(Reason::Ended),
+            "no such pid"
+        );
+        assert_eq!(shared.stop(1, None, false), Err(Reason::System(1)));
+        assert_eq!(shared.stop(ME, None, false), Err(Reason::Ourselves));
+        assert_eq!(*lock(&source.signals), [(11, false), (12, true)]);
+        assert!(shared.alive(11, 1_011));
+        assert!(!shared.alive(11, 1_012));
+        assert!(!shared.alive(77, 0));
+    }
+
+    #[test]
+    fn another_users_process_is_never_signalled() {
+        let (shared, source) = shared();
+        lock(&source.processes).push(ProcessSample {
+            uid: 0,
+            ..sample(60, 1, "node", 0)
+        });
+        assert_eq!(shared.stop(60, None, true), Err(Reason::NotYours));
+        assert!(lock(&source.signals).is_empty());
+    }
+
+    #[test]
+    fn without_a_lease_the_sampler_reads_nothing_and_with_one_it_reads() {
+        let (shared, source) = shared();
+        let sampler = Sampler::start(shared.clone()).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(source.reads.load(Ordering::SeqCst), 0);
+        shared.keep_sampling();
+        wait_for("a CPU share", || {
+            shared
+                .snapshot()
+                .is_some_and(|snapshot| snapshot.processes[0].cpu_percent.is_some())
+        });
+        let started = Instant::now();
+        drop(sampler);
+        assert!(started.elapsed() < EVERY, "no wait for the next round");
+        assert!(shared.snapshot().is_none());
+        assert!(!shared.is_sampling());
+    }
+
+    #[test]
+    fn a_one_off_read_with_cpu_reads_twice() {
+        let (shared, source) = shared();
+        let snapshot = shared.current(true);
+        assert_eq!(source.reads.load(Ordering::SeqCst), 2);
+        assert!(
+            snapshot
+                .processes
+                .iter()
+                .all(|process| process.cpu_percent.is_some())
+        );
+        shared.current(false);
+        assert_eq!(source.reads.load(Ordering::SeqCst), 3);
+    }
+}

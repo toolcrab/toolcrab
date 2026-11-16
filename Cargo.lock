@@ -6265,6 +6265,7 @@ dependencies = [
  "toolcrab_island",
  "toolcrab_monitor",
  "toolcrab_platform",
+ "toolcrab_processes",
  "toolcrab_timer",
  "toolcrab_ui",
 ]
@@ -6394,6 +6395,22 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quick-look-thumbnailing",
  "raw-window-handle",
+]
+
+[[package]]
+name = "toolcrab_processes"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "gpui-component",
+ "gpui-pre",
+ "serde",
+ "serde_json",
+ "toolcrab_core",
+ "toolcrab_monitor",
+ "toolcrab_platform",
+ "toolcrab_ui",
 ]
 
 [[package]]

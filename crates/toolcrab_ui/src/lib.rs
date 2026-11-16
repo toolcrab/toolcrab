@@ -347,7 +347,9 @@ gpui_kit_assets::icon_assets!(
         Monitor,
         Airplay,
         AudioLines,
-        Layers
+        Layers,
+        Cpu,
+        CircleStop
     ]
 );
 
@@ -427,6 +429,8 @@ mod tests {
             Lucide::Airplay,
             Lucide::AudioLines,
             Lucide::Layers,
+            Lucide::Cpu,
+            Lucide::CircleStop,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");
