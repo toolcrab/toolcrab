@@ -18,6 +18,7 @@ use gpui::{
     relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
@@ -619,8 +620,13 @@ impl MixerSection {
         h_flex()
             .h(px(tokens::ICON_BUTTON))
             .flex_none()
-            .justify_end()
+            .justify_between()
             .gap_1()
+            .child(
+                div()
+                    .min_w_0()
+                    .child(output_picker(&self.model, "mixer-output", true, cx)),
+            )
             .child(
                 icon_button(
                     "mixer-sort",
@@ -642,6 +648,91 @@ impl MixerSection {
                     }
                 }),
             )
+    }
+}
+
+/// Called with the device picked in a device menu (`None`: "System default").
+type OnPick = Rc<dyn Fn(Option<String>, &mut App)>;
+
+/// A device menu from its lines; a pick calls `on_pick`.
+fn device_menu(menu: PopupMenu, lines: Vec<logic::MenuLine>, on_pick: OnPick) -> PopupMenu {
+    lines.into_iter().fold(menu, |menu, line| {
+        let on_pick = on_pick.clone();
+        let uid = line.uid.clone();
+        menu.item(
+            PopupMenuItem::new(line.label)
+                .checked(line.checked)
+                .disabled(!line.enabled)
+                .on_click(move |_, _, cx| on_pick(uid.clone(), cx)),
+        )
+    })
+}
+
+/// The system output picker: the current device's icon (and name), a menu of the devices.
+fn output_picker(
+    model: &Entity<AudioModel>,
+    id: &'static str,
+    with_name: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let (devices, default) = model.read(cx).handle.outputs();
+    let current = devices
+        .iter()
+        .find(|device| Some(&device.uid) == default.as_ref());
+    let icon = current.map_or(Lucide::Speaker, |device| {
+        logic::transport_icon(device.transport)
+    });
+    let name = current.map_or("No output".to_string(), |device| device.name.clone());
+    let handle = model.read(cx).handle.clone();
+    let button = Button::new(id)
+        .icon(icon)
+        .ghost()
+        .small()
+        .tab_stop(true)
+        .tooltip(format!("Output: {name} — click to switch"))
+        .when(with_name, |this| this.label(name));
+    button.dropdown_menu(move |menu, _, _| {
+        let handle = handle.clone();
+        let (devices, default) = handle.outputs();
+        let lines = logic::default_device_menu(&devices, default.as_deref());
+        device_menu(
+            menu,
+            lines,
+            Rc::new(move |uid, _| {
+                if let Some(uid) = uid
+                    && let Err(error) = handle.set_default_output(&uid)
+                {
+                    eprintln!("toolcrab: {error}");
+                }
+            }),
+        )
+    })
+}
+
+pub const OUTPUT_ID: &str = "audio.output";
+
+/// The quick-strip item: the current output device; a click opens the device menu.
+pub fn output_quick_item(model: Entity<AudioModel>, cx: &mut App) -> QuickItem {
+    let view = cx.new(|cx| QuickOutput {
+        _model: cx.observe(&model, |_, _, cx| cx.notify()),
+        model,
+    });
+    QuickItem {
+        id: OUTPUT_ID,
+        title: "Output device",
+        view: view.into(),
+        width: tokens::QUICK_TOGGLE_WIDTH,
+    }
+}
+
+struct QuickOutput {
+    model: Entity<AudioModel>,
+    _model: Subscription,
+}
+
+impl Render for QuickOutput {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        output_picker(&self.model, "quick-output-device", false, cx)
     }
 }
 
@@ -888,6 +979,51 @@ impl MixerSection {
         } else {
             Lucide::Volume2
         };
+        let device = (controllable && app.bundle_id.is_some()).then(|| {
+            let (devices, _) = self.model.read(cx).handle.outputs();
+            let icon = app.output.as_ref().map_or(Lucide::Speaker, |chosen| {
+                devices
+                    .iter()
+                    .find(|device| device.uid == chosen.uid)
+                    .map_or(Lucide::Speaker, |device| {
+                        logic::transport_icon(device.transport)
+                    })
+            });
+            let dim = app.output.as_ref().is_some_and(|chosen| !chosen.connected);
+            let handle = self.model.read(cx).handle.clone();
+            let bundle = app.bundle_id.clone().unwrap_or_default();
+            let chosen = app.output.clone();
+            icon_button(
+                SharedString::from(format!("device-{key}")),
+                icon,
+                logic::app_device_tooltip(app.output.as_ref()),
+            )
+            .tab_stop(true)
+            .selected(app.output.is_some() && !dim)
+            .when(dim, |this| this.opacity(0.5))
+            .dropdown_menu(move |menu, _, _| {
+                let (devices, _) = handle.outputs();
+                let lines = logic::app_device_menu(&devices, chosen.as_ref());
+                let handle = handle.clone();
+                let bundle = bundle.clone();
+                device_menu(
+                    menu,
+                    lines,
+                    Rc::new(move |uid, _| {
+                        if let Err(error) = handle.set_app_output(&bundle, uid.as_deref()) {
+                            eprintln!("toolcrab: {error}");
+                        }
+                    }),
+                )
+            })
+            .into_any_element()
+        });
+        let device = device.unwrap_or_else(|| {
+            div()
+                .size(px(tokens::ICON_BUTTON))
+                .flex_none()
+                .into_any_element()
+        });
         let mute = icon_button(
             SharedString::from(format!("mute-{key}")),
             mute_icon,
@@ -954,6 +1090,7 @@ impl MixerSection {
             .child(slider)
             .child(percent)
             .child(reset)
+            .child(device)
             .child(mute)
             .children(order.drop_zones(&SharedString::from(key.clone()), cx))
     }

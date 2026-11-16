@@ -11,7 +11,7 @@ use toolcrab_ui::{QuickItem, tokens};
 use crate::{AudioUi, AwakeUi, Features, settings};
 
 /// Every quick item with its title, in the order Settings lists them.
-pub const ITEMS: [(&str, &str); 8] = [
+pub const ITEMS: [(&str, &str); 9] = [
     (toolcrab_audio::ui::OUTPUT_MUTE_ID, "Mute all sound"),
     (toolcrab_audio::ui::MIC_MUTE_ID, "Mute the microphone"),
     (toolcrab_awake::ui::QUICK_ID, "Keep the Mac awake"),
@@ -20,6 +20,7 @@ pub const ITEMS: [(&str, &str); 8] = [
     (toolcrab_monitor::ui::MEMORY_QUICK_ID, "Memory use"),
     (toolcrab_timer::ui::QUICK_ID, "Timer"),
     (crate::media::QUICK_ID, "Media controls"),
+    (toolcrab_audio::ui::OUTPUT_ID, "Output device"),
 ];
 
 /// Shown when the config does not say: the first three, in this order (the colour picker and
@@ -114,7 +115,8 @@ pub fn build(ids: &[&str], cx: &mut App) -> Vec<QuickItem> {
     let mut items: Vec<QuickItem> = Vec::new();
     if ids.iter().any(|id| feature_of(id) == "audio") {
         let model = cx.global::<AudioUi>().0.clone();
-        items.extend(toolcrab_audio::ui::quick_items(model, cx));
+        items.extend(toolcrab_audio::ui::quick_items(model.clone(), cx));
+        items.push(toolcrab_audio::ui::output_quick_item(model, cx));
     }
     if ids.contains(&toolcrab_awake::ui::QUICK_ID) {
         let handle = cx.global::<AwakeUi>().0.clone();

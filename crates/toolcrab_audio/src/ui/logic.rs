@@ -43,6 +43,89 @@ pub fn row_key(app: &AudioApp) -> String {
     }
 }
 
+/// The icon of a device's transport.
+pub fn transport_icon(transport: toolcrab_platform::Transport) -> toolcrab_ui::Lucide {
+    use toolcrab_platform::Transport::*;
+    use toolcrab_ui::Lucide;
+    match transport {
+        BuiltInSpeakers | Other => Lucide::Speaker,
+        Headphones => Lucide::Headphones,
+        Bluetooth => Lucide::Bluetooth,
+        Usb => Lucide::Usb,
+        Display => Lucide::Monitor,
+        AirPlay => Lucide::Airplay,
+        Virtual => Lucide::AudioLines,
+        Aggregate => Lucide::Layers,
+    }
+}
+
+/// One line of a device menu: the device (`None`: "System default"), its label, whether it is
+/// the current choice, and whether it can be picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuLine {
+    pub uid: Option<String>,
+    pub label: String,
+    pub checked: bool,
+    pub enabled: bool,
+}
+
+/// The menu of an app's device button: "System default", every device, and a saved device
+/// that is not connected (checked, not pickable).
+pub fn app_device_menu(
+    devices: &[toolcrab_platform::OutputDevice],
+    chosen: Option<&crate::service::AppOutput>,
+) -> Vec<MenuLine> {
+    let mut lines = vec![MenuLine {
+        uid: None,
+        label: "System default".into(),
+        checked: chosen.is_none(),
+        enabled: true,
+    }];
+    lines.extend(devices.iter().map(|device| MenuLine {
+        uid: Some(device.uid.clone()),
+        label: device.name.clone(),
+        checked: chosen.is_some_and(|chosen| chosen.uid == device.uid),
+        enabled: true,
+    }));
+    if let Some(chosen) = chosen.filter(|chosen| !chosen.connected) {
+        lines.push(MenuLine {
+            uid: Some(chosen.uid.clone()),
+            label: format!("{} (not connected)", chosen.name),
+            checked: true,
+            enabled: false,
+        });
+    }
+    lines
+}
+
+/// The menu of the system output picker: every device, the default checked.
+pub fn default_device_menu(
+    devices: &[toolcrab_platform::OutputDevice],
+    default: Option<&str>,
+) -> Vec<MenuLine> {
+    devices
+        .iter()
+        .map(|device| MenuLine {
+            uid: Some(device.uid.clone()),
+            label: device.name.clone(),
+            checked: default == Some(device.uid.as_str()),
+            enabled: true,
+        })
+        .collect()
+}
+
+/// The tooltip of an app's device button.
+pub fn app_device_tooltip(chosen: Option<&crate::service::AppOutput>) -> String {
+    match chosen {
+        None => "Plays on the system default — click to choose a device".into(),
+        Some(chosen) if chosen.connected => format!("Plays on {}", chosen.name),
+        Some(chosen) => format!(
+            "{} is not connected; playing on the system default",
+            chosen.name
+        ),
+    }
+}
+
 /// The rows in the user's order: the keys of `manual` that are shown now, in that order, then
 /// the other shown rows in their `automatic` order. An empty `manual` keeps `automatic`.
 pub fn with_manual_order(manual: &[String], automatic: &[String]) -> Vec<String> {
@@ -366,6 +449,49 @@ pub fn mixer_height(rows: usize, notice: bool) -> f32 {
 mod tests {
     use super::*;
 
+    fn device(uid: &str, name: &str) -> toolcrab_platform::OutputDevice {
+        toolcrab_platform::OutputDevice {
+            uid: uid.into(),
+            name: name.into(),
+            transport: toolcrab_platform::Transport::Usb,
+        }
+    }
+
+    #[test]
+    fn device_menus_check_the_choice_and_show_a_missing_device() {
+        let devices = [device("a", "Speakers"), device("b", "Desk")];
+        let lines = app_device_menu(&devices, None);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].checked && lines[0].uid.is_none(), "System default");
+        let chosen = crate::service::AppOutput {
+            uid: "b".into(),
+            name: "Desk".into(),
+            connected: true,
+        };
+        let lines = app_device_menu(&devices, Some(&chosen));
+        assert!(!lines[0].checked && lines[2].checked);
+        let gone = crate::service::AppOutput {
+            uid: "c".into(),
+            name: "Old".into(),
+            connected: false,
+        };
+        let lines = app_device_menu(&devices, Some(&gone));
+        assert_eq!(lines.len(), 4);
+        assert_eq!(
+            (lines[3].label.as_str(), lines[3].checked, lines[3].enabled),
+            ("Old (not connected)", true, false)
+        );
+        assert!(app_device_tooltip(Some(&gone)).contains("not connected"));
+        assert_eq!(app_device_tooltip(Some(&chosen)), "Plays on Desk");
+        let system = default_device_menu(&devices, Some("a"));
+        assert_eq!(system.iter().filter(|line| line.checked).count(), 1);
+        assert!(default_device_menu(&[], None).is_empty());
+        assert_eq!(
+            transport_icon(toolcrab_platform::Transport::Headphones),
+            toolcrab_ui::Lucide::Headphones
+        );
+    }
+
     fn list(keys: &[&str]) -> Vec<String> {
         keys.iter().map(|key| key.to_string()).collect()
     }
@@ -415,6 +541,7 @@ mod tests {
             reason: None,
             tap_error: None,
             has_owner: true,
+            output: None,
         }
     }
 

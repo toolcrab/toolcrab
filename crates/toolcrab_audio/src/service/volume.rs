@@ -88,6 +88,11 @@ pub fn not_controllable_reason(row: &AppRow) -> Option<String> {
     let Some(bundle_id) = &row.bundle_id else {
         return Some("it has no bundle id, so its volume could not be remembered".into());
     };
+    bundle_reason(bundle_id)
+}
+
+/// Why the app `bundle_id` cannot be controlled (Toolcrab itself, the deny-list), if so.
+pub fn bundle_reason(bundle_id: &str) -> Option<String> {
     if bundle_id.starts_with("org.toolcrab.Toolcrab") {
         return Some("it is Toolcrab itself".into());
     }
@@ -162,6 +167,68 @@ pub fn resolve<'a>(rows: &'a [AppRow], app: &str) -> Result<&'a AppRow, String> 
     }
 }
 
+/// An app's chosen output device: its UID and the name it had when last seen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Route {
+    pub uid: String,
+    pub name: String,
+}
+
+/// The devices apps are routed to now: the saved choices whose device is connected, is not
+/// the default output (there the app plays anyway) and whose route has not failed.
+pub fn active_routes(
+    saved: &BTreeMap<String, Route>,
+    connected: &[toolcrab_platform::OutputDevice],
+    default: Option<&str>,
+    failed: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    saved
+        .iter()
+        .filter(|(_, route)| connected.iter().any(|device| device.uid == route.uid))
+        .filter(|(_, route)| Some(route.uid.as_str()) != default)
+        .filter(|(app, route)| failed.get(*app) != Some(&route.uid))
+        .map(|(app, route)| (app.clone(), route.uid.clone()))
+        .collect()
+}
+
+/// The device a `device` argument means: an exact UID, else a unique name (case-insensitive).
+pub fn resolve_device<'a>(
+    devices: &'a [toolcrab_platform::OutputDevice],
+    wanted: &str,
+) -> Result<&'a toolcrab_platform::OutputDevice, String> {
+    let wanted = wanted.trim();
+    if let Some(device) = devices.iter().find(|device| device.uid == wanted) {
+        return Ok(device);
+    }
+    let named: Vec<&toolcrab_platform::OutputDevice> = devices
+        .iter()
+        .filter(|device| device.name.eq_ignore_ascii_case(wanted))
+        .collect();
+    match named.as_slice() {
+        [device] => Ok(device),
+        [] => Err(format!(
+            "no output device `{wanted}`; devices: {}",
+            if devices.is_empty() {
+                "none".to_string()
+            } else {
+                devices
+                    .iter()
+                    .map(|device| device.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        )),
+        several => Err(format!(
+            "`{wanted}` names several devices; use the id: {}",
+            several
+                .iter()
+                .map(|device| device.uid.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
 /// What a tap is for: these processes, towards this output device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TapTarget {
@@ -195,21 +262,31 @@ pub enum Action {
 /// The steps from the current taps to the wanted ones. `apps` maps a bundle id to the pids of
 /// that controllable app now; `failed` holds the targets whose tap could not start, which are
 /// not retried until their target changes (no retry loop).
+/// `routes` (see `active_routes`) sends an app to another device; such an app is tapped even at
+/// 100 %, so its sound can go there.
 pub fn plan(
     apps: &BTreeMap<String, Vec<i32>>,
     settings: &BTreeMap<String, Setting>,
+    routes: &BTreeMap<String, String>,
     taps: &BTreeMap<String, TapTarget>,
     failed: &BTreeMap<String, TapTarget>,
     output: Option<&str>,
 ) -> Vec<Action> {
     let target_of = |app: &str| -> Option<TapTarget> {
         let pids = apps.get(app).filter(|pids| !pids.is_empty())?;
+        let output = routes.get(app).map(String::as_str).or(output)?;
         Some(TapTarget {
             pids: pids.clone(),
-            output: output?.to_string(),
+            output: output.to_string(),
         })
     };
-    let wanted = |app: &str| settings.get(app).filter(|setting| !setting.is_default());
+    let default_setting = Setting::default();
+    let wanted = |app: &str| {
+        settings
+            .get(app)
+            .filter(|setting| !setting.is_default())
+            .or_else(|| routes.contains_key(app).then_some(&default_setting))
+    };
 
     let mut actions = Vec::new();
     for (app, current) in taps {
@@ -230,8 +307,19 @@ pub fn plan(
             _ => actions.push(Action::Destroy { app: app.clone() }),
         }
     }
-    for (app, setting) in settings {
-        if setting.is_default() || taps.contains_key(app) {
+    let candidates: Vec<(&String, Setting)> = settings
+        .iter()
+        .filter(|(_, setting)| !setting.is_default())
+        .map(|(app, setting)| (app, *setting))
+        .chain(
+            routes
+                .keys()
+                .filter(|app| settings.get(*app).is_none_or(Setting::is_default))
+                .map(|app| (app, default_setting)),
+        )
+        .collect();
+    for (app, setting) in candidates {
+        if taps.contains_key(app) {
             continue;
         }
         if let Some(target) = target_of(app)
@@ -442,6 +530,133 @@ mod tests {
             .collect()
     }
 
+    fn device(uid: &str, name: &str) -> toolcrab_platform::OutputDevice {
+        toolcrab_platform::OutputDevice {
+            uid: uid.into(),
+            name: name.into(),
+            transport: toolcrab_platform::Transport::Other,
+        }
+    }
+
+    fn route(uid: &str) -> Route {
+        Route {
+            uid: uid.into(),
+            name: format!("{uid} name"),
+        }
+    }
+
+    #[test]
+    fn active_routes_need_a_connected_device_other_than_the_default() {
+        let saved = map(&[
+            ("a", route("desk")),
+            ("b", route("gone")),
+            ("c", route("speakers")),
+        ]);
+        let connected = [device("speakers", "Speakers"), device("desk", "Desk")];
+        assert_eq!(
+            active_routes(&saved, &connected, Some("speakers"), &BTreeMap::new()),
+            map(&[("a", "desk".to_string())]),
+            "gone: plays on the default; on the default anyway: no route"
+        );
+        assert_eq!(
+            active_routes(&saved, &connected, Some("desk"), &BTreeMap::new()),
+            map(&[("c", "speakers".to_string())]),
+            "the default moved to the routed device"
+        );
+        let failed = map(&[("a", "desk".to_string())]);
+        assert!(active_routes(&saved, &connected, Some("speakers"), &failed).is_empty());
+        assert!(
+            active_routes(&saved, &[], None, &BTreeMap::new()).is_empty(),
+            "no devices"
+        );
+    }
+
+    #[test]
+    fn devices_are_found_by_id_or_a_unique_name() {
+        let devices = [
+            device("uid-1", "Speakers"),
+            device("uid-2", "Headset"),
+            device("uid-3", "Headset"),
+        ];
+        assert_eq!(resolve_device(&devices, "uid-2").unwrap().uid, "uid-2");
+        assert_eq!(resolve_device(&devices, " speakers ").unwrap().uid, "uid-1");
+        let twice = resolve_device(&devices, "Headset").unwrap_err();
+        assert!(
+            twice.contains("uid-2") && twice.contains("uid-3"),
+            "{twice}"
+        );
+        assert!(
+            resolve_device(&devices, "nope")
+                .unwrap_err()
+                .contains("Speakers")
+        );
+        assert!(resolve_device(&[], "x").unwrap_err().contains("none"));
+    }
+
+    #[test]
+    fn a_routed_app_is_tapped_even_at_100_percent_and_to_its_device() {
+        let apps = map(&[("a", vec![1]), ("b", vec![2])]);
+        let routes = map(&[("a", "desk".to_string())]);
+        assert_eq!(
+            plan(
+                &apps,
+                &BTreeMap::new(),
+                &routes,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                Some("out")
+            ),
+            [Action::Create {
+                app: "a".into(),
+                target: target(&[1], "desk"),
+                gain: 1.0
+            }]
+        );
+        let settings = map(&[("b", Setting::new(50, false))]);
+        let two = map(&[("a", "desk".to_string()), ("b", "tv".to_string())]);
+        let actions = plan(
+            &apps,
+            &settings,
+            &two,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Some("out"),
+        );
+        assert_eq!(actions.len(), 2, "two apps to two devices");
+        assert!(actions.contains(&Action::Create {
+            app: "b".into(),
+            target: target(&[2], "tv"),
+            gain: Setting::new(50, false).gain()
+        }));
+    }
+
+    #[test]
+    fn a_route_that_goes_rebuilds_to_the_default_or_removes_the_tap() {
+        let apps = map(&[("a", vec![1]), ("b", vec![2])]);
+        let taps = map(&[("a", target(&[1], "desk")), ("b", target(&[2], "desk"))]);
+        let settings = map(&[("b", Setting::new(50, false))]);
+        let actions = plan(
+            &apps,
+            &settings,
+            &BTreeMap::new(),
+            &taps,
+            &BTreeMap::new(),
+            Some("out"),
+        );
+        assert!(
+            actions.contains(&Action::Destroy { app: "a".into() }),
+            "100 %: no tap needed"
+        );
+        assert!(
+            actions.contains(&Action::Rebuild {
+                app: "b".into(),
+                target: target(&[2], "out"),
+                gain: Setting::new(50, false).gain()
+            }),
+            "a volume keeps its tap, now on the default"
+        );
+    }
+
     fn target(pids: &[i32], output: &str) -> TapTarget {
         TapTarget {
             pids: pids.to_vec(),
@@ -459,6 +674,7 @@ mod tests {
                 &settings,
                 &BTreeMap::new(),
                 &BTreeMap::new(),
+                &BTreeMap::new(),
                 Some("out")
             ),
             []
@@ -466,6 +682,7 @@ mod tests {
         assert_eq!(
             plan(
                 &apps,
+                &BTreeMap::new(),
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &BTreeMap::new(),
@@ -483,6 +700,7 @@ mod tests {
             plan(
                 &apps,
                 &settings,
+                &BTreeMap::new(),
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 Some("out")
@@ -504,6 +722,7 @@ mod tests {
                 &settings,
                 &BTreeMap::new(),
                 &BTreeMap::new(),
+                &BTreeMap::new(),
                 Some("out")
             ),
             []
@@ -513,6 +732,7 @@ mod tests {
             plan(
                 &gone,
                 &settings,
+                &BTreeMap::new(),
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 Some("out")
@@ -530,7 +750,14 @@ mod tests {
         ]);
         let taps = map(&[("a", target(&[1], "out"))]);
         assert_eq!(
-            plan(&apps, &settings, &taps, &BTreeMap::new(), None),
+            plan(
+                &apps,
+                &settings,
+                &BTreeMap::new(),
+                &taps,
+                &BTreeMap::new(),
+                None
+            ),
             [Action::Destroy { app: "a".into() }]
         );
     }
@@ -541,7 +768,14 @@ mod tests {
         let settings = map(&[("a", Setting::new(150, false))]);
         let taps = map(&[("a", target(&[1], "out"))]);
         assert_eq!(
-            plan(&apps, &settings, &taps, &BTreeMap::new(), Some("out")),
+            plan(
+                &apps,
+                &settings,
+                &BTreeMap::new(),
+                &taps,
+                &BTreeMap::new(),
+                Some("out")
+            ),
             [Action::Gain {
                 app: "a".into(),
                 gain: 1.5
@@ -556,7 +790,14 @@ mod tests {
         for pids in [vec![1, 2], vec![2]] {
             let apps = map(&[("a", pids.clone())]);
             assert_eq!(
-                plan(&apps, &settings, &taps, &BTreeMap::new(), Some("out")),
+                plan(
+                    &apps,
+                    &settings,
+                    &BTreeMap::new(),
+                    &taps,
+                    &BTreeMap::new(),
+                    Some("out")
+                ),
                 [Action::Rebuild {
                     app: "a".into(),
                     target: target(&pids, "out"),
@@ -582,6 +823,7 @@ mod tests {
             plan(
                 &apps,
                 &settings,
+                &BTreeMap::new(),
                 &taps,
                 &BTreeMap::new(),
                 Some("headphones")
@@ -609,6 +851,7 @@ mod tests {
             plan(
                 &BTreeMap::new(),
                 &wanted,
+                &BTreeMap::new(),
                 &taps,
                 &BTreeMap::new(),
                 Some("out")
@@ -619,13 +862,21 @@ mod tests {
         let apps = map(&[("a", vec![1])]);
         let reset = map(&[("a", Setting::default())]);
         assert_eq!(
-            plan(&apps, &reset, &taps, &BTreeMap::new(), Some("out")),
+            plan(
+                &apps,
+                &reset,
+                &BTreeMap::new(),
+                &taps,
+                &BTreeMap::new(),
+                Some("out")
+            ),
             [Action::Destroy { app: "a".into() }],
             "reset"
         );
         assert_eq!(
             plan(
                 &apps,
+                &BTreeMap::new(),
                 &BTreeMap::new(),
                 &taps,
                 &BTreeMap::new(),
@@ -642,18 +893,41 @@ mod tests {
         let settings = map(&[("a", Setting::new(20, false))]);
         let failed = map(&[("a", target(&[1], "out"))]);
         assert_eq!(
-            plan(&apps, &settings, &BTreeMap::new(), &failed, Some("out")),
+            plan(
+                &apps,
+                &settings,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &failed,
+                Some("out")
+            ),
             [],
             "same target"
         );
         assert_eq!(
-            plan(&apps, &settings, &BTreeMap::new(), &failed, Some("other")).len(),
+            plan(
+                &apps,
+                &settings,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &failed,
+                Some("other")
+            )
+            .len(),
             1,
             "output changed"
         );
         let more = map(&[("a", vec![1, 2])]);
         assert_eq!(
-            plan(&more, &settings, &BTreeMap::new(), &failed, Some("out")).len(),
+            plan(
+                &more,
+                &settings,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &failed,
+                Some("out")
+            )
+            .len(),
             1,
             "pids changed"
         );
@@ -668,7 +942,14 @@ mod tests {
         ]);
         let taps = map(&[("a", target(&[1], "out")), ("b", target(&[2], "out"))]);
         assert_eq!(
-            plan(&apps, &settings, &taps, &BTreeMap::new(), Some("out")),
+            plan(
+                &apps,
+                &settings,
+                &BTreeMap::new(),
+                &taps,
+                &BTreeMap::new(),
+                Some("out")
+            ),
             [
                 Action::Gain {
                     app: "a".into(),

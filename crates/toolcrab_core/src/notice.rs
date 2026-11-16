@@ -17,6 +17,9 @@ pub enum Glyph {
     SpeakerMuted,
     Coffee,
     Timer,
+    Headphones,
+    Bluetooth,
+    Display,
     /// A small square of the colour `0xRRGGBB`.
     Swatch(u32),
 }

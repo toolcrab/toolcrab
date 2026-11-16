@@ -339,7 +339,15 @@ gpui_kit_assets::icon_assets!(
         Plus,
         X,
         SkipBack,
-        SkipForward
+        SkipForward,
+        Speaker,
+        Headphones,
+        Bluetooth,
+        Usb,
+        Monitor,
+        Airplay,
+        AudioLines,
+        Layers
     ]
 );
 
@@ -411,6 +419,14 @@ mod tests {
             Lucide::X,
             Lucide::SkipBack,
             Lucide::SkipForward,
+            Lucide::Speaker,
+            Lucide::Headphones,
+            Lucide::Bluetooth,
+            Lucide::Usb,
+            Lucide::Monitor,
+            Lucide::Airplay,
+            Lucide::AudioLines,
+            Lucide::Layers,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");

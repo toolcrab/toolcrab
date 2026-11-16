@@ -13,7 +13,8 @@ pub mod pasteboard_kind;
 
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSnapshot, AudioSource, AudioWatch,
-    OnAudioUpdate, TapError, TapLevels, TapMeter, VolumeTap, audible_within, process_buffer,
+    OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice, TapError, TapLevels, TapMeter, Transport,
+    VolumeTap, audible_within, is_listed_output, process_buffer,
 };
 
 pub use hotkey::{Hotkey, Key, Modifiers};

@@ -66,6 +66,9 @@ pub const RESET: &str = "audio.reset";
 pub const MUTE_ALL: &str = "audio.mute_all";
 pub const MIC_MUTE: &str = "audio.mic_mute";
 pub const STATUS: &str = "audio.status";
+pub const OUTPUTS: &str = "audio.outputs";
+pub const SET_OUTPUT: &str = "audio.set_output";
+pub const APP_OUTPUT: &str = "audio.app_output";
 
 /// The `Feature` that runs an `AudioService` while enabled. Constructing it starts nothing.
 #[derive(Default)]
@@ -130,6 +133,25 @@ impl AudioHandle {
     }
 
     /// How many apps have a remembered volume.
+    /// The output devices now and the default one's UID.
+    pub fn outputs(&self) -> (Vec<toolcrab_platform::OutputDevice>, Option<String>) {
+        (self.shared.outputs(), self.shared.default_output())
+    }
+
+    /// Makes `uid` the default output device (the answer arrives with the next update).
+    pub fn set_default_output(&self, uid: &str) -> Result<(), String> {
+        self.shared
+            .set_default_output(uid, Apply::Async)
+            .map(|_| ())
+    }
+
+    /// Plays `bundle_id` on `uid`, or on the system default with `None`.
+    pub fn set_app_output(&self, bundle_id: &str, uid: Option<&str>) -> Result<(), String> {
+        self.shared
+            .set_app_output(bundle_id, uid, Apply::Async)
+            .map(|_| ())
+    }
+
     pub fn saved_count(&self) -> usize {
         self.shared.saved_count()
     }
@@ -296,6 +318,35 @@ impl Feature for AudioFeature {
                     .into(),
                 params: json!({ "type": "object", "properties": {} }),
             },
+            CommandSpec::without_params(
+                OUTPUTS,
+                "The output devices: `id` (stable), `name`, `transport` and which one is the default.",
+            ),
+            CommandSpec {
+                name: SET_OUTPUT.into(),
+                description: "Make a device the system's default output (by id, or by a name that only one device has).".into(),
+                params: json!({
+                    "type": "object",
+                    "properties": { "device": { "type": "string", "description": "Device id or unique name (see audio.outputs)." } },
+                    "required": ["device"],
+                    "x-positional": ["device"],
+                }),
+            },
+            CommandSpec {
+                name: APP_OUTPUT.into(),
+                description: "Play one app on a chosen output device, or `default` for the system default. \
+                              Remembered by bundle id; while that device is not connected the app plays on the default."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "app": { "type": "string", "description": "App name or bundle id." },
+                        "device": { "type": "string", "description": "Device id, unique name, or `default`." },
+                    },
+                    "required": ["app", "device"],
+                    "x-positional": ["app", "device"],
+                }),
+            },
             CommandSpec {
                 name: RESET.into(),
                 description: "Set an app (or, without `app`, every app) back to 100 % and unmuted.".into(),
@@ -356,6 +407,33 @@ impl Feature for AudioFeature {
                 let muted = self.shared.mic_mute(muted, Apply::Wait).map_err(fail)?;
                 Ok(json!({ "input_muted": muted }))
             }
+            OUTPUTS => {
+                if self.service.is_none() {
+                    bail!("per-app audio is not running");
+                }
+                Ok(outputs(&self.shared))
+            }
+            SET_OUTPUT => {
+                let wanted = command.args["device"].as_str().unwrap_or_default();
+                let device = self
+                    .shared
+                    .set_default_output(wanted, Apply::Wait)
+                    .map_err(fail)?;
+                Ok(json!({ "default": device.uid, "name": device.name }))
+            }
+            APP_OUTPUT => {
+                let wanted = command.args["device"].as_str().unwrap_or_default();
+                let device = (!wanted.trim().eq_ignore_ascii_case("default")).then_some(wanted);
+                let (bundle, route) = self
+                    .shared
+                    .set_app_output(app, device, Apply::Wait)
+                    .map_err(fail)?;
+                Ok(json!({
+                    "app": bundle,
+                    "device": route.as_ref().map(|route| route.uid.clone()),
+                    "name": route.map_or("System default".to_string(), |route| route.name),
+                }))
+            }
             RESET => {
                 let target = command.args["app"].as_str();
                 let reset = self.shared.reset(target, Apply::Wait).map_err(fail)?;
@@ -364,6 +442,40 @@ impl Feature for AudioFeature {
             other => bail!("unknown command `{other}`"),
         }
     }
+}
+
+/// A short name of a transport, for the commands.
+pub fn transport_name(transport: toolcrab_platform::Transport) -> &'static str {
+    use toolcrab_platform::Transport::*;
+    match transport {
+        BuiltInSpeakers => "built-in",
+        Headphones => "headphones",
+        Bluetooth => "bluetooth",
+        Usb => "usb",
+        Display => "display",
+        AirPlay => "airplay",
+        Virtual => "virtual",
+        Aggregate => "aggregate",
+        Other => "other",
+    }
+}
+
+fn outputs(shared: &Shared) -> Value {
+    let default = shared.default_output();
+    Value::Array(
+        shared
+            .outputs()
+            .iter()
+            .map(|device| {
+                json!({
+                    "id": device.uid,
+                    "name": device.name,
+                    "transport": transport_name(device.transport),
+                    "default": default.as_deref() == Some(device.uid.as_str()),
+                })
+            })
+            .collect(),
+    )
 }
 
 fn list(shared: &Shared, only_playing: bool, all: bool) -> Value {
@@ -423,8 +535,12 @@ pub(crate) mod tests {
         callback: Option<OnAudioUpdate>,
         snapshot: AudioSnapshot,
         watches: usize,
-        /// Live taps: pids → meter.
-        taps: Vec<(Vec<i32>, Arc<TapMeter>)>,
+        /// Live taps: pids → meter, and the device each plays to.
+        taps: Vec<(Vec<i32>, Arc<TapMeter>, String)>,
+        /// The output devices the next snapshot lists.
+        outputs: Vec<toolcrab_platform::OutputDevice>,
+        /// Each `set_default_output` call, in order.
+        default_calls: Vec<String>,
         /// Every `start_tap` call, in order.
         started: Vec<Vec<i32>>,
         fail_with: Option<TapError>,
@@ -497,15 +613,20 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .taps
-                .retain(|(_, meter)| !Arc::ptr_eq(meter, &self.meter));
+                .retain(|(_, meter, _)| !Arc::ptr_eq(meter, &self.meter));
         }
     }
 
     impl FakeSource {
         fn emit(&self, processes: Vec<AudioProcess>, output: Option<&str>) {
-            let (output_muted, input_muted, output_volume) = {
+            let (output_muted, input_muted, output_volume, outputs) = {
                 let state = self.0.lock().unwrap();
-                (state.output_muted, state.input_muted, state.output_volume)
+                (
+                    state.output_muted,
+                    state.input_muted,
+                    state.output_volume,
+                    state.outputs.clone(),
+                )
             };
             let snapshot = AudioSnapshot {
                 processes,
@@ -513,6 +634,7 @@ pub(crate) mod tests {
                 output_muted,
                 input_muted,
                 output_volume,
+                outputs,
             };
             let callback = {
                 let mut state = self.0.lock().unwrap();
@@ -536,7 +658,17 @@ pub(crate) mod tests {
                 .unwrap()
                 .taps
                 .iter()
-                .map(|(pids, meter)| (pids.clone(), round(meter.gain())))
+                .map(|(pids, meter, _)| (pids.clone(), round(meter.gain())))
+                .collect()
+        }
+
+        /// Live taps as (pids, device they play to).
+        fn tap_outputs(&self) -> Vec<(Vec<i32>, String)> {
+            let state = self.0.lock().unwrap();
+            state
+                .taps
+                .iter()
+                .map(|(pids, _, output)| (pids.clone(), output.clone()))
                 .collect()
         }
 
@@ -606,14 +738,21 @@ pub(crate) mod tests {
             Ok(Box::new(FakeWatch(self.0.clone())))
         }
 
-        fn start_tap(&self, pids: &[i32], gain: f32) -> Result<Box<dyn VolumeTap>, TapError> {
+        fn start_tap(
+            &self,
+            pids: &[i32],
+            gain: f32,
+            output: &str,
+        ) -> Result<Box<dyn VolumeTap>, TapError> {
             let mut state = self.0.lock().unwrap();
             state.started.push(pids.to_vec());
             if let Some(error) = &state.fail_with {
                 return Err(error.clone());
             }
             let meter = Arc::new(TapMeter::new(gain));
-            state.taps.push((pids.to_vec(), meter.clone()));
+            state
+                .taps
+                .push((pids.to_vec(), meter.clone(), output.to_string()));
             Ok(Box::new(FakeTap {
                 state: self.0.clone(),
                 meter,
@@ -636,6 +775,11 @@ pub(crate) mod tests {
             };
             // Like the real watcher: the device reports its new state.
             self.emit(processes, output.as_deref());
+            Ok(())
+        }
+
+        fn set_default_output(&self, uid: &str) -> Result<()> {
+            self.0.lock().unwrap().default_calls.push(uid.to_string());
             Ok(())
         }
 
@@ -1143,6 +1287,198 @@ pub(crate) mod tests {
         let error = run(&mut setup.registry, MUTE_ALL, json!({ "muted": true })).unwrap_err();
         assert!(error.message.contains("said no"), "{}", error.message);
         assert_eq!(setup.handle.output_muted(), Some(false));
+    }
+
+    fn device(uid: &str, name: &str) -> toolcrab_platform::OutputDevice {
+        toolcrab_platform::OutputDevice {
+            uid: uid.into(),
+            name: name.into(),
+            transport: toolcrab_platform::Transport::Headphones,
+        }
+    }
+
+    /// Two devices, the default one "speakers", Music (200) running.
+    fn with_devices(name: &str) -> Setup {
+        let mut setup = setup(name);
+        setup.source.0.lock().unwrap().outputs =
+            vec![device("speakers", "Speakers"), device("desk", "Desk")];
+        started(&mut setup);
+        setup
+    }
+
+    #[test]
+    fn outputs_list_the_devices_and_set_output_asks_the_source() {
+        let mut setup = with_devices("au-outputs");
+        let listed = run(&mut setup.registry, OUTPUTS, json!({})).unwrap();
+        assert_eq!(listed.as_array().unwrap().len(), 2);
+        assert_eq!(
+            listed[0],
+            json!({ "id": "speakers", "name": "Speakers", "transport": "headphones", "default": true })
+        );
+        assert_eq!(listed[1]["default"], false);
+        let set = run(&mut setup.registry, SET_OUTPUT, json!({ "device": "desk" })).unwrap();
+        assert_eq!(set["default"], "desk");
+        assert_eq!(setup.source.0.lock().unwrap().default_calls, ["desk"]);
+        assert!(run(&mut setup.registry, SET_OUTPUT, json!({ "device": "nope" })).is_err());
+    }
+
+    #[test]
+    fn a_routed_app_plays_on_its_device_and_falls_back_while_it_is_gone() {
+        let mut setup = with_devices("au-route");
+        let routed = run(
+            &mut setup.registry,
+            APP_OUTPUT,
+            json!({ "app": "Music", "device": "Desk" }),
+        )
+        .unwrap();
+        assert_eq!(
+            routed,
+            json!({ "app": "com.apple.Music", "device": "desk", "name": "Desk" })
+        );
+        wait_until("the routed tap", || {
+            setup.source.tap_outputs() == [(vec![200], "desk".to_string())]
+        });
+        assert_eq!(setup.source.taps(), [(vec![200], 1.0)], "tapped at 100 %");
+        // The device goes: the app plays on the default again, never silent.
+        setup.source.0.lock().unwrap().outputs = vec![device("speakers", "Speakers")];
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("no tap", || setup.source.taps().is_empty());
+        let music = setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|app| app.name == "Music")
+            .unwrap();
+        assert_eq!(
+            music.output,
+            Some(service::AppOutput {
+                uid: "desk".into(),
+                name: "Desk".into(),
+                connected: false
+            }),
+            "the choice stays, shown as not connected"
+        );
+        // It comes back.
+        setup.source.0.lock().unwrap().outputs =
+            vec![device("speakers", "Speakers"), device("desk", "Desk")];
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("routed again", || {
+            setup.source.tap_outputs() == [(vec![200], "desk".to_string())]
+        });
+        // The default becomes that device: no routing needed.
+        setup.source.emit(scene(), Some("desk"));
+        wait_until("no tap on the default", || setup.source.taps().is_empty());
+        run(
+            &mut setup.registry,
+            APP_OUTPUT,
+            json!({ "app": "com.apple.Music", "device": "default" }),
+        )
+        .unwrap();
+        assert_eq!(
+            setup
+                .handle
+                .apps()
+                .into_iter()
+                .find(|app| app.name == "Music")
+                .unwrap()
+                .output,
+            None
+        );
+    }
+
+    #[test]
+    fn a_routed_app_with_a_volume_rebuilds_to_the_default_when_its_device_goes() {
+        let mut setup = with_devices("au-route-volume");
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 50 }),
+        )
+        .unwrap();
+        run(
+            &mut setup.registry,
+            APP_OUTPUT,
+            json!({ "app": "Music", "device": "desk" }),
+        )
+        .unwrap();
+        wait_until("on desk", || {
+            setup.source.tap_outputs() == [(vec![200], "desk".to_string())]
+        });
+        setup.source.0.lock().unwrap().outputs = vec![device("speakers", "Speakers")];
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("on the default", || {
+            setup.source.tap_outputs() == [(vec![200], "speakers".to_string())]
+        });
+        assert_eq!(setup.source.taps(), [(vec![200], 0.25)], "the volume stays");
+    }
+
+    #[test]
+    fn deny_list_apps_and_unknown_devices_are_refused() {
+        let mut setup = with_devices("au-route-refused");
+        let zoom = run(
+            &mut setup.registry,
+            APP_OUTPUT,
+            json!({ "app": "us.zoom.xos", "device": "desk" }),
+        );
+        assert!(zoom.unwrap_err().message.contains("call app"));
+        assert!(
+            run(
+                &mut setup.registry,
+                APP_OUTPUT,
+                json!({ "app": "Music", "device": "nope" })
+            )
+            .is_err()
+        );
+        assert!(setup.source.taps().is_empty());
+    }
+
+    #[test]
+    fn a_saved_choice_of_an_unknown_device_shows_as_not_connected() {
+        let mut setup = setup("au-route-saved");
+        let store = VolumeStore::new(setup.dir.path().to_path_buf());
+        let saved: std::collections::BTreeMap<String, service::Route> = [(
+            "com.apple.Music".to_string(),
+            service::Route {
+                uid: "old-device".into(),
+                name: "Old".into(),
+            },
+        )]
+        .into();
+        store.save_all(&Default::default(), &saved).unwrap();
+        setup.source.0.lock().unwrap().outputs = vec![device("speakers", "Speakers")];
+        started(&mut setup);
+        let music = setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|app| app.name == "Music")
+            .unwrap();
+        assert_eq!(music.output.map(|output| output.connected), Some(false));
+        assert!(setup.source.taps().is_empty(), "plays on the default");
+    }
+
+    #[test]
+    fn a_new_default_output_posts_a_notice() {
+        let (setup, got) = with_notices("au-output-notice");
+        setup.source.0.lock().unwrap().outputs =
+            vec![device("speakers", "Speakers"), device("desk", "Desk")];
+        setup.source.emit(scene(), Some("speakers"));
+        setup.source.emit(scene(), Some("desk"));
+        wait_until("the notice", || {
+            got.lock()
+                .unwrap()
+                .iter()
+                .any(|notice| notice.kind == service::OUTPUT_NOTICE)
+        });
+        let notice = got
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|notice| notice.kind == service::OUTPUT_NOTICE)
+            .cloned()
+            .unwrap();
+        assert_eq!(notice.text, "Desk");
+        assert_eq!(notice.glyph, toolcrab_core::notice::Glyph::Headphones);
     }
 
     /// A running feature on a device with mute and volume, whose notices are collected.

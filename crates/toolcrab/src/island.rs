@@ -27,7 +27,9 @@ impl Global for Notices {}
 pub fn allows_notice(kind: &str, settings: &IslandSettings) -> bool {
     match kind {
         toolcrab_clipboard::service::COPIED_NOTICE => settings.notify_copy,
-        toolcrab_audio::service::VOLUME_NOTICE => settings.notify_volume,
+        toolcrab_audio::service::VOLUME_NOTICE | toolcrab_audio::service::OUTPUT_NOTICE => {
+            settings.notify_volume
+        }
         _ => true,
     }
 }

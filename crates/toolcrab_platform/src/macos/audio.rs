@@ -20,9 +20,10 @@ use objc2_core_audio::{
     AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertySelector,
     AudioObjectRemovePropertyListener, kAudioDevicePropertyDeviceUID,
     kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
-    kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyTranslatePIDToProcessObject,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
-    kAudioProcessPropertyBundleID, kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
+    kAudioHardwarePropertyDevices, kAudioHardwarePropertyProcessObjectList,
+    kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
+    kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
 };
 use objc2_core_foundation::{CFRetained, CFString};
 
@@ -40,12 +41,21 @@ impl AudioSource for MacAudioSource {
         read_processes(&read_process_objects()?)
     }
 
-    fn start_tap(&self, pids: &[i32], gain: f32) -> Result<Box<dyn VolumeTap>, TapError> {
-        super::tap::start(pids, gain, super::tap::Kind::Volume)
+    fn start_tap(
+        &self,
+        pids: &[i32],
+        gain: f32,
+        output: &str,
+    ) -> Result<Box<dyn VolumeTap>, TapError> {
+        super::tap::start(pids, gain, super::tap::Kind::Volume, Some(output))
     }
 
     fn start_meter(&self, pids: &[i32]) -> Result<Box<dyn VolumeTap>, TapError> {
-        super::tap::start(pids, 1.0, super::tap::Kind::Meter)
+        super::tap::start(pids, 1.0, super::tap::Kind::Meter, None)
+    }
+
+    fn set_default_output(&self, uid: &str) -> Result<()> {
+        super::devices::set_default_output(uid)
     }
 
     fn set_output_mute(&self, muted: bool) -> Result<()> {
@@ -104,6 +114,7 @@ fn watch_loop(
     add_listener(SYSTEM, kAudioHardwarePropertyProcessObjectList, client);
     add_listener(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, client);
     add_listener(SYSTEM, kAudioHardwarePropertyDefaultInputDevice, client);
+    add_listener(SYSTEM, kAudioHardwarePropertyDevices, client);
     let mut watched: HashSet<AudioObjectID> = HashSet::new();
     // The output device whose mute we listen to; it follows the default device.
     let mut mute_device: Option<AudioObjectID> = None;
@@ -126,6 +137,7 @@ fn watch_loop(
                 input_muted: input
                     .and_then(|device| super::mute::device_mute(device, super::mute::Side::Input)),
                 output_volume: device.and_then(super::volume::device_volume),
+                outputs: super::devices::output_devices(),
             })
         });
         on_update(update);
@@ -141,6 +153,7 @@ fn watch_loop(
     remove_listener(SYSTEM, kAudioHardwarePropertyProcessObjectList, client);
     remove_listener(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, client);
     remove_listener(SYSTEM, kAudioHardwarePropertyDefaultInputDevice, client);
+    remove_listener(SYSTEM, kAudioHardwarePropertyDevices, client);
     for object in watched {
         remove_listener(object, kAudioProcessPropertyIsRunningOutput, client);
     }

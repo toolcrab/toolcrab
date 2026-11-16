@@ -486,7 +486,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            38
+            41
         );
     }
 
@@ -668,6 +668,9 @@ mod tests {
                 "audio_mute_all",
                 "audio_mic_mute",
                 "audio_status",
+                "audio_outputs",
+                "audio_set_output",
+                "audio_app_output",
                 "audio_reset",
                 "awake_set",
                 "awake_status",

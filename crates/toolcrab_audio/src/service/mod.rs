@@ -25,8 +25,8 @@ pub use meters::{
 pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 pub use volume::{
-    Action, MAX_VOLUME, NEVER_CONTROLLED, Setting, TapTarget, can_heal, not_controllable_reason,
-    plan, resolve,
+    Action, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget, active_routes, bundle_reason,
+    can_heal, not_controllable_reason, plan, resolve, resolve_device,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +38,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use toolcrab_core::notice::Notifier;
 use toolcrab_platform::{
-    AudioSnapshot, AudioSource, AudioWatch, TapError, TapLevels, TapMeter, VolumeTap,
+    AudioSnapshot, AudioSource, AudioWatch, OutputDevice, TapError, TapLevels, TapMeter, Transport,
+    VolumeTap,
 };
 
 /// Called after the app list or a volume changed, on whichever thread changed it.
@@ -81,6 +82,32 @@ pub struct AudioApp {
     /// The last tap failure of this app, if any.
     pub tap_error: Option<TapError>,
     pub has_owner: bool,
+    /// The device chosen for this app (`None`: the system default).
+    pub output: Option<AppOutput>,
+}
+
+/// An app's chosen output device as the mixer shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppOutput {
+    pub uid: String,
+    pub name: String,
+    /// The device is there now (else the app plays on the system default).
+    pub connected: bool,
+}
+
+/// The kind of the "output changed" notice.
+pub const OUTPUT_NOTICE: &str = "audio.output";
+
+/// The notice for a new default output device.
+pub fn output_notice(device: &OutputDevice) -> toolcrab_core::notice::Notice {
+    use toolcrab_core::notice::{Glyph, Notice};
+    let glyph = match device.transport {
+        Transport::Headphones => Glyph::Headphones,
+        Transport::Bluetooth => Glyph::Bluetooth,
+        Transport::Display => Glyph::Display,
+        _ => Glyph::Speaker,
+    };
+    Notice::new(OUTPUT_NOTICE, glyph, device.name.clone())
 }
 
 enum Message {
@@ -89,6 +116,11 @@ enum Message {
     /// outcome for it.
     Reconcile {
         retry: Option<String>,
+        reply: Option<mpsc::Sender<Result<(), String>>>,
+    },
+    /// Make `uid` the default output device; `reply` gets the outcome.
+    SetOutput {
+        uid: String,
         reply: Option<mpsc::Sender<Result<(), String>>>,
     },
     /// Set the system output mute; `reply` gets the outcome.
@@ -123,6 +155,11 @@ pub struct Shared {
     /// The setting before a change whose tap is still starting; restored if it fails.
     previous: Mutex<BTreeMap<String, Setting>>,
     store: Mutex<Option<VolumeStore>>,
+    /// The output device chosen per app (bundle id), as saved.
+    routes: Mutex<BTreeMap<String, Route>>,
+    /// The output devices and the default one, from the last snapshot.
+    devices: Mutex<Vec<OutputDevice>>,
+    default_output: Mutex<Option<String>>,
     control: Mutex<Option<mpsc::Sender<Message>>>,
     on_change: Mutex<Option<OnChange>>,
     /// Where the volume notice goes.
@@ -164,13 +201,21 @@ impl Shared {
         // A volume tap's meter wins; an app never has both for long.
         meters.extend(lock(&self.meters).clone());
         let errors = lock(&self.errors).clone();
+        let routes = lock(&self.routes).clone();
+        let devices = lock(&self.devices).clone();
         let now = Instant::now();
         rows.into_iter()
             .map(|row| {
                 let key = row.bundle_id.clone().unwrap_or_default();
                 let setting = settings.get(&key).copied().unwrap_or_default();
                 let denied = not_controllable_reason(&row);
+                let output = routes.get(&key).map(|route| AppOutput {
+                    uid: route.uid.clone(),
+                    name: route.name.clone(),
+                    connected: devices.iter().any(|device| device.uid == route.uid),
+                });
                 AudioApp {
+                    output,
                     audible: meters
                         .get(&key)
                         .map(|meter| meter.audible(now, AUDIBLE_HOLD)),
@@ -187,6 +232,99 @@ impl Shared {
                 }
             })
             .collect()
+    }
+
+    /// The output devices now (empty while the service is stopped).
+    pub fn outputs(&self) -> Vec<OutputDevice> {
+        lock(&self.devices).clone()
+    }
+
+    /// The UID of the default output device.
+    pub fn default_output(&self) -> Option<String> {
+        lock(&self.default_output).clone()
+    }
+
+    /// Makes `device` (a UID or a unique name) the default output; the new state arrives with
+    /// the next update. With `Apply::Wait` the audio server's answer is the result.
+    pub fn set_default_output(&self, device: &str, apply: Apply) -> Result<OutputDevice, String> {
+        let devices = self.outputs();
+        let device = resolve_device(&devices, device)?.clone();
+        let Some(control) = lock(&self.control).clone() else {
+            return Err("per-app audio is not running".into());
+        };
+        let (reply, answer) = mpsc::channel();
+        let reply = (apply == Apply::Wait).then_some(reply);
+        let message = Message::SetOutput {
+            uid: device.uid.clone(),
+            reply,
+        };
+        if control.send(message).is_err() {
+            return Err("per-app audio stopped".into());
+        }
+        if apply == Apply::Wait {
+            match answer.recv_timeout(TAP_START_WAIT) {
+                Ok(outcome) => outcome?,
+                Err(_) => return Err("the audio server did not answer within 3 seconds".into()),
+            }
+        }
+        Ok(device)
+    }
+
+    /// Plays `app` (a running app's name or bundle id, or a bundle id) on `device` (a UID or a
+    /// unique name of a connected device), or on the system default with `None`. Saved by
+    /// bundle id; returns the bundle id and the choice.
+    pub fn set_app_output(
+        &self,
+        app: &str,
+        device: Option<&str>,
+        apply: Apply,
+    ) -> Result<(String, Option<Route>), String> {
+        let rows = self.rows();
+        let bundle = match resolve(&rows, app) {
+            Ok(row) => {
+                if let Some(reason) = not_controllable_reason(row) {
+                    return Err(format!("{} cannot be routed: {reason}", row.name));
+                }
+                row.bundle_id
+                    .clone()
+                    .expect("controllable rows have a bundle id")
+            }
+            Err(error) if !app.contains('.') => return Err(error),
+            Err(_) => app.trim().to_string(),
+        };
+        if let Some(reason) = bundle_reason(&bundle) {
+            return Err(format!("{bundle} cannot be routed: {reason}"));
+        }
+        let route = match device {
+            None => None,
+            Some(device) => {
+                let devices = self.outputs();
+                let device = resolve_device(&devices, device)?;
+                Some(Route {
+                    uid: device.uid.clone(),
+                    name: device.name.clone(),
+                })
+            }
+        };
+        {
+            let mut routes = lock(&self.routes);
+            match &route {
+                Some(route) => {
+                    routes.insert(bundle.clone(), route.clone());
+                }
+                None => {
+                    routes.remove(&bundle);
+                }
+            }
+        }
+        lock(&self.errors).remove(&bundle);
+        self.persist(apply);
+        let _ = self.reconcile(
+            Some(bundle.clone()),
+            apply == Apply::Wait && route.is_some(),
+        );
+        self.notify();
+        Ok((bundle, route))
     }
 
     /// How many apps have a remembered (non-default) volume.
@@ -424,7 +562,7 @@ impl Shared {
     fn save(&self) {
         let store = lock(&self.store).clone();
         if let Some(store) = store
-            && let Err(error) = store.save(&lock(&self.settings))
+            && let Err(error) = store.save_all(&lock(&self.settings), &lock(&self.routes))
         {
             eprintln!("toolcrab: cannot save the app volumes: {error:#}");
         }
@@ -476,11 +614,12 @@ impl AudioService {
         shared: Arc<Shared>,
         store: VolumeStore,
     ) -> Result<Self> {
-        let settings = store.load().unwrap_or_else(|error| {
+        let saved = store.load_all().unwrap_or_else(|error| {
             eprintln!("toolcrab: app volumes start empty: {error:#}");
-            BTreeMap::new()
+            store::Saved::default()
         });
-        *lock(&shared.settings) = settings;
+        *lock(&shared.settings) = saved.apps;
+        *lock(&shared.routes) = saved.outputs;
         *lock(&shared.store) = Some(store);
 
         let (sender, messages) = mpsc::channel();
@@ -501,6 +640,8 @@ impl AudioService {
             meter_failed: BTreeMap::new(),
             output: None,
             system: None,
+            route_failed: BTreeMap::new(),
+            route_attempts: BTreeMap::new(),
         };
         let thread = thread::Builder::new()
             .name("toolcrab-audio-control".into())
@@ -557,6 +698,10 @@ struct Controller {
     output: Option<String>,
     /// The system output of the last snapshot, for the volume notice.
     system: Option<SystemOutput>,
+    /// Routes that failed twice (app → device UID); the app plays on the default until the
+    /// device list changes or the user chooses again.
+    route_failed: BTreeMap<String, String>,
+    route_attempts: BTreeMap<String, u32>,
 }
 
 impl Controller {
@@ -616,6 +761,24 @@ impl Controller {
                         lock(&self.shared.notifier).notice(notice);
                     }
                     self.system = Some(system);
+                    let devices_changed = *lock(&self.shared.devices) != snapshot.outputs;
+                    if devices_changed {
+                        // A device came or went: failed routes may work now.
+                        self.route_failed.clear();
+                        self.route_attempts.clear();
+                    }
+                    let previous = lock(&self.shared.default_output).clone();
+                    if previous.is_some()
+                        && previous != snapshot.default_output
+                        && let Some(device) = snapshot
+                            .outputs
+                            .iter()
+                            .find(|device| Some(&device.uid) == snapshot.default_output.as_ref())
+                    {
+                        lock(&self.shared.notifier).notice(output_notice(device));
+                    }
+                    *lock(&self.shared.devices) = snapshot.outputs;
+                    *lock(&self.shared.default_output) = snapshot.default_output.clone();
                     self.output = snapshot.default_output;
                     *lock(&self.shared.output_muted) = snapshot.output_muted;
                     *lock(&self.shared.input_muted) = snapshot.input_muted;
@@ -629,12 +792,26 @@ impl Controller {
                     if let Some(app) = &retry {
                         self.failed.remove(app);
                         self.refused.remove(app);
+                        self.route_failed.remove(app);
+                        self.route_attempts.remove(app);
                     }
                     self.reconcile();
                     if let (Some(app), Some(reply)) = (retry, reply) {
                         let _ = reply.send(self.outcome(&app));
                     }
                     self.shared.notify();
+                }
+                Message::SetOutput { uid, reply } => {
+                    let outcome = self
+                        .source
+                        .set_default_output(&uid)
+                        .map_err(|error| format!("{error:#}"));
+                    if let Err(error) = &outcome {
+                        eprintln!("toolcrab: cannot switch the output device: {error}");
+                    }
+                    if let Some(reply) = reply {
+                        let _ = reply.send(outcome);
+                    }
                 }
                 Message::SetMute {
                     input,
@@ -729,7 +906,20 @@ impl Controller {
         // the others until their retry time.
         let mut blocked = waiting_targets(&self.failed, Instant::now());
         blocked.extend(self.refused.clone());
-        for action in plan(&apps, &settings, &current, &blocked, self.output.as_deref()) {
+        let routes = active_routes(
+            &lock(&self.shared.routes).clone(),
+            &lock(&self.shared.devices).clone(),
+            self.output.as_deref(),
+            &self.route_failed,
+        );
+        for action in plan(
+            &apps,
+            &settings,
+            &routes,
+            &current,
+            &blocked,
+            self.output.as_deref(),
+        ) {
             match action {
                 // The planned gain comes from a settings copy that a caller may have changed
                 // since; the current setting is applied instead.
@@ -741,12 +931,17 @@ impl Controller {
                     self.taps.remove(&app);
                     lock(&self.shared.meters).remove(&app);
                 }
+                // The new tap starts before the old one goes, so the app is never silent
+                // between them (and a failed new one leaves it on its normal output).
                 Action::Rebuild { app, target, gain } => {
-                    self.taps.remove(&app);
-                    lock(&self.shared.meters).remove(&app);
+                    if !self.create(app.clone(), target, gain) {
+                        self.taps.remove(&app);
+                        lock(&self.shared.meters).remove(&app);
+                    }
+                }
+                Action::Create { app, target, gain } => {
                     self.create(app, target, gain);
                 }
-                Action::Create { app, target, gain } => self.create(app, target, gain),
             }
         }
         // An app whose volume tap just went (reset to 100 %) gets its meter back now.
@@ -821,8 +1016,10 @@ impl Controller {
         }
     }
 
-    fn create(&mut self, app: String, target: TapTarget, gain: f32) {
-        match self.source.start_tap(&target.pids, gain) {
+    /// Starts the tap of `app`; true when it runs.
+    fn create(&mut self, app: String, target: TapTarget, gain: f32) -> bool {
+        let routed = self.output.as_deref() != Some(target.output.as_str());
+        match self.source.start_tap(&target.pids, gain, &target.output) {
             Ok(tap) => {
                 {
                     let settings = lock(&self.shared.settings);
@@ -833,7 +1030,24 @@ impl Controller {
                 lock(&self.shared.errors).remove(&app);
                 self.failed.remove(&app);
                 self.refused.remove(&app);
+                self.route_attempts.remove(&app);
                 self.taps.insert(app, ActiveTap { _tap: tap, target });
+                true
+            }
+            Err(error) if routed => {
+                // One retry on the chosen device, then the app falls back to the default.
+                let attempts = self.route_attempts.entry(app.clone()).or_insert(0);
+                *attempts += 1;
+                eprintln!("toolcrab: {app} cannot play on its chosen device ({error})");
+                if *attempts >= 2 {
+                    self.route_failed.insert(app.clone(), target.output.clone());
+                } else {
+                    let failed =
+                        record_failure(self.failed.get(&app), target.clone(), Instant::now());
+                    self.failed.insert(app.clone(), failed);
+                }
+                lock(&self.shared.errors).insert(app, error);
+                false
             }
             Err(error) => {
                 let heals = can_heal(&error);
@@ -861,6 +1075,7 @@ impl Controller {
                 }
                 self.shared.save();
                 lock(&self.shared.errors).insert(app, error);
+                false
             }
         }
     }

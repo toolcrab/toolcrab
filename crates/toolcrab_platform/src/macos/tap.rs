@@ -2,8 +2,8 @@
 //!
 //! 1. a private process tap on the app's processes. A volume tap is "muted when tapped", so
 //!    the app is heard only through us; a meter tap is "unmuted", so the app sounds as before;
-//! 2. a private aggregate device: the current default output (it gives the clock) plus that
-//!    tap as input;
+//! 2. a private aggregate device: the chosen output device (it gives the clock; the default
+//!    one for meters) plus that tap as input;
 //! 3. an IO block on the aggregate device. A volume tap copies the tap's samples × gain to the
 //!    output; a meter tap only measures the peak and writes silence.
 //!
@@ -85,14 +85,24 @@ fn refused(step: &'static str, status: i32) -> TapError {
     TapError::Refused { step, status }
 }
 
-pub(crate) fn start(pids: &[i32], gain: f32, kind: Kind) -> Result<Box<dyn VolumeTap>, TapError> {
+/// `output`: the device UID to play to; `None` for the current default (meters).
+pub(crate) fn start(
+    pids: &[i32],
+    gain: f32,
+    kind: Kind,
+    output: Option<&str>,
+) -> Result<Box<dyn VolumeTap>, TapError> {
     autoreleasepool(|_| {
         let objects: Vec<AudioObjectID> =
             pids.iter().filter_map(|&pid| process_object(pid)).collect();
         if objects.is_empty() {
             return Err(TapError::ProcessesGone);
         }
-        let (_, output_uid) = default_output().ok_or(TapError::NoOutputDevice)?;
+        let output_uid = match output {
+            Some(uid) if super::devices::device_of(uid).is_some() => uid.to_string(),
+            Some(_) => return Err(TapError::NoOutputDevice),
+            None => default_output().ok_or(TapError::NoOutputDevice)?.1,
+        };
         let mut parts = MacVolumeTap {
             tap: 0,
             aggregate: 0,

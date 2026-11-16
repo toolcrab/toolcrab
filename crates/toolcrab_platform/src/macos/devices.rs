@@ -1,0 +1,181 @@
+//! The output devices (name, UID, transport) from the HAL, and switching the default output.
+//! Called on the audio watcher's and controller's threads, never on the main thread.
+
+use std::ptr::{NonNull, null};
+
+use anyhow::{Result, bail};
+use objc2_core_audio::{
+    AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
+    AudioObjectPropertyAddress, AudioObjectPropertySelector, AudioObjectSetPropertyData,
+    kAudioDevicePropertyDataSource, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyStreams,
+    kAudioDevicePropertyTransportType, kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain, kAudioObjectPropertyName,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput,
+};
+
+use super::audio::{SYSTEM, read_string, read_value};
+use crate::{OutputDevice, Transport, is_listed_output};
+
+fn scoped(selector: AudioObjectPropertySelector, output: bool) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress {
+        mSelector: selector,
+        mScope: if output {
+            kAudioObjectPropertyScopeOutput
+        } else {
+            kAudioObjectPropertyScopeGlobal
+        },
+        mElement: kAudioObjectPropertyElementMain,
+    }
+}
+
+/// The size in bytes of a property, or 0 when it is missing.
+fn data_size(object: AudioObjectID, address: &AudioObjectPropertyAddress) -> usize {
+    let mut size = 0u32;
+    // SAFETY: a valid address and a writable `u32`.
+    let status = unsafe {
+        AudioObjectGetPropertyDataSize(
+            object,
+            NonNull::from(address),
+            0,
+            null(),
+            NonNull::from(&mut size),
+        )
+    };
+    if status == 0 { size as usize } else { 0 }
+}
+
+/// Every audio device object.
+fn device_ids() -> Vec<AudioObjectID> {
+    let address = scoped(kAudioHardwarePropertyDevices, false);
+    let mut ids: Vec<AudioObjectID> =
+        vec![0; data_size(SYSTEM, &address) / size_of::<AudioObjectID>()];
+    if ids.is_empty() {
+        return ids;
+    }
+    let mut size = (ids.len() * size_of::<AudioObjectID>()) as u32;
+    // SAFETY: `ids` is a writable buffer of `size` bytes.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            SYSTEM,
+            NonNull::from(&address),
+            0,
+            null(),
+            NonNull::from(&mut size),
+            NonNull::new(ids.as_mut_ptr())
+                .expect("a vector pointer is not null")
+                .cast(),
+        )
+    };
+    if status != 0 {
+        return Vec::new();
+    }
+    // The list can shrink between the two calls.
+    ids.truncate(size as usize / size_of::<AudioObjectID>());
+    ids
+}
+
+/// A `u32` property of the output scope (the data source of a built-in device).
+fn output_u32(device: AudioObjectID, selector: AudioObjectPropertySelector) -> Option<u32> {
+    let address = scoped(selector, true);
+    if data_size(device, &address) != size_of::<u32>() {
+        return None;
+    }
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: `value` is a writable buffer of exactly `size` bytes.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            device,
+            NonNull::from(&address),
+            0,
+            null(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut value).cast(),
+        )
+    };
+    (status == 0).then_some(value)
+}
+
+/// The devices that can play sound, without Toolcrab's own tap devices.
+pub(crate) fn output_devices() -> Vec<OutputDevice> {
+    device_ids()
+        .into_iter()
+        .filter_map(|device| {
+            let uid = read_string(device, kAudioDevicePropertyDeviceUID)?;
+            let streams = data_size(device, &scoped(kAudioDevicePropertyStreams, true))
+                / size_of::<AudioObjectID>();
+            if !is_listed_output(&uid, streams) {
+                return None;
+            }
+            let transport =
+                read_value::<u32>(device, kAudioDevicePropertyTransportType).unwrap_or(0);
+            let source = output_u32(device, kAudioDevicePropertyDataSource);
+            Some(OutputDevice {
+                name: read_string(device, kAudioObjectPropertyName).unwrap_or_else(|| uid.clone()),
+                uid,
+                transport: Transport::from_codes(transport, source),
+            })
+        })
+        .collect()
+}
+
+/// The device object with `uid`, if it is connected.
+pub(crate) fn device_of(uid: &str) -> Option<AudioObjectID> {
+    device_ids()
+        .into_iter()
+        .find(|device| read_string(*device, kAudioDevicePropertyDeviceUID).as_deref() == Some(uid))
+}
+
+pub(crate) fn set_default_output(uid: &str) -> Result<()> {
+    let Some(device) = device_of(uid) else {
+        bail!("the output device `{uid}` is not connected");
+    };
+    let address = scoped(kAudioHardwarePropertyDefaultOutputDevice, false);
+    // SAFETY: `device` is a readable `AudioObjectID` of the size given; the address is valid.
+    let status = unsafe {
+        AudioObjectSetPropertyData(
+            SYSTEM,
+            NonNull::from(&address),
+            0,
+            null(),
+            size_of::<AudioObjectID>() as u32,
+            NonNull::from(&device).cast(),
+        )
+    };
+    if status != 0 {
+        bail!("Core Audio could not switch the output device (error {status})");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listing_the_devices_reads_only() {
+        let devices = output_devices();
+        assert!(
+            devices
+                .iter()
+                .all(|device| !device.uid.starts_with(crate::OWN_DEVICE_PREFIX))
+        );
+        assert_eq!(device_of("toolcrab-no-such-device"), None);
+    }
+
+    /// Prints the transports and the count (no names), to compare with System Information:
+    /// `cargo test -p toolcrab_platform -- --ignored print_output_devices --nocapture`.
+    #[test]
+    #[ignore = "prints this Mac's devices for a manual comparison"]
+    fn print_output_devices() {
+        let devices = output_devices();
+        println!("{} output devices", devices.len());
+        for device in &devices {
+            println!(
+                "  {:?}, name {} chars",
+                device.transport,
+                device.name.chars().count()
+            );
+        }
+    }
+}

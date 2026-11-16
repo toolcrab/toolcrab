@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use toolcrab_core::write_atomically;
 
-use super::volume::Setting;
+use super::volume::{Route, Setting};
 
 const VERSION: u32 = 1;
 
@@ -17,6 +17,16 @@ const VERSION: u32 = 1;
 struct VolumesFile {
     version: u32,
     apps: BTreeMap<String, Setting>,
+    /// The output device chosen per app (absent in older files).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    outputs: BTreeMap<String, Route>,
+}
+
+/// What `volumes.json` holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Saved {
+    pub apps: BTreeMap<String, Setting>,
+    pub outputs: BTreeMap<String, Route>,
 }
 
 /// Reads and writes `volumes.json` in one directory.
@@ -37,12 +47,20 @@ impl VolumeStore {
     /// The stored settings. A missing file gives none. A broken file (unreadable, not JSON,
     /// unknown version) is renamed to `volumes.json.broken` and reported; the caller starts
     /// empty.
+    /// The stored volumes (see `load_all`).
     pub fn load(&self) -> Result<BTreeMap<String, Setting>> {
+        self.load_all().map(|saved| saved.apps)
+    }
+
+    /// The stored volumes and output choices. A missing file gives none. A broken file
+    /// (unreadable, not JSON, unknown version) is renamed to `volumes.json.broken` and
+    /// reported; the caller starts empty.
+    pub fn load_all(&self) -> Result<Saved> {
         let path = self.path();
         let loaded = match fs::read(&path) {
             Ok(bytes) => parse(&bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(BTreeMap::new());
+                return Ok(Saved::default());
             }
             Err(error) => Err(anyhow::Error::from(error).context("cannot read the file")),
         };
@@ -61,6 +79,15 @@ impl VolumeStore {
 
     /// Replaces the file with `settings`, leaving out default ones.
     pub fn save(&self, settings: &BTreeMap<String, Setting>) -> Result<()> {
+        self.save_all(settings, &BTreeMap::new())
+    }
+
+    /// Replaces the file with `settings` (leaving out default ones) and the output choices.
+    pub fn save_all(
+        &self,
+        settings: &BTreeMap<String, Setting>,
+        outputs: &BTreeMap<String, Route>,
+    ) -> Result<()> {
         let apps = settings
             .iter()
             .filter(|(_, setting)| !setting.is_default())
@@ -69,6 +96,7 @@ impl VolumeStore {
         let file = VolumesFile {
             version: VERSION,
             apps,
+            outputs: outputs.clone(),
         };
         write_atomically(&self.path(), &serde_json::to_vec_pretty(&file)?)
     }
@@ -79,7 +107,7 @@ impl VolumeStore {
     }
 }
 
-fn parse(bytes: &[u8]) -> Result<BTreeMap<String, Setting>> {
+fn parse(bytes: &[u8]) -> Result<Saved> {
     #[derive(Deserialize)]
     struct Version {
         version: u32,
@@ -90,11 +118,14 @@ fn parse(bytes: &[u8]) -> Result<BTreeMap<String, Setting>> {
     }
     let file: VolumesFile = serde_json::from_slice(bytes).context("invalid volumes")?;
     // An out-of-range value written by hand is brought back into range.
-    Ok(file
-        .apps
-        .into_iter()
-        .map(|(app, setting)| (app, Setting::new(i64::from(setting.volume), setting.muted)))
-        .collect())
+    Ok(Saved {
+        apps: file
+            .apps
+            .into_iter()
+            .map(|(app, setting)| (app, Setting::new(i64::from(setting.volume), setting.muted)))
+            .collect(),
+        outputs: file.outputs,
+    })
 }
 
 #[cfg(test)]
@@ -107,6 +138,38 @@ mod tests {
             .iter()
             .map(|&(app, volume, muted)| (app.to_string(), Setting { volume, muted }))
             .collect()
+    }
+
+    #[test]
+    fn output_choices_round_trip_and_older_files_have_none() {
+        let dir = TempDir::new("vol-outputs");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let outputs: BTreeMap<String, Route> = [(
+            "com.example.player".to_string(),
+            Route {
+                uid: "device-1".into(),
+                name: "Desk speakers".into(),
+            },
+        )]
+        .into();
+        store
+            .save_all(&settings(&[("a", 50, false)]), &outputs)
+            .unwrap();
+        let saved = store.load_all().unwrap();
+        assert_eq!(saved.outputs, outputs);
+        assert_eq!(saved.apps, settings(&[("a", 50, false)]));
+        std::fs::write(
+            dir.path().join("volumes.json"),
+            br#"{"version":1,"apps":{}}"#,
+        )
+        .unwrap();
+        assert!(
+            store.load_all().unwrap().outputs.is_empty(),
+            "an older file"
+        );
+        store.save(&BTreeMap::new()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("volumes.json")).unwrap();
+        assert!(!text.contains("outputs"), "no key without choices");
     }
 
     #[test]

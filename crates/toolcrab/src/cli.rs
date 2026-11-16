@@ -268,9 +268,15 @@ fn command_name<'a>(
         });
     match args.get(1) {
         Some(command) if !command.starts_with('-') => {
-            let name = format!("{first}.{}", command.replace('-', "_"));
+            let word = command.replace('-', "_");
+            let name = format!("{first}.{word}");
             if !known(&name) && switch {
                 return Ok((set, &args[1..]));
+            }
+            // `toolcrab audio output <device>` means `audio.set_output`.
+            let setter = format!("{first}.set_{word}");
+            if !known(&name) && known(&setter) {
+                return Ok((setter, &args[2..]));
             }
             Ok((name, &args[2..]))
         }
@@ -738,6 +744,34 @@ mod tests {
         assert!(
             name(&["color"]).is_err(),
             "no status command: the command is missing"
+        );
+    }
+
+    #[test]
+    fn a_word_without_its_own_command_may_name_a_setter() {
+        let specs = toolcrab_clipboard_specs();
+        let parsed =
+            |words: &[&str]| parse(&args(words), &specs).map(|i| (i.command.name, i.command.args));
+        assert_eq!(
+            parsed(&["audio", "output", "Desk"]),
+            Ok(("audio.set_output".to_string(), json!({ "device": "Desk" })))
+        );
+        assert_eq!(
+            parsed(&["audio", "outputs"]).unwrap().0,
+            "audio.outputs",
+            "its own command wins"
+        );
+        assert_eq!(
+            parsed(&["audio", "app-output", "Music", "default"]),
+            Ok((
+                "audio.app_output".to_string(),
+                json!({ "app": "Music", "device": "default" })
+            ))
+        );
+        assert_eq!(
+            parsed(&["audio"]).unwrap().0,
+            "audio.status",
+            "the bare rule is unchanged"
         );
     }
 
