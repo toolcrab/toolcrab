@@ -217,7 +217,9 @@ impl AudioModel {
         self.played_at
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    /// Re-reads the apps from the service. `audible` is measured, not reported, so a view
+    /// that holds the meters' lease calls this on a timer to see it change.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let was_playing = self.apps.iter().any(|app| app.playing);
         self.apps = self.handle.apps();
         if was_playing || self.apps.iter().any(|app| app.playing) {

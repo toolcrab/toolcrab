@@ -157,7 +157,7 @@ impl AudioHandle {
     }
 
     /// Keeps passive level meters running for about a second; call it repeatedly while the
-    /// mixer is on screen. Returns at once.
+    /// mixer or the media buttons are on screen. Returns at once.
     pub fn keep_metering(&self) {
         self.shared.keep_metering();
     }

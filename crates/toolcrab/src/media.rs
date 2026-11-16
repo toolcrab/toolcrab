@@ -8,7 +8,9 @@ use anyhow::{Result, bail};
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Subscription, Task, Window, div, px};
 use serde_json::{Value, json};
+use toolcrab_audio::service::AudioApp;
 use toolcrab_audio::ui::AudioModel;
+use toolcrab_audio::ui::logic::{LEVEL_REFRESH, SHOWN_WITHIN, on_screen};
 use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::{MediaKey, MediaKeyError};
 use toolcrab_ui::{Lucide, QuickItem, QuickKind, QuickShape, tokens};
@@ -125,6 +127,47 @@ pub fn tooltip(action: &str, allowed: bool) -> String {
 /// How long a click's guess at the play state holds without news from the audio model.
 pub const OPTIMISTIC_FOR: Duration = Duration::from_secs(5);
 
+/// How long the middle button keeps Pause after the last app stopped sounding, so a quiet
+/// passage does not flip it to Play.
+pub const QUIET_FOR: Duration = Duration::from_secs(3);
+
+/// Whether an app sounds: measured sound when it is known, else an open output stream (which
+/// a browser keeps open for a while after a pause).
+pub fn sounds(app: &AudioApp) -> bool {
+    app.audible.unwrap_or(app.playing)
+}
+
+/// Whether the audio counts as playing at `now`: an app sounded less than `QUIET_FOR` before,
+/// `last_sounded` being the last moment one was seen sounding.
+pub fn plays(last_sounded: Option<Instant>, now: Instant) -> bool {
+    last_sounded.is_some_and(|at| now.saturating_duration_since(at) < QUIET_FOR)
+}
+
+/// Whether the audio counts as playing at `now` given `apps`; moves `last_sounded` to `now`
+/// when one of them sounds.
+pub fn hear(last_sounded: &mut Option<Instant>, apps: &[AudioApp], now: Instant) -> bool {
+    if apps.iter().any(sounds) {
+        *last_sounded = Some(now);
+    }
+    plays(*last_sounded, now)
+}
+
+/// The apps the play button's tooltip names: those that sound, else those with an open stream.
+pub fn tooltip_apps(apps: &[AudioApp]) -> Vec<&str> {
+    let names = |keep: fn(&AudioApp) -> bool| -> Vec<&str> {
+        apps.iter()
+            .filter(|app| keep(app))
+            .map(|app| app.name.as_str())
+            .collect()
+    };
+    let sounding = names(sounds);
+    if sounding.is_empty() {
+        names(|app| app.playing)
+    } else {
+        sounding
+    }
+}
+
 /// A click's guess at the play state, shown until the audio model catches up.
 #[derive(Clone, Copy, Debug)]
 pub struct Optimistic {
@@ -137,8 +180,8 @@ pub struct Optimistic {
 }
 
 /// Whether the middle button shows Pause; `None` with the audio feature off. `audio` is
-/// whether an app plays. A click's guess wins until the audio state differs from the one
-/// seen at the click or `OPTIMISTIC_FOR` passes.
+/// whether the audio counts as playing (`plays`). A click's guess wins until the audio state
+/// differs from the one seen at the click or `OPTIMISTIC_FOR` passes.
 pub fn shows_pause(
     audio: Option<bool>,
     optimistic: Option<Optimistic>,
@@ -155,7 +198,7 @@ pub fn shows_pause(
     })
 }
 
-/// The play button's action (`verb`), naming the apps that play now (each once, in their order).
+/// The play button's action (`verb`), naming `playing` (each once, in their order).
 pub fn play_action(verb: &str, playing: &[&str]) -> String {
     let mut names: Vec<&str> = Vec::new();
     for name in playing {
@@ -172,17 +215,40 @@ pub fn play_action(verb: &str, playing: &[&str]) -> String {
 /// The quick-strip item: previous, play / pause and next in one group (it drags as one).
 pub fn quick_item(cx: &mut App) -> QuickItem {
     let audio = cx.global::<crate::AudioUi>().0.clone();
-    let view = cx.new(|cx| MediaButtons {
-        _audio: cx.observe(&audio, |this: &mut MediaButtons, audio, cx| {
-            let playing = any_playing(&audio, cx);
-            if this.optimistic.is_some_and(|guess| guess.seen != playing) {
-                this.optimistic = None;
+    let view = cx.new(|cx| {
+        // `audible` is measured, not reported: re-read on the mixer's timer while drawn.
+        let hear = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LEVEL_REFRESH).await;
+                let alive = this.update(cx, |this: &mut MediaButtons, cx| {
+                    if on_screen(this.drawn_at.elapsed()) {
+                        this.audio.update(cx, |audio, cx| audio.refresh(cx));
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
             }
-            cx.notify();
-        }),
-        audio,
-        optimistic: None,
-        _expire: None,
+        });
+        MediaButtons {
+            _audio: cx.observe(&audio, |this: &mut MediaButtons, _, cx| {
+                if let Some(plays) = this.audio_playing(cx)
+                    && this.optimistic.is_some_and(|guess| guess.seen != plays)
+                {
+                    this.optimistic = None;
+                }
+                cx.notify();
+            }),
+            audio,
+            optimistic: None,
+            _expire: None,
+            last_sounded: None,
+            // Not drawn yet: an item created while the strip hides it must not hold the lease.
+            drawn_at: Instant::now()
+                .checked_sub(SHOWN_WITHIN)
+                .unwrap_or_else(Instant::now),
+            _hear: hear,
+        }
     });
     QuickItem {
         id: QUICK_ID,
@@ -200,19 +266,25 @@ struct MediaButtons {
     optimistic: Option<Optimistic>,
     /// Redraws when the guess runs out.
     _expire: Option<Task<()>>,
-}
-
-fn any_playing(audio: &Entity<AudioModel>, cx: &App) -> bool {
-    audio.read(cx).apps().iter().any(|app| app.playing)
+    /// The last moment an app was seen sounding.
+    last_sounded: Option<Instant>,
+    /// When the group was last drawn; it holds the meters' lease only while drawn.
+    drawn_at: Instant,
+    /// Re-reads the apps while drawn.
+    _hear: Task<()>,
 }
 
 impl MediaButtons {
-    /// Whether an app plays, `None` with the audio feature off.
-    fn audio_playing(&self, cx: &App) -> Option<bool> {
-        cx.global::<crate::Features>()
-            .0
-            .is_running("audio")
-            .then(|| any_playing(&self.audio, cx))
+    /// Whether the audio counts as playing (`plays`), `None` with the audio feature off.
+    fn audio_playing(&mut self, cx: &App) -> Option<bool> {
+        if !cx.global::<crate::Features>().0.is_running("audio") {
+            return None;
+        }
+        Some(hear(
+            &mut self.last_sounded,
+            self.audio.read(cx).apps(),
+            Instant::now(),
+        ))
     }
 
     /// The play / pause key went out: show the opposite at once, the audio model reports late.
@@ -239,21 +311,18 @@ impl Render for MediaButtons {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Read at every draw, so coming back from System Settings shows the new state.
         let allowed = toolcrab_platform::accessibility_granted();
-        let playing: Vec<&str> = self
-            .audio
-            .read(cx)
-            .apps()
-            .iter()
-            .filter(|app| app.playing)
-            .map(|app| app.name.as_str())
-            .collect();
-        let (play_icon, verb) =
-            match shows_pause(self.audio_playing(cx), self.optimistic, Instant::now()) {
-                Some(true) => (Lucide::Pause, "Pause"),
-                Some(false) => (Lucide::Play, "Play"),
-                None => (Lucide::Play, "Play / Pause"),
-            };
-        let play = play_action(verb, &playing);
+        self.drawn_at = Instant::now();
+        let audio = self.audio_playing(cx);
+        if audio.is_some() {
+            // Renews the meters' lease while drawn, so `audible` is known for every open stream.
+            self.audio.read(cx).handle().keep_metering();
+        }
+        let (play_icon, verb) = match shows_pause(audio, self.optimistic, Instant::now()) {
+            Some(true) => (Lucide::Pause, "Pause"),
+            Some(false) => (Lucide::Play, "Play"),
+            None => (Lucide::Play, "Play / Pause"),
+        };
+        let play = play_action(verb, &tooltip_apps(self.audio.read(cx).apps()));
         let view = cx.entity().downgrade();
         div()
             .flex()
@@ -439,6 +508,166 @@ mod tests {
             shows_pause(Some(false), guess(true, true, at), soon),
             Some(false),
             "the audio says otherwise: it wins"
+        );
+    }
+
+    fn app(name: &str, playing: bool, audible: Option<bool>) -> AudioApp {
+        AudioApp {
+            name: name.into(),
+            bundle_id: None,
+            pid: 1,
+            playing,
+            audible,
+            volume: 100,
+            muted: false,
+            controllable: true,
+            reason: None,
+            tap_error: None,
+            has_owner: true,
+            output: None,
+        }
+    }
+
+    #[test]
+    fn measured_sound_wins_over_an_open_stream() {
+        assert!(!sounds(&app("A", false, None)), "nothing known, no stream");
+        assert!(
+            sounds(&app("A", true, None)),
+            "unmeasured: the stream counts"
+        );
+        assert!(
+            !sounds(&app("A", true, Some(false))),
+            "open stream, measured silent"
+        );
+        assert!(!sounds(&app("A", false, Some(false))));
+        assert!(sounds(&app("A", true, Some(true))));
+        assert!(
+            sounds(&app("A", false, Some(true))),
+            "measured sound counts even as the stream closes"
+        );
+    }
+
+    #[test]
+    fn one_sounding_app_is_enough_and_the_tooltip_names_only_it() {
+        let apps = [
+            app("Google Chrome", true, Some(false)),
+            app("Music", true, Some(true)),
+        ];
+        assert!(apps.iter().any(sounds));
+        assert_eq!(tooltip_apps(&apps), ["Music"]);
+        let silent = [app("Google Chrome", true, Some(false))];
+        assert!(!silent.iter().any(sounds));
+        assert_eq!(
+            tooltip_apps(&silent),
+            ["Google Chrome"],
+            "none sounds: the open streams, as before"
+        );
+        assert!(tooltip_apps(&[app("Music", false, Some(false))]).is_empty());
+        assert!(tooltip_apps(&[]).is_empty());
+    }
+
+    #[test]
+    fn pause_turns_to_play_only_after_three_quiet_seconds() {
+        let at = Instant::now();
+        let ms = Duration::from_millis(1);
+        assert!(!plays(None, at), "never sounded");
+        assert!(plays(Some(at), at));
+        assert!(plays(Some(at), at + QUIET_FOR - ms));
+        assert!(
+            !plays(Some(at), at + QUIET_FOR),
+            "at three seconds it is over"
+        );
+        assert!(!plays(Some(at), at + QUIET_FOR + ms));
+        assert!(
+            plays(Some(at + ms), at),
+            "a clock before the sound keeps it"
+        );
+    }
+
+    /// The icon without a click: Pause (`Some(true)`) or Play.
+    fn look(last: &mut Option<Instant>, apps: &[AudioApp], now: Instant) -> Option<bool> {
+        shows_pause(Some(hear(last, apps, now)), None, now)
+    }
+
+    #[test]
+    fn a_quiet_passage_keeps_pause() {
+        let start = Instant::now();
+        let s = |secs: f32| start + Duration::from_secs_f32(secs);
+        let loud = [app("Music", true, Some(true))];
+        let quiet = [app("Music", true, Some(false))];
+        let mut last = None;
+        assert_eq!(look(&mut last, &loud, s(0.0)), Some(true));
+        assert_eq!(look(&mut last, &quiet, s(1.0)), Some(true));
+        assert_eq!(look(&mut last, &quiet, s(2.0)), Some(true), "silent 2 s");
+        assert_eq!(look(&mut last, &loud, s(2.5)), Some(true), "sound again");
+        assert_eq!(
+            look(&mut last, &quiet, s(5.4)),
+            Some(true),
+            "the quiet count started over"
+        );
+        assert_eq!(look(&mut last, &quiet, s(5.5)), Some(false));
+    }
+
+    #[test]
+    fn a_keyboard_pause_shows_play_while_the_stream_stays_open() {
+        let start = Instant::now();
+        let s = |secs: u64| start + Duration::from_secs(secs);
+        let mut last = None;
+        let playing = [app("Google Chrome", true, Some(true))];
+        let paused = [app("Google Chrome", true, Some(false))];
+        assert_eq!(look(&mut last, &playing, s(0)), Some(true));
+        assert_eq!(
+            look(&mut last, &paused, s(1)),
+            Some(true),
+            "within the hold"
+        );
+        assert_eq!(
+            look(&mut last, &paused, s(3)),
+            Some(false),
+            "3 s after the last sound"
+        );
+        assert_eq!(
+            look(&mut last, &playing, s(4)),
+            Some(true),
+            "play from the keyboard shows Pause at once"
+        );
+    }
+
+    #[test]
+    fn unmeasured_streams_keep_the_old_rule() {
+        let now = Instant::now();
+        let mut last = None;
+        assert_eq!(
+            look(&mut last, &[app("Music", true, None)], now),
+            Some(true)
+        );
+        let mut last = None;
+        assert_eq!(
+            look(&mut last, &[app("Music", false, None)], now),
+            Some(false)
+        );
+        let mut last = None;
+        assert_eq!(look(&mut last, &[], now), Some(false), "no apps");
+    }
+
+    #[test]
+    fn a_click_guess_ends_when_the_new_signal_changes() {
+        let at = Instant::now();
+        let s = |secs: u64| at + Duration::from_secs(secs);
+        // Pause clicked while sounding: the guess shows Play until `plays` goes false too.
+        let click = guess(false, true, at);
+        assert_eq!(
+            shows_pause(Some(plays(Some(at), s(2))), click, s(2)),
+            Some(false)
+        );
+        assert_eq!(
+            shows_pause(Some(plays(Some(at), s(3))), click, s(3)),
+            Some(false)
+        );
+        // The pause did not take: sound goes on, and the guess times out.
+        assert_eq!(
+            shows_pause(Some(plays(Some(s(4)), s(5))), click, s(5)),
+            Some(true)
         );
     }
 

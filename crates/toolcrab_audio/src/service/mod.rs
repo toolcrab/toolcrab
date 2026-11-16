@@ -72,7 +72,7 @@ pub struct AudioApp {
     /// An output stream is running; it may be silent.
     pub playing: bool,
     /// Measured sound in the last 1.5 s; known for apps with a volume tap, and for apps with
-    /// an open stream while the mixer is on screen (`None` otherwise).
+    /// an open stream while the meters' lease is held (`None` otherwise).
     pub audible: Option<bool>,
     pub volume: u16,
     pub muted: bool,
@@ -402,8 +402,9 @@ impl Shared {
     }
 
     /// Asks for passive level meters on every app with an open stream, for `METER_LEASE` from
-    /// now. The UI calls it repeatedly while the mixer is on screen; when the calls stop, the
-    /// meters stop. Returns at once; the meters start on the controller thread.
+    /// now. The UI calls it repeatedly while the mixer or the media buttons are on screen;
+    /// when the calls stop, the meters stop. Returns at once; the meters start on the
+    /// controller thread.
     pub fn keep_metering(&self) {
         let now = Instant::now();
         let was_active = {
