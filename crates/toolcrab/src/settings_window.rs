@@ -32,11 +32,12 @@ pub enum SettingsPage {
     Monitor,
     Timer,
     Processes,
+    Homebrew,
 }
 
 impl SettingsPage {
     /// Every page, in sidebar order.
-    pub const ALL: [SettingsPage; 9] = [
+    pub const ALL: [SettingsPage; 10] = [
         SettingsPage::General,
         SettingsPage::Modules,
         SettingsPage::Clipboard,
@@ -46,6 +47,7 @@ impl SettingsPage {
         SettingsPage::Monitor,
         SettingsPage::Timer,
         SettingsPage::Processes,
+        SettingsPage::Homebrew,
     ];
 
     /// Position in the sidebar.
@@ -64,6 +66,7 @@ impl SettingsPage {
             SettingsPage::Monitor => Lucide::Gauge,
             SettingsPage::Timer => Lucide::Timer,
             SettingsPage::Processes => Lucide::Cpu,
+            SettingsPage::Homebrew => Lucide::Package,
         }
         .into()
     }
@@ -79,6 +82,7 @@ impl SettingsPage {
             SettingsPage::Monitor => monitor_page(),
             SettingsPage::Timer => timer_page(),
             SettingsPage::Processes => processes_page(),
+            SettingsPage::Homebrew => homebrew_page(),
         }
     }
 }
@@ -93,6 +97,7 @@ pub fn page_for_feature(id: &str) -> Option<SettingsPage> {
         "monitor" => Some(SettingsPage::Monitor),
         "timer" => Some(SettingsPage::Timer),
         "processes" => Some(SettingsPage::Processes),
+        "homebrew" => Some(SettingsPage::Homebrew),
         _ => None,
     }
 }
@@ -505,6 +510,57 @@ fn processes_page() -> SettingPage {
     ))
 }
 
+/// The `[homebrew]` settings: how often to check in the background, and whether updates show
+/// in the attention indicator.
+fn homebrew_page() -> SettingPage {
+    let options = toolcrab_homebrew::CHECK_CHOICES
+        .into_iter()
+        .map(|hours| (SharedString::from(hours.to_string()), check_label(hours)))
+        .collect();
+    let check_field = SettingField::dropdown(
+        options,
+        |cx| {
+            SharedString::from(
+                crate::homebrew::homebrew_settings(cx)
+                    .check_every_hours
+                    .to_string(),
+            )
+        },
+        |value, cx| {
+            if let Ok(hours) = value.parse::<u32>() {
+                crate::homebrew::set_check_hours(hours, cx);
+            }
+        },
+    );
+    let attention_field = SettingField::switch(
+        |cx| crate::homebrew::homebrew_settings(cx).attention,
+        crate::homebrew::set_attention,
+    );
+    SettingPage::new("Homebrew").group(
+        SettingGroup::new()
+            .item(SettingItem::new("Check for updates", check_field).description(
+                "Runs `brew outdated` in the background (read only, no `brew update`). The list \
+                 is also read when you open it and with Refresh.",
+            ))
+            .item(
+                SettingItem::new("Show updates in the attention indicator", attention_field)
+                    .description(
+                        "The warning icon at the top of the menu-bar panel counts them. A failed \
+                         check shows there either way.",
+                    ),
+            ),
+    )
+}
+
+/// "Off", "Every hour", "Every 6 hours".
+fn check_label(hours: u32) -> SharedString {
+    match hours {
+        0 => "Off".into(),
+        1 => "Every hour".into(),
+        hours => format!("Every {hours} hours").into(),
+    }
+}
+
 /// The `[monitor]` settings: whether the local model runners are asked.
 fn monitor_page() -> SettingPage {
     let models_field = SettingField::switch(
@@ -678,10 +734,11 @@ mod tests {
     #[test]
     fn every_page_has_its_own_sidebar_position_in_order() {
         let positions = SettingsPage::ALL.map(SettingsPage::index);
-        assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(SettingsPage::General.index(), 0, "the first page");
         assert_eq!(SettingsPage::Modules.index(), 1);
-        assert_eq!(SettingsPage::Processes.index(), 8, "the last page");
+        assert_eq!(SettingsPage::Processes.index(), 8);
+        assert_eq!(SettingsPage::Homebrew.index(), 9, "the last page");
     }
 
     #[test]
@@ -694,6 +751,7 @@ mod tests {
             ("monitor", SettingsPage::Monitor),
             ("timer", SettingsPage::Timer),
             ("processes", SettingsPage::Processes),
+            ("homebrew", SettingsPage::Homebrew),
         ];
         for (id, page) in pairs {
             assert_eq!(page_for_feature(id), Some(page), "{id}");
@@ -727,9 +785,19 @@ mod tests {
             "general",
             "modules",
             "clipboard ",
+            "Homebrew",
+            "brew",
         ] {
             assert_eq!(page_for_feature(id), None, "{id:?}");
         }
+    }
+
+    #[test]
+    fn check_intervals_read_as_words() {
+        assert_eq!(check_label(0), "Off");
+        assert_eq!(check_label(1), "Every hour");
+        assert_eq!(check_label(6), "Every 6 hours");
+        assert_eq!(check_label(24), "Every 24 hours");
     }
 
     #[test]

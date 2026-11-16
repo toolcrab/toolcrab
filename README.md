@@ -28,6 +28,13 @@ build, and the app is not notarised.
 - **Media controls**: play / pause, next and previous, sent like the keyboard's media keys.
 - **Processes and ports**: what listens on a port and what uses CPU or memory, for the current
   user, with a safe Stop (then Force stop).
+- **Homebrew**: the installed formulae and casks and which are outdated, with Upgrade (one or
+  all) and Update Homebrew, each after a confirmation, and a status card with the log. The
+  list is read when you open it, with Refresh, and in the background every few hours (only
+  `brew outdated` / `brew info`, never `brew update` by itself).
+- **Attention**: a small warning icon with a count at the top of the menu-bar panel (and in
+  the island's quick strip) while something needs you, such as Homebrew updates or a missing
+  Accessibility permission; a click lists them and leads to each.
 - **Menu-bar popover**: a left click on the tray icon opens a quick strip of buttons, one tab
   per feature, and a footer with Settings, Quit and "Open in window". A right click shows
   Settings and Quit.
@@ -116,13 +123,17 @@ wide = ["gpu"]
 
 [processes]
 agent_stop = false             # offer processes.stop to MCP agents
+
+[homebrew]
+check_every_hours = 6          # background check; 0 = only on open and Refresh
+attention = true               # count the updates in the attention indicator
 ```
 
 Quick-strip ids: `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`,
 `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`. The timer and the media
 controls also show by themselves while a timer exists or something plays. Feature ids for
 `[features]`: `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`,
-`timer`, `media`. The island is on by default only on a screen with a notch.
+`homebrew`, `timer`, `media`. The island is on by default only on a screen with a notch.
 
 ## CLI and MCP
 
@@ -135,6 +146,8 @@ toolcrab audio set Music 50         # play Music at half its volume
 toolcrab timer start 10m Tea        # a ten-minute timer named "Tea"
 toolcrab awake on                   # keep the Mac awake
 toolcrab processes ports 3000       # what listens on ports matching 3000
+toolcrab homebrew outdated          # the outdated Homebrew packages (checks first if needed)
+toolcrab homebrew refresh           # read the Homebrew lists again, then list the outdated ones
 ```
 
 Add `--json` for the raw result. Exit codes: 0 ok, 1 command error, 2 usage error, 3 the app
@@ -143,12 +156,16 @@ is not running.
 `toolcrab mcp` is an MCP server over stdin / stdout. Point a desktop agent at the `toolcrab`
 binary with the single argument `mcp`. Tool names are the command names with `_` for `.`, for
 example `clipboard_list` or `timer_start`. Each call goes through the same socket as the CLI.
-Stopping processes is not offered to agents unless `[processes] agent_stop = true`.
+Stopping processes is not offered to agents unless `[processes] agent_stop = true`. Homebrew
+is read only for the CLI and agents (`homebrew.outdated`, `homebrew.refresh`); upgrades run
+only from the app's buttons.
 
 ## Not yet
 
 - No track title or artwork for the media controls: macOS gives apps no track information.
 - No signed and notarised release, and no installer.
+- Homebrew: no search, install or uninstall, no `brew doctor`. A cask whose upgrade asks for
+  a password fails in the app; "Open Terminal" copies the command to run it there.
 
 ## Project layout
 
@@ -165,6 +182,7 @@ Stopping processes is not offered to agents unless `[processes] agent_stop = tru
 | `toolcrab_color` | Colour picker |
 | `toolcrab_monitor` | System monitor |
 | `toolcrab_processes` | Processes and listening ports |
+| `toolcrab_homebrew` | Homebrew packages, upgrades and updates |
 | `toolcrab_timer` | Timers |
 | `toolcrab_island` | The island window and its pure state machine |
 

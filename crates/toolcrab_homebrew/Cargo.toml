@@ -1,0 +1,17 @@
+[package]
+name = "toolcrab_homebrew"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+futures.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toolcrab_core.workspace = true
+toolcrab_platform.workspace = true
+toolcrab_ui.workspace = true

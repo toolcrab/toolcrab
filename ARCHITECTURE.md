@@ -35,6 +35,7 @@ flowchart TD
         color[toolcrab_color]
         monitor[toolcrab_monitor]
         processes[toolcrab_processes]
+        homebrew[toolcrab_homebrew]
         timer[toolcrab_timer]
         island[toolcrab_island]
     end
@@ -49,21 +50,23 @@ flowchart TD
     app --> platform
     app --> ui
     ipc --> core
-    clipboard & audio & awake & color & monitor & processes & timer & island --> core
-    clipboard & audio & awake & color & monitor & processes & timer & island --> ui
-    clipboard & audio & color & monitor & processes & timer & island --> platform
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & island --> core
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & island --> ui
+    clipboard & audio & color & monitor & processes & homebrew & timer & island --> platform
     processes --> monitor
 ```
 
 `toolcrab_core`, `toolcrab_platform` and `toolcrab_ui` depend on no other Toolcrab crate.
 `toolcrab_awake` does not use `toolcrab_platform`: it runs `/usr/bin/caffeinate` as a child
 process. `toolcrab_processes` uses `toolcrab_monitor` only for its byte formatting.
+`toolcrab_homebrew` uses `toolcrab_platform` only to open a URL or Terminal and to send
+SIGTERM to the `brew` child it started.
 
 ## 3. Crates
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point; app wiring, popover, island glue, widget panel, quick strip, main window and its settings pages, CLI client, MCP server, and the media-controls feature (`media.rs`) |
+| `toolcrab` | Entry point; app wiring, popover, island glue, widget panel, quick strip, main window and its settings pages, attention indicator (`attention.rs`), CLI client, MCP server, and the media-controls feature (`media.rs`) |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError`, `Settings`, atomic file writes, the `notice` channel; knows nothing about UI or the OS |
 | `toolcrab_platform` | Portable access to OS services; the macOS backend in `src/macos/` |
 | `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
@@ -74,6 +77,7 @@ process. `toolcrab_processes` uses `toolcrab_monitor` only for its byte formatti
 | `toolcrab_color` | Colour picker: loupe, formats, contrast, history |
 | `toolcrab_monitor` | CPU, GPU, memory, swap, loaded local models |
 | `toolcrab_processes` | The current user's processes and listening ports, safe stop |
+| `toolcrab_homebrew` | Installed and outdated Homebrew packages; upgrade one, upgrade all, update, one at a time, with a log |
 | `toolcrab_timer` | Countdown timers on wall-clock time |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 
@@ -167,7 +171,8 @@ sequenceDiagram
 - The MCP server (`mcp.rs`) speaks JSON-RPC 2.0 over stdin / stdout, one message per line. It
   builds its tool list from `all_features()` without the app running, names each tool after
   its command with `_` for `.`, and runs every call through the same socket.
-  `processes.stop` is offered only with `[processes] agent_stop = true`.
+  `processes.stop` is offered only with `[processes] agent_stop = true`. Homebrew offers
+  only its two read commands; upgrades have no command and run from the section's buttons.
 
 The UI uses the same path without the socket: views get `crate::dispatch` as a callback, which
 calls `Registry::dispatch` directly. Some fast paths (a volume slider, a mute button) call the
@@ -247,6 +252,18 @@ the panel is empty, a "+" at the end of the island's quick strip adds one.
 (keep awake) to a `toolcrab_core::notice::Notifier`. The island connects to it while it runs;
 with the island off, items are dropped.
 
+**Attention** (`crates/toolcrab/src/attention.rs`). Things the user should act on, which,
+unlike notices, stay until their cause is gone and lead somewhere. The model is pure: items
+(`source`, `severity` Warning or Error, `text`, `target`: open a tool, open a settings page,
+or ask for Accessibility), set per source, each source replacing its own items. Producers
+are computed when drawn: Homebrew (the update count, unless `[homebrew] attention = false`,
+or an error when the last check failed) and Accessibility (missing while pasting or the media
+keys are on). The popover shows a warning icon with the count in a header row that exists
+only while there are items (its height is counted when the popover opens); the island adds
+it as an automatic quick-strip item; a click lists the items. The main window's sidebar shows
+the Homebrew update count next to its row. Warning uses the theme's warning colour, Error the
+danger colour; the icon and the count carry the meaning too.
+
 ## 7. Platform layer
 
 `toolcrab_platform` has a portable public API with no OS types, and a macOS backend in
@@ -269,15 +286,20 @@ with the island off, items are dropped.
 | File previews, app icons, sounds | `thumbnail.rs`, `icon.rs`, `sound.rs` | Quick Look, app icons, `NSSound` |
 
 The rule is that all `unsafe` code and FFI lives in `toolcrab_platform`. It holds at the time
-of writing: no other crate contains `unsafe` or depends on an `objc2` crate or `libc`. The one
-OS interaction outside it is `toolcrab_awake` starting `/usr/bin/caffeinate -di -w <pid>`.
+of writing: no other crate contains `unsafe` or depends on an `objc2` crate or `libc`. The OS
+interactions outside it are child processes: `toolcrab_awake` starts
+`/usr/bin/caffeinate -di -w <pid>`, and `toolcrab_homebrew` runs `brew` (never through a
+shell, stdin closed, `HOMEBREW_NO_AUTO_UPDATE=1` and `HOMEBREW_NO_ANALYTICS=1`, package names
+checked against brew's characters).
 
 ## 8. Polling, threads and state
 
 - **Main thread.** GPUI runs on the main thread; every `Feature` method and every
   `Registry::dispatch` runs there. Tray and hotkey callbacks arrive inside AppKit event
   handling and are forwarded through a channel to a GPUI task.
-- **Service threads.** Each feature that does slow work owns a thread: the clipboard watcher
+- **Service threads.** Each feature that does slow work owns a thread: the Homebrew worker
+  reads the lists on the first show, on Refresh and every `check_every_hours` (the first timed
+  check 30 s after the start), and runs one operation at a time; the clipboard watcher
   checks the pasteboard every 800 ms; the audio service has a controller thread that creates
   and removes taps, next to the platform's HAL watcher thread (HAL listeners only send a
   message; the watcher merges bursts and does all HAL reads); the timer has a waiter thread that
@@ -320,11 +342,13 @@ section's defaults with a one-line message on stderr.
   Tests cover edges and boundaries, not only the usual case.
 - **Fakes for the OS.** Services reach the OS through traits, so tests use fakes:
   `FakeSource` (audio, monitor, processes), `FakePasteboard`, `FakeSpawner`, `FakeClock`,
-  `FakePicker`, `FakeStopper`; the MCP server takes a `Backend` (`FakeBackend` in tests); the
+  `FakePicker`, `FakeStopper`, `FakeRunner` (Homebrew: every upgrade and update is tested
+  only against it); the MCP server takes a `Backend` (`FakeBackend` in tests); the
   HAL watcher's listener bookkeeping is tested against `FakeHal`. `toolcrab_core::testing`
   (feature `test-support`) offers a temporary directory guard to all crates.
 - **Ignored tests for the real system.** A few `#[ignore]` tests read this Mac (devices,
-  machine numbers, processes, ports) or write the real pasteboard, for a manual comparison.
+  machine numbers, processes, ports, Homebrew's read-only lists) or write the real
+  pasteboard, for a manual comparison.
   Run them with `cargo test --workspace -- --ignored`.
 
 ## 11. Conventions

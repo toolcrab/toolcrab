@@ -6261,6 +6261,7 @@ dependencies = [
  "toolcrab_clipboard",
  "toolcrab_color",
  "toolcrab_core",
+ "toolcrab_homebrew",
  "toolcrab_ipc",
  "toolcrab_island",
  "toolcrab_monitor",
@@ -6337,6 +6338,21 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
+name = "toolcrab_homebrew"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "gpui-component",
+ "gpui-pre",
+ "serde",
+ "serde_json",
+ "toolcrab_core",
+ "toolcrab_platform",
+ "toolcrab_ui",
 ]
 
 [[package]]

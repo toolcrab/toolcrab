@@ -18,6 +18,7 @@ use gpui::{
 };
 use gpui_component::button::Button;
 use gpui_component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
+use gpui_component::tag::Tag;
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
 use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, icon_button, tokens};
 
@@ -237,6 +238,11 @@ impl MainWindow {
             // The Accessibility state is read on every redraw; coming back from System
             // Settings activates this window, which redraws it.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            // The Homebrew badge in the sidebar, also while another tool is shown.
+            cx.observe(
+                &cx.global::<crate::homebrew::HomebrewUi>().0.clone(),
+                |_, _, cx| cx.notify(),
+            ),
             cx.observe_window_bounds(window, |this, window, _| {
                 this.bounds = window.window_bounds();
             }),
@@ -353,10 +359,15 @@ impl MainWindow {
             .tools
             .iter()
             .map(|section| {
-                SidebarMenuItem::new(section.title)
+                let row = SidebarMenuItem::new(section.title)
                     .icon(section.icon.clone())
                     .active(Some(section.id) == shown)
-                    .on_click(self.on_go(Request::Tools(Some(section.id)), cx))
+                    .on_click(self.on_go(Request::Tools(Some(section.id)), cx));
+                if section.id == toolcrab_homebrew::ID {
+                    row.suffix(|_, cx| updates_badge(crate::homebrew::upgradable(cx)))
+                } else {
+                    row
+                }
             })
             .collect();
         let settings_row = pinned_row(
@@ -500,6 +511,18 @@ impl From<Nav> for Request {
     }
 }
 
+/// The number of Homebrew updates next to its sidebar row; nothing without updates.
+fn updates_badge(count: Option<usize>) -> AnyElement {
+    match count {
+        Some(count) if count > 0 => Tag::warning()
+            .xsmall()
+            .rounded_full()
+            .child(count.to_string())
+            .into_any_element(),
+        _ => div().into_any_element(),
+    }
+}
+
 /// The row pinned at the bottom of the sidebar, below a divider: one sidebar item.
 fn pinned_row(
     id: &'static str,
@@ -553,12 +576,13 @@ impl Render for MainWindow {
 mod tests {
     use super::*;
 
-    const ALL: [&str; 6] = [
+    const ALL: [&str; 7] = [
         "clipboard",
         "audio",
         "color",
         "monitor",
         "processes",
+        "homebrew",
         "timer",
     ];
 

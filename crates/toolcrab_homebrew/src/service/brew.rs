@@ -1,0 +1,466 @@
+//! Running `brew`: where it is, which package names may be passed to it, the argv of each
+//! action, and the `Runner` that starts it (the system, or a fake in tests). `brew` always
+//! runs without a shell, with stdin closed and auto-update and analytics off.
+
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Where Homebrew installs `brew`, checked before `PATH`: Apple silicon, then Intel.
+pub const KNOWN_PLACES: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
+
+/// Set for every `brew` run: no implicit `brew update`, no analytics, plain output.
+pub const ENV: [(&str, &str); 4] = [
+    ("HOMEBREW_NO_AUTO_UPDATE", "1"),
+    ("HOMEBREW_NO_ANALYTICS", "1"),
+    ("HOMEBREW_NO_COLOR", "1"),
+    ("HOMEBREW_NO_ENV_HINTS", "1"),
+];
+
+/// A read (`outdated`, `info`) that takes longer is ended and reported as failed.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// After a cancel's SIGTERM, how long the child may take before it is killed.
+pub const CANCEL_GRACE: Duration = Duration::from_secs(3);
+/// After the child ended, how long its output is still read (a grandchild may hold the pipe).
+const DRAIN: Duration = Duration::from_secs(1);
+const POLL: Duration = Duration::from_millis(50);
+
+/// The first `brew` among `KNOWN_PLACES`, then the directories of `path_var`, for which
+/// `is_file` holds.
+pub fn locate(is_file: impl Fn(&Path) -> bool, path_var: Option<&str>) -> Option<PathBuf> {
+    let known = KNOWN_PLACES.iter().map(PathBuf::from);
+    let on_path = path_var
+        .unwrap_or_default()
+        .split(':')
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| Path::new(dir).join("brew"));
+    known.chain(on_path).find(|path| is_file(path))
+}
+
+/// Whether `name` may be passed to `brew` as a package: `name`, `name@1.2` or
+/// `user/tap/name`, made of ASCII letters, digits and `+ - _ . @`; never starting with `-`
+/// or `.`, no empty or dot-only part, at most 200 characters.
+pub fn valid_name(name: &str) -> bool {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "+-_.@".contains(c);
+    let parts: Vec<&str> = name.split('/').collect();
+    !name.is_empty()
+        && name.len() <= 200
+        && matches!(parts.len(), 1 | 3)
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && !part.starts_with('-')
+                && !part.starts_with('.')
+                && part.chars().all(allowed)
+        })
+}
+
+/// Formula or cask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Formula,
+    Cask,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Formula => "formula",
+            Kind::Cask => "cask",
+        }
+    }
+}
+
+/// What an operation does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// One package, by its full name.
+    Upgrade {
+        name: String,
+        kind: Kind,
+    },
+    UpgradeAll,
+    /// `brew update`: fetches the newest package definitions.
+    Update,
+}
+
+impl Action {
+    /// The arguments after `brew`; each one argv item.
+    pub fn argv(&self) -> Vec<String> {
+        let words: Vec<&str> = match self {
+            Action::Upgrade { name, kind } => {
+                let flag = match kind {
+                    Kind::Formula => "--formula",
+                    Kind::Cask => "--cask",
+                };
+                vec!["upgrade", flag, name]
+            }
+            Action::UpgradeAll => vec!["upgrade"],
+            Action::Update => vec!["update"],
+        };
+        words.into_iter().map(str::to_string).collect()
+    }
+
+    /// The status card's title.
+    pub fn title(&self) -> String {
+        match self {
+            Action::Upgrade { name, .. } => format!("Upgrading {name}"),
+            Action::UpgradeAll => "Upgrading all packages".into(),
+            Action::Update => "Updating Homebrew".into(),
+        }
+    }
+
+    /// The same command for a Terminal window.
+    pub fn terminal_command(&self) -> String {
+        format!("brew {}", self.argv().join(" "))
+    }
+}
+
+/// The arguments of the two reads.
+pub const OUTDATED_ARGS: [&str; 2] = ["outdated", "--json=v2"];
+pub const INSTALLED_ARGS: [&str; 3] = ["info", "--json=v2", "--installed"];
+
+/// A finished read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Output {
+    /// `None` when ended by a signal (also after a timeout).
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+/// Starts `brew`.
+pub trait Runner: Send + Sync {
+    /// Where `brew` is now; `None` when Homebrew is not installed.
+    fn locate(&self) -> Option<PathBuf>;
+    /// Runs `brew args` to its end, at most `timeout`.
+    fn read(&self, brew: &Path, args: &[&str], timeout: Duration) -> io::Result<Output>;
+    /// Runs `brew args`, handing each output line (stdout and stderr) to `line` as it comes.
+    /// Once `cancel` is true the child gets SIGTERM, then SIGKILL after `CANCEL_GRACE`.
+    /// Returns the exit code (`None` when ended by a signal).
+    fn stream(
+        &self,
+        brew: &Path,
+        args: &[String],
+        cancel: &AtomicBool,
+        line: &mut dyn FnMut(String),
+    ) -> io::Result<Option<i32>>;
+}
+
+/// The real `brew`.
+pub struct SystemRunner;
+
+fn command(brew: &Path, args: &[impl AsRef<str>]) -> Command {
+    let mut command = Command::new(brew);
+    command
+        .args(args.iter().map(AsRef::as_ref))
+        .envs(ENV)
+        // No terminal and no input: a `sudo` password prompt fails at once instead of waiting.
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+/// One output line: lossy UTF-8, without the line end, the text after the last `\r`.
+fn clean(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.trim_end_matches(['\n', '\r']);
+    text.rsplit('\r').next().unwrap_or_default().to_string()
+}
+
+fn read_all(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
+fn send_lines(pipe: impl Read + Send + 'static, sender: mpsc::Sender<String>) {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(pipe);
+        let mut bytes = Vec::new();
+        while matches!(reader.read_until(b'\n', &mut bytes), Ok(n) if n > 0) {
+            if sender.send(clean(&bytes)).is_err() {
+                return;
+            }
+            bytes.clear();
+        }
+    });
+}
+
+impl Runner for SystemRunner {
+    fn locate(&self) -> Option<PathBuf> {
+        let path = std::env::var("PATH").ok();
+        locate(|path| path.is_file(), path.as_deref())
+    }
+
+    fn read(&self, brew: &Path, args: &[&str], timeout: Duration) -> io::Result<Output> {
+        let mut child = command(brew, args).spawn()?;
+        let stdout = read_all(child.stdout.take().expect("piped"));
+        let stderr = read_all(child.stderr.take().expect("piped"));
+        let deadline = Instant::now() + timeout;
+        let mut timed_out = false;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                timed_out = true;
+                let _ = child.kill();
+                break child.wait()?;
+            }
+            thread::sleep(POLL);
+        };
+        Ok(Output {
+            code: status.code(),
+            stdout: stdout.join().unwrap_or_default(),
+            stderr: stderr.join().unwrap_or_default(),
+            timed_out,
+        })
+    }
+
+    fn stream(
+        &self,
+        brew: &Path,
+        args: &[String],
+        cancel: &AtomicBool,
+        line: &mut dyn FnMut(String),
+    ) -> io::Result<Option<i32>> {
+        let mut child = command(brew, args).spawn()?;
+        let (sender, lines) = mpsc::channel();
+        send_lines(child.stdout.take().expect("piped"), sender.clone());
+        send_lines(child.stderr.take().expect("piped"), sender);
+        let mut terminated_at: Option<Instant> = None;
+        let mut ended: Option<(Instant, Option<i32>)> = None;
+        loop {
+            match lines.recv_timeout(POLL) {
+                Ok(text) => line(text),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if ended.is_some() {
+                        break;
+                    }
+                    thread::sleep(POLL);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if ended.is_none() {
+                if let Some(status) = child.try_wait()? {
+                    ended = Some((Instant::now(), status.code()));
+                } else if cancel.load(Ordering::SeqCst) {
+                    match terminated_at {
+                        None => {
+                            // The child we spawned, by its own pid only.
+                            let _ = toolcrab_platform::signal_process(child.id() as i32, false);
+                            terminated_at = Some(Instant::now());
+                        }
+                        Some(at) if at.elapsed() >= CANCEL_GRACE => {
+                            let _ = child.kill();
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+            if let Some((at, _)) = ended
+                && at.elapsed() >= DRAIN
+            {
+                break;
+            }
+        }
+        while let Ok(text) = lines.try_recv() {
+            line(text);
+        }
+        Ok(ended.and_then(|(_, code)| code))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brew_is_found_in_the_known_places_first_then_on_the_path() {
+        let only = |wanted: &'static str| move |path: &Path| path == Path::new(wanted);
+        assert_eq!(
+            locate(only("/opt/homebrew/bin/brew"), Some("/usr/bin")),
+            Some("/opt/homebrew/bin/brew".into())
+        );
+        assert_eq!(
+            locate(only("/usr/local/bin/brew"), None),
+            Some("/usr/local/bin/brew".into()),
+            "Intel"
+        );
+        assert_eq!(
+            locate(|_| true, Some("/x/bin")),
+            Some("/opt/homebrew/bin/brew".into()),
+            "Apple silicon wins when both exist"
+        );
+        assert_eq!(
+            locate(
+                only("/home/linuxbrew/bin/brew"),
+                Some("/usr/bin::/home/linuxbrew/bin")
+            ),
+            Some("/home/linuxbrew/bin/brew".into()),
+            "on the path, past an empty entry"
+        );
+        assert_eq!(locate(|_| false, Some("/usr/bin:/bin")), None);
+        assert_eq!(locate(|_| false, None), None);
+        assert_eq!(
+            locate(only("brew"), Some("")),
+            None,
+            "an empty PATH is no directory"
+        );
+    }
+
+    #[test]
+    fn plain_versioned_and_tap_names_are_valid() {
+        for name in [
+            "wget",
+            "a",
+            "python@3.12",
+            "openssl@3",
+            "gtk+3",
+            "lib_foo-bar.2",
+            "some-user/some-tap/tool",
+            "user/tap/tool@2",
+            "Font-Name",
+            &"x".repeat(200),
+        ] {
+            assert!(valid_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn names_that_could_be_flags_paths_or_shell_are_refused() {
+        for name in [
+            "",
+            "-v",
+            "--force",
+            "wget --force",
+            " wget",
+            "wget\n",
+            ".hidden",
+            "..",
+            "user/tap",
+            "user/tap/",
+            "/abs/path/x",
+            "a/b/c/d",
+            "user/../tool",
+            "user/tap/-x",
+            "a;rm",
+            "a&&b",
+            "a|b",
+            "$(x)",
+            "`x`",
+            "a>b",
+            "a*",
+            "a'b",
+            "a\"b",
+            "ä",
+            &"x".repeat(201),
+        ] {
+            assert!(!valid_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn each_action_has_its_argv_and_terminal_command() {
+        let formula = Action::Upgrade {
+            name: "some-user/some-tap/tool".into(),
+            kind: Kind::Formula,
+        };
+        assert_eq!(
+            formula.argv(),
+            ["upgrade", "--formula", "some-user/some-tap/tool"]
+        );
+        let cask = Action::Upgrade {
+            name: "viewer-app".into(),
+            kind: Kind::Cask,
+        };
+        assert_eq!(cask.argv(), ["upgrade", "--cask", "viewer-app"]);
+        assert_eq!(cask.terminal_command(), "brew upgrade --cask viewer-app");
+        assert_eq!(Action::UpgradeAll.argv(), ["upgrade"]);
+        assert_eq!(Action::Update.argv(), ["update"]);
+        assert_eq!(Action::Update.terminal_command(), "brew update");
+        assert_eq!(cask.title(), "Upgrading viewer-app");
+        assert_eq!(Action::Update.title(), "Updating Homebrew");
+        assert_eq!(OUTDATED_ARGS, ["outdated", "--json=v2"]);
+        assert_eq!(INSTALLED_ARGS, ["info", "--json=v2", "--installed"]);
+    }
+
+    #[test]
+    fn every_run_turns_auto_update_and_analytics_off() {
+        let command = command(Path::new("/bin/echo"), &["x"]);
+        let envs: Vec<(String, String)> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.unwrap().to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        for key in ["HOMEBREW_NO_AUTO_UPDATE", "HOMEBREW_NO_ANALYTICS"] {
+            assert!(envs.contains(&(key.to_string(), "1".to_string())), "{key}");
+        }
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["x"],
+            "one argv item, no shell"
+        );
+    }
+
+    #[test]
+    fn output_lines_lose_their_ends_and_progress_redraws() {
+        assert_eq!(clean(b"==> Pouring\n"), "==> Pouring");
+        assert_eq!(clean(b"done\r\n"), "done");
+        assert_eq!(clean(b"10%\r50%\r100%\n"), "100%");
+        assert_eq!(clean(b"\n"), "");
+        assert_eq!(clean(&[0x66, 0xff, b'\n']), "f\u{fffd}");
+    }
+
+    /// Runs `/bin/sh` (not brew) through the real runner: the streaming, the exit code, the
+    /// timeout and the cancel, with processes this test starts itself.
+    #[test]
+    fn the_system_runner_streams_times_out_and_cancels_its_own_child() {
+        let sh = Path::new("/bin/sh");
+        let runner = SystemRunner;
+        let output = runner
+            .read(sh, &["-c", "echo out; echo err >&2; exit 3"], READ_TIMEOUT)
+            .unwrap();
+        assert_eq!(
+            (output.code, output.stdout.as_str(), output.stderr.as_str()),
+            (Some(3), "out\n", "err\n")
+        );
+        let slow = runner
+            .read(sh, &["-c", "exec sleep 5"], Duration::from_millis(200))
+            .unwrap();
+        assert!(slow.timed_out && slow.code.is_none());
+        let no_input = runner
+            .read(sh, &["-c", "read x; echo got:$x"], READ_TIMEOUT)
+            .unwrap();
+        assert_eq!(no_input.stdout, "got:\n", "stdin is closed, not waited on");
+
+        let mut lines = Vec::new();
+        let never = AtomicBool::new(false);
+        let args = ["-c".to_string(), "echo a; echo b >&2; exit 0".to_string()];
+        let code = runner
+            .stream(sh, &args, &never, &mut |line| lines.push(line))
+            .unwrap();
+        lines.sort();
+        assert_eq!((code, lines), (Some(0), vec!["a".into(), "b".into()]));
+
+        let cancel = AtomicBool::new(true);
+        let started = Instant::now();
+        let args = ["-c".to_string(), "exec sleep 30".to_string()];
+        let code = runner.stream(sh, &args, &cancel, &mut |_| {}).unwrap();
+        assert_eq!(code, None, "ended by SIGTERM");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+}

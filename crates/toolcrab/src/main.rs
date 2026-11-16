@@ -2,8 +2,10 @@
 //! settings, starts features and the IPC socket, and toggles a popover under the tray icon on
 //! left click. With arguments: a CLI client of the running app (no GPUI, no tray icon).
 
+mod attention;
 mod cli;
 mod color;
+mod homebrew;
 mod ipc;
 mod island;
 mod main_window;
@@ -91,6 +93,7 @@ struct AppFeatures {
     color: toolcrab_color::ColorHandle,
     monitor: toolcrab_monitor::MonitorHandle,
     processes: toolcrab_processes::ProcessesHandle,
+    homebrew: toolcrab_homebrew::HomebrewHandle,
     timer: toolcrab_timer::TimerHandle,
     /// Where the features post closed-island notices and activities.
     notifier: toolcrab_core::notice::Notifier,
@@ -104,11 +107,13 @@ fn all_features() -> AppFeatures {
     let color = toolcrab_color::ColorFeature::default().with_notifier(notifier.clone());
     let monitor = toolcrab_monitor::MonitorFeature::default();
     let processes = toolcrab_processes::ProcessesFeature::default();
+    let homebrew = toolcrab_homebrew::HomebrewFeature::default();
     let timer = toolcrab_timer::TimerFeature::default().with_notifier(notifier.clone());
     AppFeatures {
         timer: timer.timer_handle(),
         monitor: monitor.monitor_handle(),
         processes: processes.processes_handle(),
+        homebrew: homebrew.homebrew_handle(),
         color: color.color_handle(),
         notifier: notifier.clone(),
         clipboard: clipboard.clipboard_handle(),
@@ -122,6 +127,7 @@ fn all_features() -> AppFeatures {
             Box::new(color),
             Box::new(monitor),
             Box::new(processes),
+            Box::new(homebrew),
             Box::new(timer),
             Box::new(media::MediaFeature::default()),
         ],
@@ -153,6 +159,7 @@ fn start_features(cx: &mut App) {
         color,
         monitor,
         processes,
+        homebrew,
         timer,
         notifier,
     } = all_features();
@@ -165,6 +172,9 @@ fn start_features(cx: &mut App) {
     let model = toolcrab_processes::ui::ProcessesModel::new(processes, cx);
     cx.set_global(processes::ProcessesUi(model));
     processes::apply(cx);
+    let model = toolcrab_homebrew::ui::HomebrewModel::new(homebrew, cx);
+    cx.set_global(homebrew::HomebrewUi(model));
+    homebrew::apply(cx);
     cx.set_global(island::Notices(notifier));
     let model = toolcrab_color::ui::ColorModel::new(color, cx);
     cx.set_global(color::ColorUi(model));

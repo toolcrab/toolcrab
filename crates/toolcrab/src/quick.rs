@@ -1,7 +1,8 @@
 //! The quick strip above the tabs, in the popover and the island: the items the user chose
-//! (`[popover] quick`, `[island] quick`), built from the running features, plus two that show
+//! (`[popover] quick`, `[island] quick`), built from the running features, plus some that show
 //! by themselves: the timer while a timer exists, the media controls while something plays
-//! (in the island, not while its widget panel shows them).
+//! (in the island, not while its widget panel shows them), and in the island the attention
+//! indicator while something needs attention (the popover has its own row for it).
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -91,10 +92,13 @@ pub struct Activity {
     /// add them by itself (chosen ones stay).
     pub timer_in_panel: bool,
     pub media_in_panel: bool,
+    /// Something needs attention and this strip shows the indicator for it (the island).
+    pub attention: bool,
 }
 
 /// The ids shown: the chosen ones that are `available`, in their order, then the automatic
-/// ones not chosen (the timer, then the media controls) while `activity` asks for them.
+/// ones not chosen (the timer, then the media controls) while `activity` asks for them, and
+/// last the attention indicator, which belongs to no feature.
 pub fn decide(
     configured: Option<&[String]>,
     available: &[&'static str],
@@ -119,6 +123,9 @@ pub fn decide(
             ids.push(id);
         }
     }
+    if activity.attention {
+        ids.push(crate::attention::QUICK_ID);
+    }
     ids
 }
 
@@ -139,6 +146,7 @@ fn activity(cx: &App) -> Activity {
         played_at: audio.played_at(),
         timer_in_panel: false,
         media_in_panel: false,
+        attention: false,
     }
 }
 
@@ -151,6 +159,7 @@ pub fn shown(place: Place, cx: &App) -> Vec<&'static str> {
         let in_panel = |widget: Widget| panel.iter().any(|(shown, _)| *shown == widget);
         activity.timer_in_panel = in_panel(Widget::Timer);
         activity.media_in_panel = in_panel(Widget::Media);
+        activity.attention = crate::attention::current(cx).count() > 0;
     }
     decide(
         configured(place, cx).as_deref(),
@@ -206,6 +215,7 @@ fn shape(id: &str, timers: bool) -> QuickShape {
     match id {
         toolcrab_timer::ui::QUICK_ID => toolcrab_timer::ui::logic::quick_item_shape(timers.into()),
         crate::media::QUICK_ID => crate::media::quick_shape(),
+        crate::attention::QUICK_ID => crate::attention::quick_shape(),
         toolcrab_monitor::ui::GPU_QUICK_ID | toolcrab_monitor::ui::MEMORY_QUICK_ID => {
             toolcrab_monitor::ui::logic::indicator_shape()
         }
@@ -250,6 +260,9 @@ pub fn build(ids: &[&str], show_section: ShowSection, cx: &mut App) -> Vec<Quick
             show_section,
             cx,
         ));
+    }
+    if ids.contains(&crate::attention::QUICK_ID) {
+        items.push(crate::attention::quick_item(cx));
     }
     if ids.contains(&toolcrab_color::ui::QUICK_ID) {
         items.push(toolcrab_color::ui::quick_item(
@@ -497,6 +510,41 @@ mod tests {
             decide(Some(&[]), &all(), idle, now).is_empty(),
             "a widget alone never adds an item"
         );
+    }
+
+    #[test]
+    fn the_attention_indicator_goes_last_only_when_asked_for() {
+        let now = Instant::now();
+        const ATTENTION: &str = crate::attention::QUICK_ID;
+        let attention = Activity {
+            attention: true,
+            ..Activity::default()
+        };
+        let mut expected = DEFAULT.to_vec();
+        expected.push(ATTENTION);
+        assert_eq!(decide(None, &all(), attention, now), expected);
+        assert_eq!(
+            decide(Some(&[]), &[], attention, now),
+            [ATTENTION],
+            "no feature runs: it still shows"
+        );
+        let everything = Activity {
+            timers: true,
+            audio: true,
+            playing: true,
+            attention: true,
+            ..Activity::default()
+        };
+        assert_eq!(
+            decide(Some(&list(&[MUTE])), &all(), everything, now),
+            [MUTE, TIMER, MEDIA, ATTENTION]
+        );
+        assert!(!decide(None, &all(), Activity::default(), now).contains(&ATTENTION));
+        assert!(
+            !ITEMS.iter().any(|(id, _)| *id == ATTENTION),
+            "never offered as a choice"
+        );
+        assert_eq!(shape(ATTENTION, false).kind, toolcrab_ui::QuickKind::Group);
     }
 
     #[test]

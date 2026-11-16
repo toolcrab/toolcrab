@@ -32,21 +32,23 @@ pub(crate) const CONTENT_WIDTH: f32 = WIDTH - 2.0 * tokens::PANEL_PADDING;
 /// Footer: top border, gap above the buttons, buttons.
 const FOOTER_HEIGHT: f32 = 1.0 + tokens::GAP + tokens::FOOTER_BUTTON_HEIGHT;
 /// The sections in tab order, by feature id. A section shows while its feature runs.
-pub(crate) const SECTION_IDS: [&str; 6] = [
+pub(crate) const SECTION_IDS: [&str; 7] = [
     "clipboard",
     "audio",
     "color",
     "monitor",
     "processes",
+    "homebrew",
     "timer",
 ];
 /// Every section with its title, for the island's settings page.
-pub const SECTIONS: [(&str, &str); 6] = [
+pub const SECTIONS: [(&str, &str); 7] = [
     ("clipboard", "Clipboard history"),
     ("audio", "Volume mixer"),
     ("color", "Colour picker"),
     ("monitor", "System monitor"),
     ("processes", "Processes"),
+    ("homebrew", "Homebrew"),
     ("timer", "Timer"),
 ];
 pub const CLIPBOARD_SECTION: &str = "clipboard";
@@ -310,6 +312,11 @@ fn first_section_height(id: &str, cx: &App) -> f32 {
             .0
             .read(cx)
             .wanted_height(),
+        "homebrew" => cx
+            .global::<crate::homebrew::HomebrewUi>()
+            .0
+            .read(cx)
+            .wanted_height(),
         _ => section_height(cx.global::<ClipboardUi>().0.read(cx).len()),
     }
 }
@@ -358,6 +365,10 @@ pub(crate) fn build_sections(
                     cx,
                 )
             }
+            "homebrew" => {
+                let model = cx.global::<crate::homebrew::HomebrewUi>().0.clone();
+                toolcrab_homebrew::ui::section(model, presentation, window, cx)
+            }
             "color" => {
                 let model = cx.global::<crate::color::ColorUi>().0.clone();
                 toolcrab_color::ui::section(
@@ -394,9 +405,13 @@ fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Resul
     let heights: Vec<f32> = ids.iter().map(|id| first_section_height(id, cx)).collect();
     let quick_ids = quick::shown(quick::Place::Popover, cx);
     let strip = quick_strip_height(&quick::shapes(&quick_ids, cx), CONTENT_WIDTH);
+    let attention = crate::attention::header_height(crate::attention::current(cx).count());
     // Fixed while open: resizing an open window drew one frame of the old picture scaled to
     // the new size (the resize came after that frame's layout), so the height is set here only.
-    let height = popover_height(body_height(&heights) + strip, visible_screen_height(cx));
+    let height = popover_height(
+        body_height(&heights) + strip + attention,
+        visible_screen_height(cx),
+    );
 
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -435,6 +450,8 @@ pub struct Popover {
     _activation: Subscription,
     _appearance: Subscription,
     _remember: Subscription,
+    /// Redraws the attention row when the Homebrew state changes.
+    _homebrew: Subscription,
 }
 
 impl Popover {
@@ -478,6 +495,7 @@ impl Popover {
                 remember_section(section.id, cx);
             }
         });
+        let homebrew = cx.global::<crate::homebrew::HomebrewUi>().0.clone();
         let mut popover = Self {
             quick,
             sections,
@@ -487,6 +505,7 @@ impl Popover {
             _activation: activation,
             _appearance: theme::follow_system(window),
             _remember: remember,
+            _homebrew: cx.observe(&homebrew, |_, _, cx| cx.notify()),
         };
         popover.show(active, window, cx);
         popover
@@ -625,6 +644,21 @@ impl Render for Popover {
                 })
         });
         let tabs = (self.sections.len() > 1).then(|| self.render_tabs(cx));
+        let attention = crate::attention::current(cx);
+        // Only while there are items, so the popover is as tall as before otherwise.
+        let attention_row = (attention.count() > 0).then(|| {
+            h_flex()
+                .h(px(crate::attention::ROW_HEIGHT))
+                .flex_none()
+                .justify_end()
+                .child(crate::attention::button(
+                    "popover-attention",
+                    &attention,
+                    (crate::attention::ROW_HEIGHT, None),
+                    Rc::new(|window, _| window.remove_window()),
+                    cx,
+                ))
+        });
         v_flex()
             .key_context("Popover")
             .track_focus(&self.focus)
@@ -636,6 +670,7 @@ impl Render for Popover {
             .gap(px(tokens::GAP))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .children(attention_row)
             .children(toolcrab_ui::quick_strip(
                 &self.quick,
                 CONTENT_WIDTH,
@@ -908,6 +943,25 @@ mod tests {
     }
 
     #[test]
+    fn the_attention_row_adds_its_height_only_while_there_are_items() {
+        use crate::attention::{ROW_HEIGHT, header_height};
+        let body = section_height(8);
+        let plain = popover_height(body, SCREEN);
+        assert!(plain > tokens::MIN_PANEL_HEIGHT);
+        assert_eq!(popover_height(body + header_height(0), SCREEN), plain);
+        assert_eq!(
+            popover_height(body + header_height(1), SCREEN),
+            plain + ROW_HEIGHT + tokens::GAP
+        );
+        let half = SCREEN * tokens::POPOVER_MAX_SCREEN_FRACTION;
+        assert_eq!(
+            popover_height(section_height(40) + header_height(3), SCREEN),
+            half,
+            "still capped"
+        );
+    }
+
+    #[test]
     fn settings_button_opens_the_page_of_the_shown_section() {
         assert_eq!(
             settings_page_for(Some("clipboard")),
@@ -921,6 +975,7 @@ mod tests {
             settings_page_for(Some("processes")),
             SettingsPage::Processes
         );
+        assert_eq!(settings_page_for(Some("homebrew")), SettingsPage::Homebrew);
         assert_eq!(settings_page_for(None), SettingsPage::General);
         assert_eq!(settings_page_for(Some("unknown")), SettingsPage::General);
     }
