@@ -11,7 +11,7 @@ use toolcrab_ui::{QuickItem, tokens};
 use crate::{AudioUi, AwakeUi, Features, settings};
 
 /// Every quick item with its title, in the order Settings lists them.
-pub const ITEMS: [(&str, &str); 7] = [
+pub const ITEMS: [(&str, &str); 8] = [
     (toolcrab_audio::ui::OUTPUT_MUTE_ID, "Mute all sound"),
     (toolcrab_audio::ui::MIC_MUTE_ID, "Mute the microphone"),
     (toolcrab_awake::ui::QUICK_ID, "Keep the Mac awake"),
@@ -19,6 +19,7 @@ pub const ITEMS: [(&str, &str); 7] = [
     (toolcrab_monitor::ui::GPU_QUICK_ID, "GPU load"),
     (toolcrab_monitor::ui::MEMORY_QUICK_ID, "Memory use"),
     (toolcrab_timer::ui::QUICK_ID, "Timer"),
+    (crate::media::QUICK_ID, "Media controls"),
 ];
 
 /// Shown when the config does not say: the first three, in this order (the colour picker and
@@ -126,6 +127,9 @@ pub fn build(ids: &[&str], cx: &mut App) -> Vec<QuickItem> {
     if ids.iter().any(|id| feature_of(id) == "monitor") {
         let model = cx.global::<crate::monitor::MonitorUi>().0.clone();
         items.extend(toolcrab_monitor::ui::quick_items(model, cx));
+    }
+    if ids.contains(&crate::media::QUICK_ID) {
+        items.push(crate::media::quick_item(cx));
     }
     if ids.contains(&toolcrab_timer::ui::QUICK_ID) {
         let model = cx.global::<crate::timer::TimerUi>().0.clone();

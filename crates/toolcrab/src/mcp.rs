@@ -486,7 +486,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            35
+            38
         );
     }
 
@@ -690,6 +690,9 @@ mod tests {
                 "timer_restart",
                 "timer_cancel",
                 "timer_dismiss",
+                "media_play_pause",
+                "media_next",
+                "media_previous",
             ]
         );
         assert!(

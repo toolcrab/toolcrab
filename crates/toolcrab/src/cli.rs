@@ -742,6 +742,25 @@ mod tests {
     }
 
     #[test]
+    fn media_commands_take_dashes() {
+        let specs = toolcrab_clipboard_specs();
+        let name = |words: &[&str]| parse(&args(words), &specs).map(|i| i.command.name);
+        assert_eq!(
+            name(&["media", "play-pause"]),
+            Ok("media.play_pause".to_string())
+        );
+        assert_eq!(name(&["media", "next"]), Ok("media.next".to_string()));
+        assert_eq!(
+            name(&["media", "previous"]),
+            Ok("media.previous".to_string())
+        );
+        assert!(
+            name(&["media"]).is_err(),
+            "no status or list: name the command"
+        );
+    }
+
+    #[test]
     fn copy_plain_is_a_flag_of_the_real_copy_spec() {
         let specs = toolcrab_clipboard_specs();
         let parse_copy = |words: &[&str]| parse(&args(words), &specs).unwrap().command.args;

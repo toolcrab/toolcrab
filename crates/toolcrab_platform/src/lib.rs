@@ -485,6 +485,69 @@ pub fn system_sample() -> Result<SystemSample> {
     anyhow::bail!("the system monitor is not implemented for this OS yet")
 }
 
+/// A media key, as the keyboard's play / pause, next and previous keys send it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKey {
+    PlayPause,
+    Next,
+    Previous,
+}
+
+impl MediaKey {
+    /// The `NX_KEYTYPE_*` code (IOKit `ev_keymap.h`). Next and previous use FAST and REWIND,
+    /// the codes Apple keyboards send for F9 and F7.
+    pub fn code(self) -> i64 {
+        match self {
+            MediaKey::PlayPause => 16,
+            MediaKey::Next => 19,
+            MediaKey::Previous => 20,
+        }
+    }
+}
+
+/// The modifier flags and `data1` of a system-defined (subtype 8, aux control button) event
+/// for `key` going down or up: the key code in bits 16–31 and `NX_KEYDOWN` (0xA) or
+/// `NX_KEYUP` (0xB) in bits 8–15 of `data1`, and the same state in the flags.
+pub fn media_key_event(key: MediaKey, down: bool) -> (u64, i64) {
+    let state: i64 = if down { 0xA } else { 0xB };
+    ((state as u64) << 8, (key.code() << 16) | (state << 8))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaKeyError {
+    /// Posting key events needs the Accessibility permission (not asked for here).
+    NeedsAccessibility,
+    Failed(String),
+}
+
+impl std::fmt::Display for MediaKeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MediaKeyError::NeedsAccessibility => {
+                f.write_str("allow Toolcrab in System Settings > Privacy & Security > Accessibility to use the media buttons")
+            }
+            MediaKeyError::Failed(reason) => write!(f, "the media key was not sent: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for MediaKeyError {}
+
+/// Sends `key` (down, then up) as the system media key: macOS hands it to whatever it treats
+/// as the current player. Needs Accessibility; never prompts.
+pub fn send_media_key(key: MediaKey) -> std::result::Result<(), MediaKeyError> {
+    #[cfg(target_os = "macos")]
+    return macos::send_media_key(key);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = key;
+        Err(MediaKeyError::Failed(
+            "not implemented for this OS yet".into(),
+        ))
+    }
+}
+
 /// Plays the system sound `name` (one of /System/Library/Sounds, such as "Glass") once,
 /// at the system volume; false when there is no such sound. Returns at once.
 pub fn play_system_sound(name: &str) -> bool {
@@ -592,6 +655,24 @@ mod tests {
                 title: "Quit Toolcrab".into(),
             },
         ]
+    }
+
+    #[test]
+    fn media_key_events_carry_the_code_and_the_key_state() {
+        assert_eq!(
+            media_key_event(MediaKey::PlayPause, true),
+            (0xA00, (16 << 16) | 0xA00)
+        );
+        assert_eq!(
+            media_key_event(MediaKey::PlayPause, false),
+            (0xB00, (16 << 16) | 0xB00)
+        );
+        assert_eq!(media_key_event(MediaKey::Next, true).1, 0x13_0A00);
+        assert_eq!(media_key_event(MediaKey::Previous, false).1, 0x14_0B00);
+        assert_eq!(
+            [MediaKey::PlayPause, MediaKey::Next, MediaKey::Previous].map(MediaKey::code),
+            [16, 19, 20]
+        );
     }
 
     #[test]

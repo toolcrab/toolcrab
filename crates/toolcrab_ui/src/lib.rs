@@ -337,7 +337,9 @@ gpui_kit_assets::icon_assets!(
         Pause,
         Play,
         Plus,
-        X
+        X,
+        SkipBack,
+        SkipForward
     ]
 );
 
@@ -407,6 +409,8 @@ mod tests {
             Lucide::Play,
             Lucide::Plus,
             Lucide::X,
+            Lucide::SkipBack,
+            Lucide::SkipForward,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");

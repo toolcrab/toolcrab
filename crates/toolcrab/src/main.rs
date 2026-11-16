@@ -7,6 +7,7 @@ mod color;
 mod ipc;
 mod island;
 mod mcp;
+mod media;
 mod monitor;
 mod poll;
 mod popover;
@@ -114,6 +115,7 @@ fn all_features() -> AppFeatures {
             Box::new(color),
             Box::new(monitor),
             Box::new(timer),
+            Box::new(media::MediaFeature::default()),
         ],
     }
 }
