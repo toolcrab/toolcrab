@@ -182,7 +182,13 @@ fn bar(fill: Option<f32>, color: Hsla, track: Hsla) -> impl IntoElement {
 
 /// A history graph that fills its width: a faint baseline and one bar per sample, the newest
 /// at the right edge.
-fn graph(handle: MonitorHandle, metric: Metric, color: Hsla, baseline: Hsla) -> impl IntoElement {
+fn graph(
+    handle: MonitorHandle,
+    metric: Metric,
+    color: Hsla,
+    baseline: Hsla,
+    height: f32,
+) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -207,7 +213,7 @@ fn graph(handle: MonitorHandle, metric: Metric, color: Hsla, baseline: Hsla) -> 
             }
         },
     )
-    .h(px(GRAPH_HEIGHT))
+    .h(px(height))
     .w_full()
     .flex_none()
 }
@@ -313,6 +319,7 @@ impl MonitorSection {
                 card.metric,
                 accent.opacity(0.8),
                 muted.opacity(0.3),
+                GRAPH_HEIGHT,
             ))
             .children(swap)
             .children(models)
@@ -414,6 +421,83 @@ impl Render for MonitorSection {
             .child(measure)
             .children(rows)
             .into_any_element()
+    }
+}
+
+/// The compact form of card `id` for the island's widget panel: its title and value, and its
+/// history graph; it fills the widget.
+pub fn widget(model: Entity<MonitorModel>, id: CardId, cx: &mut App) -> AnyView {
+    cx.new(|cx| CardWidget {
+        _model: cx.observe(&model, |_, _, cx| cx.notify()),
+        model,
+        id,
+    })
+    .into()
+}
+
+struct CardWidget {
+    model: Entity<MonitorModel>,
+    id: CardId,
+    _model: Subscription,
+}
+
+impl Render for CardWidget {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let handle = self.model.read(cx).handle().clone();
+        handle.shared().keep_sampling();
+        let card = handle
+            .shared()
+            .snapshot()
+            .map(|snapshot| card(self.id, &snapshot, false));
+        let theme = cx.theme();
+        let (muted, accent) = (theme.muted_foreground, theme.primary);
+        let color = card
+            .as_ref()
+            .and_then(|card| tone_color(card.value_tone, cx));
+        let (title, value, metric) = match card {
+            Some(card) => (card.title, card.value, card.metric),
+            None => {
+                let (title, metric) = before_snapshot(self.id);
+                (title, "—".into(), metric)
+            }
+        };
+        v_flex()
+            .size_full()
+            .gap(px(INNER_GAP))
+            .child(
+                h_flex()
+                    .h(px(WIDGET_LINE))
+                    .gap(px(tokens::GAP))
+                    .items_center()
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .child(div().flex_none().text_color(muted).child(title))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_right()
+                            .font_family(theme.mono_font_family.clone())
+                            .when_some(color, |this, color| this.text_color(color))
+                            .child(value),
+                    ),
+            )
+            .child(graph(
+                handle,
+                metric,
+                accent.opacity(0.8),
+                muted.opacity(0.3),
+                WIDGET_GRAPH,
+            ))
+    }
+}
+
+/// A card's title and metric before the first snapshot.
+fn before_snapshot(id: CardId) -> (&'static str, Metric) {
+    match id {
+        CardId::Cpu => ("CPU", Metric::Cpu),
+        CardId::Memory => ("Memory", Metric::Memory),
+        CardId::Gpu => ("GPU", Metric::Gpu),
     }
 }
 

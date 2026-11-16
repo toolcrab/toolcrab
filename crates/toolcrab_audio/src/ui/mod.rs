@@ -23,7 +23,7 @@ use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use toolcrab_ui::sortable::Sortable;
-use toolcrab_ui::{Lucide, QuickItem, QuickShape, Section, icon_button, tokens};
+use toolcrab_ui::{Lucide, QuickItem, QuickShape, Section, ShowSection, icon_button, tokens};
 
 use crate::service::{AudioApp, MAX_VOLUME};
 use crate::{AudioHandle, SortMode};
@@ -754,6 +754,53 @@ struct QuickOutput {
 impl Render for QuickOutput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         output_picker(&self.model, "quick-output-device", false, cx)
+    }
+}
+
+/// The output-device widget of the island's panel: the current device's icon and name. A
+/// click opens the mixer tab with `show_section`; the device is switched there.
+pub fn output_widget(
+    model: Entity<AudioModel>,
+    show_section: ShowSection,
+    cx: &mut App,
+) -> AnyView {
+    cx.new(|cx| OutputWidget {
+        _model: cx.observe(&model, |_, _, cx| cx.notify()),
+        model,
+        show_section,
+    })
+    .into()
+}
+
+struct OutputWidget {
+    model: Entity<AudioModel>,
+    show_section: ShowSection,
+    _model: Subscription,
+}
+
+impl Render for OutputWidget {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (devices, default) = self.model.read(cx).handle.outputs();
+        let current = devices
+            .iter()
+            .find(|device| Some(&device.uid) == default.as_ref());
+        let icon = current.map_or(Lucide::Speaker, |device| {
+            logic::transport_icon(device.transport)
+        });
+        let name = current.map_or("No output".to_string(), |device| device.name.clone());
+        let show_section = self.show_section.clone();
+        h_flex().size_full().min_w_0().child(
+            Button::new("widget-output-device")
+                .icon(icon)
+                .label(name.clone())
+                .ghost()
+                .small()
+                .tab_stop(true)
+                .tooltip(format!("Output: {name} — open the mixer to switch"))
+                .on_click(move |_, window, cx| {
+                    show_section("audio", window, cx);
+                }),
+        )
     }
 }
 

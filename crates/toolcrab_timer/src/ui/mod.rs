@@ -461,6 +461,7 @@ pub fn quick_item(
         dispatch,
         show_section,
         group: timers > 0,
+        panel: false,
         _tick: None,
     });
     QuickItem {
@@ -471,12 +472,35 @@ pub fn quick_item(
     }
 }
 
+/// The timer widget of the island's panel: the nearest timer's time (a click opens the Timer
+/// tab), pause or resume and cancel (dismiss when done); without timers a muted "No timer"
+/// that opens the Timer tab. It fills the widget.
+pub fn widget(
+    model: Entity<TimerModel>,
+    dispatch: Dispatch,
+    show_section: ShowSection,
+    cx: &mut App,
+) -> AnyView {
+    cx.new(|cx| QuickTimer {
+        _model: cx.observe(&model, |_, _, cx| cx.notify()),
+        model,
+        dispatch,
+        show_section,
+        group: true,
+        panel: true,
+        _tick: None,
+    })
+    .into()
+}
+
 struct QuickTimer {
     model: Entity<TimerModel>,
     dispatch: Dispatch,
     show_section: ShowSection,
     /// Laid out as a group: its width was fixed when it was built.
     group: bool,
+    /// Drawn as the panel's widget: as wide as the widget, "No timer" without timers.
+    panel: bool,
     _tick: Option<Task<()>>,
     _model: Subscription,
 }
@@ -508,6 +532,21 @@ impl Render for QuickTimer {
         } else {
             None
         };
+        if self.panel && group.is_none() {
+            let show_section = self.show_section.clone();
+            return Button::new("widget-timer-none")
+                .icon(Lucide::Timer)
+                .label(NO_TIMER_TEXT)
+                .ghost()
+                .small()
+                .tab_stop(true)
+                .text_color(cx.theme().muted_foreground)
+                .tooltip(NO_TIMER_TOOLTIP)
+                .on_click(move |_, window, cx| {
+                    show_section(crate::ID, window, cx);
+                })
+                .into_any_element();
+        }
         let dispatch = self.dispatch.clone();
         let show_section = self.show_section.clone();
         let opens_tab = group.is_some();
@@ -554,6 +593,22 @@ impl Render for QuickTimer {
                     });
             (toggle, close)
         });
+        let buttons = buttons.map(|(toggle, close)| {
+            h_flex()
+                .gap(px(tokens::QUICK_GAP))
+                .children(toggle)
+                .child(close)
+        });
+        if self.panel {
+            return h_flex()
+                .size_full()
+                .justify_between()
+                .gap(px(tokens::QUICK_GAP))
+                .font_family(cx.theme().mono_font_family.clone())
+                .child(div().min_w_0().child(time))
+                .children(buttons)
+                .into_any_element();
+        }
         let width = if self.group {
             quick_item_width(1)
         } else {
@@ -566,11 +621,7 @@ impl Render for QuickTimer {
             .gap(px(tokens::QUICK_GAP))
             .font_family(cx.theme().mono_font_family.clone())
             .child(div().w(px(quick_width())).flex_none().child(time))
-            .children(buttons.map(|(toggle, close)| {
-                h_flex()
-                    .gap(px(tokens::QUICK_GAP))
-                    .children(toggle)
-                    .child(close)
-            }))
+            .children(buttons)
+            .into_any_element()
     }
 }

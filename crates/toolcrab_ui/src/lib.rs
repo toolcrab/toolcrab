@@ -96,6 +96,15 @@ pub mod tokens {
     pub const DIVIDER: f32 = 1.0;
     pub const QUICK_DIVIDER_SPACE: f32 = 6.0;
 
+    /// The island's widget panel (below the quick strip, closed by the same divider): a
+    /// widget's height and padding, the space between widgets, the most rows, and the square
+    /// size of a widget's hover buttons (remove, width) and of the panel's "+".
+    pub const WIDGET_HEIGHT: f32 = 44.0;
+    pub const WIDGET_PADDING: f32 = 6.0;
+    pub const WIDGET_GAP: f32 = 6.0;
+    pub const WIDGET_ROWS: usize = 2;
+    pub const WIDGET_CONTROL: f32 = 16.0;
+
     /// Settings window size and sidebar width.
     pub const SETTINGS_WIDTH: f32 = 560.0;
     pub const SETTINGS_HEIGHT: f32 = 420.0;
@@ -107,6 +116,9 @@ pub mod tokens {
     const _: () = assert!(CARD_HEIGHT - CARD_BAR_HEIGHT - CARD_HINT_HEIGHT >= 120.0);
     // The containers and the divider add little to a one-row strip.
     const _: () = assert!(2.0 * QUICK_GROUP_PADDING + QUICK_DIVIDER_SPACE + DIVIDER < 12.0);
+    // A widget's two hover buttons stack inside its padding; a quick item fits a widget.
+    const _: () = assert!(2.0 * WIDGET_CONTROL <= WIDGET_HEIGHT - 2.0 * WIDGET_PADDING);
+    const _: () = assert!(QUICK_ITEM_HEIGHT <= WIDGET_HEIGHT - 2.0 * WIDGET_PADDING);
 }
 
 /// A small ghost button showing only `icon`, with `tooltip` naming the action and its key.
@@ -275,6 +287,30 @@ pub fn quick_strip_height(shapes: &[QuickShape], available: f32) -> f32 {
     }
 }
 
+/// The widget panel's height with `rows` rows, the divider and the gap below it: none at all
+/// without rows.
+pub fn widget_panel_height(rows: usize) -> f32 {
+    match rows {
+        0 => 0.0,
+        rows => {
+            rows as f32 * tokens::WIDGET_HEIGHT
+                + (rows - 1) as f32 * tokens::WIDGET_GAP
+                + tokens::QUICK_DIVIDER_SPACE
+                + tokens::DIVIDER
+                + tokens::GAP
+        }
+    }
+}
+
+/// The hairline that closes the quick strip and the widget panel, with the space above it.
+pub fn divider(cx: &App) -> gpui::Div {
+    gpui::div()
+        .flex_none()
+        .mt(px(tokens::QUICK_DIVIDER_SPACE))
+        .h(px(tokens::DIVIDER))
+        .bg(cx.theme().border)
+}
+
 /// The strip itself, `available` wide, laid out by `quick_layout` and closed by the divider;
 /// `None` without items, so no empty row and no divider. `sortable` lets the user drag the
 /// items into another order, across containers and rows.
@@ -319,12 +355,7 @@ pub fn quick_strip(
         v_flex()
             .flex_none()
             .child(v_flex().gap(px(tokens::QUICK_GAP)).children(rows))
-            .child(
-                gpui::div()
-                    .mt(px(tokens::QUICK_DIVIDER_SPACE))
-                    .h(px(tokens::DIVIDER))
-                    .bg(cx.theme().border),
-            ),
+            .child(divider(cx)),
     )
 }
 
@@ -681,6 +712,19 @@ mod tests {
             quick_strip_height(&[T, T, T, I], exact - 1.0),
             2.0 * tokens::QUICK_ROW_HEIGHT + tokens::QUICK_GAP + below
         );
+    }
+
+    #[test]
+    fn the_widget_panel_is_gone_without_rows_and_adds_one_divider_for_any_number() {
+        let below = tokens::QUICK_DIVIDER_SPACE + tokens::DIVIDER + tokens::GAP;
+        assert_eq!(widget_panel_height(0), 0.0, "no row, no divider");
+        assert_eq!(widget_panel_height(1), tokens::WIDGET_HEIGHT + below);
+        assert_eq!(
+            widget_panel_height(tokens::WIDGET_ROWS),
+            2.0 * tokens::WIDGET_HEIGHT + tokens::WIDGET_GAP + below
+        );
+        assert_eq!(widget_panel_height(1), 59.0);
+        assert_eq!(widget_panel_height(2), 109.0);
     }
 
     /// The indicator shape: a later feature only supplies its text, e.g. "GPU 37 %".

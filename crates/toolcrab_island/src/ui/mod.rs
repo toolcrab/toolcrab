@@ -77,6 +77,17 @@ pub type SaveOrder = Rc<dyn Fn(Vec<gpui::SharedString>, &mut App)>;
 /// the `ShowSection` opens one of the island's tabs.
 pub type BuildQuick = Rc<dyn Fn(ShowSection, &mut App) -> Vec<QuickItem>>;
 
+/// The widget panel of one opening, drawn between the quick strip and the tabs: its view and
+/// its height with the divider and the gap below it (`toolcrab_ui::widget_panel_height`).
+pub struct Panel {
+    pub view: gpui::AnyView,
+    pub height: f32,
+}
+
+/// Builds the widget panel with the quick strip (`None`: no panel); the `ShowSection` opens
+/// one of the island's tabs.
+pub type BuildPanel = Rc<dyn Fn(ShowSection, &mut App) -> Option<Panel>>;
+
 /// Asked for every notice before it may show (the app checks `[island] notify_*` there).
 pub type AllowNotice = Rc<dyn Fn(&Notice, &App) -> bool>;
 
@@ -181,6 +192,14 @@ impl Island {
         });
     }
 
+    /// Gives the island its widget panel; built with the quick strip.
+    pub fn set_panel_builder(&self, build: BuildPanel, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, _, cx| {
+            let _ = view.update(cx, |view, _| view.build_panel = Some(build));
+        });
+    }
+
     /// Where a dragged tab order and quick-strip order are saved.
     pub fn set_order_savers(&self, tabs: SaveOrder, quick: SaveOrder, cx: &mut App) {
         let view = self.view.clone();
@@ -239,8 +258,8 @@ impl Island {
         });
     }
 
-    /// Rebuilds the quick strip of an open island (the items it shows changed); the island
-    /// moves to its new size. Does nothing while it is closed.
+    /// Rebuilds the quick strip and the widget panel of an open island (the items or widgets
+    /// it shows changed); the island moves to its new size. Does nothing while it is closed.
     pub fn reload_quick(&self, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
@@ -344,10 +363,13 @@ pub struct IslandView {
     hover_allowed: Option<HoverAllowed>,
     on_open: Option<OnOpen>,
     build_quick: Option<BuildQuick>,
+    build_panel: Option<BuildPanel>,
     /// Save the tab order and the quick-strip order after a drag.
     save_orders: Option<(SaveOrder, SaveOrder)>,
     /// The quick strip of this opening (empty: no strip).
     quick: Vec<QuickItem>,
+    /// The widget panel of this opening.
+    panel: Option<Panel>,
     /// This opening's content exists (sections, or the empty state when none are chosen).
     built: bool,
     /// The phase of the last debug dump.
@@ -424,8 +446,10 @@ impl IslandView {
             hover_allowed: None,
             on_open: None,
             build_quick: None,
+            build_panel: None,
             save_orders: None,
             quick: Vec::new(),
+            panel: None,
             built: false,
             dumped: None,
             content_width: Animated::at(EXPANDED_WIDTH),
@@ -766,7 +790,8 @@ impl IslandView {
         }
     }
 
-    /// Builds the quick strip, with a way for its items to open a tab here.
+    /// Builds the quick strip and the widget panel, with a way for their items to open a tab
+    /// here.
     fn make_quick(&mut self, cx: &mut Context<Self>) {
         let entity = cx.entity().downgrade();
         let show_section: ShowSection = Rc::new(move |id, window, cx| {
@@ -783,8 +808,12 @@ impl IslandView {
         self.quick = self
             .build_quick
             .clone()
-            .map(|build| build(show_section, cx))
+            .map(|build| build(show_section.clone(), cx))
             .unwrap_or_default();
+        self.panel = self
+            .build_panel
+            .clone()
+            .and_then(|build| build(show_section, cx));
     }
 
     /// The widest width the shown sections ask for, within the island's bounds.
@@ -819,7 +848,7 @@ impl IslandView {
 
     /// The tab strip (with more than one section) plus the shown section, or the empty state.
     fn wanted_content_height(&self, cx: &App) -> f32 {
-        let quick = self.quick_height(cx);
+        let quick = self.quick_height(cx) + self.panel.as_ref().map_or(0.0, |panel| panel.height);
         if self.sections.is_empty() {
             return quick + EMPTY_HEIGHT + 2.0 * CARD_PADDING;
         }
@@ -927,12 +956,19 @@ impl IslandView {
             Some(&quick_order),
             cx,
         );
+        let panel = self.panel.as_ref().map(|panel| {
+            div()
+                .flex_none()
+                .h(px(panel.height - tokens::GAP))
+                .child(panel.view.clone())
+        });
         let Some(section) = self.sections.get(self.active) else {
             let open_settings = self.open_settings.clone();
             return v_flex()
                 .size_full()
                 .gap(px(tokens::GAP))
                 .children(quick)
+                .children(panel)
                 .child(
                     v_flex()
                         .flex_1()
@@ -987,6 +1023,7 @@ impl IslandView {
             .size_full()
             .gap(px(tokens::GAP))
             .children(quick)
+            .children(panel)
             .children(tabs)
             .child(div().flex_1().min_h_0().child(section.view.clone()))
             .into_any_element()
@@ -1039,6 +1076,7 @@ impl Render for IslandView {
         if self.progress.target() == 0.0 && !animating && self.built {
             self.sections.clear();
             self.quick.clear();
+            self.panel = None;
             self.built = false;
         }
         if self.ears_alpha.target() == 0.0 && self.ears_alpha.settled(now) {

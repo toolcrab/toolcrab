@@ -22,6 +22,12 @@ pub const SWAP_LINE: f32 = 16.0;
 /// Graph bars: this wide, one sample per pitch, the newest at the right edge.
 pub const GRAPH_BAR: f32 = 2.0;
 pub const GRAPH_PITCH: f32 = 3.0;
+/// A card's compact form in the island's widget panel: the title-and-value line, then the
+/// graph in the rest of the widget.
+pub const WIDGET_LINE: f32 = 14.0;
+pub const WIDGET_GRAPH: f32 =
+    tokens::WIDGET_HEIGHT - 2.0 * tokens::WIDGET_PADDING - WIDGET_LINE - INNER_GAP;
+const _: () = assert!(WIDGET_GRAPH >= 10.0);
 /// Shown before the first snapshot arrives.
 pub const WAITING_TEXT: &str = "Reading the system load…";
 

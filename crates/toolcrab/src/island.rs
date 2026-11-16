@@ -12,7 +12,7 @@ use toolcrab_island::{ID, IslandSettings, default_enabled, shown_sections, toggl
 use toolcrab_ui::{Presentation, QuickShape};
 
 use crate::settings_window::SettingsPage;
-use crate::{Features, popover, quick, settings, settings_window};
+use crate::{Features, popover, quick, settings, settings_window, widgets};
 
 /// The open island window, if the feature runs, and what keeps its quick strip current.
 struct IslandUi(Option<Island>, Vec<Subscription>);
@@ -91,12 +91,17 @@ pub fn sync(cx: &mut App) {
                     let record = built.clone();
                     island.set_quick_builder(
                         Rc::new(move |show_section, cx| {
-                            let ids = quick::shown(quick::Place::Island, cx);
+                            let ids = strip_ids(cx);
                             *record.borrow_mut() = (ids.clone(), quick::shapes(&ids, cx));
-                            quick::build(&ids, show_section, cx)
+                            let mut items = quick::build(&ids, show_section, cx);
+                            if ids.contains(&widgets::ADD_ID) {
+                                items.push(widgets::add_quick_item(cx));
+                            }
+                            items
                         }),
                         cx,
                     );
+                    island.set_panel_builder(Rc::new(widgets::panel), cx);
                     let follow = follow_quick(island.clone(), built, cx);
                     // Only one of popover and island shows: hover waits while the popover is
                     // open, and an island that opens (click, hotkey) closes the popover.
@@ -141,11 +146,21 @@ pub fn sync(cx: &mut App) {
 /// The quick items of the island's last build and their shapes.
 type Built = Rc<RefCell<(Vec<&'static str>, Vec<QuickShape>)>>;
 
+/// The island's quick-strip ids: the shown quick items, then the "+" that adds a widget while
+/// the widget panel is empty.
+fn strip_ids(cx: &App) -> Vec<&'static str> {
+    let mut ids = quick::shown(quick::Place::Island, cx);
+    if widgets::strip_adds(cx) {
+        ids.push(widgets::ADD_ID);
+    }
+    ids
+}
+
 /// Rebuilds the open island's quick strip when a timer or playback change alters its items
 /// (a timer starts or goes, something starts playing); other changes cost a comparison.
 fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription> {
     let check = Rc::new(move |cx: &mut App| {
-        let ids = quick::shown(quick::Place::Island, cx);
+        let ids = strip_ids(cx);
         let shapes = quick::shapes(&ids, cx);
         if *built.borrow() != (ids, shapes) {
             island.reload_quick(cx);
@@ -158,6 +173,15 @@ fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription>
         cx.observe(&timers, move |_, cx| check(cx)),
         cx.observe(&audio, move |_, cx| on_audio(cx)),
     ]
+}
+
+/// Rebuilds the quick strip and the widget panel of an open island (a widget was added,
+/// removed, moved or resized).
+pub fn reload_quick(cx: &mut App) {
+    if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
+        let island = island.clone();
+        island.reload_quick(cx);
+    }
 }
 
 /// Rebuilds an open island (what it shows changed in the settings).

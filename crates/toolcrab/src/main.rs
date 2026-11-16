@@ -18,6 +18,7 @@ mod settings_window;
 mod tabs;
 mod theme;
 mod timer;
+mod widgets;
 
 use futures::StreamExt;
 use futures::channel::mpsc;

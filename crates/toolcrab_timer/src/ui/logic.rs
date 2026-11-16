@@ -9,6 +9,9 @@ use crate::service::timers::{State, Timer};
 
 pub const INPUT_PLACEHOLDER: &str = "Custom: 1h20m, 90s, 1:30… then a label";
 pub const EMPTY_TEXT: &str = "No timers. Pick a preset or type a time.";
+/// The timer widget without timers, and its tooltip.
+pub const NO_TIMER_TEXT: &str = "No timer";
+pub const NO_TIMER_TOOLTIP: &str = "Open the Timer tab";
 pub const ROW_HEIGHT: f32 = 44.0;
 pub const PRESET_HEIGHT: f32 = 26.0;
 pub const HINT_HEIGHT: f32 = 16.0;

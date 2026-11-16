@@ -92,18 +92,19 @@ pub fn columns(width: f32) -> usize {
     if width >= TWO_COLUMNS_FROM { 2 } else { 1 }
 }
 
-/// One row of cards: one card across the row, or two half cards side by side.
+/// One row of cards (or of other items laid out the same way, such as the island's widgets):
+/// one across the row, or two halves side by side.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Row {
-    Full(CardId),
-    Pair(CardId, CardId),
+pub enum Row<T = CardId> {
+    Full(T),
+    Pair(T, T),
 }
 
 /// The rows for `cards` in `columns` columns. With one column every card is full width; with
 /// two, neighbouring half cards share a row and a half card without a partner fills its row.
-pub fn rows(cards: &[(CardId, Span)], columns: usize) -> Vec<Row> {
+pub fn rows<T: Copy>(cards: &[(T, Span)], columns: usize) -> Vec<Row<T>> {
     let mut rows = Vec::new();
-    let mut waiting: Option<CardId> = None;
+    let mut waiting: Option<T> = None;
     for (card, span) in cards {
         match (columns >= 2, span, waiting.take()) {
             (true, Span::Half, Some(left)) => rows.push(Row::Pair(left, *card)),
@@ -172,8 +173,8 @@ mod tests {
             rows(&cards, 1),
             [Row::Full(Cpu), Row::Full(Memory), Row::Full(Gpu)]
         );
-        assert_eq!(rows(&[], 1), []);
-        assert_eq!(rows(&[], 2), []);
+        assert_eq!(rows::<CardId>(&[], 1), []);
+        assert_eq!(rows::<CardId>(&[], 2), []);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The quick strip above the tabs, in the popover and the island: the items the user chose
 //! (`[popover] quick`, `[island] quick`), built from the running features, plus two that show
-//! by themselves: the timer while a timer exists, the media controls while something plays.
+//! by themselves: the timer while a timer exists, the media controls while something plays
+//! (in the island, not while its widget panel shows them).
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -86,6 +87,10 @@ pub struct Activity {
     pub playing: bool,
     /// The last moment an app was seen playing.
     pub played_at: Option<Instant>,
+    /// The island's widget panel shows the timer / the media controls, so the strip does not
+    /// add them by itself (chosen ones stay).
+    pub timer_in_panel: bool,
+    pub media_in_panel: bool,
 }
 
 /// The ids shown: the chosen ones that are `available`, in their order, then the automatic
@@ -97,13 +102,17 @@ pub fn decide(
     now: Instant,
 ) -> Vec<&'static str> {
     let mut ids = chosen(configured, &DEFAULT, available);
-    let media = activity.audio
+    let media = !activity.media_in_panel
+        && activity.audio
         && (activity.playing
             || activity
                 .played_at
                 .is_some_and(|at| now.saturating_duration_since(at) <= MEDIA_HOLD));
     for (id, on) in [
-        (toolcrab_timer::ui::QUICK_ID, activity.timers),
+        (
+            toolcrab_timer::ui::QUICK_ID,
+            activity.timers && !activity.timer_in_panel,
+        ),
         (crate::media::QUICK_ID, media),
     ] {
         if on && available.contains(&id) && !ids.contains(&id) {
@@ -128,15 +137,25 @@ fn activity(cx: &App) -> Activity {
         audio: cx.global::<Features>().0.is_running("audio"),
         playing: audio.apps().iter().any(|app| app.playing),
         played_at: audio.played_at(),
+        timer_in_panel: false,
+        media_in_panel: false,
     }
 }
 
 /// The ids shown at `place`, in order.
 pub fn shown(place: Place, cx: &App) -> Vec<&'static str> {
+    let mut activity = activity(cx);
+    if place == Place::Island {
+        use crate::widgets::Widget;
+        let panel = crate::widgets::shown_now(cx);
+        let in_panel = |widget: Widget| panel.iter().any(|(shown, _)| *shown == widget);
+        activity.timer_in_panel = in_panel(Widget::Timer);
+        activity.media_in_panel = in_panel(Widget::Media);
+    }
     decide(
         configured(place, cx).as_deref(),
         &available(cx),
-        activity(cx),
+        activity,
         Instant::now(),
     )
 }
@@ -410,7 +429,7 @@ mod tests {
             timers: true,
             audio: true,
             playing: true,
-            played_at: None,
+            ..Activity::default()
         };
         assert_eq!(
             decide(Some(&list(&[MUTE])), &all(), both, now),
@@ -420,6 +439,63 @@ mod tests {
             decide(Some(&list(&[MEDIA, MUTE])), &all(), both, now),
             [MEDIA, MUTE, TIMER],
             "a chosen one keeps its place, the other goes last"
+        );
+    }
+
+    #[test]
+    fn an_automatic_item_the_widget_panel_shows_stays_out_of_the_strip() {
+        let now = Instant::now();
+        let both = Activity {
+            timers: true,
+            audio: true,
+            playing: true,
+            ..Activity::default()
+        };
+        let chosen = list(&[MUTE]);
+        assert_eq!(
+            decide(Some(&chosen), &all(), both, now),
+            [MUTE, TIMER, MEDIA],
+            "no widget: both show by themselves, as before"
+        );
+        let timer_widget = Activity {
+            timer_in_panel: true,
+            ..both
+        };
+        assert_eq!(
+            decide(Some(&chosen), &all(), timer_widget, now),
+            [MUTE, MEDIA]
+        );
+        let media_widget = Activity {
+            media_in_panel: true,
+            ..both
+        };
+        assert_eq!(
+            decide(Some(&chosen), &all(), media_widget, now),
+            [MUTE, TIMER]
+        );
+        let both_widgets = Activity {
+            timer_in_panel: true,
+            media_in_panel: true,
+            ..both
+        };
+        assert_eq!(decide(Some(&chosen), &all(), both_widgets, now), [MUTE]);
+        assert_eq!(
+            decide(Some(&list(&[TIMER, MEDIA])), &all(), both_widgets, now),
+            [TIMER, MEDIA],
+            "chosen for the strip: the user's choice stays"
+        );
+        assert!(
+            decide(Some(&[]), &all(), both_widgets, now).is_empty(),
+            "nothing chosen, both in the panel: an empty strip"
+        );
+        let idle = Activity {
+            timer_in_panel: true,
+            media_in_panel: true,
+            ..Activity::default()
+        };
+        assert!(
+            decide(Some(&[]), &all(), idle, now).is_empty(),
+            "a widget alone never adds an item"
         );
     }
 

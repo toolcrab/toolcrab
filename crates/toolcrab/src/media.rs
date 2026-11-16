@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Subscription, Task, Window, div, px};
+use gpui_component::ActiveTheme;
 use serde_json::{Value, json};
 use toolcrab_audio::service::AudioApp;
 use toolcrab_audio::ui::AudioModel;
@@ -168,6 +169,17 @@ pub fn tooltip_apps(apps: &[AudioApp]) -> Vec<&str> {
     }
 }
 
+/// `names` without repeats, in their order.
+fn each_once<'a>(names: &[&'a str]) -> Vec<&'a str> {
+    let mut once: Vec<&str> = Vec::new();
+    for name in names {
+        if !once.contains(name) {
+            once.push(name);
+        }
+    }
+    once
+}
+
 /// A click's guess at the play state, shown until the audio model catches up.
 #[derive(Clone, Copy, Debug)]
 pub struct Optimistic {
@@ -200,13 +212,7 @@ pub fn shows_pause(
 
 /// The play button's action (`verb`), naming `playing` (each once, in their order).
 pub fn play_action(verb: &str, playing: &[&str]) -> String {
-    let mut names: Vec<&str> = Vec::new();
-    for name in playing {
-        if !names.contains(name) {
-            names.push(name);
-        }
-    }
-    match names.as_slice() {
+    match each_once(playing).as_slice() {
         [] => verb.into(),
         names => format!("{verb} — {}", names.join(", ")),
     }
@@ -214,8 +220,36 @@ pub fn play_action(verb: &str, playing: &[&str]) -> String {
 
 /// The quick-strip item: previous, play / pause and next in one group (it drags as one).
 pub fn quick_item(cx: &mut App) -> QuickItem {
+    QuickItem {
+        id: QUICK_ID,
+        title: "Media controls",
+        view: buttons(false, cx).into(),
+        shape: quick_shape(),
+    }
+}
+
+/// The media widget of the island's panel: the three buttons after the name of the app that
+/// sounds (the play button's apps); it fills the widget.
+pub fn widget(cx: &mut App) -> gpui::AnyView {
+    buttons(true, cx).into()
+}
+
+/// Shown by the widget when no app plays.
+const NOTHING_PLAYS: &str = "Nothing plays";
+
+/// The widget's text: the apps `tooltip_apps` names, each once, or `NOTHING_PLAYS`.
+pub fn widget_text(apps: &[&str]) -> String {
+    let names = each_once(apps);
+    if names.is_empty() {
+        NOTHING_PLAYS.into()
+    } else {
+        names.join(", ")
+    }
+}
+
+fn buttons(named: bool, cx: &mut App) -> Entity<MediaButtons> {
     let audio = cx.global::<crate::AudioUi>().0.clone();
-    let view = cx.new(|cx| {
+    cx.new(|cx| {
         // `audible` is measured, not reported: re-read on the mixer's timer while drawn.
         let hear = cx.spawn(async move |this, cx| {
             loop {
@@ -248,14 +282,9 @@ pub fn quick_item(cx: &mut App) -> QuickItem {
                 .checked_sub(SHOWN_WITHIN)
                 .unwrap_or_else(Instant::now),
             _hear: hear,
+            named,
         }
-    });
-    QuickItem {
-        id: QUICK_ID,
-        title: "Media controls",
-        view: view.into(),
-        shape: quick_shape(),
-    }
+    })
 }
 
 struct MediaButtons {
@@ -272,6 +301,8 @@ struct MediaButtons {
     drawn_at: Instant,
     /// Re-reads the apps while drawn.
     _hear: Task<()>,
+    /// Shows the name of the app that sounds before the buttons (the panel's widget).
+    named: bool,
 }
 
 impl MediaButtons {
@@ -322,12 +353,27 @@ impl Render for MediaButtons {
             Some(false) => (Lucide::Play, "Play"),
             None => (Lucide::Play, "Play / Pause"),
         };
-        let play = play_action(verb, &tooltip_apps(self.audio.read(cx).apps()));
+        let apps = tooltip_apps(self.audio.read(cx).apps());
+        let play = play_action(verb, &apps);
+        let name = self.named.then(|| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(tokens::TEXT_SMALL))
+                .when(apps.is_empty(), |this| {
+                    this.text_color(cx.theme().muted_foreground)
+                })
+                .child(widget_text(&apps))
+        });
         let view = cx.entity().downgrade();
         div()
             .flex()
+            .items_center()
+            .when(self.named, |this| this.size_full())
             .gap(px(tokens::QUICK_GAP))
             .when(!allowed, |this| this.opacity(0.5))
+            .children(name)
             .children(BUTTONS.map(|(id, icon, action, command)| {
                 let (icon, action) = if command == PLAY_PAUSE {
                     (play_icon, play.as_str())
@@ -417,6 +463,25 @@ mod tests {
         );
         assert_eq!(tooltip("Next", false), NEEDS_ACCESS);
         assert!(tooltip("Next", true).starts_with("Next"));
+    }
+
+    #[test]
+    fn the_widget_names_the_sounding_apps_once_or_says_nothing_plays() {
+        assert_eq!(widget_text(&[]), NOTHING_PLAYS);
+        assert_eq!(widget_text(&["Music"]), "Music");
+        assert_eq!(
+            widget_text(&["Music", "Google Chrome", "Music"]),
+            "Music, Google Chrome"
+        );
+        let apps = [
+            app("Google Chrome", true, Some(false)),
+            app("Music", true, Some(true)),
+        ];
+        assert_eq!(
+            widget_text(&tooltip_apps(&apps)),
+            "Music",
+            "the one that sounds"
+        );
     }
 
     #[test]
