@@ -1,0 +1,338 @@
+# Architecture
+
+This document describes how Toolcrab is put together. It follows the code; where a detail is
+not here, the module header (`//!`) of the file in question is the next place to look.
+
+## 1. Overview
+
+Toolcrab is one binary built from a Cargo workspace. The main ideas:
+
+- **One crate per feature.** The clipboard, the audio mixer, the timer and so on each live in
+  their own crate. A feature crate has a `service` module with the logic (threads, state,
+  files; it must not import gpui) and a `ui` module with its GPUI views. The crate root
+  (`lib.rs`) holds the feature's `Feature` implementation and its commands.
+- **The binary wires them.** `crates/toolcrab` constructs every feature, registers it, builds
+  the windows from the features' views, and stores the settings. Feature crates do not know
+  about each other or about the windows that show them.
+- **Every action is a command.** A feature describes its actions as `CommandSpec`s and runs
+  them in `Feature::handle`. The same commands serve the UI, the CLI (`toolcrab …`) and the
+  MCP server (`toolcrab mcp`), so all three get the same validation and the same errors.
+- **OS calls live in one place.** `toolcrab_platform` wraps macOS behind a portable API. All
+  `unsafe` code and FFI is in that crate.
+
+## 2. Crate dependencies
+
+Derived from the `[dependencies]` of each `crates/*/Cargo.toml` (dev-dependencies left out;
+several crates use `toolcrab_core` with the `test-support` feature in their tests).
+
+```mermaid
+flowchart TD
+    app["toolcrab (binary)"]
+    subgraph features["feature crates"]
+        clipboard[toolcrab_clipboard]
+        audio[toolcrab_audio]
+        awake[toolcrab_awake]
+        color[toolcrab_color]
+        monitor[toolcrab_monitor]
+        processes[toolcrab_processes]
+        timer[toolcrab_timer]
+        island[toolcrab_island]
+    end
+    ipc[toolcrab_ipc]
+    core[toolcrab_core]
+    platform[toolcrab_platform]
+    ui[toolcrab_ui]
+
+    app --> features
+    app --> ipc
+    app --> core
+    app --> platform
+    app --> ui
+    ipc --> core
+    clipboard & audio & awake & color & monitor & processes & timer & island --> core
+    clipboard & audio & awake & color & monitor & processes & timer & island --> ui
+    clipboard & audio & color & monitor & processes & timer & island --> platform
+    processes --> monitor
+```
+
+`toolcrab_core`, `toolcrab_platform` and `toolcrab_ui` depend on no other Toolcrab crate.
+`toolcrab_awake` does not use `toolcrab_platform`: it runs `/usr/bin/caffeinate` as a child
+process. `toolcrab_processes` uses `toolcrab_monitor` only for its byte formatting.
+
+## 3. Crates
+
+| Crate | Responsibility |
+| --- | --- |
+| `toolcrab` | Entry point; app wiring, popover, island glue, widget panel, quick strip, main window and its settings pages, CLI client, MCP server, and the media-controls feature (`media.rs`) |
+| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError`, `Settings`, atomic file writes, the `notice` channel; knows nothing about UI or the OS |
+| `toolcrab_platform` | Portable access to OS services; the macOS backend in `src/macos/` |
+| `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
+| `toolcrab_ui` | Size tokens, `Section`, `QuickItem`, `ShowSection`, the quick-strip layout, drag to reorder (`sortable`), extra icons |
+| `toolcrab_clipboard` | Clipboard history: watcher thread, history, secret filter, store, popover and island views |
+| `toolcrab_audio` | Apps that use audio, per-app volume taps, level meters, output devices, mute |
+| `toolcrab_awake` | Keep awake through a `caffeinate` child process |
+| `toolcrab_color` | Colour picker: loupe, formats, contrast, history |
+| `toolcrab_monitor` | CPU, GPU, memory, swap, loaded local models |
+| `toolcrab_processes` | The current user's processes and listening ports, safe stop |
+| `toolcrab_timer` | Countdown timers on wall-clock time |
+| `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
+
+## 4. The feature contract
+
+All of this is in `toolcrab_core` (`src/lib.rs`, `src/commands.rs`, `src/settings.rs`).
+
+**`Feature`** is one independent piece of the app:
+
+- `id()` is the stable id used in the config and as the command prefix (`"clipboard"`);
+  `name()` and `description()` are shown on the Modules settings page.
+- `start()` and `stop()` acquire and release what the feature needs. A failed `start` leaves
+  the feature stopped.
+- `commands()` lists the feature's `CommandSpec`s while it runs; `handle(Command)` runs one.
+- Threading contract: every method runs on the main (UI) thread and must not block. Slow work
+  belongs on the feature service's own thread.
+
+**`Registry`** holds the features and whether each runs:
+
+- `register` adds a feature in the stopped state.
+- `sync(enabled)` starts every enabled feature that is not running and stops every running one
+  that is disabled. It is idempotent and returns the start errors; the other features are still
+  synced.
+- `features()` returns a `FeatureInfo` (`id`, `name`, `description`, `running`) per feature,
+  which the Modules settings page turns into one switch each.
+- `commands()` returns the built-in `commands` spec plus the specs of the running features.
+- `dispatch(Command)` routes by the part of the name before the first dot, checks that the
+  feature runs and knows the command, validates the arguments against the spec, then calls
+  `handle`.
+
+**Commands.** A `CommandSpec` has a `name` (`<feature id>.<command>`, such as
+`clipboard.list`), a one-line `description` and `params`, a small subset of JSON Schema
+(`string`, `integer`, `boolean`, `enum`, `minimum` / `maximum`, `required`). The extra key
+`x-positional` lists the parameters the CLI takes as plain words. A `Command` is a name plus a
+JSON object of arguments. A `CommandError` has a stable `ErrorCode` (`unknown_feature`,
+`feature_not_running`, `unknown_command`, `invalid_args`, `failed`, `unavailable`) and a
+message.
+
+A command that finishes later (a colour pick waits for a click) answers at once with
+`{"poll": {"command": …, "args": …}}`. The CLI and the MCP server ask again every 250 ms, for at
+most 120 s, until the answer has no `poll` (`crates/toolcrab/src/poll.rs`).
+
+**Settings.** `Settings` is the whole `config.toml`: `theme`, a `[features]` table (id →
+enabled; a missing id means enabled) and everything else as raw TOML. A feature reads its own
+section with `section::<T>(id)`; the core does not know its keys. `set_key` changes one key and
+keeps the others, also keys this version does not know. Saving goes through
+`write_atomically`, so a reader never sees a half-written file.
+
+**Enabling and disabling.** At start the binary calls `registry.sync` with
+`island::feature_enabled`, which is `[features]` plus one special case: the island defaults to
+on only on a screen with a notch. The Modules page calls `set_feature_enabled`, which saves
+`[features]`, syncs again, and saves the feature as off when it fails to start.
+
+## 5. Command flow
+
+The CLI and the MCP server are the same `toolcrab` binary started with arguments; they never
+start GPUI. They talk to the running app over `~/Library/Application Support/toolcrab/toolcrab.sock`
+(mode 0600). The wire format is one JSON object per line:
+`{"version": 1, "command": "clipboard.list", "args": {…}}`, answered with
+`{"version": 1, "ok": true, "result": …}` or `{"version": 1, "ok": false, "error": {"code": …, "message": …}}`.
+
+```mermaid
+sequenceDiagram
+    participant Client as CLI or MCP client
+    participant Conn as IPC connection thread
+    participant Main as GPUI main thread
+    participant Reg as Registry
+    participant Feat as Feature
+
+    Client->>Conn: request line (JSON)
+    Conn->>Main: (Command, reply channel)
+    Main->>Reg: dispatch(command)
+    Reg->>Reg: find feature, validate args
+    Reg->>Feat: handle(command)
+    Feat-->>Reg: result or error
+    Reg-->>Main: Result
+    Main-->>Conn: reply (10 s timeout)
+    Conn-->>Client: response line (JSON)
+```
+
+- `toolcrab_ipc::Server` has one accept thread and one short-lived thread per connection.
+  Features may only be touched on the main thread, so `crates/toolcrab/src/ipc.rs` sends each
+  command through a channel to a GPUI task, which calls `Registry::dispatch`. If the main thread
+  does not answer within 10 s, the error is `unavailable`.
+- The socket also keeps a second instance out: the app starts the server before any feature,
+  and exits if another instance answers on the socket.
+- The CLI (`cli.rs`) first asks for `commands`, then builds the `Command` from argv using the
+  specs only: `--key value`, bare `--flag` for booleans, `x-positional` words, and short forms
+  such as `toolcrab awake on` (for an on / off `set` command) or `toolcrab audio output <device>`
+  (for `audio.set_output`). Exit codes: 0 ok, 1 command error, 2 usage error, 3 app not running.
+- The MCP server (`mcp.rs`) speaks JSON-RPC 2.0 over stdin / stdout, one message per line. It
+  builds its tool list from `all_features()` without the app running, names each tool after
+  its command with `_` for `.`, and runs every call through the same socket.
+  `processes.stop` is offered only with `[processes] agent_stop = true`.
+
+The UI uses the same path without the socket: views get `crate::dispatch` as a callback, which
+calls `Registry::dispatch` directly. Some fast paths (a volume slider, a mute button) call the
+feature's handle, using the same method the matching command uses.
+
+## 6. UI surfaces
+
+```mermaid
+flowchart LR
+    tray["Tray icon (toolcrab_platform)"] -->|left click or clipboard hotkey| popover
+    tray -->|right click menu| mainWin
+    subgraph popover["Popover (popover.rs)"]
+        pq["Quick strip (quick.rs)"]
+        pt["Tabs: one section each"]
+        pf["Footer: Settings, Quit, Open in window"]
+    end
+    subgraph islandWin["Island (toolcrab_island::ui, island.rs)"]
+        iq["Quick strip (quick.rs)"]
+        iw["Widget panel (widgets.rs)"]
+        it["Tabs: chosen sections"]
+    end
+    subgraph mainWin["Main window (main_window.rs)"]
+        mt["Tools mode: one section"]
+        ms["Settings mode (settings_window.rs)"]
+    end
+    build["popover::build_sections"] --> pt
+    build --> it
+    build --> mt
+    pf --> mainWin
+    islandWin -->|open settings or open in window| mainWin
+```
+
+- **Popover** (`crates/toolcrab/src/popover.rs`): a pop-up window under the tray icon with the
+  quick strip, a tab strip (when more than one section runs) and a footer with Settings, Quit
+  and "Open in window". Its height is fixed when it opens: the tallest section, at most half the visible
+  screen; longer lists scroll.
+- **Island** (`crates/toolcrab_island`, glue in `crates/toolcrab/src/island.rs`): one
+  transparent, non-activating panel at the top of the screen that stays open for the whole run.
+  The black shape is drawn and animated inside it, and the window lets clicks through except
+  over the shape. The island crate knows no other feature: the app hands it builders for its
+  sections, its quick strip and its widget panel. Only one of popover and island shows at a
+  time.
+- **Main window** (`main_window.rs`): a normal, resizable window laid out like System
+  Settings, with a sidebar and two modes. Tools mode lists the sections of the running features
+  and shows the chosen one at the window's width. Settings mode shows the settings pages from
+  `settings_window.rs` (General, Modules, then one page per feature). A row pinned at the
+  bottom of the sidebar switches the mode. The tray menu, the popover footer and the island
+  open it.
+
+**Sections.** A feature's `ui` module offers a `toolcrab_ui::Section`: `id`, `title`, `icon`,
+a view, a height function, a focus function and an optional preferred island width.
+`popover::build_sections(ids, presentation, close, …)` builds them for the popover, the island
+and the main window. `Presentation` (`Popover`, `Island`, `Window`) lets a section choose
+another view (the clipboard shows cards in the island); `Window` is the popover's view at the
+window's width. The tab order is one list for both,
+`[general] tab_order`; the island shows only the sections that `[island] sections` names
+(default: `audio`).
+
+**Quick strip** (`crates/toolcrab/src/quick.rs`). A `QuickItem` is a toggle, a small
+indicator or a group of buttons, with a `QuickShape` (kind and width) known before it is drawn.
+Consecutive items of one kind share a container. `quick::decide` picks the ids to show: the
+user's choice from `[popover] quick` or `[island] quick` (default: output mute, mic mute, keep
+awake), only for running features, then two automatic items that are not chosen: the timer
+while a timer exists, and the media controls while something plays or played in the last ten
+minutes. In the island, neither is added while the widget panel already shows it.
+
+**`ShowSection`** is a callback a quick item gets to open a tab of the panel it sits in (the
+timer item opens the timer section). It returns false when that panel does not show the
+section.
+
+**Widget panel** (`crates/toolcrab/src/widgets.rs`, island only): compact views of the CPU,
+GPU and memory cards, the media controls, the timer and the output device, in two columns.
+`[island] widgets` lists them in order and `[island] wide_widgets` the full-width ones. While
+the panel is empty, a "+" at the end of the island's quick strip adds one.
+
+**Notices.** Features post a timed `Notice` ("Copied", the volume) or a lasting `Activity`
+(keep awake) to a `toolcrab_core::notice::Notifier`. The island connects to it while it runs;
+with the island off, items are dropped.
+
+## 7. Platform layer
+
+`toolcrab_platform` has a portable public API with no OS types, and a macOS backend in
+`src/macos/`. What it wraps:
+
+| Area | Module | macOS API |
+| --- | --- | --- |
+| Tray icon and its menu | `macos.rs` | `NSStatusItem` |
+| Global hotkeys | `hotkey.rs` | Carbon `RegisterEventHotKey` (no permission) |
+| Pasteboard read / write | `pasteboard.rs` | `NSPasteboard` |
+| Paste into the front app | `paste.rs` | Accessibility check and prompt, synthetic ⌘V |
+| Media keys | `media.rs` | system-defined events at the HID level (needs Accessibility) |
+| Audio processes and owners | `audio.rs`, `owner.rs` | Core Audio HAL, responsible process |
+| Volume and meter taps | `tap.rs` | process taps and private aggregate devices (macOS 14.4+) |
+| Output devices, mute, volume | `devices.rs`, `mute.rs`, `volume.rs` | HAL device properties |
+| Colour loupe | `color.rs` | `NSColorSampler` |
+| Machine load | `monitor.rs` | mach `host_statistics`, sysctl, IOKit `PerformanceStatistics` |
+| Processes and ports | `processes.rs` | libproc, signals |
+| Island window support | `overlay.rs` | notch geometry, Reduce Motion, pointer and screen watches, window level |
+| File previews, app icons, sounds | `thumbnail.rs`, `icon.rs`, `sound.rs` | Quick Look, app icons, `NSSound` |
+
+The rule is that all `unsafe` code and FFI lives in `toolcrab_platform`. It holds at the time
+of writing: no other crate contains `unsafe` or depends on an `objc2` crate or `libc`. The one
+OS interaction outside it is `toolcrab_awake` starting `/usr/bin/caffeinate -di -w <pid>`.
+
+## 8. Polling, threads and state
+
+- **Main thread.** GPUI runs on the main thread; every `Feature` method and every
+  `Registry::dispatch` runs there. Tray and hotkey callbacks arrive inside AppKit event
+  handling and are forwarded through a channel to a GPUI task.
+- **Service threads.** Each feature that does slow work owns a thread: the clipboard watcher
+  checks the pasteboard every 800 ms; the audio service has a controller thread that creates
+  and removes taps, next to the platform's HAL watcher thread (HAL listeners only send a
+  message; the watcher merges bursts and does all HAL reads); the timer has a waiter thread that
+  sleeps until the nearest end (no ticking); the monitor and processes samplers read the system
+  on their own threads.
+- **Leases: read only while visible.** The monitor and processes samplers run only while
+  someone holds a lease (6 s). Every drawn view, and every command, renews it, so the sampler
+  sleeps when nothing shows its numbers. The audio level meters work the same way with a 600 ms
+  lease: the mixer renews it about 12 times a second while it is drawn and stops when it has not
+  been drawn for 250 ms, so meter taps go away within a second after the mixer is hidden.
+- **From services to views.** A feature crate's `ui` model is a GPUI entity around the
+  service's handle. The service signals changes through a channel; a GPUI task receives them
+  and refreshes the model, which redraws the views.
+- **Real-time audio.** A tap's IO block runs on the audio server's real-time thread. It reads
+  the gain and writes levels through atomics only, and never allocates or locks.
+
+## 9. Configuration and data
+
+Everything lives under `~/Library/Application Support/toolcrab/`
+(`toolcrab_platform::app_data_dir()`):
+
+| Path | What |
+| --- | --- |
+| `config.toml` | All settings; loaded once at start, saved on each change |
+| `toolcrab.sock` | The IPC socket while the app runs |
+| `clipboard/history.json`, `clipboard/images/`, `clipboard/rich/` | Clipboard history, images as PNG, formatting of text copies (RTF / HTML) |
+| `audio/volumes.json` | Remembered app volumes by bundle id (apps at 100 % and not muted are left out) |
+| `color/history.json` | Picked colours |
+| `timer/timers.json` | Timers, written after every change |
+
+A config file that does not parse is left alone and the app uses the defaults; it is only
+replaced when the user changes a setting. A broken feature section falls back to that
+section's defaults with a one-line message on stderr.
+
+## 10. Testing
+
+- **Pure logic in small functions.** Most decisions are free functions without I/O, tested
+  directly: `quick::decide`, the island state machine and spring, the mixer order, the monitor
+  card layout, colour parsing, the secret filter, the CLI parser, the MCP protocol handling.
+  Tests cover edges and boundaries, not only the usual case.
+- **Fakes for the OS.** Services reach the OS through traits, so tests use fakes:
+  `FakeSource` (audio, monitor, processes), `FakePasteboard`, `FakeSpawner`, `FakeClock`,
+  `FakePicker`, `FakeStopper`; the MCP server takes a `Backend` (`FakeBackend` in tests); the
+  HAL watcher's listener bookkeeping is tested against `FakeHal`. `toolcrab_core::testing`
+  (feature `test-support`) offers a temporary directory guard to all crates.
+- **Ignored tests for the real system.** A few `#[ignore]` tests read this Mac (devices,
+  machine numbers, processes, ports) or write the real pasteboard, for a manual comparison.
+  Run them with `cargo test --workspace -- --ignored`.
+
+## 11. Conventions
+
+- Commit messages follow Conventional Commits (`feat(scope): …`, `fix(scope): …`).
+- The code is kept free of clippy warnings (`cargo clippy --workspace --all-targets -- -D
+  warnings`); the few `#[allow(clippy::…)]` are local to one item.
+- Every Rust file starts with a `//!` header that says what the module is for. Public items
+  have doc comments on their contract (units, defaults, which thread). Inline comments are rare
+  and explain why, not what.
+- Plain, short English in comments, docs and UI text.

@@ -1,13 +1,53 @@
 # Toolcrab
 
-Toolcrab is a small macOS menu-bar utility written in Rust with GPUI. It keeps a clipboard
-history you can search and paste from, shows which apps are playing sound, and offers every
-action as a command for the terminal (`toolcrab …`) and for AI agents (`toolcrab mcp`). It
-runs without a Dock icon; features can be turned on and off in its settings window.
+Toolcrab is a small macOS menu-bar utility written in Rust with GPUI and gpui-component.
+It keeps a clipboard history you can search
+and paste from, shows which apps are playing sound and changes their volume, and bundles a few
+other everyday tools. Every action is also a command for the terminal (`toolcrab …`) and for
+AI agents (`toolcrab mcp`). It runs without a Dock icon; its main window shows the tools at a
+larger size and the settings, where features can be turned on and off.
+
+**Status:** early. This is a personal project. It runs on macOS only, there is no release
+build, and the app is not notarised.
+
+## Features
+
+- **Clipboard history**: text, links, images and files, newest first, with search and pinned
+  entries. Choosing an entry can paste it into the active app. Copies that look like a secret
+  (an API token, a private key) are not stored.
+- **Audio mixer**: the apps that use audio, each with its own volume (0 to 200 %) and mute, and
+  a live level per app.
+- **Per-app output**: play one app on a chosen output device; switch the system output device.
+- **Mute buttons**: mute all sound (the system output mute) and mute the microphone.
+- **Keep awake**: keeps the display and the system awake while it is on.
+- **Colour picker**: the system loupe, several text formats, a contrast check and a history.
+- **System monitor**: CPU, GPU, memory and swap, with a short history graph per card, and the
+  models that local runners (Ollama, LM Studio) have loaded.
+- **Timers**: several countdowns at once, kept on wall-clock time across sleep and restarts,
+  with a notice and a sound at the end.
+- **Media controls**: play / pause, next and previous, sent like the keyboard's media keys.
+- **Processes and ports**: what listens on a port and what uses CPU or memory, for the current
+  user, with a safe Stop (then Force stop).
+- **Menu-bar popover**: a left click on the tray icon opens a quick strip of buttons, one tab
+  per feature, and a footer with Settings, Quit and "Open in window". A right click shows
+  Settings and Quit.
+- **The island**: a black shape on the notch (or a capsule in the menu bar on screens without
+  a notch) that opens like the iPhone's Dynamic Island. It has its own quick strip, a widget
+  panel (CPU, GPU, memory, media controls, timer, output device) and the tabs you choose. The
+  closed island shows short notices ("Copied", the volume) and activities (keep awake).
+- **Main window**: laid out like System Settings, in two modes. Tools lists the running
+  features and shows one at the window's width; Settings has General, Modules (one switch per
+  feature) and a page per feature.
+- **CLI**: `toolcrab <feature> <command> …` talks to the running app.
+- **MCP server**: `toolcrab mcp` offers every command as a tool to desktop AI agents.
+
+## Requirements
+
+- macOS 14.4 or later (per-app volume uses Core Audio process taps, which need 14.4).
+- Rust; the version is pinned in `rust-toolchain.toml`, so `rustup` installs it on the first
+  build.
 
 ## Build and run
-
-Needs macOS 14.4 or later and Rust (the version is pinned in `rust-toolchain.toml`).
 
 ```sh
 cargo run                      # start the app from the build directory
@@ -19,6 +59,127 @@ open target/debug/Toolcrab.app # start the app from the bundle
 ```
 
 The signing identity exists because macOS remembers privacy permissions (such as audio
-capture) per app signature; without it every rebuild looks like a new app and asks again.
-With the app running, `toolcrab --help` (or `target/debug/Toolcrab.app/Contents/MacOS/toolcrab
---help`) lists the commands.
+capture) per app signature. Without it `scripts/bundle.sh` signs ad hoc, and every rebuild
+looks like a new app that asks again. The script adds one certificate to your login keychain
+only.
+
+Only one instance runs at a time: a second start finds the first one on its socket and exits.
+
+## Permissions
+
+Toolcrab needs two permissions, each only for some features:
+
+- **Accessibility** (System Settings → Privacy & Security → Accessibility): to paste a
+  clipboard entry into the active app (a synthetic ⌘V) and to send the media keys. Toolcrab
+  shows the system prompt only when you click a button for it (in Settings, or on the media
+  controls). Without it, choosing an entry
+  only copies it, and the media buttons say that they need Accessibility.
+- **Audio capture** (System Settings → Privacy & Security → Screen & System Audio Recording):
+  to change the volume of other apps and to show their levels. Toolcrab does not record or
+  store any audio. Without it the mixer shows a notice that points to this pane.
+
+Listing apps, the system volume, the mute buttons, the colour loupe, the system monitor and
+the process list need no permission.
+
+**Known issue:** on recent macOS the Accessibility pane may not list Toolcrab after the
+prompt. Add it by hand: click "+" in that pane and choose `Toolcrab.app`.
+
+## Configuration
+
+Settings live in `~/Library/Application Support/toolcrab/config.toml`. The settings pages
+write it; you can also edit it by hand while the app is stopped. A missing key takes its
+default, and keys the app does not know are kept.
+
+```toml
+theme = "system"               # "system", "light" or "dark"
+
+[features]                     # every feature is on unless listed as false
+processes = false
+
+[clipboard]
+hotkey = "ctrl+opt+cmd+v"      # opens the popover on the clipboard tab; "" for none
+paste_on_select = true
+
+[popover]
+quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
+
+[island]
+hotkey = "ctrl+opt+cmd+i"      # none by default
+sections = ["audio", "clipboard"]
+quick = ["audio.output_mute", "monitor.gpu"]
+widgets = ["cpu", "memory", "media", "timer"]
+wide_widgets = ["media"]
+
+[monitor]
+cards = ["gpu", "cpu", "memory"]
+wide = ["gpu"]
+
+[processes]
+agent_stop = false             # offer processes.stop to MCP agents
+```
+
+Quick-strip ids: `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`,
+`monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`. The timer and the media
+controls also show by themselves while a timer exists or something plays. Feature ids for
+`[features]`: `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`,
+`timer`, `media`. The island is on by default only on a screen with a notch.
+
+## CLI and MCP
+
+With the app running, `toolcrab --help` (or
+`target/debug/Toolcrab.app/Contents/MacOS/toolcrab --help`) lists the commands. A few examples:
+
+```sh
+toolcrab clipboard list --limit 5   # the five newest clipboard entries
+toolcrab audio set Music 50         # play Music at half its volume
+toolcrab timer start 10m Tea        # a ten-minute timer named "Tea"
+toolcrab awake on                   # keep the Mac awake
+toolcrab processes ports 3000       # what listens on ports matching 3000
+```
+
+Add `--json` for the raw result. Exit codes: 0 ok, 1 command error, 2 usage error, 3 the app
+is not running.
+
+`toolcrab mcp` is an MCP server over stdin / stdout. Point a desktop agent at the `toolcrab`
+binary with the single argument `mcp`. Tool names are the command names with `_` for `.`, for
+example `clipboard_list` or `timer_start`. Each call goes through the same socket as the CLI.
+Stopping processes is not offered to agents unless `[processes] agent_stop = true`.
+
+## Not yet
+
+- No track title or artwork for the media controls: macOS gives apps no track information.
+- No signed and notarised release, and no installer.
+
+## Project layout
+
+| Crate | What it holds |
+| --- | --- |
+| `toolcrab` | The app binary: wiring, popover, island glue, main window, CLI, MCP, media controls |
+| `toolcrab_core` | `Feature`, `Registry`, commands, settings, notices; no UI, no OS |
+| `toolcrab_platform` | All macOS calls (Core Audio, AppKit, pasteboard, libproc, …) |
+| `toolcrab_ipc` | JSON lines over a Unix socket between the app and its CLI / MCP server |
+| `toolcrab_ui` | Shared UI pieces: size tokens, sections, quick items, drag to reorder |
+| `toolcrab_clipboard` | Clipboard history |
+| `toolcrab_audio` | Per-app volume, output devices, mute |
+| `toolcrab_awake` | Keep awake |
+| `toolcrab_color` | Colour picker |
+| `toolcrab_monitor` | System monitor |
+| `toolcrab_processes` | Processes and listening ports |
+| `toolcrab_timer` | Timers |
+| `toolcrab_island` | The island window and its pure state machine |
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or
+  <http://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
+in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
+without any additional terms or conditions.
