@@ -31,6 +31,12 @@ pub fn order(cx: &App) -> Vec<&'static str> {
     ordered(configured(cx).as_deref(), &SECTION_IDS)
 }
 
+/// The ids of `order` whose feature `is_running`, in that order: the popover's tabs and the
+/// main window's tools.
+pub fn running(order: &[&'static str], is_running: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    order.iter().copied().filter(|id| is_running(id)).collect()
+}
+
 /// The full order after the shown tabs were dragged into `shown`; `None` when it is the same.
 pub fn next_order(current: &[&'static str], shown: &[SharedString]) -> Option<Vec<String>> {
     let shown: Vec<&str> = shown.iter().map(SharedString::as_ref).collect();
@@ -54,6 +60,30 @@ mod tests {
         ids.iter()
             .map(|id| SharedString::from(id.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn only_running_features_are_listed_in_the_given_order() {
+        let order = ["timer", "clipboard", "audio", "monitor"];
+        assert!(running(&order, |_| false).is_empty(), "none running");
+        assert!(running(&[], |_| true).is_empty(), "no sections");
+        assert_eq!(running(&order, |id| id == "audio"), ["audio"], "one");
+        assert_eq!(running(&order, |id| id == "timer"), ["timer"], "the first");
+        assert_eq!(
+            running(&order, |id| id == "monitor"),
+            ["monitor"],
+            "the last"
+        );
+        assert_eq!(running(&order, |_| true), order, "all, in the user's order");
+        assert_eq!(
+            running(&order, |id| id != "clipboard"),
+            ["timer", "audio", "monitor"],
+            "a gap in the middle keeps the rest in place"
+        );
+        assert!(
+            running(&order, |id| id == "island").is_empty(),
+            "a running feature without a section is not a tool"
+        );
     }
 
     #[test]

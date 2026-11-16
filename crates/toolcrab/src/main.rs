@@ -6,6 +6,7 @@ mod cli;
 mod color;
 mod ipc;
 mod island;
+mod main_window;
 mod mcp;
 mod media;
 mod monitor;
@@ -57,6 +58,7 @@ fn main() {
             toolcrab_island::ui::init(cx);
             toolcrab_ui::sortable::init(cx);
             popover::init(cx);
+            main_window::init(cx);
             settings::init(cx);
             // The socket goes first: it is how a second instance notices the first one, before
             // it starts a second clipboard watcher. Commands are only handled once this
@@ -211,7 +213,7 @@ fn dispatch(command: Command, cx: &mut App) -> bool {
     }
 }
 
-/// Turns a feature on or off from the settings window: saves `[features]`, re-syncs the
+/// Turns a feature on or off from the Modules page: saves `[features]`, re-syncs the
 /// registry and redraws. A feature that fails to start is shown in an alert and saved as off.
 fn set_feature_enabled(id: &'static str, enabled: bool, cx: &mut App) {
     settings::update(cx, |settings| {
@@ -228,9 +230,9 @@ fn set_feature_enabled(id: &'static str, enabled: bool, cx: &mut App) {
             settings.features.insert(id.to_string(), false);
         });
         let detail = format!("{error:#}");
-        // The switch is changed inside the settings window's own event handling; the alert
+        // The switch is changed inside the main window's own event handling; the alert
         // needs that window, so it waits until the handling is over.
-        cx.defer(move |cx| settings_window::show_error("Could not start the feature", &detail, cx));
+        cx.defer(move |cx| main_window::show_error("Could not start the feature", &detail, cx));
     }
     island::sync(cx);
     cx.refresh_windows();
@@ -293,7 +295,7 @@ fn start_tray(cx: &mut App) -> anyhow::Result<()> {
                 }
                 AppEvent::Tray(TrayEvent::Menu(id)) => {
                     cx.update(|cx| match id.as_str() {
-                        MENU_SETTINGS => settings_window::show(SettingsPage::General, cx),
+                        MENU_SETTINGS => main_window::show_settings(SettingsPage::General, cx),
                         MENU_QUIT => cx.quit(),
                         _ => {}
                     });
@@ -359,7 +361,7 @@ fn reset_mixer_order(cx: &mut App) {
     model.update(cx, |model, cx| model.set_manual_order(Vec::new(), cx));
 }
 
-/// Sets the sort mode from the settings window: saves it and re-sorts an open mixer.
+/// Sets the sort mode from the Audio settings page: saves it and re-sorts an open mixer.
 fn set_sort_mode(mode: SortMode, cx: &mut App) {
     save_sort_mode(mode, cx);
     let model = cx.global::<AudioUi>().0.clone();

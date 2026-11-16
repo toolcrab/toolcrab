@@ -105,10 +105,16 @@ pub mod tokens {
     pub const WIDGET_ROWS: usize = 2;
     pub const WIDGET_CONTROL: f32 = 16.0;
 
-    /// Settings window size and sidebar width.
-    pub const SETTINGS_WIDTH: f32 = 560.0;
-    pub const SETTINGS_HEIGHT: f32 = 420.0;
-    pub const SETTINGS_SIDEBAR: f32 = 160.0;
+    /// The main window (tools and settings): its first and smallest size, the sidebar width,
+    /// the padding around a tool, and the row pinned at the bottom of the sidebar (divider,
+    /// gap, one sidebar row of 28, bottom padding).
+    pub const WINDOW_WIDTH: f32 = 780.0;
+    pub const WINDOW_HEIGHT: f32 = 560.0;
+    pub const WINDOW_MIN_WIDTH: f32 = 640.0;
+    pub const WINDOW_MIN_HEIGHT: f32 = 420.0;
+    pub const WINDOW_SIDEBAR: f32 = 200.0;
+    pub const WINDOW_PADDING: f32 = 16.0;
+    pub const WINDOW_PINNED_ROW: f32 = 49.0;
 
     // Checked when compiling: an icon button must fit in a row.
     const _: () = assert!(ROW_HEIGHT > ICON_BUTTON);
@@ -119,6 +125,8 @@ pub mod tokens {
     // A widget's two hover buttons stack inside its padding; a quick item fits a widget.
     const _: () = assert!(2.0 * WIDGET_CONTROL <= WIDGET_HEIGHT - 2.0 * WIDGET_PADDING);
     const _: () = assert!(QUICK_ITEM_HEIGHT <= WIDGET_HEIGHT - 2.0 * WIDGET_PADDING);
+    // The smallest window still leaves a tool wider than the popover.
+    const _: () = assert!(WINDOW_MIN_WIDTH - WINDOW_SIDEBAR - 2.0 * WINDOW_PADDING > PANEL_WIDTH);
 }
 
 /// A small ghost button showing only `icon`, with `tooltip` naming the action and its key.
@@ -169,6 +177,8 @@ pub struct Section {
 pub enum Presentation {
     Popover,
     Island,
+    /// The main window: the popover's view, at the window's width.
+    Window,
 }
 
 /// What a quick item is, which decides the container it is drawn in: consecutive toggles
@@ -490,7 +500,9 @@ gpui_kit_assets::icon_assets!(
         AudioLines,
         Layers,
         Cpu,
-        CircleStop
+        CircleStop,
+        AppWindow,
+        PanelsTopLeft
     ]
 );
 
@@ -573,6 +585,11 @@ mod tests {
             Lucide::Layers,
             Lucide::Cpu,
             Lucide::CircleStop,
+            Lucide::AppWindow,
+            Lucide::PanelsTopLeft,
+            Lucide::Settings2,
+            Lucide::LayoutDashboard,
+            Lucide::ChevronLeft,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");

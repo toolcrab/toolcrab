@@ -64,6 +64,9 @@ pub type BuildSections = Rc<dyn Fn(CloseSection, &mut Window, &mut App) -> Vec<S
 /// Opens the settings page that chooses the island's sections.
 pub type OpenSettings = Rc<dyn Fn(&mut App)>;
 
+/// Opens the section with this feature id in the app's main window.
+pub type OpenInWindow = Rc<dyn Fn(&'static str, &mut App)>;
+
 /// Asked before hover may open the island (false while the tray popover is open).
 pub type HoverAllowed = Rc<dyn Fn(&App) -> bool>;
 
@@ -189,6 +192,14 @@ impl Island {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
             let _ = view.update(cx, |view, _| view.build_quick = Some(build));
+        });
+    }
+
+    /// Gives the tab strip an "Open in window" button for the shown tab.
+    pub fn set_open_in_window(&self, open: OpenInWindow, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, _, cx| {
+            let _ = view.update(cx, |view, _| view.open_in_window = Some(open));
         });
     }
 
@@ -364,6 +375,7 @@ pub struct IslandView {
     on_open: Option<OnOpen>,
     build_quick: Option<BuildQuick>,
     build_panel: Option<BuildPanel>,
+    open_in_window: Option<OpenInWindow>,
     /// Save the tab order and the quick-strip order after a drag.
     save_orders: Option<(SaveOrder, SaveOrder)>,
     /// The quick strip of this opening (empty: no strip).
@@ -447,6 +459,7 @@ impl IslandView {
             on_open: None,
             build_quick: None,
             build_panel: None,
+            open_in_window: None,
             save_orders: None,
             quick: Vec::new(),
             panel: None,
@@ -1008,16 +1021,35 @@ impl IslandView {
                 });
             }),
         );
+        let open_in_window = self.open_in_window.clone().map(|open| {
+            let id = section.id;
+            let entity = cx.entity();
+            toolcrab_ui::icon_button("island-open-in-window", Lucide::AppWindow, "Open in window")
+                .on_click(move |_, window, cx| {
+                    open(id, cx);
+                    entity.update(cx, |view, cx| {
+                        let before = view.machine.phase();
+                        let effect = view.machine.close();
+                        view.after_step(before, effect, window, cx);
+                    });
+                })
+        });
         let tabs = (self.sections.len() > 1).then(|| {
-            toolcrab_ui::tab_strip(
-                &self.sections,
-                self.active,
-                Rc::new(move |index, window, cx| {
-                    entity.update(cx, |view, cx| view.show(index, window, cx));
-                }),
-                &tab_order,
-                cx,
-            )
+            h_flex()
+                .h(px(tokens::TAB_BUTTON))
+                .flex_none()
+                .gap_1()
+                .child(toolcrab_ui::tab_strip(
+                    &self.sections,
+                    self.active,
+                    Rc::new(move |index, window, cx| {
+                        entity.update(cx, |view, cx| view.show(index, window, cx));
+                    }),
+                    &tab_order,
+                    cx,
+                ))
+                .child(div().flex_1())
+                .children(open_in_window)
         });
         v_flex()
             .size_full()

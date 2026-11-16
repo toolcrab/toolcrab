@@ -1,34 +1,30 @@
-//! The settings window: one normal window with a sidebar of pages made of setting rows.
+//! The settings pages of the main window's Settings mode: gpui-component's `Settings` with
+//! one `SettingPage` per page, made of setting rows.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{
-    App, Bounds, Context, Entity, Global, PromptLevel, SharedString, Subscription, TitlebarOptions,
-    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, px, size,
-};
+use gpui::{App, SharedString, div};
 use gpui_component::button::Button;
 use gpui_component::setting::{
     SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
-use gpui_component::{ActiveTheme, Disableable, Root, Sizable, v_flex};
+use gpui_component::{Disableable, Icon, Sizable, v_flex};
 use toolcrab_core::ThemeMode;
 
 use toolcrab_audio::SortMode;
 use toolcrab_audio::service::NEVER_CONTROLLED;
 use toolcrab_clipboard::ClipboardSettings;
-use toolcrab_ui::tokens;
+use toolcrab_ui::Lucide;
 
-use crate::{AudioUi, Features, settings, theme};
+use crate::{AudioUi, Features, settings};
 
-/// The open settings window, so a second request raises it instead of opening another.
-#[derive(Clone)]
-struct SettingsWindow(WindowHandle<Root>, Entity<SettingsView>);
-
-impl Global for SettingsWindow {}
-
-/// Settings pages other windows open directly.
+/// The settings pages, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsPage {
     General,
+    Modules,
     Clipboard,
     Audio,
     Island,
@@ -39,112 +35,92 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// Position in the sidebar: General, Modules, Clipboard, Audio, Island (see
-    /// `SettingsView::render`).
+    /// Every page, in sidebar order.
+    pub const ALL: [SettingsPage; 9] = [
+        SettingsPage::General,
+        SettingsPage::Modules,
+        SettingsPage::Clipboard,
+        SettingsPage::Audio,
+        SettingsPage::Island,
+        SettingsPage::Color,
+        SettingsPage::Monitor,
+        SettingsPage::Timer,
+        SettingsPage::Processes,
+    ];
+
+    /// Position in the sidebar.
     fn index(self) -> usize {
+        Self::ALL.iter().position(|page| *page == self).unwrap_or(0)
+    }
+
+    fn icon(self) -> Icon {
         match self {
-            SettingsPage::General => 0,
-            SettingsPage::Clipboard => 2,
-            SettingsPage::Audio => 3,
-            SettingsPage::Island => 4,
-            SettingsPage::Color => 5,
-            SettingsPage::Monitor => 6,
-            SettingsPage::Timer => 7,
-            SettingsPage::Processes => 8,
+            SettingsPage::General => Lucide::Settings2,
+            SettingsPage::Modules => Lucide::LayoutDashboard,
+            SettingsPage::Clipboard => Lucide::Clipboard,
+            SettingsPage::Audio => Lucide::Volume2,
+            SettingsPage::Island => Lucide::PanelsTopLeft,
+            SettingsPage::Color => Lucide::Pipette,
+            SettingsPage::Monitor => Lucide::Gauge,
+            SettingsPage::Timer => Lucide::Timer,
+            SettingsPage::Processes => Lucide::Cpu,
+        }
+        .into()
+    }
+
+    fn build(self, cx: &App) -> SettingPage {
+        match self {
+            SettingsPage::General => general_page(),
+            SettingsPage::Modules => modules_page(cx),
+            SettingsPage::Clipboard => clipboard_page(cx),
+            SettingsPage::Audio => audio_page(),
+            SettingsPage::Island => island_page(cx),
+            SettingsPage::Color => color_page(),
+            SettingsPage::Monitor => monitor_page(),
+            SettingsPage::Timer => timer_page(),
+            SettingsPage::Processes => processes_page(),
         }
     }
 }
 
-/// Shows the settings window on `page`, opening it if needed, and brings the app to the front.
-pub fn show(page: SettingsPage, cx: &mut App) {
-    // An Accessory app is not active by default, so its new window would open behind others.
-    cx.activate(true);
-
-    if let Some(SettingsWindow(window, view)) = cx.try_global::<SettingsWindow>().cloned()
-        && window
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    {
-        view.update(cx, |view, cx| view.go_to(page, cx));
-        return;
-    }
-
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(tokens::SETTINGS_WIDTH), px(tokens::SETTINGS_HEIGHT)),
-            cx,
-        ))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Toolcrab Settings".into()),
-            ..Default::default()
-        }),
-        kind: WindowKind::Normal,
-        focus: true,
-        ..Default::default()
-    };
-    let mut created = None;
-    let opened = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| SettingsView {
-            page,
-            generation: 0,
-            _appearance: theme::follow_system(window),
-            // The Accessibility state is read on every redraw; coming back from System
-            // Settings activates this window, which redraws it.
-            _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
-        });
-        created = Some(view.clone());
-        cx.new(|cx| Root::new(view, window, cx))
-    });
-    match (opened, created) {
-        (Ok(window), Some(view)) => cx.set_global(SettingsWindow(window, view)),
-        (Err(error), _) => eprintln!("toolcrab: cannot open settings: {error:#}"),
-        (Ok(_), None) => {}
+/// The settings page of feature `id`; `None` for a feature without one.
+pub fn page_for_feature(id: &str) -> Option<SettingsPage> {
+    match id {
+        "clipboard" => Some(SettingsPage::Clipboard),
+        "audio" => Some(SettingsPage::Audio),
+        "island" => Some(SettingsPage::Island),
+        "color" => Some(SettingsPage::Color),
+        "monitor" => Some(SettingsPage::Monitor),
+        "timer" => Some(SettingsPage::Timer),
+        "processes" => Some(SettingsPage::Processes),
+        _ => None,
     }
 }
 
-struct SettingsView {
+/// Every settings page, opening on `page`. gpui-component keeps the selected page in state
+/// keyed by `id`, so a new `id` is how a shown element jumps to another page. The page on show
+/// is written to `shown` whenever it is drawn, as the element tells nobody about a click.
+pub fn settings(
+    id: impl Into<SharedString>,
     page: SettingsPage,
-    /// Part of the settings element's id. gpui-component keeps the selected page in state keyed
-    /// by that id, so a new id is how an open window jumps to another page.
-    generation: usize,
-    _appearance: Subscription,
-    _activation: Subscription,
-}
-
-impl SettingsView {
-    fn go_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
-        self.page = page;
-        self.generation += 1;
-        cx.notify();
-    }
-}
-
-impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let id = SharedString::from(format!("settings-{}", self.generation));
-        gpui::div()
-            .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(
-                Settings::new(id)
-                    .sidebar_width(px(tokens::SETTINGS_SIDEBAR))
-                    .default_selected_index(SelectIndex {
-                        page_ix: self.page.index(),
-                        group_ix: None,
-                    })
-                    .page(general_page())
-                    .page(modules_page(cx))
-                    .page(clipboard_page(cx))
-                    .page(audio_page())
-                    .page(island_page(cx))
-                    .page(color_page())
-                    .page(monitor_page())
-                    .page(timer_page())
-                    .page(processes_page()),
-            )
-    }
+    shown: Rc<Cell<SettingsPage>>,
+    cx: &App,
+) -> Settings {
+    Settings::new(id.into())
+        .default_selected_index(SelectIndex {
+            page_ix: page.index(),
+            group_ix: None,
+        })
+        .pages(SettingsPage::ALL.into_iter().map(|which| {
+            let shown = shown.clone();
+            which
+                .build(cx)
+                .icon(which.icon())
+                .title_suffix(move |_, _| {
+                    shown.set(which);
+                    div()
+                })
+        }))
 }
 
 /// One checkbox per quick-strip item for `place`; a change applies at once.
@@ -639,21 +615,6 @@ fn reset_label(saved: usize) -> String {
     format!("Reset all volumes ({saved} saved)")
 }
 
-/// Shows an alert on the settings window, or prints the message when it is closed.
-pub fn show_error(message: &str, detail: &str, cx: &mut App) {
-    if let Some(SettingsWindow(window, _)) = cx.try_global::<SettingsWindow>().cloned()
-        && window
-            .update(cx, |_, window, cx| {
-                // The only answer is "OK", so the answer channel is not needed.
-                drop(window.prompt(PromptLevel::Critical, message, Some(detail), &["OK"], cx));
-            })
-            .is_ok()
-    {
-        return;
-    }
-    eprintln!("toolcrab: {message}: {detail}");
-}
-
 /// Dropdown value of a theme mode; matches the word in the config file.
 fn theme_value(mode: ThemeMode) -> SharedString {
     match mode {
@@ -715,14 +676,60 @@ mod tests {
     }
 
     #[test]
-    fn every_page_has_its_own_sidebar_position() {
-        let pages = [
-            SettingsPage::General,
-            SettingsPage::Clipboard,
-            SettingsPage::Audio,
-            SettingsPage::Island,
+    fn every_page_has_its_own_sidebar_position_in_order() {
+        let positions = SettingsPage::ALL.map(SettingsPage::index);
+        assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(SettingsPage::General.index(), 0, "the first page");
+        assert_eq!(SettingsPage::Modules.index(), 1);
+        assert_eq!(SettingsPage::Processes.index(), 8, "the last page");
+    }
+
+    #[test]
+    fn each_feature_with_settings_reaches_its_page() {
+        let pairs = [
+            ("clipboard", SettingsPage::Clipboard),
+            ("audio", SettingsPage::Audio),
+            ("island", SettingsPage::Island),
+            ("color", SettingsPage::Color),
+            ("monitor", SettingsPage::Monitor),
+            ("timer", SettingsPage::Timer),
+            ("processes", SettingsPage::Processes),
         ];
-        assert_eq!(pages.map(SettingsPage::index), [0, 2, 3, 4], "1 is Modules");
+        for (id, page) in pairs {
+            assert_eq!(page_for_feature(id), Some(page), "{id}");
+        }
+        let reached: Vec<SettingsPage> = pairs.iter().map(|(_, page)| *page).collect();
+        let unreached: Vec<SettingsPage> = SettingsPage::ALL
+            .into_iter()
+            .filter(|page| !reached.contains(page))
+            .collect();
+        assert_eq!(
+            unreached,
+            [SettingsPage::General, SettingsPage::Modules],
+            "only the app-wide pages belong to no feature"
+        );
+    }
+
+    #[test]
+    fn every_tool_has_a_settings_page() {
+        for id in crate::popover::SECTION_IDS {
+            assert!(page_for_feature(id).is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn features_without_settings_and_unknown_ids_have_no_page() {
+        for id in [
+            "awake",
+            "media",
+            "",
+            "Clipboard",
+            "general",
+            "modules",
+            "clipboard ",
+        ] {
+            assert_eq!(page_for_feature(id), None, "{id:?}");
+        }
     }
 
     #[test]

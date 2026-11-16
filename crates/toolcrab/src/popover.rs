@@ -1,7 +1,8 @@
 //! The popover window shown under the tray icon: a tab strip (when more than one feature
-//! with a section runs), the chosen section, and a footer with Settings and Quit. Its height
-//! is decided when it opens (the tallest section, at most half the visible screen) and stays
-//! while it is open: a search shows fewer rows in the same window, and longer lists scroll.
+//! with a section runs), the chosen section, and a footer with Settings, Quit and "Open in
+//! window". Its height is decided when it opens (the tallest section, at most half the visible
+//! screen) and stays while it is open: a search shows fewer rows in the same window, and longer
+//! lists scroll.
 //! Resizing an open window showed one stretched frame (see `open`).
 
 use std::rc::Rc;
@@ -19,11 +20,11 @@ use toolcrab_clipboard::ui::section_height;
 use toolcrab_platform::ScreenRect;
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
-    CloseSection, Presentation, QuickItem, Section, ShowSection, quick_strip_height, tokens,
+    CloseSection, Lucide, Presentation, QuickItem, Section, ShowSection, quick_strip_height, tokens,
 };
 
-use crate::settings_window::SettingsPage;
-use crate::{AudioUi, ClipboardUi, Features, quick, settings, settings_window, theme};
+use crate::settings_window::{SettingsPage, page_for_feature};
+use crate::{AudioUi, ClipboardUi, Features, main_window, quick, settings, theme};
 
 const WIDTH: f32 = tokens::PANEL_WIDTH;
 /// The width inside the padding, where the quick strip wraps.
@@ -120,7 +121,7 @@ fn pick_section(ids: &[&str], wanted: Option<&str>) -> usize {
 }
 
 /// The index `delta` steps from `index` among `len` sections, wrapping at both ends.
-fn cycle(index: usize, len: usize, delta: isize) -> usize {
+pub(crate) fn cycle(index: usize, len: usize, delta: isize) -> usize {
     if len == 0 {
         return 0;
     }
@@ -147,15 +148,9 @@ fn body_height(sections: &[f32]) -> f32 {
 
 /// Which settings page the footer's "Settings" opens: the page of the section on show.
 fn settings_page_for(section: Option<&str>) -> SettingsPage {
-    match section {
-        Some("clipboard") => SettingsPage::Clipboard,
-        Some("audio") => SettingsPage::Audio,
-        Some("color") => SettingsPage::Color,
-        Some("monitor") => SettingsPage::Monitor,
-        Some("processes") => SettingsPage::Processes,
-        Some("timer") => SettingsPage::Timer,
-        _ => SettingsPage::General,
-    }
+    section
+        .and_then(page_for_feature)
+        .unwrap_or(SettingsPage::General)
 }
 
 /// Opens the popover under `anchor` on the `wanted` section (else the last one shown), closes
@@ -271,10 +266,7 @@ fn visible_screen_height(cx: &App) -> f32 {
 /// The ids of the sections whose features run, in the shared tab order.
 pub(crate) fn running_section_ids(cx: &App) -> Vec<&'static str> {
     let features = &cx.global::<Features>().0;
-    crate::tabs::order(cx)
-        .into_iter()
-        .filter(|id| features.is_running(id))
-        .collect()
+    crate::tabs::running(&crate::tabs::order(cx), |id| features.is_running(id))
 }
 
 /// The section shown last, from `[popover] section`.
@@ -322,8 +314,8 @@ fn first_section_height(id: &str, cx: &App) -> f32 {
     }
 }
 
-/// Builds the view of every running section, in tab order, for a window that `close` closes
-/// (the popover or the island).
+/// Builds the view of every section in `ids`, in that order, for a window that `close` closes
+/// (the popover, the island or the main window).
 pub(crate) fn build_sections(
     ids: &[&str],
     presentation: Presentation,
@@ -346,6 +338,7 @@ pub(crate) fn build_sections(
                 let expected = match presentation {
                     Presentation::Popover => crate::monitor::POPOVER_WIDTH,
                     Presentation::Island => crate::monitor::island_content_width(),
+                    Presentation::Window => main_window::TOOL_WIDTH,
                 };
                 toolcrab_monitor::ui::section(
                     model,
@@ -622,6 +615,15 @@ impl Render for Popover {
                 .into_any_element(),
         };
         let settings_page = settings_page_for(section.map(|section| section.id));
+        let open_in_window = section.map(|section| {
+            let id = section.id;
+            toolcrab_ui::icon_button("open-in-window", Lucide::AppWindow, "Open in window")
+                .size(px(tokens::FOOTER_BUTTON_HEIGHT))
+                .on_click(move |_, window, cx| {
+                    main_window::show_tool(id, cx);
+                    window.remove_window();
+                })
+        });
         let tabs = (self.sections.len() > 1).then(|| self.render_tabs(cx));
         v_flex()
             .key_context("Popover")
@@ -661,7 +663,7 @@ impl Render for Popover {
                                 .h(px(tokens::FOOTER_BUTTON_HEIGHT))
                                 .tooltip("Open the settings of this section")
                                 .on_click(move |_, window, cx| {
-                                    settings_window::show(settings_page, cx);
+                                    main_window::show_settings(settings_page, cx);
                                     // Do not rely on deactivation alone: a non-key popover would stay open.
                                     window.remove_window();
                                 }),
@@ -679,7 +681,8 @@ impl Render for Popover {
                                 .tooltip("Quit Toolcrab")
                                 .on_click(|_, _, cx| cx.quit()),
                         ),
-                    ),
+                    )
+                    .children(open_in_window),
             )
     }
 }

@@ -231,7 +231,8 @@ pub fn section_height(rows: usize) -> f32 {
     tokens::SEARCH_HEIGHT + tokens::GAP + list
 }
 
-/// The clipboard's section: the list for the popover, the cards for the island. `model` is
+/// The clipboard's section: the list for the popover and the main window, the cards for the
+/// island. `model` is
 /// the app's one `ClipboardModel`; `close` closes the window it is shown in (after an entry
 /// was chosen).
 pub fn section(

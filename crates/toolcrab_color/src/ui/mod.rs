@@ -463,8 +463,9 @@ impl Render for ColorSection {
         };
         let _ = window;
 
+        // Content height, so a scrolling parent (the main window) can scroll it.
         v_flex()
-            .size_full()
+            .w_full()
             .gap(px(tokens::GAP))
             .child(header)
             .child(input)

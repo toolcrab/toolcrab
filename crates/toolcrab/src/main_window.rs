@@ -1,0 +1,689 @@
+//! The app's main window, laid out like macOS System Settings: a sidebar of items with an icon
+//! and a name, and the chosen item on the right. Two modes: Tools lists the sections of the
+//! running features (the popover's views at the window's width) and Settings the settings
+//! pages (`settings_window`). The row pinned at the bottom of the sidebar switches the mode.
+//!
+//! The settings pages can only be drawn by gpui-component's `Settings`, which brings its own
+//! sidebar, so Settings mode is that element with the back row laid over the bottom of its
+//! sidebar; Tools mode is a gpui-component `Sidebar` with the same row as its footer.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, Global, KeyBinding, PromptLevel,
+    StyleRefinement, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions, actions, div, px, size,
+};
+use gpui_component::button::Button;
+use gpui_component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
+use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
+use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, icon_button, tokens};
+
+use crate::settings_window::{self, SettingsPage, page_for_feature};
+use crate::{popover, theme};
+
+/// The width a tool is laid out at before it is first drawn (the window's first size).
+pub const TOOL_WIDTH: f32 =
+    tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
+
+const CONTEXT: &str = "MainWindow";
+const TOOLS_TITLE: &str = "Toolcrab";
+const SETTINGS_TITLE: &str = "Toolcrab Settings";
+
+actions!(
+    main_window,
+    [
+        /// Show the next tool.
+        NextTool,
+        /// Show the previous tool.
+        PreviousTool,
+    ]
+);
+
+/// Registers the window's keys: ⌃⇥ / ⌃⇧⇥ step through the tools, as in the popover.
+pub fn init(cx: &mut App) {
+    cx.bind_keys(key_bindings());
+}
+
+fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("ctrl-tab", NextTool, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-tab", PreviousTool, Some(CONTEXT)),
+    ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Tools,
+    Settings,
+}
+
+/// What a caller or a sidebar click asks the window to show; `None` keeps the item chosen last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Request {
+    Tools(Option<&'static str>),
+    Settings(Option<SettingsPage>),
+}
+
+/// Where the window is: its mode, the tool chosen last and the settings page shown last. Each
+/// mode keeps its item while the other one is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Nav {
+    mode: Mode,
+    tool: Option<&'static str>,
+    page: SettingsPage,
+}
+
+impl Default for Nav {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Tools,
+            tool: None,
+            page: SettingsPage::General,
+        }
+    }
+}
+
+impl Nav {
+    fn apply(&mut self, request: Request) {
+        match request {
+            Request::Tools(tool) => {
+                self.mode = Mode::Tools;
+                self.tool = tool.or(self.tool);
+            }
+            Request::Settings(page) => {
+                self.mode = Mode::Settings;
+                self.page = page.unwrap_or(self.page);
+            }
+        }
+    }
+
+    /// The tool to show among `tools`: the chosen one while it is listed, else the first one,
+    /// which then becomes the chosen one. `None` without tools (the choice stays for later).
+    fn reselect(&mut self, tools: &[&'static str]) -> Option<&'static str> {
+        let shown = self
+            .tool
+            .filter(|tool| tools.contains(tool))
+            .or_else(|| tools.first().copied());
+        if shown.is_some() {
+            self.tool = shown;
+        }
+        shown
+    }
+}
+
+/// What the window keeps for the rest of the session after it closes.
+#[derive(Default)]
+struct Memory {
+    nav: Nav,
+    bounds: Option<WindowBounds>,
+}
+
+impl Global for Memory {}
+
+/// The open window, so a second request raises it instead of opening another.
+#[derive(Clone)]
+struct OpenWindow(WindowHandle<Root>, WeakEntity<MainWindow>);
+
+impl Global for OpenWindow {}
+
+/// Shows the window in Tools mode on tool `id` (a feature id), opening it if needed.
+pub fn show_tool(id: &'static str, cx: &mut App) {
+    show(Request::Tools(Some(id)), cx);
+}
+
+/// Shows the window in Settings mode on `page`, opening it if needed.
+pub fn show_settings(page: SettingsPage, cx: &mut App) {
+    show(Request::Settings(Some(page)), cx);
+}
+
+/// Brings the app and the window to the front and shows `request` there.
+fn show(request: Request, cx: &mut App) {
+    // An Accessory app is not active by default, so its new window would open behind others.
+    cx.activate(true);
+
+    if let Some(OpenWindow(window, view)) = cx.try_global::<OpenWindow>().cloned()
+        && let Some(view) = view.upgrade()
+        && window
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                view.update(cx, |view, cx| view.go(request, window, cx));
+            })
+            .is_ok()
+    {
+        return;
+    }
+
+    let memory = cx.try_global::<Memory>();
+    let mut nav = memory.map(|memory| memory.nav).unwrap_or_default();
+    nav.apply(request);
+    let bounds = memory.and_then(|memory| memory.bounds).unwrap_or_else(|| {
+        WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(tokens::WINDOW_WIDTH), px(tokens::WINDOW_HEIGHT)),
+            cx,
+        ))
+    });
+    let options = WindowOptions {
+        window_bounds: Some(bounds),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title(nav.mode).into()),
+            ..Default::default()
+        }),
+        kind: WindowKind::Normal,
+        focus: true,
+        window_min_size: Some(size(
+            px(tokens::WINDOW_MIN_WIDTH),
+            px(tokens::WINDOW_MIN_HEIGHT),
+        )),
+        ..Default::default()
+    };
+    let mut created = None;
+    let opened = cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| MainWindow::new(nav, window, cx));
+        created = Some(view.downgrade());
+        cx.new(|cx| Root::new(view, window, cx))
+    });
+    match (opened, created) {
+        (Ok(window), Some(view)) => cx.set_global(OpenWindow(window, view)),
+        (Err(error), _) => eprintln!("toolcrab: cannot open the window: {error:#}"),
+        (Ok(_), None) => {}
+    }
+}
+
+/// Shows an alert on the main window, or prints the message when it is closed.
+pub fn show_error(message: &str, detail: &str, cx: &mut App) {
+    if let Some(OpenWindow(window, _)) = cx.try_global::<OpenWindow>().cloned()
+        && window
+            .update(cx, |_, window, cx| {
+                // The only answer is "OK", so the answer channel is not needed.
+                drop(window.prompt(PromptLevel::Critical, message, Some(detail), &["OK"], cx));
+            })
+            .is_ok()
+    {
+        return;
+    }
+    eprintln!("toolcrab: {message}: {detail}");
+}
+
+fn title(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Tools => TOOLS_TITLE,
+        Mode::Settings => SETTINGS_TITLE,
+    }
+}
+
+pub struct MainWindow {
+    nav: Nav,
+    /// The views of the running tools, in tab order; a tool that stops loses its view.
+    tools: Vec<Section>,
+    /// The settings page on show, as last drawn.
+    shown_page: Rc<Cell<SettingsPage>>,
+    /// Part of the settings element's id, so entering Settings opens it on `nav.page`.
+    generation: usize,
+    /// The window title last set.
+    title: &'static str,
+    bounds: WindowBounds,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl MainWindow {
+    fn new(nav: Nav, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            theme::follow_system(window),
+            // The Accessibility state is read on every redraw; coming back from System
+            // Settings activates this window, which redraws it.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            cx.observe_window_bounds(window, |this, window, _| {
+                this.bounds = window.window_bounds();
+            }),
+            cx.on_release(|this: &mut Self, cx| {
+                let mut nav = this.nav;
+                if nav.mode == Mode::Settings {
+                    nav.page = this.shown_page.get();
+                }
+                cx.set_global(Memory {
+                    nav,
+                    bounds: Some(this.bounds),
+                });
+            }),
+        ];
+        let mut view = Self {
+            nav,
+            tools: Vec::new(),
+            shown_page: Rc::new(Cell::new(nav.page)),
+            generation: 0,
+            title: title(nav.mode),
+            bounds: window.window_bounds(),
+            focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        };
+        view.go(Request::from(nav), window, cx);
+        view
+    }
+
+    /// Builds the views of tools that started and drops those of tools that stopped; returns
+    /// the running tools in tab order.
+    fn sync_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<&'static str> {
+        let ids = popover::running_section_ids(cx);
+        self.tools.retain(|section| ids.contains(&section.id));
+        let missing: Vec<&'static str> = ids
+            .iter()
+            .copied()
+            .filter(|id| !self.tools.iter().any(|section| section.id == *id))
+            .collect();
+        if !missing.is_empty() {
+            // The window stays after a choice: a clipboard entry is only copied here (Toolcrab is
+            // the active app, so no ⌘V is sent), a colour pick starts with the window on screen.
+            let close: CloseSection = Rc::new(|_, _| {});
+            let built = popover::build_sections(&missing, Presentation::Window, close, window, cx);
+            self.tools.extend(built);
+        }
+        self.tools
+            .sort_by_key(|section| ids.iter().position(|id| *id == section.id));
+        ids
+    }
+
+    /// Shows `request` and gives a shown tool keyboard focus.
+    fn go(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        if self.nav.mode == Mode::Settings {
+            self.nav.page = self.shown_page.get();
+        }
+        self.nav.apply(request);
+        match self.nav.mode {
+            Mode::Settings => {
+                self.generation += 1;
+                self.shown_page.set(self.nav.page);
+                window.focus(&self.focus, cx);
+            }
+            Mode::Tools => {
+                let ids = self.sync_tools(window, cx);
+                let shown = self.nav.reselect(&ids);
+                match self.tools.iter().find(|section| Some(section.id) == shown) {
+                    Some(section) => (section.focus)(window, cx),
+                    None => window.focus(&self.focus, cx),
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.nav.mode != Mode::Tools {
+            return;
+        }
+        let ids = self.sync_tools(window, cx);
+        let Some(shown) = self.nav.reselect(&ids) else {
+            return;
+        };
+        let index = ids.iter().position(|id| *id == shown).unwrap_or(0);
+        let next = ids[popover::cycle(index, ids.len(), delta)];
+        self.go(Request::Tools(Some(next)), window, cx);
+    }
+
+    fn next_tool(&mut self, _: &NextTool, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(1, window, cx);
+    }
+
+    fn previous_tool(&mut self, _: &PreviousTool, window: &mut Window, cx: &mut Context<Self>) {
+        self.step(-1, window, cx);
+    }
+
+    /// A sidebar click handler that shows `request`.
+    fn on_go(
+        &self,
+        request: Request,
+        cx: &Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let entity = cx.entity();
+        move |_, window, cx| entity.update(cx, |this, cx| this.go(request, window, cx))
+    }
+
+    fn render_tools(
+        &mut self,
+        ids: &[&'static str],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let shown = self.nav.reselect(ids);
+        let rows: Vec<SidebarMenuItem> = self
+            .tools
+            .iter()
+            .map(|section| {
+                SidebarMenuItem::new(section.title)
+                    .icon(section.icon.clone())
+                    .active(Some(section.id) == shown)
+                    .on_click(self.on_go(Request::Tools(Some(section.id)), cx))
+            })
+            .collect();
+        let settings_row = pinned_row(
+            "main-window-to-settings",
+            Icon::from(Lucide::Settings),
+            "Settings",
+            self.on_go(Request::Settings(None), cx),
+            window,
+            cx,
+        );
+        let sidebar = Sidebar::new("main-window-tools")
+            .collapsible(false)
+            .w(px(tokens::WINDOW_SIDEBAR))
+            .header(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Tools"),
+            )
+            .child(SidebarMenu::new().children(rows))
+            .footer(settings_row);
+        let content = match self.tools.iter().find(|section| Some(section.id) == shown) {
+            Some(section) => self.render_tool(section, cx),
+            None => self.render_no_tools(cx),
+        };
+        h_flex()
+            .size_full()
+            .child(sidebar)
+            .child(content)
+            .into_any_element()
+    }
+
+    /// A tool's title (with a gear to its settings page when it has one) above its view, which
+    /// gets the rest of the window and scrolls when it does not scroll itself.
+    fn render_tool(&self, section: &Section, cx: &Context<Self>) -> AnyElement {
+        let gear = page_for_feature(section.id).map(|page| {
+            icon_button(
+                "main-window-tool-settings",
+                Lucide::Settings,
+                format!("{} settings", section.title),
+            )
+            .on_click(self.on_go(Request::Settings(Some(page)), cx))
+        });
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(
+                h_flex()
+                    .flex_none()
+                    .p_4()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(section.title)
+                    .children(gear),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(tokens::WINDOW_PADDING))
+                    .child(
+                        div()
+                            .id("main-window-tool")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(section.view.clone()),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_no_tools(&self, cx: &Context<Self>) -> AnyElement {
+        v_flex()
+            .flex_1()
+            .h_full()
+            .gap(px(tokens::GAP))
+            .items_center()
+            .justify_center()
+            .text_size(px(tokens::TEXT_BODY))
+            .text_color(cx.theme().muted_foreground)
+            .child("No tool is turned on.")
+            .child(
+                Button::new("main-window-modules")
+                    .label("Turn tools on in Modules…")
+                    .small()
+                    .on_click(self.on_go(Request::Settings(Some(SettingsPage::Modules)), cx)),
+            )
+            .into_any_element()
+    }
+
+    fn render_settings(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let id = format!("settings-{}", self.generation);
+        // Room at the bottom of the settings sidebar for the back row laid over it (the
+        // sidebar drops any padding it is given).
+        let mut sidebar_style = StyleRefinement::default();
+        sidebar_style.border_widths.bottom = Some(px(tokens::WINDOW_PINNED_ROW).into());
+        let sidebar_width = px(tokens::WINDOW_SIDEBAR);
+        let back = pinned_row(
+            "main-window-to-tools",
+            Icon::from(Lucide::ChevronLeft),
+            "Tools",
+            self.on_go(Request::Tools(None), cx),
+            window,
+            cx,
+        );
+        div()
+            .relative()
+            .size_full()
+            .child(
+                settings_window::settings(id, self.nav.page, self.shown_page.clone(), cx)
+                    .sidebar_width(sidebar_width)
+                    .sidebar_size_range(sidebar_width..sidebar_width)
+                    .sidebar_style(&sidebar_style),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .bottom_0()
+                    .w(sidebar_width)
+                    .h(px(tokens::WINDOW_PINNED_ROW))
+                    .px_3()
+                    .pb_3()
+                    .bg(cx.theme().sidebar)
+                    .child(back),
+            )
+            .into_any_element()
+    }
+}
+
+impl From<Nav> for Request {
+    fn from(nav: Nav) -> Self {
+        match nav.mode {
+            Mode::Tools => Request::Tools(nav.tool),
+            Mode::Settings => Request::Settings(Some(nav.page)),
+        }
+    }
+}
+
+/// The row pinned at the bottom of the sidebar, below a divider: one sidebar item.
+fn pinned_row(
+    id: &'static str,
+    icon: Icon,
+    label: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let border = cx.theme().sidebar_border;
+    let menu = SidebarMenu::new()
+        .child(SidebarMenuItem::new(label).icon(icon).on_click(on_click))
+        .render(id, window, cx)
+        .into_any_element();
+    v_flex()
+        .w_full()
+        .pt_2()
+        .border_t_1()
+        .border_color(border)
+        .child(menu)
+        .into_any_element()
+}
+
+impl Render for MainWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wanted = title(self.nav.mode);
+        if self.title != wanted {
+            window.set_window_title(wanted);
+            self.title = wanted;
+        }
+        let body = match self.nav.mode {
+            Mode::Tools => {
+                let ids = self.sync_tools(window, cx);
+                self.render_tools(&ids, window, cx)
+            }
+            Mode::Settings => self.render_settings(window, cx),
+        };
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::next_tool))
+            .on_action(cx.listener(Self::previous_tool))
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [&str; 6] = [
+        "clipboard",
+        "audio",
+        "color",
+        "monitor",
+        "processes",
+        "timer",
+    ];
+
+    fn on(tool: &'static str) -> Nav {
+        Nav {
+            tool: Some(tool),
+            ..Nav::default()
+        }
+    }
+
+    #[test]
+    fn the_window_opens_in_tools_mode_on_the_first_tool() {
+        let mut nav = Nav::default();
+        assert_eq!(nav.mode, Mode::Tools);
+        assert_eq!(nav.reselect(&ALL), Some("clipboard"));
+        assert_eq!(nav.tool, Some("clipboard"), "the first becomes the choice");
+    }
+
+    #[test]
+    fn the_chosen_tool_stays_while_it_is_listed() {
+        for tool in ALL {
+            assert_eq!(on(tool).reselect(&ALL), Some(tool), "{tool}");
+        }
+        assert_eq!(
+            on("audio").reselect(&["audio"]),
+            Some("audio"),
+            "the only one"
+        );
+    }
+
+    #[test]
+    fn a_tool_that_goes_moves_the_choice_to_the_first_remaining_one() {
+        let mut nav = on("monitor");
+        assert_eq!(
+            nav.reselect(&["clipboard", "audio", "timer"]),
+            Some("clipboard")
+        );
+        assert_eq!(nav.tool, Some("clipboard"));
+        assert_eq!(
+            nav.reselect(&["audio", "monitor"]),
+            Some("audio"),
+            "the old choice coming back does not take over again"
+        );
+        let mut first_gone = on("clipboard");
+        assert_eq!(first_gone.reselect(&["audio", "timer"]), Some("audio"));
+    }
+
+    #[test]
+    fn without_tools_nothing_is_shown_and_the_choice_waits() {
+        let mut nav = on("timer");
+        assert_eq!(nav.reselect(&[]), None);
+        assert_eq!(nav.tool, Some("timer"));
+        assert_eq!(nav.reselect(&["audio", "timer"]), Some("timer"), "back on");
+        assert_eq!(Nav::default().reselect(&[]), None, "nothing chosen yet");
+    }
+
+    #[test]
+    fn a_request_picks_the_mode_and_its_item() {
+        let mut nav = Nav::default();
+        nav.apply(Request::Settings(Some(SettingsPage::Audio)));
+        assert_eq!((nav.mode, nav.page), (Mode::Settings, SettingsPage::Audio));
+        nav.apply(Request::Tools(Some("timer")));
+        assert_eq!((nav.mode, nav.tool), (Mode::Tools, Some("timer")));
+        nav.apply(Request::Tools(Some("audio")));
+        assert_eq!(nav.tool, Some("audio"), "another tool while in Tools");
+        nav.apply(Request::Settings(Some(SettingsPage::Modules)));
+        nav.apply(Request::Settings(Some(SettingsPage::General)));
+        assert_eq!(
+            nav.page,
+            SettingsPage::General,
+            "another page while in Settings"
+        );
+    }
+
+    #[test]
+    fn switching_modes_keeps_the_last_tool_and_the_last_settings_page() {
+        let mut nav = on("processes");
+        nav.apply(Request::Settings(Some(SettingsPage::Timer)));
+        assert_eq!(nav.tool, Some("processes"), "kept while in Settings");
+        nav.apply(Request::Tools(None));
+        assert_eq!((nav.mode, nav.tool), (Mode::Tools, Some("processes")));
+        assert_eq!(nav.page, SettingsPage::Timer, "kept while in Tools");
+        nav.apply(Request::Settings(None));
+        assert_eq!((nav.mode, nav.page), (Mode::Settings, SettingsPage::Timer));
+        nav.apply(Request::Settings(None));
+        assert_eq!(nav.page, SettingsPage::Timer, "the Settings row again");
+    }
+
+    #[test]
+    fn a_reopened_window_asks_for_what_it_showed_last() {
+        let mut nav = on("color");
+        assert_eq!(Request::from(nav), Request::Tools(Some("color")));
+        nav.apply(Request::Settings(Some(SettingsPage::Island)));
+        assert_eq!(
+            Request::from(nav),
+            Request::Settings(Some(SettingsPage::Island))
+        );
+        assert_eq!(Request::from(Nav::default()), Request::Tools(None));
+    }
+
+    #[test]
+    fn the_title_names_the_mode() {
+        assert_eq!(title(Mode::Tools), "Toolcrab");
+        assert_eq!(title(Mode::Settings), "Toolcrab Settings");
+    }
+
+    #[test]
+    fn tool_keys_work_only_inside_the_main_window() {
+        use gpui::{Action, KeyContext, Keymap, Keystroke};
+        let keymap = Keymap::new(key_bindings());
+        let winner = |keys: &'static str, stack: &[&str]| {
+            let stack: Vec<KeyContext> = stack
+                .iter()
+                .map(|c| KeyContext::parse(c).unwrap())
+                .collect();
+            let (found, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);
+            found
+                .first()
+                .map(|binding| binding.action().name())
+                .unwrap_or_default()
+        };
+        let in_search = [CONTEXT, "ClipboardSection", "Input"];
+        assert_eq!(winner("ctrl-tab", &in_search), NextTool.name());
+        assert_eq!(winner("ctrl-shift-tab", &in_search), PreviousTool.name());
+        assert_eq!(winner("ctrl-tab", &["Popover"]), "", "not in the popover");
+        assert_eq!(winner("tab", &in_search), "", "plain Tab moves the focus");
+    }
+}

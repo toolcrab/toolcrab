@@ -12,7 +12,7 @@ use toolcrab_island::{ID, IslandSettings, default_enabled, shown_sections, toggl
 use toolcrab_ui::{Presentation, QuickShape};
 
 use crate::settings_window::SettingsPage;
-use crate::{Features, popover, quick, settings, settings_window, widgets};
+use crate::{Features, main_window, popover, quick, settings, widgets};
 
 /// The open island window, if the feature runs, and what keeps its quick strip current.
 struct IslandUi(Option<Island>, Vec<Subscription>);
@@ -81,7 +81,7 @@ pub fn sync(cx: &mut App) {
                 popover::build_sections(&ids, Presentation::Island, close, window, cx)
             });
             let open_settings: OpenSettings =
-                Rc::new(|cx| settings_window::show(SettingsPage::Island, cx));
+                Rc::new(|cx| main_window::show_settings(SettingsPage::Island, cx));
             let open_on_hover = island_settings(cx).open_on_hover;
             match Island::open(build, open_settings, open_on_hover, cx) {
                 Ok(island) => {
@@ -102,6 +102,7 @@ pub fn sync(cx: &mut App) {
                         cx,
                     );
                     island.set_panel_builder(Rc::new(widgets::panel), cx);
+                    island.set_open_in_window(Rc::new(main_window::show_tool), cx);
                     let follow = follow_quick(island.clone(), built, cx);
                     // Only one of popover and island shows: hover waits while the popover is
                     // open, and an island that opens (click, hotkey) closes the popover.
