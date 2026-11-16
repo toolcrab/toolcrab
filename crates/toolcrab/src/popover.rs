@@ -293,7 +293,7 @@ fn first_section_height(id: &str, cx: &App) -> f32 {
             .global::<crate::monitor::MonitorUi>()
             .0
             .read(cx)
-            .wanted_height(),
+            .wanted_height(crate::monitor::POPOVER_WIDTH),
         _ => section_height(cx.global::<ClipboardUi>().0.read(cx).len()),
     }
 }
@@ -315,7 +315,17 @@ pub(crate) fn build_sections(
             }
             "monitor" => {
                 let model = cx.global::<crate::monitor::MonitorUi>().0.clone();
-                toolcrab_monitor::ui::section(model, window, cx)
+                let expected = match presentation {
+                    Presentation::Popover => crate::monitor::POPOVER_WIDTH,
+                    Presentation::Island => crate::monitor::island_content_width(),
+                };
+                toolcrab_monitor::ui::section(
+                    model,
+                    Rc::new(crate::monitor::set_wide),
+                    expected,
+                    window,
+                    cx,
+                )
             }
             "color" => {
                 let model = cx.global::<crate::color::ColorUi>().0.clone();

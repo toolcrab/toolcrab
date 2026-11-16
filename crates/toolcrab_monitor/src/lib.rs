@@ -22,11 +22,19 @@ pub const STATUS: &str = "monitor.status";
 pub struct MonitorSettings {
     /// Ask Ollama and LM Studio on this Mac which models they have loaded.
     pub models: bool,
+    /// The card order by id (`cpu`, `memory`, `gpu`); `None`: the default order.
+    pub cards: Option<Vec<String>>,
+    /// The cards shown full width in two columns; `None`: the GPU card.
+    pub wide: Option<Vec<String>>,
 }
 
 impl Default for MonitorSettings {
     fn default() -> Self {
-        Self { models: true }
+        Self {
+            models: true,
+            cards: None,
+            wide: None,
+        }
     }
 }
 
@@ -73,6 +81,10 @@ impl MonitorHandle {
 
     pub fn apply(&self, settings: &MonitorSettings) {
         self.shared.set_models(settings.models);
+        self.shared.set_layout(
+            service::layout::card_order(settings.cards.as_deref()),
+            service::layout::wide_cards(settings.wide.as_deref()),
+        );
     }
 
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
@@ -172,6 +184,24 @@ mod tests {
             feature
                 .handle(Command::new(STATUS, serde_json::json!({})))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn the_card_settings_reach_the_layout() {
+        use service::layout::CardId;
+        let (shared, _) = service::tests::shared();
+        let handle = MonitorFeature::with_shared(shared.clone()).monitor_handle();
+        handle.apply(&MonitorSettings::default());
+        assert_eq!(shared.layout(), (CardId::ALL.to_vec(), vec![CardId::Gpu]));
+        handle.apply(&MonitorSettings {
+            cards: Some(vec!["gpu".into(), "nope".into()]),
+            wide: Some(Vec::new()),
+            ..MonitorSettings::default()
+        });
+        assert_eq!(
+            shared.layout(),
+            (vec![CardId::Gpu, CardId::Cpu, CardId::Memory], Vec::new())
         );
     }
 

@@ -2,10 +2,11 @@
 //! watches (a lease the UI and the commands renew), the snapshot types and the local-model
 //! queries. Must not import gpui.
 
+pub mod history;
+pub mod layout;
 pub mod models;
 pub mod snapshot;
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -14,6 +15,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use toolcrab_platform::{CpuTicks, SystemSample};
 
+use history::{Histories, Metric};
+use layout::CardId;
 use snapshot::{Model, Pressure, Snapshot, clamp_percent, cpu_percent};
 
 /// System numbers are read this often while someone watches.
@@ -22,8 +25,6 @@ pub const SYSTEM_EVERY: Duration = Duration::from_secs(2);
 pub const MODELS_EVERY: Duration = Duration::from_secs(5);
 /// A watcher's renewal keeps the sampler going this long.
 pub const LEASE: Duration = Duration::from_secs(6);
-/// GPU samples kept for the sparkline.
-pub const GPU_HISTORY: usize = 60;
 /// Between the two CPU readings of a one-off sample (no lease running).
 const ONE_OFF_CPU_GAP: Duration = Duration::from_millis(100);
 
@@ -70,7 +71,7 @@ pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct State {
     snapshot: Option<Snapshot>,
-    gpu_history: VecDeque<f64>,
+    histories: Histories,
     lease_until: Option<Instant>,
     stopping: bool,
 }
@@ -81,6 +82,8 @@ pub struct Shared {
     wake: Condvar,
     source: Box<dyn Source>,
     models: AtomicBool,
+    /// The card order and the full-width cards (`[monitor] cards`, `wide`).
+    layout: Mutex<(Vec<CardId>, Vec<CardId>)>,
     on_change: Mutex<Option<OnChange>>,
 }
 
@@ -97,6 +100,7 @@ impl Shared {
             wake: Condvar::new(),
             source,
             models: AtomicBool::new(true),
+            layout: Mutex::new((CardId::ALL.to_vec(), CardId::DEFAULT_WIDE.to_vec())),
             on_change: Mutex::new(None),
         }
     }
@@ -145,9 +149,19 @@ impl Shared {
         lock(&self.state).snapshot.clone()
     }
 
-    /// The last GPU percents, oldest first.
-    pub fn gpu_history(&self) -> Vec<f64> {
-        lock(&self.state).gpu_history.iter().copied().collect()
+    /// The newest `count` values of `metric`, oldest first.
+    pub fn history(&self, metric: Metric, count: usize) -> Vec<f64> {
+        lock(&self.state).histories.ring(metric).latest(count)
+    }
+
+    /// The card order and the full-width cards.
+    pub fn layout(&self) -> (Vec<CardId>, Vec<CardId>) {
+        lock(&self.layout).clone()
+    }
+
+    pub fn set_layout(&self, order: Vec<CardId>, wide: Vec<CardId>) {
+        *lock(&self.layout) = (order, wide);
+        self.notify();
     }
 
     /// A fresh snapshot now, on the caller's thread (two CPU readings `ONE_OFF_CPU_GAP` apart).
@@ -169,11 +183,14 @@ impl Shared {
         {
             let mut state = lock(&self.state);
             if let Some(gpu) = snapshot.gpu_percent {
-                state.gpu_history.push_back(gpu);
-                while state.gpu_history.len() > GPU_HISTORY {
-                    state.gpu_history.pop_front();
-                }
+                state.histories.ring_mut(Metric::Gpu).push(gpu);
             }
+            state
+                .histories
+                .ring_mut(Metric::Cpu)
+                .push(snapshot.cpu_percent);
+            let memory = snapshot.memory_percent();
+            state.histories.ring_mut(Metric::Memory).push(memory);
             state.snapshot = Some(snapshot);
         }
         self.notify();
@@ -262,7 +279,7 @@ impl Drop for Sampler {
         {
             let mut state = lock(&self.shared.state);
             state.snapshot = None;
-            state.gpu_history.clear();
+            state.histories.clear();
             state.lease_until = None;
         }
         self.shared.notify();
@@ -358,7 +375,9 @@ pub(crate) mod tests {
         assert_eq!(snapshot.gpu_percent, Some(37.0));
         assert_eq!(snapshot.models.len(), 1);
         assert!(source.reads.load(Ordering::SeqCst) >= 1);
-        assert_eq!(shared.gpu_history(), [37.0]);
+        assert_eq!(shared.history(Metric::Gpu, 10), [37.0]);
+        assert_eq!(shared.history(Metric::Cpu, 10).len(), 1);
+        assert_eq!(shared.history(Metric::Memory, 10), [75.0]);
     }
 
     #[test]
@@ -390,21 +409,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn gpu_history_keeps_the_last_sixty() {
+    fn a_snapshot_without_a_gpu_value_adds_to_the_other_histories_only() {
         let (shared, _) = shared();
-        for _ in 0..GPU_HISTORY + 5 {
-            shared.store(Snapshot {
-                gpu_percent: Some(1.0),
-                ..Snapshot::default()
-            });
-        }
-        assert_eq!(shared.gpu_history().len(), GPU_HISTORY);
-        shared.store(Snapshot::default());
-        assert_eq!(
-            shared.gpu_history().len(),
-            GPU_HISTORY,
-            "no GPU value, nothing added"
-        );
+        shared.store(Snapshot {
+            cpu_percent: 10.0,
+            ..Snapshot::default()
+        });
+        assert!(shared.history(Metric::Gpu, 10).is_empty());
+        assert_eq!(shared.history(Metric::Cpu, 10), [10.0]);
+        assert_eq!(shared.history(Metric::Memory, 10), [0.0], "no total: 0 %");
     }
 
     #[test]

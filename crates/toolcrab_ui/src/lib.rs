@@ -293,7 +293,9 @@ gpui_kit_assets::icon_assets!(
         RemoveFormatting,
         Pipette,
         Gauge,
-        MemoryStick
+        MemoryStick,
+        Maximize2,
+        Minimize2
     ]
 );
 
@@ -355,6 +357,8 @@ mod tests {
             Lucide::Pipette,
             Lucide::Gauge,
             Lucide::MemoryStick,
+            Lucide::Maximize2,
+            Lucide::Minimize2,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");

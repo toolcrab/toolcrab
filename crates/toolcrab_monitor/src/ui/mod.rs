@@ -1,18 +1,25 @@
-//! The monitor section (popover and island) and the quick-strip indicators (gpui +
+//! The monitor section (popover and island) as cards with a history graph each, in one or two
+//! columns by the section's measured width, and the quick-strip indicators (gpui +
 //! gpui-component). Every view that is drawn renews the sampler's lease, so the sampler runs
 //! exactly while something shows its numbers; each new snapshot redraws the views.
 
 pub mod logic;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use futures::StreamExt;
 use gpui::prelude::*;
-use gpui::{AnyView, App, Context, Entity, Hsla, Subscription, Window, div, px, relative};
+use gpui::{
+    AnyView, App, Bounds, Context, Entity, Hsla, SharedString, Subscription, Window, canvas, div,
+    fill, point, px, relative, size,
+};
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use toolcrab_ui::{Lucide, QuickItem, Section, tokens};
 
 use crate::MonitorHandle;
+use crate::service::history::Metric;
+use crate::service::layout::{CardId, Row, Span, columns, rows};
 use logic::*;
 
 pub const GPU_QUICK_ID: &str = "monitor.gpu";
@@ -47,18 +54,36 @@ impl MonitorModel {
         &self.handle
     }
 
-    /// The section's height for the last snapshot (before its view exists too).
-    pub fn wanted_height(&self) -> f32 {
+    /// The section's height for the last snapshot when it is `width` wide.
+    pub fn wanted_height(&self, width: f32) -> f32 {
         let shared = self.handle.shared();
-        match shared.snapshot() {
-            Some(snapshot) => section_height(
-                rows(&snapshot).len(),
-                snapshot.gpu_percent.is_some(),
-                model_lines(&snapshot, shared.shows_models()).len(),
-            ),
-            None => section_height(0, false, 0),
-        }
+        let Some(snapshot) = shared.snapshot() else {
+            return section_height(&[], |_| 0.0);
+        };
+        let show_models = shared.shows_models();
+        section_height(&layout_rows(shared, width), |id| {
+            card_height(&card(id, &snapshot, show_models))
+        })
     }
+}
+
+/// The rows of the cards for a section `width` wide.
+fn layout_rows(shared: &crate::service::Shared, width: f32) -> Vec<Row> {
+    let (order, wide) = shared.layout();
+    let cards: Vec<(CardId, Span)> = order
+        .into_iter()
+        .map(|id| {
+            (
+                id,
+                if wide.contains(&id) {
+                    Span::Full
+                } else {
+                    Span::Half
+                },
+            )
+        })
+        .collect();
+    rows(&cards, columns(width))
 }
 
 fn tone_color(tone: Tone, cx: &App) -> Option<Hsla> {
@@ -69,50 +94,117 @@ fn tone_color(tone: Tone, cx: &App) -> Option<Hsla> {
     }
 }
 
-pub fn section(model: Entity<MonitorModel>, window: &mut Window, cx: &mut App) -> Section {
-    let view = cx.new(|cx| MonitorSection::new(model, window, cx));
+/// Saves a card's width: `full` true for full width, false for half.
+pub type ToggleWide = Rc<dyn Fn(CardId, bool, &mut App)>;
+
+/// The island's width for the monitor: wide enough for two columns.
+pub const ISLAND_WIDTH: f32 = 600.0;
+
+/// `expected_width` is the section's width before it is first drawn (it is measured after).
+pub fn section(
+    model: Entity<MonitorModel>,
+    toggle_wide: ToggleWide,
+    expected_width: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Section {
+    let view = cx.new(|cx| MonitorSection::new(model, toggle_wide, expected_width, window, cx));
     let height_view = view.clone();
     Section {
         id: crate::ID,
         title: "System monitor",
         icon: Lucide::Gauge.into(),
         view: AnyView::from(view),
-        height: Rc::new(move |cx| height_view.read(cx).model.read(cx).wanted_height()),
+        height: Rc::new(move |cx| {
+            let view = height_view.read(cx);
+            view.model.read(cx).wanted_height(view.width.get())
+        }),
         focus: Rc::new(|_, _| {}),
-        preferred_width: None,
+        preferred_width: Some(ISLAND_WIDTH),
     }
 }
 
 pub struct MonitorSection {
     model: Entity<MonitorModel>,
+    toggle_wide: ToggleWide,
+    /// The section's width at the last paint.
+    width: Rc<Cell<f32>>,
     _model: Subscription,
 }
 
 impl MonitorSection {
-    fn new(model: Entity<MonitorModel>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        model: Entity<MonitorModel>,
+        toggle_wide: ToggleWide,
+        expected_width: f32,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             _model: cx.observe(&model, |_, _, cx| cx.notify()),
             model,
+            toggle_wide,
+            width: Rc::new(Cell::new(expected_width)),
         }
     }
 }
 
 fn bar(fill: Option<f32>, color: Hsla, track: Hsla) -> impl IntoElement {
-    div().h(px(4.0)).w_full().rounded_full().bg(track).child(
-        div()
-            .h_full()
-            .rounded_full()
-            .bg(color)
-            .w(relative(fill.unwrap_or(0.0))),
-    )
+    div()
+        .h(px(BAR_HEIGHT))
+        .w_full()
+        .flex_none()
+        .rounded_full()
+        .bg(track)
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .bg(color)
+                .w(relative(fill.unwrap_or(0.0))),
+        )
 }
 
-impl Render for MonitorSection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+/// A history graph that fills its width: a faint baseline and one bar per sample, the newest
+/// at the right edge.
+fn graph(handle: MonitorHandle, metric: Metric, color: Hsla, baseline: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let values = handle.shared().history(metric, visible_samples(width));
+            let origin = bounds.origin;
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(origin.x, origin.y + px(height - 1.0)),
+                    size(bounds.size.width, px(1.0)),
+                ),
+                baseline,
+            ));
+            for (x, y, bar_width, bar_height) in graph_bars(&values, width, height) {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(origin.x + px(x), origin.y + px(y)),
+                        size(px(bar_width), px(bar_height)),
+                    ),
+                    color,
+                ));
+            }
+        },
+    )
+    .h(px(GRAPH_HEIGHT))
+    .w_full()
+    .flex_none()
+}
+
+impl MonitorSection {
+    fn render_card(
+        &self,
+        card: Card,
+        two_columns: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let handle = self.model.read(cx).handle().clone();
-        let shared = handle.shared();
-        // Drawn means watched: keep the sampler going.
-        shared.keep_sampling();
         let theme = cx.theme();
         let (muted, accent, track, mono) = (
             theme.muted_foreground,
@@ -120,50 +212,59 @@ impl Render for MonitorSection {
             theme.muted,
             theme.mono_font_family.clone(),
         );
-        let Some(snapshot) = shared.snapshot() else {
-            return v_flex()
-                .h(px(ROW_HEIGHT))
-                .justify_center()
-                .text_size(px(tokens::TEXT_SMALL))
-                .text_color(muted)
-                .child(WAITING_TEXT)
-                .into_any_element();
-        };
-        let rows = rows(&snapshot).into_iter().map(|row| {
-            let color = tone_color(row.tone, cx);
+        let color = tone_color(card.value_tone, cx);
+        let full = handle.shared().layout().1.contains(&card.id);
+        let toggle = self.toggle_wide.clone();
+        let id = card.id;
+        let toggle_button = two_columns.then(|| {
+            toolcrab_ui::icon_button(
+                SharedString::from(format!("monitor-wide-{}", id.name())),
+                if full {
+                    Lucide::Minimize2
+                } else {
+                    Lucide::Maximize2
+                },
+                if full { "Half width" } else { "Full width" },
+            )
+            .tab_stop(true)
+            .on_click(move |_, _, cx| toggle(id, !full, cx))
+        });
+        let header = h_flex()
+            .h(px(CARD_HEADER))
+            .gap(px(tokens::GAP))
+            .items_center()
+            .child(
+                div()
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(muted)
+                    .child(card.title),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_right()
+                    .font_family(mono.clone())
+                    .text_size(px(tokens::TEXT_BODY))
+                    .when_some(color, |this, color| this.text_color(color))
+                    .child(card.value),
+            )
+            .children(toggle_button);
+        let swap = card.swap.map(|(text, share)| {
             v_flex()
-                .h(px(ROW_HEIGHT))
-                .justify_center()
-                .gap_1()
+                .gap(px(INNER_GAP))
                 .child(
-                    h_flex()
-                        .justify_between()
-                        .text_size(px(tokens::TEXT_BODY))
-                        .child(div().text_color(muted).child(row.label))
-                        .child(
-                            div()
-                                .font_family(mono.clone())
-                                .when_some(color, |this, color| this.text_color(color))
-                                .child(row.value),
-                        ),
-                )
-                .child(bar(row.fill, color.unwrap_or(accent), track))
-        });
-        let sparkline = snapshot.gpu_percent.is_some().then(|| {
-            h_flex()
-                .h(px(SPARKLINE_HEIGHT))
-                .items_end()
-                .gap(px(1.0))
-                .children(sparkline(&shared.gpu_history()).into_iter().map(|height| {
                     div()
-                        .w(px(3.0))
-                        .h(relative(height.max(0.04)))
-                        .bg(accent.opacity(0.7))
-                }))
+                        .h(px(SWAP_LINE))
+                        .text_size(px(tokens::TEXT_SMALL))
+                        .text_color(muted)
+                        .child(text),
+                )
+                .child(bar(Some(share), accent, track))
         });
-        let models = model_lines(&snapshot, shared.shows_models());
-        let models = (!models.is_empty()).then(|| {
-            v_flex().children(models.into_iter().map(|line| {
+        let models = (!card.models.is_empty()).then(|| {
+            v_flex().children(card.models.into_iter().map(|line| {
                 h_flex()
                     .h(px(MODEL_ROW_HEIGHT))
                     .gap(px(tokens::GAP))
@@ -181,10 +282,86 @@ impl Render for MonitorSection {
             }))
         });
         v_flex()
-            .gap(px(tokens::GAP))
-            .child(v_flex().children(rows))
-            .children(sparkline)
+            .flex_1()
+            .min_w_0()
+            .p(px(CARD_PADDING))
+            .gap(px(INNER_GAP))
+            .rounded(px(tokens::RADIUS_CONTROL))
+            .bg(theme.secondary)
+            .child(header)
+            .children(
+                card.bar
+                    .map(|share| bar(Some(share), color.unwrap_or(accent), track)),
+            )
+            .child(graph(
+                handle,
+                card.metric,
+                accent.opacity(0.8),
+                muted.opacity(0.3),
+            ))
+            .children(swap)
             .children(models)
+    }
+}
+
+impl Render for MonitorSection {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let handle = self.model.read(cx).handle().clone();
+        let shared = handle.shared();
+        // Drawn means watched: keep the sampler going.
+        shared.keep_sampling();
+        // The real width, measured at paint; a change draws the layout again next frame.
+        let width = self.width.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                let measured = f32::from(bounds.size.width);
+                if (measured - width.get()).abs() > 0.5 {
+                    width.set(measured);
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let Some(snapshot) = shared.snapshot() else {
+            return v_flex()
+                .relative()
+                .w_full()
+                .h(px(ROW_HEIGHT))
+                .justify_center()
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(cx.theme().muted_foreground)
+                .child(measure)
+                .child(WAITING_TEXT)
+                .into_any_element();
+        };
+        let show_models = shared.shows_models();
+        let rows = layout_rows(shared, self.width.get());
+        let two_columns = columns(self.width.get()) == 2;
+        let card_of = |id: CardId| card(id, &snapshot, show_models);
+        let rows: Vec<gpui::AnyElement> = rows
+            .into_iter()
+            .map(|row| match row {
+                Row::Full(id) => h_flex()
+                    .w_full()
+                    .child(self.render_card(card_of(id), two_columns, cx))
+                    .into_any_element(),
+                Row::Pair(left, right) => h_flex()
+                    .w_full()
+                    .items_stretch()
+                    .gap(px(CARD_GAP))
+                    .child(self.render_card(card_of(left), two_columns, cx))
+                    .child(self.render_card(card_of(right), two_columns, cx))
+                    .into_any_element(),
+            })
+            .collect();
+        v_flex()
+            .relative()
+            .w_full()
+            .gap(px(CARD_GAP))
+            .child(measure)
+            .children(rows)
             .into_any_element()
     }
 }

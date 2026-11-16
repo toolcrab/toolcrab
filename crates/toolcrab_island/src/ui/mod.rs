@@ -911,7 +911,7 @@ impl IslandView {
 const CARD_PADDING: f32 = 8.0;
 
 /// The width inside the content card of an island `width` wide, where the quick strip wraps.
-fn island_inner_width(width: f32) -> f32 {
+pub fn island_inner_width(width: f32) -> f32 {
     width - 2.0 * (CONTENT_PADDING + CARD_PADDING)
 }
 

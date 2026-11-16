@@ -3,13 +3,25 @@
 
 use toolcrab_ui::tokens;
 
-use crate::service::snapshot::{Pressure, Snapshot, clamp_percent, format_bytes};
+use crate::service::history::{HISTORY_CAPACITY, Metric};
+use crate::service::layout::{CardId, Row as LayoutRow};
+use crate::service::snapshot::{Pressure, Snapshot, clamp_percent, format_bytes, share};
 
 /// Longer model names are cut with an ellipsis.
 pub const MAX_NAME_CHARS: usize = 40;
 pub const ROW_HEIGHT: f32 = 30.0;
-pub const MODEL_ROW_HEIGHT: f32 = 22.0;
-pub const SPARKLINE_HEIGHT: f32 = 24.0;
+pub const MODEL_ROW_HEIGHT: f32 = 20.0;
+/// The parts of a card.
+pub const CARD_PADDING: f32 = 8.0;
+pub const CARD_HEADER: f32 = 22.0;
+pub const CARD_GAP: f32 = 8.0;
+pub const INNER_GAP: f32 = 4.0;
+pub const GRAPH_HEIGHT: f32 = 36.0;
+pub const BAR_HEIGHT: f32 = 4.0;
+pub const SWAP_LINE: f32 = 16.0;
+/// Graph bars: this wide, one sample per pitch, the newest at the right edge.
+pub const GRAPH_BAR: f32 = 2.0;
+pub const GRAPH_PITCH: f32 = 3.0;
 /// Shown before the first snapshot arrives.
 pub const WAITING_TEXT: &str = "Reading the system load…";
 
@@ -153,25 +165,123 @@ pub fn indicator_width() -> f32 {
     (text + 14.0 + 2.0 * tokens::QUICK_GAP + 4.0).max(tokens::QUICK_INDICATOR_MIN_WIDTH)
 }
 
-/// The bar heights (0–1) of the GPU sparkline, oldest first.
-pub fn sparkline(history: &[f64]) -> Vec<f32> {
-    history.iter().map(|percent| fill(*percent)).collect()
+/// How many samples a graph `width` wide shows: one bar per pitch, at most the capacity.
+pub fn visible_samples(width: f32) -> usize {
+    if width.is_nan() || width < GRAPH_BAR {
+        return 0;
+    }
+    let count = ((width - GRAPH_BAR) / GRAPH_PITCH).floor() as usize + 1;
+    count.min(HISTORY_CAPACITY)
 }
 
-/// The section's height: rows, the sparkline (when there is a GPU value) and the models.
-pub fn section_height(rows: usize, sparkline: bool, models: usize) -> f32 {
-    let rows = rows.max(1) as f32 * ROW_HEIGHT;
-    let sparkline = if sparkline {
-        SPARKLINE_HEIGHT + tokens::GAP
-    } else {
-        0.0
+/// The bars of a graph `width` × `height` for `values` (oldest first, percent): (x, y,
+/// width, height) each, the newest at the right edge, growing up from the bottom.
+pub fn graph_bars(values: &[f64], width: f32, height: f32) -> Vec<(f32, f32, f32, f32)> {
+    let count = visible_samples(width).min(values.len());
+    values[values.len() - count..]
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(index, value)| {
+            let bar = height * fill(*value);
+            let x = width - GRAPH_BAR - index as f32 * GRAPH_PITCH;
+            (x, height - bar, GRAPH_BAR, bar)
+        })
+        .collect()
+}
+
+/// What one card shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Card {
+    pub id: CardId,
+    pub title: &'static str,
+    pub value: String,
+    pub value_tone: Tone,
+    pub metric: Metric,
+    /// A thin bar under the value (memory only: GPU and CPU have their graph).
+    pub bar: Option<f32>,
+    /// The swap line inside the memory card (none without swap).
+    pub swap: Option<(String, f32)>,
+    /// The loaded models inside the GPU card.
+    pub models: Vec<ModelLine>,
+}
+
+pub fn card(id: CardId, snapshot: &Snapshot, show_models: bool) -> Card {
+    let mut lines = rows(snapshot).into_iter();
+    let (Some(gpu), Some(cpu), Some(memory)) = (lines.next(), lines.next(), lines.next()) else {
+        unreachable!("rows always has GPU, CPU and memory");
     };
-    let models = if models == 0 {
-        0.0
-    } else {
-        tokens::GAP + models as f32 * MODEL_ROW_HEIGHT
-    };
-    rows + sparkline + models
+    match id {
+        CardId::Gpu => Card {
+            id,
+            title: "GPU",
+            value: gpu.value,
+            value_tone: Tone::Normal,
+            metric: Metric::Gpu,
+            bar: None,
+            swap: None,
+            models: model_lines(snapshot, show_models),
+        },
+        CardId::Cpu => Card {
+            id,
+            title: "CPU",
+            value: cpu.value,
+            value_tone: Tone::Normal,
+            metric: Metric::Cpu,
+            bar: None,
+            swap: None,
+            models: Vec::new(),
+        },
+        CardId::Memory => Card {
+            id,
+            title: "Memory",
+            value: memory.value,
+            value_tone: memory.tone,
+            metric: Metric::Memory,
+            bar: memory.fill,
+            swap: (snapshot.swap_total > 0).then(|| {
+                (
+                    format!(
+                        "Swap {} of {}",
+                        format_bytes(snapshot.swap_used),
+                        format_bytes(snapshot.swap_total)
+                    ),
+                    fill(share(snapshot.swap_used, snapshot.swap_total)),
+                )
+            }),
+            models: Vec::new(),
+        },
+    }
+}
+
+/// A card's height: padding, header, graph, then its bar, swap line and models.
+pub fn card_height(card: &Card) -> f32 {
+    let mut height = 2.0 * CARD_PADDING + CARD_HEADER + INNER_GAP + GRAPH_HEIGHT;
+    if card.bar.is_some() {
+        height += INNER_GAP + BAR_HEIGHT;
+    }
+    if card.swap.is_some() {
+        height += INNER_GAP + SWAP_LINE + INNER_GAP + BAR_HEIGHT;
+    }
+    if !card.models.is_empty() {
+        height += INNER_GAP + card.models.len() as f32 * MODEL_ROW_HEIGHT;
+    }
+    height
+}
+
+/// The height of the rows: each row as tall as its taller card, with gaps between rows.
+pub fn section_height(rows: &[LayoutRow], height_of: impl Fn(CardId) -> f32) -> f32 {
+    if rows.is_empty() {
+        return ROW_HEIGHT;
+    }
+    let rows_height: f32 = rows
+        .iter()
+        .map(|row| match row {
+            LayoutRow::Full(card) => height_of(*card),
+            LayoutRow::Pair(left, right) => height_of(*left).max(height_of(*right)),
+        })
+        .sum();
+    rows_height + (rows.len() - 1) as f32 * CARD_GAP
 }
 
 /// The status as a small text table, for the CLI.
@@ -314,23 +424,105 @@ mod tests {
     }
 
     #[test]
-    fn the_sparkline_and_the_height() {
+    fn visible_samples_follow_the_width() {
+        assert_eq!(visible_samples(0.0), 0);
+        assert_eq!(visible_samples(f32::NAN), 0);
+        assert_eq!(visible_samples(GRAPH_BAR - 0.1), 0, "narrower than one bar");
+        assert_eq!(visible_samples(GRAPH_BAR), 1, "exactly one bar");
         assert_eq!(
-            sparkline(&[0.0, 50.0, 100.0, f64::NAN, 150.0]),
-            [0.0, 0.5, 1.0, 0.0, 1.0]
+            visible_samples(GRAPH_BAR + GRAPH_PITCH),
+            2,
+            "exact fit of two"
         );
-        let base = section_height(3, false, 0);
-        assert_eq!(base, 3.0 * ROW_HEIGHT);
-        assert_eq!(section_height(4, false, 0), base + ROW_HEIGHT);
+        assert_eq!(visible_samples(GRAPH_BAR + GRAPH_PITCH - 0.1), 1);
+        assert_eq!(visible_samples(300.0), 100);
         assert_eq!(
-            section_height(3, true, 0),
-            base + SPARKLINE_HEIGHT + tokens::GAP
+            visible_samples(10_000.0),
+            HISTORY_CAPACITY,
+            "never past the capacity"
+        );
+    }
+
+    #[test]
+    fn graph_bars_start_at_the_right_edge_and_grow_from_the_bottom() {
+        let bars = graph_bars(&[10.0, 50.0, 100.0], 20.0, 10.0);
+        assert_eq!(bars.len(), 3, "more room than samples: all of them");
+        assert_eq!(
+            bars[0],
+            (20.0 - GRAPH_BAR, 0.0, GRAPH_BAR, 10.0),
+            "the newest, full"
         );
         assert_eq!(
-            section_height(3, false, 2),
-            base + tokens::GAP + 2.0 * MODEL_ROW_HEIGHT
+            bars[1],
+            (20.0 - GRAPH_BAR - GRAPH_PITCH, 5.0, GRAPH_BAR, 5.0)
         );
-        assert_eq!(section_height(0, false, 0), ROW_HEIGHT, "the waiting line");
+        assert_eq!(bars[2].3, 1.0, "the oldest is the leftmost");
+        let many: Vec<f64> = (0..50).map(f64::from).collect();
+        let bars = graph_bars(&many, GRAPH_BAR + GRAPH_PITCH, 10.0);
+        assert_eq!(bars.len(), 2, "fewer bars than samples");
+        assert_eq!(bars[0].3, 10.0 * 49.0 / 100.0, "the newest shown");
+        assert!(graph_bars(&many, 0.0, 10.0).is_empty());
+        assert!(graph_bars(&[], 100.0, 10.0).is_empty());
+        assert!(bars.iter().all(|(x, ..)| *x >= 0.0));
+    }
+
+    #[test]
+    fn cards_carry_their_value_bar_swap_and_models() {
+        let gpu = card(CardId::Gpu, &snapshot(), true);
+        assert_eq!(
+            (gpu.title, gpu.value.as_str(), gpu.bar),
+            ("GPU", "38%", None)
+        );
+        assert_eq!(gpu.models.len(), 1, "models live in the GPU card");
+        assert!(
+            card(CardId::Gpu, &snapshot(), false).models.is_empty(),
+            "switch off"
+        );
+        let cpu = card(CardId::Cpu, &snapshot(), true);
+        assert!(cpu.models.is_empty() && cpu.bar.is_none() && cpu.swap.is_none());
+        let memory = card(CardId::Memory, &snapshot(), true);
+        assert_eq!(memory.bar, Some(61.0 / 128.0));
+        assert_eq!(memory.swap, None, "no swap: no swap line");
+        assert!(memory.models.is_empty());
+        let swapping = Snapshot {
+            swap_used: GIB,
+            swap_total: 4 * GIB,
+            pressure: Pressure::Critical,
+            ..snapshot()
+        };
+        let memory = card(CardId::Memory, &swapping, true);
+        assert_eq!(memory.swap, Some(("Swap 1.0 GB of 4.0 GB".into(), 0.25)));
+        assert_eq!(memory.value_tone, Tone::Danger);
+    }
+
+    #[test]
+    fn card_heights_add_their_parts_and_rows_take_the_taller_card() {
+        let base = 2.0 * CARD_PADDING + CARD_HEADER + INNER_GAP + GRAPH_HEIGHT;
+        let cpu = card(CardId::Cpu, &snapshot(), true);
+        assert_eq!(card_height(&cpu), base);
+        let memory = card(CardId::Memory, &snapshot(), true);
+        assert_eq!(card_height(&memory), base + INNER_GAP + BAR_HEIGHT);
+        let gpu = card(CardId::Gpu, &snapshot(), true);
+        assert_eq!(card_height(&gpu), base + INNER_GAP + MODEL_ROW_HEIGHT);
+        let height = |id: CardId| card_height(&card(id, &snapshot(), true));
+        let one_column = [
+            LayoutRow::Full(CardId::Cpu),
+            LayoutRow::Full(CardId::Memory),
+            LayoutRow::Full(CardId::Gpu),
+        ];
+        assert_eq!(
+            section_height(&one_column, height),
+            height(CardId::Cpu) + height(CardId::Memory) + height(CardId::Gpu) + 2.0 * CARD_GAP
+        );
+        let two_columns = [
+            LayoutRow::Pair(CardId::Cpu, CardId::Memory),
+            LayoutRow::Full(CardId::Gpu),
+        ];
+        assert_eq!(
+            section_height(&two_columns, height),
+            height(CardId::Memory) + height(CardId::Gpu) + CARD_GAP
+        );
+        assert_eq!(section_height(&[], height), ROW_HEIGHT, "the waiting line");
     }
 
     #[test]
