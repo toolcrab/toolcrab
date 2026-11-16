@@ -486,7 +486,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            26
+            27
         );
     }
 
@@ -681,6 +681,7 @@ mod tests {
                 "color_set",
                 "color_remove",
                 "color_copy",
+                "monitor_status",
             ]
         );
         assert!(

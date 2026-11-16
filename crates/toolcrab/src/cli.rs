@@ -275,6 +275,8 @@ fn command_name<'a>(
             Ok((name, &args[2..]))
         }
         _ if switch => Ok((set, &args[1..])),
+        // A feature with a `status` command shows it when no command is named.
+        _ if known(&format!("{first}.status")) => Ok((format!("{first}.status"), &args[1..])),
         _ => Err(format!(
             "missing command after `{first}`; see `toolcrab {first} --help`"
         )),
@@ -682,9 +684,10 @@ mod tests {
             parse_with(&["audio", "mute-all"], &specs),
             ("audio.mute_all".into(), json!({}))
         );
-        assert!(
-            parse(&args(&["audio"]), &specs).is_err(),
-            "audio has no set command"
+        assert_eq!(
+            parse_with(&["audio"], &specs),
+            ("audio.status".into(), json!({})),
+            "no set command: a bare feature shows its status"
         );
     }
 
@@ -709,6 +712,31 @@ mod tests {
         assert_eq!(
             parse_ok(&["clipboard", "list"]),
             command("clipboard.list", json!({}))
+        );
+    }
+
+    #[test]
+    fn a_bare_feature_with_a_status_command_shows_its_status() {
+        let specs = toolcrab_clipboard_specs();
+        let name = |words: &[&str]| parse(&args(words), &specs).map(|i| i.command.name);
+        assert_eq!(name(&["monitor"]), Ok("monitor.status".to_string()));
+        assert_eq!(
+            name(&["monitor", "status"]),
+            Ok("monitor.status".to_string())
+        );
+        let json = parse(&args(&["monitor", "--json"]), &specs).unwrap();
+        assert_eq!(
+            (json.command.name.as_str(), json.json),
+            ("monitor.status", true)
+        );
+        assert_eq!(
+            name(&["awake"]),
+            Ok("awake.set".to_string()),
+            "a switch still toggles"
+        );
+        assert!(
+            name(&["color"]).is_err(),
+            "no status command: the command is missing"
         );
     }
 

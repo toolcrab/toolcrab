@@ -28,12 +28,13 @@ const CONTENT_WIDTH: f32 = WIDTH - 2.0 * tokens::PANEL_PADDING;
 /// Footer: top border, gap above the buttons, buttons.
 const FOOTER_HEIGHT: f32 = 1.0 + tokens::GAP + tokens::FOOTER_BUTTON_HEIGHT;
 /// The sections in tab order, by feature id. A section shows while its feature runs.
-const SECTION_IDS: [&str; 3] = ["clipboard", "audio", "color"];
+const SECTION_IDS: [&str; 4] = ["clipboard", "audio", "color", "monitor"];
 /// Every section with its title, for the island's settings page.
-pub const SECTIONS: [(&str, &str); 3] = [
+pub const SECTIONS: [(&str, &str); 4] = [
     ("clipboard", "Clipboard history"),
     ("audio", "Volume mixer"),
     ("color", "Colour picker"),
+    ("monitor", "System monitor"),
 ];
 pub const CLIPBOARD_SECTION: &str = "clipboard";
 
@@ -138,6 +139,7 @@ fn settings_page_for(section: Option<&str>) -> SettingsPage {
         Some("clipboard") => SettingsPage::Clipboard,
         Some("audio") => SettingsPage::Audio,
         Some("color") => SettingsPage::Color,
+        Some("monitor") => SettingsPage::Monitor,
         _ => SettingsPage::General,
     }
 }
@@ -287,6 +289,11 @@ fn first_section_height(id: &str, cx: &App) -> f32 {
             .0
             .read(cx)
             .wanted_height(),
+        "monitor" => cx
+            .global::<crate::monitor::MonitorUi>()
+            .0
+            .read(cx)
+            .wanted_height(),
         _ => section_height(cx.global::<ClipboardUi>().0.read(cx).len()),
     }
 }
@@ -305,6 +312,10 @@ pub(crate) fn build_sections(
             "audio" => {
                 let model = cx.global::<AudioUi>().0.clone();
                 toolcrab_audio::ui::section(model, window, cx)
+            }
+            "monitor" => {
+                let model = cx.global::<crate::monitor::MonitorUi>().0.clone();
+                toolcrab_monitor::ui::section(model, window, cx)
             }
             "color" => {
                 let model = cx.global::<crate::color::ColorUi>().0.clone();
@@ -785,6 +796,7 @@ mod tests {
         );
         assert_eq!(settings_page_for(Some("audio")), SettingsPage::Audio);
         assert_eq!(settings_page_for(Some("color")), SettingsPage::Color);
+        assert_eq!(settings_page_for(Some("monitor")), SettingsPage::Monitor);
         assert_eq!(settings_page_for(None), SettingsPage::General);
         assert_eq!(settings_page_for(Some("unknown")), SettingsPage::General);
     }

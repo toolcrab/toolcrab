@@ -1,0 +1,185 @@
+//! System monitor: GPU, CPU, memory, swap and the models local runners (Ollama, LM Studio)
+//! have loaded. Read only. `service` holds the logic and must not import gpui; `ui` holds the
+//! section and the quick-strip indicators.
+
+pub mod service;
+pub mod ui;
+
+use std::sync::Arc;
+
+use anyhow::{Result, bail};
+use serde_json::Value;
+use toolcrab_core::{Command, CommandSpec, Feature};
+
+use service::{Sampler, Shared, SystemSource};
+
+pub const ID: &str = "monitor";
+pub const STATUS: &str = "monitor.status";
+
+/// The `[monitor]` section of the config.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct MonitorSettings {
+    /// Ask Ollama and LM Studio on this Mac which models they have loaded.
+    pub models: bool,
+}
+
+impl Default for MonitorSettings {
+    fn default() -> Self {
+        Self { models: true }
+    }
+}
+
+pub struct MonitorFeature {
+    shared: Arc<Shared>,
+    sampler: Option<Sampler>,
+}
+
+impl Default for MonitorFeature {
+    fn default() -> Self {
+        Self {
+            shared: Arc::new(Shared::new(Box::new(SystemSource))),
+            sampler: None,
+        }
+    }
+}
+
+impl MonitorFeature {
+    pub fn monitor_handle(&self) -> MonitorHandle {
+        MonitorHandle {
+            shared: self.shared.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_shared(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            sampler: None,
+        }
+    }
+}
+
+/// Cheap-to-clone access for the UI.
+#[derive(Clone)]
+pub struct MonitorHandle {
+    shared: Arc<Shared>,
+}
+
+impl MonitorHandle {
+    pub fn shared(&self) -> &Shared {
+        &self.shared
+    }
+
+    pub fn apply(&self, settings: &MonitorSettings) {
+        self.shared.set_models(settings.models);
+    }
+
+    pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
+        self.shared.set_on_change(Arc::new(callback));
+    }
+}
+
+/// The status answer: the snapshot, plus `text`, the table the CLI prints.
+fn status_value(snapshot: &service::snapshot::Snapshot) -> Value {
+    let mut value = serde_json::to_value(snapshot).expect("the snapshot is plain data");
+    value["memory_percent"] = Value::from((snapshot.memory_percent() * 10.0).round() / 10.0);
+    value["text"] = Value::String(ui::logic::table(snapshot));
+    value
+}
+
+impl Feature for MonitorFeature {
+    fn id(&self) -> &'static str {
+        ID
+    }
+
+    fn name(&self) -> &'static str {
+        "System monitor"
+    }
+
+    fn description(&self) -> &'static str {
+        "GPU, CPU, memory and swap load, and the models Ollama or LM Studio have loaded."
+    }
+
+    fn start(&mut self) -> Result<()> {
+        self.sampler = Some(Sampler::start(self.shared.clone())?);
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.sampler = None;
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        vec![CommandSpec::without_params(
+            STATUS,
+            "GPU, CPU, memory and swap load now, and the loaded local models (Ollama, LM Studio).",
+        )]
+    }
+
+    fn handle(&mut self, command: Command) -> Result<Value> {
+        if self.sampler.is_none() {
+            bail!("the system monitor is not running");
+        }
+        match command.name.as_str() {
+            STATUS => {
+                let sampling = self.shared.is_sampling();
+                self.shared.keep_sampling();
+                let snapshot = match self.shared.snapshot().filter(|_| sampling) {
+                    Some(snapshot) => snapshot,
+                    None => self.shared.sample_now()?,
+                };
+                Ok(status_value(&snapshot))
+            }
+            other => bail!("unknown command `{other}`"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+    use toolcrab_core::Registry;
+
+    #[test]
+    fn status_takes_a_fresh_sample_without_a_lease_and_has_a_table() {
+        let (shared, source) = service::tests::shared();
+        let mut registry = Registry::default();
+        registry.register(Box::new(MonitorFeature::with_shared(shared.clone())));
+        assert!(registry.sync(&|_| true).is_empty());
+        let status = registry
+            .dispatch(Command::new(STATUS, serde_json::json!({})))
+            .unwrap();
+        assert!(source.reads.load(Ordering::SeqCst) >= 2, "a fresh sample");
+        assert_eq!(status["gpu_percent"], 37.0);
+        assert_eq!(status["pressure"], "warning");
+        assert_eq!(status["memory_percent"], 75.0);
+        assert_eq!(status["models"][0]["runner"], "ollama");
+        let text = status["text"].as_str().unwrap();
+        assert!(
+            text.contains("GPU") && text.contains("example-chat:7b"),
+            "{text}"
+        );
+        assert!(shared.is_sampling(), "the command renews the lease");
+    }
+
+    #[test]
+    fn a_stopped_monitor_answers_nothing() {
+        let (shared, _) = service::tests::shared();
+        let mut feature = MonitorFeature::with_shared(shared);
+        assert!(
+            feature
+                .handle(Command::new(STATUS, serde_json::json!({})))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_models_switch_defaults_on() {
+        let mut settings = toolcrab_core::Settings::default();
+        assert!(settings.section::<MonitorSettings>(ID).unwrap().models);
+        settings.set_key(ID, "models", false);
+        assert!(!settings.section::<MonitorSettings>(ID).unwrap().models);
+    }
+}

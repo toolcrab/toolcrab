@@ -14,6 +14,7 @@ toolcrab_clipboard = { path = "crates/toolcrab_clipboard" }
 toolcrab_color = { path = "crates/toolcrab_color" }
 toolcrab_core = { path = "crates/toolcrab_core" }
 toolcrab_ipc = { path = "crates/toolcrab_ipc" }
+toolcrab_monitor = { path = "crates/toolcrab_monitor" }
 toolcrab_platform = { path = "crates/toolcrab_platform" }
 toolcrab_island = { path = "crates/toolcrab_island" }
 toolcrab_ui = { path = "crates/toolcrab_ui" }

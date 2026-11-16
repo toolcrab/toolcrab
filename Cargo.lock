@@ -6263,6 +6263,7 @@ dependencies = [
  "toolcrab_core",
  "toolcrab_ipc",
  "toolcrab_island",
+ "toolcrab_monitor",
  "toolcrab_platform",
  "toolcrab_ui",
 ]
@@ -6348,6 +6349,21 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_island"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "gpui-component",
+ "gpui-pre",
+ "serde",
+ "serde_json",
+ "toolcrab_core",
+ "toolcrab_platform",
+ "toolcrab_ui",
+]
+
+[[package]]
+name = "toolcrab_monitor"
 version = "0.1.0"
 dependencies = [
  "anyhow",

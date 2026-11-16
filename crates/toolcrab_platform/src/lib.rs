@@ -454,6 +454,37 @@ pub fn file_thumbnail(
     }
 }
 
+/// CPU time since boot, in scheduler ticks of all cores.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CpuTicks {
+    pub busy: u64,
+    pub total: u64,
+}
+
+/// One reading of the machine's load (see `system_sample`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SystemSample {
+    pub cpu: CpuTicks,
+    /// Bytes, as Activity Monitor's "Memory Used" (app + wired + compressed).
+    pub memory_used: u64,
+    pub memory_total: u64,
+    /// `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical.
+    pub pressure_level: Option<i32>,
+    /// Swap bytes (used, total).
+    pub swap: Option<(u64, u64)>,
+    /// The GPU's utilisation in percent, when the GPU reports it.
+    pub gpu_percent: Option<f64>,
+}
+
+/// Reads CPU, memory, swap and GPU load. Needs no permission; takes well under a millisecond.
+pub fn system_sample() -> Result<SystemSample> {
+    #[cfg(target_os = "macos")]
+    return macos::system_sample();
+
+    #[cfg(not(target_os = "macos"))]
+    anyhow::bail!("the system monitor is not implemented for this OS yet")
+}
+
 /// What the colour loupe gives: the picked colour as sRGB components from 0 to 1, or `None`
 /// when the user cancelled (Esc).
 pub type OnColorPicked = Box<dyn FnOnce(Option<[f64; 3]>)>;

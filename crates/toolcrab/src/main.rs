@@ -7,6 +7,7 @@ mod color;
 mod ipc;
 mod island;
 mod mcp;
+mod monitor;
 mod poll;
 mod popover;
 mod quick;
@@ -80,6 +81,7 @@ struct AppFeatures {
     audio: AudioHandle,
     awake: toolcrab_awake::AwakeHandle,
     color: toolcrab_color::ColorHandle,
+    monitor: toolcrab_monitor::MonitorHandle,
     /// Where the features post closed-island notices and activities.
     notifier: toolcrab_core::notice::Notifier,
 }
@@ -90,7 +92,9 @@ fn all_features() -> AppFeatures {
     let audio = AudioFeature::default().with_notifier(notifier.clone());
     let awake = toolcrab_awake::AwakeFeature::default().with_notifier(notifier.clone());
     let color = toolcrab_color::ColorFeature::default().with_notifier(notifier.clone());
+    let monitor = toolcrab_monitor::MonitorFeature::default();
     AppFeatures {
+        monitor: monitor.monitor_handle(),
         color: color.color_handle(),
         notifier: notifier.clone(),
         clipboard: clipboard.clipboard_handle(),
@@ -102,6 +106,7 @@ fn all_features() -> AppFeatures {
             Box::new(toolcrab_island::IslandFeature::new(notifier)),
             Box::new(awake),
             Box::new(color),
+            Box::new(monitor),
         ],
     }
 }
@@ -129,8 +134,12 @@ fn start_features(cx: &mut App) {
         audio,
         awake,
         color,
+        monitor,
         notifier,
     } = all_features();
+    let model = toolcrab_monitor::ui::MonitorModel::new(monitor, cx);
+    cx.set_global(monitor::MonitorUi(model));
+    monitor::apply(cx);
     cx.set_global(island::Notices(notifier));
     let model = toolcrab_color::ui::ColorModel::new(color, cx);
     cx.set_global(color::ColorUi(model));

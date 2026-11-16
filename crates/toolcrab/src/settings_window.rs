@@ -33,6 +33,7 @@ pub enum SettingsPage {
     Audio,
     Island,
     Color,
+    Monitor,
 }
 
 impl SettingsPage {
@@ -45,6 +46,7 @@ impl SettingsPage {
             SettingsPage::Audio => 3,
             SettingsPage::Island => 4,
             SettingsPage::Color => 5,
+            SettingsPage::Monitor => 6,
         }
     }
 }
@@ -133,7 +135,8 @@ impl Render for SettingsView {
                     .page(clipboard_page(cx))
                     .page(audio_page())
                     .page(island_page(cx))
-                    .page(color_page()),
+                    .page(color_page())
+                    .page(monitor_page()),
             )
     }
 }
@@ -449,6 +452,20 @@ fn island_page(cx: &App) -> SettingPage {
                  file (for example \"ctrl+opt+cmd+i\"), then restart Toolcrab.",
                 )),
         )
+}
+
+/// The `[monitor]` settings: whether the local model runners are asked.
+fn monitor_page() -> SettingPage {
+    let models_field = SettingField::switch(
+        |cx| crate::monitor::monitor_settings(cx).models,
+        crate::monitor::set_models,
+    );
+    SettingPage::new("Monitor").group(SettingGroup::new().item(
+        SettingItem::new("Show loaded local models (Ollama, LM Studio)", models_field).description(
+            "Asks the runners on this Mac (127.0.0.1) which models are loaded, only while \
+                     the monitor is on screen. Nothing is loaded or unloaded.",
+        ),
+    ))
 }
 
 /// The `[color]` settings: which formats the section lists, how they are written, what a pick
