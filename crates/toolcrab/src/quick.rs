@@ -155,7 +155,7 @@ pub fn shown(place: Place, cx: &App) -> Vec<&'static str> {
     let mut activity = activity(cx);
     if place == Place::Island {
         use crate::widgets::Widget;
-        let panel = crate::widgets::shown_now(cx);
+        let panel = crate::widgets::shown_now(crate::widgets::Place::Island, cx);
         let in_panel = |widget: Widget| panel.iter().any(|(shown, _)| *shown == widget);
         activity.timer_in_panel = in_panel(Widget::Timer);
         activity.media_in_panel = in_panel(Widget::Media);

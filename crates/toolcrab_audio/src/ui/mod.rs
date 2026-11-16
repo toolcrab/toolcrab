@@ -302,25 +302,13 @@ pub struct MixerSection {
     /// The smoothed level of each metered app, read on the timer.
     levels: BTreeMap<String, f32>,
     _model: Subscription,
-    _levels: Task<()>,
+    /// Reads the levels while the section is drawn; ends when it is not, the next draw starts
+    /// it again.
+    levels_task: Option<Task<()>>,
 }
 
 impl MixerSection {
     pub fn new(model: Entity<AudioModel>, _: &mut Window, cx: &mut Context<Self>) -> Self {
-        // Levels are measured, not reported, so they are read on a timer, only while shown.
-        let levels = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(LEVEL_REFRESH).await;
-                let alive = this.update(cx, |this, cx| {
-                    if on_screen(this.drawn_at.elapsed()) {
-                        this.read_levels(cx);
-                    }
-                });
-                if alive.is_err() {
-                    return;
-                }
-            }
-        });
         Self {
             sliders: HashMap::new(),
             order: Vec::new(),
@@ -337,8 +325,32 @@ impl MixerSection {
             levels: BTreeMap::new(),
             _model: cx.observe(&model, |_, _, cx| cx.notify()),
             model,
-            _levels: levels,
+            levels_task: None,
         }
+    }
+
+    /// Levels are measured, not reported, so they are read on a timer, only while shown.
+    fn read_levels_while_shown(&mut self, cx: &mut Context<Self>) {
+        if self.levels_task.is_some() {
+            return;
+        }
+        self.levels_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LEVEL_REFRESH).await;
+                let shown = this.update(cx, |this, cx| {
+                    let shown = on_screen(this.drawn_at.elapsed());
+                    if shown {
+                        this.read_levels(cx);
+                    } else {
+                        this.levels_task = None;
+                    }
+                    shown
+                });
+                if !matches!(shown, Ok(true)) {
+                    return;
+                }
+            }
+        }));
     }
 
     /// Reads the levels and the app list (for `audible`).
@@ -544,6 +556,7 @@ impl MixerSection {
 impl Render for MixerSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn_at = Instant::now();
+        self.read_levels_while_shown(cx);
         // Renews the meters' lease while shown; returns at once (the controller starts them).
         self.model.read(cx).handle.keep_metering();
         let apps = self.model.read(cx).apps.clone();

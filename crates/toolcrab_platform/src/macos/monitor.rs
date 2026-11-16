@@ -120,7 +120,7 @@ fn memory_used() -> Result<u64> {
 }
 
 /// A sysctl value of a plain type, or `None` when it is missing or has another size.
-fn sysctl_value<T: Copy>(name: &CStr) -> Option<T> {
+pub(crate) fn sysctl_value<T: Copy>(name: &CStr) -> Option<T> {
     let mut value = std::mem::MaybeUninit::<T>::zeroed();
     let mut size = size_of::<T>();
     // SAFETY: `value` is a writable buffer of `size` bytes; no new value is set.

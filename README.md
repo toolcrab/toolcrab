@@ -42,9 +42,13 @@ build, and the app is not notarised.
   a notch) that opens like the iPhone's Dynamic Island. It has its own quick strip, a widget
   panel (CPU, GPU, memory, media controls, timer, output device) and the tabs you choose. The
   closed island shows short notices ("Copied", the volume) and activities (keep awake).
-- **Main window**: laid out like System Settings, in two modes. Tools lists the running
-  features and shows one at the window's width; Settings has General, Modules (one switch per
-  feature) and a page per feature.
+- **Main window**: laid out like System Settings, in two modes. Tools starts with Home, then
+  lists the running features and shows one at the window's width; Settings has General,
+  Modules (one switch per feature) and a page per feature. Home shows your name (read from
+  macOS, never saved), the Toolcrab version, the Mac's macOS version, chip, model, memory and
+  uptime, anything that needs your attention, and its own widget panel (the same widgets as
+  the island, any number of rows). While the window is in the background (not the active
+  window, minimised or hidden) it pauses: nothing in it reads the system until you click it.
 - **CLI**: `toolcrab <feature> <command> …` talks to the running app.
 - **MCP server**: `toolcrab mcp` offers every command as a tool to desktop AI agents.
 
@@ -117,6 +121,10 @@ quick = ["audio.output_mute", "monitor.gpu"]
 widgets = ["cpu", "memory", "media", "timer"]
 wide_widgets = ["media"]
 
+[window]
+home_widgets = ["cpu", "gpu", "memory", "media"]   # absent: cpu, gpu, memory; [] for none
+home_wide_widgets = ["media"]
+
 [monitor]
 cards = ["gpu", "cpu", "memory"]
 wide = ["gpu"]
@@ -128,6 +136,9 @@ agent_stop = false             # offer processes.stop to MCP agents
 check_every_hours = 6          # background check; 0 = only on open and Refresh
 attention = true               # count the updates in the attention indicator
 ```
+
+Widget ids (for `[island] widgets` and `[window] home_widgets`): `cpu`, `gpu`, `memory`,
+`media`, `timer`, `output`; a widget shows only while its feature runs.
 
 Quick-strip ids: `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`,
 `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`. The timer and the media

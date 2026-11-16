@@ -250,20 +250,6 @@ pub fn widget_text(apps: &[&str]) -> String {
 fn buttons(named: bool, cx: &mut App) -> Entity<MediaButtons> {
     let audio = cx.global::<crate::AudioUi>().0.clone();
     cx.new(|cx| {
-        // `audible` is measured, not reported: re-read on the mixer's timer while drawn.
-        let hear = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(LEVEL_REFRESH).await;
-                let alive = this.update(cx, |this: &mut MediaButtons, cx| {
-                    if on_screen(this.drawn_at.elapsed()) {
-                        this.audio.update(cx, |audio, cx| audio.refresh(cx));
-                    }
-                });
-                if alive.is_err() {
-                    return;
-                }
-            }
-        });
         MediaButtons {
             _audio: cx.observe(&audio, |this: &mut MediaButtons, _, cx| {
                 if let Some(plays) = this.audio_playing(cx)
@@ -281,7 +267,7 @@ fn buttons(named: bool, cx: &mut App) -> Entity<MediaButtons> {
             drawn_at: Instant::now()
                 .checked_sub(SHOWN_WITHIN)
                 .unwrap_or_else(Instant::now),
-            _hear: hear,
+            hear_task: None,
             named,
         }
     })
@@ -299,13 +285,37 @@ struct MediaButtons {
     last_sounded: Option<Instant>,
     /// When the group was last drawn; it holds the meters' lease only while drawn.
     drawn_at: Instant,
-    /// Re-reads the apps while drawn.
-    _hear: Task<()>,
+    /// Re-reads the apps while drawn; ends when the group is not, the next draw starts it again.
+    hear_task: Option<Task<()>>,
     /// Shows the name of the app that sounds before the buttons (the panel's widget).
     named: bool,
 }
 
 impl MediaButtons {
+    /// `audible` is measured, not reported: re-read on the mixer's timer while drawn.
+    fn hear_while_shown(&mut self, cx: &mut Context<Self>) {
+        if self.hear_task.is_some() {
+            return;
+        }
+        self.hear_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LEVEL_REFRESH).await;
+                let shown = this.update(cx, |this: &mut MediaButtons, cx| {
+                    let shown = on_screen(this.drawn_at.elapsed());
+                    if shown {
+                        this.audio.update(cx, |audio, cx| audio.refresh(cx));
+                    } else {
+                        this.hear_task = None;
+                    }
+                    shown
+                });
+                if !matches!(shown, Ok(true)) {
+                    return;
+                }
+            }
+        }));
+    }
+
     /// Whether the audio counts as playing (`plays`), `None` with the audio feature off.
     fn audio_playing(&mut self, cx: &App) -> Option<bool> {
         if !cx.global::<crate::Features>().0.is_running("audio") {
@@ -343,6 +353,7 @@ impl Render for MediaButtons {
         // Read at every draw, so coming back from System Settings shows the new state.
         let allowed = toolcrab_platform::accessibility_granted();
         self.drawn_at = Instant::now();
+        self.hear_while_shown(cx);
         let audio = self.audio_playing(cx);
         if audio.is_some() {
             // Renews the meters' lease while drawn, so `audible` is known for every open stream.

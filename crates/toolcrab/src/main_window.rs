@@ -1,7 +1,12 @@
 //! The app's main window, laid out like macOS System Settings: a sidebar of items with an icon
-//! and a name, and the chosen item on the right. Two modes: Tools lists the sections of the
-//! running features (the popover's views at the window's width) and Settings the settings
-//! pages (`settings_window`). The row pinned at the bottom of the sidebar switches the mode.
+//! and a name, and the chosen item on the right. Two modes: Tools lists Home (`home`) and the
+//! sections of the running features (the popover's views at the window's width), Settings the
+//! settings pages (`settings_window`). The row pinned at the bottom of the sidebar switches
+//! the mode.
+//!
+//! The window uses nothing while it is not in use (see `in_use`): Tools mode then draws a
+//! pause notice instead of Home or the tool, so the views, which poll only while drawn, stop.
+//! Closing the window drops every view it made; only `Memory` stays.
 //!
 //! The settings pages can only be drawn by gpui-component's `Settings`, which brings its own
 //! sidebar, so Settings mode is that element with the back row laid over the bottom of its
@@ -12,16 +17,16 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, Global, KeyBinding, PromptLevel,
-    StyleRefinement, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, actions, div, px, size,
+    AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Global, KeyBinding,
+    PromptLevel, StyleRefinement, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, actions, div, px, size,
 };
-use gpui_component::button::Button;
 use gpui_component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_component::tag::Tag;
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
 use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, icon_button, tokens};
 
+use crate::home::{self, HomeView};
 use crate::settings_window::{self, SettingsPage, page_for_feature};
 use crate::{popover, theme};
 
@@ -32,6 +37,23 @@ pub const TOOL_WIDTH: f32 =
 const CONTEXT: &str = "MainWindow";
 const TOOLS_TITLE: &str = "Toolcrab";
 const SETTINGS_TITLE: &str = "Toolcrab Settings";
+const PAUSED_TITLE: &str = "Paused";
+const PAUSED_TEXT: &str =
+    "Live numbers stop while this window is in the background. Click to go on.";
+
+/// Whether the window is in use: it exists, the platform presents it (not minimised, hidden
+/// with the app, fully covered or on another Space) and it is the key window. Only then does
+/// it draw what polls.
+pub fn in_use(exists: bool, visible: bool, active: bool) -> bool {
+    exists && visible && active
+}
+
+/// The Tools list for the running tools `running`: Home first, always.
+fn tool_ids(running: &[&'static str]) -> Vec<&'static str> {
+    std::iter::once(home::ID)
+        .chain(running.iter().copied().filter(|id| *id != home::ID))
+        .collect()
+}
 
 actions!(
     main_window,
@@ -101,8 +123,9 @@ impl Nav {
         }
     }
 
-    /// The tool to show among `tools`: the chosen one while it is listed, else the first one,
-    /// which then becomes the chosen one. `None` without tools (the choice stays for later).
+    /// The tool to show among `tools`: the chosen one while it is listed, else the first one
+    /// (Home in `tool_ids`), which then becomes the chosen one. `None` without tools (the
+    /// choice stays for later).
     fn reselect(&mut self, tools: &[&'static str]) -> Option<&'static str> {
         let shown = self
             .tool
@@ -194,6 +217,13 @@ fn show(request: Request, cx: &mut App) {
     }
 }
 
+/// Redraws the open window (Home after its widgets changed); nothing when it is closed.
+pub fn refresh(cx: &mut App) {
+    if let Some(OpenWindow(window, _)) = cx.try_global::<OpenWindow>().cloned() {
+        let _ = window.update(cx, |_, window, _| window.refresh());
+    }
+}
+
 /// Shows an alert on the main window, or prints the message when it is closed.
 pub fn show_error(message: &str, detail: &str, cx: &mut App) {
     if let Some(OpenWindow(window, _)) = cx.try_global::<OpenWindow>().cloned()
@@ -220,6 +250,8 @@ pub struct MainWindow {
     nav: Nav,
     /// The views of the running tools, in tab order; a tool that stops loses its view.
     tools: Vec<Section>,
+    /// Made when Home is first shown.
+    home: Option<Entity<HomeView>>,
     /// The settings page on show, as last drawn.
     shown_page: Rc<Cell<SettingsPage>>,
     /// Part of the settings element's id, so entering Settings opens it on `nav.page`.
@@ -235,9 +267,10 @@ impl MainWindow {
     fn new(nav: Nav, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             theme::follow_system(window),
-            // The Accessibility state is read on every redraw; coming back from System
-            // Settings activates this window, which redraws it.
+            // Activation decides `in_use`, and the Accessibility state is read on every redraw;
+            // coming back from System Settings activates this window, which redraws it.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()),
             // The Homebrew badge in the sidebar, also while another tool is shown.
             cx.observe(
                 &cx.global::<crate::homebrew::HomebrewUi>().0.clone(),
@@ -260,6 +293,7 @@ impl MainWindow {
         let mut view = Self {
             nav,
             tools: Vec::new(),
+            home: None,
             shown_page: Rc::new(Cell::new(nav.page)),
             generation: 0,
             title: title(nav.mode),
@@ -272,7 +306,7 @@ impl MainWindow {
     }
 
     /// Builds the views of tools that started and drops those of tools that stopped; returns
-    /// the running tools in tab order.
+    /// the Tools list: Home, then the running tools in tab order.
     fn sync_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<&'static str> {
         let ids = popover::running_section_ids(cx);
         self.tools.retain(|section| ids.contains(&section.id));
@@ -290,7 +324,7 @@ impl MainWindow {
         }
         self.tools
             .sort_by_key(|section| ids.iter().position(|id| *id == section.id));
-        ids
+        tool_ids(&ids)
     }
 
     /// Shows `request` and gives a shown tool keyboard focus.
@@ -355,10 +389,12 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let shown = self.nav.reselect(ids);
-        let rows: Vec<SidebarMenuItem> = self
-            .tools
-            .iter()
-            .map(|section| {
+        let home_row = SidebarMenuItem::new(home::TITLE)
+            .icon(Icon::from(Lucide::House))
+            .active(shown == Some(home::ID))
+            .on_click(self.on_go(Request::Tools(Some(home::ID)), cx));
+        let rows: Vec<SidebarMenuItem> = std::iter::once(home_row)
+            .chain(self.tools.iter().map(|section| {
                 let row = SidebarMenuItem::new(section.title)
                     .icon(section.icon.clone())
                     .active(Some(section.id) == shown)
@@ -368,7 +404,7 @@ impl MainWindow {
                 } else {
                     row
                 }
-            })
+            }))
             .collect();
         let settings_row = pinned_row(
             "main-window-to-settings",
@@ -390,9 +426,11 @@ impl MainWindow {
             )
             .child(SidebarMenu::new().children(rows))
             .footer(settings_row);
+        let in_use = in_use(true, window.is_visible(), window.is_window_active());
         let content = match self.tools.iter().find(|section| Some(section.id) == shown) {
+            _ if !in_use => self.render_paused(cx),
             Some(section) => self.render_tool(section, cx),
-            None => self.render_no_tools(cx),
+            None => self.render_home(cx),
         };
         h_flex()
             .size_full()
@@ -401,8 +439,7 @@ impl MainWindow {
             .into_any_element()
     }
 
-    /// A tool's title (with a gear to its settings page when it has one) above its view, which
-    /// gets the rest of the window and scrolls when it does not scroll itself.
+    /// A tool's title (with a gear to its settings page when it has one) above its view.
     fn render_tool(&self, section: &Section, cx: &Context<Self>) -> AnyElement {
         let gear = page_for_feature(section.id).map(|page| {
             icon_button(
@@ -411,7 +448,20 @@ impl MainWindow {
                 format!("{} settings", section.title),
             )
             .on_click(self.on_go(Request::Settings(Some(page)), cx))
+            .into_any_element()
         });
+        self.render_page(section.title, gear, section.view.clone(), cx)
+    }
+
+    /// `title` (and `action` at its right) above `view`, which gets the rest of the window and
+    /// scrolls when it does not scroll itself.
+    fn render_page(
+        &self,
+        title: &'static str,
+        action: Option<AnyElement>,
+        view: gpui::AnyView,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         v_flex()
             .flex_1()
             .min_w_0()
@@ -423,8 +473,8 @@ impl MainWindow {
                     .justify_between()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(section.title)
-                    .children(gear),
+                    .child(title)
+                    .children(action),
             )
             .child(
                 v_flex()
@@ -437,28 +487,39 @@ impl MainWindow {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .child(section.view.clone()),
+                            .child(view),
                     ),
             )
             .into_any_element()
     }
 
-    fn render_no_tools(&self, cx: &Context<Self>) -> AnyElement {
+    fn render_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let home = self
+            .home
+            .get_or_insert_with(|| cx.new(HomeView::new))
+            .clone();
+        self.render_page(home::TITLE, None, home.into(), cx)
+    }
+
+    /// Instead of Home or a tool while the window is not in use: their views are not drawn,
+    /// so they stop polling until the window is in use again.
+    fn render_paused(&self, cx: &Context<Self>) -> AnyElement {
         v_flex()
             .flex_1()
             .h_full()
             .gap(px(tokens::GAP))
             .items_center()
             .justify_center()
+            .px(px(tokens::WINDOW_PADDING))
             .text_size(px(tokens::TEXT_BODY))
             .text_color(cx.theme().muted_foreground)
-            .child("No tool is turned on.")
             .child(
-                Button::new("main-window-modules")
-                    .label("Turn tools on in Modules…")
-                    .small()
-                    .on_click(self.on_go(Request::Settings(Some(SettingsPage::Modules)), cx)),
+                div()
+                    .text_color(cx.theme().foreground)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(PAUSED_TITLE),
             )
+            .child(div().text_center().child(PAUSED_TEXT))
             .into_any_element()
     }
 
@@ -594,11 +655,75 @@ mod tests {
     }
 
     #[test]
-    fn the_window_opens_in_tools_mode_on_the_first_tool() {
+    fn the_window_opens_in_tools_mode_on_home() {
         let mut nav = Nav::default();
         assert_eq!(nav.mode, Mode::Tools);
-        assert_eq!(nav.reselect(&ALL), Some("clipboard"));
-        assert_eq!(nav.tool, Some("clipboard"), "the first becomes the choice");
+        assert_eq!(nav.reselect(&tool_ids(&ALL)), Some(home::ID));
+        assert_eq!(nav.tool, Some(home::ID), "Home becomes the choice");
+        assert_eq!(
+            Nav::default().reselect(&tool_ids(&[])),
+            Some(home::ID),
+            "with every module off"
+        );
+    }
+
+    #[test]
+    fn home_is_always_first_and_listed_once() {
+        assert_eq!(tool_ids(&[]), [home::ID]);
+        assert_eq!(tool_ids(&["timer"]), [home::ID, "timer"]);
+        let all = tool_ids(&ALL);
+        assert_eq!(all[0], home::ID);
+        assert_eq!(&all[1..], ALL, "the tools keep their order");
+        assert_eq!(
+            tool_ids(&["audio", home::ID]),
+            [home::ID, "audio"],
+            "never twice"
+        );
+    }
+
+    #[test]
+    fn a_requested_tool_opens_and_one_that_goes_falls_back_to_home() {
+        let mut nav = Nav::default();
+        nav.apply(Request::Tools(Some("homebrew")));
+        assert_eq!(nav.reselect(&tool_ids(&ALL)), Some("homebrew"));
+        assert_eq!(
+            nav.reselect(&tool_ids(&["clipboard", "audio"])),
+            Some(home::ID),
+            "homebrew turned off"
+        );
+        assert_eq!(
+            nav.reselect(&tool_ids(&ALL)),
+            Some(home::ID),
+            "it coming back does not take over again"
+        );
+        let mut asked_for_off = Nav::default();
+        asked_for_off.apply(Request::Tools(Some("processes")));
+        assert_eq!(
+            asked_for_off.reselect(&tool_ids(&["timer"])),
+            Some(home::ID)
+        );
+    }
+
+    #[test]
+    fn the_window_is_in_use_only_when_it_exists_shows_and_is_key() {
+        for exists in [false, true] {
+            for visible in [false, true] {
+                for active in [false, true] {
+                    assert_eq!(
+                        in_use(exists, visible, active),
+                        exists && visible && active,
+                        "exists {exists}, visible {visible}, active {active}"
+                    );
+                }
+            }
+        }
+        assert!(in_use(true, true, true));
+        assert!(
+            !in_use(true, true, false),
+            "visible behind another app's window"
+        );
+        assert!(!in_use(true, false, true), "key but covered or minimised");
+        assert!(!in_use(false, true, true), "closed");
     }
 
     #[test]

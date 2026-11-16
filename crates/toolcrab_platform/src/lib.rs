@@ -486,6 +486,50 @@ pub fn system_sample() -> Result<SystemSample> {
     anyhow::bail!("the system monitor is not implemented for this OS yet")
 }
 
+/// Facts about this machine that do not change while the app runs; each is `None` when the
+/// OS does not tell.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MachineFacts {
+    /// The OS product version, such as "15.1".
+    pub os_version: Option<String>,
+    /// The model identifier, such as "Mac15,3".
+    pub model: Option<String>,
+    /// The processor's name, such as "Apple M3".
+    pub chip: Option<String>,
+    /// Installed memory in bytes.
+    pub memory: Option<u64>,
+    /// When the system started.
+    pub boot_time: Option<std::time::SystemTime>,
+}
+
+/// Reads the `MachineFacts`; a few sysctl calls, well under a millisecond.
+pub fn machine_facts() -> MachineFacts {
+    #[cfg(target_os = "macos")]
+    return macos::machine_facts();
+
+    #[cfg(not(target_os = "macos"))]
+    MachineFacts::default()
+}
+
+/// The user's full name as the OS has it (`None` when empty or unknown). It is personal data:
+/// show it, never store or log it.
+pub fn user_full_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return macos::user_full_name();
+
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// The user's short (login) name, `None` when unknown. Personal data, as `user_full_name`.
+pub fn user_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return macos::user_name();
+
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 /// A media key, as the keyboard's play / pause, next and previous keys send it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKey {

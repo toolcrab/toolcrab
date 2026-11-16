@@ -5,6 +5,7 @@
 mod attention;
 mod cli;
 mod color;
+mod home;
 mod homebrew;
 mod ipc;
 mod island;

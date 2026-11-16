@@ -16,6 +16,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::{ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMenuItem, menu_choice};
 
+mod about;
 mod audio;
 mod color;
 mod devices;
@@ -34,6 +35,7 @@ mod tap;
 mod thumbnail;
 mod volume;
 
+pub(crate) use about::{machine_facts, user_full_name, user_name};
 pub(crate) use audio::MacAudioSource;
 pub(crate) use color::pick_color;
 pub(crate) use hotkey::register_hotkey;

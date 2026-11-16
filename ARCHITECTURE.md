@@ -66,7 +66,7 @@ SIGTERM to the `brew` child it started.
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point; app wiring, popover, island glue, widget panel, quick strip, main window and its settings pages, attention indicator (`attention.rs`), CLI client, MCP server, and the media-controls feature (`media.rs`) |
+| `toolcrab` | Entry point; app wiring, popover, island glue, widget panels, quick strip, main window with its Home (`home.rs`) and settings pages, attention indicator (`attention.rs`), CLI client, MCP server, and the media-controls feature (`media.rs`) |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError`, `Settings`, atomic file writes, the `notice` channel; knows nothing about UI or the OS |
 | `toolcrab_platform` | Portable access to OS services; the macOS backend in `src/macos/` |
 | `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
@@ -195,6 +195,7 @@ flowchart LR
         it["Tabs: chosen sections"]
     end
     subgraph mainWin["Main window (main_window.rs)"]
+        mh["Tools mode: Home (home.rs) with a widget panel (widgets.rs)"]
         mt["Tools mode: one section"]
         ms["Settings mode (settings_window.rs)"]
     end
@@ -216,8 +217,14 @@ flowchart LR
   sections, its quick strip and its widget panel. Only one of popover and island shows at a
   time.
 - **Main window** (`main_window.rs`): a normal, resizable window laid out like System
-  Settings, with a sidebar and two modes. Tools mode lists the sections of the running features
-  and shows the chosen one at the window's width. Settings mode shows the settings pages from
+  Settings, with a sidebar and two modes. Tools mode lists Home first (always there, the
+  choice when nothing else is asked for or the chosen tool stops), then the sections of the
+  running features, and shows the chosen one at the window's width. Home (`home.rs`) shows
+  the user's full name (`toolcrab_platform::user_full_name`, else the short name; only drawn,
+  never stored), "Toolcrab <version>", the facts of `toolcrab_platform::machine_facts` (macOS
+  version, chip, model identifier, memory, read once when Home is made; the uptime is worked
+  out from the boot time at each draw), the attention items as buttons, a divider and the Home
+  widget panel. Settings mode shows the settings pages from
   `settings_window.rs` (General, Modules, then one page per feature). A row pinned at the
   bottom of the sidebar switches the mode. The tray menu, the popover footer and the island
   open it.
@@ -243,10 +250,14 @@ minutes. In the island, neither is added while the widget panel already shows it
 timer item opens the timer section). It returns false when that panel does not show the
 section.
 
-**Widget panel** (`crates/toolcrab/src/widgets.rs`, island only): compact views of the CPU,
-GPU and memory cards, the media controls, the timer and the output device, in two columns.
-`[island] widgets` lists them in order and `[island] wide_widgets` the full-width ones. While
-the panel is empty, a "+" at the end of the island's quick strip adds one.
+**Widget panels** (`crates/toolcrab/src/widgets.rs`): compact views of the CPU, GPU and memory
+cards, the media controls, the timer and the output device, in two columns, with "+", remove,
+half / full width and drag to reorder. One widget set and one panel view serve two places
+(`Place`): the island (at most two rows; `[island] widgets` lists them in order and
+`[island] wide_widgets` the full-width ones; absent means none; while the panel is empty, a
+"+" at the end of the island's quick strip adds one) and Home (any number of rows, the page
+scrolls; `[window] home_widgets` and `[window] home_wide_widgets`; absent means `cpu`, `gpu`,
+`memory`, an empty list stays empty).
 
 **Notices.** Features post a timed `Notice` ("Copied", the volume) or a lasting `Activity`
 (keep awake) to a `toolcrab_core::notice::Notifier`. The island connects to it while it runs;
@@ -281,6 +292,7 @@ danger colour; the icon and the count carry the meaning too.
 | Output devices, mute, volume | `devices.rs`, `mute.rs`, `volume.rs` | HAL device properties |
 | Colour loupe | `color.rs` | `NSColorSampler` |
 | Machine load | `monitor.rs` | mach `host_statistics`, sysctl, IOKit `PerformanceStatistics` |
+| Machine facts, user name | `about.rs` | sysctl (`kern.osproductversion`, `hw.model`, `machdep.cpu.brand_string`, `hw.memsize`, `kern.boottime`), `NSFullUserName`, `NSUserName` |
 | Processes and ports | `processes.rs` | libproc, signals |
 | Island window support | `overlay.rs` | notch geometry, Reduce Motion, pointer and screen watches, window level |
 | File previews, app icons, sounds | `thumbnail.rs`, `icon.rs`, `sound.rs` | Quick Look, app icons, `NSSound` |
@@ -309,7 +321,20 @@ checked against brew's characters).
   someone holds a lease (6 s). Every drawn view, and every command, renews it, so the sampler
   sleeps when nothing shows its numbers. The audio level meters work the same way with a 600 ms
   lease: the mixer renews it about 12 times a second while it is drawn and stops when it has not
-  been drawn for 250 ms, so meter taps go away within a second after the mixer is hidden.
+  been drawn for 250 ms, so meter taps go away within a second after the mixer is hidden. The
+  80 ms timers of the mixer and the media controls end when their view has not been drawn
+  for 250 ms, and the next draw starts them again; other redraw timers (the timer's second,
+  Homebrew's running operation, a process stop) are set from a draw and so end with it too.
+- **The main window polls only while in use.** In use means the window is open, presented
+  (`Window::is_visible`, from `NSWindow.occlusionState`: not minimised, not hidden with the
+  app, not fully covered, not on another Space) and the key window
+  (`Window::is_window_active`). Otherwise Tools mode draws a "Paused" notice instead of
+  Home or the tool, so their views are not drawn and every lease above runs out (within 6 s
+  for the samplers, under a second for the meters); the window redraws on each activation or
+  visibility change, so everything is read again at once when it is back in use. A window
+  that is visible but not key (another app in front) pauses too. Settings mode has nothing
+  that polls and is always drawn. Closing the window drops its views; the session keeps only
+  the last mode, tool, settings page and bounds.
 - **From services to views.** A feature crate's `ui` model is a GPUI entity around the
   service's handle. The service signals changes through a channel; a GPUI task receives them
   and refreshes the model, which redraws the views.

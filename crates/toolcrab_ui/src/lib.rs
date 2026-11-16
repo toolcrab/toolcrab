@@ -503,7 +503,8 @@ gpui_kit_assets::icon_assets!(
         CircleStop,
         AppWindow,
         PanelsTopLeft,
-        Package
+        Package,
+        House
     ]
 );
 
@@ -589,6 +590,7 @@ mod tests {
             Lucide::AppWindow,
             Lucide::PanelsTopLeft,
             Lucide::Package,
+            Lucide::House,
             Lucide::Settings2,
             Lucide::LayoutDashboard,
             Lucide::ChevronLeft,

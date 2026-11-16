@@ -51,6 +51,7 @@ objc2-foundation = { workspace = true, features = [
     "NSEnumerator",
     "NSGeometry",
     "NSObject",
+    "NSPathUtilities",
     "NSString",
     "NSURL",
     "NSUUID",

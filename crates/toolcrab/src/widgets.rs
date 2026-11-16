@@ -1,9 +1,10 @@
-//! The island's widget panel, between the quick strip and the tabs: compact views of a few
-//! features (the CPU, GPU and memory cards, the media controls, the timer, the output device)
-//! in two columns, each half or full width, at most `tokens::WIDGET_ROWS` rows.
-//! `[island] widgets` lists them in order and `[island] wide_widgets` the full-width ones;
-//! absent means none. While the panel is empty, a "+" at the end of the island's quick strip
-//! adds one; the popover has no panel.
+//! Widget panels: compact views of a few features (the CPU, GPU and memory cards, the media
+//! controls, the timer, the output device) in two columns, each half or full width. One panel
+//! sits in the island between the quick strip and the tabs (`Place::Island`: at most
+//! `tokens::WIDGET_ROWS` rows, `[island] widgets` / `wide_widgets`, absent means none; while
+//! it is empty a "+" at the end of the island's quick strip adds one), one on the main
+//! window's Home (`Place::Home`: any number of rows, `[window] home_widgets` /
+//! `home_wide_widgets`, absent means the CPU, GPU and memory cards). The popover has none.
 
 use std::rc::Rc;
 
@@ -19,9 +20,59 @@ use toolcrab_ui::{Lucide, QuickItem, QuickShape, ShowSection, tokens};
 
 use crate::{Features, settings};
 
-const SECTION: &str = toolcrab_island::ID;
-const LIST_KEY: &str = "widgets";
-const WIDE_KEY: &str = "wide_widgets";
+/// Where a panel sits; each place has its own config keys and its own row limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Island,
+    Home,
+}
+
+impl Place {
+    fn section(self) -> &'static str {
+        match self {
+            Place::Island => toolcrab_island::ID,
+            Place::Home => "window",
+        }
+    }
+
+    fn list_key(self) -> &'static str {
+        match self {
+            Place::Island => "widgets",
+            Place::Home => "home_widgets",
+        }
+    }
+
+    fn wide_key(self) -> &'static str {
+        match self {
+            Place::Island => "wide_widgets",
+            Place::Home => "home_wide_widgets",
+        }
+    }
+
+    /// The most rows the panel shows; `None`: no limit (the page scrolls).
+    pub fn max_rows(self) -> Option<usize> {
+        match self {
+            Place::Island => Some(tokens::WIDGET_ROWS),
+            Place::Home => None,
+        }
+    }
+
+    /// The widgets of this place from the config value of its list key (`None`: the key is
+    /// absent). An absent key gives the place's default; a present one, even empty, is kept.
+    pub fn list(self, configured: Option<&[String]>) -> Vec<Widget> {
+        match (self, configured) {
+            (Place::Home, None) => vec![Widget::Cpu, Widget::Gpu, Widget::Memory],
+            (_, configured) => parse(configured),
+        }
+    }
+
+    fn sortable_id(self) -> &'static str {
+        match self {
+            Place::Island => "island-widgets",
+            Place::Home => "home-widgets",
+        }
+    }
+}
 
 /// The quick-strip id of the "+" that adds the first widget.
 pub const ADD_ID: &str = "widgets.add";
@@ -118,9 +169,9 @@ pub fn row_count(spans: &[Span]) -> usize {
     rows(&indexed, 2).len()
 }
 
-/// Whether widgets of `spans` fit in the panel.
-pub fn fits(spans: &[Span]) -> bool {
-    row_count(spans) <= tokens::WIDGET_ROWS
+/// Whether widgets of `spans` fit in the panel of `place`.
+pub fn fits(place: Place, spans: &[Span]) -> bool {
+    place.max_rows().is_none_or(|max| row_count(spans) <= max)
 }
 
 fn spans_of(shown: &[(Widget, Span)]) -> Vec<Span> {
@@ -129,7 +180,12 @@ fn spans_of(shown: &[(Widget, Span)]) -> Vec<Span> {
 
 /// What the panel shows: the widgets of `list` whose feature runs (`available`), full width
 /// when `wide` names them, as many as fit from the first; the rest are not drawn.
-pub fn shown(list: &[Widget], wide: &[Widget], available: &[Widget]) -> Vec<(Widget, Span)> {
+pub fn shown(
+    place: Place,
+    list: &[Widget],
+    wide: &[Widget],
+    available: &[Widget],
+) -> Vec<(Widget, Span)> {
     let mut shown: Vec<(Widget, Span)> = Vec::new();
     for widget in list.iter().filter(|widget| available.contains(widget)) {
         let span = if wide.contains(widget) {
@@ -139,7 +195,7 @@ pub fn shown(list: &[Widget], wide: &[Widget], available: &[Widget]) -> Vec<(Wid
         };
         let mut spans = spans_of(&shown);
         spans.push(span);
-        if !fits(&spans) {
+        if !fits(place, &spans) {
             break;
         }
         shown.push((*widget, span));
@@ -148,10 +204,10 @@ pub fn shown(list: &[Widget], wide: &[Widget], available: &[Widget]) -> Vec<(Wid
 }
 
 /// Whether the panel takes one more widget (added at half width).
-pub fn has_room(shown: &[(Widget, Span)]) -> bool {
+pub fn has_room(place: Place, shown: &[(Widget, Span)]) -> bool {
     let mut spans = spans_of(shown);
     spans.push(Span::Half);
-    fits(&spans)
+    fits(place, &spans)
 }
 
 /// What the "+" menu offers: the widgets whose feature runs and that are not in `list`.
@@ -164,7 +220,7 @@ pub fn addable(list: &[Widget], available: &[Widget]) -> Vec<Widget> {
 
 /// Whether the shown widget at `index` can switch to the other width without pushing a
 /// widget out of the panel.
-pub fn can_toggle(shown: &[(Widget, Span)], index: usize) -> bool {
+pub fn can_toggle(place: Place, shown: &[(Widget, Span)], index: usize) -> bool {
     let mut spans = spans_of(shown);
     let Some(span) = spans.get_mut(index) else {
         return false;
@@ -173,11 +229,11 @@ pub fn can_toggle(shown: &[(Widget, Span)], index: usize) -> bool {
         Span::Half => Span::Full,
         Span::Full => Span::Half,
     };
-    fits(&spans)
+    fits(place, &spans)
 }
 
 /// Whether the shown widgets put in `order` still all fit (a drag never pushes one out).
-pub fn order_fits(shown: &[(Widget, Span)], order: &[Widget]) -> bool {
+pub fn order_fits(place: Place, shown: &[(Widget, Span)], order: &[Widget]) -> bool {
     let spans: Vec<Span> = order
         .iter()
         .filter_map(|widget| {
@@ -187,7 +243,7 @@ pub fn order_fits(shown: &[(Widget, Span)], order: &[Widget]) -> bool {
                 .map(|(_, span)| *span)
         })
         .collect();
-    fits(&spans)
+    fits(place, &spans)
 }
 
 /// The `wide` list after making `widget` full (`full`) or half width, in `Widget::ALL` order.
@@ -204,19 +260,26 @@ pub fn toggled_wide(wide: &[Widget], widget: Widget, full: bool) -> Vec<Widget> 
         .collect()
 }
 
-/// `[island] <key>` as widgets; a value that is not a list counts as absent.
-fn configured(key: &str, cx: &App) -> Vec<Widget> {
-    let list: Option<Vec<String>> = settings::get(cx)
+/// The names under `key` in the section of `place`; `None` when absent or not a list.
+fn configured(place: Place, key: &str, cx: &App) -> Option<Vec<String>> {
+    settings::get(cx)
         .other
-        .get(SECTION)
+        .get(place.section())
         .and_then(|section| section.get(key))
         .and_then(|value| value.as_array())
         .map(|list| {
             list.iter()
                 .filter_map(|id| id.as_str().map(str::to_string))
                 .collect()
-        });
-    parse(list.as_deref())
+        })
+}
+
+fn list_now(place: Place, cx: &App) -> Vec<Widget> {
+    place.list(configured(place, place.list_key(), cx).as_deref())
+}
+
+fn wide_now(place: Place, cx: &App) -> Vec<Widget> {
+    parse(configured(place, place.wide_key(), cx).as_deref())
 }
 
 /// The widgets whose feature runs now.
@@ -228,70 +291,80 @@ fn available(cx: &App) -> Vec<Widget> {
         .collect()
 }
 
-/// What the island's panel shows now.
-pub fn shown_now(cx: &App) -> Vec<(Widget, Span)> {
+/// What the panel of `place` shows now.
+pub fn shown_now(place: Place, cx: &App) -> Vec<(Widget, Span)> {
     shown(
-        &configured(LIST_KEY, cx),
-        &configured(WIDE_KEY, cx),
+        place,
+        &list_now(place, cx),
+        &wide_now(place, cx),
         &available(cx),
     )
+}
+
+/// What the "+" of `place` offers now.
+pub fn addable_now(place: Place, cx: &App) -> Vec<Widget> {
+    addable(&list_now(place, cx), &available(cx))
 }
 
 /// Whether the island's quick strip ends with the "+": the panel is empty and a widget can
 /// be added.
 pub fn strip_adds(cx: &App) -> bool {
-    shown_now(cx).is_empty() && !addable(&configured(LIST_KEY, cx), &available(cx)).is_empty()
+    shown_now(Place::Island, cx).is_empty() && !addable_now(Place::Island, cx).is_empty()
 }
 
-/// Saves the list and the wide list and rebuilds the island's strip and panel once the
-/// current event is handled (it may come from inside the island).
-fn save(list: &[Widget], wide: &[Widget], cx: &mut App) {
+/// Saves the list and the wide list of `place` and, once the current event is handled (it
+/// may come from inside the panel), rebuilds the island's strip and panel or redraws Home.
+fn save(place: Place, list: &[Widget], wide: &[Widget], cx: &mut App) {
     settings::update(cx, |settings| {
-        settings.set_key(SECTION, LIST_KEY, names(list));
-        settings.set_key(SECTION, WIDE_KEY, names(wide));
+        settings.set_key(place.section(), place.list_key(), names(list));
+        settings.set_key(place.section(), place.wide_key(), names(wide));
     });
-    cx.defer(crate::island::reload_quick);
+    match place {
+        Place::Island => cx.defer(crate::island::reload_quick),
+        Place::Home => cx.defer(crate::main_window::refresh),
+    }
 }
 
 /// Adds `widget` at the end, at half width.
-fn add(widget: Widget, cx: &mut App) {
-    let mut list = configured(LIST_KEY, cx);
+fn add(place: Place, widget: Widget, cx: &mut App) {
+    let mut list = list_now(place, cx);
     if list.contains(&widget) {
         return;
     }
     list.push(widget);
-    let wide = toggled_wide(&configured(WIDE_KEY, cx), widget, false);
-    save(&list, &wide, cx);
+    let wide = toggled_wide(&wide_now(place, cx), widget, false);
+    save(place, &list, &wide, cx);
 }
 
-fn remove(widget: Widget, cx: &mut App) {
-    let mut list = configured(LIST_KEY, cx);
+fn remove(place: Place, widget: Widget, cx: &mut App) {
+    let mut list = list_now(place, cx);
     list.retain(|candidate| *candidate != widget);
-    let wide = toggled_wide(&configured(WIDE_KEY, cx), widget, false);
-    save(&list, &wide, cx);
+    let wide = toggled_wide(&wide_now(place, cx), widget, false);
+    save(place, &list, &wide, cx);
 }
 
-fn set_wide(widget: Widget, full: bool, cx: &mut App) {
-    let wide = toggled_wide(&configured(WIDE_KEY, cx), widget, full);
-    save(&configured(LIST_KEY, cx), &wide, cx);
+fn set_wide(place: Place, widget: Widget, full: bool, cx: &mut App) {
+    let wide = toggled_wide(&wide_now(place, cx), widget, full);
+    save(place, &list_now(place, cx), &wide, cx);
 }
 
 /// Saves the shown widgets in `order` after a drag; refused when one would no longer fit.
 /// Widgets that are not shown (their feature is off) keep their places.
-fn set_order(order: Vec<Widget>, cx: &mut App) {
-    if !order_fits(&shown_now(cx), &order) {
+fn set_order(place: Place, order: Vec<Widget>, cx: &mut App) {
+    if !order_fits(place, &shown_now(place, cx), &order) {
         return;
     }
-    let current = configured(LIST_KEY, cx);
+    let current = list_now(place, cx);
     let list = merge_subset(&current, &order);
     if list != current {
-        save(&list, &configured(WIDE_KEY, cx), cx);
+        save(place, &list, &wide_now(place, cx), cx);
     }
 }
 
 /// The "+" with the menu of `addable`, `size` points square.
 fn add_button(
     id: &'static str,
+    place: Place,
     addable: Vec<Widget>,
     size: f32,
     cx: &App,
@@ -308,7 +381,8 @@ fn add_button(
             addable.iter().fold(menu, |menu, widget| {
                 let widget = *widget;
                 menu.item(
-                    PopupMenuItem::new(widget.title()).on_click(move |_, _, cx| add(widget, cx)),
+                    PopupMenuItem::new(widget.title())
+                        .on_click(move |_, _, cx| add(place, widget, cx)),
                 )
             })
         })
@@ -316,7 +390,7 @@ fn add_button(
 
 /// The "+" at the end of the island's quick strip while the panel is empty.
 pub fn add_quick_item(cx: &mut App) -> QuickItem {
-    let addable = addable(&configured(LIST_KEY, cx), &available(cx));
+    let addable = addable_now(Place::Island, cx);
     QuickItem {
         id: ADD_ID,
         title: ADD_TOOLTIP,
@@ -333,6 +407,7 @@ impl Render for AddWidget {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         add_button(
             "quick-widgets-add",
+            Place::Island,
             self.addable.clone(),
             tokens::QUICK_TOGGLE_WIDTH,
             cx,
@@ -343,25 +418,38 @@ impl Render for AddWidget {
 /// The island's widget panel; `None` while it shows no widget. `show_section` opens a tab of
 /// the island (the timer's and the output device's widgets use it).
 pub fn panel(show_section: ShowSection, cx: &mut App) -> Option<Panel> {
-    let shown = shown_now(cx);
+    let shown = shown_now(Place::Island, cx);
     if shown.is_empty() {
         return None;
     }
-    let addable = addable(&configured(LIST_KEY, cx), &available(cx));
+    let height = toolcrab_ui::widget_panel_height(rows(&shown, 2).len());
+    let addable = addable_now(Place::Island, cx);
+    Some(Panel {
+        view: panel_view(Place::Island, shown, addable, show_section, cx),
+        height,
+    })
+}
+
+/// The panel of `place` with `shown` and a "+" that offers `addable`. Home draws it also
+/// while empty: then it is only the "+".
+pub fn panel_view(
+    place: Place,
+    shown: Vec<(Widget, Span)>,
+    addable: Vec<Widget>,
+    show_section: ShowSection,
+    cx: &mut App,
+) -> AnyView {
     let views = shown
         .iter()
         .map(|(widget, _)| view(*widget, show_section.clone(), cx))
         .collect();
-    let height = toolcrab_ui::widget_panel_height(rows(&shown, 2).len());
-    let view = cx.new(|_| PanelView {
+    cx.new(|_| PanelView {
+        place,
         shown,
         views,
         addable,
-    });
-    Some(Panel {
-        view: view.into(),
-        height,
     })
+    .into()
 }
 
 /// The compact view of `widget`.
@@ -387,6 +475,7 @@ fn view(widget: Widget, show_section: ShowSection, cx: &mut App) -> AnyView {
 }
 
 struct PanelView {
+    place: Place,
     shown: Vec<(Widget, Span)>,
     /// One per shown widget, in the same order.
     views: Vec<AnyView>,
@@ -399,7 +488,8 @@ impl PanelView {
         let (widget, span) = self.shown[index];
         let group = SharedString::from(format!("widget-{}", widget.name()));
         let full = span == Span::Full;
-        let toggles = can_toggle(&self.shown, index);
+        let place = self.place;
+        let toggles = can_toggle(place, &self.shown, index);
         let remove_button = Button::new(SharedString::from(format!(
             "widget-remove-{}",
             widget.name()
@@ -410,7 +500,7 @@ impl PanelView {
         .size(px(tokens::WIDGET_CONTROL))
         .tab_stop(true)
         .tooltip(format!("Remove {}", widget.title()))
-        .on_click(move |_, _, cx| remove(widget, cx));
+        .on_click(move |_, _, cx| remove(place, widget, cx));
         let wide_button = Button::new(SharedString::from(format!("widget-wide-{}", widget.name())))
             .icon(if full {
                 Lucide::Minimize2
@@ -427,7 +517,7 @@ impl PanelView {
                 (false, true) => "Full width",
                 (false, false) => "Full width (no room left in the panel)",
             })
-            .on_click(move |_, _, cx| set_wide(widget, !full, cx));
+            .on_click(move |_, _, cx| set_wide(place, widget, !full, cx));
         let controls = v_flex()
             .flex_none()
             .justify_between()
@@ -467,19 +557,20 @@ impl PanelView {
 
 impl Render for PanelView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let place = self.place;
         let order = Sortable::new(
-            "island-widgets",
+            place.sortable_id(),
             self.shown
                 .iter()
                 .map(|(widget, _)| SharedString::from(widget.name()))
                 .collect(),
             Axis::Horizontal,
-            Rc::new(|order, _, cx| {
+            Rc::new(move |order, _, cx| {
                 let order = order
                     .iter()
                     .filter_map(|name| Widget::from_name(name))
                     .collect();
-                set_order(order, cx);
+                set_order(place, order, cx);
             }),
         );
         let index_of = |widget: Widget| {
@@ -488,13 +579,14 @@ impl Render for PanelView {
                 .position(|(shown, _)| *shown == widget)
                 .unwrap_or_default()
         };
-        let plus = (has_room(&self.shown) && !self.addable.is_empty()).then(|| {
+        let plus = (has_room(place, &self.shown) && !self.addable.is_empty()).then(|| {
             h_flex()
                 .flex_none()
                 .h_full()
                 .items_center()
                 .child(add_button(
                     "widgets-add",
+                    place,
                     self.addable.clone(),
                     tokens::WIDGET_CONTROL,
                     cx,
@@ -516,13 +608,16 @@ impl Render for PanelView {
                 }
             })
             .collect();
-        if let Some(last) = rows.pop() {
-            rows.push(last.children(plus));
+        match rows.pop() {
+            Some(last) => rows.push(last.children(plus)),
+            None => rows.extend(plus.map(|plus| h_flex().h(px(tokens::WIDGET_HEIGHT)).child(plus))),
         }
         v_flex()
-            .size_full()
+            .w_full()
             .child(v_flex().gap(px(tokens::WIDGET_GAP)).children(rows))
-            .child(toolcrab_ui::divider(cx))
+            .when(place == Place::Island, |panel| {
+                panel.h_full().child(toolcrab_ui::divider(cx))
+            })
     }
 }
 
@@ -565,8 +660,8 @@ mod tests {
         assert_eq!(parse(Some(&names(&ALL))), ALL);
         assert_eq!(names(&[]), Vec::<String>::new());
         let mut settings = toolcrab_core::Settings::default();
-        settings.set_key(SECTION, LIST_KEY, names(&[Timer, Gpu]));
-        let read = settings.other[SECTION][LIST_KEY]
+        settings.set_key("island", "widgets", names(&[Timer, Gpu]));
+        let read = settings.other["island"]["widgets"]
             .as_array()
             .unwrap()
             .iter()
@@ -592,7 +687,7 @@ mod tests {
 
     #[test]
     fn what_does_not_fit_in_two_rows_is_not_shown() {
-        let half = |list: &[Widget]| shown(list, &[], &ALL);
+        let half = |list: &[Widget]| shown(Place::Island, list, &[], &ALL);
         assert!(half(&[]).is_empty());
         assert_eq!(half(&[Cpu]), [(Cpu, Half)]);
         assert_eq!(
@@ -601,17 +696,17 @@ mod tests {
             "four halves fill two rows; the fifth is not drawn"
         );
         assert_eq!(
-            shown(&[Cpu, Gpu, Memory], &[Cpu, Gpu], &ALL),
+            shown(Place::Island, &[Cpu, Gpu, Memory], &[Cpu, Gpu], &ALL),
             [(Cpu, Full), (Gpu, Full)],
             "two full rows: nothing more"
         );
         assert_eq!(
-            shown(&[Cpu, Gpu, Memory, Media], &[Gpu], &ALL),
+            shown(Place::Island, &[Cpu, Gpu, Memory, Media], &[Gpu], &ALL),
             [(Cpu, Half), (Gpu, Full)],
             "a half, then a full: two rows already; the rest wait"
         );
         assert_eq!(
-            shown(&[Cpu, Media, Gpu], &[Media], &ALL),
+            shown(Place::Island, &[Cpu, Media, Gpu], &[Media], &ALL),
             [(Cpu, Half), (Media, Full)],
             "stops at the first that does not fit"
         );
@@ -621,10 +716,15 @@ mod tests {
     fn widgets_of_stopped_features_take_no_room() {
         let running = [Media, Timer, Output];
         assert_eq!(
-            shown(&[Cpu, Gpu, Memory, Media, Timer], &[], &running),
+            shown(
+                Place::Island,
+                &[Cpu, Gpu, Memory, Media, Timer],
+                &[],
+                &running
+            ),
             [(Media, Half), (Timer, Half)]
         );
-        assert!(shown(&[Cpu], &[], &[]).is_empty());
+        assert!(shown(Place::Island, &[Cpu], &[], &[]).is_empty());
         assert_eq!(addable(&[Media], &running), [Timer, Output]);
         assert!(addable(&[], &[]).is_empty(), "nothing runs: no menu, no +");
         assert_eq!(addable(&[], &ALL), ALL, "every widget when none is added");
@@ -633,24 +733,28 @@ mod tests {
 
     #[test]
     fn the_plus_stays_while_a_half_widget_still_fits() {
-        assert!(has_room(&[]));
-        assert!(has_room(&[(Cpu, Half)]));
-        assert!(has_room(&[(Cpu, Full)]));
-        assert!(has_room(&[(Cpu, Half), (Gpu, Half)]), "a second row");
-        assert!(has_room(&[(Cpu, Half), (Gpu, Half), (Memory, Half)]));
-        assert!(!has_room(&[
-            (Cpu, Half),
-            (Gpu, Half),
-            (Memory, Half),
-            (Media, Half)
-        ]));
-        assert!(!has_room(&[(Cpu, Full), (Gpu, Full)]));
+        assert!(has_room(Place::Island, &[]));
+        assert!(has_room(Place::Island, &[(Cpu, Half)]));
+        assert!(has_room(Place::Island, &[(Cpu, Full)]));
         assert!(
-            !has_room(&[(Cpu, Half), (Gpu, Full)]),
+            has_room(Place::Island, &[(Cpu, Half), (Gpu, Half)]),
+            "a second row"
+        );
+        assert!(has_room(
+            Place::Island,
+            &[(Cpu, Half), (Gpu, Half), (Memory, Half)]
+        ));
+        assert!(!has_room(
+            Place::Island,
+            &[(Cpu, Half), (Gpu, Half), (Memory, Half), (Media, Half)]
+        ));
+        assert!(!has_room(Place::Island, &[(Cpu, Full), (Gpu, Full)]));
+        assert!(
+            !has_room(Place::Island, &[(Cpu, Half), (Gpu, Full)]),
             "the third row is refused"
         );
         assert!(
-            has_room(&[(Cpu, Full), (Gpu, Half)]),
+            has_room(Place::Island, &[(Cpu, Full), (Gpu, Half)]),
             "beside the lone half"
         );
     }
@@ -659,32 +763,125 @@ mod tests {
     fn a_width_change_that_would_push_a_widget_out_is_refused() {
         let pair_and_full = [(Cpu, Half), (Gpu, Half), (Memory, Full)];
         assert!(
-            !can_toggle(&pair_and_full, 0),
+            !can_toggle(Place::Island, &pair_and_full, 0),
             "the pair would break into two rows"
         );
-        assert!(can_toggle(&pair_and_full, 2), "full to half always fits");
-        assert!(can_toggle(&[(Cpu, Half)], 0));
-        assert!(can_toggle(&[(Cpu, Half), (Gpu, Half)], 1));
-        assert!(can_toggle(&[(Cpu, Full), (Gpu, Full)], 1));
-        assert!(!can_toggle(&[(Cpu, Half)], 1), "no such widget");
-        assert!(!can_toggle(&[], 0));
+        assert!(
+            can_toggle(Place::Island, &pair_and_full, 2),
+            "full to half always fits"
+        );
+        assert!(can_toggle(Place::Island, &[(Cpu, Half)], 0));
+        assert!(can_toggle(Place::Island, &[(Cpu, Half), (Gpu, Half)], 1));
+        assert!(can_toggle(Place::Island, &[(Cpu, Full), (Gpu, Full)], 1));
+        assert!(
+            !can_toggle(Place::Island, &[(Cpu, Half)], 1),
+            "no such widget"
+        );
+        assert!(!can_toggle(Place::Island, &[], 0));
     }
 
     #[test]
     fn a_drag_that_would_push_a_widget_out_is_refused() {
         let shown = [(Cpu, Half), (Gpu, Half), (Memory, Full)];
-        assert!(order_fits(&shown, &[Gpu, Cpu, Memory]));
-        assert!(order_fits(&shown, &[Memory, Cpu, Gpu]));
+        assert!(order_fits(Place::Island, &shown, &[Gpu, Cpu, Memory]));
+        assert!(order_fits(Place::Island, &shown, &[Memory, Cpu, Gpu]));
         assert!(
-            !order_fits(&shown, &[Cpu, Memory, Gpu]),
+            !order_fits(Place::Island, &shown, &[Cpu, Memory, Gpu]),
             "the full one between the halves needs three rows"
         );
-        assert!(order_fits(&[], &[]));
+        assert!(order_fits(Place::Island, &[], &[]));
         assert_eq!(
             merge_subset(&[Cpu, Timer, Gpu], &[Gpu, Cpu]),
             [Gpu, Timer, Cpu],
             "a hidden widget keeps its place"
         );
+    }
+
+    #[test]
+    fn home_defaults_to_the_monitor_cards_only_when_its_key_is_absent() {
+        assert_eq!(Place::Home.list(None), [Cpu, Gpu, Memory]);
+        assert!(
+            Place::Home.list(Some(&[])).is_empty(),
+            "an empty list stays empty"
+        );
+        assert!(
+            Place::Island.list(None).is_empty(),
+            "the island has no default"
+        );
+        assert_eq!(
+            Place::Home.list(Some(&list(&["timer", "nope", "TIMER", "gpu"]))),
+            [Timer, Gpu],
+            "unknown and repeated ids are skipped as on the island"
+        );
+        assert!(
+            Place::Home.list(Some(&list(&["nope"]))).is_empty(),
+            "only unknown ids: empty, not the default"
+        );
+        assert!(
+            shown(Place::Home, &Place::Home.list(None), &[], &[Media, Timer]).is_empty(),
+            "the default cards wait while the monitor is off"
+        );
+        assert_eq!(
+            shown(Place::Home, &Place::Home.list(None), &[Gpu], &ALL),
+            [(Cpu, Half), (Gpu, Full), (Memory, Half)]
+        );
+    }
+
+    #[test]
+    fn home_shows_every_row_and_never_refuses_room() {
+        let every = shown(Place::Home, &ALL, &[], &ALL);
+        assert_eq!(every.len(), 6, "three rows of halves");
+        assert_eq!(row_count(&spans_of(&every)), 3);
+        let all_full = shown(Place::Home, &ALL, &ALL, &ALL);
+        assert_eq!(all_full.len(), 6);
+        assert!(all_full.iter().all(|(_, span)| *span == Full));
+        assert!(has_room(Place::Home, &all_full), "a seventh row is fine");
+        assert!(
+            can_toggle(Place::Home, &every, 0),
+            "breaking a pair is fine"
+        );
+        assert!(order_fits(Place::Home, &every, &[Cpu, Media, Gpu]));
+        assert!(fits(Place::Home, &[Full; 40]));
+        assert!(!can_toggle(Place::Home, &every, 6), "no such widget");
+    }
+
+    #[test]
+    fn the_island_still_refuses_a_third_row_where_home_takes_it() {
+        let two_rows = [(Cpu, Half), (Gpu, Full)];
+        assert!(!has_room(Place::Island, &two_rows));
+        assert!(has_room(Place::Home, &two_rows));
+        assert!(fits(Place::Island, &[Full, Full]));
+        assert!(!fits(Place::Island, &[Full, Full, Half]));
+        assert!(fits(Place::Home, &[Full, Full, Half]));
+        assert_eq!(
+            shown(Place::Island, &[Cpu, Gpu, Memory], &[Cpu, Gpu], &ALL).len(),
+            2
+        );
+        assert_eq!(
+            shown(Place::Home, &[Cpu, Gpu, Memory], &[Cpu, Gpu], &ALL).len(),
+            3
+        );
+    }
+
+    #[test]
+    fn each_place_has_its_own_keys() {
+        assert_eq!(
+            (
+                Place::Island.section(),
+                Place::Island.list_key(),
+                Place::Island.wide_key()
+            ),
+            ("island", "widgets", "wide_widgets")
+        );
+        assert_eq!(
+            (
+                Place::Home.section(),
+                Place::Home.list_key(),
+                Place::Home.wide_key()
+            ),
+            ("window", "home_widgets", "home_wide_widgets")
+        );
+        assert_ne!(Place::Island.sortable_id(), Place::Home.sortable_id());
     }
 
     #[test]
