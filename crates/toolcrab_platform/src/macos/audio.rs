@@ -22,7 +22,8 @@ use objc2_core_audio::{
     kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
     kAudioHardwarePropertyDevices, kAudioHardwarePropertyProcessObjectList,
     kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+    kAudioProcessPropertyBundleID, kAudioProcessPropertyDevices, kAudioProcessPropertyIsRunning,
     kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
 };
 use objc2_core_foundation::{CFRetained, CFString};
@@ -111,11 +112,18 @@ fn watch_loop(
 ) {
     // The listeners get a pointer to this sender; it lives until they are all removed below.
     let client = Box::into_raw(Box::new(sender)).cast::<c_void>();
-    add_listener(SYSTEM, kAudioHardwarePropertyProcessObjectList, client);
-    add_listener(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, client);
-    add_listener(SYSTEM, kAudioHardwarePropertyDefaultInputDevice, client);
-    add_listener(SYSTEM, kAudioHardwarePropertyDevices, client);
+    for selector in SYSTEM_PROPERTIES {
+        add_listener(SYSTEM, address(selector), client);
+    }
     let mut watched: HashSet<AudioObjectID> = HashSet::new();
+    let mut listen_process =
+        |object: AudioObjectID, address: AudioObjectPropertyAddress, on: bool| {
+            if on {
+                add_listener(object, address, client);
+            } else {
+                remove_listener(object, address, client);
+            }
+        };
     // The output device whose mute we listen to; it follows the default device.
     let mut mute_device: Option<AudioObjectID> = None;
     let mut mic_device: Option<AudioObjectID> = None;
@@ -128,7 +136,7 @@ fn watch_loop(
         let input = default_input();
         follow_mute(&mut mic_device, input, super::mute::Side::Input, client);
         let update = read_process_objects().and_then(|objects| {
-            sync_process_listeners(&mut watched, &objects, client);
+            sync_process_listeners(&mut watched, &objects, &mut listen_process);
             Ok(AudioSnapshot {
                 processes: read_processes(&objects)?,
                 default_output: output.map(|(_, uid)| uid),
@@ -150,13 +158,10 @@ fn watch_loop(
             break;
         }
     }
-    remove_listener(SYSTEM, kAudioHardwarePropertyProcessObjectList, client);
-    remove_listener(SYSTEM, kAudioHardwarePropertyDefaultOutputDevice, client);
-    remove_listener(SYSTEM, kAudioHardwarePropertyDefaultInputDevice, client);
-    remove_listener(SYSTEM, kAudioHardwarePropertyDevices, client);
-    for object in watched {
-        remove_listener(object, kAudioProcessPropertyIsRunningOutput, client);
+    for selector in SYSTEM_PROPERTIES {
+        remove_listener(SYSTEM, address(selector), client);
     }
+    sync_process_listeners(&mut watched, &[], &mut listen_process);
     follow_mute(&mut mute_device, None, super::mute::Side::Output, client);
     follow_mute(&mut mic_device, None, super::mute::Side::Input, client);
     follow_volume(&mut volume_device, None, client);
@@ -164,18 +169,45 @@ fn watch_loop(
     drop(unsafe { Box::from_raw(client.cast::<mpsc::Sender<()>>()) });
 }
 
-/// Listens for playing-state changes of new process objects and stops listening to gone ones.
+/// The system object's properties the watcher listens to.
+const SYSTEM_PROPERTIES: [AudioObjectPropertySelector; 4] = [
+    kAudioHardwarePropertyProcessObjectList,
+    kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyDefaultInputDevice,
+    kAudioHardwarePropertyDevices,
+];
+
+/// The process properties whose change means the process started or stopped playing. The HAL
+/// never notifies `IsRunningOutput` itself (measured on macOS 27); `IsRunning` and the output
+/// device list change with it, and the latter covers a process whose input already runs.
+fn process_properties() -> [AudioObjectPropertyAddress; 3] {
+    [
+        address(kAudioProcessPropertyIsRunningOutput),
+        address(kAudioProcessPropertyIsRunning),
+        AudioObjectPropertyAddress {
+            mScope: kAudioObjectPropertyScopeOutput,
+            ..address(kAudioProcessPropertyDevices)
+        },
+    ]
+}
+
+/// Listens (`listen(object, address, true)`) for playing-state changes of new process objects
+/// and stops listening (`false`) to gone ones. An empty `objects` removes every listener.
 fn sync_process_listeners(
     watched: &mut HashSet<AudioObjectID>,
     objects: &[AudioObjectID],
-    client: *mut c_void,
+    listen: &mut impl FnMut(AudioObjectID, AudioObjectPropertyAddress, bool),
 ) {
     let current: HashSet<AudioObjectID> = objects.iter().copied().collect();
     for gone in watched.difference(&current) {
-        remove_listener(*gone, kAudioProcessPropertyIsRunningOutput, client);
+        for property in process_properties() {
+            listen(*gone, property, false);
+        }
     }
     for new in current.difference(watched) {
-        add_listener(*new, kAudioProcessPropertyIsRunningOutput, client);
+        for property in process_properties() {
+            listen(*new, property, true);
+        }
     }
     *watched = current;
 }
@@ -201,8 +233,7 @@ pub(crate) fn address(selector: AudioObjectPropertySelector) -> AudioObjectPrope
     }
 }
 
-fn add_listener(object: AudioObjectID, selector: AudioObjectPropertySelector, client: *mut c_void) {
-    let address = address(selector);
+fn add_listener(object: AudioObjectID, address: AudioObjectPropertyAddress, client: *mut c_void) {
     // SAFETY: the address is valid for the call; `client` outlives the listener (see `watch_loop`).
     unsafe {
         AudioObjectAddPropertyListener(
@@ -216,10 +247,9 @@ fn add_listener(object: AudioObjectID, selector: AudioObjectPropertySelector, cl
 
 fn remove_listener(
     object: AudioObjectID,
-    selector: AudioObjectPropertySelector,
+    address: AudioObjectPropertyAddress,
     client: *mut c_void,
 ) {
-    let address = address(selector);
     // SAFETY: same arguments as when the listener was added; a gone object just returns an error.
     unsafe {
         AudioObjectRemovePropertyListener(
@@ -414,4 +444,117 @@ fn read_processes(objects: &[AudioObjectID]) -> Result<Vec<AudioProcess>> {
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_core_audio::kAudioObjectPropertyScopeInput;
+
+    use super::*;
+
+    /// The process listeners as the HAL keeps them, and what it notifies.
+    #[derive(Default)]
+    struct FakeHal {
+        listeners: Vec<(AudioObjectID, AudioObjectPropertyAddress)>,
+        watched: HashSet<AudioObjectID>,
+    }
+
+    impl FakeHal {
+        /// One watcher pass over the process list `objects`.
+        fn sync(&mut self, objects: &[AudioObjectID]) {
+            let listeners = &mut self.listeners;
+            sync_process_listeners(&mut self.watched, objects, &mut |object, address, on| {
+                if on {
+                    listeners.push((object, address));
+                } else {
+                    listeners.retain(|listener| *listener != (object, address));
+                }
+            });
+        }
+
+        /// Whether `object` starting or stopping output reaches a listener. What macOS 27 sends
+        /// then, measured with a probe: `IsRunning` and the device lists, never `IsRunningOutput`.
+        fn wakes_on_play(&self, object: AudioObjectID) -> bool {
+            let devices = address(kAudioProcessPropertyDevices);
+            let sent = [
+                address(kAudioProcessPropertyIsRunning),
+                AudioObjectPropertyAddress {
+                    mScope: kAudioObjectPropertyScopeOutput,
+                    ..devices
+                },
+                AudioObjectPropertyAddress {
+                    mScope: kAudioObjectPropertyScopeInput,
+                    ..devices
+                },
+            ];
+            self.listeners
+                .iter()
+                .any(|(listened, address)| *listened == object && sent.contains(address))
+        }
+
+        fn count(&self, object: AudioObjectID) -> usize {
+            self.listeners.iter().filter(|(o, _)| *o == object).count()
+        }
+    }
+
+    #[test]
+    fn a_process_known_at_start_that_plays_later_wakes_the_watcher() {
+        let mut hal = FakeHal::default();
+        hal.sync(&[10, 11]);
+        assert!(hal.wakes_on_play(10));
+        assert!(hal.wakes_on_play(11));
+    }
+
+    #[test]
+    fn a_process_that_appears_after_start_wakes_the_watcher() {
+        let mut hal = FakeHal::default();
+        hal.sync(&[10]);
+        assert!(!hal.wakes_on_play(12), "not there yet");
+        hal.sync(&[10, 12]);
+        assert!(hal.wakes_on_play(12));
+        assert_eq!(hal.count(10), process_properties().len(), "not added twice");
+    }
+
+    #[test]
+    fn start_stop_start_keeps_waking_the_watcher() {
+        let mut hal = FakeHal::default();
+        // The watcher passes over the same list after each start and stop.
+        for _ in 0..3 {
+            hal.sync(&[10]);
+            assert!(hal.wakes_on_play(10));
+            assert_eq!(hal.count(10), process_properties().len());
+        }
+    }
+
+    #[test]
+    fn a_list_change_while_one_plays_keeps_its_listeners() {
+        let mut hal = FakeHal::default();
+        hal.sync(&[10, 11, 12]);
+        hal.sync(&[10, 12, 13]);
+        assert!(hal.wakes_on_play(10), "plays on and stops later");
+        assert!(hal.wakes_on_play(13));
+        assert_eq!(hal.count(11), 0, "gone, so not listened to");
+        hal.sync(&[12]);
+        assert_eq!(hal.listeners.len(), process_properties().len());
+    }
+
+    #[test]
+    fn two_helpers_of_one_app_are_listened_to_separately() {
+        let mut hal = FakeHal::default();
+        hal.sync(&[20, 21]);
+        assert!(hal.wakes_on_play(20) && hal.wakes_on_play(21));
+        hal.sync(&[21]);
+        assert!(hal.wakes_on_play(21), "the other helper stays watched");
+    }
+
+    #[test]
+    fn an_empty_list_removes_every_listener() {
+        let mut hal = FakeHal::default();
+        hal.sync(&[]);
+        assert!(hal.listeners.is_empty());
+        hal.sync(&[10, 11]);
+        hal.sync(&[]);
+        assert!(hal.listeners.is_empty(), "as when the watcher stops");
+        assert!(hal.watched.is_empty());
+    }
 }
