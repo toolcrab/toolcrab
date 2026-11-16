@@ -1,0 +1,398 @@
+//! Countdown timers: several at once, kept on wall-clock time across sleep and restarts,
+//! shown on the closed island and signalled with a notice and a sound. Stored under
+//! `<app data>/timer/`. `service` holds the logic and must not import gpui; `ui` holds the
+//! section and the quick-strip item.
+
+pub mod service;
+pub mod ui;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow, bail};
+use serde_json::{Value, json};
+use toolcrab_core::notice::Notifier;
+use toolcrab_core::{Command, CommandSpec, Feature};
+
+use service::duration::{clean_label, parse_duration};
+use service::store::Store;
+use service::{Shared, SystemClock, SystemSounder, Waiter};
+
+pub const ID: &str = "timer";
+pub const START: &str = "timer.start";
+pub const LIST: &str = "timer.list";
+pub const PAUSE: &str = "timer.pause";
+pub const RESUME: &str = "timer.resume";
+pub const ADD: &str = "timer.add";
+pub const CANCEL: &str = "timer.cancel";
+pub const DISMISS: &str = "timer.dismiss";
+pub const RESTART: &str = "timer.restart";
+
+pub const DEFAULT_PRESETS: [i64; 5] = [5, 10, 15, 25, 45];
+pub const MAX_PRESETS: usize = 8;
+
+/// The `[timer]` section of the config.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct TimerSettings {
+    /// Play a system sound when a timer ends.
+    pub sound: bool,
+    /// The quick-strip button starts a timer this long (minutes).
+    pub default_minutes: i64,
+    /// The preset buttons, in minutes.
+    pub presets: Vec<i64>,
+}
+
+impl Default for TimerSettings {
+    fn default() -> Self {
+        Self {
+            sound: true,
+            default_minutes: 25,
+            presets: DEFAULT_PRESETS.to_vec(),
+        }
+    }
+}
+
+impl TimerSettings {
+    /// The presets within 1–1440 minutes, each once, at most `MAX_PRESETS`; the default
+    /// presets when none is left.
+    pub fn presets(&self) -> Vec<u64> {
+        let mut presets: Vec<u64> = Vec::new();
+        for minutes in &self.presets {
+            if (1..=1440).contains(minutes) && !presets.contains(&(*minutes as u64)) {
+                presets.push(*minutes as u64);
+            }
+        }
+        presets.truncate(MAX_PRESETS);
+        if presets.is_empty() {
+            DEFAULT_PRESETS
+                .iter()
+                .map(|minutes| *minutes as u64)
+                .collect()
+        } else {
+            presets
+        }
+    }
+
+    /// The default duration, kept within 1–1440 minutes.
+    pub fn default_duration(&self) -> Duration {
+        Duration::from_secs(self.default_minutes.clamp(1, 1440) as u64 * 60)
+    }
+}
+
+pub struct TimerFeature {
+    shared: Arc<Shared>,
+    waiter: Option<Waiter>,
+    #[cfg(test)]
+    dir: Option<std::path::PathBuf>,
+}
+
+impl Default for TimerFeature {
+    fn default() -> Self {
+        Self {
+            shared: Arc::new(Shared::new(Box::new(SystemClock), Box::new(SystemSounder))),
+            waiter: None,
+            #[cfg(test)]
+            dir: None,
+        }
+    }
+}
+
+impl TimerFeature {
+    pub fn with_notifier(self, notifier: Notifier) -> Self {
+        self.shared.set_notifier(notifier);
+        self
+    }
+
+    pub fn timer_handle(&self) -> TimerHandle {
+        TimerHandle {
+            shared: self.shared.clone(),
+        }
+    }
+}
+
+/// Cheap-to-clone access for the UI.
+#[derive(Clone)]
+pub struct TimerHandle {
+    shared: Arc<Shared>,
+}
+
+impl TimerHandle {
+    pub fn shared(&self) -> &Shared {
+        &self.shared
+    }
+
+    pub fn apply(&self, settings: &TimerSettings) {
+        self.shared.set_sound(settings.sound);
+    }
+
+    pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
+        self.shared.set_on_change(Arc::new(callback));
+    }
+}
+
+fn id_spec(name: &str, description: &str) -> CommandSpec {
+    CommandSpec {
+        name: name.into(),
+        description: description.into(),
+        params: json!({
+            "type": "object",
+            "properties": { "id": { "type": "integer", "minimum": 1, "description": "The timer's number (see timer.list)." } },
+            "required": ["id"],
+            "x-positional": ["id"],
+        }),
+    }
+}
+
+fn specs() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec {
+            name: START.into(),
+            description:
+                "Start a timer: `25` (minutes), `90s`, `10m`, `1h20m`, `1:30`; 1 s to 24 h.".into(),
+            params: json!({
+                "type": "object",
+                "properties": {
+                    "duration": { "type": "string", "description": "How long, such as 25, 10m or 1:30." },
+                    "label": { "type": "string", "description": "A short name (at most 60 characters)." },
+                },
+                "required": ["duration"],
+                "x-positional": ["duration", "label"],
+            }),
+        },
+        CommandSpec::without_params(LIST, "The timers: done first, then by nearest end."),
+        id_spec(PAUSE, "Pause a running timer."),
+        id_spec(RESUME, "Resume a paused timer."),
+        CommandSpec {
+            name: ADD.into(),
+            description: "Add time to a timer (`-1m` takes time away; at least 1 s stays).".into(),
+            params: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer", "minimum": 1, "description": "The timer's number." },
+                    "duration": { "type": "string", "description": "How much, such as 5m or -30s." },
+                },
+                "required": ["id", "duration"],
+                "x-positional": ["id", "duration"],
+            }),
+        },
+        id_spec(RESTART, "Run a timer again from its full time."),
+        id_spec(CANCEL, "Stop and remove a timer."),
+        id_spec(DISMISS, "Remove a done timer."),
+    ]
+}
+
+/// One timer as the commands show it.
+fn describe(timer: &service::timers::Timer, now: std::time::SystemTime) -> Value {
+    let state = match timer.state {
+        service::timers::State::Running { .. } => "running",
+        service::timers::State::Paused { .. } => "paused",
+        service::timers::State::Done { .. } => "done",
+    };
+    json!({
+        "id": timer.id,
+        "label": timer.label,
+        "state": state,
+        "remaining": ui::logic::remaining_text(timer, now),
+        "remaining_seconds": timer.remaining(now).as_secs_f64().ceil() as u64,
+        "total_seconds": timer.total().as_secs(),
+    })
+}
+
+/// A signed duration: `5m`, `-30s`.
+fn signed_millis(text: &str) -> Result<i64> {
+    let text = text.trim();
+    let (sign, rest) = match text.strip_prefix('-') {
+        Some(rest) => (-1, rest),
+        None => (1, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let duration = parse_duration(rest).map_err(|error| anyhow!(error))?;
+    Ok(sign * duration.as_millis() as i64)
+}
+
+impl Feature for TimerFeature {
+    fn id(&self) -> &'static str {
+        ID
+    }
+
+    fn name(&self) -> &'static str {
+        "Timer"
+    }
+
+    fn description(&self) -> &'static str {
+        "Countdown timers on the island, with a notice and a sound at the end."
+    }
+
+    fn start(&mut self) -> Result<()> {
+        #[cfg(test)]
+        let dir = self.dir.clone().expect("tests give a directory");
+        #[cfg(not(test))]
+        let dir = toolcrab_platform::app_data_dir()?.join("timer");
+        self.waiter = Some(Waiter::start(self.shared.clone(), Store::new(dir))?);
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.waiter = None;
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        specs()
+    }
+
+    fn handle(&mut self, command: Command) -> Result<Value> {
+        if self.waiter.is_none() {
+            bail!("the timer is not running");
+        }
+        let args = &command.args;
+        let shared = &self.shared;
+        let id = args["id"].as_u64().unwrap_or_default() as u32;
+        let changed = |result: Result<(), String>| -> Result<Value> {
+            result.map_err(|error| anyhow!(error))?;
+            let now = shared.now();
+            let timers = shared.timers();
+            let timer = timers.iter().find(|timer| timer.id == id);
+            Ok(timer.map_or(json!({ "id": id, "removed": true }), |timer| {
+                describe(timer, now)
+            }))
+        };
+        match command.name.as_str() {
+            START => {
+                let duration = parse_duration(args["duration"].as_str().unwrap_or_default())
+                    .map_err(|error| anyhow!(error))?;
+                let label = args["label"].as_str().and_then(clean_label);
+                let id = shared
+                    .change(|timers, now| timers.start(duration, label, now))
+                    .map_err(|error| anyhow!(error))?;
+                let now = shared.now();
+                let timers = shared.timers();
+                Ok(describe(
+                    timers
+                        .iter()
+                        .find(|timer| timer.id == id)
+                        .expect("just started"),
+                    now,
+                ))
+            }
+            LIST => {
+                let now = shared.now();
+                let timers = shared.timers();
+                Ok(json!({
+                    "timers": timers.iter().map(|timer| describe(timer, now)).collect::<Vec<_>>(),
+                    "text": ui::logic::table(&timers, now),
+                }))
+            }
+            PAUSE => changed(shared.change(|timers, now| timers.pause(id, now))),
+            RESUME => changed(shared.change(|timers, now| timers.resume(id, now))),
+            RESTART => changed(shared.change(|timers, now| timers.restart(id, now))),
+            ADD => {
+                let delta = signed_millis(args["duration"].as_str().unwrap_or_default())?;
+                changed(shared.change(|timers, now| timers.add(id, delta, now)))
+            }
+            CANCEL => changed(shared.change(|timers, _| timers.cancel(id))),
+            DISMISS => changed(shared.change(|timers, _| timers.dismiss(id))),
+            other => bail!("unknown command `{other}`"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use toolcrab_core::Registry;
+    use toolcrab_core::testing::TempDir;
+
+    fn registry(dir: &TempDir) -> (Registry, service::tests::Rig) {
+        let rig = service::tests::rig();
+        let feature = TimerFeature {
+            shared: rig.shared.clone(),
+            waiter: None,
+            dir: Some(dir.path().to_path_buf()),
+        };
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        assert!(registry.sync(&|_| true).is_empty());
+        (registry, rig)
+    }
+
+    fn run(
+        registry: &mut Registry,
+        name: &str,
+        args: Value,
+    ) -> Result<Value, toolcrab_core::CommandError> {
+        registry.dispatch(Command::new(name, args))
+    }
+
+    #[test]
+    fn commands_start_list_pause_add_and_remove() {
+        let dir = TempDir::new("timer-commands");
+        let (mut registry, rig) = registry(&dir);
+        let started = run(
+            &mut registry,
+            START,
+            json!({ "duration": "25", "label": " tea " }),
+        )
+        .unwrap();
+        assert_eq!(started["id"], 1);
+        assert_eq!(
+            (started["label"].as_str(), started["remaining"].as_str()),
+            (Some("tea"), Some("25:00"))
+        );
+        assert!(run(&mut registry, START, json!({ "duration": "0" })).is_err());
+        run(&mut registry, PAUSE, json!({ "id": 1 })).unwrap();
+        let added = run(&mut registry, ADD, json!({ "id": 1, "duration": "-24m" })).unwrap();
+        assert_eq!(
+            (added["state"].as_str(), added["remaining"].as_str()),
+            (Some("paused"), Some("1:00"))
+        );
+        assert!(run(&mut registry, ADD, json!({ "id": 1, "duration": "x" })).is_err());
+        run(&mut registry, RESUME, json!({ "id": 1 })).unwrap();
+        let list = run(&mut registry, LIST, json!({})).unwrap();
+        assert_eq!(list["timers"][0]["state"], "running");
+        assert!(list["text"].as_str().unwrap().contains("tea"));
+        assert!(
+            run(&mut registry, DISMISS, json!({ "id": 1 })).is_err(),
+            "not done"
+        );
+        assert_eq!(
+            run(&mut registry, CANCEL, json!({ "id": 1 })).unwrap(),
+            json!({ "id": 1, "removed": true })
+        );
+        assert!(
+            run(&mut registry, CANCEL, json!({ "id": 1 })).is_err(),
+            "unknown now"
+        );
+        assert!(rig.notices.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn presets_and_the_default_are_kept_in_range() {
+        let settings = TimerSettings {
+            presets: vec![0, 5, 5, 1441, 1440, 1, 2, 3, 4, 6, 7, 8],
+            default_minutes: 0,
+            ..TimerSettings::default()
+        };
+        assert_eq!(
+            settings.presets(),
+            [5, 1440, 1, 2, 3, 4, 6, 7],
+            "range, duplicates, at most 8"
+        );
+        assert_eq!(settings.default_duration(), Duration::from_secs(60));
+        let none = TimerSettings {
+            presets: vec![-1, 0],
+            default_minutes: 99_999,
+            ..TimerSettings::default()
+        };
+        assert_eq!(none.presets(), [5, 10, 15, 25, 45]);
+        assert_eq!(none.default_duration(), Duration::from_secs(1440 * 60));
+        assert_eq!(TimerSettings::default().presets(), [5, 10, 15, 25, 45]);
+    }
+
+    #[test]
+    fn signed_durations() {
+        assert_eq!(signed_millis("5m").unwrap(), 300_000);
+        assert_eq!(signed_millis("+30s").unwrap(), 30_000);
+        assert_eq!(signed_millis("-1:30").unwrap(), -90_000);
+        assert!(signed_millis("--5m").is_err() && signed_millis("").is_err());
+    }
+}

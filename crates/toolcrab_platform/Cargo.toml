@@ -78,6 +78,7 @@ objc2-app-kit = { workspace = true, features = [
     "libc",
     "NSResponder",
     "NSScreen",
+    "NSSound",
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",

@@ -1,0 +1,506 @@
+//! The timer section (popover and island) and its quick-strip button (gpui + gpui-component).
+//! Every change goes through a command; the views redraw once a second only while drawn and a
+//! timer runs. The model keeps the island activity's time current while a timer runs.
+
+pub mod logic;
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use futures::StreamExt;
+use gpui::prelude::*;
+use gpui::{
+    AnyView, App, Context, Entity, SharedString, Subscription, Task, Window, div, px, relative,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use serde_json::json;
+use toolcrab_core::Command;
+use toolcrab_ui::{Lucide, QuickItem, Section, icon_button, tokens};
+
+use crate::service::duration::parse_start;
+use crate::service::timers::{State, Timer};
+use crate::{TimerHandle, TimerSettings};
+use logic::*;
+
+/// Runs a command in the app; true when it succeeded. The app reports errors itself.
+pub type Dispatch = Rc<dyn Fn(Command, &mut App) -> bool>;
+
+pub const QUICK_ID: &str = "timer";
+const TICK: Duration = Duration::from_secs(1);
+
+/// The timers as a GPUI entity, redrawn on every change.
+pub struct TimerModel {
+    handle: TimerHandle,
+    settings: TimerSettings,
+    /// Updates the island activity once a second while a timer runs.
+    ticker: Option<Task<()>>,
+}
+
+impl TimerModel {
+    /// Creates the model and starts listening for changes. Create it once per app.
+    pub fn new(handle: TimerHandle, cx: &mut App) -> Entity<Self> {
+        let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
+        handle.on_change(move || {
+            let _ = sender.unbounded_send(());
+        });
+        let model = cx.new(|_| Self {
+            handle,
+            settings: TimerSettings::default(),
+            ticker: None,
+        });
+        let weak = model.downgrade();
+        cx.spawn(async move |cx| {
+            while changes.next().await.is_some() {
+                let alive = weak.update(cx, |model, cx| {
+                    model.keep_activity(cx);
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        model
+    }
+
+    pub fn handle(&self) -> &TimerHandle {
+        &self.handle
+    }
+
+    pub fn settings(&self) -> &TimerSettings {
+        &self.settings
+    }
+
+    /// `[timer]` (the app sets it at start and after a change).
+    pub fn set_settings(&mut self, settings: TimerSettings, cx: &mut Context<Self>) {
+        self.handle.apply(&settings);
+        self.settings = settings;
+        cx.notify();
+    }
+
+    /// Starts the once-a-second activity update unless it runs; it ends with the last
+    /// running timer.
+    fn keep_activity(&mut self, cx: &mut Context<Self>) {
+        if self.ticker.is_some() || !self.handle.shared().show_activity() {
+            return;
+        }
+        let handle = self.handle.clone();
+        self.ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if !handle.shared().show_activity() {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |model, _| model.ticker = None);
+        }));
+    }
+
+    /// The section's height before its view exists.
+    pub fn wanted_height(&self) -> f32 {
+        section_height(self.handle.shared().timers().len(), false)
+    }
+}
+
+fn command(name: &str, args: serde_json::Value) -> Command {
+    Command::new(name, args)
+}
+
+/// Redraws the view in a second while a timer runs and the view is drawn.
+fn tick_while_running<V: 'static>(running: bool, cx: &mut Context<V>) -> Option<Task<()>> {
+    running.then(|| {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TICK).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+    })
+}
+
+pub fn section(
+    model: Entity<TimerModel>,
+    dispatch: Dispatch,
+    window: &mut Window,
+    cx: &mut App,
+) -> Section {
+    let view = cx.new(|cx| TimerSection::new(model, dispatch, window, cx));
+    let height_view = view.clone();
+    let focus_view = view.clone();
+    Section {
+        id: crate::ID,
+        title: "Timer",
+        icon: Lucide::Timer.into(),
+        view: AnyView::from(view),
+        height: Rc::new(move |cx| {
+            let view = height_view.read(cx);
+            section_height(
+                view.model.read(cx).handle.shared().timers().len(),
+                view.hint.is_some(),
+            )
+        }),
+        focus: Rc::new(move |window, cx| {
+            let input = focus_view.read(cx).input.clone();
+            input.update(cx, |state, cx| state.focus(window, cx));
+        }),
+        preferred_width: None,
+    }
+}
+
+pub struct TimerSection {
+    model: Entity<TimerModel>,
+    dispatch: Dispatch,
+    input: Entity<InputState>,
+    /// Why the typed time was refused.
+    hint: Option<String>,
+    _tick: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl TimerSection {
+    fn new(
+        model: Entity<TimerModel>,
+        dispatch: Dispatch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(INPUT_PLACEHOLDER));
+        let subscriptions = vec![
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => this.start_typed(cx),
+                InputEvent::Change if this.hint.take().is_some() => cx.notify(),
+                _ => {}
+            }),
+        ];
+        Self {
+            model,
+            dispatch,
+            input,
+            hint: None,
+            _tick: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn start(&self, duration: Duration, label: Option<String>, cx: &mut App) {
+        let mut args = json!({ "duration": format!("{}s", duration.as_secs()) });
+        if let Some(label) = label {
+            args["label"] = json!(label);
+        }
+        (self.dispatch)(command(crate::START, args), cx);
+    }
+
+    fn start_typed(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        match parse_start(&text) {
+            Ok((duration, label)) => {
+                self.hint = None;
+                self.start(duration, label, cx);
+            }
+            Err(error) => self.hint = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn render_row(&self, timer: &Timer, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let now = self.model.read(cx).handle.shared().now();
+        let id = timer.id;
+        let button = |name: &'static str,
+                      icon: Lucide,
+                      tooltip: &'static str,
+                      action: &'static str,
+                      args: serde_json::Value| {
+            let dispatch = self.dispatch.clone();
+            icon_button(
+                SharedString::from(format!("timer-{name}-{id}")),
+                icon,
+                tooltip,
+            )
+            .tab_stop(true)
+            .on_click(move |_, _, cx| {
+                dispatch(command(action, args.clone()), cx);
+            })
+        };
+        let target = json!({ "id": id });
+        let buttons: Vec<gpui::AnyElement> = match timer.state {
+            State::Running { .. } => vec![
+                button(
+                    "pause",
+                    Lucide::Pause,
+                    "Pause",
+                    crate::PAUSE,
+                    target.clone(),
+                )
+                .into_any_element(),
+                button(
+                    "add",
+                    Lucide::Plus,
+                    "Add 1 minute",
+                    crate::ADD,
+                    json!({ "id": id, "duration": "1m" }),
+                )
+                .into_any_element(),
+                button(
+                    "restart",
+                    Lucide::RotateCcw,
+                    "Restart",
+                    crate::RESTART,
+                    target.clone(),
+                )
+                .into_any_element(),
+                button("cancel", Lucide::X, "Cancel", crate::CANCEL, target.clone())
+                    .into_any_element(),
+            ],
+            State::Paused { .. } => vec![
+                button(
+                    "resume",
+                    Lucide::Play,
+                    "Resume",
+                    crate::RESUME,
+                    target.clone(),
+                )
+                .into_any_element(),
+                button(
+                    "add",
+                    Lucide::Plus,
+                    "Add 1 minute",
+                    crate::ADD,
+                    json!({ "id": id, "duration": "1m" }),
+                )
+                .into_any_element(),
+                button(
+                    "restart",
+                    Lucide::RotateCcw,
+                    "Restart",
+                    crate::RESTART,
+                    target.clone(),
+                )
+                .into_any_element(),
+                button("cancel", Lucide::X, "Cancel", crate::CANCEL, target.clone())
+                    .into_any_element(),
+            ],
+            State::Done { .. } => vec![
+                button(
+                    "restart",
+                    Lucide::RotateCcw,
+                    "Restart",
+                    crate::RESTART,
+                    target.clone(),
+                )
+                .into_any_element(),
+                button(
+                    "dismiss",
+                    Lucide::X,
+                    "Dismiss",
+                    crate::DISMISS,
+                    target.clone(),
+                )
+                .into_any_element(),
+            ],
+        };
+        let done = timer.is_done();
+        let subtitle = done_ago(timer, now).unwrap_or_else(|| {
+            if matches!(timer.state, State::Paused { .. }) {
+                "Paused".into()
+            } else {
+                String::new()
+            }
+        });
+        let fill = progress(timer, now);
+        v_flex()
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .px_2()
+            .justify_center()
+            .gap_1()
+            .rounded(px(tokens::RADIUS_CONTROL))
+            .when(done, |this| this.bg(theme.warning.opacity(0.15)))
+            .child(
+                h_flex()
+                    .gap(px(tokens::GAP))
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(tokens::TEXT_SMALL))
+                                    .truncate()
+                                    .child(title(timer)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(tokens::TEXT_SMALL))
+                                    .text_color(theme.muted_foreground)
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(18.0))
+                            .when(done, |this| this.text_color(theme.warning))
+                            .child(remaining_text(timer, now)),
+                    )
+                    .children(buttons),
+            )
+            .child(
+                div()
+                    .h(px(3.0))
+                    .w_full()
+                    .rounded_full()
+                    .bg(theme.muted)
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(theme.primary)
+                            .w(relative(fill)),
+                    ),
+            )
+    }
+}
+
+impl Render for TimerSection {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        let timers = model.handle.shared().timers();
+        let presets = model.settings.presets();
+        self._tick = tick_while_running(timers.iter().any(Timer::is_running), cx);
+        let theme = cx.theme();
+        let entity = cx.entity();
+        let preset_row = h_flex()
+            .h(px(PRESET_HEIGHT))
+            .gap_1()
+            .children(presets.into_iter().map(|minutes| {
+                let entity = entity.clone();
+                Button::new(SharedString::from(format!("timer-preset-{minutes}")))
+                    .label(format!("{minutes}m"))
+                    .small()
+                    .tab_stop(true)
+                    .tooltip(format!("Start a {minutes} minute timer"))
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |this, cx| {
+                            this.start(Duration::from_secs(minutes * 60), None, cx)
+                        });
+                    })
+            }));
+        let start_entity = cx.entity();
+        let input = v_flex()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(div().flex_1().child(Input::new(&self.input).small()))
+                    .child(
+                        Button::new("timer-start")
+                            .label("Start")
+                            .primary()
+                            .small()
+                            .tab_stop(true)
+                            .on_click(move |_, _, cx| {
+                                start_entity.update(cx, |this, cx| this.start_typed(cx))
+                            }),
+                    ),
+            )
+            .children(self.hint.clone().map(|hint| {
+                div()
+                    .h(px(HINT_HEIGHT))
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(theme.danger)
+                    .child(hint)
+            }));
+        let list = if timers.is_empty() {
+            div()
+                .h(px(tokens::EMPTY_STATE_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(theme.muted_foreground)
+                .child(EMPTY_TEXT)
+                .into_any_element()
+        } else {
+            div()
+                .id("timer-rows")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::ROW_GAP))
+                .overflow_y_scroll()
+                .children(timers.iter().map(|timer| self.render_row(timer, cx)))
+                .into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .gap(px(tokens::GAP))
+            .child(preset_row)
+            .child(input)
+            .child(list)
+    }
+}
+
+/// The quick-strip button: the time left of the nearest timer, or the icon alone.
+pub fn quick_item(model: Entity<TimerModel>, dispatch: Dispatch, cx: &mut App) -> QuickItem {
+    let view = cx.new(|cx| QuickTimer {
+        _model: cx.observe(&model, |_, _, cx| cx.notify()),
+        model,
+        dispatch,
+        _tick: None,
+    });
+    QuickItem {
+        id: QUICK_ID,
+        title: "Timer",
+        view: view.into(),
+        width: quick_width(),
+    }
+}
+
+struct QuickTimer {
+    model: Entity<TimerModel>,
+    dispatch: Dispatch,
+    _tick: Option<Task<()>>,
+    _model: Subscription,
+}
+
+impl Render for QuickTimer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        let shared = model.handle.shared();
+        let timers = shared.timers();
+        let now = shared.now();
+        let default = model.settings.default_duration();
+        self._tick = tick_while_running(timers.iter().any(Timer::is_running), cx);
+        let (text, tooltip) = quick_text(&timers, now, default);
+        let action = quick_action(&timers);
+        let dispatch = self.dispatch.clone();
+        let button = Button::new("quick-timer")
+            .icon(Lucide::Timer)
+            .ghost()
+            .small()
+            .tab_stop(true)
+            .tooltip(format!("{tooltip} ({})", toolcrab_ui::sortable::DRAG_HINT))
+            .when(!text.is_empty(), |this| this.label(text))
+            .on_click(move |_, _, cx| {
+                let command = match action {
+                    QuickAction::Start => command(
+                        crate::START,
+                        json!({ "duration": format!("{}s", default.as_secs()) }),
+                    ),
+                    QuickAction::Pause(id) => command(crate::PAUSE, json!({ "id": id })),
+                    QuickAction::Resume(id) => command(crate::RESUME, json!({ "id": id })),
+                };
+                dispatch(command, cx);
+            });
+        div()
+            .w(px(quick_width()))
+            .h(px(tokens::QUICK_ITEM_HEIGHT))
+            .flex_none()
+            .font_family(cx.theme().mono_font_family.clone())
+            .child(button)
+    }
+}

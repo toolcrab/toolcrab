@@ -332,7 +332,12 @@ gpui_kit_assets::icon_assets!(
         MemoryStick,
         Maximize2,
         Minimize2,
-        GripVertical
+        GripVertical,
+        Timer,
+        Pause,
+        Play,
+        Plus,
+        X
     ]
 );
 
@@ -397,6 +402,11 @@ mod tests {
             Lucide::Maximize2,
             Lucide::Minimize2,
             Lucide::GripVertical,
+            Lucide::Timer,
+            Lucide::Pause,
+            Lucide::Play,
+            Lucide::Plus,
+            Lucide::X,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");

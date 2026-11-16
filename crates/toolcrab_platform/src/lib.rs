@@ -485,6 +485,19 @@ pub fn system_sample() -> Result<SystemSample> {
     anyhow::bail!("the system monitor is not implemented for this OS yet")
 }
 
+/// Plays the system sound `name` (one of /System/Library/Sounds, such as "Glass") once,
+/// at the system volume; false when there is no such sound. Returns at once.
+pub fn play_system_sound(name: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::play_system_sound(name);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = name;
+        false
+    }
+}
+
 /// What the colour loupe gives: the picked colour as sRGB components from 0 to 1, or `None`
 /// when the user cancelled (Esc).
 pub type OnColorPicked = Box<dyn FnOnce(Option<[f64; 3]>)>;

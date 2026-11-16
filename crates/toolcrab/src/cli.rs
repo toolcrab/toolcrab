@@ -275,8 +275,9 @@ fn command_name<'a>(
             Ok((name, &args[2..]))
         }
         _ if switch => Ok((set, &args[1..])),
-        // A feature with a `status` command shows it when no command is named.
+        // A feature with a `status` (or else `list`) command shows it when no command is named.
         _ if known(&format!("{first}.status")) => Ok((format!("{first}.status"), &args[1..])),
+        _ if known(&format!("{first}.list")) => Ok((format!("{first}.list"), &args[1..])),
         _ => Err(format!(
             "missing command after `{first}`; see `toolcrab {first} --help`"
         )),
@@ -1030,12 +1031,17 @@ mod tests {
         assert_eq!(parse_err(&[]), "missing command");
         assert_eq!(parse_err(&["--json"]), "expected a command, got `--json`");
         assert_eq!(
-            parse_err(&["clipboard"]),
-            "missing command after `clipboard`; see `toolcrab clipboard --help`"
+            parse_err(&["nope"]),
+            "missing command after `nope`; see `toolcrab nope --help`"
         );
         assert_eq!(
-            parse_err(&["clipboard", "--json"]),
-            "missing command after `clipboard`; see `toolcrab clipboard --help`"
+            parse_err(&["nope", "--json"]),
+            "missing command after `nope`; see `toolcrab nope --help`"
+        );
+        assert_eq!(
+            parse_ok(&["clipboard"]).command.name,
+            "clipboard.list",
+            "a feature with a list and no status shows its list"
         );
     }
 

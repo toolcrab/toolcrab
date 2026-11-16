@@ -15,6 +15,7 @@ mod settings;
 mod settings_window;
 mod tabs;
 mod theme;
+mod timer;
 
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -84,6 +85,7 @@ struct AppFeatures {
     awake: toolcrab_awake::AwakeHandle,
     color: toolcrab_color::ColorHandle,
     monitor: toolcrab_monitor::MonitorHandle,
+    timer: toolcrab_timer::TimerHandle,
     /// Where the features post closed-island notices and activities.
     notifier: toolcrab_core::notice::Notifier,
 }
@@ -95,7 +97,9 @@ fn all_features() -> AppFeatures {
     let awake = toolcrab_awake::AwakeFeature::default().with_notifier(notifier.clone());
     let color = toolcrab_color::ColorFeature::default().with_notifier(notifier.clone());
     let monitor = toolcrab_monitor::MonitorFeature::default();
+    let timer = toolcrab_timer::TimerFeature::default().with_notifier(notifier.clone());
     AppFeatures {
+        timer: timer.timer_handle(),
         monitor: monitor.monitor_handle(),
         color: color.color_handle(),
         notifier: notifier.clone(),
@@ -109,6 +113,7 @@ fn all_features() -> AppFeatures {
             Box::new(awake),
             Box::new(color),
             Box::new(monitor),
+            Box::new(timer),
         ],
     }
 }
@@ -137,8 +142,12 @@ fn start_features(cx: &mut App) {
         awake,
         color,
         monitor,
+        timer,
         notifier,
     } = all_features();
+    let model = toolcrab_timer::ui::TimerModel::new(timer, cx);
+    cx.set_global(timer::TimerUi(model));
+    timer::apply(cx);
     let model = toolcrab_monitor::ui::MonitorModel::new(monitor, cx);
     cx.set_global(monitor::MonitorUi(model));
     monitor::apply(cx);

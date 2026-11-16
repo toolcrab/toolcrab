@@ -34,6 +34,7 @@ pub enum SettingsPage {
     Island,
     Color,
     Monitor,
+    Timer,
 }
 
 impl SettingsPage {
@@ -47,6 +48,7 @@ impl SettingsPage {
             SettingsPage::Island => 4,
             SettingsPage::Color => 5,
             SettingsPage::Monitor => 6,
+            SettingsPage::Timer => 7,
         }
     }
 }
@@ -136,7 +138,8 @@ impl Render for SettingsView {
                     .page(audio_page())
                     .page(island_page(cx))
                     .page(color_page())
-                    .page(monitor_page()),
+                    .page(monitor_page())
+                    .page(timer_page()),
             )
     }
 }
@@ -467,6 +470,46 @@ fn island_page(cx: &App) -> SettingPage {
                  file (for example \"ctrl+opt+cmd+i\"), then restart Toolcrab.",
                 )),
         )
+}
+
+/// The `[timer]` settings: the end sound, the quick button's default and the presets.
+fn timer_page() -> SettingPage {
+    let sound_field = SettingField::switch(
+        |cx| crate::timer::timer_settings(cx).sound,
+        crate::timer::set_sound,
+    );
+    let default_field = SettingField::number_input(
+        gpui_component::setting::NumberFieldOptions {
+            min: 1.0,
+            max: 1440.0,
+            step: 1.0,
+        },
+        |cx| {
+            crate::timer::timer_settings(cx)
+                .default_duration()
+                .as_secs() as f64
+                / 60.0
+        },
+        crate::timer::set_default_minutes,
+    );
+    let presets_field = SettingField::input(
+        |cx| SharedString::from(crate::timer::presets_text(cx)),
+        |text, cx| crate::timer::set_presets(&text, cx),
+    );
+    SettingPage::new("Timer").group(
+        SettingGroup::new()
+            .item(
+                SettingItem::new("Sound at the end", sound_field)
+                    .description("Plays the system sound “Glass” once, at the system volume."),
+            )
+            .item(
+                SettingItem::new("Quick button starts", default_field)
+                    .description("Minutes; the quick-strip button starts this when no timer runs."),
+            )
+            .item(SettingItem::new("Presets", presets_field).description(
+                "Minutes for the preset buttons, such as 5, 10, 15, 25, 45 (1–1440, at most 8).",
+            )),
+    )
 }
 
 /// The `[monitor]` settings: whether the local model runners are asked.

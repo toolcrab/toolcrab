@@ -486,7 +486,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            27
+            35
         );
     }
 
@@ -682,6 +682,14 @@ mod tests {
                 "color_remove",
                 "color_copy",
                 "monitor_status",
+                "timer_start",
+                "timer_list",
+                "timer_pause",
+                "timer_resume",
+                "timer_add",
+                "timer_restart",
+                "timer_cancel",
+                "timer_dismiss",
             ]
         );
         assert!(

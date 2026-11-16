@@ -1163,6 +1163,7 @@ fn glyph_icon(glyph: Glyph) -> Option<Lucide> {
         Glyph::Speaker => Some(Lucide::Volume2),
         Glyph::SpeakerMuted => Some(Lucide::VolumeX),
         Glyph::Coffee => Some(Lucide::Coffee),
+        Glyph::Timer => Some(Lucide::Timer),
         Glyph::Swatch(_) => None,
     }
 }

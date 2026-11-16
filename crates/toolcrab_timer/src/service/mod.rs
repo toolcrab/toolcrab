@@ -1,0 +1,498 @@
+//! The timers' logic: parsing, the state machine, the file, and a waiter thread that sleeps
+//! until the nearest end (no ticking). Must not import gpui.
+
+pub mod duration;
+pub mod store;
+pub mod timers;
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime};
+
+use anyhow::Result;
+use toolcrab_core::notice::{Activity, Glyph, Notice, Notifier, Priority};
+
+use store::Store;
+use timers::{Timer, Timers};
+
+/// The compact activity on the closed island while a timer runs.
+pub const ACTIVITY: &str = "timer.running";
+
+/// The kind of the "Timer done" notice.
+pub const DONE_NOTICE: &str = "timer.done";
+/// The system sound played when a timer ends.
+pub const DONE_SOUND: &str = "Glass";
+/// The waiter looks at the clock at least this often while a timer runs: the monotonic
+/// timeout does not advance while the Mac sleeps, but the wall clock does.
+pub const MAX_WAIT: Duration = Duration::from_secs(10);
+
+pub trait Clock: Send + Sync {
+    fn now(&self) -> SystemTime;
+}
+
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+/// Plays the end sound (a fake in tests, so they never play it).
+pub trait Sounder: Send + Sync {
+    fn play(&self);
+}
+
+pub struct SystemSounder;
+
+impl Sounder for SystemSounder {
+    fn play(&self) {
+        if !toolcrab_platform::play_system_sound(DONE_SOUND) {
+            eprintln!("toolcrab: the timer sound could not play");
+        }
+    }
+}
+
+pub type OnChange = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct Inner {
+    timers: Timers,
+    store: Option<Store>,
+    stopping: bool,
+}
+
+/// What the waiter, the UI and the commands share; lives as long as the feature.
+pub struct Shared {
+    inner: Mutex<Inner>,
+    wake: Condvar,
+    clock: Box<dyn Clock>,
+    sounder: Box<dyn Sounder>,
+    sound: AtomicBool,
+    notifier: Mutex<Notifier>,
+    on_change: Mutex<Option<OnChange>>,
+    /// How often the waiter went round (for the "no wake-ups" check).
+    rounds: AtomicUsize,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Shared {
+    pub fn new(clock: Box<dyn Clock>, sounder: Box<dyn Sounder>) -> Self {
+        Self {
+            inner: Mutex::default(),
+            wake: Condvar::new(),
+            clock,
+            sounder,
+            sound: AtomicBool::new(true),
+            notifier: Mutex::default(),
+            on_change: Mutex::new(None),
+            rounds: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn now(&self) -> SystemTime {
+        self.clock.now()
+    }
+
+    pub fn set_notifier(&self, notifier: Notifier) {
+        *lock(&self.notifier) = notifier;
+    }
+
+    pub fn set_on_change(&self, on_change: OnChange) {
+        *lock(&self.on_change) = Some(on_change);
+    }
+
+    /// `[timer] sound`.
+    pub fn set_sound(&self, on: bool) {
+        self.sound.store(on, Ordering::SeqCst);
+    }
+
+    fn notify(&self) {
+        let on_change = lock(&self.on_change).clone();
+        if let Some(on_change) = on_change {
+            on_change();
+        }
+    }
+
+    /// The timers as shown (see `Timers::sorted`).
+    pub fn timers(&self) -> Vec<Timer> {
+        lock(&self.inner).timers.sorted(self.now())
+    }
+
+    /// The running timer that ends first.
+    pub fn nearest(&self) -> Option<Timer> {
+        lock(&self.inner).timers.nearest().cloned()
+    }
+
+    /// Shows the nearest running timer's time left as the island activity, or clears it;
+    /// true while a timer runs (the caller asks again in a second).
+    pub fn show_activity(&self) -> bool {
+        let now = self.now();
+        let text = self
+            .nearest()
+            .map(|timer| duration::format_remaining(timer.remaining(now)));
+        let notifier = lock(&self.notifier).clone();
+        match text {
+            Some(text) => {
+                notifier.set_activity(Activity {
+                    id: ACTIVITY,
+                    glyph: Glyph::Timer,
+                    text: Some(text),
+                    priority: Priority::High,
+                });
+                true
+            }
+            None => {
+                notifier.clear_activity(ACTIVITY);
+                false
+            }
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        lock(&self.inner).store.is_some()
+    }
+
+    /// Applies `change` at the current time, saves, wakes the waiter and tells the UI.
+    pub fn change<R>(
+        &self,
+        change: impl FnOnce(&mut Timers, SystemTime) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let now = self.now();
+        let result = {
+            let mut inner = lock(&self.inner);
+            if inner.store.is_none() {
+                return Err("the timer is not running".into());
+            }
+            let result = change(&mut inner.timers, now)?;
+            save(&inner);
+            result
+        };
+        self.wake.notify_all();
+        self.notify();
+        Ok(result)
+    }
+
+    /// Loads the saved timers; the ones that ended meanwhile become done and signal once.
+    fn load(&self, store: Store) {
+        let timers = store.load().unwrap_or_else(|error| {
+            eprintln!("toolcrab: the timers start empty: {error:#}");
+            Timers::default()
+        });
+        let mut inner = lock(&self.inner);
+        inner.timers = timers;
+        inner.store = Some(store);
+        inner.stopping = false;
+    }
+
+    /// Ends the timers whose time is over: done, saved, a notice and the sound for each.
+    fn end_due(&self) {
+        let ended: Vec<Timer> = {
+            let mut inner = lock(&self.inner);
+            let ids = inner.timers.refresh(self.now());
+            if ids.is_empty() {
+                return;
+            }
+            save(&inner);
+            ids.iter()
+                .filter_map(|id| inner.timers.get(*id).cloned())
+                .collect()
+        };
+        for timer in &ended {
+            let mut notice = Notice::new(DONE_NOTICE, Glyph::Timer, "Timer done");
+            if let Some(label) = &timer.label {
+                notice = notice.detail(label.clone());
+            }
+            notice.priority = Priority::High;
+            notice.duration = Duration::from_secs(5);
+            lock(&self.notifier).notice(notice);
+        }
+        if self.sound.load(Ordering::SeqCst) {
+            self.sounder.play();
+        }
+        self.notify();
+    }
+
+    /// The waiter: ends due timers, then sleeps until the nearest end (at most `MAX_WAIT`),
+    /// or until a change; without a running timer it sleeps until a change.
+    fn run(&self) {
+        loop {
+            self.rounds.fetch_add(1, Ordering::SeqCst);
+            self.end_due();
+            let inner = lock(&self.inner);
+            if inner.stopping {
+                return;
+            }
+            match inner.timers.next_end() {
+                None => drop(self.wake.wait(inner)),
+                Some(end) => {
+                    let wait = end
+                        .duration_since(self.now())
+                        .unwrap_or(Duration::ZERO)
+                        .min(MAX_WAIT);
+                    drop(self.wake.wait_timeout(inner, wait));
+                }
+            }
+        }
+    }
+
+    fn stop(&self) {
+        lock(&self.inner).stopping = true;
+        self.wake.notify_all();
+    }
+}
+
+fn save(inner: &Inner) {
+    if let Some(store) = &inner.store
+        && let Err(error) = store.save(&inner.timers)
+    {
+        eprintln!("toolcrab: cannot save the timers: {error:#}");
+    }
+}
+
+/// Runs the waiter thread while it exists.
+pub struct Waiter {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Waiter {
+    pub fn start(shared: Arc<Shared>, store: Store) -> Result<Self> {
+        shared.load(store);
+        let worker = shared.clone();
+        let thread = thread::Builder::new()
+            .name("toolcrab-timer".into())
+            .spawn(move || worker.run())?;
+        shared.notify();
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        self.shared.stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        {
+            let mut inner = lock(&self.shared.inner);
+            inner.store = None;
+            inner.timers = Timers::default();
+        }
+        self.shared.notify();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::time::Instant;
+    use toolcrab_core::notice::Glance;
+    use toolcrab_core::testing::TempDir;
+
+    use timers::tests::at;
+
+    /// A clock the test moves by hand.
+    #[derive(Clone)]
+    pub(crate) struct FakeClock(pub Arc<Mutex<SystemTime>>);
+
+    impl Clock for FakeClock {
+        fn now(&self) -> SystemTime {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    impl FakeClock {
+        pub fn set(&self, time: SystemTime) {
+            *self.0.lock().unwrap() = time;
+        }
+    }
+
+    #[derive(Clone, Default)]
+    pub(crate) struct FakeSounder(pub Arc<AtomicUsize>);
+
+    impl Sounder for FakeSounder {
+        fn play(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    pub(crate) struct Rig {
+        pub shared: Arc<Shared>,
+        pub clock: FakeClock,
+        pub sounds: FakeSounder,
+        pub notices: Arc<Mutex<Vec<Notice>>>,
+    }
+
+    pub(crate) fn rig() -> Rig {
+        let clock = FakeClock(Arc::new(Mutex::new(at(0))));
+        let sounds = FakeSounder::default();
+        let shared = Arc::new(Shared::new(
+            Box::new(clock.clone()),
+            Box::new(sounds.clone()),
+        ));
+        let notifier = Notifier::default();
+        let notices: Arc<Mutex<Vec<Notice>>> = Arc::default();
+        let sink = notices.clone();
+        notifier.connect(Box::new(move |glance| {
+            if let Glance::Notice(notice) = glance {
+                sink.lock().unwrap().push(notice);
+            }
+        }));
+        shared.set_notifier(notifier);
+        Rig {
+            shared,
+            clock,
+            sounds,
+            notices,
+        }
+    }
+
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn without_running_timers_the_waiter_does_not_wake() {
+        let rig = rig();
+        let dir = TempDir::new("timer-idle");
+        let _waiter =
+            Waiter::start(rig.shared.clone(), Store::new(dir.path().to_path_buf())).unwrap();
+        wait_for("the first round", || {
+            rig.shared.rounds.load(Ordering::SeqCst) == 1
+        });
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(rig.shared.rounds.load(Ordering::SeqCst), 1, "no wake-ups");
+        let id = rig
+            .shared
+            .change(|timers, now| timers.start(Duration::from_secs(60), None, now))
+            .unwrap();
+        rig.shared
+            .change(|timers, now| timers.pause(id, now))
+            .unwrap();
+        // Each change wakes the waiter once; let it take that round first.
+        thread::sleep(Duration::from_millis(50));
+        let rounds = rig.shared.rounds.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            rig.shared.rounds.load(Ordering::SeqCst),
+            rounds,
+            "a paused timer does not wake it"
+        );
+    }
+
+    #[test]
+    fn a_timer_that_ends_gives_one_notice_and_one_sound_and_is_saved() {
+        let rig = rig();
+        let dir = TempDir::new("timer-end");
+        let store = Store::new(dir.path().to_path_buf());
+        let _waiter = Waiter::start(rig.shared.clone(), store.clone()).unwrap();
+        rig.shared
+            .change(|timers, now| timers.start(Duration::from_secs(5), Some("tea".into()), now))
+            .unwrap();
+        rig.clock.set(at(5));
+        rig.shared.wake.notify_all();
+        wait_for("the end", || !rig.notices.lock().unwrap().is_empty());
+        thread::sleep(Duration::from_millis(50));
+        let notices = rig.notices.lock().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(
+            (notices[0].text.as_str(), notices[0].priority),
+            ("Timer done", Priority::High)
+        );
+        assert_eq!(
+            notices[0].detail,
+            Some(toolcrab_core::notice::Detail::Text("tea".into()))
+        );
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 1);
+        assert!(store.load().unwrap().timers[0].is_done(), "saved as done");
+    }
+
+    #[test]
+    fn timers_that_ended_while_closed_are_done_at_launch_and_signal_once() {
+        let dir = TempDir::new("timer-launch");
+        let store = Store::new(dir.path().to_path_buf());
+        let mut saved = Timers::default();
+        saved.start(Duration::from_secs(60), None, at(0)).unwrap();
+        let old = saved.start(Duration::from_secs(1), None, at(0)).unwrap();
+        saved.refresh(at(1));
+        assert!(saved.get(old).unwrap().is_done());
+        store.save(&saved).unwrap();
+        let rig = rig();
+        rig.clock.set(at(500));
+        rig.shared.set_sound(false);
+        let waiter = Waiter::start(rig.shared.clone(), store.clone()).unwrap();
+        wait_for("the end at launch", || {
+            !rig.notices.lock().unwrap().is_empty()
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            rig.notices.lock().unwrap().len(),
+            1,
+            "only the timer that ended meanwhile"
+        );
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 0, "sound switched off");
+        drop(waiter);
+        let next = super::tests::rig();
+        next.clock.set(at(600));
+        let _waiter = Waiter::start(next.shared.clone(), store).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert!(
+            next.notices.lock().unwrap().is_empty(),
+            "never again after the next launch"
+        );
+    }
+
+    #[test]
+    fn the_activity_shows_the_nearest_running_time_and_goes_without_one() {
+        let rig = rig();
+        let dir = TempDir::new("timer-activity");
+        let _waiter =
+            Waiter::start(rig.shared.clone(), Store::new(dir.path().to_path_buf())).unwrap();
+        let notifier = lock(&rig.shared.notifier).clone();
+        assert!(!rig.shared.show_activity());
+        assert!(notifier.activities().is_empty());
+        let id = rig
+            .shared
+            .change(|timers, now| timers.start(Duration::from_secs(90), None, now))
+            .unwrap();
+        assert!(rig.shared.show_activity());
+        let activity = &notifier.activities()[0];
+        assert_eq!(
+            (activity.id, activity.text.as_deref()),
+            (ACTIVITY, Some("1:30"))
+        );
+        assert_eq!(activity.priority, Priority::High, "it wins over keep awake");
+        rig.shared
+            .change(|timers, now| timers.pause(id, now))
+            .unwrap();
+        assert!(
+            !rig.shared.show_activity(),
+            "a paused timer shows no activity"
+        );
+        assert!(notifier.activities().is_empty());
+    }
+
+    #[test]
+    fn a_stopped_timer_feature_changes_nothing() {
+        let rig = rig();
+        assert!(
+            rig.shared
+                .change(|timers, now| timers.start(Duration::from_secs(1), None, now))
+                .is_err()
+        );
+    }
+}

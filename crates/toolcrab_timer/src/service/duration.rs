@@ -1,0 +1,233 @@
+//! Reading a duration the user typed, a label after it, and writing a remaining time. Pure.
+
+use std::time::Duration;
+
+pub const MIN_DURATION: Duration = Duration::from_secs(1);
+pub const MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
+pub const MAX_LABEL_CHARS: usize = 60;
+
+/// A duration: a bare number is minutes (`25`); units `h`, `m`, `s` may be combined (`1h20m`,
+/// `1h 20m 5s`, `90s`); a clock form is minutes:seconds or hours:minutes:seconds (`1:30`,
+/// `1:02:03`). Case and spaces do not matter. Between 1 s and 24 h.
+pub fn parse_duration(text: &str) -> Result<Duration, String> {
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if text.is_empty() {
+        return Err("type a duration, such as 25, 10m, 1h20m or 1:30".into());
+    }
+    let seconds = if text.contains(':') {
+        clock(&text)?
+    } else if text.chars().all(|c| c.is_ascii_digit()) {
+        number(&text)?.checked_mul(60).ok_or_else(too_long)?
+    } else {
+        units(&text)?
+    };
+    let duration = Duration::from_secs(seconds);
+    if duration < MIN_DURATION {
+        return Err("a timer needs at least 1 second".into());
+    }
+    if duration > MAX_DURATION {
+        return Err(too_long());
+    }
+    Ok(duration)
+}
+
+fn too_long() -> String {
+    "a timer can run at most 24 hours".into()
+}
+
+fn number(digits: &str) -> Result<u64, String> {
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("`{digits}` is not a whole number"));
+    }
+    digits.parse::<u64>().map_err(|_| too_long())
+}
+
+/// `m:ss` or `h:mm:ss`; the parts after the first are below 60.
+fn clock(text: &str) -> Result<u64, String> {
+    let parts: Vec<&str> = text.split(':').collect();
+    let values = parts
+        .iter()
+        .map(|part| number(part))
+        .collect::<Result<Vec<u64>, String>>()?;
+    if values.iter().skip(1).any(|value| *value >= 60) {
+        return Err(format!("`{text}`: minutes and seconds go up to 59"));
+    }
+    let (hours, minutes, seconds) = match values[..] {
+        [minutes, seconds] => (0, minutes, seconds),
+        [hours, minutes, seconds] => (hours, minutes, seconds),
+        _ => return Err(format!("`{text}` is not m:ss or h:mm:ss")),
+    };
+    hours
+        .checked_mul(3600)
+        .and_then(|total| total.checked_add(minutes.checked_mul(60)?))
+        .and_then(|total| total.checked_add(seconds))
+        .ok_or_else(too_long)
+}
+
+/// Numbers with `h`, `m` or `s` after each, each unit once, in that order.
+fn units(text: &str) -> Result<u64, String> {
+    let mut total: u64 = 0;
+    let mut digits = String::new();
+    let mut last_unit = 0;
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+            continue;
+        }
+        let (rank, factor) = match c {
+            'h' => (1, 3600),
+            'm' => (2, 60),
+            's' => (3, 1),
+            other => return Err(format!("`{other}` is not a unit; use h, m or s")),
+        };
+        if rank <= last_unit {
+            return Err(format!(
+                "`{text}`: write each unit once, hours before minutes"
+            ));
+        }
+        last_unit = rank;
+        let value = number(&digits)?;
+        digits.clear();
+        total = value
+            .checked_mul(factor)
+            .and_then(|part| total.checked_add(part))
+            .ok_or_else(too_long)?;
+    }
+    if !digits.is_empty() {
+        return Err(format!("`{text}` ends without a unit"));
+    }
+    Ok(total)
+}
+
+/// What the user typed to start a timer: the duration, then an optional label (`25 tea`).
+pub fn parse_start(text: &str) -> Result<(Duration, Option<String>), String> {
+    let text = text.trim();
+    // The longest start of the text that reads as a duration; the rest is the label.
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for split in (1..=words.len()).rev() {
+        if let Ok(duration) = parse_duration(&words[..split].join(" ")) {
+            return Ok((duration, clean_label(&words[split..].join(" "))));
+        }
+    }
+    parse_duration(words.first().copied().unwrap_or_default()).map(|duration| (duration, None))
+}
+
+/// A label without control characters and surrounding spaces, at most `MAX_LABEL_CHARS`;
+/// `None` when nothing is left.
+pub fn clean_label(label: &str) -> Option<String> {
+    let cleaned: String = label.chars().filter(|c| !c.is_control()).collect();
+    let cleaned: String = cleaned.trim().chars().take(MAX_LABEL_CHARS).collect();
+    let cleaned = cleaned.trim_end().to_string();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// `0:59`, `12:05`, `1:02:03`: the remaining time rounded UP to the whole second, so a running
+/// timer never shows 0:00.
+pub fn format_remaining(remaining: Duration) -> String {
+    let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secs(text: &str) -> Result<u64, String> {
+        parse_duration(text).map(|duration| duration.as_secs())
+    }
+
+    #[test]
+    fn every_form_reads() {
+        assert_eq!(secs("25"), Ok(25 * 60), "a bare number is minutes");
+        assert_eq!(secs("90s"), Ok(90));
+        assert_eq!(secs("10m"), Ok(600));
+        assert_eq!(secs("1h"), Ok(3600));
+        assert_eq!(secs("1h20m"), Ok(4800));
+        assert_eq!(secs("1h 20m 5s"), Ok(4805));
+        assert_eq!(secs(" 1H20M "), Ok(4800), "case and spaces");
+        assert_eq!(secs("1:30"), Ok(90));
+        assert_eq!(secs("1:02:03"), Ok(3723));
+        assert_eq!(secs("0:01"), Ok(1));
+    }
+
+    #[test]
+    fn the_limits_are_one_second_and_one_day() {
+        assert_eq!(secs("1s"), Ok(1), "the minimum");
+        assert!(secs("0").is_err() && secs("0s").is_err() && secs("0:00").is_err());
+        assert_eq!(secs("24h"), Ok(86_400), "the maximum");
+        assert_eq!(secs("1440"), Ok(86_400));
+        assert!(secs("24h1s").is_err() && secs("1441").is_err() && secs("24:00:01").is_err());
+        assert!(secs("99999999999999999999").is_err(), "overflow");
+        assert!(secs("18446744073709551615h").is_err(), "overflow in a unit");
+    }
+
+    #[test]
+    fn garbage_is_refused_with_a_reason() {
+        for bad in [
+            "", "  ", "-5", "-5m", "5x", "m", "5m5", "1m1h", "1m1m", "1:60", "1:2:3:4", ":30",
+            "1:", "1.5", "five", "1h-2m",
+        ] {
+            let error = parse_duration(bad).unwrap_err();
+            assert!(!error.is_empty(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_label_may_follow_the_duration() {
+        assert_eq!(
+            parse_start("25 tea"),
+            Ok((Duration::from_secs(1500), Some("tea".into())))
+        );
+        assert_eq!(
+            parse_start("1h 20m 5s long call"),
+            Ok((Duration::from_secs(4805), Some("long call".into())))
+        );
+        assert_eq!(parse_start("10m"), Ok((Duration::from_secs(600), None)));
+        assert!(parse_start("tea 25").is_err(), "the duration comes first");
+        assert!(parse_start("").is_err());
+    }
+
+    #[test]
+    fn labels_are_trimmed_cut_and_cleaned() {
+        assert_eq!(clean_label("  tea  "), Some("tea".into()));
+        assert_eq!(
+            clean_label("a\u{7}b\nc"),
+            Some("abc".into()),
+            "control characters go"
+        );
+        assert_eq!(clean_label("   "), None);
+        let long = "x".repeat(MAX_LABEL_CHARS + 5);
+        assert_eq!(clean_label(&long).unwrap().chars().count(), MAX_LABEL_CHARS);
+        let exact = "ж".repeat(MAX_LABEL_CHARS);
+        assert_eq!(
+            clean_label(&exact),
+            Some(exact.clone()),
+            "multi-byte, exactly at the limit"
+        );
+    }
+
+    #[test]
+    fn remaining_time_rounds_up_to_the_whole_second() {
+        assert_eq!(format_remaining(Duration::from_secs(59)), "0:59");
+        assert_eq!(
+            format_remaining(Duration::from_millis(1)),
+            "0:01",
+            "never 0:00 while running"
+        );
+        assert_eq!(format_remaining(Duration::from_millis(59_001)), "1:00");
+        assert_eq!(format_remaining(Duration::from_secs(725)), "12:05");
+        assert_eq!(format_remaining(Duration::from_secs(3599)), "59:59");
+        assert_eq!(format_remaining(Duration::from_secs(3600)), "1:00:00");
+        assert_eq!(format_remaining(Duration::from_secs(3723)), "1:02:03");
+        assert_eq!(format_remaining(Duration::ZERO), "0:00");
+    }
+}

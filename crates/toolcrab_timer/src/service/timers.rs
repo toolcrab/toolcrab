@@ -1,0 +1,402 @@
+//! The timers and every change to them, on wall-clock time (sleep counts). Pure: the caller
+//! passes `now`.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use super::duration::MIN_DURATION;
+
+/// At most this many timers (running, paused and done together).
+pub const MAX_TIMERS: usize = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum State {
+    Running {
+        /// Unix milliseconds.
+        ends_at: u64,
+    },
+    Paused {
+        remaining_ms: u64,
+    },
+    Done {
+        ended_at: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timer {
+    pub id: u32,
+    pub label: Option<String>,
+    pub total_ms: u64,
+    #[serde(flatten)]
+    pub state: State,
+}
+
+/// Unix milliseconds of `time` (0 before 1970).
+pub fn millis(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+impl Timer {
+    pub fn total(&self) -> Duration {
+        Duration::from_millis(self.total_ms)
+    }
+
+    /// The time left at `now` (zero for a done timer).
+    pub fn remaining(&self, now: SystemTime) -> Duration {
+        match self.state {
+            State::Running { ends_at } => {
+                Duration::from_millis(ends_at.saturating_sub(millis(now)))
+            }
+            State::Paused { remaining_ms } => Duration::from_millis(remaining_ms),
+            State::Done { .. } => Duration::ZERO,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        matches!(self.state, State::Running { .. })
+    }
+
+    pub fn is_done(&self) -> bool {
+        matches!(self.state, State::Done { .. })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timers {
+    pub timers: Vec<Timer>,
+    /// The id the next timer gets.
+    pub next_id: u32,
+}
+
+impl Timers {
+    fn find(&mut self, id: u32) -> Result<&mut Timer, String> {
+        self.timers
+            .iter_mut()
+            .find(|timer| timer.id == id)
+            .ok_or_else(|| format!("there is no timer {id}"))
+    }
+
+    pub fn get(&self, id: u32) -> Option<&Timer> {
+        self.timers.iter().find(|timer| timer.id == id)
+    }
+
+    /// Starts a timer of `total` at `now`; its id.
+    pub fn start(
+        &mut self,
+        total: Duration,
+        label: Option<String>,
+        now: SystemTime,
+    ) -> Result<u32, String> {
+        if self.timers.len() >= MAX_TIMERS {
+            return Err(format!(
+                "at most {MAX_TIMERS} timers; dismiss or cancel one first"
+            ));
+        }
+        let total = total.max(MIN_DURATION);
+        self.next_id = self.next_id.max(1);
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.timers.push(Timer {
+            id,
+            label,
+            total_ms: total.as_millis() as u64,
+            state: State::Running {
+                ends_at: millis(now) + total.as_millis() as u64,
+            },
+        });
+        Ok(id)
+    }
+
+    /// Running timers whose end is at or before `now` become done; their ids.
+    pub fn refresh(&mut self, now: SystemTime) -> Vec<u32> {
+        let now = millis(now);
+        let mut ended = Vec::new();
+        for timer in &mut self.timers {
+            if let State::Running { ends_at } = timer.state
+                && ends_at <= now
+            {
+                timer.state = State::Done { ended_at: ends_at };
+                ended.push(timer.id);
+            }
+        }
+        ended
+    }
+
+    pub fn pause(&mut self, id: u32, now: SystemTime) -> Result<(), String> {
+        self.refresh(now);
+        let timer = self.find(id)?;
+        match timer.state {
+            State::Running { .. } => {
+                let remaining = timer.remaining(now).max(Duration::from_millis(1));
+                timer.state = State::Paused {
+                    remaining_ms: remaining.as_millis() as u64,
+                };
+                Ok(())
+            }
+            State::Paused { .. } => Ok(()),
+            State::Done { .. } => Err(format!("timer {id} is done")),
+        }
+    }
+
+    pub fn resume(&mut self, id: u32, now: SystemTime) -> Result<(), String> {
+        let timer = self.find(id)?;
+        match timer.state {
+            State::Paused { remaining_ms } => {
+                timer.state = State::Running {
+                    ends_at: millis(now) + remaining_ms,
+                };
+                Ok(())
+            }
+            State::Running { .. } => Ok(()),
+            State::Done { .. } => Err(format!("timer {id} is done; restart it")),
+        }
+    }
+
+    /// Adds `delta` milliseconds (negative: less) to a running or paused timer; it never
+    /// drops below 1 s left. The total grows with it, so the progress stays right.
+    pub fn add(&mut self, id: u32, delta_ms: i64, now: SystemTime) -> Result<(), String> {
+        self.refresh(now);
+        let timer = self.find(id)?;
+        let floor = MIN_DURATION.as_millis() as i64;
+        let remaining = timer.remaining(now).as_millis() as i64;
+        let wanted = remaining.saturating_add(delta_ms).max(floor) as u64;
+        match &mut timer.state {
+            State::Running { ends_at } => *ends_at = millis(now) + wanted,
+            State::Paused { remaining_ms } => *remaining_ms = wanted,
+            State::Done { .. } => return Err(format!("timer {id} is done; restart it")),
+        }
+        timer.total_ms =
+            ((timer.total_ms as i64).saturating_add(delta_ms).max(0) as u64).max(wanted);
+        Ok(())
+    }
+
+    /// Runs the timer again from its full time.
+    pub fn restart(&mut self, id: u32, now: SystemTime) -> Result<(), String> {
+        let timer = self.find(id)?;
+        timer.state = State::Running {
+            ends_at: millis(now) + timer.total_ms,
+        };
+        Ok(())
+    }
+
+    pub fn cancel(&mut self, id: u32) -> Result<(), String> {
+        let before = self.timers.len();
+        self.timers.retain(|timer| timer.id != id);
+        if self.timers.len() == before {
+            return Err(format!("there is no timer {id}"));
+        }
+        Ok(())
+    }
+
+    /// Removes a done timer.
+    pub fn dismiss(&mut self, id: u32) -> Result<(), String> {
+        match self.get(id) {
+            Some(timer) if timer.is_done() => self.cancel(id),
+            Some(_) => Err(format!("timer {id} is not done; cancel it instead")),
+            None => Err(format!("there is no timer {id}")),
+        }
+    }
+
+    /// Removes every done timer; how many.
+    pub fn clear_done(&mut self) -> usize {
+        let before = self.timers.len();
+        self.timers.retain(|timer| !timer.is_done());
+        before - self.timers.len()
+    }
+
+    /// The timers as shown: done ones first (newest end first), then running by nearest end,
+    /// then paused by least time left; ties by id.
+    pub fn sorted(&self, now: SystemTime) -> Vec<Timer> {
+        let mut timers = self.timers.clone();
+        timers.sort_by_key(|timer| match timer.state {
+            State::Done { ended_at } => (0, u64::MAX - ended_at, timer.id),
+            State::Running { .. } => (1, timer.remaining(now).as_millis() as u64, timer.id),
+            State::Paused { remaining_ms } => (2, remaining_ms, timer.id),
+        });
+        timers
+    }
+
+    /// The running timer that ends first (the lowest id on a tie).
+    pub fn nearest(&self) -> Option<&Timer> {
+        self.timers
+            .iter()
+            .filter_map(|timer| match timer.state {
+                State::Running { ends_at } => Some((ends_at, timer.id, timer)),
+                _ => None,
+            })
+            .min_by_key(|(ends_at, id, _)| (*ends_at, *id))
+            .map(|(_, _, timer)| timer)
+    }
+
+    /// When the next running timer ends.
+    pub fn next_end(&self) -> Option<SystemTime> {
+        self.nearest().and_then(|timer| match timer.state {
+            State::Running { ends_at } => Some(UNIX_EPOCH + Duration::from_millis(ends_at)),
+            _ => None,
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn at(seconds: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_000_000 + seconds)
+    }
+
+    const MIN: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn a_timer_runs_to_its_end_exactly_once() {
+        let mut timers = Timers::default();
+        let id = timers.start(MIN, Some("tea".into()), at(0)).unwrap();
+        assert_eq!(id, 1);
+        assert_eq!(
+            timers.get(id).unwrap().remaining(at(59)),
+            Duration::from_secs(1)
+        );
+        assert!(timers.refresh(at(59)).is_empty(), "1 s before");
+        assert_eq!(timers.refresh(at(60)), [id], "at the end");
+        assert!(timers.refresh(at(61)).is_empty(), "only once");
+        assert!(timers.get(id).unwrap().is_done());
+    }
+
+    #[test]
+    fn pause_at_one_second_left_and_resume() {
+        let mut timers = Timers::default();
+        let id = timers.start(MIN, None, at(0)).unwrap();
+        timers.pause(id, at(59)).unwrap();
+        assert_eq!(
+            timers.get(id).unwrap().remaining(at(1000)),
+            Duration::from_secs(1),
+            "paused time does not pass"
+        );
+        assert!(timers.refresh(at(1000)).is_empty());
+        timers.resume(id, at(1000)).unwrap();
+        assert!(timers.refresh(at(1000)).is_empty());
+        assert_eq!(timers.refresh(at(1001)), [id]);
+        assert!(
+            timers.pause(id, at(1002)).is_err(),
+            "a done timer cannot pause"
+        );
+        assert!(timers.resume(id, at(1002)).is_err());
+    }
+
+    #[test]
+    fn adding_and_taking_time_never_goes_below_one_second() {
+        let mut timers = Timers::default();
+        let id = timers.start(MIN, None, at(0)).unwrap();
+        timers.add(id, 60_000, at(10)).unwrap();
+        assert_eq!(
+            timers.get(id).unwrap().remaining(at(10)),
+            Duration::from_secs(110)
+        );
+        assert_eq!(timers.get(id).unwrap().total(), Duration::from_secs(120));
+        timers.add(id, -1_000_000, at(10)).unwrap();
+        assert_eq!(
+            timers.get(id).unwrap().remaining(at(10)),
+            Duration::from_secs(1),
+            "the floor"
+        );
+        timers.pause(id, at(10)).unwrap();
+        timers.add(id, 5_000, at(10)).unwrap();
+        assert_eq!(
+            timers.get(id).unwrap().remaining(at(500)),
+            Duration::from_secs(6)
+        );
+        assert!(timers.add(99, 1_000, at(10)).is_err());
+    }
+
+    #[test]
+    fn restart_a_done_timer_and_cancel_or_dismiss() {
+        let mut timers = Timers::default();
+        let id = timers.start(MIN, None, at(0)).unwrap();
+        timers.refresh(at(60));
+        assert!(
+            timers.add(id, 1_000, at(61)).is_err(),
+            "done: restart instead"
+        );
+        timers.restart(id, at(100)).unwrap();
+        assert_eq!(
+            timers.get(id).unwrap().remaining(at(100)),
+            MIN,
+            "the full time again"
+        );
+        assert!(
+            timers.dismiss(id).is_err(),
+            "a running timer is not dismissed"
+        );
+        assert!(timers.cancel(77).is_err(), "unknown id");
+        timers.refresh(at(160));
+        timers.dismiss(id).unwrap();
+        assert!(timers.timers.is_empty());
+        assert!(timers.restart(id, at(0)).is_err());
+    }
+
+    #[test]
+    fn at_most_twenty_timers_and_ids_keep_counting() {
+        let mut timers = Timers::default();
+        for _ in 0..MAX_TIMERS {
+            timers.start(MIN, None, at(0)).unwrap();
+        }
+        assert!(timers.start(MIN, None, at(0)).is_err(), "the 21st");
+        timers.cancel(1).unwrap();
+        assert_eq!(timers.start(MIN, None, at(0)), Ok(21), "ids are not reused");
+        timers.refresh(at(60));
+        assert_eq!(timers.clear_done(), MAX_TIMERS);
+        assert!(timers.timers.is_empty());
+    }
+
+    #[test]
+    fn the_clock_jumping_forward_or_back() {
+        let mut timers = Timers::default();
+        let id = timers.start(MIN, None, at(100)).unwrap();
+        assert!(
+            timers.refresh(at(50)).is_empty(),
+            "moved back: still running"
+        );
+        assert_eq!(
+            timers.get(id).unwrap().remaining(at(50)),
+            Duration::from_secs(110)
+        );
+        assert_eq!(
+            timers.refresh(at(10_000)),
+            [id],
+            "moved far forward (sleep): done"
+        );
+        assert_eq!(
+            timers.get(id).unwrap().state,
+            State::Done {
+                ended_at: millis(at(160))
+            },
+            "it ended at its own end time"
+        );
+    }
+
+    #[test]
+    fn the_nearest_and_the_shown_order_with_ties() {
+        let mut timers = Timers::default();
+        let late = timers.start(MIN * 10, None, at(0)).unwrap();
+        let soon = timers.start(MIN, None, at(0)).unwrap();
+        let tie = timers.start(MIN, None, at(0)).unwrap();
+        let paused = timers.start(MIN * 5, None, at(0)).unwrap();
+        timers.pause(paused, at(0)).unwrap();
+        assert_eq!(
+            timers.nearest().unwrap().id,
+            soon,
+            "the lower id wins a tie"
+        );
+        let done = timers.start(Duration::from_secs(1), None, at(0)).unwrap();
+        timers.refresh(at(1));
+        let order: Vec<u32> = timers.sorted(at(1)).iter().map(|timer| timer.id).collect();
+        assert_eq!(order, [done, soon, tie, late, paused]);
+        assert_eq!(timers.next_end(), Some(at(60)));
+        assert_eq!(Timers::default().nearest(), None);
+        assert_eq!(Timers::default().next_end(), None);
+    }
+}

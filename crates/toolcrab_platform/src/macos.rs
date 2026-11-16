@@ -26,6 +26,7 @@ mod overlay;
 mod owner;
 mod paste;
 mod pasteboard;
+mod sound;
 mod tap;
 mod thumbnail;
 mod volume;
@@ -45,6 +46,7 @@ pub(crate) use paste::{
     accessibility_granted, paste_into_frontmost, request_accessibility, this_app_is_active,
 };
 pub(crate) use pasteboard::MacPasteboard;
+pub(crate) use sound::play_system_sound;
 pub(crate) use thumbnail::file_thumbnail;
 
 struct TargetIvars {
