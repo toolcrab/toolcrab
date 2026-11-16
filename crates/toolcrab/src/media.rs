@@ -2,9 +2,11 @@
 //! whatever macOS treats as the current player. macOS gives apps no track information, so
 //! there is none here. A feature (commands, CLI, MCP) and one quick-strip item of three buttons.
 
+use std::time::{Duration, Instant};
+
 use anyhow::{Result, bail};
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, Subscription, Window, div, px};
+use gpui::{App, Context, Entity, Subscription, Task, Window, div, px};
 use serde_json::{Value, json};
 use toolcrab_audio::ui::AudioModel;
 use toolcrab_core::{Command, CommandSpec, Feature};
@@ -112,8 +114,41 @@ pub fn tooltip(action: &str, allowed: bool) -> String {
     }
 }
 
-/// The play button's action, naming the apps that play now (each once, in their order).
-pub fn play_action(playing: &[&str]) -> String {
+/// How long a click's guess at the play state holds without news from the audio model.
+pub const OPTIMISTIC_FOR: Duration = Duration::from_secs(5);
+
+/// A click's guess at the play state, shown until the audio model catches up.
+#[derive(Clone, Copy, Debug)]
+pub struct Optimistic {
+    /// Whether something plays after the click.
+    pub playing: bool,
+    /// When the click happened.
+    pub at: Instant,
+    /// Whether the audio model said something plays at the click.
+    pub seen: bool,
+}
+
+/// Whether the middle button shows Pause; `None` with the audio feature off. `audio` is
+/// whether an app plays. A click's guess wins until the audio state differs from the one
+/// seen at the click or `OPTIMISTIC_FOR` passes.
+pub fn shows_pause(
+    audio: Option<bool>,
+    optimistic: Option<Optimistic>,
+    now: Instant,
+) -> Option<bool> {
+    let audio = audio?;
+    Some(match optimistic {
+        Some(guess)
+            if guess.seen == audio && now.saturating_duration_since(guess.at) < OPTIMISTIC_FOR =>
+        {
+            guess.playing
+        }
+        _ => audio,
+    })
+}
+
+/// The play button's action (`verb`), naming the apps that play now (each once, in their order).
+pub fn play_action(verb: &str, playing: &[&str]) -> String {
     let mut names: Vec<&str> = Vec::new();
     for name in playing {
         if !names.contains(name) {
@@ -121,8 +156,8 @@ pub fn play_action(playing: &[&str]) -> String {
         }
     }
     match names.as_slice() {
-        [] => "Play / Pause".into(),
-        names => format!("Play / Pause — {}", names.join(", ")),
+        [] => verb.into(),
+        names => format!("{verb} — {}", names.join(", ")),
     }
 }
 
@@ -130,8 +165,16 @@ pub fn play_action(playing: &[&str]) -> String {
 pub fn quick_item(cx: &mut App) -> QuickItem {
     let audio = cx.global::<crate::AudioUi>().0.clone();
     let view = cx.new(|cx| MediaButtons {
-        _audio: cx.observe(&audio, |_, _, cx| cx.notify()),
+        _audio: cx.observe(&audio, |this: &mut MediaButtons, audio, cx| {
+            let playing = any_playing(&audio, cx);
+            if this.optimistic.is_some_and(|guess| guess.seen != playing) {
+                this.optimistic = None;
+            }
+            cx.notify();
+        }),
         audio,
+        optimistic: None,
+        _expire: None,
     });
     QuickItem {
         id: QUICK_ID,
@@ -145,6 +188,43 @@ struct MediaButtons {
     /// For the names of the playing apps.
     audio: Entity<AudioModel>,
     _audio: Subscription,
+    /// The last click's guess, cleared when the audio state changes.
+    optimistic: Option<Optimistic>,
+    /// Redraws when the guess runs out.
+    _expire: Option<Task<()>>,
+}
+
+fn any_playing(audio: &Entity<AudioModel>, cx: &App) -> bool {
+    audio.read(cx).apps().iter().any(|app| app.playing)
+}
+
+impl MediaButtons {
+    /// Whether an app plays, `None` with the audio feature off.
+    fn audio_playing(&self, cx: &App) -> Option<bool> {
+        cx.global::<crate::Features>()
+            .0
+            .is_running("audio")
+            .then(|| any_playing(&self.audio, cx))
+    }
+
+    /// The play / pause key went out: show the opposite at once, the audio model reports late.
+    fn clicked(&mut self, cx: &mut Context<Self>) {
+        let audio = self.audio_playing(cx);
+        let now = Instant::now();
+        let (Some(seen), Some(pause)) = (audio, shows_pause(audio, self.optimistic, now)) else {
+            return;
+        };
+        self.optimistic = Some(Optimistic {
+            playing: !pause,
+            at: now,
+            seen,
+        });
+        self._expire = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(OPTIMISTIC_FOR).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }));
+        cx.notify();
+    }
 }
 
 impl Render for MediaButtons {
@@ -159,22 +239,34 @@ impl Render for MediaButtons {
             .filter(|app| app.playing)
             .map(|app| app.name.as_str())
             .collect();
-        let play = play_action(&playing);
+        let (play_icon, verb) =
+            match shows_pause(self.audio_playing(cx), self.optimistic, Instant::now()) {
+                Some(true) => (Lucide::Pause, "Pause"),
+                Some(false) => (Lucide::Play, "Play"),
+                None => (Lucide::Play, "Play / Pause"),
+            };
+        let play = play_action(verb, &playing);
+        let view = cx.entity().downgrade();
         div()
             .flex()
             .gap(px(tokens::QUICK_GAP))
             .when(!allowed, |this| this.opacity(0.5))
             .children(BUTTONS.map(|(id, icon, action, command)| {
-                let action = if command == PLAY_PAUSE {
-                    play.as_str()
+                let (icon, action) = if command == PLAY_PAUSE {
+                    (play_icon, play.as_str())
                 } else {
-                    action
+                    (icon, action)
                 };
+                let view = view.clone();
                 toolcrab_ui::quick_toggle(id, icon, false, false, "")
                     .tooltip(tooltip(action, allowed))
                     .on_click(move |_, _, cx| {
                         if allowed {
-                            crate::dispatch(Command::new(command, json!({})), cx);
+                            if crate::dispatch(Command::new(command, json!({})), cx)
+                                && command == PLAY_PAUSE
+                            {
+                                let _ = view.update(cx, |this, cx| this.clicked(cx));
+                            }
                         } else {
                             toolcrab_platform::request_accessibility();
                         }
@@ -252,19 +344,103 @@ mod tests {
 
     #[test]
     fn the_play_tooltip_names_each_playing_app_once() {
-        assert_eq!(play_action(&[]), "Play / Pause", "nothing plays");
+        assert_eq!(play_action("Play", &[]), "Play", "nothing plays");
         assert_eq!(
-            play_action(&["Google Chrome"]),
-            "Play / Pause — Google Chrome"
+            play_action("Pause", &["Google Chrome"]),
+            "Pause — Google Chrome"
         );
         assert_eq!(
-            play_action(&["Music", "Google Chrome", "Music"]),
-            "Play / Pause — Music, Google Chrome"
+            play_action("Pause", &["Music", "Google Chrome", "Music"]),
+            "Pause — Music, Google Chrome"
         );
+        assert_eq!(play_action("Play / Pause", &[]), "Play / Pause");
         assert_eq!(
-            tooltip(&play_action(&["Music"]), false),
+            tooltip(&play_action("Pause", &["Music"]), false),
             NEEDS_ACCESS,
             "without permission the names give way"
+        );
+    }
+
+    fn guess(playing: bool, seen: bool, at: Instant) -> Option<Optimistic> {
+        Some(Optimistic { playing, at, seen })
+    }
+
+    #[test]
+    fn without_a_click_the_icon_follows_the_audio() {
+        let now = Instant::now();
+        assert_eq!(shows_pause(Some(true), None, now), Some(true));
+        assert_eq!(shows_pause(Some(false), None, now), Some(false));
+    }
+
+    #[test]
+    fn with_the_audio_feature_off_there_is_no_state_even_after_a_click() {
+        let at = Instant::now();
+        assert_eq!(shows_pause(None, None, at), None);
+        assert_eq!(shows_pause(None, guess(true, false, at), at), None);
+    }
+
+    #[test]
+    fn a_click_flips_the_icon_at_once() {
+        let at = Instant::now();
+        assert_eq!(
+            shows_pause(Some(false), guess(true, false, at), at),
+            Some(true),
+            "click while nothing plays shows Pause"
+        );
+        assert_eq!(
+            shows_pause(Some(true), guess(false, true, at), at),
+            Some(false),
+            "click while playing shows Play"
+        );
+    }
+
+    #[test]
+    fn the_guess_holds_just_under_five_seconds_and_not_at_five() {
+        let at = Instant::now();
+        let click = guess(false, true, at);
+        let ms = Duration::from_millis(1);
+        assert_eq!(
+            shows_pause(Some(true), click, at + OPTIMISTIC_FOR - ms),
+            Some(false)
+        );
+        assert_eq!(
+            shows_pause(Some(true), click, at + OPTIMISTIC_FOR),
+            Some(true)
+        );
+        assert_eq!(
+            shows_pause(Some(true), click, at + OPTIMISTIC_FOR + ms),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_change_of_the_audio_state_ends_the_guess_before_the_timeout() {
+        let at = Instant::now();
+        let soon = at + Duration::from_millis(300);
+        assert_eq!(
+            shows_pause(Some(false), guess(false, true, at), soon),
+            Some(false),
+            "pause confirmed"
+        );
+        assert_eq!(
+            shows_pause(Some(true), guess(true, true, at), soon),
+            Some(true),
+            "a guess equal to the audio changes nothing"
+        );
+        assert_eq!(
+            shows_pause(Some(false), guess(true, true, at), soon),
+            Some(false),
+            "the audio says otherwise: it wins"
+        );
+    }
+
+    #[test]
+    fn a_clock_before_the_click_keeps_the_guess() {
+        let now = Instant::now();
+        let at = now + Duration::from_secs(1);
+        assert_eq!(
+            shows_pause(Some(true), guess(false, true, at), now),
+            Some(false)
         );
     }
 }
