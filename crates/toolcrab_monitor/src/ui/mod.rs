@@ -11,8 +11,8 @@ use std::rc::Rc;
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyView, App, Axis, Bounds, Context, Entity, FocusHandle, Hsla, SharedString, Subscription,
-    Window, canvas, div, fill, point, px, relative, size,
+    AnyView, App, Axis, Bounds, Context, CursorStyle, Entity, FocusHandle, Hsla, SharedString,
+    Subscription, Window, canvas, div, fill, point, px, relative, size,
 };
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use toolcrab_ui::sortable::Sortable;
@@ -216,6 +216,7 @@ impl MonitorSection {
     fn render_card(
         &self,
         card: Card,
+        order: &Sortable,
         two_columns: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -248,6 +249,8 @@ impl MonitorSection {
             .h(px(CARD_HEADER))
             .gap(px(tokens::GAP))
             .items_center()
+            .cursor(CursorStyle::OpenHand)
+            .child(order.grip(&SharedString::from(card.id.name()), cx))
             .child(
                 div()
                     .text_size(px(tokens::TEXT_SMALL))
@@ -304,10 +307,7 @@ impl MonitorSection {
             .rounded(px(tokens::RADIUS_CONTROL))
             .bg(theme.secondary)
             .child(header)
-            .children(
-                card.bar
-                    .map(|share| bar(Some(share), color.unwrap_or(accent), track)),
-            )
+            .child(bar(Some(card.bar), color.unwrap_or(accent), track))
             .child(graph(
                 handle,
                 card.metric,
@@ -389,7 +389,7 @@ impl Render for MonitorSection {
                 id.name(),
                 title,
                 focus,
-                self.render_card(card, two_columns, cx),
+                self.render_card(card, &order, two_columns, cx),
                 |item| item.flex_1().min_w_0().flex(),
                 cx,
             )

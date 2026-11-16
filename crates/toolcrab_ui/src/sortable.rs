@@ -8,14 +8,20 @@
 
 use std::rc::Rc;
 
+use gpui::CursorStyle;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Axis, Context, FocusHandle, KeyBinding, SharedString, Window, actions, div,
     px, relative,
 };
-use gpui_component::ActiveTheme;
+use gpui_component::{ActiveTheme, Icon};
 
-use crate::tokens;
+use crate::{Lucide, tokens};
+
+/// The grip icon's size.
+pub const GRIP_SIZE: f32 = 12.0;
+/// What a tooltip adds for a draggable item.
+pub const DRAG_HINT: &str = "drag to reorder";
 
 /// Which side of the target the dragged item goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,6 +225,20 @@ impl Sortable {
             let label = dragged.label.clone();
             cx.new(|_| Ghost { label })
         })
+    }
+
+    /// The grip that marks a draggable item: a dim vertical dots icon, brighter on hover, with
+    /// the open-hand cursor. Put it at the start of the item's drag handle.
+    pub fn grip(&self, id: &SharedString, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (dim, bright) = (theme.muted_foreground.opacity(0.6), theme.foreground);
+        div()
+            .id(SharedString::from(format!("grip-{}-{id}", self.group)))
+            .flex_none()
+            .cursor(CursorStyle::OpenHand)
+            .text_color(dim)
+            .hover(move |style| style.text_color(bright))
+            .child(Icon::from(Lucide::GripVertical).size(px(GRIP_SIZE)))
     }
 
     /// The ⌥⇧ + arrow keys for item `id` on `element`.

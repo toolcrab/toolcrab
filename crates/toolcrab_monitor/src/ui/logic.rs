@@ -198,8 +198,8 @@ pub struct Card {
     pub value: String,
     pub value_tone: Tone,
     pub metric: Metric,
-    /// A thin bar under the value (memory only: GPU and CPU have their graph).
-    pub bar: Option<f32>,
+    /// The fill (0–1) of the thin bar under the header (empty without a value).
+    pub bar: f32,
     /// The swap line inside the memory card (none without swap).
     pub swap: Option<(String, f32)>,
     /// The loaded models inside the GPU card.
@@ -218,7 +218,7 @@ pub fn card(id: CardId, snapshot: &Snapshot, show_models: bool) -> Card {
             value: gpu.value,
             value_tone: Tone::Normal,
             metric: Metric::Gpu,
-            bar: None,
+            bar: gpu.fill.unwrap_or(0.0),
             swap: None,
             models: model_lines(snapshot, show_models),
         },
@@ -228,7 +228,7 @@ pub fn card(id: CardId, snapshot: &Snapshot, show_models: bool) -> Card {
             value: cpu.value,
             value_tone: Tone::Normal,
             metric: Metric::Cpu,
-            bar: None,
+            bar: cpu.fill.unwrap_or(0.0),
             swap: None,
             models: Vec::new(),
         },
@@ -238,7 +238,7 @@ pub fn card(id: CardId, snapshot: &Snapshot, show_models: bool) -> Card {
             value: memory.value,
             value_tone: memory.tone,
             metric: Metric::Memory,
-            bar: memory.fill,
+            bar: memory.fill.unwrap_or(0.0),
             swap: (snapshot.swap_total > 0).then(|| {
                 (
                     format!(
@@ -254,12 +254,11 @@ pub fn card(id: CardId, snapshot: &Snapshot, show_models: bool) -> Card {
     }
 }
 
-/// A card's height: padding, header, graph, then its bar, swap line and models.
+/// A card's height: padding, header, bar and graph (the same in every card, so cards side
+/// by side line up), then the swap line and the models.
 pub fn card_height(card: &Card) -> f32 {
-    let mut height = 2.0 * CARD_PADDING + CARD_HEADER + INNER_GAP + GRAPH_HEIGHT;
-    if card.bar.is_some() {
-        height += INNER_GAP + BAR_HEIGHT;
-    }
+    let mut height =
+        2.0 * CARD_PADDING + CARD_HEADER + INNER_GAP + BAR_HEIGHT + INNER_GAP + GRAPH_HEIGHT;
     if card.swap.is_some() {
         height += INNER_GAP + SWAP_LINE + INNER_GAP + BAR_HEIGHT;
     }
@@ -471,7 +470,7 @@ mod tests {
         let gpu = card(CardId::Gpu, &snapshot(), true);
         assert_eq!(
             (gpu.title, gpu.value.as_str(), gpu.bar),
-            ("GPU", "38%", None)
+            ("GPU", "38%", 0.375)
         );
         assert_eq!(gpu.models.len(), 1, "models live in the GPU card");
         assert!(
@@ -479,9 +478,19 @@ mod tests {
             "switch off"
         );
         let cpu = card(CardId::Cpu, &snapshot(), true);
-        assert!(cpu.models.is_empty() && cpu.bar.is_none() && cpu.swap.is_none());
+        assert!(cpu.models.is_empty() && cpu.swap.is_none());
+        assert!((cpu.bar - 0.124).abs() < 1e-6, "CPU has its bar again");
+        let no_gpu = Snapshot {
+            gpu_percent: None,
+            ..snapshot()
+        };
+        assert_eq!(
+            card(CardId::Gpu, &no_gpu, true).bar,
+            0.0,
+            "no value: an empty bar"
+        );
         let memory = card(CardId::Memory, &snapshot(), true);
-        assert_eq!(memory.bar, Some(61.0 / 128.0));
+        assert_eq!(memory.bar, 61.0 / 128.0);
         assert_eq!(memory.swap, None, "no swap: no swap line");
         assert!(memory.models.is_empty());
         let swapping = Snapshot {
@@ -497,11 +506,25 @@ mod tests {
 
     #[test]
     fn card_heights_add_their_parts_and_rows_take_the_taller_card() {
-        let base = 2.0 * CARD_PADDING + CARD_HEADER + INNER_GAP + GRAPH_HEIGHT;
+        let base =
+            2.0 * CARD_PADDING + CARD_HEADER + INNER_GAP + BAR_HEIGHT + INNER_GAP + GRAPH_HEIGHT;
         let cpu = card(CardId::Cpu, &snapshot(), true);
         assert_eq!(card_height(&cpu), base);
         let memory = card(CardId::Memory, &snapshot(), true);
-        assert_eq!(card_height(&memory), base + INNER_GAP + BAR_HEIGHT);
+        assert_eq!(
+            card_height(&memory),
+            base,
+            "the same structure: rows line up"
+        );
+        let swapping = Snapshot {
+            swap_used: GIB,
+            swap_total: 2 * GIB,
+            ..snapshot()
+        };
+        assert_eq!(
+            card_height(&card(CardId::Memory, &swapping, true)),
+            base + INNER_GAP + SWAP_LINE + INNER_GAP + BAR_HEIGHT
+        );
         let gpu = card(CardId::Gpu, &snapshot(), true);
         assert_eq!(card_height(&gpu), base + INNER_GAP + MODEL_ROW_HEIGHT);
         let height = |id: CardId| card_height(&card(id, &snapshot(), true));

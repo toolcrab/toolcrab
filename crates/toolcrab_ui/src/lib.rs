@@ -250,7 +250,7 @@ pub fn quick_toggle(
         .size(px(tokens::QUICK_TOGGLE_WIDTH))
         .selected(active)
         .tab_stop(true)
-        .tooltip(tooltip);
+        .tooltip(format!("{} ({})", tooltip.into(), sortable::DRAG_HINT));
     if danger { button.danger() } else { button }
 }
 
@@ -292,7 +292,11 @@ pub fn tab_strip(
                 .size(px(tokens::TAB_BUTTON))
                 .tab_stop(true)
                 .selected(index == active)
-                .tooltip(format!("{} (⌃⇥ next, ⌥⇧← / ⌥⇧→ move)", section.title))
+                .tooltip(format!(
+                    "{} (⌃⇥ next; {}, or ⌥⇧← / ⌥⇧→)",
+                    section.title,
+                    sortable::DRAG_HINT
+                ))
                 .on_click(move |_, window, cx| on_select(index, window, cx));
             sortable.item(section.id, section.title, None, tab, cx)
         }))
@@ -327,7 +331,8 @@ gpui_kit_assets::icon_assets!(
         Gauge,
         MemoryStick,
         Maximize2,
-        Minimize2
+        Minimize2,
+        GripVertical
     ]
 );
 
@@ -391,6 +396,7 @@ mod tests {
             Lucide::MemoryStick,
             Lucide::Maximize2,
             Lucide::Minimize2,
+            Lucide::GripVertical,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");

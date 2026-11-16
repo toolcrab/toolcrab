@@ -945,6 +945,8 @@ impl MixerSection {
                         .flex_none()
                         .gap_1()
                         .items_center()
+                        .cursor(gpui::CursorStyle::OpenHand)
+                        .child(order.grip(&SharedString::from(key.clone()), cx))
                         .child(icon)
                         .child(name),
                 ),
