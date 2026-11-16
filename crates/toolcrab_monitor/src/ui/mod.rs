@@ -435,7 +435,7 @@ pub fn quick_items(model: Entity<MonitorModel>, cx: &mut App) -> Vec<QuickItem> 
             id,
             title,
             view: view.into(),
-            width: indicator_width(),
+            shape: indicator_shape(),
         }
     })
     .collect()

@@ -9,7 +9,7 @@ use toolcrab_core::Settings;
 use toolcrab_core::notice::Notifier;
 use toolcrab_island::ui::{BuildSections, Island, OpenSettings};
 use toolcrab_island::{ID, IslandSettings, default_enabled, shown_sections, toggle_section};
-use toolcrab_ui::Presentation;
+use toolcrab_ui::{Presentation, QuickShape};
 
 use crate::settings_window::SettingsPage;
 use crate::{Features, popover, quick, settings, settings_window};
@@ -92,7 +92,7 @@ pub fn sync(cx: &mut App) {
                     island.set_quick_builder(
                         Rc::new(move |show_section, cx| {
                             let ids = quick::shown(quick::Place::Island, cx);
-                            *record.borrow_mut() = (ids.clone(), quick::widths(&ids, cx));
+                            *record.borrow_mut() = (ids.clone(), quick::shapes(&ids, cx));
                             quick::build(&ids, show_section, cx)
                         }),
                         cx,
@@ -138,16 +138,16 @@ pub fn sync(cx: &mut App) {
     }
 }
 
-/// The quick items of the island's last build and their widths.
-type Built = Rc<RefCell<(Vec<&'static str>, Vec<f32>)>>;
+/// The quick items of the island's last build and their shapes.
+type Built = Rc<RefCell<(Vec<&'static str>, Vec<QuickShape>)>>;
 
 /// Rebuilds the open island's quick strip when a timer or playback change alters its items
 /// (a timer starts or goes, something starts playing); other changes cost a comparison.
 fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription> {
     let check = Rc::new(move |cx: &mut App| {
         let ids = quick::shown(quick::Place::Island, cx);
-        let widths = quick::widths(&ids, cx);
-        if *built.borrow() != (ids, widths) {
+        let shapes = quick::shapes(&ids, cx);
+        if *built.borrow() != (ids, shapes) {
             island.reload_quick(cx);
         }
     });

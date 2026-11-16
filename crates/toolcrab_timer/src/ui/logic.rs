@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use toolcrab_ui::tokens;
+use toolcrab_ui::{QuickKind, QuickShape, tokens};
 
 use crate::service::duration::format_remaining;
 use crate::service::timers::{State, Timer};
@@ -149,6 +149,17 @@ pub fn quick_item_width(timers: usize) -> f32 {
     match timers {
         0 => quick_width(),
         _ => quick_width() + 2.0 * (tokens::QUICK_GAP + tokens::QUICK_TOGGLE_WIDTH),
+    }
+}
+
+/// The quick item's shape while `timers` exist: a group, else a toggle-like button.
+pub fn quick_item_shape(timers: usize) -> QuickShape {
+    QuickShape {
+        kind: match timers {
+            0 => QuickKind::Toggle,
+            _ => QuickKind::Group,
+        },
+        width: quick_item_width(timers),
     }
 }
 

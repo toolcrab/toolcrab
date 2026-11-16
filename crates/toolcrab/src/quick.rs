@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use gpui::App;
 use toolcrab_core::choice::{chosen, toggled};
 
-use toolcrab_ui::{QuickItem, ShowSection, tokens};
+use toolcrab_ui::{QuickItem, QuickShape, ShowSection};
 
 use crate::{AudioUi, AwakeUi, Features, settings};
 
@@ -182,22 +182,22 @@ fn saved_order(current: &[String], shown: &[gpui::SharedString]) -> Vec<String> 
     toolcrab_ui::sortable::merge_subset(current, &shown)
 }
 
-/// The width item `id` takes, with or without `timers` (the timer item is a group then).
-fn width(id: &str, timers: bool) -> f32 {
+/// The shape item `id` has, with or without `timers` (the timer item is a group then).
+fn shape(id: &str, timers: bool) -> QuickShape {
     match id {
-        toolcrab_timer::ui::QUICK_ID => toolcrab_timer::ui::logic::quick_item_width(timers.into()),
-        crate::media::QUICK_ID => crate::media::group_width(),
+        toolcrab_timer::ui::QUICK_ID => toolcrab_timer::ui::logic::quick_item_shape(timers.into()),
+        crate::media::QUICK_ID => crate::media::quick_shape(),
         toolcrab_monitor::ui::GPU_QUICK_ID | toolcrab_monitor::ui::MEMORY_QUICK_ID => {
-            toolcrab_monitor::ui::logic::indicator_width()
+            toolcrab_monitor::ui::logic::indicator_shape()
         }
-        _ => tokens::QUICK_TOGGLE_WIDTH,
+        _ => QuickShape::TOGGLE,
     }
 }
 
-/// The widths `build` gives the items `ids` now, for the height functions.
-pub fn widths(ids: &[&str], cx: &App) -> Vec<f32> {
+/// The shapes `build` gives the items `ids` now, for the height functions.
+pub fn shapes(ids: &[&str], cx: &App) -> Vec<QuickShape> {
     let timers = activity(cx).timers;
-    ids.iter().map(|id| width(id, timers)).collect()
+    ids.iter().map(|id| shape(id, timers)).collect()
 }
 
 /// The views of `ids`, in that order. `show_section` opens a tab of the panel they sit in.
@@ -261,7 +261,7 @@ mod tests {
             ["audio.output_mute", "audio.mic_mute", "awake.keep"]
         );
         for id in DEFAULT {
-            assert_eq!(width(id, true), tokens::QUICK_TOGGLE_WIDTH, "{id}");
+            assert_eq!(shape(id, true), QuickShape::TOGGLE, "{id}");
         }
         assert_eq!(feature_of("color.pick"), "color");
         assert!(!DEFAULT.contains(&"color.pick"), "chosen by the user only");
@@ -451,32 +451,68 @@ mod tests {
     }
 
     #[test]
-    fn widths_match_the_built_items() {
+    #[allow(clippy::single_range_in_vec_init)]
+    fn shapes_match_the_built_items() {
         use toolcrab_timer::ui::logic::{quick_item_width, quick_width};
-        assert_eq!(width(TIMER, false), quick_width(), "the single button");
-        assert_eq!(width(TIMER, true), quick_item_width(1), "the group");
-        assert!(width(TIMER, true) > width(TIMER, false));
-        assert_eq!(width(MEDIA, false), crate::media::group_width());
+        use toolcrab_ui::{QuickKind, quick_layout, tokens};
         assert_eq!(
-            width(toolcrab_monitor::ui::GPU_QUICK_ID, false),
-            toolcrab_monitor::ui::logic::indicator_width()
+            shape(TIMER, false),
+            QuickShape {
+                kind: QuickKind::Toggle,
+                width: quick_width()
+            },
+            "the single button"
         );
         assert_eq!(
-            width(toolcrab_awake::ui::QUICK_ID, true),
-            tokens::QUICK_TOGGLE_WIDTH
+            shape(TIMER, true),
+            QuickShape {
+                kind: QuickKind::Group,
+                width: quick_item_width(1)
+            },
+            "the group"
         );
-        let strip = [width(MUTE, true), width(TIMER, true), width(MEDIA, true)];
+        assert_eq!(shape(MEDIA, false), crate::media::quick_shape());
+        assert_eq!(shape(MEDIA, false).kind, QuickKind::Group);
+        for id in [
+            toolcrab_monitor::ui::GPU_QUICK_ID,
+            toolcrab_monitor::ui::MEMORY_QUICK_ID,
+        ] {
+            assert_eq!(
+                shape(id, false),
+                toolcrab_monitor::ui::logic::indicator_shape()
+            );
+            assert_eq!(shape(id, false).kind, QuickKind::Indicator);
+        }
+        for id in [
+            toolcrab_awake::ui::QUICK_ID,
+            toolcrab_color::ui::QUICK_ID,
+            toolcrab_audio::ui::OUTPUT_ID,
+        ] {
+            assert_eq!(shape(id, true), QuickShape::TOGGLE, "{id}");
+        }
+        let strip = [shape(MUTE, true), shape(TIMER, true), shape(MEDIA, true)];
+        let exact: f32 = strip.iter().map(|shape| shape.width).sum::<f32>()
+            + 2.0 * tokens::QUICK_GAP
+            + 6.0 * tokens::QUICK_GROUP_PADDING;
+        assert_eq!(quick_layout(&strip, exact), [vec![0..1, 1..2, 2..3]]);
         assert_eq!(
-            toolcrab_ui::quick_rows(&strip, strip.iter().sum::<f32>() + 2.0 * tokens::QUICK_GAP),
-            1
-        );
-        assert_eq!(
-            toolcrab_ui::quick_rows(
-                &strip,
-                strip.iter().sum::<f32>() + 2.0 * tokens::QUICK_GAP - 1.0
-            ),
-            2,
+            quick_layout(&strip, exact - 1.0),
+            [vec![0..1, 1..2], vec![2..3]],
             "the media group wraps as one"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn every_item_at_once_takes_two_rows_in_the_popover() {
+        use toolcrab_ui::quick_layout;
+        let ids: Vec<&str> = all();
+        let shapes: Vec<QuickShape> = ids.iter().map(|id| shape(id, true)).collect();
+        let width = crate::popover::CONTENT_WIDTH;
+        assert_eq!(
+            quick_layout(&shapes, width),
+            [vec![0..4, 4..6], vec![6..7, 7..8, 8..9]],
+            "four toggles and the two indicators; then the timer, media and the output toggle"
         );
     }
 }

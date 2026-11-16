@@ -8,7 +8,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, Task, Window};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_ui::{Lucide, QuickItem, tokens};
+use toolcrab_ui::{Lucide, QuickItem, QuickShape};
 
 use crate::AwakeHandle;
 
@@ -36,7 +36,7 @@ pub fn quick_item(handle: AwakeHandle, dispatch: Dispatch, cx: &mut App) -> Quic
         id: QUICK_ID,
         title: "Keep the Mac awake",
         view: view.into(),
-        width: tokens::QUICK_TOGGLE_WIDTH,
+        shape: QuickShape::TOGGLE,
     }
 }
 

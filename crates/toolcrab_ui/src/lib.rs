@@ -5,6 +5,7 @@
 pub mod sortable;
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::IntoElement;
@@ -13,7 +14,7 @@ use gpui::{AnyView, App, AssetSource, ElementId, SharedString, Styled, Window, p
 use gpui_component::Icon;
 use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{Selectable, h_flex};
+use gpui_component::{ActiveTheme, Selectable, h_flex, v_flex};
 /// The full Lucide icon set (gpui-component's `IconName` has only a few of them).
 pub use gpui_kit_assets::IconName as Lucide;
 
@@ -84,6 +85,16 @@ pub mod tokens {
     pub const QUICK_INDICATOR_MIN_WIDTH: f32 = 64.0;
     /// Width of one character of an indicator's text, for laying it out before it is drawn.
     pub const QUICK_CHAR_WIDTH: f32 = 7.0;
+    /// A container of same-kind quick items: its padding around them and the space between
+    /// two of them inside it (the space between containers is `QUICK_GAP`).
+    pub const QUICK_GROUP_PADDING: f32 = 2.0;
+    pub const QUICK_GROUP_GAP: f32 = 2.0;
+    /// One row of the quick strip: a container's height.
+    pub const QUICK_ROW_HEIGHT: f32 = QUICK_ITEM_HEIGHT + 2.0 * QUICK_GROUP_PADDING;
+    /// The hairline between the quick strip and the tabs, and the space above it (below it is
+    /// the panel's `GAP`).
+    pub const DIVIDER: f32 = 1.0;
+    pub const QUICK_DIVIDER_SPACE: f32 = 6.0;
 
     /// Settings window size and sidebar width.
     pub const SETTINGS_WIDTH: f32 = 560.0;
@@ -94,6 +105,8 @@ pub mod tokens {
     const _: () = assert!(ROW_HEIGHT > ICON_BUTTON);
     // A card keeps room for its preview above the hint line and the bar.
     const _: () = assert!(CARD_HEIGHT - CARD_BAR_HEIGHT - CARD_HINT_HEIGHT >= 120.0);
+    // The containers and the divider add little to a one-row strip.
+    const _: () = assert!(2.0 * QUICK_GROUP_PADDING + QUICK_DIVIDER_SPACE + DIVIDER < 12.0);
 }
 
 /// A small ghost button showing only `icon`, with `tooltip` naming the action and its key.
@@ -146,6 +159,30 @@ pub enum Presentation {
     Island,
 }
 
+/// What a quick item is, which decides the container it is drawn in: consecutive toggles
+/// share one, consecutive indicators share one, a group always has its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickKind {
+    Toggle,
+    Indicator,
+    Group,
+}
+
+/// A quick item's kind and width, known before it is built so the panels can size the strip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuickShape {
+    pub kind: QuickKind,
+    pub width: f32,
+}
+
+impl QuickShape {
+    /// A plain toggle button.
+    pub const TOGGLE: Self = Self {
+        kind: QuickKind::Toggle,
+        width: tokens::QUICK_TOGGLE_WIDTH,
+    };
+}
+
 /// One item of the quick strip, offered by a feature's `ui` module: a toggle button (icon,
 /// active state, tooltip), a small read-only indicator (icon and short text, such as
 /// "GPU 37 %") or a group of buttons that drags as one. The strip shows the items the user
@@ -156,8 +193,8 @@ pub struct QuickItem {
     /// Shown in Settings next to its checkbox.
     pub title: &'static str,
     pub view: AnyView,
-    /// The width the item takes in the strip, for laying out its rows before drawing.
-    pub width: f32,
+    /// Its kind and the width it takes, for laying out the strip before drawing.
+    pub shape: QuickShape,
 }
 
 /// The width of an indicator showing `text` (icon, text, padding), at least
@@ -167,59 +204,127 @@ pub fn indicator_width(text: &str) -> f32 {
     (tokens::ICON_BUTTON + text + 2.0 * tokens::QUICK_GAP).max(tokens::QUICK_INDICATOR_MIN_WIDTH)
 }
 
-/// How many rows items `widths` wide take in a strip `available` wide (they wrap).
-pub fn quick_rows(widths: &[f32], available: f32) -> usize {
-    let mut rows = 0;
+/// The strip's rows, each a list of containers, each the range of the items it holds (the
+/// order is kept). A run of same-kind items is one container and wraps as a whole; a run
+/// wider than a row starts a new row and is split into one container per row.
+#[allow(clippy::single_range_in_vec_init)]
+pub fn quick_layout(shapes: &[QuickShape], available: f32) -> Vec<Vec<Range<usize>>> {
+    let container_width = |range: Range<usize>| {
+        let count = range.len() as f32;
+        let items: f32 = shapes[range].iter().map(|shape| shape.width).sum();
+        items + (count - 1.0) * tokens::QUICK_GROUP_GAP + 2.0 * tokens::QUICK_GROUP_PADDING
+    };
+    let mut rows: Vec<Vec<Range<usize>>> = Vec::new();
     let mut used = 0.0;
-    for &width in widths {
-        if rows == 0 || used + tokens::QUICK_GAP + width > available {
-            rows += 1;
-            used = width;
-        } else {
-            used += tokens::QUICK_GAP + width;
+    let mut start = 0;
+    while start < shapes.len() {
+        let kind = shapes[start].kind;
+        let end = match kind {
+            QuickKind::Group => start + 1,
+            _ => {
+                start
+                    + shapes[start..]
+                        .iter()
+                        .take_while(|s| s.kind == kind)
+                        .count()
+            }
+        };
+        let whole = container_width(start..end);
+        match rows.last_mut() {
+            Some(row) if used + tokens::QUICK_GAP + whole <= available => {
+                row.push(start..end);
+                used += tokens::QUICK_GAP + whole;
+            }
+            _ if whole <= available => {
+                rows.push(vec![start..end]);
+                used = whole;
+            }
+            _ => {
+                let mut first = start;
+                for index in start + 1..end {
+                    if container_width(first..index + 1) > available {
+                        rows.push(vec![first..index]);
+                        first = index;
+                    }
+                }
+                rows.push(vec![first..end]);
+                used = container_width(first..end);
+            }
         }
+        start = end;
     }
     rows
 }
 
-/// The strip's height with the gap below it: none at all without items.
-pub fn quick_strip_height(widths: &[f32], available: f32) -> f32 {
-    match quick_rows(widths, available) {
+/// How many rows items of `shapes` take in a strip `available` wide.
+pub fn quick_rows(shapes: &[QuickShape], available: f32) -> usize {
+    quick_layout(shapes, available).len()
+}
+
+/// The strip's height with the divider and the gap below it: none at all without items.
+pub fn quick_strip_height(shapes: &[QuickShape], available: f32) -> f32 {
+    match quick_rows(shapes, available) {
         0 => 0.0,
         rows => {
-            rows as f32 * tokens::QUICK_ITEM_HEIGHT
+            rows as f32 * tokens::QUICK_ROW_HEIGHT
                 + (rows - 1) as f32 * tokens::QUICK_GAP
+                + tokens::QUICK_DIVIDER_SPACE
+                + tokens::DIVIDER
                 + tokens::GAP
         }
     }
 }
 
-/// The strip itself (items wrap to further rows); `None` without items, so no empty row.
-/// `sortable` lets the user drag the items into another order.
+/// The strip itself, `available` wide, laid out by `quick_layout` and closed by the divider;
+/// `None` without items, so no empty row and no divider. `sortable` lets the user drag the
+/// items into another order, across containers and rows.
 pub fn quick_strip(
     items: &[QuickItem],
+    available: f32,
     sortable: Option<&sortable::Sortable>,
     cx: &App,
 ) -> Option<gpui::Div> {
     if items.is_empty() {
         return None;
     }
-    Some(
-        h_flex()
-            .flex_wrap()
+    let shapes: Vec<QuickShape> = items.iter().map(|item| item.shape).collect();
+    // Faded, as ghost buttons hover in the same colour as `muted`.
+    let fill = cx.theme().muted.opacity(0.5);
+    let item = |item: &QuickItem| {
+        let element = gpui::div()
+            .h(px(tokens::QUICK_ITEM_HEIGHT))
+            .w(px(item.shape.width))
             .flex_none()
+            .child(item.view.clone());
+        match sortable {
+            Some(sortable) => sortable.item(item.id, item.title, None, element, cx),
+            None => element.into_any_element(),
+        }
+    };
+    let rows = quick_layout(&shapes, available).into_iter().map(|row| {
+        h_flex()
+            .h(px(tokens::QUICK_ROW_HEIGHT))
             .gap(px(tokens::QUICK_GAP))
-            .children(items.iter().map(|item| {
-                let element = gpui::div()
-                    .h(px(tokens::QUICK_ITEM_HEIGHT))
-                    .w(px(item.width))
+            .children(row.into_iter().map(|range| {
+                h_flex()
                     .flex_none()
-                    .child(item.view.clone());
-                match sortable {
-                    Some(sortable) => sortable.item(item.id, item.title, None, element, cx),
-                    None => element.into_any_element(),
-                }
-            })),
+                    .p(px(tokens::QUICK_GROUP_PADDING))
+                    .gap(px(tokens::QUICK_GROUP_GAP))
+                    .rounded(px(tokens::RADIUS_CONTROL))
+                    .bg(fill)
+                    .children(items[range].iter().map(item))
+            }))
+    });
+    Some(
+        v_flex()
+            .flex_none()
+            .child(v_flex().gap(px(tokens::QUICK_GAP)).children(rows))
+            .child(
+                gpui::div()
+                    .mt(px(tokens::QUICK_DIVIDER_SPACE))
+                    .h(px(tokens::DIVIDER))
+                    .bg(cx.theme().border),
+            ),
     )
 }
 
@@ -385,6 +490,7 @@ impl AssetSource for Assets {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
@@ -442,36 +548,138 @@ mod tests {
         }
     }
 
+    const T: QuickShape = QuickShape::TOGGLE;
+    const I: QuickShape = QuickShape {
+        kind: QuickKind::Indicator,
+        width: 40.0,
+    };
+    const G: QuickShape = QuickShape {
+        kind: QuickKind::Group,
+        width: 60.0,
+    };
+    const WIDE: f32 = 1000.0;
+
+    /// The width of a container holding `shapes`.
+    fn container(shapes: &[QuickShape]) -> f32 {
+        let items: f32 = shapes.iter().map(|shape| shape.width).sum();
+        items
+            + (shapes.len() - 1) as f32 * tokens::QUICK_GROUP_GAP
+            + 2.0 * tokens::QUICK_GROUP_PADDING
+    }
+
     #[test]
-    fn the_strip_has_no_height_without_items() {
+    fn the_strip_has_no_rows_height_or_divider_without_items() {
+        assert!(quick_layout(&[], 300.0).is_empty());
         assert_eq!(quick_rows(&[], 300.0), 0);
+        assert_eq!(quick_strip_height(&[], 300.0), 0.0, "no row, no divider");
+        assert_eq!(quick_strip_height(&[], 0.0), 0.0);
+    }
+
+    #[test]
+    fn one_item_is_one_container_on_one_row() {
+        assert_eq!(quick_layout(&[T], WIDE), [vec![0..1]]);
+        assert_eq!(quick_layout(&[G], WIDE), [vec![0..1]]);
+        let one_row =
+            tokens::QUICK_ROW_HEIGHT + tokens::QUICK_DIVIDER_SPACE + tokens::DIVIDER + tokens::GAP;
+        assert_eq!(quick_strip_height(&[T], WIDE), one_row);
+        let before = tokens::QUICK_ITEM_HEIGHT + tokens::GAP;
+        assert!(one_row - before < 12.0, "containers and divider stay small");
+    }
+
+    #[test]
+    fn runs_of_the_same_kind_share_a_container_and_groups_stand_alone() {
         assert_eq!(
-            quick_strip_height(&[], 300.0),
-            0.0,
-            "no empty row, no padding"
+            quick_layout(&[T, T, I, T], WIDE),
+            [vec![0..2, 2..3, 3..4]],
+            "toggle, toggle, indicator, toggle: three containers"
+        );
+        assert_eq!(quick_layout(&[T, T, G, T], WIDE), [vec![0..2, 2..3, 3..4]]);
+        assert_eq!(
+            quick_layout(&[G, G], WIDE),
+            [vec![0..1, 1..2]],
+            "two groups never share"
+        );
+        assert_eq!(quick_layout(&[I, I, T, T, T], WIDE), [vec![0..2, 2..5]]);
+        assert_eq!(quick_layout(&[T; 5], WIDE), [vec![0..5]]);
+    }
+
+    #[test]
+    fn a_container_wraps_whole_exactly_when_it_does_not_fit() {
+        let shapes = [T, T, T, I];
+        let exact = container(&[T, T, T]) + tokens::QUICK_GAP + container(&[I]);
+        assert_eq!(
+            quick_layout(&shapes, exact),
+            [vec![0..3, 3..4]],
+            "exactly fits"
+        );
+        assert_eq!(
+            quick_layout(&shapes, exact - 1.0),
+            [vec![0..3], vec![3..4]],
+            "one point short"
+        );
+        let shapes = [T, I, I];
+        let room = container(&[T]) + tokens::QUICK_GAP + container(&[I, I]);
+        assert_eq!(quick_layout(&shapes, room), [vec![0..1, 1..3]]);
+        assert_eq!(
+            quick_layout(&shapes, room - 1.0),
+            [vec![0..1], vec![1..3]],
+            "the indicators move together, not split"
         );
     }
 
     #[test]
-    fn items_wrap_to_a_new_row_exactly_when_they_do_not_fit() {
-        let t = tokens::QUICK_TOGGLE_WIDTH;
-        let g = tokens::QUICK_GAP;
-        let exact = 3.0 * t + 2.0 * g;
-        assert_eq!(quick_rows(&[t, t, t], exact), 1, "exactly fits");
-        assert_eq!(quick_rows(&[t, t, t], exact - 1.0), 2, "one point short");
-        assert_eq!(quick_rows(&[t; 7], 3.0 * t + 2.0 * g), 3);
+    fn a_run_wider_than_a_row_splits_into_one_container_per_row() {
+        let three = container(&[T, T, T]);
         assert_eq!(
-            quick_rows(&[500.0], 100.0),
-            1,
+            quick_layout(&[T; 7], three),
+            [vec![0..3], vec![3..6], vec![6..7]]
+        );
+        assert_eq!(
+            quick_layout(&[T; 7], three - 1.0),
+            [vec![0..2], vec![2..4], vec![4..6], vec![6..7]]
+        );
+        assert_eq!(
+            quick_layout(&[I, T, T, T, T], three),
+            [vec![0..1], vec![1..4], vec![4..5]],
+            "the split starts on a new row"
+        );
+        assert_eq!(
+            quick_layout(&[T, T, T, T, I], three),
+            [vec![0..3], vec![3..4, 4..5]],
+            "the next run continues after the last part"
+        );
+        assert_eq!(
+            quick_layout(&[G], 10.0),
+            [vec![0..1]],
             "a too-wide item still takes one row"
         );
+        assert_eq!(quick_layout(&[T, G, T], 10.0).len(), 3);
+    }
+
+    #[test]
+    fn the_layout_keeps_the_order_and_every_item() {
+        let shapes = [T, I, G, G, T, T, I, I, I, T, G, T, T, T, T, T, T];
+        for available in [10.0, 60.0, 100.0, 150.0, 308.0, WIDE] {
+            let flat: Vec<usize> = quick_layout(&shapes, available)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect();
+            assert_eq!(flat, (0..shapes.len()).collect::<Vec<_>>(), "{available}");
+        }
+    }
+
+    #[test]
+    fn the_height_counts_rows_gaps_and_the_divider() {
+        let exact = container(&[T, T, T]) + tokens::QUICK_GAP + container(&[I]);
+        let below = tokens::QUICK_DIVIDER_SPACE + tokens::DIVIDER + tokens::GAP;
         assert_eq!(
-            quick_strip_height(&[t, t, t], exact - 1.0),
-            2.0 * tokens::QUICK_ITEM_HEIGHT + g + tokens::GAP
+            quick_strip_height(&[T, T, T, I], exact),
+            tokens::QUICK_ROW_HEIGHT + below
         );
         assert_eq!(
-            quick_strip_height(&[t], 300.0),
-            tokens::QUICK_ITEM_HEIGHT + tokens::GAP
+            quick_strip_height(&[T, T, T, I], exact - 1.0),
+            2.0 * tokens::QUICK_ROW_HEIGHT + tokens::QUICK_GAP + below
         );
     }
 

@@ -25,7 +25,7 @@ use toolcrab_core::notice::{Detail, Glance, Glyph, Notice, Notifier};
 use toolcrab_platform::{PointerEvent, PointerWatch, ScreenWatch};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
-    CloseSection, Lucide, QuickItem, Section, ShowSection, quick_strip_height, tokens,
+    CloseSection, Lucide, QuickItem, QuickShape, Section, ShowSection, quick_strip_height, tokens,
 };
 
 use crate::service::board::{Board, Item};
@@ -840,8 +840,8 @@ impl IslandView {
     /// The quick strip's height with the gap below it (none without items), wrapped to the
     /// card's inner width.
     fn quick_height(&self, cx: &App) -> f32 {
-        let widths: Vec<f32> = self.quick.iter().map(|item| item.width).collect();
-        quick_strip_height(&widths, island_inner_width(self.wanted_width(cx)))
+        let shapes: Vec<QuickShape> = self.quick.iter().map(|item| item.shape).collect();
+        quick_strip_height(&shapes, island_inner_width(self.wanted_width(cx)))
     }
 
     fn retarget(&mut self, phase: Phase) {
@@ -921,7 +921,12 @@ impl IslandView {
                 });
             }),
         );
-        let quick = toolcrab_ui::quick_strip(&self.quick, Some(&quick_order), cx);
+        let quick = toolcrab_ui::quick_strip(
+            &self.quick,
+            island_inner_width(self.wanted_width(cx)),
+            Some(&quick_order),
+            cx,
+        );
         let Some(section) = self.sections.get(self.active) else {
             let open_settings = self.open_settings.clone();
             return v_flex()
@@ -1300,16 +1305,22 @@ mod tests {
             inner,
             EXPANDED_WIDTH - 2.0 * (CONTENT_PADDING + CARD_PADDING)
         );
-        assert_eq!(quick_strip_height(&[], inner), 0.0);
-        let one = quick_strip_height(&[tokens::QUICK_TOGGLE_WIDTH; 3], inner);
-        assert_eq!(one, tokens::QUICK_ITEM_HEIGHT + tokens::GAP);
-        let per_row = ((inner + tokens::QUICK_GAP)
-            / (tokens::QUICK_TOGGLE_WIDTH + tokens::QUICK_GAP))
+        assert_eq!(quick_strip_height(&[], inner), 0.0, "no divider either");
+        let below = tokens::QUICK_DIVIDER_SPACE + tokens::DIVIDER + tokens::GAP;
+        let one = quick_strip_height(&[QuickShape::TOGGLE; 3], inner);
+        assert_eq!(one, tokens::QUICK_ROW_HEIGHT + below);
+        // As many toggles as one container on a row holds, then one more.
+        let per_row = ((inner - 2.0 * tokens::QUICK_GROUP_PADDING + tokens::QUICK_GROUP_GAP)
+            / (tokens::QUICK_TOGGLE_WIDTH + tokens::QUICK_GROUP_GAP))
             .floor() as usize;
-        let wrapped = quick_strip_height(&vec![tokens::QUICK_TOGGLE_WIDTH; per_row + 1], inner);
+        assert_eq!(
+            quick_strip_height(&vec![QuickShape::TOGGLE; per_row], inner),
+            one
+        );
+        let wrapped = quick_strip_height(&vec![QuickShape::TOGGLE; per_row + 1], inner);
         assert_eq!(
             wrapped,
-            2.0 * tokens::QUICK_ITEM_HEIGHT + tokens::QUICK_GAP + tokens::GAP
+            2.0 * tokens::QUICK_ROW_HEIGHT + tokens::QUICK_GAP + below
         );
     }
 }

@@ -23,7 +23,7 @@ use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use toolcrab_ui::sortable::Sortable;
-use toolcrab_ui::{Lucide, QuickItem, Section, icon_button, tokens};
+use toolcrab_ui::{Lucide, QuickItem, QuickShape, Section, icon_button, tokens};
 
 use crate::service::{AudioApp, MAX_VOLUME};
 use crate::{AudioHandle, SortMode};
@@ -740,7 +740,7 @@ pub fn output_quick_item(model: Entity<AudioModel>, cx: &mut App) -> QuickItem {
         id: OUTPUT_ID,
         title: "Output device",
         view: view.into(),
-        width: tokens::QUICK_TOGGLE_WIDTH,
+        shape: QuickShape::TOGGLE,
     }
 }
 
@@ -773,7 +773,7 @@ pub fn quick_items(model: Entity<AudioModel>, cx: &mut App) -> Vec<QuickItem> {
             id,
             title,
             view: view.into(),
-            width: tokens::QUICK_TOGGLE_WIDTH,
+            shape: QuickShape::TOGGLE,
         }
     })
     .collect()

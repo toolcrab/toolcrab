@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use toolcrab_audio::ui::AudioModel;
 use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::{MediaKey, MediaKeyError};
-use toolcrab_ui::{Lucide, QuickItem, tokens};
+use toolcrab_ui::{Lucide, QuickItem, QuickKind, QuickShape, tokens};
 
 pub const ID: &str = "media";
 pub const PLAY_PAUSE: &str = "media.play_pause";
@@ -105,6 +105,14 @@ pub fn group_width() -> f32 {
     3.0 * tokens::QUICK_TOGGLE_WIDTH + 2.0 * tokens::QUICK_GAP
 }
 
+/// The quick item's shape: always a group.
+pub fn quick_shape() -> QuickShape {
+    QuickShape {
+        kind: QuickKind::Group,
+        width: group_width(),
+    }
+}
+
 /// The tooltip of a button: its action, or why it is dimmed.
 pub fn tooltip(action: &str, allowed: bool) -> String {
     if allowed {
@@ -180,7 +188,7 @@ pub fn quick_item(cx: &mut App) -> QuickItem {
         id: QUICK_ID,
         title: "Media controls",
         view: view.into(),
-        width: group_width(),
+        shape: quick_shape(),
     }
 }
 

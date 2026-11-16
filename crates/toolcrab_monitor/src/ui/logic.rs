@@ -1,7 +1,7 @@
 //! What the monitor shows: its rows, the model lines, the quick-strip texts, the CLI table and
 //! the sizes. Pure, no GPUI.
 
-use toolcrab_ui::tokens;
+use toolcrab_ui::{QuickKind, QuickShape, tokens};
 
 use crate::service::history::{HISTORY_CAPACITY, Metric};
 use crate::service::layout::{CardId, Row as LayoutRow};
@@ -163,6 +163,14 @@ pub const INDICATOR_CHARS: usize = 8;
 pub fn indicator_width() -> f32 {
     let text = INDICATOR_CHARS as f32 * tokens::QUICK_CHAR_WIDTH;
     (text + 14.0 + 2.0 * tokens::QUICK_GAP + 4.0).max(tokens::QUICK_INDICATOR_MIN_WIDTH)
+}
+
+/// An indicator's shape in the quick strip.
+pub fn indicator_shape() -> QuickShape {
+    QuickShape {
+        kind: QuickKind::Indicator,
+        width: indicator_width(),
+    }
 }
 
 /// How many samples a graph `width` wide shows: one bar per pitch, at most the capacity.

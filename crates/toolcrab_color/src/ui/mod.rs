@@ -14,7 +14,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_ui::{CloseSection, Lucide, QuickItem, Section, icon_button, tokens};
+use toolcrab_ui::{CloseSection, Lucide, QuickItem, QuickShape, Section, icon_button, tokens};
 
 use crate::ColorHandle;
 use crate::service::color::Rgb;
@@ -484,7 +484,7 @@ pub fn quick_item(dispatch: Dispatch, close_panels: ClosePanels, cx: &mut App) -
         id: QUICK_ID,
         title: "Pick a colour",
         view: view.into(),
-        width: tokens::QUICK_TOGGLE_WIDTH,
+        shape: QuickShape::TOGGLE,
     }
 }
 

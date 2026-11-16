@@ -467,7 +467,7 @@ pub fn quick_item(
         id: QUICK_ID,
         title: "Timer",
         view: view.into(),
-        width: quick_item_width(timers),
+        shape: quick_item_shape(timers),
     }
 }
 

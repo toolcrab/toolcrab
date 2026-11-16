@@ -27,7 +27,7 @@ use crate::{AudioUi, ClipboardUi, Features, quick, settings, settings_window, th
 
 const WIDTH: f32 = tokens::PANEL_WIDTH;
 /// The width inside the padding, where the quick strip wraps.
-const CONTENT_WIDTH: f32 = WIDTH - 2.0 * tokens::PANEL_PADDING;
+pub(crate) const CONTENT_WIDTH: f32 = WIDTH - 2.0 * tokens::PANEL_PADDING;
 /// Footer: top border, gap above the buttons, buttons.
 const FOOTER_HEIGHT: f32 = 1.0 + tokens::GAP + tokens::FOOTER_BUTTON_HEIGHT;
 /// The sections in tab order, by feature id. A section shows while its feature runs.
@@ -400,7 +400,7 @@ fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Resul
     let active = pick_section(&ids, wanted.or(saved.as_deref()));
     let heights: Vec<f32> = ids.iter().map(|id| first_section_height(id, cx)).collect();
     let quick_ids = quick::shown(quick::Place::Popover, cx);
-    let strip = quick_strip_height(&quick::widths(&quick_ids, cx), CONTENT_WIDTH);
+    let strip = quick_strip_height(&quick::shapes(&quick_ids, cx), CONTENT_WIDTH);
     // Fixed while open: resizing an open window drew one frame of the old picture scaled to
     // the new size (the resize came after that frame's layout), so the height is set here only.
     let height = popover_height(body_height(&heights) + strip, visible_screen_height(cx));
@@ -636,6 +636,7 @@ impl Render for Popover {
             .text_color(cx.theme().foreground)
             .children(toolcrab_ui::quick_strip(
                 &self.quick,
+                CONTENT_WIDTH,
                 Some(&self.quick_order(cx)),
                 cx,
             ))
@@ -686,6 +687,7 @@ impl Render for Popover {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_ui::QuickShape;
 
     fn icon_at(x: f64) -> ScreenRect {
         ScreenRect {
@@ -873,16 +875,26 @@ mod tests {
             popover_height(body + quick_strip_height(&[], CONTENT_WIDTH), SCREEN),
             plain
         );
-        let one_row = quick_strip_height(&[tokens::QUICK_TOGGLE_WIDTH; 3], CONTENT_WIDTH);
+        let below = tokens::QUICK_DIVIDER_SPACE + tokens::DIVIDER + tokens::GAP;
+        let one_row = quick_strip_height(&[QuickShape::TOGGLE; 3], CONTENT_WIDTH);
         assert_eq!(
             popover_height(body + one_row, SCREEN),
-            plain + tokens::QUICK_ITEM_HEIGHT + tokens::GAP
+            plain + tokens::QUICK_ROW_HEIGHT + below
         );
-        // So many items that they wrap to a second row.
-        let wrapped = quick_strip_height(&[tokens::QUICK_TOGGLE_WIDTH; 12], CONTENT_WIDTH);
+        // Ten toggles fill the row; an eleventh splits their container onto a second row.
+        let ten = 10.0 * tokens::QUICK_TOGGLE_WIDTH
+            + 9.0 * tokens::QUICK_GROUP_GAP
+            + 2.0 * tokens::QUICK_GROUP_PADDING;
+        assert!(ten <= CONTENT_WIDTH);
+        assert!(ten + tokens::QUICK_GROUP_GAP + tokens::QUICK_TOGGLE_WIDTH > CONTENT_WIDTH);
+        assert_eq!(
+            quick_strip_height(&[QuickShape::TOGGLE; 10], CONTENT_WIDTH),
+            one_row
+        );
+        let wrapped = quick_strip_height(&[QuickShape::TOGGLE; 11], CONTENT_WIDTH);
         assert_eq!(
             popover_height(body + wrapped, SCREEN),
-            plain + 2.0 * tokens::QUICK_ITEM_HEIGHT + tokens::QUICK_GAP + tokens::GAP
+            plain + 2.0 * tokens::QUICK_ROW_HEIGHT + tokens::QUICK_GAP + below
         );
         let half = SCREEN * tokens::POPOVER_MAX_SCREEN_FRACTION;
         assert_eq!(
