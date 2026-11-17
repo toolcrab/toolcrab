@@ -1,7 +1,8 @@
 //! The Homebrew section (gpui + gpui-component). In the main window (wide): "Updates N" with
-//! Upgrade all, Update Homebrew and Refresh, a filter and a search, every installed package,
-//! and a status card with the log. In the popover and the island (narrow): the outdated
-//! packages only and a compact card. Every action asks first, inline, in the card's place.
+//! Upgrade all, Update Homebrew and Refresh, a filter and a search, every installed top-level
+//! package (dependencies on request), and a status card with the log. In the popover and the
+//! island (narrow): the outdated top-level packages only and a compact card. Every action
+//! asks first, inline, in the card's place.
 
 pub mod logic;
 
@@ -68,7 +69,7 @@ impl HomebrewModel {
     /// The narrow section's height for the state now.
     pub fn wanted_height(&self) -> f32 {
         let state = self.handle.shared().state();
-        let rows = state.packages.iter().filter(|p| p.outdated()).count();
+        let rows = visible(&state.packages, Filter::Outdated, "", false).len();
         section_height(rows, state.operation.is_some())
     }
 }
@@ -109,6 +110,8 @@ pub struct HomebrewSection {
     wide: bool,
     search: Entity<InputState>,
     filter: Filter,
+    /// "Show dependencies" is on (the wide list only).
+    dependencies: bool,
     /// The action waiting for its confirmation.
     confirm: Option<Action>,
     /// Why the last start was refused.
@@ -140,6 +143,7 @@ impl HomebrewSection {
             wide,
             search,
             filter: Filter::default(),
+            dependencies: false,
             confirm: None,
             refusal: None,
             log_open: false,
@@ -221,7 +225,7 @@ impl HomebrewSection {
     fn render_header(&self, state: &State, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let busy = state.busy();
-        let count = state.upgradable();
+        let count = state.upgradable_top_level();
         let refresh = icon_button("homebrew-refresh", IconName::RefreshCw, "Check for updates")
             .tab_stop(true)
             .disabled(busy)
@@ -232,7 +236,8 @@ impl HomebrewSection {
             .label("Upgrade all")
             .xsmall()
             .tab_stop(true)
-            .disabled(busy || count == 0)
+            // brew upgrades outdated dependencies too, even when no top-level package is.
+            .disabled(busy || state.upgradable() == 0)
             .on_click(cx.listener(|this, _, _, cx| this.ask(Action::UpgradeAll, cx)));
         let update = self.wide.then(|| {
             Button::new("homebrew-update")
@@ -554,6 +559,13 @@ impl HomebrewSection {
                 Kind::Formula => "formula",
                 Kind::Cask => "cask",
             });
+        let dependency = package.dependency.then(|| {
+            Tag::secondary()
+                .outline()
+                .xsmall()
+                .text_color(theme.muted_foreground)
+                .child("dependency")
+        });
         let tooltip = match &package.desc {
             Some(desc) => format!("{}\n{desc}", package.full_name),
             None => package.full_name.clone(),
@@ -576,6 +588,7 @@ impl HomebrewSection {
                     .child(package.name.clone()),
             )
             .child(kind)
+            .children(dependency)
             .child(
                 div()
                     .flex_none()
@@ -589,7 +602,7 @@ impl HomebrewSection {
             .into_any_element()
     }
 
-    fn render_filters(&self, cx: &Context<Self>) -> AnyElement {
+    fn render_filters(&self, state: &State, cx: &Context<Self>) -> AnyElement {
         let buttons = Filter::ALL.map(|filter| {
             Button::new(SharedString::from(format!(
                 "homebrew-filter-{}",
@@ -611,6 +624,23 @@ impl HomebrewSection {
             .items_center()
             .children(buttons)
             .child(div().flex_1().child(Input::new(&self.search).small()))
+            .child(
+                Button::new("homebrew-dependencies")
+                    .label(dependencies_label(dependency_count(
+                        &state.packages,
+                        self.filter,
+                        &self.search.read(cx).value(),
+                    )))
+                    .xsmall()
+                    .ghost()
+                    .selected(self.dependencies)
+                    .tab_stop(true)
+                    .tooltip("Packages Homebrew installed only for other packages")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.dependencies = !this.dependencies;
+                        cx.notify();
+                    })),
+            )
             .into_any_element()
     }
 }
@@ -649,9 +679,14 @@ impl Render for HomebrewSection {
         });
         let busy = state.busy();
         let packages: Vec<&Package> = if self.wide {
-            visible(&state.packages, self.filter, &self.search.read(cx).value())
+            visible(
+                &state.packages,
+                self.filter,
+                &self.search.read(cx).value(),
+                self.dependencies,
+            )
         } else {
-            visible(&state.packages, Filter::Outdated, "")
+            visible(&state.packages, Filter::Outdated, "", false)
         };
         let empty_text = if state.checked_at.is_none() {
             if state.check_error.is_some() {
@@ -693,7 +728,7 @@ impl Render for HomebrewSection {
         root.child(self.render_header(&state, cx))
             .children(error)
             .children(self.render_card(&state, cx))
-            .children(self.wide.then(|| self.render_filters(cx)))
+            .children(self.wide.then(|| self.render_filters(&state, cx)))
             .child(list)
             .into_any_element()
     }

@@ -21,6 +21,9 @@ pub struct Package {
     pub latest: Option<String>,
     pub pinned: bool,
     pub desc: Option<String>,
+    /// A formula brew installed only for another one (its newest keg says
+    /// `installed_on_request: false`); a cask never is.
+    pub dependency: bool,
 }
 
 impl Package {
@@ -61,17 +64,36 @@ fn flag(value: &Value, key: &str) -> bool {
     value.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// The last entry of an `installed` list that names a version: the newest keg.
+fn newest_keg(items: &[Value]) -> Option<&Value> {
+    items
+        .iter()
+        .rev()
+        .find(|item| item.is_string() || text(item, "version").is_some())
+}
+
 /// The last of a list of versions, or a single version string.
 fn last_version(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::String(text) => Some(text.clone()),
-        Value::Array(items) => items.iter().rev().find_map(|item| match item {
+        Value::Array(items) => match newest_keg(items)? {
             Value::String(text) => Some(text.clone()),
             other => text(other, "version"),
-        }),
+        },
         _ => None,
     }
     .filter(|text| !text.is_empty())
+}
+
+/// Whether the newest keg says it was not installed on request; anything else is top-level.
+fn installed_as_dependency(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .and_then(newest_keg)
+        .and_then(|keg| keg.get("installed_on_request"))
+        .and_then(Value::as_bool)
+        == Some(false)
 }
 
 /// The installed packages from `brew info --json=v2 --installed`, none of them outdated yet.
@@ -89,6 +111,7 @@ pub fn installed(json: &str) -> Result<Vec<Package>> {
             latest: None,
             pinned: flag(entry, "pinned"),
             desc: text(entry, "desc"),
+            dependency: installed_as_dependency(entry.get("installed")),
         })
     });
     let casks = list(&map, "casks").iter().filter_map(|entry| {
@@ -101,6 +124,7 @@ pub fn installed(json: &str) -> Result<Vec<Package>> {
             latest: None,
             pinned: flag(entry, "pinned"),
             desc: text(entry, "desc"),
+            dependency: false,
         })
     });
     Ok(formulae.chain(casks).collect())
@@ -124,6 +148,7 @@ pub fn outdated(json: &str) -> Result<Vec<Package>> {
                 latest: Some(text(entry, "current_version").unwrap_or_else(|| "newer".into())),
                 pinned: flag(entry, "pinned"),
                 desc: None,
+                dependency: false,
             })
         }
     };
@@ -134,8 +159,8 @@ pub fn outdated(json: &str) -> Result<Vec<Package>> {
     Ok(formulae.chain(casks).collect())
 }
 
-/// `installed` with the outdated ones marked; an outdated package missing from `installed`
-/// is added.
+/// `installed` with the outdated ones marked (each keeps its `dependency`); an outdated
+/// package missing from `installed` is added as top-level.
 pub fn merge(mut installed: Vec<Package>, outdated: Vec<Package>) -> Vec<Package> {
     for old in outdated {
         let same = |package: &&mut Package| {
@@ -165,10 +190,13 @@ pub(crate) mod tests {
       "formulae": [
         { "name": "fetcher", "full_name": "fetcher", "tap": "homebrew/core",
           "desc": "Fetches files over the network", "versions": { "stable": "2.0" },
-          "installed": [ { "version": "1.9", "built_as_bottle": true } ],
+          "installed": [ { "version": "1.9", "built_as_bottle": true,
+                           "installed_on_request": true, "installed_as_dependency": false } ],
           "linked_keg": "1.9", "pinned": false, "outdated": true },
         { "name": "lang@3", "full_name": "lang@3", "desc": "A language",
-          "installed": [ { "version": "3.1" }, { "version": "3.2" } ],
+          "installed": [ { "version": "3.1", "installed_on_request": true },
+                         { "version": "3.2", "installed_on_request": false,
+                           "installed_as_dependency": true } ],
           "pinned": true, "outdated": true },
         { "name": "tool", "full_name": "some-user/some-tap/tool",
           "installed": [ { "version": "0.4" } ], "pinned": false },
@@ -315,10 +343,83 @@ pub(crate) mod tests {
                 latest: Some("newer".into()),
                 pinned: false,
                 desc: None,
+                dependency: false,
             }
         );
         let info = installed(r#"{"formulae": [{"name": "bare", "linked_keg": "2.1"}]}"#).unwrap();
         assert_eq!(info[0].installed, "2.1", "the linked keg when no list");
+    }
+
+    fn dependency_of(installed_list: &str) -> bool {
+        let json = format!(r#"{{"formulae": [{{"name": "f", "installed": {installed_list}}}]}}"#);
+        installed(&json).unwrap()[0].dependency
+    }
+
+    #[test]
+    fn only_a_newest_keg_not_installed_on_request_is_a_dependency() {
+        assert!(dependency_of(
+            r#"[{"version": "1", "installed_on_request": false}]"#
+        ));
+        assert!(!dependency_of(
+            r#"[{"version": "1", "installed_on_request": true, "installed_as_dependency": true}]"#
+        ));
+        assert!(
+            !dependency_of(r#"[{"version": "1"}]"#),
+            "missing: top-level"
+        );
+        for odd in ["\"false\"", "0", "null", "[]"] {
+            let list = format!(r#"[{{"version": "1", "installed_on_request": {odd}}}]"#);
+            assert!(!dependency_of(&list), "not a bool: {odd}");
+        }
+        assert!(!dependency_of("[]"), "no keg");
+        assert!(!dependency_of(r#""1.0""#), "a version string, no entries");
+        assert!(
+            !dependency_of(r#"["1.0"]"#),
+            "a bare version keg says nothing"
+        );
+    }
+
+    #[test]
+    fn with_several_kegs_the_one_the_version_comes_from_decides() {
+        let packages = installed(INFO).unwrap();
+        let lang = find(&packages, "lang@3");
+        assert_eq!((lang.installed.as_str(), lang.dependency), ("3.2", true));
+        assert!(!find(&packages, "fetcher").dependency, "on request");
+        assert!(!find(&packages, "tool").dependency, "not said");
+        assert!(!dependency_of(
+            r#"[{"version": "1", "installed_on_request": false},
+                {"version": "2", "installed_on_request": true}]"#
+        ));
+        assert!(
+            dependency_of(
+                r#"[{"version": "1", "installed_on_request": false},
+                    {"version": "", "installed_on_request": true}]"#
+            ),
+            "a keg without a version is skipped like for the version"
+        );
+    }
+
+    #[test]
+    fn casks_are_always_top_level() {
+        let info = r#"{"casks": [{"token": "app", "installed": "1",
+                                  "installed_on_request": false},
+                                 {"token": "other", "installed": [{"version": "2",
+                                  "installed_on_request": false}]}]}"#;
+        assert!(installed(info).unwrap().iter().all(|p| !p.dependency));
+    }
+
+    #[test]
+    fn merging_keeps_the_dependency_flag_and_an_added_stranger_is_top_level() {
+        let merged = merge(installed(INFO).unwrap(), outdated(OUTDATED).unwrap());
+        let lang = find(&merged, "lang@3");
+        assert!(
+            lang.dependency && lang.latest.is_some(),
+            "kept after the merge"
+        );
+        assert!(!find(&merged, "fetcher").dependency);
+        let stranger = r#"{"formulae": [{"name": "orphan", "current_version": "2"}]}"#;
+        let merged = merge(installed(INFO).unwrap(), outdated(stranger).unwrap());
+        assert!(!find(&merged, "orphan").dependency);
     }
 
     #[test]

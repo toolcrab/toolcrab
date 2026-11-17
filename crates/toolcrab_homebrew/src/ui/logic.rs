@@ -57,18 +57,27 @@ pub const HEADER_HEIGHT: f32 = 24.0;
 pub const CARD_HEIGHT: f32 = 30.0;
 pub const VISIBLE_ROWS: usize = 6;
 
-/// The packages `filter` keeps whose name contains `search` (any case, trimmed): outdated
-/// first, then by name.
-pub fn visible<'a>(packages: &'a [Package], filter: Filter, search: &str) -> Vec<&'a Package> {
+/// Whether `filter` keeps `package` and its name contains `search` (lowercase, trimmed).
+fn matches(package: &Package, filter: Filter, search: &str) -> bool {
+    filter.keeps(package)
+        && (search.is_empty()
+            || package.name.to_lowercase().contains(search)
+            || package.full_name.to_lowercase().contains(search))
+}
+
+/// The packages `filter` keeps whose name contains `search` (any case, trimmed), dependencies
+/// only with `dependencies`: outdated first, then by name.
+pub fn visible<'a>(
+    packages: &'a [Package],
+    filter: Filter,
+    search: &str,
+    dependencies: bool,
+) -> Vec<&'a Package> {
     let search = search.trim().to_lowercase();
     let mut rows: Vec<&Package> = packages
         .iter()
-        .filter(|package| filter.keeps(package))
-        .filter(|package| {
-            search.is_empty()
-                || package.name.to_lowercase().contains(&search)
-                || package.full_name.to_lowercase().contains(&search)
-        })
+        .filter(|package| dependencies || !package.dependency)
+        .filter(|package| matches(package, filter, &search))
         .collect();
     rows.sort_by(|a, b| {
         b.outdated()
@@ -77,6 +86,20 @@ pub fn visible<'a>(packages: &'a [Package], filter: Filter, search: &str) -> Vec
             .then_with(|| a.kind.name().cmp(b.kind.name()))
     });
     rows
+}
+
+/// The dependencies `filter` and `search` keep: the rows "Show dependencies" adds.
+pub fn dependency_count(packages: &[Package], filter: Filter, search: &str) -> usize {
+    let search = search.trim().to_lowercase();
+    packages
+        .iter()
+        .filter(|package| package.dependency && matches(package, filter, &search))
+        .count()
+}
+
+/// "Show dependencies (3)".
+pub fn dependencies_label(count: usize) -> String {
+    format!("Show dependencies ({count})")
 }
 
 /// `1.9 → 2.0` while outdated, else the installed version.
@@ -171,6 +194,7 @@ mod tests {
             latest: latest.map(str::to_string),
             pinned: false,
             desc: None,
+            dependency: false,
         }
     }
 
@@ -191,49 +215,121 @@ mod tests {
     #[test]
     fn outdated_come_first_then_by_name_in_any_case() {
         assert_eq!(
-            names(visible(&sample(), Filter::All, "")),
+            names(visible(&sample(), Filter::All, "", true)),
             ["fetcher", "Viewer", "alpha", "beta-app", "zip-tool"]
         );
-        assert!(visible(&[], Filter::All, "").is_empty());
+        assert!(visible(&[], Filter::All, "", true).is_empty());
     }
 
     #[test]
     fn each_filter_keeps_its_kind_of_package() {
         let all = sample();
         assert_eq!(
-            names(visible(&all, Filter::Outdated, "")),
+            names(visible(&all, Filter::Outdated, "", true)),
             ["fetcher", "Viewer"]
         );
         assert_eq!(
-            names(visible(&all, Filter::Formulae, "")),
+            names(visible(&all, Filter::Formulae, "", true)),
             ["fetcher", "alpha", "zip-tool"]
         );
         assert_eq!(
-            names(visible(&all, Filter::Casks, "")),
+            names(visible(&all, Filter::Casks, "", true)),
             ["Viewer", "beta-app"]
         );
         let current: Vec<Package> = all.into_iter().filter(|p| !p.outdated()).collect();
-        assert!(visible(&current, Filter::Outdated, "").is_empty());
+        assert!(visible(&current, Filter::Outdated, "", true).is_empty());
     }
 
     #[test]
     fn search_matches_part_of_the_name_trimmed_in_any_case() {
         let all = sample();
-        assert_eq!(names(visible(&all, Filter::All, "VIEW")), ["Viewer"]);
+        assert_eq!(names(visible(&all, Filter::All, "VIEW", true)), ["Viewer"]);
         assert_eq!(
-            names(visible(&all, Filter::All, "  et ")),
+            names(visible(&all, Filter::All, "  et ", true)),
             ["fetcher", "beta-app"]
         );
-        assert_eq!(names(visible(&all, Filter::Casks, "a")), ["beta-app"]);
-        assert!(visible(&all, Filter::All, "nothing-like-it").is_empty());
+        assert_eq!(names(visible(&all, Filter::Casks, "a", true)), ["beta-app"]);
+        assert!(visible(&all, Filter::All, "nothing-like-it", true).is_empty());
         assert_eq!(
-            visible(&all, Filter::All, "   ").len(),
+            visible(&all, Filter::All, "   ", true).len(),
             5,
             "blank is no search"
         );
         let mut tap = package("tool", Kind::Formula, None);
         tap.full_name = "some-user/some-tap/tool".into();
-        assert_eq!(names(visible(&[tap], Filter::All, "some-tap")), ["tool"]);
+        assert_eq!(
+            names(visible(&[tap], Filter::All, "some-tap", true)),
+            ["tool"]
+        );
+    }
+
+    fn with_dependencies() -> Vec<Package> {
+        let mut all = sample();
+        for (name, latest) in [("libfoo", Some("2.1")), ("libbar", None), ("zlib-ng", None)] {
+            let mut dependency = package(name, Kind::Formula, latest);
+            dependency.dependency = true;
+            all.push(dependency);
+        }
+        all
+    }
+
+    #[test]
+    fn dependencies_are_hidden_until_asked_for_and_counted_meanwhile() {
+        let all = with_dependencies();
+        assert_eq!(
+            names(visible(&all, Filter::All, "", false)),
+            ["fetcher", "Viewer", "alpha", "beta-app", "zip-tool"]
+        );
+        assert_eq!(dependency_count(&all, Filter::All, ""), 3);
+        assert_eq!(
+            names(visible(&all, Filter::All, "", true)),
+            [
+                "fetcher", "libfoo", "Viewer", "alpha", "beta-app", "libbar", "zip-tool", "zlib-ng"
+            ],
+            "shown, sorted in among the others"
+        );
+        assert_eq!(
+            names(visible(&all, Filter::Outdated, "", false)),
+            ["fetcher", "Viewer"]
+        );
+        assert_eq!(dependency_count(&all, Filter::Outdated, ""), 1);
+        assert_eq!(
+            dependency_count(&all, Filter::Casks, ""),
+            0,
+            "casks never are"
+        );
+        assert_eq!(
+            dependency_count(&sample(), Filter::All, ""),
+            0,
+            "none at all"
+        );
+    }
+
+    #[test]
+    fn the_dependency_count_follows_the_search() {
+        let all = with_dependencies();
+        assert_eq!(dependency_count(&all, Filter::All, " LIB "), 3);
+        assert_eq!(dependency_count(&all, Filter::All, "foo"), 1);
+        assert_eq!(dependency_count(&all, Filter::All, "fetch"), 0);
+        assert_eq!(
+            names(visible(&all, Filter::All, "lib", false)),
+            Vec::<&str>::new(),
+            "only dependencies match: nothing until shown"
+        );
+        assert_eq!(
+            names(visible(&all, Filter::All, "lib", true)),
+            ["libfoo", "libbar", "zlib-ng"]
+        );
+        assert_eq!(
+            dependency_count(&all, Filter::All, "   "),
+            3,
+            "blank is no search"
+        );
+        let only: Vec<Package> = all.into_iter().filter(|p| p.dependency).collect();
+        assert!(visible(&only, Filter::All, "", false).is_empty());
+        assert_eq!(dependency_count(&only, Filter::Formulae, ""), 3);
+        assert_eq!(dependencies_label(0), "Show dependencies (0)");
+        assert_eq!(dependencies_label(12), "Show dependencies (12)");
     }
 
     #[test]
@@ -242,7 +338,7 @@ mod tests {
             package("twin", Kind::Formula, None),
             package("twin", Kind::Cask, None),
         ];
-        let rows = visible(&twins, Filter::All, "");
+        let rows = visible(&twins, Filter::All, "", true);
         assert_eq!((rows[0].kind, rows[1].kind), (Kind::Cask, Kind::Formula));
     }
 

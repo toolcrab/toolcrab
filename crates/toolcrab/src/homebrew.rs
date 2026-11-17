@@ -49,11 +49,18 @@ pub fn set_attention(on: bool, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The packages with an update, while the feature runs; `None` when it is off.
+/// The top-level packages with an update (dependencies left out), while the feature runs;
+/// `None` when it is off.
 pub fn upgradable(cx: &App) -> Option<usize> {
     if !cx.global::<crate::Features>().0.is_running(ID) {
         return None;
     }
     let ui = cx.try_global::<HomebrewUi>()?;
-    Some(ui.0.read(cx).handle().shared().state().upgradable())
+    Some(
+        ui.0.read(cx)
+            .handle()
+            .shared()
+            .state()
+            .upgradable_top_level(),
+    )
 }

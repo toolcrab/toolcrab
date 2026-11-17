@@ -274,12 +274,15 @@ with the island off, items are dropped.
 unlike notices, stay until their cause is gone and lead somewhere. The model is pure: items
 (`source`, `severity` Warning or Error, `text`, `target`: open a tool, open a settings page,
 or ask for Accessibility), set per source, each source replacing its own items. Producers
-are computed when drawn: Homebrew (the update count, unless `[homebrew] attention = false`,
-or an error when the last check failed) and Accessibility (missing while pasting or the media
-keys are on). The popover shows a warning icon with the count in a header row that exists
-only while there are items (its height is counted when the popover opens); the island adds
-it as an automatic quick-strip item; a click lists the items. The main window's sidebar shows
-the Homebrew update count next to its row. Warning uses the theme's warning colour, Error the
+are computed when drawn: Homebrew (the update count of top-level packages, unless
+`[homebrew] attention = false`, or an error when the last check failed) and Accessibility
+(missing while pasting or the media keys are on). The popover shows a warning icon with the
+count in a header row that exists only while there are items (its height is counted when the
+popover opens); the island adds it as an automatic quick-strip item; a click lists the items.
+The main window's sidebar shows the same Homebrew count next to its row. Outdated
+dependencies (a formula whose newest keg says `installed_on_request: false`) count in
+neither and are listed only with "Show dependencies". Warning uses the theme's warning
+colour, Error the
 danger colour; the icon and the count carry the meaning too.
 
 ## 7. Platform layer

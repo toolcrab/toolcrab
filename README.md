@@ -32,7 +32,9 @@ build, and the app is not notarised.
 - **Homebrew**: the installed formulae and casks and which are outdated, with Upgrade (one or
   all) and Update Homebrew, each after a confirmation, and a status card with the log. The
   list is read when you open it, with Refresh, and in the background every few hours (only
-  `brew outdated` / `brew info`, never `brew update` by itself).
+  `brew outdated` / `brew info`, never `brew update` by itself). The list and the update
+  counts show the packages you installed; formulae Homebrew pulled in only as dependencies
+  appear with "Show dependencies" (the CLI marks them).
 - **Attention**: a small warning icon with a count at the top of the menu-bar panel (and in
   the island's quick strip) while something needs you, such as Homebrew updates or a missing
   Accessibility permission; a click lists them and leads to each.

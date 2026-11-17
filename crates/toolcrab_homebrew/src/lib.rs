@@ -97,7 +97,7 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// The CLI table of the outdated packages.
+/// The CLI table of the outdated packages, pinned ones and dependencies marked.
 pub fn outdated_table(state: &State) -> String {
     let rows: Vec<_> = state.packages.iter().filter(|p| p.outdated()).collect();
     if rows.is_empty() {
@@ -109,9 +109,20 @@ pub fn outdated_table(state: &State) -> String {
     );
     for package in rows {
         let latest = package.latest.as_deref().unwrap_or_default();
-        let pinned = if package.pinned { "  (pinned)" } else { "" };
+        let marks: Vec<&str> = [
+            (package.pinned, "pinned"),
+            (package.dependency, "dependency"),
+        ]
+        .into_iter()
+        .filter_map(|(on, mark)| on.then_some(mark))
+        .collect();
+        let marks = if marks.is_empty() {
+            String::new()
+        } else {
+            format!("  ({})", marks.join(", "))
+        };
         text.push_str(&format!(
-            "{:<28}  {:<7}  {:<14}  {latest}{pinned}\n",
+            "{:<28}  {:<7}  {:<14}  {latest}{marks}\n",
             package.full_name,
             package.kind.name(),
             package.installed,
@@ -153,6 +164,7 @@ fn outdated_value(shared: &Shared) -> Result<Value> {
                 "installed": package.installed,
                 "latest": package.latest,
                 "pinned": package.pinned,
+                "dependency": package.dependency,
             })
         })
         .collect();
@@ -271,9 +283,67 @@ mod tests {
         assert_eq!(listed["count"], 2, "the pinned one is not counted");
         assert_eq!(listed["outdated"][2]["kind"], "cask");
         assert_eq!(listed["outdated"][1]["pinned"], true);
+        assert_eq!(listed["outdated"][1]["dependency"], true);
+        assert_eq!(listed["outdated"][0]["dependency"], false);
         let text = listed["text"].as_str().unwrap();
-        assert!(text.contains("1.9") && text.contains("2.0") && text.contains("(pinned)"));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.len(),
+            4,
+            "the header and every outdated package: {text}"
+        );
+        assert!(
+            lines[1].starts_with("fetcher") && lines[1].ends_with("2.0"),
+            "{text}"
+        );
+        assert!(
+            lines[2].starts_with("lang@3") && lines[2].ends_with("3.3  (pinned, dependency)"),
+            "{text}"
+        );
+        assert!(lines[3].ends_with("5.0"), "{text}");
         assert!(listed["checked_at"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn the_table_keeps_dependencies_and_marks_each_package_once() {
+        let package =
+            |name: &str, latest: Option<&str>, pinned, dependency| service::parse::Package {
+                name: name.into(),
+                full_name: name.into(),
+                kind: service::brew::Kind::Formula,
+                installed: "1".into(),
+                latest: latest.map(str::to_string),
+                pinned,
+                desc: None,
+                dependency,
+            };
+        let state = State {
+            packages: vec![
+                package("app", Some("2"), false, false),
+                package("lib", Some("2"), false, true),
+                package("held", Some("2"), true, false),
+                package("current-lib", None, false, true),
+            ],
+            ..State::default()
+        };
+        let text = outdated_table(&state);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.len(),
+            4,
+            "the current dependency is not outdated: {text}"
+        );
+        assert!(
+            lines[1].starts_with("app") && lines[1].ends_with("  2"),
+            "{text}"
+        );
+        assert!(lines[2].ends_with("2  (dependency)"), "{text}");
+        assert!(lines[3].ends_with("2  (pinned)"), "{text}");
+        let only_current = State {
+            packages: vec![package("current-lib", None, false, true)],
+            ..State::default()
+        };
+        assert_eq!(outdated_table(&only_current), ui::logic::UP_TO_DATE);
     }
 
     #[test]

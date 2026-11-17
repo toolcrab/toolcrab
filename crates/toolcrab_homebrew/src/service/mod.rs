@@ -182,6 +182,14 @@ impl State {
     pub fn upgradable(&self) -> usize {
         self.packages.iter().filter(|p| p.upgradable()).count()
     }
+
+    /// The upgradable packages that are not dependencies: what the badges and the header count.
+    pub fn upgradable_top_level(&self) -> usize {
+        self.packages
+            .iter()
+            .filter(|p| p.upgradable() && !p.dependency)
+            .count()
+    }
 }
 
 /// Whether the timer asks for a check at `now`: never without an interval or a `brew`; first
@@ -757,6 +765,55 @@ pub(crate) mod tests {
     fn checked(shared: &Shared) -> bool {
         let state = shared.state();
         !state.checking && state.checked_at.is_some()
+    }
+
+    fn package(name: &str, outdated: bool, pinned: bool, dependency: bool) -> Package {
+        Package {
+            name: name.into(),
+            full_name: name.into(),
+            kind: Kind::Formula,
+            installed: "1".into(),
+            latest: outdated.then(|| "2".into()),
+            pinned,
+            desc: None,
+            dependency,
+        }
+    }
+
+    fn counts(packages: Vec<Package>) -> (usize, usize) {
+        let state = State {
+            packages,
+            ..State::default()
+        };
+        (state.upgradable(), state.upgradable_top_level())
+    }
+
+    #[test]
+    fn the_top_level_count_leaves_out_dependencies_and_pinned_packages() {
+        assert_eq!(counts(Vec::new()), (0, 0));
+        let deps = (0..3)
+            .map(|n| package(&format!("dep{n}"), true, false, true))
+            .collect();
+        assert_eq!(counts(deps), (3, 0), "only dependencies outdated");
+        assert_eq!(
+            counts(vec![
+                package("app", true, false, false),
+                package("lib", true, false, true),
+                package("current", false, false, false),
+                package("current-lib", false, false, true),
+            ]),
+            (2, 1),
+            "mixed"
+        );
+        assert_eq!(
+            counts(vec![
+                package("held", true, true, false),
+                package("held-lib", true, true, true),
+                package("app", true, false, false),
+            ]),
+            (1, 1),
+            "pinned ones count nowhere"
+        );
     }
 
     #[test]
