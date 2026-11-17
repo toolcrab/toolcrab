@@ -5,12 +5,13 @@
 //! 2. a private aggregate device: the chosen output device (it gives the clock; the default
 //!    one for meters) plus that tap as input;
 //! 3. an IO block on the aggregate device. A volume tap copies the tap's samples × gain to the
-//!    output; a meter tap only measures the peak and writes silence.
+//!    output, with the app's balance on the left and right channels; a meter tap only measures
+//!    the peak and writes silence.
 //!
-//! The IO block runs on the audio server's realtime thread: it reads the gain and writes the
-//! levels through atomics only (`TapMeter`), and never allocates or locks. Teardown runs in
-//! `Drop` on the caller's thread, in order: stop the device, destroy the IO proc, the aggregate
-//! device, then the tap. If Toolcrab crashes, the audio server drops the private tap and
+//! The IO block runs on the audio server's realtime thread: it reads the gain and the balance
+//! and writes the levels through atomics only (`TapMeter`), and never allocates or locks.
+//! Teardown runs in `Drop` on the caller's thread, in order: stop the device, destroy the IO
+//! proc, the aggregate device, then the tap. If Toolcrab crashes, the audio server drops the private tap and
 //! device with the process, and the app is heard normally again.
 
 use std::ptr::NonNull;
@@ -36,7 +37,7 @@ use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString};
 
 use super::audio::{default_output, process_object};
-use crate::audio::{TapError, TapMeter, VolumeTap, peak_of, process_buffer};
+use crate::audio::{ChannelGains, TapError, TapMeter, VolumeTap, peak_of, process_buffer};
 
 /// The Core Audio objects of one tap. `Drop` releases whatever was created, in reverse order.
 struct MacVolumeTap {
@@ -238,8 +239,9 @@ fn aggregate_description(
 }
 
 /// Copies each input buffer to the output buffer at the same position (the tap gives one
-/// stereo stream; the speakers take one). Samples are 32-bit floats, the format the audio
-/// server uses for IO procs.
+/// stereo stream; the speakers take one). The output's channels are counted across its
+/// buffers (interleaved or one per channel), so the balance reaches the device's channels 0
+/// and 1. Samples are 32-bit floats, the format the audio server uses for IO procs.
 ///
 /// # Safety
 /// Both lists must be valid `AudioBufferList`s whose buffers hold `mDataByteSize` bytes.
@@ -248,10 +250,13 @@ unsafe fn copy_with_gain(
     output: NonNull<AudioBufferList>,
     meter: &TapMeter,
 ) {
-    let gain = meter.gain();
     let (mut peak_in, mut peak_out) = (0.0f32, 0.0f32);
     // SAFETY: the caller guarantees valid lists; `buffers` reads exactly `mNumberBuffers` entries.
     let (inputs, outputs) = unsafe { (buffers(input), buffers(output)) };
+    let channels_of = |buffer: &AudioBuffer| (buffer.mNumberChannels as usize).max(1);
+    let device_channels = outputs.iter().map(channels_of).sum();
+    let gains = ChannelGains::new(meter.gain(), meter.balance(), device_channels);
+    let mut first = 0;
     for (index, target) in outputs.iter().enumerate() {
         // SAFETY: each buffer's data holds `mDataByteSize` bytes of f32 samples.
         let out = unsafe { samples_mut(target) };
@@ -259,7 +264,9 @@ unsafe fn copy_with_gain(
             .get(index)
             .map(|buffer| unsafe { samples(buffer) })
             .unwrap_or(&[]);
-        let (buffer_in, buffer_out) = process_buffer(source, out, gain);
+        let channels = channels_of(target);
+        let (buffer_in, buffer_out) = process_buffer(source, out, gains, first, channels);
+        first += channels;
         peak_in = peak_in.max(buffer_in);
         peak_out = peak_out.max(buffer_out);
     }

@@ -1,5 +1,5 @@
-//! Remembered app volumes: `<dir>/volumes.json`, keyed by bundle id. Apps at 100 % and not
-//! muted are not stored.
+//! Remembered app volumes and balances: `<dir>/volumes.json`, keyed by bundle id. Apps at
+//! 100 %, not muted and at the centre are not stored.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -122,7 +122,7 @@ fn parse(bytes: &[u8]) -> Result<Saved> {
         apps: file
             .apps
             .into_iter()
-            .map(|(app, setting)| (app, Setting::new(i64::from(setting.volume), setting.muted)))
+            .map(|(app, setting)| (app, setting.with_volume(i64::from(setting.volume))))
             .collect(),
         outputs: file.outputs,
     })
@@ -136,7 +136,7 @@ mod tests {
     fn settings(pairs: &[(&str, u16, bool)]) -> BTreeMap<String, Setting> {
         pairs
             .iter()
-            .map(|&(app, volume, muted)| (app.to_string(), Setting { volume, muted }))
+            .map(|&(app, volume, muted)| (app.to_string(), Setting::new(i64::from(volume), muted)))
             .collect()
     }
 
@@ -235,6 +235,55 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store.load().unwrap(), settings(&[("a", 200, false)]));
+    }
+
+    #[test]
+    fn balances_round_trip_and_the_centre_is_not_written() {
+        let dir = TempDir::new("vol-balance");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        let mut all = settings(&[("a", 100, false), ("b", 50, false), ("c", 100, false)]);
+        all.insert("a".into(), Setting::new(100, false).with_balance(-30));
+        all.insert("b".into(), Setting::new(50, false).with_balance(100));
+        store.save(&all).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.len(), 2, "c is the default");
+        assert_eq!(loaded["a"].balance, -30, "off centre alone is stored");
+        assert_eq!(loaded["b"], Setting::new(50, false).with_balance(100));
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+        assert_eq!(json["apps"]["a"]["balance"], -30);
+        store.save(&settings(&[("d", 50, false)])).unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        assert!(!text.contains("balance"), "no key at the centre: {text}");
+    }
+
+    #[test]
+    fn missing_or_bad_stored_balances_are_the_centre_or_brought_into_range() {
+        let dir = TempDir::new("vol-balance-bad");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        fs::write(
+            store.path(),
+            r#"{"version":1,"apps":{
+                "none":{"volume":50,"muted":false},
+                "text":{"volume":50,"muted":false,"balance":"left"},
+                "null":{"volume":50,"muted":false,"balance":null},
+                "list":{"volume":50,"muted":false,"balance":[1]},
+                "high":{"volume":50,"muted":false,"balance":250},
+                "low":{"volume":50,"muted":false,"balance":-1e30},
+                "near":{"volume":50,"muted":false,"balance":3},
+                "frac":{"volume":50,"muted":false,"balance":-20.6}
+            }}"#,
+        )
+        .unwrap();
+        let loaded = store.load().unwrap();
+        let balance = |app: &str| loaded[app].balance;
+        for app in ["none", "text", "null", "list", "near"] {
+            assert_eq!(balance(app), 0, "{app}");
+        }
+        assert_eq!(balance("high"), 100);
+        assert_eq!(balance("low"), -100);
+        assert_eq!(balance("frac"), -21);
+        assert_eq!(loaded["text"].volume, 50, "the rest of the entry stays");
     }
 
     fn assert_broken(name: &str, content: &[u8], message: &str) {

@@ -197,11 +197,13 @@ impl std::error::Error for TapError {}
 /// Output louder than this (about -60 dB) counts as audible.
 pub const AUDIBLE_THRESHOLD: f32 = 0.001;
 
-/// Gain and levels shared between a tap's realtime audio thread and readers. Only atomics, so
-/// the audio thread never waits or allocates.
+/// Gain, balance and levels shared between a tap's realtime audio thread and readers. Only
+/// atomics, so the audio thread never waits or allocates.
 #[derive(Debug)]
 pub struct TapMeter {
     gain: AtomicU32,
+    /// -1 (full left) ..= 1 (full right), as f32 bits.
+    balance: AtomicU32,
     peak_in: AtomicU32,
     peak_out: AtomicU32,
     /// Like `peak_out`, read separately by the UI's level display.
@@ -222,6 +224,7 @@ impl TapMeter {
     pub fn new(gain: f32) -> Self {
         Self {
             gain: AtomicU32::new(gain.to_bits()),
+            balance: AtomicU32::new(0.0f32.to_bits()),
             peak_in: AtomicU32::new(0),
             peak_out: AtomicU32::new(0),
             peak_display: AtomicU32::new(0),
@@ -236,6 +239,21 @@ impl TapMeter {
 
     pub fn set_gain(&self, gain: f32) {
         self.gain.store(gain.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// The left/right balance, -1 (full left) through 0 (centre) to 1 (full right).
+    pub fn balance(&self) -> f32 {
+        f32::from_bits(self.balance.load(Ordering::Relaxed))
+    }
+
+    /// Sets the balance, clamped to -1..=1; NaN is the centre.
+    pub fn set_balance(&self, balance: f32) {
+        let balance = if balance.is_nan() {
+            0.0
+        } else {
+            balance.clamp(-1.0, 1.0)
+        };
+        self.balance.store(balance.to_bits(), Ordering::Relaxed);
     }
 
     /// Records one buffer's peaks (called on the audio thread).
@@ -294,20 +312,75 @@ pub fn peak_of(samples: &[f32]) -> f32 {
         .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
 }
 
-/// Copies `input` × `gain` into `output` for one buffer. If the result would go above 1.0 the
-/// whole buffer is scaled down to peak at 1.0 (a simple limiter, so boosting never clips).
-/// Output samples beyond the input are silenced. Returns the input and output peaks.
-pub fn process_buffer(input: &[f32], output: &mut [f32], gain: f32) -> (f32, f32) {
+/// The factors a volume tap multiplies each output channel with: the app's gain, and on the
+/// first two channels (left and right) its balance as well.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChannelGains {
+    pub left: f32,
+    pub right: f32,
+    /// Every channel after the first two (centre, surround), and the only one of a mono device.
+    pub other: f32,
+}
+
+impl ChannelGains {
+    /// The gains for `gain` and `balance` (-1 full left ..= 1 full right; NaN is the centre,
+    /// beyond ±1 is clamped) on a device with `channels` output channels. As the macOS balance
+    /// slider: the side the balance moves away from fades linearly to 0, the other keeps
+    /// `gain`, so nothing gets louder than `gain`. A device with fewer than two channels has
+    /// no sides, so the balance is ignored there.
+    pub fn new(gain: f32, balance: f32, channels: usize) -> Self {
+        let balance = if balance.is_nan() {
+            0.0
+        } else {
+            balance.clamp(-1.0, 1.0)
+        };
+        if channels < 2 {
+            return Self {
+                left: gain,
+                right: gain,
+                other: gain,
+            };
+        }
+        Self {
+            left: gain * (1.0 - balance.max(0.0)),
+            right: gain * (1.0 + balance.min(0.0)),
+            other: gain,
+        }
+    }
+
+    /// The factor of the device's channel `channel` (0 is left, 1 right).
+    pub fn of(&self, channel: usize) -> f32 {
+        match channel {
+            0 => self.left,
+            1 => self.right,
+            _ => self.other,
+        }
+    }
+}
+
+/// Copies `input` × the gain of each sample's channel into `output` for one buffer. `output`
+/// holds `channels` interleaved channels per frame (1 for one buffer of a planar layout), the
+/// first being the device's channel `first`. If the result would go above 1.0 the whole
+/// buffer is scaled down to peak at 1.0 (a simple limiter, so boosting never clips). Output
+/// samples beyond the input are silenced. Returns the input and output peaks.
+pub fn process_buffer(
+    input: &[f32],
+    output: &mut [f32],
+    gains: ChannelGains,
+    first: usize,
+    channels: usize,
+) -> (f32, f32) {
+    let channels = channels.max(1);
     let shared = input.len().min(output.len());
-    let mut peak_in = 0.0f32;
-    for (target, &sample) in output[..shared].iter_mut().zip(input) {
+    let (mut peak_in, mut peak_out) = (0.0f32, 0.0f32);
+    for (index, (target, &sample)) in output[..shared].iter_mut().zip(input).enumerate() {
         peak_in = peak_in.max(sample.abs());
-        *target = sample * gain;
+        *target = sample * gains.of(first + index % channels);
+        peak_out = peak_out.max(target.abs());
     }
     for target in &mut output[shared..] {
         *target = 0.0;
     }
-    let mut peak_out = peak_in * gain;
     if peak_out > 1.0 {
         let scale = 1.0 / peak_out;
         for target in &mut output[..shared] {
@@ -347,6 +420,15 @@ pub fn merge_burst(notifications: &Receiver<()>, window: Duration, max: Duration
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same gain on every channel.
+    fn plain(gain: f32) -> ChannelGains {
+        ChannelGains {
+            left: gain,
+            right: gain,
+            other: gain,
+        }
+    }
 
     #[test]
     fn transports_from_the_hal_codes() {
@@ -499,7 +581,10 @@ mod tests {
     fn unity_gain_copies_samples_and_reports_peaks() {
         let input = [0.5, -0.25, 0.0, -0.75];
         let mut output = [9.0; 4];
-        assert_eq!(process_buffer(&input, &mut output, 1.0), (0.75, 0.75));
+        assert_eq!(
+            process_buffer(&input, &mut output, plain(1.0), 0, 1),
+            (0.75, 0.75)
+        );
         assert_eq!(output, input);
     }
 
@@ -507,9 +592,15 @@ mod tests {
     fn gain_scales_down_and_zero_silences() {
         let input = [0.5, -1.0];
         let mut output = [0.0; 2];
-        assert_eq!(process_buffer(&input, &mut output, 0.04), (1.0, 0.04));
+        assert_eq!(
+            process_buffer(&input, &mut output, plain(0.04), 0, 1),
+            (1.0, 0.04)
+        );
         assert_eq!(output, [0.02, -0.04]);
-        assert_eq!(process_buffer(&input, &mut output, 0.0), (1.0, 0.0));
+        assert_eq!(
+            process_buffer(&input, &mut output, plain(0.0), 0, 1),
+            (1.0, 0.0)
+        );
         assert_eq!(output, [0.0, -0.0]);
     }
 
@@ -517,14 +608,20 @@ mod tests {
     fn boost_below_full_scale_is_not_limited() {
         let input = [0.4, -0.25];
         let mut output = [0.0; 2];
-        assert_eq!(process_buffer(&input, &mut output, 2.0), (0.4, 0.8));
+        assert_eq!(
+            process_buffer(&input, &mut output, plain(2.0), 0, 1),
+            (0.4, 0.8)
+        );
         assert_eq!(output, [0.8, -0.5]);
     }
 
     #[test]
     fn boost_exactly_to_full_scale_is_not_limited() {
         let mut output = [0.0; 1];
-        assert_eq!(process_buffer(&[0.5], &mut output, 2.0), (0.5, 1.0));
+        assert_eq!(
+            process_buffer(&[0.5], &mut output, plain(2.0), 0, 1),
+            (0.5, 1.0)
+        );
         assert_eq!(output, [1.0]);
     }
 
@@ -532,18 +629,21 @@ mod tests {
     fn boost_above_full_scale_is_limited_to_one_keeping_proportions() {
         let input = [0.8, -0.4];
         let mut output = [0.0; 2];
-        assert_eq!(process_buffer(&input, &mut output, 2.0), (0.8, 1.0));
+        assert_eq!(
+            process_buffer(&input, &mut output, plain(2.0), 0, 1),
+            (0.8, 1.0)
+        );
         assert_eq!(output, [1.0, -0.5]);
     }
 
     #[test]
     fn longer_output_is_padded_with_silence_and_shorter_is_cut() {
         let mut long = [7.0; 4];
-        process_buffer(&[0.5, 0.5], &mut long, 1.0);
+        process_buffer(&[0.5, 0.5], &mut long, plain(1.0), 0, 1);
         assert_eq!(long, [0.5, 0.5, 0.0, 0.0]);
         let mut short = [7.0; 1];
         assert_eq!(
-            process_buffer(&[0.1, 0.9], &mut short, 1.0),
+            process_buffer(&[0.1, 0.9], &mut short, plain(1.0), 0, 1),
             (0.1, 0.1),
             "peak of what was copied"
         );
@@ -553,9 +653,151 @@ mod tests {
     #[test]
     fn empty_buffers() {
         let mut output = [3.0; 2];
-        assert_eq!(process_buffer(&[], &mut output, 1.0), (0.0, 0.0));
+        assert_eq!(
+            process_buffer(&[], &mut output, plain(1.0), 0, 1),
+            (0.0, 0.0)
+        );
         assert_eq!(output, [0.0, 0.0]);
-        assert_eq!(process_buffer(&[0.5], &mut [], 1.0), (0.0, 0.0));
+        assert_eq!(
+            process_buffer(&[0.5], &mut [], plain(1.0), 0, 1),
+            (0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn balance_fades_the_far_side_linearly_and_never_boosts() {
+        let gains = |gain, balance| {
+            let g = ChannelGains::new(gain, balance, 2);
+            (g.left, g.right, g.other)
+        };
+        assert_eq!(gains(1.0, 0.0), (1.0, 1.0, 1.0), "centre");
+        assert_eq!(gains(1.0, 1.0), (0.0, 1.0, 1.0), "full right");
+        assert_eq!(gains(1.0, -1.0), (1.0, 0.0, 1.0), "full left");
+        assert_eq!(gains(1.0, 0.25), (0.75, 1.0, 1.0));
+        assert_eq!(gains(1.0, -0.5), (1.0, 0.5, 1.0));
+        assert_eq!(gains(0.5, 0.5), (0.25, 0.5, 0.5), "on top of the volume");
+        assert_eq!(gains(2.0, -0.25), (2.0, 1.5, 2.0), "a boost keeps its side");
+        assert_eq!(gains(0.0, 0.7), (0.0, 0.0, 0.0), "silent stays silent");
+        assert_eq!(gains(1.0, 3.0), gains(1.0, 1.0), "clamped");
+        assert_eq!(gains(1.0, f32::NEG_INFINITY), gains(1.0, -1.0));
+        assert_eq!(gains(1.0, f32::NAN), gains(1.0, 0.0), "NaN is the centre");
+    }
+
+    #[test]
+    fn a_device_without_two_channels_ignores_the_balance() {
+        for channels in [0, 1] {
+            assert_eq!(ChannelGains::new(0.5, 1.0, channels), plain(0.5));
+            assert_eq!(ChannelGains::new(0.5, -1.0, channels), plain(0.5));
+        }
+        assert_ne!(ChannelGains::new(0.5, 1.0, 2), plain(0.5));
+        assert_ne!(ChannelGains::new(0.5, 1.0, 6), plain(0.5));
+    }
+
+    #[test]
+    fn interleaved_stereo_gets_left_and_right_gains_by_position() {
+        let input = [0.5, 0.5, -0.5, -0.5, 0.25, 0.25];
+        for (gain, balance, left, right) in [
+            (1.0, 0.0, 1.0, 1.0),
+            (1.0, 1.0, 0.0, 1.0),
+            (1.0, -1.0, 1.0, 0.0),
+            (0.5, 0.5, 0.25, 0.5),
+            (0.5, -0.5, 0.5, 0.25),
+            (0.0, -0.5, 0.0, 0.0),
+        ] {
+            let mut output = [9.0; 6];
+            let gains = ChannelGains::new(gain, balance, 2);
+            let (peak_in, peak_out) = process_buffer(&input, &mut output, gains, 0, 2);
+            let want: Vec<f32> = input
+                .iter()
+                .enumerate()
+                .map(|(i, s)| s * if i % 2 == 0 { left } else { right })
+                .collect();
+            assert_eq!(output.to_vec(), want, "{gain} {balance}");
+            assert_eq!(peak_in, 0.5);
+            assert_eq!(peak_out, 0.5 * f32::max(left, right), "{gain} {balance}");
+        }
+    }
+
+    #[test]
+    fn planar_stereo_gets_one_gain_per_buffer() {
+        let gains = ChannelGains::new(1.0, 0.5, 2);
+        let mut left = [9.0; 3];
+        let mut right = [9.0; 3];
+        process_buffer(&[0.4, -0.4, 0.2], &mut left, gains, 0, 1);
+        process_buffer(&[0.4, -0.4, 0.2], &mut right, gains, 1, 1);
+        assert_eq!(left, [0.2, -0.2, 0.1]);
+        assert_eq!(right, [0.4, -0.4, 0.2]);
+    }
+
+    #[test]
+    fn channels_after_the_first_two_keep_the_plain_gain() {
+        // Four interleaved channels: L, R, C, LFE.
+        let gains = ChannelGains::new(0.5, -1.0, 4);
+        let mut output = [9.0; 8];
+        process_buffer(&[1.0; 8], &mut output, gains, 0, 4);
+        assert_eq!(output, [0.5, 0.0, 0.5, 0.5, 0.5, 0.0, 0.5, 0.5]);
+        // A third planar buffer is channel 2.
+        let mut centre = [9.0; 2];
+        process_buffer(&[1.0, 1.0], &mut centre, gains, 2, 1);
+        assert_eq!(centre, [0.5, 0.5]);
+    }
+
+    #[test]
+    fn mono_output_plays_at_the_plain_gain() {
+        let gains = ChannelGains::new(0.5, 1.0, 1);
+        let mut output = [9.0; 3];
+        assert_eq!(
+            process_buffer(&[0.5, -1.0, 0.25], &mut output, gains, 0, 1),
+            (1.0, 0.5)
+        );
+        assert_eq!(output, [0.25, -0.5, 0.125]);
+    }
+
+    #[test]
+    fn zero_frames_and_zero_channels_are_harmless() {
+        let gains = ChannelGains::new(1.0, 0.5, 2);
+        assert_eq!(process_buffer(&[], &mut [], gains, 0, 2), (0.0, 0.0));
+        let mut output = [9.0; 2];
+        assert_eq!(process_buffer(&[], &mut output, gains, 0, 2), (0.0, 0.0));
+        assert_eq!(output, [0.0, 0.0]);
+        let mut output = [9.0; 2];
+        process_buffer(&[1.0, 1.0], &mut output, gains, 0, 0);
+        assert_eq!(output, [0.5, 0.5], "0 channels counts as 1: all channel 0");
+    }
+
+    #[test]
+    fn the_limiter_uses_the_louder_side_after_the_balance() {
+        // Boost 2.0 at full right: the left is silent, so only the right decides the limit.
+        let gains = ChannelGains::new(2.0, 1.0, 2);
+        let mut output = [0.0; 4];
+        assert_eq!(
+            process_buffer(&[0.9, 0.4, 0.9, -0.25], &mut output, gains, 0, 2),
+            (0.9, 0.8),
+            "0.4 × 2 is under full scale: not limited"
+        );
+        assert_eq!(output, [0.0, 0.8, 0.0, -0.5]);
+        assert_eq!(
+            process_buffer(&[0.1, 0.8, 0.1, -0.4], &mut output, gains, 0, 2),
+            (0.8, 1.0)
+        );
+        assert_eq!(output, [0.0, 1.0, 0.0, -0.5]);
+    }
+
+    #[test]
+    fn meter_balance_is_shared_clamped_and_centred_on_nan() {
+        let meter = TapMeter::new(1.0);
+        assert_eq!(meter.balance(), 0.0, "starts at the centre");
+        meter.set_balance(-0.3);
+        assert_eq!(meter.balance(), -0.3);
+        meter.set_balance(1.0);
+        assert_eq!(meter.balance(), 1.0);
+        meter.set_balance(4.0);
+        assert_eq!(meter.balance(), 1.0);
+        meter.set_balance(-4.0);
+        assert_eq!(meter.balance(), -1.0);
+        meter.set_balance(f32::NAN);
+        assert_eq!(meter.balance(), 0.0);
+        assert_eq!(meter.gain(), 1.0, "the gain is separate");
     }
 
     #[test]

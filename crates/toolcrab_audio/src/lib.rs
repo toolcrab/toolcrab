@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use toolcrab_core::{Command, CommandSpec, Feature};
 
 use service::{
-    Apply, AudioApp, AudioService, MAX_VOLUME, OwnerLookup, Setting, Shared, VolumeStore,
+    Apply, AudioApp, AudioService, MAX_BALANCE, MAX_VOLUME, OwnerLookup, Setting, Shared,
+    VolumeStore,
 };
 
 /// How the mixer orders its rows (`[audio] sort`).
@@ -69,6 +70,7 @@ pub const STATUS: &str = "audio.status";
 pub const OUTPUTS: &str = "audio.outputs";
 pub const SET_OUTPUT: &str = "audio.set_output";
 pub const APP_OUTPUT: &str = "audio.app_output";
+pub const BALANCE: &str = "audio.balance";
 
 /// The `Feature` that runs an `AudioService` while enabled. Constructing it starts nothing.
 #[derive(Default)]
@@ -114,7 +116,7 @@ impl AudioHandle {
 
     /// Sets an app's volume (0–200) without waiting; the same path `audio.set` uses.
     pub fn set_volume(&self, bundle_id: &str, volume: i64) -> Result<(), String> {
-        let change = |setting: &mut Setting| *setting = Setting::new(volume, setting.muted);
+        let change = |setting: &mut Setting| *setting = setting.with_volume(volume);
         self.shared
             .update(bundle_id, change, Apply::Async)
             .map(|_| ())
@@ -127,9 +129,32 @@ impl AudioHandle {
             .map(|_| ())
     }
 
+    /// Sets an app's balance (-100..=100, snapped to the centre near it) without waiting; the
+    /// same path `audio.balance` uses.
+    pub fn set_balance(&self, bundle_id: &str, balance: i64) -> Result<(), String> {
+        self.shared
+            .update(
+                bundle_id,
+                |setting| *setting = setting.with_balance(balance),
+                Apply::Async,
+            )
+            .map(|_| ())
+    }
+
     /// Resets one app (or all with `None`) without waiting; the same path `audio.reset` uses.
     pub fn reset(&self, bundle_id: Option<&str>) -> Result<(), String> {
         self.shared.reset(bundle_id, Apply::Async).map(|_| ())
+    }
+
+    /// Sets an app back to 100 % and unmuted without waiting; its balance stays.
+    pub fn reset_volume(&self, bundle_id: &str) -> Result<(), String> {
+        self.shared
+            .update(
+                bundle_id,
+                |setting| *setting = Setting::default().with_balance(setting.balance.into()),
+                Apply::Async,
+            )
+            .map(|_| ())
     }
 
     /// How many apps have a remembered volume.
@@ -288,6 +313,21 @@ impl Feature for AudioFeature {
                 }),
             },
             CommandSpec {
+                name: BALANCE.into(),
+                description: "Set an app's left/right balance: -100 = full left, 0 = centre, 100 = full right. The \
+                              other side fades out; nothing gets louder. Within 4 of the centre is the centre."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "app": app,
+                        "balance": { "type": "integer", "minimum": -MAX_BALANCE, "maximum": MAX_BALANCE, "description": "-100 (left) to 100 (right)." },
+                    },
+                    "required": ["app", "balance"],
+                    "x-positional": ["app", "balance"],
+                }),
+            },
+            CommandSpec {
                 name: MUTE.into(),
                 description: "Mute or unmute an app (its volume is kept). Use this to silence music.".into(),
                 params: json!({
@@ -364,7 +404,7 @@ impl Feature for AudioFeature {
             },
             CommandSpec {
                 name: RESET.into(),
-                description: "Set an app (or, without `app`, every app) back to 100 % and unmuted.".into(),
+                description: "Set an app (or, without `app`, every app) back to 100 %, unmuted and centred.".into(),
                 params: json!({
                     "type": "object",
                     "properties": { "app": app },
@@ -389,7 +429,19 @@ impl Feature for AudioFeature {
                     .shared
                     .update(
                         app,
-                        |setting| *setting = Setting::new(volume, setting.muted),
+                        |setting| *setting = setting.with_volume(volume),
+                        Apply::Wait,
+                    )
+                    .map_err(fail)?;
+                Ok(app_json(&changed, None))
+            }
+            BALANCE => {
+                let balance = command.args["balance"].as_i64().unwrap_or(0);
+                let changed = self
+                    .shared
+                    .update(
+                        app,
+                        |setting| *setting = setting.with_balance(balance),
                         Apply::Wait,
                     )
                     .map_err(fail)?;
@@ -522,6 +574,7 @@ fn app_json(app: &AudioApp, levels: Option<toolcrab_platform::TapLevels>) -> Val
         "audible": app.audible,
         "volume": app.volume,
         "muted": app.muted,
+        "balance": app.balance,
         "controllable": app.controllable,
         "reason": app.reason,
     });
@@ -738,6 +791,17 @@ pub(crate) mod tests {
 
         fn started(&self) -> Vec<Vec<i32>> {
             self.0.lock().unwrap().started.clone()
+        }
+
+        /// Live taps as (pids, gain, balance), rounded.
+        fn tap_balances(&self) -> Vec<(Vec<i32>, f32, f32)> {
+            let round = |value: f32| (value * 10_000.0).round() / 10_000.0;
+            let state = self.0.lock().unwrap();
+            state
+                .taps
+                .iter()
+                .map(|(pids, meter, _)| (pids.clone(), round(meter.gain()), round(meter.balance())))
+                .collect()
         }
 
         fn fail_taps(&self, error: Option<TapError>) {
@@ -1801,7 +1865,8 @@ pub(crate) mod tests {
             apps[0],
             json!({
                 "name": "Browser", "bundle_id": "com.example.Browser", "pid": 100, "playing": true,
-                "audible": null, "volume": 100, "muted": false, "controllable": true, "reason": null,
+                "audible": null, "volume": 100, "muted": false, "balance": 0, "controllable": true,
+                "reason": null,
             })
         );
         let zoom = &apps[2];
@@ -2444,5 +2509,169 @@ pub(crate) mod tests {
             saved_file(&setup.dir).unwrap()["apps"]["com.apple.Music"]["volume"],
             json!(70)
         );
+    }
+
+    fn music(setup: &Setup) -> AudioApp {
+        setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|app| app.name == "Music")
+            .unwrap()
+    }
+
+    #[test]
+    fn an_app_balance_alone_taps_it_at_full_volume_and_the_centre_removes_the_tap() {
+        let mut setup = setup("au-app-balance");
+        started(&mut setup);
+        let set = run(
+            &mut setup.registry,
+            BALANCE,
+            json!({ "app": "Music", "balance": -30 }),
+        )
+        .unwrap();
+        assert_eq!(set["balance"], -30);
+        assert_eq!(set["volume"], 100);
+        assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, -0.3)]);
+        run(
+            &mut setup.registry,
+            BALANCE,
+            json!({ "app": "Music", "balance": 60 }),
+        )
+        .unwrap();
+        assert_eq!(
+            setup.source.tap_balances(),
+            [(vec![200], 1.0, 0.6)],
+            "the same tap, a new balance"
+        );
+        assert_eq!(setup.source.started().len(), 1);
+        // Within the snap zone is the centre: at 100 % no tap is needed.
+        let centred = run(
+            &mut setup.registry,
+            BALANCE,
+            json!({ "app": "Music", "balance": 4 }),
+        )
+        .unwrap();
+        assert_eq!(centred["balance"], 0);
+        wait_until("tap removed", || setup.source.taps().is_empty());
+        assert_eq!(setup.handle.saved_count(), 0);
+    }
+
+    #[test]
+    fn app_balances_are_clamped_and_a_missing_one_is_refused() {
+        let mut setup = setup("au-app-balance-clamp");
+        started(&mut setup);
+        let set = |setup: &mut Setup, balance: Value| {
+            run(
+                &mut setup.registry,
+                BALANCE,
+                json!({ "app": "Music", "balance": balance }),
+            )
+        };
+        assert!(
+            set(&mut setup, json!(250)).is_err(),
+            "the command checks the range"
+        );
+        assert!(set(&mut setup, json!(-101)).is_err());
+        assert_eq!(set(&mut setup, json!(100)).unwrap()["balance"], 100);
+        assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, 1.0)]);
+        assert_eq!(set(&mut setup, json!(-100)).unwrap()["balance"], -100);
+        assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, -1.0)]);
+        // The UI path clamps instead.
+        setup.handle.set_balance("com.apple.Music", 250).unwrap();
+        assert_eq!(music(&setup).balance, 100);
+        setup
+            .handle
+            .set_balance("com.apple.Music", i64::MIN)
+            .unwrap();
+        assert_eq!(music(&setup).balance, -100);
+        assert_eq!(
+            set(&mut setup, json!(-5)).unwrap()["balance"],
+            -5,
+            "just outside the snap"
+        );
+        assert!(set(&mut setup, json!("left")).is_err());
+        assert!(set(&mut setup, json!(null)).is_err());
+        assert_eq!(music(&setup).balance, -5, "a refused value changes nothing");
+        let zoom = run(
+            &mut setup.registry,
+            BALANCE,
+            json!({ "app": "us.zoom.xos", "balance": 50 }),
+        );
+        assert!(zoom.unwrap_err().message.contains("call app"));
+    }
+
+    #[test]
+    fn volume_and_balance_combine_and_each_reset_keeps_the_other_where_it_should() {
+        let mut setup = setup("au-app-balance-volume");
+        started(&mut setup);
+        setup.handle.set_balance("com.apple.Music", 40).unwrap();
+        wait_until("balance tap", || setup.source.taps().len() == 1);
+        setup.handle.set_volume("com.apple.Music", 50).unwrap();
+        assert_eq!(setup.source.tap_balances(), [(vec![200], 0.25, 0.4)]);
+        setup.handle.set_muted("com.apple.Music", true).unwrap();
+        assert_eq!(setup.source.tap_balances(), [(vec![200], 0.0, 0.4)]);
+        // The row's volume reset keeps the balance, so the tap stays.
+        setup.handle.reset_volume("com.apple.Music").unwrap();
+        assert_eq!(setup.source.tap_balances(), [(vec![200], 1.0, 0.4)]);
+        assert_eq!((music(&setup).volume, music(&setup).balance), (100, 40));
+        // Centring the balance at 100 % removes it.
+        setup.handle.set_balance("com.apple.Music", 0).unwrap();
+        wait_until("tap removed", || setup.source.taps().is_empty());
+        // `audio.reset` resets everything.
+        setup.handle.set_balance("com.apple.Music", -60).unwrap();
+        setup.handle.set_volume("com.apple.Music", 80).unwrap();
+        wait_until("tap again", || setup.source.taps().len() == 1);
+        run(&mut setup.registry, RESET, json!({ "app": "Music" })).unwrap();
+        wait_until("tap removed again", || setup.source.taps().is_empty());
+        assert_eq!((music(&setup).volume, music(&setup).balance), (100, 0));
+    }
+
+    #[test]
+    fn a_failed_balance_tap_is_reported_and_the_balance_restored() {
+        let mut setup = setup("au-app-balance-fail");
+        started(&mut setup);
+        setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 7,
+        }));
+        let error = run(
+            &mut setup.registry,
+            BALANCE,
+            json!({ "app": "Music", "balance": 70 }),
+        )
+        .unwrap_err();
+        assert!(error.message.contains("refused"), "{}", error.message);
+        let music = music(&setup);
+        assert_eq!(music.balance, 0, "the failed change was put back");
+        assert!(matches!(music.tap_error, Some(TapError::Refused { .. })));
+        assert_eq!(setup.handle.saved_count(), 0);
+        assert!(
+            saved_file(&setup.dir).is_none_or(|file| file["apps"].get("com.apple.Music").is_none()),
+            "nothing remembered"
+        );
+    }
+
+    #[test]
+    fn app_balances_are_remembered_across_a_restart() {
+        let mut setup = setup("au-app-balance-restart");
+        started(&mut setup);
+        run(
+            &mut setup.registry,
+            BALANCE,
+            json!({ "app": "Music", "balance": -45 }),
+        )
+        .unwrap();
+        assert_eq!(
+            saved_file(&setup.dir).unwrap()["apps"]["com.apple.Music"],
+            json!({ "volume": 100, "muted": false, "balance": -45 })
+        );
+        setup.registry.sync(&|_| false);
+        assert!(setup.source.taps().is_empty(), "stopped");
+        started(&mut setup);
+        wait_until("tap after restart", || {
+            setup.source.tap_balances() == [(vec![200], 1.0, -0.45)]
+        });
+        assert_eq!(music(&setup).balance, -45);
     }
 }

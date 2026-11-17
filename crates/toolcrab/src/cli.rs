@@ -817,6 +817,28 @@ mod tests {
     }
 
     #[test]
+    fn an_app_balance_takes_a_negative_number_as_a_positional_value() {
+        let specs = toolcrab_clipboard_specs();
+        let parsed =
+            |words: &[&str]| parse(&args(words), &specs).map(|i| (i.command.name, i.command.args));
+        assert_eq!(
+            parsed(&["audio", "balance", "Music", "-30"]),
+            Ok((
+                "audio.balance".to_string(),
+                json!({ "app": "Music", "balance": -30 })
+            ))
+        );
+        assert_eq!(
+            parsed(&["audio", "balance", "Music", "--balance", "100"]),
+            Ok((
+                "audio.balance".to_string(),
+                json!({ "app": "Music", "balance": 100 })
+            ))
+        );
+        assert!(parsed(&["audio", "balance", "Music", "left"]).is_err());
+    }
+
+    #[test]
     fn media_commands_take_dashes() {
         let specs = toolcrab_clipboard_specs();
         let name = |words: &[&str]| parse(&args(words), &specs).map(|i| i.command.name);

@@ -45,6 +45,8 @@ const NAME_WIDTH: f32 = 84.0;
 const PERCENT_WIDTH: f32 = 32.0;
 /// Wide enough for "Centre" and "L 100".
 const BALANCE_LABEL_WIDTH: f32 = 40.0;
+/// The hover group of a mixer row, for the controls shown only on hover.
+const ROW_GROUP: &str = "mixer-row";
 
 actions!(
     audio,
@@ -111,6 +113,8 @@ pub struct AudioModel {
     output_balance: Option<i32>,
     /// The balance row under the header is open (in every view of the mixer).
     balance_open: bool,
+    /// The row key of the app whose balance row is open (at most one).
+    app_balance_open: Option<String>,
     /// Saves a sort mode chosen with the mixer's button (set by the app).
     on_sort_change: Option<OnSortChange>,
     /// `[audio] order`: the rows as the user put them (empty: automatic).
@@ -145,6 +149,7 @@ impl AudioModel {
                 input_muted: handle.input_muted(),
                 output_balance: handle.output_balance(),
                 balance_open: false,
+                app_balance_open: None,
                 handle,
                 icons: HashMap::new(),
                 sort: SortMode::default(),
@@ -212,11 +217,20 @@ impl AudioModel {
     }
 
     /// How tall the mixer wants to be now (its rows, the permission notice and the balance
-    /// row).
+    /// rows).
     pub fn wanted_height(&self) -> f32 {
         let rows = self.apps.iter().filter(|app| is_listed(app)).count();
         mixer_height(rows, permission_refused(&self.apps))
             + logic::balance_row_space(self.balance_shown())
+            + logic::app_balance_row_space(self.app_balance_shown().is_some())
+    }
+
+    /// The app whose balance row is on screen: opened, listed and controllable.
+    fn app_balance_shown(&self) -> Option<&AudioApp> {
+        let key = self.app_balance_open.as_deref()?;
+        self.apps
+            .iter()
+            .find(|app| is_listed(app) && app.controllable && row_key(app) == key)
     }
 
     /// The balance row is on screen: opened, and the device has a balance.
@@ -317,6 +331,10 @@ pub struct MixerSection {
     /// The balance slider is held down.
     balance_dragging: bool,
     _balance_events: Subscription,
+    /// The slider of the open app balance row (one row is open at a time).
+    app_balance_slider: Entity<SliderState>,
+    app_balance_dragging: bool,
+    _app_balance_events: Subscription,
     selected: Option<String>,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -336,18 +354,27 @@ pub struct MixerSection {
 impl MixerSection {
     pub fn new(model: Entity<AudioModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let balance = model.read(cx).output_balance.unwrap_or(0);
-        let balance_slider = cx.new(|_| {
-            SliderState::new()
-                .min(-(MAX_BALANCE as f32))
-                .max(MAX_BALANCE as f32)
-                .step(1.0)
-                .default_value(balance as f32)
-        });
+        let new_slider = |balance: i32, cx: &mut Context<Self>| {
+            cx.new(|_| {
+                SliderState::new()
+                    .min(-(MAX_BALANCE as f32))
+                    .max(MAX_BALANCE as f32)
+                    .step(1.0)
+                    .default_value(balance as f32)
+            })
+        };
+        let balance_slider = new_slider(balance, cx);
         let balance_events = cx.subscribe_in(&balance_slider, window, Self::on_balance_slider);
+        let app_balance_slider = new_slider(0, cx);
+        let app_balance_events =
+            cx.subscribe_in(&app_balance_slider, window, Self::on_app_balance_slider);
         Self {
             balance_slider,
             balance_dragging: false,
             _balance_events: balance_events,
+            app_balance_slider,
+            app_balance_dragging: false,
+            _app_balance_events: app_balance_events,
             sliders: HashMap::new(),
             order: Vec::new(),
             sorter: MixerOrder::default(),
@@ -464,8 +491,9 @@ impl MixerSection {
         self.change(app, |handle, id| handle.set_muted(id, muted), cx);
     }
 
+    /// Back to 100 % and unmuted; the balance has its own reset.
     fn reset(&mut self, app: &AudioApp, cx: &mut Context<Self>) {
-        self.change(app, |handle, id| handle.reset(Some(id)), cx);
+        self.change(app, |handle, id| handle.reset_volume(id), cx);
     }
 
     fn on_slider(
@@ -528,15 +556,66 @@ impl MixerSection {
         self.model.update(cx, |model, cx| model.refresh(cx));
     }
 
-    /// Moves the balance slider to the device's balance, unless the pointer holds it.
-    fn sync_balance_slider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(balance) = self.model.read(cx).output_balance else {
+    /// Moves the balance sliders to the device's and the open app's balance, unless the
+    /// pointer holds them.
+    fn sync_balance_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let wanted = [
+            (
+                &self.balance_slider,
+                self.balance_dragging,
+                model.output_balance,
+            ),
+            (
+                &self.app_balance_slider,
+                self.app_balance_dragging,
+                model.app_balance_shown().map(|app| app.balance),
+            ),
+        ]
+        .map(|(slider, dragging, balance)| (slider.clone(), dragging, balance));
+        for (slider, dragging, balance) in wanted {
+            if let Some(balance) = balance
+                && !dragging
+                && slider.read(cx).value().end() != balance as f32
+            {
+                slider.update(cx, |state, cx| state.set_value(balance as f32, window, cx));
+            }
+        }
+    }
+
+    fn on_app_balance_slider(
+        &mut self,
+        state: &Entity<SliderState>,
+        event: &SliderEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SliderEvent::Change(value) => {
+                let balance = logic::balance_from_slider(value.end());
+                self.app_balance_dragging = true;
+                if value.end() != balance as f32 {
+                    state.update(cx, |state, cx| state.set_value(balance as f32, window, cx));
+                }
+                self.set_app_balance(balance, cx);
+            }
+            SliderEvent::Release(_) => {
+                self.app_balance_dragging = false;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Sets the balance of the app whose balance row is open.
+    fn set_app_balance(&mut self, balance: i32, cx: &mut Context<Self>) {
+        let Some(app) = self.model.read(cx).app_balance_shown().cloned() else {
             return;
         };
-        if !self.balance_dragging && self.balance_slider.read(cx).value().end() != balance as f32 {
-            self.balance_slider
-                .update(cx, |state, cx| state.set_value(balance as f32, window, cx));
-        }
+        self.change(
+            &app,
+            |handle, id| handle.set_balance(id, i64::from(balance)),
+            cx,
+        );
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -679,12 +758,19 @@ impl Render for MixerSection {
             .to_vec();
         self.order = logic::with_manual_order(&self.model.read(cx).manual_order, &automatic);
         self.sync_sliders(&apps, window, cx);
-        self.sync_balance_slider(window, cx);
-        let balance_row = self
-            .model
-            .read(cx)
-            .balance_shown()
-            .then(|| self.render_balance_row(cx));
+        self.sync_balance_sliders(window, cx);
+        let device_balance = self.model.read(cx).balance_shown().then(|| {
+            let balance = self.model.read(cx).output_balance.unwrap_or(0);
+            let entity = cx.entity();
+            balance_row(
+                "mixer-balance",
+                &self.balance_slider,
+                balance,
+                move |cx| entity.update(cx, |this, cx| this.set_balance(0, cx)),
+                cx,
+            )
+        });
+        let app_balance_key = self.model.read(cx).app_balance_shown().map(row_key);
 
         let notice = permission_refused(&apps).then(|| render_notice(cx));
         let body = if self.order.is_empty() {
@@ -715,7 +801,24 @@ impl Render for MixerSection {
                 .order
                 .iter()
                 .filter_map(|key| apps.iter().find(|app| row_key(app) == *key))
-                .map(|app| self.render_row(app, &rows_order, cx))
+                .flat_map(|app| {
+                    let open = app_balance_key.as_deref() == Some(row_key(app).as_str());
+                    let row = self
+                        .render_row(app, open, &rows_order, cx)
+                        .into_any_element();
+                    let balance = open.then(|| {
+                        let entity = cx.entity();
+                        balance_row(
+                            "app-balance",
+                            &self.app_balance_slider,
+                            app.balance,
+                            move |cx| entity.update(cx, |this, cx| this.set_app_balance(0, cx)),
+                            cx,
+                        )
+                        .into_any_element()
+                    });
+                    std::iter::once(row).chain(balance)
+                })
                 .collect();
             div()
                 .id("mixer-rows")
@@ -746,7 +849,7 @@ impl Render for MixerSection {
             .size_full()
             .gap(px(tokens::GAP))
             .child(self.render_header(cx))
-            .children(balance_row)
+            .children(device_balance)
             .children(notice)
             .child(body)
     }
@@ -811,50 +914,46 @@ impl MixerSection {
     }
 }
 
-impl MixerSection {
-    /// The balance row: "L", the slider, "R", the balance as text and a reset to the centre.
-    fn render_balance_row(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let balance = self.model.read(cx).output_balance.unwrap_or(0);
-        let entity = cx.entity();
-        let side = |text: &'static str| div().flex_none().child(text);
-        h_flex()
-            .id("mixer-balance-row")
-            .h(px(BALANCE_ROW_HEIGHT))
-            .flex_none()
-            .gap_2()
-            .px_1()
-            .text_size(px(tokens::TEXT_SMALL))
-            .text_color(theme.muted_foreground)
-            .child(side("L"))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Slider::new(&self.balance_slider)),
-            )
-            .child(side("R"))
-            .child(
-                div()
-                    .w(px(BALANCE_LABEL_WIDTH))
-                    .flex_none()
-                    .text_right()
-                    .text_color(theme.foreground)
-                    .child(balance_label(balance)),
-            )
-            .child(
-                Button::new("mixer-balance-reset")
-                    .label("Reset")
-                    .ghost()
-                    .xsmall()
-                    .flex_none()
-                    .disabled(balance == 0)
-                    .tooltip(BALANCE_RESET_TOOLTIP)
-                    .on_click(move |_, _, cx| {
-                        entity.update(cx, |this, cx| this.set_balance(0, cx));
-                    }),
-            )
-    }
+/// A balance row: "L", the slider, "R", `balance` as text and a reset to the centre, which
+/// calls `on_reset`. `id` keeps the element ids of each row apart.
+fn balance_row(
+    id: &str,
+    slider: &Entity<SliderState>,
+    balance: i32,
+    on_reset: impl Fn(&mut App) + 'static,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let theme = cx.theme();
+    let side = |text: &'static str| div().flex_none().child(text);
+    h_flex()
+        .id(SharedString::from(format!("{id}-row")))
+        .h(px(BALANCE_ROW_HEIGHT))
+        .flex_none()
+        .gap_2()
+        .px_1()
+        .text_size(px(tokens::TEXT_SMALL))
+        .text_color(theme.muted_foreground)
+        .child(side("L"))
+        .child(div().flex_1().min_w_0().child(Slider::new(slider)))
+        .child(side("R"))
+        .child(
+            div()
+                .w(px(BALANCE_LABEL_WIDTH))
+                .flex_none()
+                .text_right()
+                .text_color(theme.foreground)
+                .child(balance_label(balance)),
+        )
+        .child(
+            Button::new(SharedString::from(format!("{id}-reset")))
+                .label("Reset")
+                .ghost()
+                .xsmall()
+                .flex_none()
+                .disabled(balance == 0)
+                .tooltip(BALANCE_RESET_TOOLTIP)
+                .on_click(move |_, _, cx| on_reset(cx)),
+        )
 }
 
 /// Called with the device picked in a device menu (`None`: "System default").
@@ -1123,6 +1222,7 @@ impl MixerSection {
     fn render_row(
         &self,
         app: &AudioApp,
+        balance_open: bool,
         order: &Sortable,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1227,6 +1327,40 @@ impl MixerSection {
                 .into_any_element()
         };
 
+        let balance = logic::row_balance_button(app, balance_open).map(|button| {
+            let model = self.model.clone();
+            let open_key = key.clone();
+            let toggle = icon_button(
+                SharedString::from(format!("balance-{key}")),
+                balance_icon(),
+                logic::row_balance_tooltip(app.balance),
+            )
+            .selected(button.active)
+            .on_click(move |_, _, cx| {
+                model.update(cx, |model, cx| {
+                    model.app_balance_open = match model.app_balance_open.take() {
+                        Some(open) if open == open_key => None,
+                        _ => Some(open_key.clone()),
+                    };
+                    cx.notify();
+                });
+            });
+            div()
+                .flex_none()
+                .when(!button.always, |this| {
+                    this.invisible()
+                        .group_hover(ROW_GROUP, |style| style.visible())
+                })
+                .child(toggle)
+                .into_any_element()
+        });
+        let balance = balance.unwrap_or_else(|| {
+            div()
+                .size(px(tokens::ICON_BUTTON))
+                .flex_none()
+                .into_any_element()
+        });
+
         let mute_app = app.clone();
         let mute_icon = if app.muted {
             Lucide::VolumeX
@@ -1304,6 +1438,7 @@ impl MixerSection {
         };
         h_flex()
             .id(SharedString::from(format!("row-{key}")))
+            .group(ROW_GROUP)
             // Seen before the row's controls handle the press (they stop it from bubbling).
             .capture_any_mouse_down(move |_, _, cx| set_pressed(press.clone(), true, cx))
             .capture_any_mouse_up(move |_, _, cx| set_pressed(release.clone(), false, cx))
@@ -1344,6 +1479,7 @@ impl MixerSection {
             .child(slider)
             .child(percent)
             .child(reset)
+            .child(balance)
             .child(device)
             .child(mute)
             .children(order.drop_zones(&SharedString::from(key.clone()), cx))

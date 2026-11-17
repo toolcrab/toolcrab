@@ -8,6 +8,7 @@ use toolcrab_platform::TapError;
 use serde::{Deserialize, Serialize};
 
 use super::apps::AppRow;
+use super::balance::{MAX_BALANCE, snap_balance};
 
 /// Highest volume in percent (200 = twice as loud).
 pub const MAX_VOLUME: u16 = 200;
@@ -18,6 +19,27 @@ pub struct Setting {
     /// Percent, 0–200; 100 is the app's own volume.
     pub volume: u16,
     pub muted: bool,
+    /// Left/right balance, -100 (full left) to 100 (full right); 0 is the centre. Absent in
+    /// older files, and an unreadable value, is the centre.
+    #[serde(
+        default,
+        skip_serializing_if = "is_centre",
+        deserialize_with = "lenient_balance"
+    )]
+    pub balance: i32,
+}
+
+fn is_centre(balance: &i32) -> bool {
+    *balance == 0
+}
+
+/// A stored balance: a number is rounded, clamped and snapped; anything else is the centre.
+fn lenient_balance<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    // `as` saturates, and `snap_balance` clamps.
+    Ok(value
+        .as_f64()
+        .map_or(0, |balance| snap_balance(balance.round() as i32)))
 }
 
 impl Default for Setting {
@@ -25,22 +47,46 @@ impl Default for Setting {
         Self {
             volume: 100,
             muted: false,
+            balance: 0,
         }
     }
 }
 
 impl Setting {
-    /// A setting with the volume clamped to 0–200.
+    /// A setting with the volume clamped to 0–200, at the centre.
     pub fn new(volume: i64, muted: bool) -> Self {
         Self {
             volume: volume.clamp(0, i64::from(MAX_VOLUME)) as u16,
             muted,
+            balance: 0,
         }
     }
 
-    /// True at 100 % and not muted: the app needs no tap.
+    /// This setting with `volume` (clamped to 0–200), keeping the mute and the balance.
+    pub fn with_volume(self, volume: i64) -> Self {
+        Self {
+            balance: self.balance,
+            ..Setting::new(volume, self.muted)
+        }
+    }
+
+    /// This setting with `balance` snapped to the centre near it and clamped to -100..=100.
+    pub fn with_balance(self, balance: i64) -> Self {
+        let balance = balance.clamp(-i64::from(MAX_BALANCE), i64::from(MAX_BALANCE)) as i32;
+        Self {
+            balance: snap_balance(balance),
+            ..self
+        }
+    }
+
+    /// True at 100 %, not muted and at the centre: the app needs no volume tap.
     pub fn is_default(&self) -> bool {
         *self == Setting::default()
+    }
+
+    /// The balance as the tap takes it, -1 (full left) to 1 (full right).
+    pub fn balance_factor(&self) -> f32 {
+        snap_balance(self.balance) as f32 / MAX_BALANCE as f32
     }
 
     /// The factor samples are multiplied with: (v/100)² up to 100 % (so the slider feels even
@@ -398,6 +444,64 @@ mod tests {
         assert!(!Setting::new(99, false).is_default());
         assert!(!Setting::new(101, false).is_default());
         assert!(!Setting::new(100, true).is_default());
+    }
+
+    #[test]
+    fn a_tap_is_needed_off_100_percent_or_off_centre() {
+        for volume in [0, 1, 50, 99, 100, 101, 200] {
+            for balance in [-100, -5, 0, 5, 100] {
+                let setting = Setting::new(volume, false).with_balance(balance);
+                let needs_tap = volume != 100 || balance != 0;
+                assert_eq!(!setting.is_default(), needs_tap, "{volume}% {balance}");
+            }
+        }
+        assert!(
+            Setting::new(100, false).with_balance(4).is_default(),
+            "snapped to the centre"
+        );
+    }
+
+    #[test]
+    fn balance_is_snapped_clamped_and_kept_by_volume_changes() {
+        let at = |balance: i64| Setting::default().with_balance(balance).balance;
+        assert_eq!(at(0), 0);
+        assert_eq!(at(4), 0);
+        assert_eq!(at(-4), 0);
+        assert_eq!(at(5), 5);
+        assert_eq!(at(-30), -30);
+        assert_eq!(at(100), 100);
+        assert_eq!(at(101), 100);
+        assert_eq!(at(i64::MIN), -100);
+        assert_eq!(at(i64::MAX), 100);
+        let setting = Setting::new(50, true).with_balance(-40);
+        assert_eq!(
+            setting.with_volume(150),
+            Setting {
+                volume: 150,
+                ..setting
+            }
+        );
+        assert_eq!(setting.with_volume(999).volume, 200);
+        assert_eq!(setting.with_balance(0).volume, 50, "the volume stays");
+    }
+
+    #[test]
+    fn balance_factor_spans_minus_one_to_one() {
+        let factor = |balance: i64| Setting::default().with_balance(balance).balance_factor();
+        assert_eq!(factor(-100), -1.0);
+        assert_eq!(factor(-50), -0.5);
+        assert_eq!(factor(0), 0.0);
+        assert_eq!(factor(25), 0.25);
+        assert_eq!(factor(100), 1.0);
+        let wild = Setting {
+            balance: 999,
+            ..Setting::default()
+        };
+        assert_eq!(
+            wild.balance_factor(),
+            1.0,
+            "a value set directly is clamped"
+        );
     }
 
     #[test]

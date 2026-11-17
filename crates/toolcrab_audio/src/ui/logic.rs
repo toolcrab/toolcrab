@@ -177,9 +177,10 @@ pub fn is_listed(app: &AudioApp) -> bool {
     app.has_owner
 }
 
-/// True when the app's setting differs from the default (volume changed or muted).
+/// True when the app's setting differs from the default (volume changed, muted or off
+/// centre).
 fn is_changed(app: &AudioApp) -> bool {
-    app.volume != 100 || app.muted
+    app.volume != 100 || app.muted || app.balance != 0
 }
 
 /// The row keys in display order. `previous` is the order already shown: its rows keep their
@@ -493,6 +494,43 @@ pub fn balance_button(balance: Option<i32>) -> Option<bool> {
     balance.map(|balance| balance != 0)
 }
 
+/// The height an app's balance row adds to the list of rows (with the gap above it) while it
+/// is shown.
+pub fn app_balance_row_space(shown: bool) -> f32 {
+    if shown {
+        BALANCE_ROW_HEIGHT + tokens::ROW_GAP
+    } else {
+        0.0
+    }
+}
+
+/// How a row's balance button shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowBalanceButton {
+    /// Shown even while the pointer is not over the row (else only on hover, to keep rows calm).
+    pub always: bool,
+    /// Highlighted: the balance is off centre.
+    pub active: bool,
+}
+
+/// The balance button of `app`'s row, `open` when its balance row is shown: `None` when the
+/// app cannot be controlled (like its device button).
+pub fn row_balance_button(app: &AudioApp, open: bool) -> Option<RowBalanceButton> {
+    let active = app.balance != 0;
+    app.controllable.then_some(RowBalanceButton {
+        always: active || open,
+        active,
+    })
+}
+
+/// The tooltip of a row's balance button: "Balance: Centre", "Balance: L 30".
+pub fn row_balance_tooltip(balance: i32) -> String {
+    format!(
+        "{BALANCE_TOOLTIP}: {}",
+        crate::service::balance_label(balance)
+    )
+}
+
 /// The balance for a dragged slider value (-100..=100), whole and snapped to the centre.
 pub fn balance_from_slider(value: f32) -> i32 {
     // `as` maps NaN to 0 and saturates; `snap_balance` clamps.
@@ -591,6 +629,7 @@ mod tests {
             audible: None,
             volume: 100,
             muted: false,
+            balance: 0,
             controllable: true,
             reason: None,
             tap_error: None,
@@ -1257,6 +1296,65 @@ mod tests {
         assert_eq!(balance_button(Some(-5)), Some(true));
         assert_eq!(balance_button(Some(-100)), Some(true));
         assert_eq!(balance_button(Some(100)), Some(true));
+    }
+
+    #[test]
+    fn an_app_balance_row_adds_one_control_and_a_row_gap() {
+        assert_eq!(app_balance_row_space(false), 0.0);
+        assert_eq!(
+            app_balance_row_space(true),
+            tokens::ICON_BUTTON + tokens::ROW_GAP
+        );
+        assert!(app_balance_row_space(true) < tokens::MIXER_ROW_HEIGHT + tokens::ROW_GAP);
+    }
+
+    #[test]
+    fn the_row_balance_button_shows_on_hover_unless_off_centre_or_open() {
+        let plain = app("A", Some("a"));
+        let calm = RowBalanceButton {
+            always: false,
+            active: false,
+        };
+        assert_eq!(row_balance_button(&plain, false), Some(calm));
+        assert_eq!(
+            row_balance_button(&plain, true),
+            Some(RowBalanceButton {
+                always: true,
+                active: false
+            }),
+            "open at the centre"
+        );
+        for balance in [-100, -5, 5, 100] {
+            let mut off = plain.clone();
+            off.balance = balance;
+            let shown = RowBalanceButton {
+                always: true,
+                active: true,
+            };
+            assert_eq!(row_balance_button(&off, false), Some(shown), "{balance}");
+            assert_eq!(row_balance_button(&off, true), Some(shown), "{balance}");
+        }
+        let mut denied = plain;
+        denied.controllable = false;
+        denied.balance = 30;
+        assert_eq!(row_balance_button(&denied, false), None);
+        assert_eq!(row_balance_button(&denied, true), None);
+    }
+
+    #[test]
+    fn row_balance_tooltips_name_the_side() {
+        assert_eq!(row_balance_tooltip(0), "Balance: Centre");
+        assert_eq!(row_balance_tooltip(-30), "Balance: L 30");
+        assert_eq!(row_balance_tooltip(100), "Balance: R 100");
+    }
+
+    #[test]
+    fn an_off_centre_balance_counts_as_changed_for_the_active_order() {
+        let mut app = app("A", Some("a"));
+        assert_eq!(active_group(false, &app), 2);
+        app.balance = -20;
+        assert_eq!(active_group(false, &app), 1);
+        assert_eq!(active_group(true, &app), 0, "playing still wins");
     }
 
     #[test]

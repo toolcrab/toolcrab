@@ -16,8 +16,9 @@ build, and the app is not notarised.
 - **Clipboard history**: text, links, images and files, newest first, with search and pinned
   entries. Choosing an entry can paste it into the active app. Copies that look like a secret
   (an API token, a private key) are not stored.
-- **Audio mixer**: the apps that use audio, each with its own volume (0 to 200 %) and mute, and
-  a live level per app.
+- **Audio mixer**: the apps that use audio, each with its own volume (0 to 200 %), mute and
+  left/right balance, and a live level per app. A row's balance button shows on hover (and
+  stays lit while the balance is off centre); it opens a slider under the row.
 - **Per-app output**: play one app on a chosen output device; switch the system output device.
   The button next to the device sets its left/right balance; it lights up while the balance is
   off centre and is hidden for devices without one (mono, many HDMI and Bluetooth devices).

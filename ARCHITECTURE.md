@@ -299,7 +299,7 @@ danger colour; the icon and the count carry the meaning too.
 | Paste into the front app | `paste.rs` | Accessibility check and prompt, synthetic ⌘V |
 | Media keys | `media.rs` | system-defined events at the HID level (needs Accessibility) |
 | Audio processes and owners | `audio.rs`, `owner.rs` | Core Audio HAL, responsible process |
-| Volume and meter taps | `tap.rs` | process taps and private aggregate devices (macOS 14.4+) |
+| Volume and meter taps | `tap.rs` | process taps and private aggregate devices (macOS 14.4+); a volume tap multiplies by the app's gain, and its output channels 0 and 1 (counted across interleaved or per-channel buffers) by the app's balance, the far side fading linearly to 0; a mono output ignores the balance |
 | Output devices, mute, volume | `devices.rs`, `mute.rs`, `volume.rs` | HAL device properties |
 | Output balance (read and set) | `balance.rs` | AudioToolbox virtual main balance (`vmbc`), else the HAL stereo pan; not watched, read again on a new default device and when the mixer is shown |
 | Colour loupe | `color.rs` | `NSColorSampler` |
@@ -350,7 +350,8 @@ checked against brew's characters).
   service's handle. The service signals changes through a channel; a GPUI task receives them
   and refreshes the model, which redraws the views.
 - **Real-time audio.** A tap's IO block runs on the audio server's real-time thread. It reads
-  the gain and writes levels through atomics only, and never allocates or locks.
+  the gain and the balance and writes levels through atomics only, and never allocates or
+  locks.
 
 ## 9. Configuration and data
 
@@ -362,7 +363,7 @@ Everything lives under `~/Library/Application Support/toolcrab/`
 | `config.toml` | All settings; loaded once at start, saved on each change |
 | `toolcrab.sock` | The IPC socket while the app runs |
 | `clipboard/history.json`, `clipboard/images/`, `clipboard/rich/` | Clipboard history, images as PNG, formatting of text copies (RTF / HTML) |
-| `audio/volumes.json` | Remembered app volumes by bundle id (apps at 100 % and not muted are left out) |
+| `audio/volumes.json` | Remembered app volumes and balances by bundle id (apps at 100 %, not muted and centred are left out) |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
 

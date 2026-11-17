@@ -81,6 +81,8 @@ pub struct AudioApp {
     pub audible: Option<bool>,
     pub volume: u16,
     pub muted: bool,
+    /// -100 (full left) to 100 (full right); 0 is the centre.
+    pub balance: i32,
     pub controllable: bool,
     /// Why the app cannot be controlled, or why its tap failed.
     pub reason: Option<String>,
@@ -233,6 +235,7 @@ impl Shared {
                         .map(|meter| meter.audible(now, AUDIBLE_HOLD)),
                     volume: setting.volume,
                     muted: setting.muted,
+                    balance: setting.balance,
                     controllable: denied.is_none(),
                     reason: denied.or_else(|| errors.get(&key).map(|error| error.to_string())),
                     tap_error: errors.get(&key).cloned(),
@@ -582,14 +585,16 @@ impl Shared {
         Ok(reset)
     }
 
-    /// Sets the gain of `app`'s tap, if it has one, from its current setting; true when it has
+    /// Sets the gain and balance of `app`'s tap, if it has one, from its current setting; true when it has
     /// one. Every gain write goes through here with the settings lock held (lock order:
     /// settings, then meters, then previous), so the last write always matches the last setting
     /// and a tap created meanwhile never keeps an older gain.
     fn sync_gain(&self, settings: &BTreeMap<String, Setting>, app: &str) -> bool {
         let meter = lock(&self.meters).get(app).cloned();
         if let Some(meter) = &meter {
-            meter.set_gain(settings.get(app).copied().unwrap_or_default().gain());
+            let setting = settings.get(app).copied().unwrap_or_default();
+            meter.set_gain(setting.gain());
+            meter.set_balance(setting.balance_factor());
         }
         meter.is_some()
     }

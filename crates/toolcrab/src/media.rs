@@ -596,6 +596,7 @@ mod tests {
             audible,
             volume: 100,
             muted: false,
+            balance: 0,
             controllable: true,
             reason: None,
             tap_error: None,
