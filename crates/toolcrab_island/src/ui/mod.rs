@@ -130,7 +130,7 @@ impl Island {
             is_resizable: false,
             is_minimizable: false,
             window_background: WindowBackgroundAppearance::Transparent,
-            // The app is never active, and the default inactive limit (about 30 fps) would
+            // The non-activating panel never becomes active, and the default inactive limit (about 30 fps) would
             // make the motion stutter.
             inactive_frame_interval: None,
             ..Default::default()
@@ -345,6 +345,13 @@ fn debug_island() -> bool {
     *ON.get_or_init(|| std::env::var_os("TOOLCRAB_DEBUG_ISLAND").is_some_and(|value| value == "1"))
 }
 
+/// Whether the pointer counts as on the island: on its zone, or dragging something whose press
+/// landed on the zone. `has_active_drag` is app-wide, so a drag begun in another window
+/// (Home's widgets) does not count.
+fn counts_as_inside(in_zone: bool, drag_active: bool, pressed_inside: bool) -> bool {
+    in_zone || (drag_active && pressed_inside)
+}
+
 /// What reaches the view from the system watchers and the features.
 enum Signal {
     Pointer(PointerEvent),
@@ -396,6 +403,8 @@ pub struct IslandView {
     ignores_mouse: Option<bool>,
     /// The last pointer position, window-local.
     pointer_at: Option<(f32, f32)>,
+    /// The mouse button went down on the zone and is not released yet.
+    pressed_inside: bool,
     focus: FocusHandle,
     window: AnyWindowHandle,
     /// The notice and the activities of the closed island.
@@ -471,6 +480,7 @@ impl IslandView {
             reduce_motion: toolcrab_platform::reduce_motion(),
             ignores_mouse: None,
             pointer_at: None,
+            pressed_inside: false,
             focus: cx.focus_handle(),
             window: window.window_handle(),
             board: Board::default(),
@@ -683,8 +693,13 @@ impl IslandView {
             .as_ref()
             .is_none_or(|allowed| allowed(cx));
         self.machine.set_hover_blocked(!allowed);
+        let in_zone = self.zone().contains(local.0, local.1);
+        if matches!(event, PointerEvent::Down(..)) {
+            self.pressed_inside = in_zone;
+        }
         // A drag that leaves the shape must neither close the island nor lose its release.
-        let inside = self.zone().contains(local.0, local.1) || cx.has_active_drag();
+        let inside = counts_as_inside(in_zone, cx.has_active_drag(), self.pressed_inside);
+        let released = matches!(event, PointerEvent::Up(..));
         let event = match event {
             PointerEvent::Moved(..) => Event::Pointer(inside),
             PointerEvent::Down(..) if inside => Event::Click,
@@ -696,15 +711,20 @@ impl IslandView {
             self.handle(Event::Pointer(inside), window, cx);
         }
         self.handle(event, window, cx);
+        // Cleared only after the release was handled, so the window still takes that release.
+        if released {
+            self.pressed_inside = false;
+        }
     }
 
     /// The window takes clicks only while the pointer is on the island's zone.
-    /// While a drag runs the window keeps the mouse, so the release (anywhere) ends the drag.
+    /// While a drag begun on the island runs the window keeps the mouse, so the release
+    /// (anywhere) ends the drag.
     fn update_click_through(&mut self, window: &mut Window, cx: &App) {
-        let inside = cx.has_active_drag()
-            || self
-                .pointer_at
-                .is_some_and(|(x, y)| self.zone().contains(x, y));
+        let in_zone = self
+            .pointer_at
+            .is_some_and(|(x, y)| self.zone().contains(x, y));
+        let inside = counts_as_inside(in_zone, cx.has_active_drag(), self.pressed_inside);
         self.set_ignores_mouse(!inside, window);
     }
 
@@ -1367,6 +1387,32 @@ fn render_ears(item: &EarItem, layout: EarLayout, opacity: f32) -> gpui::AnyElem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_drag_begun_on_the_island_counts_as_on_it() {
+        assert!(
+            counts_as_inside(false, true, true),
+            "an island drag that left the shape"
+        );
+        assert!(
+            !counts_as_inside(false, true, false),
+            "a drag in the main window or the popover"
+        );
+        assert!(
+            !counts_as_inside(false, false, true),
+            "pressed on the island, no drag"
+        );
+        assert!(
+            !counts_as_inside(false, false, false),
+            "plain pointer elsewhere"
+        );
+        for (drag, pressed) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(
+                counts_as_inside(true, drag, pressed),
+                "on the zone always counts (drag {drag}, pressed {pressed})"
+            );
+        }
+    }
 
     #[test]
     fn the_quick_strip_wraps_inside_the_card_and_is_gone_without_items() {

@@ -21,8 +21,6 @@
 	<string>6.0</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.4</string>
-	<key>LSUIElement</key>
-	<true/>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Toolcrab reads the audio of other apps only to change their volume. It does not record or store any audio.</string>
 </dict>

@@ -1,11 +1,12 @@
 # Toolcrab
 
-Toolcrab is a small macOS menu-bar utility written in Rust with GPUI and gpui-component.
+Toolcrab is a small macOS utility written in Rust with GPUI and gpui-component.
 It keeps a clipboard history you can search
 and paste from, shows which apps are playing sound and changes their volume, and bundles a few
 other everyday tools. Every action is also a command for the terminal (`toolcrab …`) and for
-AI agents (`toolcrab mcp`). It runs without a Dock icon; its main window shows the tools at a
-larger size and the settings, where features can be turned on and off.
+AI agents (`toolcrab mcp`). It is a normal Dock app: launching it or clicking its Dock icon
+opens the main window, which shows the tools at a larger size and the settings, where features
+can be turned on and off. Closing the window keeps the app running in the menu bar.
 
 **Status:** early. This is a personal project. It runs on macOS only, there is no release
 build, and the app is not notarised.
@@ -47,8 +48,9 @@ build, and the app is not notarised.
   Modules (one switch per feature) and a page per feature. Home shows your name (read from
   macOS, never saved), the Toolcrab version, the Mac's macOS version, chip, model, memory and
   uptime, anything that needs your attention, and its own widget panel (the same widgets as
-  the island, any number of rows). While the window is in the background (not the active
-  window, minimised or hidden) it pauses: nothing in it reads the system until you click it.
+  the island, any number of rows). While nobody can see the window (closed, minimised,
+  hidden, fully covered or on another Space) it pauses: nothing in it reads the system until
+  it shows again.
 - **CLI**: `toolcrab <feature> <command> …` talks to the running app.
 - **MCP server**: `toolcrab mcp` offers every command as a tool to desktop AI agents.
 
@@ -75,6 +77,8 @@ looks like a new app that asks again. The script adds one certificate to your lo
 only.
 
 Only one instance runs at a time: a second start finds the first one on its socket and exits.
+Opening the bundle again from the Dock, Finder or `open` reaches the running app instead, which
+shows its main window.
 
 ## Permissions
 

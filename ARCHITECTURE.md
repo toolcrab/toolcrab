@@ -226,8 +226,14 @@ flowchart LR
   out from the boot time at each draw), the attention items as buttons, a divider and the Home
   widget panel. Settings mode shows the settings pages from
   `settings_window.rs` (General, Modules, then one page per feature). A row pinned at the
-  bottom of the sidebar switches the mode. The tray menu, the popover footer and the island
-  open it.
+  bottom of the sidebar switches the mode. Toolcrab is a regular Dock app: launching it,
+  clicking its Dock icon or opening it again from Finder (`toolcrab_platform::on_reopen`, an
+  Apple event handler, since the island is always on screen) opens the window in Tools mode;
+  the tray menu, the popover footer and the island open it too. Closing it keeps the app
+  running. The menu bar (`main.rs`) has the app menu (Settings… ⌘,, Hide, Quit), Edit for the
+  text fields and Window (⌘M, ⌘W). The popover and the island are non-activating panels, so
+  opening them never brings the main window forward; the island stays on screen when the app
+  is hidden.
 
 **Sections.** A feature's `ui` module offers a `toolcrab_ui::Section`: `id`, `title`, `icon`,
 a view, a height function, a focus function and an optional preferred island width.
@@ -283,6 +289,7 @@ danger colour; the icon and the count carry the meaning too.
 | Area | Module | macOS API |
 | --- | --- | --- |
 | Tray icon and its menu | `macos.rs` | `NSStatusItem` |
+| Reopen (Dock icon, Finder) | `macos.rs` | `NSAppleEventManager` handler for `rapp` |
 | Global hotkeys | `hotkey.rs` | Carbon `RegisterEventHotKey` (no permission) |
 | Pasteboard read / write | `pasteboard.rs` | `NSPasteboard` |
 | Paste into the front app | `paste.rs` | Accessibility check and prompt, synthetic ⌘V |
@@ -325,15 +332,14 @@ checked against brew's characters).
   80 ms timers of the mixer and the media controls end when their view has not been drawn
   for 250 ms, and the next draw starts them again; other redraw timers (the timer's second,
   Homebrew's running operation, a process stop) are set from a draw and so end with it too.
-- **The main window polls only while in use.** In use means the window is open, presented
-  (`Window::is_visible`, from `NSWindow.occlusionState`: not minimised, not hidden with the
-  app, not fully covered, not on another Space) and the key window
-  (`Window::is_window_active`). Otherwise Tools mode draws a "Paused" notice instead of
-  Home or the tool, so their views are not drawn and every lease above runs out (within 6 s
-  for the samplers, under a second for the meters); the window redraws on each activation or
-  visibility change, so everything is read again at once when it is back in use. A window
-  that is visible but not key (another app in front) pauses too. Settings mode has nothing
-  that polls and is always drawn. Closing the window drops its views; the session keeps only
+- **The main window polls only while in use.** In use means the window is open and
+  presented (`Window::is_visible`, from `NSWindow.occlusionState`: not minimised, not hidden
+  with the app, not fully covered, not on another Space); being the key window does not
+  matter. Otherwise Tools mode draws a "Paused" notice instead of Home or the tool, so their
+  views are not drawn and every lease above runs out (within 6 s for the samplers, under a
+  second for the meters); the window redraws on each visibility change
+  (`observe_window_visibility`), so everything is read again at once when it shows again.
+  Settings mode has nothing that polls and is always drawn. Closing the window drops its views; the session keeps only
   the last mode, tool, settings page and bounds.
 - **From services to views.** A feature crate's `ui` model is a GPUI entity around the
   service's handle. The service signals changes through a channel; a GPUI task receives them

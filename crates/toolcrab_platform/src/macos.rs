@@ -224,6 +224,52 @@ pub(crate) fn create_tray(
     }))
 }
 
+/// `kCoreEventClass` and `kAEReopenApplication` ('aevt', 'rapp').
+const CORE_EVENT_CLASS: u32 = u32::from_be_bytes(*b"aevt");
+const REOPEN_APPLICATION: u32 = u32::from_be_bytes(*b"rapp");
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and `ReopenHandler` does not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ToolcrabReopenHandler"]
+    #[ivars = Box<dyn Fn()>]
+    struct ReopenHandler;
+
+    impl ReopenHandler {
+        // SAFETY: the signature matches an Apple event handler:
+        // `- (void)handleReopen:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)reply`.
+        #[unsafe(method(handleReopen:withReplyEvent:))]
+        fn handle_reopen(&self, _event: *mut AnyObject, _reply: *mut AnyObject) {
+            (self.ivars())();
+        }
+    }
+);
+
+pub(crate) fn on_reopen(callback: Box<dyn Fn()>) -> Result<()> {
+    let mtm = MainThreadMarker::new().context("the reopen handler is set on the main thread")?;
+    let handler = ReopenHandler::alloc(mtm).set_ivars(callback);
+    // SAFETY: `init` is NSObject's designated initializer and ivars are already set.
+    let handler: Retained<ReopenHandler> = unsafe { msg_send![super(handler), init] };
+    let handler_object: &AnyObject = &handler;
+    let manager_class = objc2::class!(NSAppleEventManager);
+    // SAFETY: `sharedAppleEventManager` returns the process-wide manager; the handler
+    // implements the selector with the signature the manager calls it with.
+    unsafe {
+        let manager: *mut AnyObject = msg_send![manager_class, sharedAppleEventManager];
+        let _: () = msg_send![
+            manager,
+            setEventHandler: handler_object,
+            andSelector: sel!(handleReopen:withReplyEvent:),
+            forEventClass: CORE_EVENT_CLASS,
+            andEventID: REOPEN_APPLICATION,
+        ];
+    }
+    // The manager does not retain its handlers; this one serves the whole run.
+    std::mem::forget(handler);
+    Ok(())
+}
+
 /// Selects `path` in a Finder window. A missing file opens its folder instead.
 pub(crate) fn reveal_in_file_manager(path: &Path) -> Result<()> {
     let mut open = std::process::Command::new("/usr/bin/open");

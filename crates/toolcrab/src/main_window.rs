@@ -4,7 +4,7 @@
 //! settings pages (`settings_window`). The row pinned at the bottom of the sidebar switches
 //! the mode.
 //!
-//! The window uses nothing while it is not in use (see `in_use`): Tools mode then draws a
+//! The window uses nothing while nobody can see it (see `in_use`): Tools mode then draws a
 //! pause notice instead of Home or the tool, so the views, which poll only while drawn, stop.
 //! Closing the window drops every view it made; only `Memory` stays.
 //!
@@ -38,14 +38,13 @@ const CONTEXT: &str = "MainWindow";
 const TOOLS_TITLE: &str = "Toolcrab";
 const SETTINGS_TITLE: &str = "Toolcrab Settings";
 const PAUSED_TITLE: &str = "Paused";
-const PAUSED_TEXT: &str =
-    "Live numbers stop while this window is in the background. Click to go on.";
+const PAUSED_TEXT: &str = "Live numbers stop while this window cannot be seen.";
 
-/// Whether the window is in use: it exists, the platform presents it (not minimised, hidden
-/// with the app, fully covered or on another Space) and it is the key window. Only then does
-/// it draw what polls.
-pub fn in_use(exists: bool, visible: bool, active: bool) -> bool {
-    exists && visible && active
+/// Whether the window is in use: it exists and the platform presents it (not minimised,
+/// hidden with the app, fully covered or on another Space). Being the key window does not
+/// matter. Only then does it draw what polls.
+pub fn in_use(exists: bool, visible: bool) -> bool {
+    exists && visible
 }
 
 /// The Tools list for the running tools `running`: Home first, always.
@@ -62,10 +61,15 @@ actions!(
         NextTool,
         /// Show the previous tool.
         PreviousTool,
+        /// Minimise the main window.
+        Minimize,
+        /// Close the main window; the app keeps running.
+        CloseWindow,
     ]
 );
 
-/// Registers the window's keys: ⌃⇥ / ⌃⇧⇥ step through the tools, as in the popover.
+/// Registers the window's keys: ⌃⇥ / ⌃⇧⇥ step through the tools, as in the popover; ⌘M
+/// minimises and ⌘W closes the window.
 pub fn init(cx: &mut App) {
     cx.bind_keys(key_bindings());
 }
@@ -74,6 +78,8 @@ fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("ctrl-tab", NextTool, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTool, Some(CONTEXT)),
+        KeyBinding::new("cmd-m", Minimize, Some(CONTEXT)),
+        KeyBinding::new("cmd-w", CloseWindow, Some(CONTEXT)),
     ]
 }
 
@@ -158,14 +164,35 @@ pub fn show_tool(id: &'static str, cx: &mut App) {
     show(Request::Tools(Some(id)), cx);
 }
 
+/// Brings the open window to the front as it is (also out of the Dock when minimised), or
+/// opens it in Tools mode on the tool chosen last (Home at first).
+pub fn raise_or_open(cx: &mut App) {
+    if let Some(OpenWindow(window, _)) = cx.try_global::<OpenWindow>().cloned() {
+        cx.activate(true);
+        if window
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+        {
+            return;
+        }
+    }
+    show(Request::Tools(None), cx);
+}
+
 /// Shows the window in Settings mode on `page`, opening it if needed.
 pub fn show_settings(page: SettingsPage, cx: &mut App) {
     show(Request::Settings(Some(page)), cx);
 }
 
+/// Shows the window in Settings mode on the page shown last (General at first), opening it if
+/// needed.
+pub fn show_last_settings(cx: &mut App) {
+    show(Request::Settings(None), cx);
+}
+
 /// Brings the app and the window to the front and shows `request` there.
 fn show(request: Request, cx: &mut App) {
-    // An Accessory app is not active by default, so its new window would open behind others.
+    // Called from the tray, the popover and the island, which never activate the app.
     cx.activate(true);
 
     if let Some(OpenWindow(window, view)) = cx.try_global::<OpenWindow>().cloned()
@@ -267,9 +294,10 @@ impl MainWindow {
     fn new(nav: Nav, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             theme::follow_system(window),
-            // Activation decides `in_use`, and the Accessibility state is read on every redraw;
-            // coming back from System Settings activates this window, which redraws it.
+            // The Accessibility state is read on every redraw; coming back from System Settings
+            // activates this window, which redraws it.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            // Visibility decides `in_use`: the redraw pauses or resumes the tool.
             cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()),
             // The Homebrew badge in the sidebar, also while another tool is shown.
             cx.observe(
@@ -372,6 +400,14 @@ impl MainWindow {
         self.step(-1, window, cx);
     }
 
+    fn minimize(&mut self, _: &Minimize, window: &mut Window, _: &mut Context<Self>) {
+        window.minimize_window();
+    }
+
+    fn close_window(&mut self, _: &CloseWindow, window: &mut Window, _: &mut Context<Self>) {
+        window.remove_window();
+    }
+
     /// A sidebar click handler that shows `request`.
     fn on_go(
         &self,
@@ -426,7 +462,7 @@ impl MainWindow {
             )
             .child(SidebarMenu::new().children(rows))
             .footer(settings_row);
-        let in_use = in_use(true, window.is_visible(), window.is_window_active());
+        let in_use = in_use(true, window.is_visible());
         let content = match self.tools.iter().find(|section| Some(section.id) == shown) {
             _ if !in_use => self.render_paused(cx),
             Some(section) => self.render_tool(section, cx),
@@ -626,6 +662,8 @@ impl Render for MainWindow {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::next_tool))
             .on_action(cx.listener(Self::previous_tool))
+            .on_action(cx.listener(Self::minimize))
+            .on_action(cx.listener(Self::close_window))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -705,25 +743,17 @@ mod tests {
     }
 
     #[test]
-    fn the_window_is_in_use_only_when_it_exists_shows_and_is_key() {
-        for exists in [false, true] {
-            for visible in [false, true] {
-                for active in [false, true] {
-                    assert_eq!(
-                        in_use(exists, visible, active),
-                        exists && visible && active,
-                        "exists {exists}, visible {visible}, active {active}"
-                    );
-                }
-            }
-        }
-        assert!(in_use(true, true, true));
+    fn the_window_is_in_use_exactly_while_it_exists_and_can_be_seen() {
+        assert!(in_use(true, true), "on screen, key or behind another app");
         assert!(
-            !in_use(true, true, false),
-            "visible behind another app's window"
+            !in_use(true, false),
+            "minimised, hidden, covered or on another Space"
         );
-        assert!(!in_use(true, false, true), "key but covered or minimised");
-        assert!(!in_use(false, true, true), "closed");
+        assert!(
+            !in_use(false, true),
+            "closed, a stale visible state does not count"
+        );
+        assert!(!in_use(false, false), "closed");
     }
 
     #[test]
@@ -834,5 +864,17 @@ mod tests {
         assert_eq!(winner("ctrl-shift-tab", &in_search), PreviousTool.name());
         assert_eq!(winner("ctrl-tab", &["Popover"]), "", "not in the popover");
         assert_eq!(winner("tab", &in_search), "", "plain Tab moves the focus");
+        assert_eq!(winner("cmd-w", &in_search), CloseWindow.name());
+        assert_eq!(winner("cmd-m", &[CONTEXT]), Minimize.name());
+        assert_eq!(
+            winner("cmd-w", &["Popover"]),
+            "",
+            "the popover is not closed by ⌘W"
+        );
+        assert_eq!(
+            winner("cmd-m", &["Island"]),
+            "",
+            "nor is the island minimised"
+        );
     }
 }

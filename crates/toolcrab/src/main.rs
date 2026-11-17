@@ -1,6 +1,7 @@
-//! Toolcrab entry. Without arguments: starts GPUI as a menu-bar app (no Dock icon), loads
-//! settings, starts features and the IPC socket, and toggles a popover under the tray icon on
-//! left click. With arguments: a CLI client of the running app (no GPUI, no tray icon).
+//! Toolcrab entry. Without arguments: starts GPUI as a normal Dock app with a menu bar, loads
+//! settings, starts features and the IPC socket, opens the main window, and toggles a popover
+//! under the tray icon on left click. With arguments: a CLI client of the running app (no
+//! GPUI, no tray icon).
 
 mod attention;
 mod cli;
@@ -27,7 +28,7 @@ mod widgets;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use futures::channel::mpsc::UnboundedSender;
-use gpui::{App, Entity, Global, QuitMode, WindowingRequest};
+use gpui::{App, Entity, Global, KeyBinding, Menu, MenuItem, OsAction, QuitMode, actions};
 use toolcrab_audio::ui::AudioModel;
 use toolcrab_audio::{AudioFeature, AudioHandle, AudioSettings, SortMode};
 use toolcrab_clipboard::ui::ClipboardModel;
@@ -49,9 +50,7 @@ fn main() {
     }
     gpui_platform::application()
         .with_assets(toolcrab_ui::Assets)
-        // On macOS "headless" means the Accessory policy: no Dock icon, windows still work. Set
-        // here, not in `run`, so the policy is applied before launch and the Dock icon never flashes.
-        .with_windowing(WindowingRequest::Headless)
+        // Closing the main window leaves the app running with its tray icon and island.
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
@@ -76,7 +75,90 @@ fn main() {
                 eprintln!("toolcrab: {error:#}");
                 cx.quit();
             }
+            start_menus(cx);
+            start_reopen(cx);
+            main_window::raise_or_open(cx);
         });
+}
+
+actions!(
+    toolcrab,
+    [
+        /// Open the main window in Settings mode.
+        OpenSettings,
+        /// Hide all of Toolcrab's windows except the island.
+        Hide,
+        /// Hide the other apps.
+        HideOthers,
+        /// Show the other apps again.
+        ShowAll,
+        /// Quit Toolcrab.
+        Quit,
+    ]
+);
+
+/// The menu bar: the app menu, Edit (for the text fields) and Window (the main window's
+/// actions).
+fn app_menus() -> Vec<Menu> {
+    use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+    vec![
+        Menu::new("Toolcrab").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Hide Toolcrab", Hide),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
+            MenuItem::separator(),
+            MenuItem::action("Quit Toolcrab", Quit),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", main_window::Minimize),
+            MenuItem::action("Close", main_window::CloseWindow),
+        ]),
+    ]
+}
+
+/// Sets the menu bar and the keys of its app-wide items.
+fn start_menus(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-q", Quit, None),
+    ]);
+    cx.on_action(|_: &OpenSettings, cx| main_window::show_last_settings(cx));
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.set_menus(app_menus());
+}
+
+/// Opens the main window when the running app is opened again (Dock icon, Finder, `open`).
+fn start_reopen(cx: &mut App) {
+    let (sender, mut reopens) = mpsc::unbounded::<()>();
+    let handler = Box::new(move || {
+        let _ = sender.unbounded_send(());
+    });
+    if let Err(error) = toolcrab_platform::on_reopen(handler) {
+        eprintln!("toolcrab: {error:#}");
+        return;
+    }
+    cx.spawn(async move |cx| {
+        while reopens.next().await.is_some() {
+            cx.update(main_window::raise_or_open);
+        }
+    })
+    .detach();
 }
 
 /// All features, kept for the app's lifetime so a settings change can re-sync them.

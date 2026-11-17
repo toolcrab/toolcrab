@@ -68,8 +68,10 @@ pub(crate) fn overlay_window(window: &dyn HasWindowHandle) -> Result<Retained<NS
 }
 
 /// Level just above the status bar, on every Space (also over full-screen apps), not moved
-/// by Mission Control, not in the window cycle, without a shadow.
+/// by Mission Control, not in the window cycle, without a shadow, and kept on screen when the
+/// app is hidden (⌘H).
 pub(crate) fn configure_overlay(window: &NSWindow) {
+    window.setCanHide(false);
     window.setLevel(NSStatusWindowLevel + 1);
     window.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces

@@ -97,6 +97,21 @@ pub fn create_tray(
     }
 }
 
+/// Runs `callback` on the main thread each time the running app is opened again: its Dock icon
+/// is clicked or it is launched from Finder or `open`. Unlike GPUI's `on_reopen`, it also runs
+/// while other windows of the app (the island) are on screen. Call once, on the main thread,
+/// after the app has launched; the handler stays for the rest of the run.
+pub fn on_reopen(callback: Box<dyn Fn()>) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::on_reopen(callback);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = callback;
+        anyhow::bail!("reopening is not implemented for this OS yet")
+    }
+}
+
 /// Shows `path` in the file manager (Finder on macOS), or its folder when the file does not
 /// exist yet.
 pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {
