@@ -9,7 +9,7 @@
 #                                 while the usual one runs
 #
 # The app icon is the prebuilt bundle/icon/Toolcrab.icns; scripts/make-icon.sh regenerates it
-# from bundle/icon/toolcrab.svg.
+# from bundle/icon/toolcrab.png.
 #
 # Signing: with the "Toolcrab Dev" identity when it exists (see scripts/create-dev-cert.sh),
 # otherwise ad-hoc. macOS remembers privacy permissions per signing identity, so only the

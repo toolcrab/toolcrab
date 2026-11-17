@@ -80,7 +80,7 @@ capture) per app signature. Without it `scripts/bundle.sh` signs ad hoc, and eve
 looks like a new app that asks again. The script adds one certificate to your login keychain
 only.
 
-The app icon is drawn in `bundle/icon/toolcrab.svg`. After editing it, run
+The app icon's source is `bundle/icon/toolcrab.png` (1024×1024). After replacing it, run
 `scripts/make-icon.sh` to regenerate `bundle/icon/Toolcrab.icns`, which the bundle uses.
 
 Only one instance runs at a time: a second start finds the first one on its socket and exits.
