@@ -72,7 +72,7 @@ SIGTERM to the `brew` child it started.
 | `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
 | `toolcrab_ui` | Size tokens, `Section`, `QuickItem`, `ShowSection`, the quick-strip layout, drag to reorder (`sortable`), extra icons |
 | `toolcrab_clipboard` | Clipboard history: watcher thread, history, secret filter, store, popover and island views |
-| `toolcrab_audio` | Apps that use audio, per-app volume taps, level meters, output devices, mute |
+| `toolcrab_audio` | Apps that use audio, per-app volume taps, level meters, output devices and balance, mute |
 | `toolcrab_awake` | Keep awake through a `caffeinate` child process |
 | `toolcrab_color` | Colour picker: loupe, formats, contrast, history |
 | `toolcrab_monitor` | CPU, GPU, memory, swap, loaded local models |
@@ -301,6 +301,7 @@ danger colour; the icon and the count carry the meaning too.
 | Audio processes and owners | `audio.rs`, `owner.rs` | Core Audio HAL, responsible process |
 | Volume and meter taps | `tap.rs` | process taps and private aggregate devices (macOS 14.4+) |
 | Output devices, mute, volume | `devices.rs`, `mute.rs`, `volume.rs` | HAL device properties |
+| Output balance (read and set) | `balance.rs` | AudioToolbox virtual main balance (`vmbc`), else the HAL stereo pan; not watched, read again on a new default device and when the mixer is shown |
 | Colour loupe | `color.rs` | `NSColorSampler` |
 | Machine load | `monitor.rs` | mach `host_statistics`, sysctl, IOKit `PerformanceStatistics` |
 | Machine facts, user name | `about.rs` | sysctl (`kern.osproductversion`, `hw.model`, `machdep.cpu.brand_string`, `hw.memsize`, `kern.boottime`), `NSFullUserName`, `NSUserName` |

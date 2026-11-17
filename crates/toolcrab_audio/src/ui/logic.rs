@@ -8,7 +8,7 @@ use toolcrab_platform::TapError;
 use toolcrab_ui::tokens;
 
 use crate::SortMode;
-use crate::service::{AudioApp, MAX_VOLUME};
+use crate::service::{AudioApp, MAX_VOLUME, snap_balance};
 
 /// A dragged value this close to 100 % lands on 100 %.
 pub const SNAP_ZONE: u16 = 3;
@@ -32,6 +32,8 @@ pub const UNMUTE_TOOLTIP: &str = "Unmute (M)";
 pub const RESET_TOOLTIP: &str = "Reset to 100 % (R)";
 pub const SLIDER_TOOLTIP: &str = "Volume (← → by 5, ⇧ by 1; ↑ ↓ select)";
 pub const EMPTY_TEXT: &str = "No apps are using audio";
+pub const BALANCE_TOOLTIP: &str = "Balance";
+pub const BALANCE_RESET_TOOLTIP: &str = "Centre the balance";
 pub const PERMISSION_TEXT: &str = "Toolcrab may not change app volumes. Allow it in System \
      Settings → Privacy & Security → Screen & System Audio Recording.";
 
@@ -443,6 +445,30 @@ pub fn mixer_height(rows: usize, notice: bool) -> f32 {
         0.0
     };
     HEADER_HEIGHT + notice + list
+}
+
+/// The balance row under the header: one control high.
+pub const BALANCE_ROW_HEIGHT: f32 = tokens::ICON_BUTTON;
+
+/// The height the balance row adds to the mixer (with the gap below it) while it is shown.
+pub fn balance_row_space(shown: bool) -> f32 {
+    if shown {
+        BALANCE_ROW_HEIGHT + tokens::GAP
+    } else {
+        0.0
+    }
+}
+
+/// The balance button for the device's `balance`: `None` hides it (the device has none),
+/// `Some(true)` marks it active (the balance is off centre).
+pub fn balance_button(balance: Option<i32>) -> Option<bool> {
+    balance.map(|balance| balance != 0)
+}
+
+/// The balance for a dragged slider value (-100..=100), whole and snapped to the centre.
+pub fn balance_from_slider(value: f32) -> i32 {
+    // `as` maps NaN to 0 and saturates; `snap_balance` clamps.
+    snap_balance(value.round() as i32)
 }
 
 #[cfg(test)]
@@ -1065,5 +1091,37 @@ mod tests {
         );
         assert!(mixer_height(MAX_VISIBLE_ROWS, false) > mixer_height(MAX_VISIBLE_ROWS - 1, false));
         assert_eq!(mixer_height(40, true), mixer_height(MAX_VISIBLE_ROWS, true));
+    }
+
+    #[test]
+    fn the_balance_row_adds_its_height_only_while_shown() {
+        assert_eq!(balance_row_space(false), 0.0);
+        assert_eq!(balance_row_space(true), tokens::ICON_BUTTON + tokens::GAP);
+    }
+
+    #[test]
+    fn the_balance_button_hides_without_a_balance_and_marks_off_centre() {
+        assert_eq!(balance_button(None), None);
+        assert_eq!(balance_button(Some(0)), Some(false));
+        assert_eq!(balance_button(Some(5)), Some(true));
+        assert_eq!(balance_button(Some(-5)), Some(true));
+        assert_eq!(balance_button(Some(-100)), Some(true));
+        assert_eq!(balance_button(Some(100)), Some(true));
+    }
+
+    #[test]
+    fn a_dragged_balance_is_whole_snapped_and_in_range() {
+        assert_eq!(balance_from_slider(0.0), 0);
+        assert_eq!(balance_from_slider(4.4), 0, "rounds to 4, in the snap zone");
+        assert_eq!(balance_from_slider(4.6), 5, "rounds to 5, just outside");
+        assert_eq!(balance_from_slider(-4.6), -5);
+        assert_eq!(balance_from_slider(-3.0), 0);
+        assert_eq!(balance_from_slider(-30.2), -30);
+        assert_eq!(balance_from_slider(99.5), 100);
+        assert_eq!(balance_from_slider(100.0), 100);
+        assert_eq!(balance_from_slider(-100.0), -100);
+        assert_eq!(balance_from_slider(180.0), 100);
+        assert_eq!(balance_from_slider(f32::NAN), 0);
+        assert_eq!(balance_from_slider(f32::NEG_INFINITY), -100);
     }
 }

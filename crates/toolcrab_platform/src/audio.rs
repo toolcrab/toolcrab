@@ -147,6 +147,17 @@ pub trait AudioSource: Send {
     /// Mutes the default input device (the microphone), as its mute control does; the new state
     /// arrives through `watch`. Fails without a device or a mute control. Not on the main thread.
     fn set_input_mute(&self, muted: bool) -> Result<()>;
+
+    /// The left/right balance of the default output device: 0 is full left, 0.5 the centre,
+    /// 1 full right. `None` when there is no device or it has no settable balance (mono, many
+    /// HDMI and Bluetooth devices). Changes do not arrive through `watch`. Not on the main
+    /// thread.
+    fn output_balance(&self) -> Result<Option<f32>>;
+
+    /// Sets the balance of the default output device (as `output_balance`); NaN is refused,
+    /// other values are clamped to 0..=1. Fails without a device or a settable balance. Not
+    /// on the main thread.
+    fn set_output_balance(&self, balance: f32) -> Result<()>;
 }
 
 /// A running volume tap. Dropping it stops the tap.

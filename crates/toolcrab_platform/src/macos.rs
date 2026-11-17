@@ -18,6 +18,7 @@ use crate::{ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMenuItem, me
 
 mod about;
 mod audio;
+mod balance;
 mod color;
 mod devices;
 mod hotkey;

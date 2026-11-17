@@ -519,7 +519,8 @@ gpui_kit_assets::icon_assets!(
         AppWindow,
         PanelsTopLeft,
         Package,
-        House
+        House,
+        Scale
     ]
 );
 
@@ -627,6 +628,7 @@ mod tests {
             Lucide::Settings2,
             Lucide::LayoutDashboard,
             Lucide::ChevronLeft,
+            Lucide::Scale,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");

@@ -189,6 +189,21 @@ impl AudioHandle {
         self.shared.mic_mute(muted, Apply::Async)
     }
 
+    /// The output balance, -100 (left) to 100 (right); `None`: the device has none.
+    pub fn output_balance(&self) -> Option<i32> {
+        self.shared.output_balance()
+    }
+
+    /// Reads the output balance again; the value follows with a change notification.
+    pub fn refresh_balance(&self) {
+        self.shared.refresh_balance();
+    }
+
+    /// Sets the output balance (snapped to the centre near it) without waiting.
+    pub fn set_output_balance(&self, balance: i32) -> Result<i32, String> {
+        self.shared.set_output_balance(balance)
+    }
+
     /// True while at least one app's volume is being changed (a tap runs).
     pub fn has_taps(&self) -> bool {
         self.shared.has_taps()
@@ -556,6 +571,12 @@ pub(crate) mod tests {
         mic_calls: Vec<bool>,
         /// The system output volume as the next snapshot reports it.
         output_volume: Option<f32>,
+        /// The output balance (0..=1; `None`: the device has none).
+        balance: Option<f32>,
+        balance_reads: usize,
+        /// Each `set_output_balance` call, in order.
+        balance_calls: Vec<f32>,
+        balance_fails: bool,
     }
 
     /// Delivers updates synchronously and records taps.
@@ -795,6 +816,25 @@ pub(crate) mod tests {
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
             self.emit(processes, output.as_deref());
+            Ok(())
+        }
+
+        fn output_balance(&self) -> Result<Option<f32>> {
+            let mut state = self.0.lock().unwrap();
+            state.balance_reads += 1;
+            Ok(state.balance)
+        }
+
+        fn set_output_balance(&self, balance: f32) -> Result<()> {
+            let mut state = self.0.lock().unwrap();
+            state.balance_calls.push(balance);
+            if state.balance_fails {
+                anyhow::bail!("the audio server said no");
+            }
+            if state.balance.is_none() {
+                anyhow::bail!("this output device has no balance control");
+            }
+            state.balance = Some(balance);
             Ok(())
         }
 
@@ -1278,6 +1318,109 @@ pub(crate) mod tests {
             Err("this output device has no mute control".into())
         );
         assert!(setup.source.mute_calls().is_empty());
+    }
+
+    fn with_balance(name: &str, balance: Option<f32>) -> Setup {
+        let mut setup = setup(name);
+        setup.source.0.lock().unwrap().balance = balance;
+        started(&mut setup);
+        let wanted = balance.map(service::balance_from_platform);
+        wait_until("balance read", || setup.handle.output_balance() == wanted);
+        setup
+    }
+
+    fn balance_calls(setup: &Setup) -> Vec<f32> {
+        setup.source.0.lock().unwrap().balance_calls.clone()
+    }
+
+    #[test]
+    fn the_balance_is_read_at_start_and_set_snapped_and_clamped() {
+        let setup = with_balance("au-balance", Some(0.35));
+        assert_eq!(setup.handle.output_balance(), Some(-30));
+        assert_eq!(
+            setup.handle.set_output_balance(3),
+            Ok(0),
+            "snaps to the centre"
+        );
+        assert_eq!(setup.handle.output_balance(), Some(0), "shown at once");
+        assert_eq!(
+            setup.handle.set_output_balance(-5),
+            Ok(-5),
+            "just outside the snap"
+        );
+        assert_eq!(setup.handle.set_output_balance(250), Ok(100));
+        assert_eq!(setup.handle.set_output_balance(-100), Ok(-100));
+        wait_until("four sets", || balance_calls(&setup).len() == 4);
+        assert_eq!(balance_calls(&setup), [0.5, 0.475, 1.0, 0.0]);
+        assert_eq!(setup.handle.output_balance(), Some(-100));
+        assert!(setup.source.taps().is_empty(), "no app is tapped for this");
+    }
+
+    #[test]
+    fn a_device_without_balance_is_reported_and_not_touched() {
+        let setup = with_balance("au-balance-none", None);
+        assert_eq!(
+            setup.handle.set_output_balance(30),
+            Err("this output device has no balance control".into())
+        );
+        setup.handle.refresh_balance();
+        wait_until("read again", || {
+            setup.source.0.lock().unwrap().balance_reads >= 3
+        });
+        assert_eq!(setup.handle.output_balance(), None);
+        assert!(balance_calls(&setup).is_empty());
+    }
+
+    #[test]
+    fn the_balance_is_read_again_on_a_new_device_and_on_request_only() {
+        let setup = with_balance("au-balance-reread", Some(0.5));
+        let reads = || setup.source.0.lock().unwrap().balance_reads;
+        let before = reads();
+        // The same device again (a volume change): not read.
+        setup.source.external_volume(Some(0.3));
+        setup.source.emit(scene(), Some("speakers"));
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(reads(), before);
+        // A new default device with its own balance.
+        setup.source.0.lock().unwrap().balance = Some(1.0);
+        setup.source.emit(scene(), Some("headphones"));
+        wait_until("new device", || setup.handle.output_balance() == Some(100));
+        assert_eq!(reads(), before + 1);
+        // Changed in the Sound settings: only a refresh sees it.
+        setup.source.0.lock().unwrap().balance = Some(0.25);
+        setup.source.emit(scene(), Some("headphones"));
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(setup.handle.output_balance(), Some(100));
+        setup.handle.refresh_balance();
+        wait_until("refreshed", || setup.handle.output_balance() == Some(-50));
+        // No device at all: read again, and there is no balance.
+        let before = reads();
+        setup.source.0.lock().unwrap().balance = None;
+        setup.source.emit(scene(), None);
+        wait_until("no device", || setup.handle.output_balance().is_none());
+        assert_eq!(reads(), before + 1);
+    }
+
+    #[test]
+    fn a_failed_balance_change_shows_the_device_value_again() {
+        let setup = with_balance("au-balance-fail", Some(0.6));
+        setup.source.0.lock().unwrap().balance_fails = true;
+        assert_eq!(setup.handle.set_output_balance(-40), Ok(-40));
+        wait_until("restored", || setup.handle.output_balance() == Some(20));
+        assert_eq!(balance_calls(&setup), [0.3]);
+    }
+
+    #[test]
+    fn the_balance_is_gone_while_stopped() {
+        let mut setup = with_balance("au-balance-stop", Some(0.5));
+        setup.registry.sync(&|_| false);
+        assert_eq!(setup.handle.output_balance(), None);
+        assert_eq!(
+            setup.handle.set_output_balance(10),
+            Err("per-app audio is not running".into())
+        );
+        setup.handle.refresh_balance();
+        assert!(balance_calls(&setup).is_empty());
     }
 
     #[test]

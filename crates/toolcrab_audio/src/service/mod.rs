@@ -7,6 +7,7 @@
 //! and the gains (atomics) directly and ask the controller for the rest through a channel.
 
 mod apps;
+mod balance;
 mod debounce;
 mod meters;
 mod store;
@@ -17,6 +18,10 @@ mod volume;
 pub(crate) use apps::tests as test_support;
 
 pub use apps::{AppRow, OwnerLookup, clean_name, group};
+pub use balance::{
+    BALANCE_SNAP, MAX_BALANCE, balance_from_platform, balance_label, balance_to_platform,
+    snap_balance,
+};
 pub use debounce::Debounce;
 pub use meters::{
     FailedStart, METER_LEASE, MeterAction, display_level, lease_active, plan_meters,
@@ -123,6 +128,10 @@ enum Message {
         uid: String,
         reply: Option<mpsc::Sender<Result<(), String>>>,
     },
+    /// Read the output balance again (it is not watched).
+    ReadBalance,
+    /// Set the output balance (-100..=100).
+    SetBalance(i32),
     /// Set the system output mute; `reply` gets the outcome.
     SetMute {
         /// The microphone (default input) instead of the output.
@@ -149,6 +158,9 @@ pub struct Shared {
     output_muted: Mutex<Option<bool>>,
     /// The microphone mute from the last snapshot (`None`: no mute control or not running).
     input_muted: Mutex<Option<bool>>,
+    /// The output balance (-100..=100) as last read or set (`None`: the device has none, or
+    /// not running).
+    output_balance: Mutex<Option<i32>>,
     /// The last shown level of each metered app and when it was computed.
     levels: Mutex<BTreeMap<String, (f32, Instant)>>,
     errors: Mutex<BTreeMap<String, TapError>>,
@@ -401,6 +413,39 @@ impl Shared {
         Ok(muted)
     }
 
+    /// The output balance of the default device, -100 (left) to 100 (right): `None` when the
+    /// device has none (or the service is not running).
+    pub fn output_balance(&self) -> Option<i32> {
+        *lock(&self.output_balance)
+    }
+
+    /// Reads the output balance again, off the main thread; the value follows with a change
+    /// notification. The balance is not watched, so the mixer calls this when it is shown.
+    pub fn refresh_balance(&self) {
+        if let Some(control) = lock(&self.control).clone() {
+            let _ = control.send(Message::ReadBalance);
+        }
+    }
+
+    /// Sets the output balance to `balance` after `snap_balance`, without waiting; returns
+    /// the balance asked for, which `output_balance` shows at once. A failure is logged and
+    /// the device's balance read again.
+    pub fn set_output_balance(&self, balance: i32) -> Result<i32, String> {
+        let Some(control) = lock(&self.control).clone() else {
+            return Err("per-app audio is not running".into());
+        };
+        if self.output_balance().is_none() {
+            return Err("this output device has no balance control".into());
+        }
+        let balance = snap_balance(balance);
+        *lock(&self.output_balance) = Some(balance);
+        if control.send(Message::SetBalance(balance)).is_err() {
+            return Err("per-app audio stopped".into());
+        }
+        self.notify();
+        Ok(balance)
+    }
+
     /// Asks for passive level meters on every app with an open stream, for `METER_LEASE` from
     /// now. The UI calls it repeatedly while the mixer or the media buttons are on screen;
     /// when the calls stop, the meters stop. Returns at once; the meters start on the
@@ -640,6 +685,7 @@ impl AudioService {
             meter_taps: BTreeMap::new(),
             meter_failed: BTreeMap::new(),
             output: None,
+            balance_read_for: None,
             system: None,
             route_failed: BTreeMap::new(),
             route_attempts: BTreeMap::new(),
@@ -669,6 +715,7 @@ impl Drop for AudioService {
         lock(&self.shared.levels).clear();
         *lock(&self.shared.output_muted) = None;
         *lock(&self.shared.input_muted) = None;
+        *lock(&self.shared.output_balance) = None;
         *lock(&self.shared.metering_until) = None;
         lock(&self.shared.errors).clear();
         lock(&self.shared.previous).clear();
@@ -697,6 +744,8 @@ struct Controller {
     meter_taps: BTreeMap<String, ActiveTap>,
     meter_failed: BTreeMap<String, FailedStart>,
     output: Option<String>,
+    /// The default output device whose balance was read last (`Some(None)`: no device).
+    balance_read_for: Option<Option<String>>,
     /// The system output of the last snapshot, for the volume notice.
     system: Option<SystemOutput>,
     /// Routes that failed twice (app → device UID); the app plays on the default until the
@@ -783,6 +832,10 @@ impl Controller {
                     self.output = snapshot.default_output;
                     *lock(&self.shared.output_muted) = snapshot.output_muted;
                     *lock(&self.shared.input_muted) = snapshot.input_muted;
+                    if self.balance_read_for.as_ref() != Some(&self.output) {
+                        self.balance_read_for = Some(self.output.clone());
+                        self.read_balance();
+                    }
                     self.reconcile();
                     self.shared.notify();
                 }
@@ -813,6 +866,21 @@ impl Controller {
                     if let Some(reply) = reply {
                         let _ = reply.send(outcome);
                     }
+                }
+                Message::ReadBalance => {
+                    self.read_balance();
+                    self.shared.notify();
+                }
+                Message::SetBalance(balance) => {
+                    match self.source.set_output_balance(balance_to_platform(balance)) {
+                        // Again, in case a read queued before this one showed the old value.
+                        Ok(()) => *lock(&self.shared.output_balance) = Some(balance),
+                        Err(error) => {
+                            eprintln!("toolcrab: cannot change the output balance: {error:#}");
+                            self.read_balance();
+                        }
+                    }
+                    self.shared.notify();
                 }
                 Message::SetMute {
                     input,
@@ -855,6 +923,14 @@ impl Controller {
         lock(&self.shared.meters).clear();
         lock(&self.shared.passive).clear();
         drop(watch);
+    }
+
+    fn read_balance(&self) {
+        let balance = self.source.output_balance().unwrap_or_else(|error| {
+            eprintln!("toolcrab: cannot read the output balance: {error:#}");
+            None
+        });
+        *lock(&self.shared.output_balance) = balance.map(balance_from_platform);
     }
 
     /// How starting a tap for `app` went.

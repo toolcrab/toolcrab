@@ -67,6 +67,14 @@ impl AudioSource for MacAudioSource {
         super::mute::set_mute(super::mute::Side::Input, muted)
     }
 
+    fn output_balance(&self) -> Result<Option<f32>> {
+        super::balance::output_balance()
+    }
+
+    fn set_output_balance(&self, balance: f32) -> Result<()> {
+        super::balance::set_output_balance(balance)
+    }
+
     fn watch(&self, on_update: OnAudioUpdate) -> Result<Box<dyn AudioWatch>> {
         let (sender, receiver) = mpsc::channel();
         let wake = sender.clone();

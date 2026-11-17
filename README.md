@@ -19,6 +19,8 @@ build, and the app is not notarised.
 - **Audio mixer**: the apps that use audio, each with its own volume (0 to 200 %) and mute, and
   a live level per app.
 - **Per-app output**: play one app on a chosen output device; switch the system output device.
+  The button next to the device sets its left/right balance; it lights up while the balance is
+  off centre and is hidden for devices without one (mono, many HDMI and Bluetooth devices).
 - **Mute buttons**: mute all sound (the system output mute) and mute the microphone.
 - **Keep awake**: keeps the display and the system awake while it is on.
 - **Colour picker**: the system loupe, several text formats, a contrast check and a history.
