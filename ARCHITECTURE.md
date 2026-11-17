@@ -229,8 +229,9 @@ flowchart LR
   bottom of the sidebar switches the mode. Toolcrab is a regular Dock app: launching it,
   clicking its Dock icon or opening it again from Finder (`toolcrab_platform::on_reopen`, an
   Apple event handler, since the island is always on screen) opens the window in Tools mode;
-  the tray menu, the popover footer and the island open it too. Closing it keeps the app
-  running. The menu bar (`main.rs`) has the app menu (Settings… ⌘,, Hide, Quit), Edit for the
+  the tray menu, the popover footer and the island open it too, and every way of showing it
+  closes the popover and the island (deferred, since the click comes from their windows).
+  Closing it keeps the app running. The menu bar (`main.rs`) has the app menu (Settings… ⌘,, Hide, Quit), Edit for the
   text fields and Window (⌘M, ⌘W). The popover and the island are non-activating panels, so
   opening them never brings the main window forward; the island stays on screen when the app
   is hidden.

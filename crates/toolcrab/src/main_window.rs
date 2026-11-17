@@ -173,6 +173,7 @@ pub fn raise_or_open(cx: &mut App) {
             .update(cx, |_, window, _| window.activate_window())
             .is_ok()
         {
+            close_overlays(cx);
             return;
         }
     }
@@ -194,6 +195,7 @@ pub fn show_last_settings(cx: &mut App) {
 fn show(request: Request, cx: &mut App) {
     // Called from the tray, the popover and the island, which never activate the app.
     cx.activate(true);
+    close_overlays(cx);
 
     if let Some(OpenWindow(window, view)) = cx.try_global::<OpenWindow>().cloned()
         && let Some(view) = view.upgrade()
@@ -242,6 +244,16 @@ fn show(request: Request, cx: &mut App) {
         (Err(error), _) => eprintln!("toolcrab: cannot open the window: {error:#}"),
         (Ok(_), None) => {}
     }
+}
+
+/// Closes the popover and the island, which would otherwise stay on top of the window.
+fn close_overlays(cx: &mut App) {
+    // Deferred: a click in the popover or the island calls in while that window is busy, and
+    // closing it then would fail and forget it.
+    cx.defer(|cx| {
+        crate::popover::close(cx);
+        crate::island::collapse(cx);
+    });
 }
 
 /// Redraws the open window (Home after its widgets changed); nothing when it is closed.

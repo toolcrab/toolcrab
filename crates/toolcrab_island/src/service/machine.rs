@@ -588,6 +588,28 @@ mod tests {
     }
 
     #[test]
+    fn closing_from_outside_after_a_click_inside_stays_closed_under_the_pointer() {
+        // The main window opened from a button in the hover-opened island: the press comes
+        // first, the close while the button is still down, the release last.
+        let (mut machine, open) = expanded_by_hover();
+        machine.step(Event::Click, open);
+        assert_eq!(machine.close(), Effect::Unfocus, "the click took focus");
+        machine.step(Event::Release, open + MS);
+        machine.step(Event::Pointer(true), open + 2 * MS);
+        assert_eq!(machine.next_deadline(), None);
+        machine.step(Event::Tick, open + Duration::from_secs(10));
+        assert_eq!(machine.phase(), Phase::Closed, "no peek, no hover reopen");
+        let (mut machine, open) = expanded_by_hover();
+        assert_eq!(
+            machine.close(),
+            Effect::None,
+            "hover-opened: no focus to give back"
+        );
+        machine.step(Event::Tick, open + Duration::from_secs(10));
+        assert_eq!(machine.phase(), Phase::Closed);
+    }
+
+    #[test]
     fn close_from_outside_acts_like_escape() {
         let mut machine = Machine::new(true);
         let now = Instant::now();
