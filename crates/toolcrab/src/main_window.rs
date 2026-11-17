@@ -10,7 +10,9 @@
 //!
 //! The settings pages can only be drawn by gpui-component's `Settings`, which brings its own
 //! sidebar, so Settings mode is that element with the back row laid over the bottom of its
-//! sidebar; Tools mode is a gpui-component `Sidebar` with the same row as its footer.
+//! sidebar; Tools mode is a gpui-component `Sidebar` with the same row as its footer. In both
+//! modes the app header (icon and name) is laid over the top of the sidebar, so it stays put
+//! when the mode changes.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -19,12 +21,14 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Global, KeyBinding,
     PromptLevel, StyleRefinement, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, actions, div, px, size,
+    WindowHandle, WindowKind, WindowOptions, actions, div, img, px, size,
 };
 use gpui_component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_component::tag::Tag;
-use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
-use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, icon_button, tokens};
+use gpui_component::{ActiveTheme, Icon, Root, Sizable, StyledExt, h_flex, v_flex};
+use toolcrab_ui::{
+    APP_ICON_IMAGE, APP_ICON_TILE, CloseSection, Lucide, Presentation, Section, icon_button, tokens,
+};
 
 use crate::home::{self, HomeView};
 use crate::settings_window::{self, SettingsPage, page_for_feature};
@@ -35,7 +39,8 @@ pub const TOOL_WIDTH: f32 =
     tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
 
 const CONTEXT: &str = "MainWindow";
-const TOOLS_TITLE: &str = "Toolcrab";
+const APP_NAME: &str = "Toolcrab";
+const TOOLS_TITLE: &str = APP_NAME;
 const SETTINGS_TITLE: &str = "Toolcrab Settings";
 const PAUSED_TITLE: &str = "Paused";
 const PAUSED_TEXT: &str = "Live numbers stop while this window cannot be seen.";
@@ -465,6 +470,7 @@ impl MainWindow {
         let sidebar = Sidebar::new("main-window-tools")
             .collapsible(false)
             .w(px(tokens::WINDOW_SIDEBAR))
+            .refine_style(&header_room())
             .header(
                 div()
                     .text_xs()
@@ -575,7 +581,7 @@ impl MainWindow {
         let id = format!("settings-{}", self.generation);
         // Room at the bottom of the settings sidebar for the back row laid over it (the
         // sidebar drops any padding it is given).
-        let mut sidebar_style = StyleRefinement::default();
+        let mut sidebar_style = header_room();
         sidebar_style.border_widths.bottom = Some(px(tokens::WINDOW_PINNED_ROW).into());
         let sidebar_width = px(tokens::WINDOW_SIDEBAR);
         let back = pinned_row(
@@ -632,6 +638,57 @@ fn updates_badge(count: Option<usize>) -> AnyElement {
     }
 }
 
+/// Room at the top of a sidebar for `app_header` laid over it (a sidebar drops any padding it
+/// is given).
+fn header_room() -> StyleRefinement {
+    let mut style = StyleRefinement::default();
+    style.border_widths.top = Some(px(tokens::WINDOW_SIDEBAR_HEADER).into());
+    style
+}
+
+/// The app icon and name at the top of the sidebar, like the account at the top of System
+/// Settings. It leaves the sidebar's right divider uncovered.
+fn app_header(cx: &App) -> AnyElement {
+    let icon = tokens::WINDOW_APP_ICON;
+    // Negative margins line the visible tile, not the image's transparent margin, up with the
+    // sidebar rows.
+    let margin = icon * (1.0 - APP_ICON_TILE) / 2.0;
+    h_flex()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w(px(tokens::WINDOW_SIDEBAR - tokens::DIVIDER))
+        .h(px(tokens::WINDOW_SIDEBAR_HEADER))
+        .pt_3()
+        .px_3()
+        .gap_2()
+        .bg(cx.theme().sidebar)
+        .child(
+            img(APP_ICON_IMAGE)
+                .flex_none()
+                .size(px(icon))
+                .m(px(-margin)),
+        )
+        .child(
+            v_flex()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(cx.theme().sidebar_foreground)
+                        .child(APP_NAME),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+                ),
+        )
+        .into_any_element()
+}
+
 /// The row pinned at the bottom of the sidebar, below a divider: one sidebar item.
 fn pinned_row(
     id: &'static str,
@@ -676,10 +733,12 @@ impl Render for MainWindow {
             .on_action(cx.listener(Self::previous_tool))
             .on_action(cx.listener(Self::minimize))
             .on_action(cx.listener(Self::close_window))
+            .relative()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(body)
+            .child(app_header(cx))
     }
 }
 

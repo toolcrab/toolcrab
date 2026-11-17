@@ -115,6 +115,10 @@ pub mod tokens {
     pub const WINDOW_SIDEBAR: f32 = 200.0;
     pub const WINDOW_PADDING: f32 = 16.0;
     pub const WINDOW_PINNED_ROW: f32 = 49.0;
+    /// The app icon's image at the top of the main window's sidebar (its tile is
+    /// `APP_ICON_TILE` of that, about 40), and the height of that header.
+    pub const WINDOW_APP_ICON: f32 = 50.0;
+    pub const WINDOW_SIDEBAR_HEADER: f32 = 58.0;
 
     // Checked when compiling: an icon button must fit in a row.
     const _: () = assert!(ROW_HEIGHT > ICON_BUTTON);
@@ -455,8 +459,19 @@ pub fn tab_strip(
 
 const POWER_ICON: &str = "icons/toolcrab/power.svg";
 
-/// The app's own icons by asset path.
-const OWN_ICONS: &[(&str, &[u8])] = &[(POWER_ICON, include_bytes!("../assets/icons/power.svg"))];
+/// The app icon (`bundle/icon/toolcrab.svg`) as a PNG made by `scripts/make-icon.sh` at 2x of
+/// `tokens::WINDOW_APP_ICON`; its tile, inside the art's transparent margin, is
+/// `APP_ICON_TILE` of its width. Draw it with `gpui::img`.
+pub const APP_ICON_IMAGE: &str = "images/toolcrab/app-icon.png";
+
+/// The part of the app icon's width its tile covers (824 of 1024 in the SVG).
+pub const APP_ICON_TILE: f32 = 824.0 / 1024.0;
+
+/// The app's own icons and images by asset path.
+const OWN_ICONS: &[(&str, &[u8])] = &[
+    (POWER_ICON, include_bytes!("../assets/icons/power.svg")),
+    (APP_ICON_IMAGE, include_bytes!("../assets/app-icon.png")),
+];
 
 /// The power symbol (for Quit); not in gpui-component's default icon set.
 pub fn power_icon() -> Icon {
@@ -548,6 +563,24 @@ mod tests {
             "gpui-component icon"
         );
         assert!(Assets.load("icons/no-such-icon.svg").is_err());
+    }
+
+    #[test]
+    fn the_app_icon_is_a_2x_png_with_a_tile_of_about_40_pt() {
+        let png = Assets.load(APP_ICON_IMAGE).unwrap().unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        // IHDR: width and height, big-endian, at bytes 16..24.
+        let side = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+        let pixels = (2.0 * tokens::WINDOW_APP_ICON) as u32;
+        assert_eq!((side(16), side(20)), (pixels, pixels));
+        let tile = tokens::WINDOW_APP_ICON * APP_ICON_TILE;
+        assert!((38.0..=44.0).contains(&tile), "tile {tile} pt");
+        assert!(
+            Assets
+                .list("images/toolcrab/")
+                .unwrap()
+                .contains(&APP_ICON_IMAGE.into())
+        );
     }
 
     #[test]
