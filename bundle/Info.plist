@@ -11,6 +11,8 @@
 	<string>Toolcrab</string>
 	<key>CFBundleExecutable</key>
 	<string>toolcrab</string>
+	<key>CFBundleIconFile</key>
+	<string>Toolcrab</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

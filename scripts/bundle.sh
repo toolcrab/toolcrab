@@ -8,6 +8,9 @@
 #                                 identity and bundle id), for example a second copy to test
 #                                 while the usual one runs
 #
+# The app icon is the prebuilt bundle/icon/Toolcrab.icns; scripts/make-icon.sh regenerates it
+# from bundle/icon/toolcrab.svg.
+#
 # Signing: with the "Toolcrab Dev" identity when it exists (see scripts/create-dev-cert.sh),
 # otherwise ad-hoc. macOS remembers privacy permissions per signing identity, so only the
 # first keeps them across rebuilds.
@@ -56,8 +59,9 @@ else
     # must not remove anything.
     app="$out/Toolcrab.app"
 fi
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "target/$profile/toolcrab" "$app/Contents/MacOS/toolcrab"
+cp bundle/icon/Toolcrab.icns "$app/Contents/Resources/Toolcrab.icns"
 sed -e "s/__BUNDLE_ID__/$bundle_id/" -e "s/__VERSION__/$version/" bundle/Info.plist \
     > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
