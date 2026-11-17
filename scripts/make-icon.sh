@@ -33,6 +33,6 @@ done
 iconutil -c icns "$iconset" -o "$out"
 echo "Wrote $out"
 
-# 2x of the image at the top of the main window's sidebar (tokens::WINDOW_APP_ICON, 50 pt).
-sips -z 100 100 "$src" --out crates/toolcrab_ui/assets/app-icon.png >/dev/null
+# 2x of the image at the top of the main window's sidebar (tokens::WINDOW_APP_ICON, 80 pt).
+sips -z 160 160 "$src" --out crates/toolcrab_ui/assets/app-icon.png >/dev/null
 echo "Wrote crates/toolcrab_ui/assets/app-icon.png"

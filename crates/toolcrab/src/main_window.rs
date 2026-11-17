@@ -674,7 +674,7 @@ fn app_header(cx: &App) -> AnyElement {
                 .min_w_0()
                 .child(
                     div()
-                        .text_sm()
+                        .text_base()
                         .font_semibold()
                         .text_color(cx.theme().sidebar_foreground)
                         .child(APP_NAME),
