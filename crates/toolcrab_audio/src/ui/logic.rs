@@ -15,15 +15,17 @@ pub const SNAP_ZONE: u16 = 3;
 /// ← / → change the volume by this much; with ⇧ by `FINE_STEP`.
 pub const STEP: i32 = 5;
 pub const FINE_STEP: i32 = 1;
-/// How often levels are read and the indicators redrawn while the mixer is on screen (12.5 Hz).
+/// How often levels are read while the mixer is on screen (12.5 Hz).
 pub const LEVEL_REFRESH: Duration = Duration::from_millis(80);
+/// How often the mixer is redrawn while a level indicator moves (30 Hz).
+pub const ANIMATION_FRAME: Duration = Duration::from_micros(33_333);
 /// The mixer counts as hidden when it has not been drawn for this long (another tab, or the
 /// popover closed); then it stops renewing the meters' lease.
 pub const SHOWN_WITHIN: Duration = Duration::from_millis(250);
 /// Levels below this show no indicator at all.
 pub const LEVEL_SHOWN: f32 = 0.02;
 /// The shortest indicator bar, as a share of the full height, so a quiet sound stays visible.
-pub const MIN_BAR: f32 = 0.2;
+pub const MIN_BAR: f32 = 0.15;
 /// The mixer grows up to this many rows; more rows scroll.
 pub const MAX_VISIBLE_ROWS: usize = 8;
 
@@ -417,16 +419,42 @@ pub fn on_screen(since_drawn: Duration) -> bool {
     since_drawn < SHOWN_WITHIN
 }
 
-/// The three bar heights of the level indicator (shares of its full height, left, middle,
-/// right), or `None` below `LEVEL_SHOWN`: a silent app shows no indicator. The middle bar
-/// follows the level; the side bars are shorter, so it reads as an equalizer.
-pub fn bar_heights(level: f32) -> Option<[f32; 3]> {
+/// The indicator's movement repeats after this many seconds; every wave period divides it.
+pub const BAR_LOOP: f32 = 6.0;
+
+/// Two waves per bar, (period in seconds, phase in radians), different for each bar so the
+/// bars move out of step.
+const BAR_WAVES: [[(f32, f32); 2]; 3] = [
+    [(0.75, 0.0), (2.0, 1.3)],
+    [(0.6, 2.1), (1.5, 0.4)],
+    [(1.0, 4.0), (1.2, 2.7)],
+];
+
+/// The time for `bar_heights` after `elapsed` since any fixed start: wrapped to `BAR_LOOP`,
+/// so it keeps its precision however long the app runs.
+pub fn bar_time(elapsed: Duration) -> f32 {
+    (elapsed.as_secs_f64() % f64::from(BAR_LOOP)) as f32
+}
+
+/// The three bar heights of the level indicator at `time` seconds (shares of its full height,
+/// left, middle, right), or `None` below `LEVEL_SHOWN`: a silent app shows no indicator. Each
+/// bar swings between `MIN_BAR` and a top that grows with `level` (the smoothed level, 0..=1,
+/// already on a decibel scale), so loud sound moves the bars widely and quiet sound barely.
+pub fn bar_heights(level: f32, time: f32) -> Option<[f32; 3]> {
     if level.is_nan() || level < LEVEL_SHOWN {
         return None;
     }
     let level = level.min(1.0);
-    let bar = |share: f32| (level * share).max(MIN_BAR);
-    Some([bar(0.7), bar(1.0), bar(0.45)])
+    let time = if time.is_finite() { time } else { 0.0 };
+    Some(BAR_WAVES.map(|waves| {
+        let wave: f32 = waves
+            .iter()
+            .map(|&(period, phase)| (std::f32::consts::TAU * time / period + phase).sin())
+            .sum();
+        // Two waves sum to -2..=2; the swing is 0..=1.
+        let swing = 0.5 + wave / 4.0;
+        MIN_BAR + (1.0 - MIN_BAR) * level * swing
+    }))
 }
 
 /// Height of the mixer's header row (the sort button) and the gap under it.
@@ -1040,30 +1068,152 @@ mod tests {
         assert!(!on_screen(Duration::from_secs(10)));
     }
 
-    #[test]
-    fn silent_apps_show_no_indicator() {
-        assert_eq!(bar_heights(0.0), None);
-        assert_eq!(bar_heights(LEVEL_SHOWN - 0.001), None);
-        assert_eq!(bar_heights(f32::NAN), None);
-        assert_eq!(bar_heights(-1.0), None);
-        assert!(bar_heights(LEVEL_SHOWN).is_some(), "at the threshold");
+    /// Each bar's heights over one loop at `level`, sampled every 10 ms.
+    fn bar_samples(level: f32) -> Vec<[f32; 3]> {
+        (0..600)
+            .map(|step| bar_heights(level, step as f32 * 0.01).unwrap())
+            .collect()
+    }
+
+    fn range(samples: &[[f32; 3]], bar: usize) -> (f32, f32) {
+        samples
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(low, high), heights| {
+                (low.min(heights[bar]), high.max(heights[bar]))
+            })
+    }
+
+    fn mean(samples: &[[f32; 3]]) -> f32 {
+        samples.iter().flatten().sum::<f32>() / (samples.len() * 3) as f32
     }
 
     #[test]
-    fn bars_follow_the_level_with_the_middle_one_tallest() {
-        assert_eq!(
-            bar_heights(LEVEL_SHOWN),
-            Some([MIN_BAR; 3]),
-            "quiet: all at the minimum"
-        );
-        assert_eq!(bar_heights(1.0), Some([0.7, 1.0, 0.45]));
-        assert_eq!(bar_heights(5.0), bar_heights(1.0), "clamped");
-        let half = bar_heights(0.5).unwrap();
-        assert_eq!(half, [0.35, 0.5, 0.225]);
-        let louder = bar_heights(0.8).unwrap();
-        for (quiet, loud) in half.iter().zip(louder) {
-            assert!(loud >= *quiet);
+    fn silent_apps_show_no_indicator() {
+        assert_eq!(bar_heights(0.0, 1.0), None);
+        assert_eq!(bar_heights(LEVEL_SHOWN - 0.001, 1.0), None);
+        assert_eq!(bar_heights(f32::NAN, 1.0), None);
+        assert_eq!(bar_heights(-1.0, 1.0), None);
+        assert_eq!(bar_heights(f32::NEG_INFINITY, 1.0), None);
+        assert!(bar_heights(LEVEL_SHOWN, 1.0).is_some(), "at the threshold");
+    }
+
+    #[test]
+    fn bars_stay_within_the_indicator_at_any_level_and_time() {
+        let levels = [LEVEL_SHOWN, 0.1, 0.5, 0.8, 1.0, 5.0, f32::INFINITY];
+        let times = [
+            0.0,
+            0.3,
+            2.9,
+            5.99,
+            BAR_LOOP,
+            -4.0,
+            1e7,
+            f32::NAN,
+            f32::INFINITY,
+        ];
+        for level in levels {
+            for time in times {
+                for height in bar_heights(level, time).unwrap() {
+                    assert!(
+                        (MIN_BAR..=1.0).contains(&height),
+                        "{level} {time}: {height}"
+                    );
+                }
+            }
         }
+        assert_eq!(bar_heights(5.0, 1.7), bar_heights(1.0, 1.7), "clamped");
+    }
+
+    #[test]
+    fn at_a_normal_level_each_bar_swings_over_most_of_the_height() {
+        let samples = bar_samples(0.8);
+        for bar in 0..3 {
+            let (low, high) = range(&samples, bar);
+            assert!(high - low >= 0.5, "bar {bar}: {low}..{high}");
+            assert!(low < 0.25, "bar {bar} drops low: {low}");
+        }
+        let (_, high) = range(&bar_samples(1.0), 1);
+        assert!(high > 0.95, "full level nearly fills it: {high}");
+    }
+
+    #[test]
+    fn near_silence_keeps_the_bars_low_and_still() {
+        let samples = bar_samples(LEVEL_SHOWN);
+        for bar in 0..3 {
+            let (low, high) = range(&samples, bar);
+            assert!(
+                low >= MIN_BAR && high < MIN_BAR + 0.03,
+                "bar {bar}: {low}..{high}"
+            );
+        }
+    }
+
+    #[test]
+    fn louder_sound_gives_taller_bars_and_a_bigger_swing() {
+        let levels = [LEVEL_SHOWN, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0];
+        let samples: Vec<_> = levels.iter().map(|&level| bar_samples(level)).collect();
+        for pair in samples.windows(2) {
+            assert!(mean(&pair[1]) > mean(&pair[0]));
+            for bar in 0..3 {
+                let swing = |samples: &[[f32; 3]]| {
+                    let (low, high) = range(samples, bar);
+                    high - low
+                };
+                assert!(swing(&pair[1]) > swing(&pair[0]), "bar {bar}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_three_bars_move_out_of_step() {
+        let samples = bar_samples(0.8);
+        let apart = samples
+            .iter()
+            .filter(|[a, b, c]| {
+                (a - b).abs() > 0.05 && (b - c).abs() > 0.05 && (a - c).abs() > 0.05
+            })
+            .count();
+        assert!(apart > samples.len() / 2, "{apart} of {}", samples.len());
+        let peak_at = |bar: usize| {
+            let (_, high) = range(&samples, bar);
+            samples
+                .iter()
+                .position(|heights| heights[bar] == high)
+                .unwrap()
+        };
+        assert!(peak_at(0) != peak_at(1) && peak_at(1) != peak_at(2) && peak_at(0) != peak_at(2));
+    }
+
+    #[test]
+    fn bars_move_smoothly_and_repeat_after_the_loop() {
+        let level = 1.0;
+        // At 30 frames a second no bar jumps more than 15 % of the height between frames.
+        let frame = ANIMATION_FRAME.as_secs_f32();
+        for step in 0..180 {
+            let time = step as f32 * frame;
+            let now = bar_heights(level, time).unwrap();
+            let next = bar_heights(level, time + frame).unwrap();
+            for (a, b) in now.iter().zip(next) {
+                assert!((a - b).abs() < 0.15, "{time}: {a} -> {b}");
+            }
+        }
+        for time in [0.0, 0.4, 2.5] {
+            let now = bar_heights(level, time).unwrap();
+            let later = bar_heights(level, time + BAR_LOOP).unwrap();
+            for (a, b) in now.iter().zip(later) {
+                assert!((a - b).abs() < 1e-4, "{time}: {a} vs {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn bar_time_wraps_at_the_loop() {
+        assert_eq!(bar_time(Duration::ZERO), 0.0);
+        assert_eq!(bar_time(Duration::from_millis(1500)), 1.5);
+        assert_eq!(bar_time(Duration::from_secs(6)), 0.0, "at the loop");
+        assert!((bar_time(Duration::from_millis(5999)) - 5.999).abs() < 1e-6);
+        let days = Duration::from_secs(40 * 86_400) + Duration::from_millis(250);
+        assert!((bar_time(days) - 0.25).abs() < 1e-6, "precise after weeks");
     }
 
     #[test]

@@ -334,8 +334,8 @@ checked against brew's characters).
   sleeps when nothing shows its numbers. The audio level meters work the same way with a 600 ms
   lease: the mixer renews it about 12 times a second while it is drawn and stops when it has not
   been drawn for 250 ms, so meter taps go away within a second after the mixer is hidden. The
-  80 ms timers of the mixer and the media controls end when their view has not been drawn
-  for 250 ms, and the next draw starts them again; other redraw timers (the timer's second,
+  80 ms timers of the mixer (33 ms while a level indicator moves) and the media controls end
+  when their view has not been drawn for 250 ms, and the next draw starts them again; other redraw timers (the timer's second,
   Homebrew's running operation, a process stop) are set from a draw and so end with it too.
 - **The main window polls only while in use.** In use means the window is open and
   presented (`Window::is_visible`, from `NSWindow.occlusionState`: not minimised, not hidden

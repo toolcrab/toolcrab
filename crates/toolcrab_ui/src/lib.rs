@@ -458,6 +458,7 @@ pub fn tab_strip(
 }
 
 const POWER_ICON: &str = "icons/toolcrab/power.svg";
+const BALANCE_ICON: &str = "icons/toolcrab/balance.svg";
 
 /// The app icon (`bundle/icon/toolcrab.svg`) as a PNG made by `scripts/make-icon.sh` at 2x of
 /// `tokens::WINDOW_APP_ICON`; its tile, inside the art's transparent margin, is
@@ -470,12 +471,18 @@ pub const APP_ICON_TILE: f32 = 824.0 / 1024.0;
 /// The app's own icons and images by asset path.
 const OWN_ICONS: &[(&str, &[u8])] = &[
     (POWER_ICON, include_bytes!("../assets/icons/power.svg")),
+    (BALANCE_ICON, include_bytes!("../assets/icons/balance.svg")),
     (APP_ICON_IMAGE, include_bytes!("../assets/app-icon.png")),
 ];
 
 /// The power symbol (for Quit); not in gpui-component's default icon set.
 pub fn power_icon() -> Icon {
     Icon::empty().path(POWER_ICON)
+}
+
+/// A pan slider with its knob off centre (for left/right balance).
+pub fn balance_icon() -> Icon {
+    Icon::empty().path(BALANCE_ICON)
 }
 
 // Lucide icons outside gpui-component's default bundle; only these are embedded.
@@ -519,8 +526,7 @@ gpui_kit_assets::icon_assets!(
         AppWindow,
         PanelsTopLeft,
         Package,
-        House,
-        Scale
+        House
     ]
 );
 
@@ -557,8 +563,15 @@ mod tests {
 
     #[test]
     fn own_icons_are_served_and_other_icons_fall_through() {
-        let svg = Assets.load(POWER_ICON).unwrap().unwrap();
-        assert!(std::str::from_utf8(&svg).unwrap().starts_with("<svg"));
+        for own in [POWER_ICON, BALANCE_ICON] {
+            let svg = Assets.load(own).unwrap().unwrap();
+            let svg = std::str::from_utf8(&svg).unwrap();
+            assert!(svg.starts_with("<svg"), "{own}");
+            assert!(
+                svg.contains("currentColor"),
+                "{own} follows the text colour"
+            );
+        }
         assert!(
             Assets.load("icons/settings.svg").unwrap().is_some(),
             "gpui-component icon"
@@ -628,7 +641,6 @@ mod tests {
             Lucide::Settings2,
             Lucide::LayoutDashboard,
             Lucide::ChevronLeft,
-            Lucide::Scale,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");

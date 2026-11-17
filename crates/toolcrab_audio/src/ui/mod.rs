@@ -23,16 +23,18 @@ use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use toolcrab_ui::sortable::Sortable;
-use toolcrab_ui::{Lucide, QuickItem, QuickShape, Section, ShowSection, icon_button, tokens};
+use toolcrab_ui::{
+    Lucide, QuickItem, QuickShape, Section, ShowSection, balance_icon, icon_button, tokens,
+};
 
 use crate::service::{AudioApp, MAX_BALANCE, MAX_VOLUME, balance_label};
 use crate::{AudioHandle, SortMode};
 use logic::{
-    BALANCE_RESET_TOOLTIP, BALANCE_ROW_HEIGHT, BALANCE_TOOLTIP, EMPTY_TEXT, FINE_STEP,
-    LEVEL_REFRESH, LEVEL_SHOWN, MixerOrder, PERMISSION_TEXT, RESET_TOOLTIP, SHOWN_WITHIN,
-    SLIDER_TOOLTIP, STEP, bar_heights, is_boosted, is_listed, mixer_height, move_selection,
-    mute_tooltip, on_screen, percent_text, permission_refused, row_key, shows_reset, snap,
-    sort_tooltip, step,
+    ANIMATION_FRAME, BALANCE_RESET_TOOLTIP, BALANCE_ROW_HEIGHT, BALANCE_TOOLTIP, EMPTY_TEXT,
+    FINE_STEP, LEVEL_REFRESH, LEVEL_SHOWN, MixerOrder, PERMISSION_TEXT, RESET_TOOLTIP,
+    SHOWN_WITHIN, SLIDER_TOOLTIP, STEP, bar_heights, bar_time, is_boosted, is_listed, mixer_height,
+    move_selection, mute_tooltip, on_screen, percent_text, permission_refused, row_key,
+    shows_reset, snap, sort_tooltip, step,
 };
 
 const CONTEXT: &str = "MixerSection";
@@ -322,9 +324,12 @@ pub struct MixerSection {
     drawn_at: Instant,
     /// The smoothed level of each metered app, read on the timer.
     levels: BTreeMap<String, f32>,
+    levels_read_at: Instant,
+    /// The start of the level indicators' animation clock.
+    epoch: Instant,
     _model: Subscription,
-    /// Reads the levels while the section is drawn; ends when it is not, the next draw starts
-    /// it again.
+    /// Reads the levels, and redraws while an indicator moves, while the section is drawn;
+    /// ends when it is not, the next draw starts it again.
     levels_task: Option<Task<()>>,
 }
 
@@ -356,31 +361,46 @@ impl MixerSection {
                 .checked_sub(SHOWN_WITHIN)
                 .unwrap_or_else(Instant::now),
             levels: BTreeMap::new(),
+            levels_read_at: Instant::now(),
+            epoch: Instant::now(),
             _model: cx.observe(&model, |_, _, cx| cx.notify()),
             model,
             levels_task: None,
         }
     }
 
-    /// Levels are measured, not reported, so they are read on a timer, only while shown.
+    /// Levels are measured, not reported, so they are read on a timer, only while shown. While
+    /// an indicator shows, the timer ticks faster to animate it and reads levels every
+    /// `LEVEL_REFRESH`.
     fn read_levels_while_shown(&mut self, cx: &mut Context<Self>) {
         if self.levels_task.is_some() {
             return;
         }
         self.levels_task = Some(cx.spawn(async move |this, cx| {
+            let mut wait = LEVEL_REFRESH;
             loop {
-                cx.background_executor().timer(LEVEL_REFRESH).await;
-                let shown = this.update(cx, |this, cx| {
-                    let shown = on_screen(this.drawn_at.elapsed());
-                    if shown {
+                cx.background_executor().timer(wait).await;
+                let next = this.update(cx, |this, cx| {
+                    if !on_screen(this.drawn_at.elapsed()) {
+                        this.levels_task = None;
+                        return None;
+                    }
+                    // Half a frame early, so a 30 Hz tick does not skip a level read.
+                    if this.levels_read_at.elapsed() + ANIMATION_FRAME / 2 >= LEVEL_REFRESH {
                         this.read_levels(cx);
                     } else {
-                        this.levels_task = None;
+                        cx.notify();
                     }
-                    shown
+                    let animating = this.levels.values().any(|&level| level >= LEVEL_SHOWN);
+                    Some(if animating {
+                        ANIMATION_FRAME
+                    } else {
+                        LEVEL_REFRESH
+                    })
                 });
-                if !matches!(shown, Ok(true)) {
-                    return;
+                match next {
+                    Ok(Some(next)) => wait = next,
+                    _ => return,
                 }
             }
         }));
@@ -389,6 +409,7 @@ impl MixerSection {
     /// Reads the levels and the app list (for `audible`).
     fn read_levels(&mut self, cx: &mut Context<Self>) {
         self.levels = self.model.read(cx).handle.levels();
+        self.levels_read_at = Instant::now();
         self.model.update(cx, |model, cx| model.refresh(cx));
         cx.notify();
     }
@@ -738,7 +759,7 @@ impl MixerSection {
         let model = self.model.clone();
         let balance_model = self.model.clone();
         let balance = logic::balance_button(self.model.read(cx).output_balance).map(|active| {
-            icon_button("mixer-balance", Lucide::Scale, BALANCE_TOOLTIP)
+            icon_button("mixer-balance", balance_icon(), BALANCE_TOOLTIP)
                 .flex_none()
                 .selected(active)
                 .on_click(move |_, _, cx| {
@@ -1138,9 +1159,10 @@ impl MixerSection {
             .items_center()
             .text_size(px(tokens::TEXT_BODY))
             .child(div().min_w_0().truncate().child(app.name.clone()))
-            .when_some(bar_heights(level), |this, bars| {
-                this.child(level_indicator(bars, theme.success))
-            })
+            .when_some(
+                bar_heights(level, bar_time(self.epoch.elapsed())),
+                |this, bars| this.child(level_indicator(bars, theme.success)),
+            )
             .when_some(reason.clone(), |this, reason| {
                 this.tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
             });
