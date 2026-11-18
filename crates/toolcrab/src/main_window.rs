@@ -321,6 +321,10 @@ impl MainWindow {
                 &cx.global::<crate::homebrew::HomebrewUi>().0.clone(),
                 |_, _, cx| cx.notify(),
             ),
+            // The attention items on Home follow the clipboard's likely passwords.
+            cx.observe(&cx.global::<crate::ClipboardUi>().0.clone(), |_, _, cx| {
+                cx.notify()
+            }),
             cx.observe_window_bounds(window, |this, window, _| {
                 this.bounds = window.window_bounds();
             }),

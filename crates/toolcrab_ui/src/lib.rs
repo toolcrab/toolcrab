@@ -527,7 +527,8 @@ gpui_kit_assets::icon_assets!(
         AppWindow,
         PanelsTopLeft,
         Package,
-        House
+        House,
+        Lock
     ]
 );
 
@@ -639,6 +640,10 @@ mod tests {
             Lucide::PanelsTopLeft,
             Lucide::Package,
             Lucide::House,
+            Lucide::Lock,
+            Lucide::Eye,
+            Lucide::EyeOff,
+            Lucide::Check,
             Lucide::Settings2,
             Lucide::LayoutDashboard,
             Lucide::ChevronLeft,

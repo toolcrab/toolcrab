@@ -1,11 +1,10 @@
-//! Decides whether a copy is stored and as which `EntryKind`: size limits, the secrets filter,
-//! link detection and image metadata.
+//! Decides whether a copy is stored and as which `EntryKind`: size limits, link detection and
+//! image metadata. A copy that looks secret is stored too; the service marks it.
 
 use sha2::{Digest, Sha256};
 use toolcrab_platform::PasteboardContent;
 
 use super::history::EntryKind;
-use super::secrets::looks_like_secret;
 
 /// Longer texts are skipped. Counted in characters, not bytes.
 pub const MAX_TEXT_CHARS: usize = 1_000_000;
@@ -14,13 +13,13 @@ pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Copies of more files are skipped.
 pub const MAX_FILES: usize = 100;
 
-/// The entry kind for a copy, or `None` when the copy is not stored: empty, over a limit, or a
-/// secret. `id` names the image file (`<id>.png`).
+/// The entry kind for a copy, or `None` when the copy is not stored: empty or over a limit.
+/// `id` names the image file (`<id>.png`).
 pub fn kind_for(content: &PasteboardContent, id: &str) -> Option<EntryKind> {
     match content {
         PasteboardContent::Text(text) => {
             let too_long = text.chars().nth(MAX_TEXT_CHARS).is_some();
-            if text.trim().is_empty() || too_long || looks_like_secret(text) {
+            if text.trim().is_empty() || too_long {
                 return None;
             }
             let trimmed = text.trim();
@@ -153,8 +152,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn secret_text_is_skipped() {
-        assert_eq!(text_kind("ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789"), None);
+    fn secret_looking_text_is_stored_as_text() {
+        let token = format!("gh{}", "p_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789");
+        assert_eq!(text_kind(&token), Some(EntryKind::Text { text: token }));
     }
 
     #[test]

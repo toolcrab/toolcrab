@@ -6,14 +6,13 @@ mod content;
 pub mod formatting;
 mod history;
 mod search;
-mod secrets;
 mod store;
 
 pub use apps::{AppRule, AppRules};
 pub use history::{
     Entry, EntryKind, LIKELY_SECRET_LIFETIME_SECS, MAX_UNPINNED, RichFiles, SecretMark,
 };
-pub use search::matches;
+pub use search::{matches, matches_shown};
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,8 +38,8 @@ pub type OnRuleChange = Arc<dyn Fn(&str, Option<AppRule>) + Send + Sync>;
 /// How long a likely password from a `Passwords` app can be brought back before its files go.
 pub const PASSWORD_UNDO_WINDOW: Duration = Duration::from_secs(10);
 
-/// An entry removed by "never save from its app", or a likely password held back by a
-/// `Passwords` rule, kept with its files until the undo ends.
+/// An entry removed by "never save from its app", or a likely password held back (by
+/// `PasswordMode::Skip` or a `Passwords` rule), kept with its files until the undo ends.
 struct Pending {
     taken: Taken,
     app: String,
@@ -48,29 +47,87 @@ struct Pending {
 }
 
 enum Why {
-    /// The UI ends the undo; undoing also removes the app's rule.
-    NeverSave,
-    /// The service ends the undo at this instant; the rule stays.
-    Password { until: Instant },
+    /// The entry went with a new rule for its app; the UI ends the undo, and undoing also
+    /// removes the rule.
+    Rule,
+    /// The service ends the undo at this instant; the rule stays. `skipped`: held by
+    /// `PasswordMode::Skip` (the UI offers Keep), else by a `Passwords` rule (Undo).
+    Password { until: Instant, skipped: bool },
 }
 
-/// `[clipboard] detect_passwords` and `password_auto_delete`.
+/// `[clipboard] passwords`: what happens to a text or link copy that looks like a password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PasswordMode {
+    /// Not saved: held for `PASSWORD_UNDO_WINDOW` so it can be kept, then gone.
+    #[default]
+    Skip,
+    /// Saved and marked `Likely`; deleted `LIKELY_SECRET_LIFETIME_SECS` after its copy unless
+    /// kept or pinned.
+    Expire,
+    /// Saved and marked `Likely`, never deleted on its own.
+    Mark,
+    /// No detection: saved like any text.
+    Off,
+}
+
+impl PasswordMode {
+    pub const ALL: [Self; 4] = [Self::Skip, Self::Expire, Self::Mark, Self::Off];
+
+    /// The mode for a config word; `None` for a word this version does not know.
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.as_config() == word)
+    }
+
+    pub fn as_config(self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::Expire => "expire",
+            Self::Mark => "mark",
+            Self::Off => "off",
+        }
+    }
+
+    /// Likely passwords are saved as marked entries (their cards exist).
+    pub fn saves_marked(self) -> bool {
+        matches!(self, Self::Expire | Self::Mark)
+    }
+}
+
+/// `[clipboard] passwords` and `password_signal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SecretSettings {
-    /// Mark text copies that look like passwords; off: nothing is marked and `Passwords`
-    /// rules do nothing.
-    pub detect: bool,
-    /// Delete an entry still marked `Likely` `LIKELY_SECRET_LIFETIME_SECS` after its copy.
-    pub auto_delete: bool,
+    pub mode: PasswordMode,
+    /// Post the password notices on the closed island, and (with marked entries) show the
+    /// attention indicator.
+    pub signal: bool,
 }
 
 impl Default for SecretSettings {
     fn default() -> Self {
         Self {
-            detect: true,
-            auto_delete: true,
+            mode: PasswordMode::default(),
+            signal: true,
         }
     }
+}
+
+impl SecretSettings {
+    /// Whether marked likely passwords show in the attention indicator: in `Skip` nothing is
+    /// left to handle, in `Off` nothing is marked.
+    pub fn signals_attention(&self) -> bool {
+        self.signal && self.mode.saves_marked()
+    }
+}
+
+/// A likely password held back now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldCopy {
+    /// The held entry's id: a new hold gets a new one.
+    pub id: String,
+    /// The app it was copied in, when known.
+    pub app: Option<String>,
+    /// Held by `PasswordMode::Skip` (else by its app's `Passwords` rule).
+    pub skipped: bool,
 }
 
 /// The history as readers see it. One `Shared` lives as long as the feature; a running
@@ -109,6 +166,36 @@ pub fn copied_hint(kind: &EntryKind) -> String {
 
 pub fn copied_notice(kind: &EntryKind) -> Notice {
     Notice::new(COPIED_NOTICE, Glyph::Clipboard, "Copied").detail(copied_hint(kind))
+}
+
+/// The kind of both password notices, so "deleted" replaces "Password?" in place.
+pub const PASSWORD_NOTICE: &str = "clipboard.password";
+
+/// How long a password notice shows.
+pub const PASSWORD_NOTICE_DURATION: Duration = Duration::from_secs(4);
+
+/// What the closed island shows instead of "Copied" for a new likely password; never its text.
+pub fn password_notice() -> Notice {
+    Notice {
+        duration: PASSWORD_NOTICE_DURATION,
+        ..Notice::new(PASSWORD_NOTICE, Glyph::Lock, "Password?")
+    }
+}
+
+/// A likely password held back by a `Passwords` rule.
+pub fn password_deleted_notice() -> Notice {
+    Notice {
+        duration: PASSWORD_NOTICE_DURATION,
+        ..Notice::new(PASSWORD_NOTICE, Glyph::Lock, "Password deleted")
+    }
+}
+
+/// A likely password held back by `PasswordMode::Skip`.
+pub fn password_skipped_notice() -> Notice {
+    Notice {
+        duration: PASSWORD_NOTICE_DURATION,
+        ..Notice::new(PASSWORD_NOTICE, Glyph::Lock, "Password not saved")
+    }
 }
 
 impl Shared {
@@ -211,6 +298,15 @@ impl Shared {
     /// rule to `Never`. An earlier pending undo is finished first. The app's bundle id, or
     /// `None` (nothing changed) when there is no such entry or it has no source app.
     pub fn never_save(&self, id: &str) -> Result<Option<String>> {
+        self.take_with_rule(id, AppRule::Never)
+    }
+
+    /// "Always delete passwords from this app": like `never_save`, with the rule `Passwords`.
+    pub fn delete_passwords_from(&self, id: &str) -> Result<Option<String>> {
+        self.take_with_rule(id, AppRule::Passwords)
+    }
+
+    fn take_with_rule(&self, id: &str, rule: AppRule) -> Result<Option<String>> {
         self.finish_never_save();
         let store = self.store()?;
         let taken = {
@@ -230,19 +326,19 @@ impl Shared {
             Pending {
                 taken,
                 app,
-                why: Why::NeverSave,
+                why: Why::Rule,
             }
         };
         let app = taken.app.clone();
         *lock(&self.pending) = Some(taken);
-        self.set_app_rule(&app, Some(AppRule::Never));
+        self.set_app_rule(&app, Some(rule));
         self.notify();
         Ok(Some(app))
     }
 
-    /// Undoes the last `never_save` or held password: the entry returns to its place (unless
-    /// the same content was copied again meanwhile; then only its files go), and after a
-    /// `never_save` the rule is removed. False when there is nothing to undo.
+    /// Undoes the last `never_save`, `delete_passwords_from` or held password: the entry
+    /// returns to its place (unless the same content was copied again meanwhile; then only its
+    /// files go), and the rule set with it is removed. False when there is nothing to undo.
     pub fn undo_never_save(&self) -> Result<bool> {
         let Some(Pending { taken, app, why }) = lock(&self.pending).take() else {
             return Ok(false);
@@ -263,26 +359,64 @@ impl Shared {
             save(self, &store, &history)?;
             restored
         };
-        if matches!(why, Why::NeverSave) {
+        if matches!(why, Why::Rule) {
             self.set_app_rule(&app, None);
         }
         self.notify();
         Ok(restored)
     }
 
-    /// The app of a likely password held back by its `Passwords` rule, while its undo lasts.
+    /// The likely password held back now, while its undo lasts.
+    pub fn held_password(&self) -> Option<HeldCopy> {
+        let pending = lock(&self.pending);
+        let pending = pending.as_ref()?;
+        let Why::Password { skipped, .. } = pending.why else {
+            return None;
+        };
+        Some(HeldCopy {
+            id: pending.taken.entry.id.clone(),
+            app: pending.taken.entry.app().map(str::to_string),
+            skipped,
+        })
+    }
+
+    /// The app of a held likely password (empty when it names none), while its undo lasts.
     pub fn held_password_app(&self) -> Option<String> {
-        lock(&self.pending)
-            .as_ref()
-            .filter(|pending| matches!(pending.why, Why::Password { .. }))
-            .map(|pending| pending.app.clone())
+        self.held_password()
+            .map(|held| held.app.unwrap_or_default())
+    }
+
+    /// "Keep" on a held password: it is stored on top, marked `Kept` (never flagged again),
+    /// with its app and formatting; when the same content came back meanwhile, that entry is
+    /// marked `Kept` instead. False when nothing is held.
+    pub fn keep_held(&self) -> Result<bool> {
+        let Some(Pending { mut taken, .. }) =
+            lock(&self.pending).take_if(|pending| matches!(pending.why, Why::Password { .. }))
+        else {
+            return Ok(false);
+        };
+        let store = self.store()?;
+        {
+            let mut history = lock(&self.history);
+            taken.entry.secret = Some(SecretMark::Kept);
+            match history.put_back(taken) {
+                Ok(orphans) => store.delete_files(&orphans),
+                Err(entry) => {
+                    store.delete_files(&entry.owned_files());
+                    history.keep_same(&entry.kind);
+                }
+            }
+            save(self, &store, &history)?;
+        }
+        self.notify();
+        Ok(true)
     }
 
     /// Ends the undo of a held password once its window is over at `now`.
     fn finish_expired_hold(&self, now: Instant) {
-        let expired = lock(&self.pending)
-            .as_ref()
-            .is_some_and(|pending| matches!(pending.why, Why::Password { until } if now >= until));
+        let expired = lock(&self.pending).as_ref().is_some_and(
+            |pending| matches!(pending.why, Why::Password { until, .. } if now >= until),
+        );
         if expired {
             self.finish_never_save();
         }
@@ -314,9 +448,9 @@ impl Shared {
     }
 
     /// Deletes the entries whose `Likely` mark outlived `LIKELY_SECRET_LIFETIME_SECS` at
-    /// `now` (Unix seconds), when auto delete is on. Reports a change only when one went.
+    /// `now` (Unix seconds), in `PasswordMode::Expire`. Reports a change only when one went.
     fn sweep_secrets(&self, now: u64) -> Result<()> {
-        if !self.secret_settings().auto_delete {
+        if self.secret_settings().mode != PasswordMode::Expire {
             return Ok(());
         }
         let store = self.store()?;
@@ -526,9 +660,12 @@ impl Worker {
             last_count = count;
             let own = self.shared.is_own_write(count);
             match self.record(own) {
-                Ok(Some(kind)) => {
+                Ok(Some((kind, new_secret))) => {
                     self.shared.notify();
-                    if !own {
+                    let signal = self.shared.secret_settings().signal;
+                    if new_secret && signal {
+                        lock(&self.shared.notifier).notice(password_notice());
+                    } else if !own {
                         lock(&self.shared.notifier).notice(copied_notice(&kind));
                     }
                 }
@@ -546,11 +683,12 @@ impl Worker {
         self.shared.finish_expired_hold(Instant::now());
     }
 
-    /// Reads the pasteboard and stores the copy if it passes the limits and the secrets
-    /// filter; a text that looks like a password is marked, or held back by a `Passwords`
-    /// rule. The kind of the stored copy when the history changed. `own`: Toolcrab wrote it
+    /// Reads the pasteboard and stores the copy if it passes the limits; a text or link that
+    /// looks like a password is marked, or held back by a `Passwords` rule. The kind of the
+    /// stored copy when the history changed, and whether it is a new likely password (not a
+    /// copy again of one already marked, nor Toolcrab's own write). `own`: Toolcrab wrote it
     /// (choosing an entry), so an existing entry keeps its formatting.
-    fn record(&self, own: bool) -> Result<Option<EntryKind>> {
+    fn record(&self, own: bool) -> Result<Option<(EntryKind, bool)>> {
         let PasteboardRead::Content {
             content,
             source_app,
@@ -577,10 +715,10 @@ impl Worker {
             self.store.write_image(file, png)?;
         }
         let settings = self.shared.secret_settings();
-        let likely = settings.detect
-            && matches!(&kind, EntryKind::Text { text } if toolcrab_secret::classify(text) != toolcrab_secret::Verdict::No);
-        let holds =
-            likely && apps::holds_passwords(&lock(&self.shared.rules), source_app.as_deref());
+        let likely = settings.mode != PasswordMode::Off && is_likely_secret(&kind);
+        let skipped = likely && settings.mode == PasswordMode::Skip;
+        let holds = skipped
+            || (likely && apps::holds_passwords(&lock(&self.shared.rules), source_app.as_deref()));
         let rich = if own {
             None
         } else {
@@ -606,11 +744,21 @@ impl Worker {
                 app,
                 why: Why::Password {
                     until: Instant::now() + PASSWORD_UNDO_WINDOW,
+                    skipped,
                 },
             });
             self.shared.notify();
+            if settings.signal {
+                let notice = if skipped {
+                    password_skipped_notice()
+                } else {
+                    password_deleted_notice()
+                };
+                lock(&self.shared.notifier).notice(notice);
+            }
             return Ok(None);
         }
+        let new_secret = likely && !own && history.mark_of(&kind).is_none();
         let orphans = if own {
             history.add_own(entry)
         } else {
@@ -618,7 +766,7 @@ impl Worker {
         };
         self.store.delete_files(&orphans);
         save(&self.shared, &self.store, &history)?;
-        Ok(Some(kind))
+        Ok(Some((kind, new_secret)))
     }
 }
 
@@ -649,6 +797,15 @@ impl Worker {
     }
 }
 
+/// Whether a text or link copy looks like a password, token or key.
+fn is_likely_secret(kind: &EntryKind) -> bool {
+    let text = match kind {
+        EntryKind::Text { text } | EntryKind::Link { url: text } => text,
+        _ => return false,
+    };
+    toolcrab_secret::classify(text) != toolcrab_secret::Verdict::No
+}
+
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -670,8 +827,22 @@ mod tests {
             Box::new(pasteboard.clone()),
             dir.to_path_buf(),
             POLL,
-            Arc::default(),
+            expiring(),
         )
+    }
+
+    /// Settings that save likely passwords marked and expire them, as most tests here need.
+    fn expiring() -> Arc<Shared> {
+        let shared = Arc::new(Shared::default());
+        shared.set_secret_settings(mode(PasswordMode::Expire));
+        shared
+    }
+
+    fn mode(mode: PasswordMode) -> SecretSettings {
+        SecretSettings {
+            mode,
+            ..SecretSettings::default()
+        }
     }
 
     /// Waits up to 2 s until `done` holds for the entries; returns the last entries seen.
@@ -836,19 +1007,62 @@ mod tests {
         assert_eq!(texts(&service.entries()), ["after"], "{entries:?}");
     }
 
+    /// What the old secrets filter dropped, now stored and marked like any likely password.
+    fn old_filter_cases() -> Vec<String> {
+        vec![
+            format!("gh{}", "p_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789"),
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----".into(),
+            "user=bob\npassword=hunter2\nhost=db".into(),
+            "mysql -u root --password hunter2".into(),
+            "a1!xxxxxxxxxxxxxxxxxxxxxxxxx".into(),
+            format!(
+                "Here is the key: gh{} thanks",
+                "p_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789"
+            ),
+        ]
+    }
+
     #[test]
-    fn secret_copy_is_skipped() {
-        let dir = test_dir("svc-secret");
+    fn what_the_old_filter_dropped_is_stored_and_marked() {
+        let dir = test_dir("svc-secret-stored");
         let pasteboard = FakePasteboard::new();
         let service = start(&pasteboard, &dir);
-        pasteboard.copy_text("ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789");
-        settle();
-        pasteboard.copy_text("after");
-        wait_for(&service, |e| !e.is_empty());
-        assert_eq!(texts(&service.entries()), ["after"]);
-        drop(service);
-        let saved = fs::read_to_string(dir.join("history.json")).unwrap();
-        assert!(!saved.contains("ghp_"), "{saved}");
+        let cases = old_filter_cases();
+        for case in &cases {
+            copy_from(&service, &pasteboard, case, None);
+        }
+        copy_from(
+            &service,
+            &pasteboard,
+            "An ordinary sentence, no key in it.",
+            None,
+        );
+        let entries = service.entries();
+        let mut want: Vec<(String, Option<SecretMark>)> = cases
+            .iter()
+            .rev()
+            .map(|case| (case.clone(), Some(SecretMark::Likely)))
+            .collect();
+        want.insert(0, ("An ordinary sentence, no key in it.".into(), None));
+        assert_eq!(marks(&entries), want);
+    }
+
+    #[test]
+    fn with_detection_off_secret_looking_copies_are_stored_unmarked() {
+        let dir = test_dir("svc-secret-off-stored");
+        let pasteboard = FakePasteboard::new();
+        let shared = expiring();
+        shared.set_secret_settings(mode(PasswordMode::Off));
+        let service = start_with(&pasteboard, &dir, &shared);
+        for case in old_filter_cases() {
+            copy_from(&service, &pasteboard, &case, None);
+        }
+        let entries = service.entries();
+        assert_eq!(entries.len(), old_filter_cases().len());
+        assert!(
+            entries.iter().all(|entry| entry.secret.is_none()),
+            "{entries:?}"
+        );
     }
 
     #[test]
@@ -1000,7 +1214,7 @@ mod tests {
     fn a_never_app_is_skipped_and_other_and_unknown_apps_are_saved() {
         let dir = test_dir("svc-rule-skip");
         let pasteboard = FakePasteboard::new();
-        let shared = Arc::new(Shared::default());
+        let shared = expiring();
         shared.set_app_rules(never("com.banned"));
         let service = start_with(&pasteboard, &dir, &shared);
         pasteboard.copy(text_from("secret", "com.banned"));
@@ -1017,7 +1231,7 @@ mod tests {
         for rule in [AppRule::Never, AppRule::Passwords] {
             let dir = test_dir("svc-rule-media");
             let pasteboard = FakePasteboard::new();
-            let shared = Arc::new(Shared::default());
+            let shared = expiring();
             shared.set_app_rules([("com.banned".to_string(), rule)].into_iter().collect());
             let service = start_with(&pasteboard, &dir, &shared);
             pasteboard.copy(PasteboardRead::Content {
@@ -1062,7 +1276,7 @@ mod tests {
             {"id":"t","kind":{"type":"text","text":"x"},"created_at":3,"pinned":false,"source_app":"com.apple.Notes"}]}"#;
         fs::write(dir.join("history.json"), old).unwrap();
         let pasteboard = FakePasteboard::new();
-        let shared = Arc::new(Shared::default());
+        let shared = expiring();
         let service = start_with(&pasteboard, &dir, &shared);
         let entries = wait_for(&service, |e| e.len() == 3);
         let apps: Vec<Option<&str>> = entries.iter().map(Entry::app).collect();
@@ -1077,7 +1291,7 @@ mod tests {
     fn rules_apply_live_and_the_same_text_from_an_allowed_app_is_saved() {
         let dir = test_dir("svc-rule-live");
         let pasteboard = FakePasteboard::new();
-        let shared = Arc::new(Shared::default());
+        let shared = expiring();
         let service = start_with(&pasteboard, &dir, &shared);
         copy_from(&service, &pasteboard, "before", Some("com.app"));
         shared.set_app_rule("com.app", Some(AppRule::Never));
@@ -1100,7 +1314,7 @@ mod tests {
 
     #[test]
     fn rule_changes_are_reported_once_each_and_survive_a_stop() {
-        let shared = Arc::new(Shared::default());
+        let shared = expiring();
         let seen: Arc<Mutex<RuleChanges>> = Arc::default();
         let sink = seen.clone();
         shared.set_on_rule_change(Arc::new(move |app, rule| {
@@ -1131,7 +1345,7 @@ mod tests {
     fn our_own_write_is_recorded_even_when_the_frontmost_app_is_banned() {
         let dir = test_dir("svc-rule-own");
         let pasteboard = FakePasteboard::new();
-        let shared = Arc::new(Shared::default());
+        let shared = expiring();
         let service = start_with(&pasteboard, &dir, &shared);
         copy_from(&service, &pasteboard, "older", Some("com.notes"));
         copy_from(&service, &pasteboard, "newer", None);
@@ -1160,7 +1374,7 @@ mod tests {
     ) {
         let dir = test_dir(name);
         let pasteboard = FakePasteboard::new();
-        let shared = Arc::new(Shared::default());
+        let shared = expiring();
         let service = start_with(&pasteboard, &dir, &shared);
         copy_from(&service, &pasteboard, "a", Some("com.x"));
         pasteboard.copy(PasteboardRead::Content {
@@ -1339,7 +1553,7 @@ mod tests {
         );
     }
 
-    /// A generated-looking password the old secrets filter lets through (no symbols, 16 chars).
+    /// A generated-looking password (no symbols, 16 characters).
     const PASSWORD: &str = "vQ8nRt2LmX4pK7sB";
 
     fn marks(entries: &[Entry]) -> Vec<(String, Option<SecretMark>)> {
@@ -1388,11 +1602,8 @@ mod tests {
     fn with_detection_off_nothing_is_marked_and_a_passwords_rule_does_nothing() {
         let dir = test_dir("svc-secret-off");
         let pasteboard = FakePasteboard::new();
-        let shared = Arc::new(Shared::default());
-        shared.set_secret_settings(SecretSettings {
-            detect: false,
-            auto_delete: true,
-        });
+        let shared = expiring();
+        shared.set_secret_settings(mode(PasswordMode::Off));
         shared.set_app_rules(passwords_rule("com.vault"));
         let service = start_with(&pasteboard, &dir, &shared);
         copy_from(&service, &pasteboard, PASSWORD, Some("com.vault"));
@@ -1404,7 +1615,7 @@ mod tests {
     fn the_mark_survives_a_copy_back_a_keep_and_a_restart() {
         let dir = test_dir("svc-secret-keep");
         let pasteboard = FakePasteboard::new();
-        let shared = Arc::new(Shared::default());
+        let shared = expiring();
         let service = start_with(&pasteboard, &dir, &shared);
         copy_from(&service, &pasteboard, PASSWORD, Some("com.a"));
         copy_from(&service, &pasteboard, "other", None);
@@ -1443,7 +1654,7 @@ mod tests {
     fn a_passwords_app_holds_back_its_likely_password_and_undo_brings_it_back_marked() {
         let dir = test_dir("svc-secret-hold");
         let pasteboard = FakePasteboard::new();
-        let shared = Arc::new(Shared::default());
+        let shared = expiring();
         shared.set_app_rules(passwords_rule("com.vault"));
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = changes.clone();
@@ -1503,7 +1714,7 @@ mod tests {
     fn a_held_password_goes_for_good_when_its_window_ends() {
         let dir = test_dir("svc-secret-hold-end");
         let pasteboard = FakePasteboard::new();
-        let shared = Arc::new(Shared::default());
+        let shared = expiring();
         shared.set_app_rules(passwords_rule("com.vault"));
         let service = start_with(&pasteboard, &dir, &shared);
         pasteboard.copy(PasteboardRead::Content {
@@ -1601,11 +1812,8 @@ mod tests {
                 Some("likely"),
             )],
         );
-        let shared = Arc::new(Shared::default());
-        shared.set_secret_settings(SecretSettings {
-            detect: true,
-            auto_delete: false,
-        });
+        let shared = expiring();
+        shared.set_secret_settings(mode(PasswordMode::Mark));
         let service = start_with(&FakePasteboard::new(), &dir, &shared);
         wait_for(&service, |e| !e.is_empty());
         settle();
@@ -1655,7 +1863,7 @@ mod tests {
             &dir,
             &[likely, saved_entry("plain", "plain", 30, false, None)],
         );
-        let shared = Arc::new(Shared::default());
+        let shared = expiring();
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = changes.clone();
         shared.set_on_change(Arc::new(move || {
@@ -1688,5 +1896,389 @@ mod tests {
             loaded + 1,
             "no Likely entry: no wake-up"
         );
+    }
+
+    /// A shared state whose notices land in the returned receiver.
+    fn noticed(settings: SecretSettings) -> (Arc<Shared>, mpsc::Receiver<Notice>) {
+        let shared = expiring();
+        shared.set_secret_settings(settings);
+        let notifier = Notifier::default();
+        let (sender, notices) = mpsc::channel();
+        let sender = Mutex::new(sender);
+        notifier.connect(Box::new(move |glance| {
+            if let toolcrab_core::notice::Glance::Notice(notice) = glance {
+                let _ = lock(&sender).send(notice);
+            }
+        }));
+        shared.set_notifier(notifier);
+        (shared, notices)
+    }
+
+    fn texts_of(notices: &mpsc::Receiver<Notice>) -> Vec<String> {
+        notices.try_iter().map(|notice| notice.text).collect()
+    }
+
+    #[test]
+    fn a_new_likely_password_posts_password_instead_of_copied_and_never_its_text() {
+        let dir = test_dir("svc-secret-notice");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(mode(PasswordMode::Expire));
+        let service = start_with(&pasteboard, &dir, &shared);
+        copy_from(&service, &pasteboard, PASSWORD, Some("com.a"));
+        settle();
+        let posted: Vec<Notice> = notices.try_iter().collect();
+        assert_eq!(posted, [password_notice()]);
+        assert_eq!(
+            (posted[0].kind, posted[0].glyph, posted[0].duration),
+            (PASSWORD_NOTICE, Glyph::Lock, Duration::from_secs(4))
+        );
+        assert!(!format!("{posted:?}").contains(PASSWORD));
+
+        copy_from(&service, &pasteboard, "other", None);
+        copy_from(&service, &pasteboard, PASSWORD, Some("com.b"));
+        settle();
+        assert_eq!(
+            texts_of(&notices),
+            ["Copied", "Copied"],
+            "a copy again of a marked entry is no new password"
+        );
+        shared.own_write(&pasteboard, || pasteboard.copy_text("other"));
+        wait_for(&service, |e| texts(e)[0] == "other");
+        settle();
+        assert_eq!(texts_of(&notices), Vec::<String>::new(), "our own write");
+    }
+
+    #[test]
+    fn a_kept_or_loaded_likely_password_posts_no_password_notice() {
+        let dir = test_dir("svc-secret-notice-load");
+        write_history(
+            &dir,
+            &[saved_entry("pw", PASSWORD, 0, false, Some("likely"))],
+        );
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(mode(PasswordMode::Expire));
+        let service = start_with(&pasteboard, &dir, &shared);
+        wait_for(&service, |e| !e.is_empty());
+        settle();
+        assert_eq!(texts_of(&notices), Vec::<String>::new(), "on load");
+        assert!(shared.keep_secret("pw").unwrap());
+        copy_from(&service, &pasteboard, "other", None);
+        copy_from(&service, &pasteboard, PASSWORD, None);
+        settle();
+        assert_eq!(texts_of(&notices), ["Copied", "Copied"], "kept");
+    }
+
+    #[test]
+    fn with_the_signal_off_a_likely_password_is_marked_and_only_copied_shows() {
+        let dir = test_dir("svc-secret-notice-off");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings {
+            signal: false,
+            ..mode(PasswordMode::Expire)
+        });
+        shared.set_app_rules(passwords_rule("com.vault"));
+        let service = start_with(&pasteboard, &dir, &shared);
+        copy_from(&service, &pasteboard, PASSWORD, Some("com.a"));
+        assert_eq!(service.entries()[0].secret, Some(SecretMark::Likely));
+        pasteboard.copy(text_from("Xk9#mP2$vL5@nQ8&", "com.vault"));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while shared.held_password_app().is_none() && Instant::now() < deadline {
+            thread::sleep(POLL);
+        }
+        assert_eq!(shared.held_password_app().as_deref(), Some("com.vault"));
+        settle();
+        assert_eq!(texts_of(&notices), ["Copied"]);
+    }
+
+    #[test]
+    fn a_held_password_posts_password_deleted() {
+        let dir = test_dir("svc-secret-notice-held");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(mode(PasswordMode::Expire));
+        shared.set_app_rules(passwords_rule("com.vault"));
+        let _service = start_with(&pasteboard, &dir, &shared);
+        pasteboard.copy(text_from(PASSWORD, "com.vault"));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while shared.held_password_app().is_none() && Instant::now() < deadline {
+            thread::sleep(POLL);
+        }
+        settle();
+        let posted: Vec<Notice> = notices.try_iter().collect();
+        assert_eq!(posted, [password_deleted_notice()]);
+        assert_eq!(
+            posted[0].kind, PASSWORD_NOTICE,
+            "replaces \"Password?\" in place"
+        );
+    }
+
+    #[test]
+    fn always_delete_passwords_takes_the_entry_sets_the_rule_and_undo_brings_both_back() {
+        let dir = test_dir("svc-secret-rule");
+        let pasteboard = FakePasteboard::new();
+        let shared = expiring();
+        let changes: Arc<Mutex<RuleChanges>> = Arc::default();
+        let record = changes.clone();
+        shared.set_on_rule_change(Arc::new(move |app, rule| {
+            lock(&record).push((app.to_string(), rule));
+        }));
+        let service = start_with(&pasteboard, &dir, &shared);
+        copy_from(&service, &pasteboard, "older", None);
+        copy_from(&service, &pasteboard, PASSWORD, Some("com.site"));
+        copy_from(&service, &pasteboard, "newer", None);
+        let id = service.entries()[1].id.clone();
+        assert_eq!(
+            shared.delete_passwords_from(&id).unwrap().as_deref(),
+            Some("com.site")
+        );
+        assert_eq!(texts(&service.entries()), ["newer", "older"]);
+        assert_eq!(shared.app_rules(), passwords_rule("com.site"));
+        assert!(!saved_texts(&dir).contains(&PASSWORD.to_string()));
+        assert_eq!(shared.held_password_app(), None, "not a held password");
+
+        assert!(shared.undo_never_save().unwrap());
+        let entries = service.entries();
+        assert_eq!(texts(&entries), ["newer", PASSWORD, "older"]);
+        assert_eq!(entries[1].id, id);
+        assert_eq!(entries[1].secret, Some(SecretMark::Likely));
+        assert_eq!(shared.app_rules(), AppRules::new(), "the rule went too");
+        assert_eq!(
+            *lock(&changes),
+            [
+                ("com.site".to_string(), Some(AppRule::Passwords)),
+                ("com.site".to_string(), None)
+            ]
+        );
+        assert_eq!(shared.delete_passwords_from("nope").unwrap(), None);
+    }
+
+    /// Waits (2 s at most) until a copy is held; returns it.
+    fn wait_held(shared: &Shared) -> Option<HeldCopy> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while shared.held_password().is_none() && Instant::now() < deadline {
+            thread::sleep(POLL);
+        }
+        shared.held_password()
+    }
+
+    fn with_rtf(text: &str, app: &str) -> PasteboardRead {
+        PasteboardRead::Content {
+            content: PasteboardContent::Text(text.into()),
+            source_app: Some(app.into()),
+            rich: RichText {
+                rtf: Some(b"{\\rtf1 x}".to_vec()),
+                html: None,
+            },
+        }
+    }
+
+    #[test]
+    fn every_mode_with_a_likely_and_a_normal_copy() {
+        use PasswordMode::{Expire, Mark, Off, Skip};
+        for (mode, stored, mark) in [
+            (Skip, false, None),
+            (Expire, true, Some(SecretMark::Likely)),
+            (Mark, true, Some(SecretMark::Likely)),
+            (Off, true, None),
+        ] {
+            let dir = test_dir(&format!("svc-mode-{}", mode.as_config()));
+            let pasteboard = FakePasteboard::new();
+            let shared = Arc::new(Shared::default());
+            shared.set_secret_settings(super::tests::mode(mode));
+            let service = start_with(&pasteboard, &dir, &shared);
+            copy_from(&service, &pasteboard, "normal words", Some("com.a"));
+            pasteboard.copy(text_from(PASSWORD, "com.a"));
+            if stored {
+                wait_for(&service, |e| e.len() == 2);
+            } else {
+                assert!(
+                    wait_held(&shared).is_some_and(|held| held.skipped),
+                    "{mode:?}"
+                );
+            }
+            settle();
+            let mut want = vec![("normal words".to_string(), None)];
+            if stored {
+                want.insert(0, (PASSWORD.to_string(), mark));
+            }
+            assert_eq!(marks(&service.entries()), want, "{mode:?}");
+            assert_eq!(shared.held_password().is_some(), !stored, "{mode:?}");
+            shared
+                .sweep_secrets(unix_now() + LIKELY_SECRET_LIFETIME_SECS)
+                .unwrap();
+            let kept_after_5_min = service.entries().len();
+            let want_after = match mode {
+                Expire => 1,
+                Skip => 1,
+                Mark | Off => 2,
+            };
+            assert_eq!(kept_after_5_min, want_after, "{mode:?} after 5 min");
+        }
+    }
+
+    #[test]
+    fn keep_within_the_window_stores_a_kept_entry_on_top_with_its_app() {
+        let dir = test_dir("svc-skip-keep");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        copy_from(&service, &pasteboard, "older", None);
+        pasteboard.copy(with_rtf(PASSWORD, "com.site"));
+        let held = wait_held(&shared).unwrap();
+        assert_eq!(held.app.as_deref(), Some("com.site"));
+        assert!(held.skipped);
+        settle();
+        assert_eq!(texts_of(&notices), ["Copied", "Password not saved"]);
+        assert!(
+            !fs::read_to_string(dir.join("history.json"))
+                .unwrap()
+                .contains(PASSWORD)
+        );
+        assert_eq!(shared.undo_never_save().map(|_| ()).ok(), Some(()));
+        let entries = service.entries();
+        assert!(shared.held_password().is_none());
+        assert_eq!(
+            texts(&entries),
+            [PASSWORD, "older"],
+            "undo also brings it back"
+        );
+        assert!(shared.delete_passwords_from("x").unwrap().is_none());
+
+        pasteboard.copy(with_rtf("Xk9#mP2$vL5@nQ8&", "com.site"));
+        wait_held(&shared).unwrap();
+        assert!(shared.keep_held().unwrap());
+        let entries = service.entries();
+        assert_eq!(texts(&entries)[0], "Xk9#mP2$vL5@nQ8&");
+        assert_eq!(entries[0].secret, Some(SecretMark::Kept));
+        assert_eq!(entries[0].app(), Some("com.site"));
+        assert!(entries[0].has_rich());
+        assert!(!shared.keep_held().unwrap(), "only once");
+        assert!(saved_texts(&dir).contains(&"Xk9#mP2$vL5@nQ8&".to_string()));
+    }
+
+    #[test]
+    fn a_skipped_password_is_gone_with_its_files_after_the_window() {
+        let dir = test_dir("svc-skip-end");
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        pasteboard.copy(with_rtf(PASSWORD, "com.site"));
+        wait_held(&shared).unwrap();
+        assert_eq!(files_in(&dir, "rich"), 1);
+        let at = Instant::now();
+        shared.finish_expired_hold(at + PASSWORD_UNDO_WINDOW - Duration::from_secs(1));
+        assert!(shared.held_password().is_some(), "window - 1 s");
+        shared.finish_expired_hold(at + PASSWORD_UNDO_WINDOW);
+        assert!(shared.held_password().is_none());
+        assert!(!shared.keep_held().unwrap());
+        assert_eq!(service.entries(), []);
+        assert_eq!(files_in(&dir, "rich"), 0, "no file left");
+        drop(service);
+        let saved = fs::read_to_string(dir.join("history.json")).unwrap_or_default();
+        assert!(!saved.contains(PASSWORD), "{saved}");
+    }
+
+    #[test]
+    fn a_second_skipped_password_replaces_the_first_hold() {
+        let dir = test_dir("svc-skip-two");
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        pasteboard.copy(with_rtf(PASSWORD, "com.a"));
+        let first = wait_held(&shared).unwrap();
+        pasteboard.copy(with_rtf("Xk9#mP2$vL5@nQ8&", "com.b"));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while shared
+            .held_password()
+            .is_some_and(|held| held.id == first.id)
+            && Instant::now() < deadline
+        {
+            thread::sleep(POLL);
+        }
+        let second = shared.held_password().unwrap();
+        assert_ne!(second.id, first.id);
+        assert_eq!(second.app.as_deref(), Some("com.b"));
+        assert_eq!(files_in(&dir, "rich"), 1, "the first one's files went");
+        assert!(shared.keep_held().unwrap());
+        assert_eq!(texts(&service.entries()), ["Xk9#mP2$vL5@nQ8&"]);
+    }
+
+    #[test]
+    fn a_kept_text_copied_again_in_skip_mode_is_stored_without_asking() {
+        let dir = test_dir("svc-skip-kept");
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        pasteboard.copy(text_from(PASSWORD, "com.a"));
+        wait_held(&shared).unwrap();
+        assert!(shared.keep_held().unwrap());
+        copy_from(&service, &pasteboard, "between", None);
+        copy_from(&service, &pasteboard, PASSWORD, Some("com.b"));
+        assert!(shared.held_password().is_none());
+        assert_eq!(
+            marks(&service.entries()),
+            [
+                (PASSWORD.to_string(), Some(SecretMark::Kept)),
+                ("between".to_string(), None)
+            ]
+        );
+        assert_eq!(service.entries()[0].app(), Some("com.b"));
+    }
+
+    #[test]
+    fn switching_the_mode_while_a_copy_is_held_keeps_the_hold_until_it_ends() {
+        let dir = test_dir("svc-skip-switch");
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        pasteboard.copy(text_from(PASSWORD, "com.a"));
+        wait_held(&shared).unwrap();
+        shared.set_secret_settings(mode(PasswordMode::Off));
+        settle();
+        assert!(
+            shared.held_password().is_some(),
+            "still held after the switch"
+        );
+        copy_from(&service, &pasteboard, "Xk9#mP2$vL5@nQ8&", None);
+        assert_eq!(
+            service.entries()[0].secret,
+            None,
+            "the new mode applies to new copies"
+        );
+        assert!(
+            shared.held_password().is_some(),
+            "an ordinary copy leaves the hold"
+        );
+        assert!(shared.keep_held().unwrap());
+        assert_eq!(
+            marks(&service.entries()),
+            [
+                ("Xk9#mP2$vL5@nQ8&".to_string(), None),
+                (PASSWORD.to_string(), Some(SecretMark::Kept)),
+            ],
+            "kept where it was copied"
+        );
+
+        shared.set_secret_settings(SecretSettings::default());
+        pasteboard.copy(text_from("h7K#p2Qx9Lm!4Wv8", "com.a"));
+        wait_held(&shared).unwrap();
+        shared.set_secret_settings(mode(PasswordMode::Expire));
+        shared.finish_expired_hold(Instant::now() + PASSWORD_UNDO_WINDOW);
+        assert!(shared.held_password().is_none());
+        assert_eq!(service.entries().len(), 2, "gone at its window in any mode");
+    }
+
+    #[test]
+    fn with_the_signal_off_a_skipped_password_posts_nothing() {
+        let dir = test_dir("svc-skip-quiet");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings {
+            signal: false,
+            ..SecretSettings::default()
+        });
+        let _service = start_with(&pasteboard, &dir, &shared);
+        pasteboard.copy(text_from(PASSWORD, "com.a"));
+        wait_held(&shared).unwrap();
+        settle();
+        assert_eq!(texts_of(&notices), Vec::<String>::new());
     }
 }

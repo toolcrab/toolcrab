@@ -8,6 +8,8 @@ use toolcrab_ui::tokens;
 use crate::service::formatting::{self, Span};
 use crate::service::{Entry, EntryKind};
 
+use super::secret_logic::shown_text;
+
 /// Resting on an image card this long shows the large preview.
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 /// The clipboard island's width: three full cards and a hint of the fourth.
@@ -28,15 +30,16 @@ pub enum CardContent {
     Files { names: Vec<String>, more: bool },
 }
 
-/// The card content of `entry`.
-pub fn card_content(entry: &Entry) -> CardContent {
+/// The card content of `entry`; `revealed`: the window shows this likely password's text.
+pub fn card_content(entry: &Entry, revealed: bool) -> CardContent {
+    let shown = || shown_text(entry, revealed).unwrap_or_default();
     match &entry.kind {
-        EntryKind::Text { text } => {
-            let (lines, more) = card_lines(text, tokens::CARD_TEXT_LINES);
+        EntryKind::Text { .. } => {
+            let (lines, more) = card_lines(shown(), tokens::CARD_TEXT_LINES);
             CardContent::Text { lines, more }
         }
-        EntryKind::Link { url } => CardContent::Text {
-            lines: vec![url.clone()],
+        EntryKind::Link { .. } => CardContent::Text {
+            lines: vec![shown().to_string()],
             more: false,
         },
         EntryKind::Image { width, height, .. } => CardContent::Image {
@@ -451,7 +454,7 @@ mod tests {
     #[test]
     fn each_kind_gets_its_card_content() {
         assert_eq!(
-            card_content(&text("1", "hello")),
+            card_content(&text("1", "hello"), false),
             CardContent::Text {
                 lines: vec!["hello".into()],
                 more: false
@@ -465,7 +468,7 @@ mod tests {
             false,
         );
         assert!(
-            matches!(card_content(&link), CardContent::Text { lines, .. } if lines == ["https://example.com"])
+            matches!(card_content(&link, false), CardContent::Text { lines, .. } if lines == ["https://example.com"])
         );
         let image = entry(
             "3",
@@ -478,7 +481,7 @@ mod tests {
             false,
         );
         assert_eq!(
-            card_content(&image),
+            card_content(&image, false),
             CardContent::Image {
                 size: Some((1280, 720))
             }
@@ -494,7 +497,7 @@ mod tests {
             false,
         );
         assert_eq!(
-            card_content(&unknown),
+            card_content(&unknown, false),
             CardContent::Image { size: None },
             "half a size is no size"
         );
@@ -506,7 +509,7 @@ mod tests {
             false,
         );
         assert_eq!(
-            card_content(&files),
+            card_content(&files, false),
             CardContent::Files {
                 names: vec!["a.txt".into(), "/".into()],
                 more: false
@@ -626,7 +629,7 @@ mod tests {
     fn many_files_are_cut_with_a_hint() {
         let paths = (0..9).map(|n| PathBuf::from(format!("/f{n}"))).collect();
         let CardContent::Files { names, more } =
-            card_content(&entry("f", EntryKind::Files { paths }, false))
+            card_content(&entry("f", EntryKind::Files { paths }, false), false)
         else {
             panic!()
         };
@@ -1133,5 +1136,24 @@ mod tests {
     #[test]
     fn pixel_size_reads_like_the_design() {
         assert_eq!(pixel_size((1280, 720)), "1280 × 720");
+    }
+
+    #[test]
+    fn a_likely_card_shows_one_masked_line_until_revealed_then_the_normal_limits() {
+        let long: String = (0..20).map(|i| format!("line {i}\n")).collect();
+        let mut likely = text("l", &long);
+        likely.secret = Some(crate::service::SecretMark::Likely);
+        assert_eq!(
+            card_content(&likely, false),
+            CardContent::Text {
+                lines: vec![crate::commands::MASK.into()],
+                more: false
+            }
+        );
+        let CardContent::Text { lines, more } = card_content(&likely, true) else {
+            panic!("not text");
+        };
+        assert_eq!(lines.len(), tokens::CARD_TEXT_LINES);
+        assert!(more);
     }
 }

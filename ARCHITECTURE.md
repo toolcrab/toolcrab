@@ -74,7 +74,7 @@ SIGTERM to the `brew` child it started.
 | `toolcrab_platform` | Portable access to OS services; the macOS backend in `src/macos/` |
 | `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
 | `toolcrab_ui` | Size tokens, `Section`, `QuickItem`, `ShowSection`, the quick-strip layout, drag to reorder (`sortable`), extra icons |
-| `toolcrab_clipboard` | Clipboard history: watcher thread, history, secret filter, store, popover and island views |
+| `toolcrab_clipboard` | Clipboard history: watcher thread, history, password modes and holds, store, popover and island views |
 | `toolcrab_audio` | Apps that use audio, per-app volume taps, level meters, output devices and balance, mute |
 | `toolcrab_awake` | Keep awake through a `caffeinate` child process |
 | `toolcrab_color` | Colour picker: loupe, formats, contrast, history |
@@ -83,7 +83,7 @@ SIGTERM to the `brew` child it started.
 | `toolcrab_homebrew` | Installed and outdated Homebrew packages; upgrade one, upgrade all, update, one at a time, with a log |
 | `toolcrab_timer` | Countdown timers on wall-clock time |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
-| `toolcrab_secret` | "Likely password" check of a copied text: token shapes, PEM keys, zxcvbn; pure, no UI or OS |
+| `toolcrab_secret` | The one "likely password" check of a copied text: PEM keys, token shapes (alone or inside text), credential lines and flags, random mixes, zxcvbn; pure, no UI or OS |
 
 ## 4. The feature contract
 
@@ -379,7 +379,7 @@ section's defaults with a one-line message on stderr.
 
 - **Pure logic in small functions.** Most decisions are free functions without I/O, tested
   directly: `quick::decide`, the island state machine and spring, the mixer order, the monitor
-  card layout, colour parsing, the secret filter, the CLI parser, the MCP protocol handling.
+  card layout, colour parsing, the password classifier, the CLI parser, the MCP protocol handling.
   Tests cover edges and boundaries, not only the usual case.
 - **Fakes for the OS.** Services reach the OS through traits, so tests use fakes:
   `FakeSource` (audio, monitor, processes), `FakePasteboard`, `FakeSpawner`, `FakeClock`,

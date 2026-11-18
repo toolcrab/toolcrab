@@ -295,9 +295,15 @@ impl History {
 
     /// True when an entry with the same content is marked `Kept`.
     pub fn is_kept(&self, kind: &EntryKind) -> bool {
+        self.mark_of(kind) == Some(SecretMark::Kept)
+    }
+
+    /// The mark of the entry with the same content; `None` also when there is no such entry.
+    pub fn mark_of(&self, kind: &EntryKind) -> Option<SecretMark> {
         self.entries
             .iter()
-            .any(|old| old.kind.same_content(kind) && old.secret == Some(SecretMark::Kept))
+            .find(|old| old.kind.same_content(kind))
+            .and_then(|old| old.secret)
     }
 
     /// Marks entry `id` `Kept` when it is marked `Likely`; `None` when there is no such entry.
@@ -307,6 +313,17 @@ impl History {
             entry.secret = Some(SecretMark::Kept);
         }
         Some(Vec::new())
+    }
+
+    /// Marks the entry with the same content as `kind` `Kept`, whatever its mark was.
+    pub fn keep_same(&mut self, kind: &EntryKind) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|old| old.kind.same_content(kind))
+        {
+            entry.secret = Some(SecretMark::Kept);
+        }
     }
 
     /// True when any entry is marked `Likely`.

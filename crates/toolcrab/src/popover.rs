@@ -450,8 +450,9 @@ pub struct Popover {
     _activation: Subscription,
     _appearance: Subscription,
     _remember: Subscription,
-    /// Redraws the attention row when the Homebrew state changes.
+    /// Redraws the attention row when the Homebrew state or the clipboard changes.
     _homebrew: Subscription,
+    _clipboard: Subscription,
 }
 
 impl Popover {
@@ -506,6 +507,9 @@ impl Popover {
             _appearance: theme::follow_system(window),
             _remember: remember,
             _homebrew: cx.observe(&homebrew, |_, _, cx| cx.notify()),
+            _clipboard: cx.observe(&cx.global::<crate::ClipboardUi>().0.clone(), |_, _, cx| {
+                cx.notify()
+            }),
         };
         popover.show(active, window, cx);
         popover

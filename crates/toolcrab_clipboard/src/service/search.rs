@@ -28,6 +28,12 @@ pub fn matches(entry: &Entry, query: &str) -> bool {
     words.iter().all(|word| haystack.contains(word.as_str()))
 }
 
+/// `matches`, where an entry marked as a likely password matches only a blank query, so a
+/// search cannot probe its hidden text.
+pub fn matches_shown(entry: &Entry, query: &str) -> bool {
+    matches(entry, query) && (!entry.is_likely_secret() || query.trim().is_empty())
+}
+
 /// Lowercase without the combining dot above (U+0307) that `İ` turns into.
 fn normalize(text: &str) -> String {
     text.to_lowercase().replace('\u{307}', "")
@@ -169,5 +175,26 @@ mod tests {
         // A newline in the query separates words like a space.
         assert!(matches(&entry, "line\nsecond"));
         assert!(!matches(&entry, "first\nthird"));
+    }
+
+    #[test]
+    fn a_likely_password_matches_only_a_blank_query_when_shown() {
+        use crate::service::SecretMark;
+        let marked = |mark| Entry {
+            secret: mark,
+            ..text("hunter2 secret words")
+        };
+        let likely = marked(Some(SecretMark::Likely));
+        assert!(matches(&likely, "hunter"), "the raw match still sees it");
+        for query in ["hunter", "h", "secret words", "•"] {
+            assert!(!matches_shown(&likely, query), "{query:?}");
+        }
+        for blank in ["", "  ", "\n"] {
+            assert!(matches_shown(&likely, blank), "{blank:?}");
+        }
+        for mark in [None, Some(SecretMark::Kept)] {
+            assert!(matches_shown(&marked(mark), "hunter"), "{mark:?}");
+            assert!(!matches_shown(&marked(mark), "nothing"), "{mark:?}");
+        }
     }
 }

@@ -2,8 +2,10 @@
 
 use std::path::PathBuf;
 
-use crate::commands::preview;
+use crate::commands::{one_line, preview};
 use crate::service::{Entry, EntryKind};
+
+use super::secret_logic::shown_text;
 
 /// The data of one row.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +19,8 @@ pub struct Row {
     pub rich: bool,
     /// Bundle id of the app a text was copied in, when known (`Entry::app`).
     pub source_app: Option<String>,
+    /// A likely password whose text is hidden now.
+    pub masked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,11 +38,13 @@ pub enum RowContent {
     Files(String),
 }
 
-/// The row for `entry`. `image_path` is the stored PNG of an image entry.
-pub fn row(entry: &Entry, image_path: Option<PathBuf>, now: u64) -> Row {
+/// The row for `entry`. `image_path` is the stored PNG of an image entry; `revealed`: the
+/// window shows this likely password's text.
+pub fn row(entry: &Entry, image_path: Option<PathBuf>, now: u64, revealed: bool) -> Row {
+    let shown = || one_line(shown_text(entry, revealed).unwrap_or_default());
     let content = match &entry.kind {
-        EntryKind::Text { .. } => RowContent::Text(preview(&entry.kind)),
-        EntryKind::Link { .. } => RowContent::Link(preview(&entry.kind)),
+        EntryKind::Text { .. } => RowContent::Text(shown()),
+        EntryKind::Link { .. } => RowContent::Link(shown()),
         EntryKind::Image { width, height, .. } => RowContent::Image {
             path: image_path,
             size: width
@@ -54,6 +60,7 @@ pub fn row(entry: &Entry, image_path: Option<PathBuf>, now: u64) -> Row {
         age: relative_time(entry.created_at, now),
         rich: entry.has_rich(),
         source_app: entry.app().map(str::to_string),
+        masked: entry.is_likely_secret() && !revealed,
     }
 }
 
@@ -186,6 +193,7 @@ mod tests {
             }),
             None,
             NOW,
+            false,
         );
         assert_eq!(
             row,
@@ -196,6 +204,7 @@ mod tests {
                 age: "1 m".into(),
                 rich: false,
                 source_app: None,
+                masked: false,
             }
         );
     }
@@ -203,15 +212,15 @@ mod tests {
     #[test]
     fn a_row_knows_whether_its_entry_has_formatting() {
         let mut formatted = entry(EntryKind::Text { text: "x".into() });
-        assert!(!row(&formatted, None, NOW).rich);
+        assert!(!row(&formatted, None, NOW, false).rich);
         formatted.rich = Some(crate::service::RichFiles {
             rtf: None,
             html: Some("a.html".into()),
         });
-        assert!(row(&formatted, None, NOW).rich);
+        assert!(row(&formatted, None, NOW, false).rich);
         formatted.rich = Some(crate::service::RichFiles::default());
         assert!(
-            !row(&formatted, None, NOW).rich,
+            !row(&formatted, None, NOW, false).rich,
             "an empty set is no formatting"
         );
     }
@@ -219,7 +228,8 @@ mod tests {
     #[test]
     fn long_text_row_is_cut_with_an_ellipsis() {
         let text = "ж".repeat(300);
-        let RowContent::Text(line) = row(&entry(EntryKind::Text { text }), None, NOW).content
+        let RowContent::Text(line) =
+            row(&entry(EntryKind::Text { text }), None, NOW, false).content
         else {
             panic!("not text");
         };
@@ -235,6 +245,7 @@ mod tests {
             }),
             None,
             NOW,
+            false,
         );
         assert_eq!(row.content, RowContent::Link("https://a.b/c".into()));
     }
@@ -247,7 +258,7 @@ mod tests {
             width: Some(640),
             height: Some(480),
         };
-        let row = row(&entry(kind), Some(PathBuf::from("/i/x.png")), NOW);
+        let row = row(&entry(kind), Some(PathBuf::from("/i/x.png")), NOW, false);
         assert_eq!(
             row.content,
             RowContent::Image {
@@ -267,7 +278,7 @@ mod tests {
                 height,
             };
             assert_eq!(
-                row(&entry(kind), None, NOW).content,
+                row(&entry(kind), None, NOW, false).content,
                 RowContent::Image {
                     path: None,
                     size: None
@@ -283,8 +294,34 @@ mod tests {
             paths: vec!["/a/report.pdf".into(), "/b/фото.png".into()],
         };
         assert_eq!(
-            row(&entry(kind), None, NOW).content,
+            row(&entry(kind), None, NOW, false).content,
             RowContent::Files("report.pdf, фото.png".into())
         );
+    }
+
+    #[test]
+    fn a_likely_row_shows_the_mask_until_revealed() {
+        let mut likely = entry(EntryKind::Text {
+            text: "line one\nline two".into(),
+        });
+        likely.secret = Some(crate::service::SecretMark::Likely);
+        let masked = row(&likely, None, NOW, false);
+        assert_eq!(
+            masked.content,
+            RowContent::Text(crate::commands::MASK.into())
+        );
+        assert!(masked.masked);
+        let shown = row(&likely, None, NOW, true);
+        assert_eq!(shown.content, RowContent::Text("line one line two".into()));
+        assert!(!shown.masked);
+        likely.kind = EntryKind::Link {
+            url: "https://a.b/?token=x".into(),
+        };
+        assert_eq!(
+            row(&likely, None, NOW, false).content,
+            RowContent::Link(crate::commands::MASK.into())
+        );
+        likely.secret = Some(crate::service::SecretMark::Kept);
+        assert!(!row(&likely, None, NOW, false).masked);
     }
 }

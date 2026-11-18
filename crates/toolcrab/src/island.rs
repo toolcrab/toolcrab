@@ -159,9 +159,9 @@ fn strip_ids(cx: &App) -> Vec<&'static str> {
     ids
 }
 
-/// Rebuilds the open island's quick strip when a timer, playback or Homebrew change alters its
-/// items (a timer starts or goes, something starts playing, updates appear); other changes
-/// cost a comparison.
+/// Rebuilds the open island's quick strip when a timer, playback, Homebrew or clipboard change
+/// alters its items (a timer starts or goes, something starts playing, updates or a likely
+/// password appear); other changes cost a comparison.
 fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription> {
     let check = Rc::new(move |cx: &mut App| {
         let ids = strip_ids(cx);
@@ -173,12 +173,15 @@ fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription>
     let timers = cx.global::<crate::timer::TimerUi>().0.clone();
     let audio = cx.global::<crate::AudioUi>().0.clone();
     let homebrew = cx.global::<crate::homebrew::HomebrewUi>().0.clone();
+    let clipboard = cx.global::<crate::ClipboardUi>().0.clone();
     let on_audio = check.clone();
     let on_homebrew = check.clone();
+    let on_clipboard = check.clone();
     vec![
         cx.observe(&timers, move |_, cx| check(cx)),
         cx.observe(&audio, move |_, cx| on_audio(cx)),
         cx.observe(&homebrew, move |_, cx| on_homebrew(cx)),
+        cx.observe(&clipboard, move |_, cx| on_clipboard(cx)),
     ]
 }
 
@@ -329,6 +332,10 @@ mod tests {
         settings.notify_volume = false;
         assert!(!allows_notice(VOLUME_NOTICE, &settings));
         assert!(allows_notice("debug.notice", &settings));
+        assert!(
+            allows_notice(toolcrab_clipboard::service::PASSWORD_NOTICE, &settings),
+            "the password notice follows [clipboard] password_signal instead"
+        );
     }
 
     #[test]

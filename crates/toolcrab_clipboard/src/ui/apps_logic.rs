@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use crate::service::apps::{fallback_name, is_own_app, is_protected};
-use crate::service::{AppRules, EntryKind, copied_hint};
+use crate::service::{AppRule, AppRules, EntryKind, copied_hint};
 
 /// How long the undo bar stays; then the entry's files are deleted.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(6);
@@ -14,17 +14,54 @@ pub const UNDO_WINDOW: Duration = Duration::from_secs(6);
 /// Height of the undo line above the history.
 pub const UNDO_BAR_HEIGHT: f32 = 32.0;
 
-/// The bar above the history, shared by every window that shows it.
+/// The bar above the history, shared by every window that shows it. Each offers Undo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Banner {
-    /// The entry is gone and the rule set; Undo brings both back while it shows.
+    /// "Never save": the entry is gone and the rule set; Undo brings both back while it shows.
     Undo { app: String, name: String },
+    /// "Always delete passwords": the entry is gone and the `Passwords` rule set; Undo brings
+    /// both back.
+    PasswordsRule { app: String, name: String },
+    /// A likely password from an app with the `Passwords` rule was not saved; Undo brings it
+    /// back. It lasts `PASSWORD_UNDO_WINDOW`; `id` is the held copy's.
+    Held {
+        id: String,
+        app: String,
+        name: String,
+    },
+    /// A likely password was not saved (`PasswordMode::Skip`); Keep stores it. It lasts
+    /// `PASSWORD_UNDO_WINDOW`.
+    Skipped { id: String },
 }
 
 impl Banner {
     pub fn height(&self) -> f32 {
+        UNDO_BAR_HEIGHT
+    }
+
+    /// The bar's sentence.
+    pub fn text(&self) -> String {
         match self {
-            Banner::Undo { .. } => UNDO_BAR_HEIGHT,
+            Banner::Undo { name, .. } => undo_text(name),
+            Banner::PasswordsRule { name, .. } => passwords_rule_undo_text(name),
+            Banner::Held { name, .. } => held_text(name),
+            Banner::Skipped { .. } => SKIPPED_TEXT.into(),
+        }
+    }
+
+    /// The bar's button: Keep stores a skipped password, Undo reverts the rest.
+    pub fn button(&self) -> &'static str {
+        match self {
+            Banner::Skipped { .. } => "Keep",
+            _ => "Undo",
+        }
+    }
+
+    /// The held copy the bar is about, if it is about one.
+    pub fn held_id(&self) -> Option<&str> {
+        match self {
+            Banner::Held { id, .. } | Banner::Skipped { id } => Some(id),
+            Banner::Undo { .. } | Banner::PasswordsRule { .. } => None,
         }
     }
 }
@@ -81,8 +118,46 @@ pub fn undo_text(name: &str) -> String {
     format!("Copies from {name} are no longer saved.")
 }
 
+pub fn passwords_rule_undo_text(name: &str) -> String {
+    format!("Passwords from {name} will be deleted.")
+}
+
+pub const SKIPPED_TEXT: &str = "Password not saved";
+
+pub fn held_text(name: &str) -> String {
+    format!("Password from {name} deleted")
+}
+
 /// The settings page's confirm buttons, in order; the second is the one that goes on.
 pub const CONFIRM_BUTTONS: [&str; 2] = ["Cancel", "Never save"];
+
+/// The rules a row of the settings list can choose, with their labels.
+pub const RULE_CHOICES: [(AppRule, &str); 2] = [
+    (AppRule::Never, "Never save"),
+    (AppRule::Passwords, "Delete passwords"),
+];
+
+pub fn rule_label(rule: AppRule) -> &'static str {
+    RULE_CHOICES
+        .iter()
+        .find(|(choice, _)| *choice == rule)
+        .map_or("", |(_, label)| label)
+}
+
+/// The rule "Add app…" gives `app`: "Delete passwords" for a protected app (no confirm), else
+/// "Never save".
+pub fn added_rule(app: &str) -> AppRule {
+    if is_protected(app) {
+        AppRule::Passwords
+    } else {
+        AppRule::Never
+    }
+}
+
+/// Whether choosing `rule` for `app` asks first: "Never save" for a protected app.
+pub fn needs_confirm(app: &str, rule: AppRule) -> bool {
+    rule == AppRule::Never && is_protected(app)
+}
 
 /// The settings list without rules.
 pub const EMPTY_RULES_TEXT: &str = "Toolcrab saves copies from every app.";
@@ -258,6 +333,30 @@ mod tests {
         );
         assert_eq!(add_choices(Vec::new(), &rules), []);
         assert_eq!(add_choices(pairs(&[("com.ruled", "Ruled")]), &rules), []);
+    }
+
+    #[test]
+    fn each_rule_choice_round_trips_and_protected_apps_default_to_passwords() {
+        for (rule, label) in RULE_CHOICES {
+            assert_eq!(rule_label(rule), label);
+            assert_eq!(AppRule::parse(rule.as_config()), Some(rule));
+        }
+        assert_eq!(rule_label(AppRule::Never), "Never save");
+        assert_eq!(rule_label(AppRule::Passwords), "Delete passwords");
+        for protected in [
+            "com.apple.Safari",
+            "COM.GOOGLE.CHROME",
+            "com.apple.Terminal",
+        ] {
+            assert_eq!(added_rule(protected), AppRule::Passwords, "{protected}");
+            assert!(needs_confirm(protected, AppRule::Never), "{protected}");
+            assert!(!needs_confirm(protected, AppRule::Passwords), "{protected}");
+        }
+        for ordinary in ["com.apple.Notes", "com.google.Chrome.helper"] {
+            assert_eq!(added_rule(ordinary), AppRule::Never, "{ordinary}");
+            assert!(!needs_confirm(ordinary, AppRule::Never));
+            assert!(!needs_confirm(ordinary, AppRule::Passwords));
+        }
     }
 
     #[test]

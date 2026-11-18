@@ -1,6 +1,7 @@
-//! Tells whether a copied text is likely a password, an API token or a private key: known
-//! token shapes, a PEM header, and otherwise a random-looking mix judged by zxcvbn. Pure
-//! string logic, no UI and no platform code.
+//! Tells whether a copied text is likely a password, an API token or a private key: a PEM
+//! header, known token shapes, a random-looking word judged by zxcvbn, and inside longer text
+//! `password=…` lines, credential flags, embedded tokens and long random mixes. Pure string
+//! logic, no UI and no platform code.
 //!
 //! It is a guess: word passphrases, letters-only random strings and human-made passwords
 //! ("Summer2024!") are missed, and dense code without spaces can be flagged; the tests list
@@ -23,6 +24,15 @@ pub enum Reason {
     PrivateKey,
     /// A random-looking mix of character classes that zxcvbn finds hard to guess.
     HighEntropy,
+    /// A known token shape as one word of a longer text.
+    EmbeddedToken(TokenKind),
+    /// A line `key=value` or `key: value` with a credential key (`password`, `token`, …) and a
+    /// one-word value.
+    CredentialAssignment,
+    /// A credential flag (`--password`, `--token`, …) followed by a word.
+    CredentialFlag,
+    /// A word of `MIX_CHARS` that mixes letters, digits and symbols.
+    RandomMix,
 }
 
 /// The provider shapes recognised by prefix and length.
@@ -43,6 +53,26 @@ pub enum TokenKind {
 pub const MIN_CHARS: usize = 8;
 pub const MAX_CHARS: usize = 64;
 
+/// The length range of a `RandomMix` word, in characters.
+pub const MIX_CHARS: std::ops::RangeInclusive<usize> = 20..=160;
+
+/// Key names that, followed by `=` or `:` and a one-word value, mark a credential.
+const CREDENTIAL_KEYS: &[&str] = &[
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "token",
+    "api_key",
+    "api-key",
+    "apikey",
+    "access_key",
+    "private_key",
+];
+
+/// Command-line flags whose next word is a credential.
+const CREDENTIAL_FLAGS: &[&str] = &["--password", "--passwd", "--token", "--api-key", "--secret"];
+
 /// 10^8 guesses: what zxcvbn charges for 8 random characters, and its own "score 3" boundary.
 pub const MIN_GUESSES: u64 = 100_000_000;
 
@@ -59,19 +89,43 @@ pub fn classify(text: &str) -> Verdict {
     if has_private_key(text) {
         return Verdict::Likely(Reason::PrivateKey);
     }
-    if text.contains(char::is_whitespace) {
-        return Verdict::No;
+    if !text.contains(char::is_whitespace) {
+        if let Some(kind) = known_token(text) {
+            return Verdict::Likely(Reason::KnownToken(kind));
+        }
+        if is_random_word(text) {
+            return Verdict::Likely(Reason::HighEntropy);
+        }
     }
-    if let Some(kind) = known_token(text) {
-        return Verdict::Likely(Reason::KnownToken(kind));
+    if text.lines().any(has_credential_assignment) {
+        return Verdict::Likely(Reason::CredentialAssignment);
     }
+    if text.lines().any(has_credential_flag) {
+        return Verdict::Likely(Reason::CredentialFlag);
+    }
+    let words = || {
+        text.split_whitespace()
+            .map(|word| word.trim_matches(|c: char| "\"'`,;()[]{}<>".contains(c)))
+            .filter(|word| !word.is_empty() && !is_url(word) && !is_uuid(word) && !is_email(word))
+    };
+    if let Some(kind) = words().find_map(known_token) {
+        return Verdict::Likely(Reason::EmbeddedToken(kind));
+    }
+    if words().any(|word| is_random_mix(word) && !is_excluded(word)) {
+        return Verdict::Likely(Reason::RandomMix);
+    }
+    Verdict::No
+}
+
+/// One word of `MIN_CHARS..=MAX_CHARS` that zxcvbn finds hard to guess and mostly unexplained.
+fn is_random_word(text: &str) -> bool {
     let length = text.chars().count();
     if !(MIN_CHARS..=MAX_CHARS).contains(&length) || is_excluded(text) {
-        return Verdict::No;
+        return false;
     }
     let classes = classes(text);
     if !(classes >= 3 || (length >= 16 && classes >= 2)) {
-        return Verdict::No;
+        return false;
     }
     let estimate = zxcvbn::zxcvbn(text, &[]);
     let random: usize = estimate
@@ -80,11 +134,55 @@ pub fn classify(text: &str) -> Verdict {
         .filter(|part| matches!(part.pattern, MatchPattern::BruteForce))
         .map(|part| part.token.chars().count())
         .sum();
-    if estimate.guesses() >= MIN_GUESSES && random * 100 >= MIN_RANDOM_PERCENT * length {
-        Verdict::Likely(Reason::HighEntropy)
-    } else {
-        Verdict::No
-    }
+    estimate.guesses() >= MIN_GUESSES && random * 100 >= MIN_RANDOM_PERCENT * length
+}
+
+/// `MIX_CHARS` characters that mix letters, digits and symbols. `-`, `_`, `.` and `/` do not
+/// count as symbols, so identifiers, versions, file names and paths pass.
+fn is_random_mix(word: &str) -> bool {
+    let length = word.chars().count();
+    let has_letter = word.chars().any(char::is_alphabetic);
+    let has_digit = word.chars().any(|c| c.is_ascii_digit());
+    let has_symbol = word
+        .chars()
+        .any(|c| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.' | '/'));
+    MIX_CHARS.contains(&length) && has_letter && has_digit && has_symbol
+}
+
+/// `key=value`, `key: value`, `"key": "value"` where the value is the last word on the line.
+/// Requiring the last word keeps prose like "password: click the link below" out.
+fn has_credential_assignment(line: &str) -> bool {
+    // ASCII lowercase keeps byte offsets equal to the original line.
+    let lower = line.to_ascii_lowercase();
+    CREDENTIAL_KEYS.iter().any(|key| {
+        lower.match_indices(key).any(|(start, _)| {
+            let before = lower[..start].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric()) {
+                return false;
+            }
+            let after_key = lower[start + key.len()..].trim_start_matches(['"', '\'', ' ']);
+            let Some(after_separator) = after_key
+                .strip_prefix('=')
+                .or_else(|| after_key.strip_prefix(':'))
+            else {
+                return false;
+            };
+            let value = after_separator
+                .trim()
+                .trim_matches(|c: char| "\"',;".contains(c));
+            !value.is_empty() && !value.contains(char::is_whitespace)
+        })
+    })
+}
+
+/// `--password VALUE` on one line.
+fn has_credential_flag(line: &str) -> bool {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    words.windows(2).any(|pair| {
+        CREDENTIAL_FLAGS
+            .iter()
+            .any(|flag| pair[0].eq_ignore_ascii_case(flag))
+    })
 }
 
 /// A `-----BEGIN <label>-----` header on one line whose label names a private key.
@@ -104,17 +202,16 @@ fn known_token(text: &str) -> Option<TokenKind> {
         tail.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     };
-    let has_digit = |tail: &str| tail.chars().any(|c| c.is_ascii_digit());
     let tail_of = |prefixes: &[&str]| prefixes.iter().find_map(|p| text.strip_prefix(p));
 
     if let Some(tail) = tail_of(&["ghp_", "gho_", "ghu_", "ghs_", "ghr_"])
         && tail.len() >= 30
-        && alnum(tail)
+        && word(tail)
     {
         return Some(TokenKind::GitHub);
     }
     if let Some(tail) = tail_of(&["github_pat_"])
-        && tail.len() >= 40
+        && tail.len() >= 20
         && word(tail)
     {
         return Some(TokenKind::GitHub);
@@ -122,8 +219,6 @@ fn known_token(text: &str) -> Option<TokenKind> {
     if let Some(tail) = tail_of(&["sk-"])
         && tail.len() >= 20
         && word(tail)
-        && has_digit(tail)
-        && tail.chars().any(|c| c.is_ascii_alphabetic())
     {
         return Some(TokenKind::ApiKey);
     }
@@ -137,8 +232,7 @@ fn known_token(text: &str) -> Option<TokenKind> {
     }
     if let Some(tail) = tail_of(&["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"])
         && tail.len() >= 10
-        && tail.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        && has_digit(tail)
+        && word(tail)
     {
         return Some(TokenKind::Slack);
     }
@@ -166,13 +260,13 @@ fn known_token(text: &str) -> Option<TokenKind> {
     None
 }
 
-/// Three base64url parts of 8+ characters, the header starting with `eyJ` (`{"`).
+/// Three base64url parts of 4+ characters, the header starting with `eyJ` (`{"`).
 fn is_jwt(text: &str) -> bool {
     let parts: Vec<&str> = text.split('.').collect();
     text.starts_with("eyJ")
         && parts.len() == 3
         && parts.iter().all(|part| {
-            part.len() >= 8
+            part.len() >= 4
                 && part
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '='))

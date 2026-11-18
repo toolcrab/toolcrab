@@ -18,7 +18,7 @@ use serde_json::Value;
 use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::Pasteboard;
 
-use service::{AppRule, AppRules, ClipboardService, Entry, SecretSettings, Shared};
+use service::{AppRule, AppRules, ClipboardService, Entry, PasswordMode, SecretSettings, Shared};
 
 pub use commands::{APP_RULE, APPS, CLEAR, COPY, DELETE, PIN, UNPIN};
 
@@ -32,10 +32,20 @@ pub struct ClipboardSettings {
     /// After an entry is chosen in the popover, paste it into the active app (needs the
     /// Accessibility permission; without it the entry is only copied).
     pub paste_on_select: bool,
-    /// Mark text copies that look like a password or token (`SecretSettings::detect`).
-    pub detect_passwords: bool,
-    /// Delete a likely password a few minutes after its copy (`SecretSettings::auto_delete`).
-    pub password_auto_delete: bool,
+    /// `"skip"`, `"expire"`, `"mark"` or `"off"` (`PasswordMode`); an unknown word reads as
+    /// `"skip"`. Absent: read from the keys of an earlier dev build (see `password_mode`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub passwords: Option<String>,
+    /// An earlier dev build's key, read only while `passwords` is absent; never written. A
+    /// value that is not a bool reads as absent.
+    #[serde(skip_serializing, deserialize_with = "lenient_bool")]
+    pub detect_passwords: Option<bool>,
+    /// Like `detect_passwords`.
+    #[serde(skip_serializing, deserialize_with = "lenient_bool")]
+    pub password_auto_delete: Option<bool>,
+    /// Island notices and the attention indicator for likely passwords
+    /// (`SecretSettings::signal`); the entries are highlighted either way.
+    pub password_signal: bool,
     /// `[clipboard.apps]`: bundle id → rule word (`"never"`, `"passwords"`). A word this
     /// version does not know is kept here and ignored (see `app_rules`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -47,11 +57,28 @@ impl Default for ClipboardSettings {
         Self {
             hotkey: "ctrl+opt+cmd+v".into(),
             paste_on_select: true,
-            detect_passwords: true,
-            password_auto_delete: true,
+            passwords: None,
+            detect_passwords: None,
+            password_auto_delete: None,
+            password_signal: true,
             apps: BTreeMap::new(),
         }
     }
+}
+
+fn lenient_bool<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Lenient {
+        Bool(bool),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match serde::Deserialize::deserialize(deserializer)? {
+        Lenient::Bool(value) => Some(value),
+        Lenient::Other(_) => None,
+    })
 }
 
 impl ClipboardSettings {
@@ -60,10 +87,25 @@ impl ClipboardSettings {
         service::apps::rules_from_config(&self.apps)
     }
 
+    /// `passwords` when present, else the earlier keys: `detect_passwords = false` is `Off`,
+    /// `password_auto_delete = false` is `Mark`, anything else the default.
+    pub fn password_mode(&self) -> PasswordMode {
+        match (
+            &self.passwords,
+            self.detect_passwords,
+            self.password_auto_delete,
+        ) {
+            (Some(word), _, _) => PasswordMode::parse(word).unwrap_or_default(),
+            (None, Some(false), _) => PasswordMode::Off,
+            (None, _, Some(false)) => PasswordMode::Mark,
+            _ => PasswordMode::default(),
+        }
+    }
+
     pub fn secret_settings(&self) -> SecretSettings {
         SecretSettings {
-            detect: self.detect_passwords,
-            auto_delete: self.password_auto_delete,
+            mode: self.password_mode(),
+            signal: self.password_signal,
         }
     }
 }
@@ -162,6 +204,11 @@ impl ClipboardHandle {
         self.shared.never_save(id)
     }
 
+    /// "Always delete passwords from this entry's app": see `Shared::delete_passwords_from`.
+    pub fn delete_passwords_from(&self, id: &str) -> Result<Option<String>> {
+        self.shared.delete_passwords_from(id)
+    }
+
     /// Undoes the last `never_save`; see `Shared::undo_never_save`.
     pub fn undo_never_save(&self) -> Result<bool> {
         self.shared.undo_never_save()
@@ -172,9 +219,14 @@ impl ClipboardHandle {
         self.shared.finish_never_save();
     }
 
-    /// Applies `[clipboard] detect_passwords` and `password_auto_delete`.
+    /// Applies `[clipboard] passwords` and `password_signal`.
     pub fn set_secret_settings(&self, settings: SecretSettings) {
         self.shared.set_secret_settings(settings);
+    }
+
+    /// The password settings applied now.
+    pub fn secret_settings(&self) -> SecretSettings {
+        self.shared.secret_settings()
     }
 
     /// "Keep" on a likely password: see `Shared::keep_secret`.
@@ -182,10 +234,15 @@ impl ClipboardHandle {
         self.shared.keep_secret(id)
     }
 
-    /// The app whose likely password is held back and can still be brought back with
-    /// `undo_never_save` (for `service::PASSWORD_UNDO_WINDOW`).
-    pub fn held_password_app(&self) -> Option<String> {
-        self.shared.held_password_app()
+    /// The likely password held back now (for `service::PASSWORD_UNDO_WINDOW`): `keep_held`
+    /// stores it, `undo_never_save` brings back one held by a `Passwords` rule.
+    pub fn held_password(&self) -> Option<service::HeldCopy> {
+        self.shared.held_password()
+    }
+
+    /// "Keep" on a held password: see `Shared::keep_held`.
+    pub fn keep_held(&self) -> Result<bool> {
+        self.shared.keep_held()
     }
 }
 
@@ -1293,8 +1350,10 @@ mod tests {
             ClipboardSettings {
                 hotkey: "ctrl+opt+cmd+v".into(),
                 paste_on_select: true,
-                detect_passwords: true,
-                password_auto_delete: true,
+                passwords: None,
+                detect_passwords: None,
+                password_auto_delete: None,
+                password_signal: true,
                 apps: BTreeMap::new(),
             }
         );
@@ -1560,40 +1619,109 @@ mod tests {
     }
 
     #[test]
-    fn password_settings_default_on_and_read_explicit_values() {
-        let section = |text| {
+    fn the_password_mode_reads_its_word_and_migrates_the_earlier_keys() {
+        use PasswordMode::{Expire, Mark, Off, Skip};
+        let mode = |text: &str| {
             settings_from(text)
+                .section::<ClipboardSettings>("clipboard")
+                .map(|section| section.password_mode())
+        };
+        let s = |body: &str| format!("[clipboard]\n{body}\n");
+        for (body, want) in [
+            ("", Skip),
+            ("passwords = \"skip\"", Skip),
+            ("passwords = \"expire\"", Expire),
+            ("passwords = \"mark\"", Mark),
+            ("passwords = \"off\"", Off),
+            ("passwords = \"later\"", Skip),
+            ("passwords = \"Off\"", Skip),
+            ("passwords = \"\"", Skip),
+            ("detect_passwords = false", Off),
+            ("detect_passwords = true", Skip),
+            ("password_auto_delete = false", Mark),
+            ("password_auto_delete = true", Skip),
+            (
+                "detect_passwords = false\npassword_auto_delete = false",
+                Off,
+            ),
+            (
+                "detect_passwords = true\npassword_auto_delete = false",
+                Mark,
+            ),
+            ("detect_passwords = true\npassword_auto_delete = true", Skip),
+            ("passwords = \"expire\"\ndetect_passwords = false", Expire),
+            ("passwords = \"skip\"\npassword_auto_delete = false", Skip),
+            ("passwords = \"garbage\"\ndetect_passwords = false", Skip),
+            ("detect_passwords = 1", Skip),
+            (
+                "detect_passwords = \"no\"\npassword_auto_delete = false",
+                Mark,
+            ),
+            ("password_auto_delete = [false]", Skip),
+        ] {
+            assert_eq!(mode(&s(body)).unwrap(), want, "{body:?}");
+        }
+        assert!(mode("[clipboard]\npasswords = 1\n").is_err());
+        let signal = |body: &str| {
+            settings_from(&s(body))
                 .section::<ClipboardSettings>("clipboard")
                 .map(|section| section.secret_settings())
         };
-        assert_eq!(section("").unwrap(), SecretSettings::default());
+        assert_eq!(signal("").unwrap(), SecretSettings::default());
         assert_eq!(
             SecretSettings::default(),
             SecretSettings {
-                detect: true,
-                auto_delete: true
+                mode: Skip,
+                signal: true
             }
         );
         assert_eq!(
-            section("[clipboard]\ndetect_passwords = false\n").unwrap(),
+            signal("password_signal = false\npasswords = \"mark\"").unwrap(),
             SecretSettings {
-                detect: false,
-                auto_delete: true
+                mode: Mark,
+                signal: false
             }
         );
-        assert_eq!(
-            section("[clipboard]\npassword_auto_delete = false\n").unwrap(),
-            SecretSettings {
-                detect: true,
-                auto_delete: false
+        assert!(signal("password_signal = \"no\"").is_err());
+    }
+
+    #[test]
+    fn every_mode_round_trips_and_only_saved_marks_signal_attention() {
+        for mode in PasswordMode::ALL {
+            assert_eq!(PasswordMode::parse(mode.as_config()), Some(mode));
+            for signal in [false, true] {
+                let settings = SecretSettings { mode, signal };
+                assert_eq!(
+                    settings.signals_attention(),
+                    signal && matches!(mode, PasswordMode::Expire | PasswordMode::Mark),
+                    "{settings:?}"
+                );
             }
+        }
+    }
+
+    #[test]
+    fn the_earlier_keys_are_never_written() {
+        let section =
+            settings_from("[clipboard]\ndetect_passwords = false\npassword_auto_delete = false\n")
+                .section::<ClipboardSettings>("clipboard")
+                .unwrap();
+        let written = serde_json::to_string(&section).unwrap();
+        assert!(!written.contains("detect_passwords"), "{written}");
+        assert!(!written.contains("password_auto_delete"), "{written}");
+        assert!(
+            !written.contains("\"passwords\""),
+            "absent stays absent: {written}"
         );
-        assert!(section("[clipboard]\ndetect_passwords = 1\n").is_err());
     }
 
     #[test]
     fn a_likely_password_is_masked_in_list_and_copied_back_for_real() {
         let (mut registry, pasteboard, _dir, handle) = setup("feat-secret", true);
+        handle.set_secret_settings(SecretSettings {
+            mode: PasswordMode::Expire,
+            signal: true,
+        });
         let password = "vQ8nRt2LmX4pK7sB";
         copy_all(&mut registry, &pasteboard, &[text(password), text("other")]);
         let items = wait_list(&mut registry, |items| items.len() == 2);

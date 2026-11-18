@@ -33,10 +33,11 @@ use super::selection::{self, Selection};
 use super::{
     Choice, ClipboardModel, CopyNth, CopySelected, CopySelectedPlain, DeleteSelected, Dismiss,
     Dispatch, SelectNext, SelectPrevious, TogglePinSelected, app_badge, banner_bar, choose,
-    command, entry_look, ids, never_save_button, pin_tooltip, unix_now,
+    command, entry_look, ids, likely_buttons, likely_label, pin_tooltip, reveal_button,
+    rule_button, unix_now,
 };
 use crate::service::formatting::{Span, Style, spans_from_html};
-use crate::service::{Entry, EntryKind, matches};
+use crate::service::{AppRule, Entry, EntryKind, matches_shown};
 
 /// The text a formatted entry shows (and pastes as plain text).
 fn plain_text(entry: &Entry) -> Option<&str> {
@@ -117,6 +118,8 @@ pub struct ClipboardCards {
     keys: HashMap<String, Option<ThumbnailKey>>,
     /// Formatting spans of this opening, by HTML file name (`None` while it is read).
     formatting: HashMap<String, Option<Arc<Vec<Span>>>>,
+    /// Likely passwords whose text this opening shows (in memory only).
+    revealed: BTreeSet<String>,
     _preview_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -167,6 +170,7 @@ impl ClipboardCards {
             thumbnails: HashMap::new(),
             formatting: HashMap::new(),
             keys: HashMap::new(),
+            revealed: BTreeSet::new(),
             _preview_task: None,
             _subscriptions: subscriptions,
         }
@@ -178,7 +182,7 @@ impl ClipboardCards {
             .read(cx)
             .entries
             .iter()
-            .filter(|entry| matches(entry, &self.query))
+            .filter(|entry| matches_shown(entry, &self.query))
             .cloned()
             .collect();
         pinned_first(entries)
@@ -193,7 +197,7 @@ impl ClipboardCards {
             .entries
             .iter()
             .find(|entry| entry.id == id)?;
-        match card_content(entry) {
+        match card_content(entry, false) {
             CardContent::Image { size } => Some(preview_size(size)),
             CardContent::Files { .. } => match self.thumbnail_of(entry) {
                 Some(Thumbnail::Ready(_, size)) => Some(preview_size(Some(*size))),
@@ -270,6 +274,9 @@ impl ClipboardCards {
         let handle = self.model.read(cx).handle.clone();
         let mut wanted = BTreeSet::new();
         for entry in visible {
+            if self.masked(entry) {
+                continue;
+            }
             let (Some(text), Some(name)) = (
                 plain_text(entry),
                 entry.rich.as_ref().and_then(|rich| rich.html.clone()),
@@ -305,6 +312,11 @@ impl ClipboardCards {
             .detach();
         }
         self.formatting.retain(|name, _| wanted.contains(name));
+    }
+
+    /// True while this opening hides `entry`'s text.
+    fn masked(&self, entry: &Entry) -> bool {
+        entry.is_likely_secret() && !self.revealed.contains(&entry.id)
     }
 
     /// The spans of `entry` once read (`None`: plain, not read yet, or nothing aligned).
@@ -465,7 +477,7 @@ impl ClipboardCards {
             .map(|index| &visible[index])
             .filter(|entry| {
                 matches!(
-                    card_content(entry),
+                    card_content(entry, false),
                     CardContent::Image { .. } | CardContent::Files { .. }
                 )
             })
@@ -751,9 +763,16 @@ impl ClipboardCards {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let content = card_content(entry);
+        let masked = self.masked(entry);
+        let likely = entry.is_likely_secret();
+        let content = card_content(entry, !masked);
         let ring = theme.ring;
-        let border = if selected { ring } else { theme.border };
+        let warning = theme.warning;
+        let border = match (selected, likely) {
+            (true, _) => ring,
+            (false, true) => warning,
+            (false, false) => theme.border,
+        };
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
         let fade_color = theme.secondary;
@@ -772,14 +791,15 @@ impl ClipboardCards {
                 self.render_file_preview(entry, muted, cx)
             }
             CardContent::Text { lines, more } | CardContent::Files { names: lines, more } => {
-                let files = matches!(card_content(entry), CardContent::Files { .. });
+                let files = matches!(card_content(entry, false), CardContent::Files { .. });
                 let max_lines = if matches!(entry.kind, EntryKind::Link { .. }) {
                     1
                 } else {
                     tokens::CARD_TEXT_LINES
                 };
-                let styled = self
-                    .spans(entry)
+                let styled = (!masked)
+                    .then(|| self.spans(entry))
+                    .flatten()
                     .zip(plain_text(entry))
                     .map(|(spans, text)| card_lines_styled(text, max_lines, &spans).0);
                 let link_color = theme.link;
@@ -846,7 +866,7 @@ impl ClipboardCards {
                         .child("Image missing")
                         .into_any_element()
                 };
-                let size = match card_content(entry) {
+                let size = match card_content(entry, false) {
                     CardContent::Image { size } => card_picture_size(size),
                     _ => None,
                 };
@@ -872,35 +892,69 @@ impl ClipboardCards {
             (crate::PIN, IconName::Star)
         };
         let (pin_id, delete_id, open_id) = (id.clone(), id.clone(), id.clone());
-        let never_button = never_save_button(
+        let actions = self.model.read(cx).actions(entry);
+        let never_button = rule_button(
             &self.model,
             entry,
+            AppRule::Never,
+            actions.never_save,
             SharedString::from(format!("card-never-{id}")),
             cx,
         );
         // The app sits over the preview's corner, like the files' "+N": the card keeps its size.
         let app = entry_look(&self.model, entry, cx);
+        // A likely password shows its label there, with the app's icon next to it.
         let app_chip = app_badge(
             app,
             12.0,
-            true,
+            !likely,
             SharedString::from(format!("card-app-{id}")),
             muted,
-        )
-        .map(|badge| {
-            div()
+        );
+        let app_chip = (likely || app_chip.is_some()).then(|| {
+            h_flex()
                 .absolute()
                 .left_1()
                 .bottom_1()
                 .max_w(px(tokens::CARD_WIDTH - 12.0))
+                .gap_1()
                 .px_1()
                 .rounded(px(4.0))
                 .bg(theme.background.opacity(0.85))
-                .child(badge)
+                .when(likely, |this| this.child(likely_label(warning)))
+                .children(app_chip)
         });
         // The bar is narrow: a card with the Open button leaves out the ⌘N hint.
         let hint = (index < 9).then(|| format!("⌘{}", index + 1));
-        let click = click_hint(paste);
+        let click: SharedString = self
+            .model
+            .read(cx)
+            .deletes_in(entry, now)
+            .unwrap_or_else(|| click_hint(paste).into())
+            .into();
+        let likely_bar = likely.then(|| {
+            let reveal_id = id.clone();
+            let mut buttons = vec![reveal_button(
+                SharedString::from(format!("card-reveal-{id}")),
+                !masked,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !this.revealed.remove(&reveal_id) {
+                        this.revealed.insert(reveal_id.clone());
+                    }
+                    cx.notify();
+                }),
+            )];
+            buttons.extend(likely_buttons(
+                &self.model,
+                &self.dispatch,
+                entry,
+                actions,
+                "card-",
+                cx,
+            ));
+            buttons
+        });
         let open_close = self.close.clone();
         let open_button = open.map(|target| {
             let missing = target_missing(&target, |path| path.exists());
@@ -937,6 +991,48 @@ impl ClipboardCards {
                 choose(&model, &dispatch, &close, choice, window, cx);
             })
         });
+
+        let bar = h_flex()
+            .h(px(tokens::CARD_BAR_HEIGHT))
+            .flex_none()
+            .bg(card_background)
+            .px_2()
+            .gap_1()
+            .items_center()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(px(tokens::TEXT_SMALL))
+            .text_color(muted)
+            .child(div().flex_1().min_w_0().truncate().child(meta));
+        let bar = match likely_bar {
+            Some(buttons) => bar.children(buttons),
+            None => bar
+                .children(plain_button)
+                .children(open_button)
+                .children(never_button)
+                .child(
+                    icon_button(
+                        SharedString::from(format!("card-pin-{pin_id}")),
+                        pin_icon,
+                        pin_tooltip(pinned),
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        pin(command(pin_command, &pin_id), cx);
+                    }),
+                )
+                .child(
+                    icon_button(
+                        SharedString::from(format!("card-delete-{delete_id}")),
+                        IconName::Close,
+                        DELETE_TOOLTIP,
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        delete(command(crate::DELETE, &delete_id), cx);
+                    }),
+                ),
+        };
 
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
@@ -985,45 +1081,7 @@ impl ClipboardCards {
                     .child(click)
                     .children(hint),
             )
-            .child(
-                h_flex()
-                    .h(px(tokens::CARD_BAR_HEIGHT))
-                    .flex_none()
-                    .bg(card_background)
-                    .px_2()
-                    .gap_1()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_size(px(tokens::TEXT_SMALL))
-                    .text_color(muted)
-                    .child(div().flex_1().min_w_0().truncate().child(meta))
-                    .children(plain_button)
-                    .children(open_button)
-                    .children(never_button)
-                    .child(
-                        icon_button(
-                            SharedString::from(format!("card-pin-{pin_id}")),
-                            pin_icon,
-                            pin_tooltip(pinned),
-                        )
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            pin(command(pin_command, &pin_id), cx);
-                        }),
-                    )
-                    .child(
-                        icon_button(
-                            SharedString::from(format!("card-delete-{delete_id}")),
-                            IconName::Close,
-                            DELETE_TOOLTIP,
-                        )
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            delete(command(crate::DELETE, &delete_id), cx);
-                        }),
-                    ),
-            )
+            .child(bar)
     }
 }
 

@@ -9,6 +9,7 @@ pub mod cards;
 pub mod cards_logic;
 pub mod paste;
 pub mod row;
+pub mod secret_logic;
 pub mod selection;
 
 use std::collections::{BTreeSet, HashMap};
@@ -25,23 +26,24 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
 
 use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, icon_button, tokens};
 
 use crate::ClipboardHandle;
-use crate::service::{Entry, matches};
-use apps_logic::{
-    Banner, UNDO_BAR_HEIGHT, UNDO_WINDOW, action_label, app_name, kind_label,
-    shows_never_save_button, undo_text,
-};
+use crate::service::{AppRule, Entry, PASSWORD_UNDO_WINDOW, PasswordMode, matches_shown};
+use apps_logic::{Banner, UNDO_BAR_HEIGHT, UNDO_WINDOW, action_label, app_name, kind_label};
 use cards_logic::{OpenTarget, open_target, open_tooltip, target_missing};
 use paste::{
     PASTE_DELAY, effective_paste, plain_tooltip, row_tooltip, should_paste, shows_plain_button,
 };
 use row::{Row, RowContent};
+use secret_logic::{
+    DELETE_LIKELY_TOOLTIP, EntryActions, HIDE_TOOLTIP, HeldBar, KEEP_TOOLTIP, LIKELY_LABEL,
+    REVEAL_TOOLTIP, deletes_in, entry_actions, held_bar, passwords_rule_label,
+};
 use selection::Selection;
 
 const CONTEXT: &str = "ClipboardSection";
@@ -191,6 +193,7 @@ impl ClipboardModel {
                 let refreshed = weak.update(cx, |model, cx| {
                     model.entries = model.handle.entries();
                     model.load_looks(cx);
+                    model.sync_held(cx);
                     cx.notify();
                 });
                 if refreshed.is_err() {
@@ -283,43 +286,106 @@ impl ClipboardModel {
         self.banner.as_ref()
     }
 
-    /// "Never save from <App>" on `entry`: takes the entry out and sets the rule, with Undo
-    /// for `UNDO_WINDOW`. Does nothing for an entry that does not show the button.
-    pub fn start_never_save(&mut self, entry: &Entry, cx: &mut Context<Self>) {
-        let Some(app) = entry
-            .app()
-            .filter(|app| shows_never_save_button(&entry.kind, Some(app)))
-        else {
+    /// The entries marked as likely passwords now.
+    pub fn likely_count(&self) -> usize {
+        self.entries.iter().filter(|e| e.is_likely_secret()).count()
+    }
+
+    /// The buttons `entry` shows besides Delete.
+    pub fn actions(&self, entry: &Entry) -> EntryActions {
+        let mode = self.handle.secret_settings().mode;
+        entry_actions(entry, &self.entries, &self.handle.app_rules(), mode)
+    }
+
+    /// The "deleted in N m" hint of `entry` at `now`, while auto delete will remove it.
+    pub fn deletes_in(&self, entry: &Entry, now: u64) -> Option<String> {
+        let mode = self.handle.secret_settings().mode;
+        deletes_in(entry, now, mode == PasswordMode::Expire)
+    }
+
+    /// "Never save from <App>" (`rule` `Never`) or "Always delete passwords from <App>"
+    /// (`Passwords`) on `entry`: takes the entry out and sets the rule, with Undo for
+    /// `UNDO_WINDOW`. Does nothing for an entry that does not show that button.
+    pub fn start_rule(&mut self, entry: &Entry, rule: AppRule, cx: &mut Context<Self>) {
+        let actions = self.actions(entry);
+        let shown = match rule {
+            AppRule::Never => actions.never_save,
+            AppRule::Passwords => actions.passwords_rule,
+        };
+        let Some(app) = entry.app().filter(|_| shown) else {
             return;
         };
         let name = self.app_look(app).name.to_string();
-        self.never_save(&entry.id, name, cx);
-    }
-
-    fn never_save(&mut self, id: &str, name: String, cx: &mut Context<Self>) {
-        self.banner_timer = None;
-        self.banner = match self.handle.never_save(id) {
-            Ok(Some(app)) => {
-                self.banner_timer = Some(cx.spawn(async move |model, cx| {
-                    cx.background_executor().timer(UNDO_WINDOW).await;
-                    let _ = model.update(cx, |model, cx| model.dismiss_banner(cx));
-                }));
-                Some(Banner::Undo { app, name })
-            }
-            Ok(None) => None,
-            Err(error) => {
-                eprintln!("toolcrab: {error:#}");
-                None
-            }
+        let taken = match rule {
+            AppRule::Never => self.handle.never_save(&entry.id),
+            AppRule::Passwords => self.handle.delete_passwords_from(&entry.id),
         };
+        let banner = |app| match rule {
+            AppRule::Never => Banner::Undo { app, name },
+            AppRule::Passwords => Banner::PasswordsRule { app, name },
+        };
+        match taken {
+            Ok(Some(app)) => self.show_banner(banner(app), UNDO_WINDOW, cx),
+            Ok(None) => {}
+            Err(error) => eprintln!("toolcrab: {error:#}"),
+        }
         cx.notify();
     }
 
-    /// Undo on the undo bar: the entry and the app's saving come back.
+    /// "Keep" on a likely password: it becomes a normal entry.
+    pub fn keep(&mut self, entry: &Entry) {
+        if let Err(error) = self.handle.keep_secret(&entry.id) {
+            eprintln!("toolcrab: {error:#}");
+        }
+    }
+
+    /// Shows `banner` until `window` ends (or another bar replaces it).
+    fn show_banner(&mut self, banner: Banner, window: std::time::Duration, cx: &mut Context<Self>) {
+        self.banner = Some(banner);
+        self.banner_timer = Some(cx.spawn(async move |model, cx| {
+            cx.background_executor().timer(window).await;
+            let _ = model.update(cx, |model, cx| model.dismiss_banner(cx));
+        }));
+    }
+
+    /// Follows the service's held password: its bar comes and goes with it.
+    fn sync_held(&mut self, cx: &mut Context<Self>) {
+        let held = self.handle.held_password();
+        match held_bar(self.banner.as_ref(), held.as_ref()) {
+            HeldBar::Show(held) => {
+                let banner = if held.skipped {
+                    Banner::Skipped { id: held.id }
+                } else {
+                    let app = held.app.unwrap_or_default();
+                    let name = self.app_look(&app).name.to_string();
+                    Banner::Held {
+                        id: held.id,
+                        app,
+                        name,
+                    }
+                };
+                self.show_banner(banner, PASSWORD_UNDO_WINDOW, cx);
+            }
+            HeldBar::Clear => {
+                self.banner_timer = None;
+                self.banner = None;
+            }
+            HeldBar::Keep => {}
+        }
+    }
+
+    /// The bar's button: Keep stores a skipped password, Undo brings back the entry (and the
+    /// app's saving).
     pub fn undo_never_save(&mut self, cx: &mut Context<Self>) {
+        let keep = matches!(self.banner, Some(Banner::Skipped { .. }));
         self.banner_timer = None;
         self.banner = None;
-        if let Err(error) = self.handle.undo_never_save() {
+        let done = if keep {
+            self.handle.keep_held()
+        } else {
+            self.handle.undo_never_save()
+        };
+        if let Err(error) = done {
             eprintln!("toolcrab: {error:#}");
         }
         cx.notify();
@@ -334,35 +400,34 @@ impl ClipboardModel {
 
     fn end_undo(&mut self) {
         self.banner_timer = None;
-        if matches!(self.banner, Some(Banner::Undo { .. })) {
+        if self.banner.is_some() {
             self.handle.finish_never_save();
         }
     }
 }
 
-/// The bar above the history while a "never save" offers Undo.
+/// The bar above the history while an app rule or a held password offers Undo.
 fn banner_bar(model: &Entity<ClipboardModel>, cx: &App) -> Option<AnyElement> {
     let banner = model.read(cx).banner()?.clone();
     let theme = cx.theme();
-    let bar = div()
-        .flex_none()
-        .rounded(px(tokens::RADIUS_CONTROL))
-        .bg(theme.secondary)
-        .border_1()
-        .border_color(theme.border);
     let model = model.clone();
-    Some(match banner {
-        Banner::Undo { name, .. } => bar
+    Some(
+        div()
+            .flex_none()
+            .rounded(px(tokens::RADIUS_CONTROL))
+            .bg(theme.secondary)
+            .border_1()
+            .border_color(theme.border)
             .h(px(UNDO_BAR_HEIGHT))
             .px_2()
             .flex()
             .gap_2()
             .items_center()
             .text_size(px(tokens::TEXT_SMALL))
-            .child(div().flex_1().min_w_0().truncate().child(undo_text(&name)))
+            .child(div().flex_1().min_w_0().truncate().child(banner.text()))
             .child(
                 Button::new("clipboard-undo-never")
-                    .label("Undo")
+                    .label(banner.button())
                     .xsmall()
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
@@ -370,28 +435,99 @@ fn banner_bar(model: &Entity<ClipboardModel>, cx: &App) -> Option<AnyElement> {
                     }),
             )
             .into_any_element(),
-    })
+    )
 }
 
-/// The "Never save from <App>" button of an entry; `None` when the entry does not offer it.
-fn never_save_button(
+/// The "Never save from <App>" (`Never`) or "Always delete passwords from <App>"
+/// (`Passwords`) button of an entry; `None` unless `shown`.
+fn rule_button(
     model: &Entity<ClipboardModel>,
     entry: &Entry,
+    rule: AppRule,
+    shown: bool,
     id: SharedString,
     cx: &App,
 ) -> Option<Button> {
-    let app = entry
-        .app()
-        .filter(|app| shows_never_save_button(&entry.kind, Some(app)))?;
+    let app = entry.app().filter(|_| shown)?;
     let name = model.read(cx).app_look(app).name;
+    let (icon, label) = match rule {
+        AppRule::Never => (Lucide::Ban, action_label(&name)),
+        AppRule::Passwords => (Lucide::Lock, passwords_rule_label(&name)),
+    };
     let model = model.clone();
     let entry = entry.clone();
-    Some(
-        icon_button(id, Lucide::Ban, action_label(&name)).on_click(move |_, _, cx| {
+    Some(icon_button(id, icon, label).on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        model.update(cx, |model, cx| model.start_rule(&entry, rule, cx));
+    }))
+}
+
+/// The buttons of a likely password after its eye: Keep, the app rules it offers, and Delete
+/// as the primary one. `prefix` keeps the element ids apart between views.
+fn likely_buttons(
+    model: &Entity<ClipboardModel>,
+    dispatch: &Dispatch,
+    entry: &Entry,
+    actions: EntryActions,
+    prefix: &str,
+    cx: &App,
+) -> Vec<Button> {
+    let id = |what: &str| SharedString::from(format!("{prefix}{what}-{}", entry.id));
+    let mut buttons = Vec::new();
+    let keep_model = model.clone();
+    let kept = entry.clone();
+    buttons.push(
+        icon_button(id("keep"), IconName::Check, KEEP_TOOLTIP).on_click(move |_, _, cx| {
             cx.stop_propagation();
-            model.update(cx, |model, cx| model.start_never_save(&entry, cx));
+            keep_model.update(cx, |model, _| model.keep(&kept));
         }),
-    )
+    );
+    let rule = |rule, shown, what| rule_button(model, entry, rule, shown, id(what), cx);
+    buttons.extend(rule(
+        AppRule::Passwords,
+        actions.passwords_rule,
+        "passwords",
+    ));
+    buttons.extend(rule(AppRule::Never, actions.never_save, "never"));
+    let dispatch = dispatch.clone();
+    let delete_id = entry.id.clone();
+    buttons.push(
+        Button::new(id("delete"))
+            .icon(IconName::Close)
+            .primary()
+            .xsmall()
+            .size(px(tokens::ICON_BUTTON))
+            .tooltip(DELETE_LIKELY_TOOLTIP)
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                dispatch(command(crate::DELETE, &delete_id), cx);
+            }),
+    );
+    buttons
+}
+
+/// The eye of a likely password; `on_click` flips what this window shows.
+fn reveal_button(
+    id: SharedString,
+    revealed: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let (icon, tooltip) = if revealed {
+        (IconName::EyeOff, HIDE_TOOLTIP)
+    } else {
+        (IconName::Eye, REVEAL_TOOLTIP)
+    };
+    icon_button(id, icon, tooltip).on_click(on_click)
+}
+
+/// "Looks like a password", in the warning colour, where a likely password's app chip sits.
+fn likely_label(warning: gpui::Hsla) -> gpui::Div {
+    div()
+        .flex_none()
+        .text_size(px(tokens::TEXT_SMALL))
+        .text_color(warning)
+        .whitespace_nowrap()
+        .child(LIKELY_LABEL)
 }
 
 /// What sits where an entry's app is shown: a text's app, or the kind of an image or files
@@ -528,6 +664,8 @@ pub struct ClipboardSection {
     query: String,
     selection: Selection,
     scroll: ScrollHandle,
+    /// Likely passwords whose text this window shows (in memory, until it closes).
+    revealed: BTreeSet<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -562,6 +700,7 @@ impl ClipboardSection {
             query: String::new(),
             selection: Selection::default(),
             scroll: ScrollHandle::new(),
+            revealed: BTreeSet::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -577,7 +716,7 @@ impl ClipboardSection {
             .read(cx)
             .entries
             .iter()
-            .filter(|entry| matches(entry, &self.query))
+            .filter(|entry| matches_shown(entry, &self.query))
             .cloned()
             .collect()
     }
@@ -766,7 +905,7 @@ impl Render for ClipboardSection {
             .map(|entry| {
                 let image = model.handle.image_path(entry);
                 (
-                    row::row(entry, image.clone(), now),
+                    row::row(entry, image.clone(), now, self.revealed.contains(&entry.id)),
                     open_target(entry, image),
                     entry,
                 )
@@ -860,7 +999,16 @@ impl ClipboardSection {
         // ⌘1 … ⌘9 copy the first nine visible rows.
         let number_hint = (index < 9).then(|| format!("⌘{}", index + 1));
 
+        let warning = theme.warning;
+        let likely = entry.is_likely_secret();
+        let masked = row.masked;
         let content = match row.content {
+            RowContent::Text(text) | RowContent::Link(text) if masked => h_flex()
+                .gap_1()
+                .items_center()
+                .child(Icon::from(Lucide::Lock).small().text_color(warning))
+                .child(div().truncate().text_color(muted).child(text))
+                .into_any_element(),
             RowContent::Text(text) => div().truncate().child(text).into_any_element(),
             RowContent::Link(url) => div()
                 .truncate()
@@ -916,12 +1064,46 @@ impl ClipboardSection {
             SharedString::from(format!("app-{id}")),
             muted,
         );
-        let never = never_save_button(
+        let actions = self.model.read(cx).actions(entry);
+        let never = rule_button(
             &self.model,
             entry,
+            AppRule::Never,
+            actions.never_save,
             SharedString::from(format!("never-{id}")),
             cx,
         );
+        let age = self
+            .model
+            .read(cx)
+            .deletes_in(entry, unix_now())
+            .unwrap_or(row.age);
+        let label = (likely && self.wide).then(|| likely_label(warning));
+        let likely_buttons = likely.then(|| {
+            let reveal_id = row.id.clone();
+            let revealed = !masked;
+            let reveal = reveal_button(
+                SharedString::from(format!("reveal-{id}")),
+                revealed,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !this.revealed.remove(&reveal_id) {
+                        this.revealed.insert(reveal_id.clone());
+                    }
+                    cx.notify();
+                }),
+            );
+            let mut buttons = vec![reveal];
+            buttons.extend(likely_buttons(
+                &self.model,
+                &self.dispatch,
+                entry,
+                actions,
+                "row-",
+                cx,
+            ));
+            buttons
+        });
         // Row buttons are always there but quiet; they come forward on hover and selection.
         // A pinned star stays fully visible so pins can be seen at a glance.
         let quiet = |group: SharedString, keep_visible: bool| {
@@ -930,7 +1112,7 @@ impl ClipboardSection {
                 .group_hover(group, |style| style.opacity(1.0))
         };
 
-        h_flex()
+        let line = h_flex()
             .id(group.clone())
             .group(group.clone())
             .h(px(tokens::ROW_HEIGHT))
@@ -940,6 +1122,7 @@ impl ClipboardSection {
             .rounded(px(tokens::RADIUS_CONTROL))
             .items_center()
             .cursor_pointer()
+            .when(likely, |this| this.border_l_2().border_color(warning))
             .when(selected, |this| this.bg(selected_bg))
             .hover(move |style| style.bg(hover))
             .tooltip(move |window, cx| Tooltip::new(row_tooltip(paste)).build(window, cx))
@@ -954,12 +1137,14 @@ impl ClipboardSection {
                     .text_size(px(tokens::TEXT_BODY))
                     .child(content),
             )
+            .children(label)
             .children(badge)
             .child(
                 div()
                     .text_size(px(tokens::TEXT_SMALL))
                     .text_color(muted)
-                    .child(row.age),
+                    .whitespace_nowrap()
+                    .child(age),
             )
             .when_some(number_hint, |this, hint| {
                 this.child(
@@ -969,69 +1154,77 @@ impl ClipboardSection {
                         .text_color(muted)
                         .child(hint),
                 )
-            })
-            .child(
-                quiet(group.clone(), pinned || selected).child(
-                    icon_button(
-                        SharedString::from(format!("pin-{pin_id}")),
-                        pin_icon,
-                        pin_tooltip(pinned),
-                    )
-                    .on_click(move |_, _, cx| {
-                        // The row underneath copies on click; this button must not.
-                        cx.stop_propagation();
-                        pin(command(pin_command, &pin_id), cx);
-                    }),
-                ),
-            )
-            .child(
-                quiet(group.clone(), selected).children(shows_plain_button(row.rich).then(|| {
-                    let model = self.model.clone();
-                    let copy = self.dispatch.clone();
-                    let close = self.close.clone();
-                    let plain_id = row.id.clone();
-                    icon_button(
-                        SharedString::from(format!("plain-{plain_id}")),
-                        Lucide::RemoveFormatting,
-                        plain_tooltip(paste),
-                    )
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        let choice = Choice::new(&plain_id, true);
-                        choose(&model, &copy, &close, choice, window, cx);
-                    })
-                })),
-            )
-            .child(quiet(group.clone(), selected).children(open.map(|target| {
-                let missing = target_missing(&target, |path| path.exists());
+            });
+        // A likely password trades pin, plain copy and "never save" for its own buttons.
+        if let Some(buttons) = likely_buttons {
+            return line.children(
+                buttons
+                    .into_iter()
+                    .map(|button| quiet(group.clone(), selected).child(button)),
+            );
+        }
+        line.child(
+            quiet(group.clone(), pinned || selected).child(
                 icon_button(
-                    SharedString::from(format!("open-{open_id}")),
-                    Lucide::ExternalLink,
-                    open_tooltip(missing),
+                    SharedString::from(format!("pin-{pin_id}")),
+                    pin_icon,
+                    pin_tooltip(pinned),
                 )
-                .disabled(missing)
-                .on_click(move |_, window, cx| {
-                    // Opening is not choosing: no copy. The popover closes, as the user goes
-                    // on in the opened app.
+                .on_click(move |_, _, cx| {
+                    // The row underneath copies on click; this button must not.
                     cx.stop_propagation();
-                    open_entry(&target);
-                    open_close(window, cx);
+                    pin(command(pin_command, &pin_id), cx);
+                }),
+            ),
+        )
+        .child(
+            quiet(group.clone(), selected).children(shows_plain_button(row.rich).then(|| {
+                let model = self.model.clone();
+                let copy = self.dispatch.clone();
+                let close = self.close.clone();
+                let plain_id = row.id.clone();
+                icon_button(
+                    SharedString::from(format!("plain-{plain_id}")),
+                    Lucide::RemoveFormatting,
+                    plain_tooltip(paste),
+                )
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    let choice = Choice::new(&plain_id, true);
+                    choose(&model, &copy, &close, choice, window, cx);
                 })
-            })))
-            .child(quiet(group.clone(), selected).children(never))
-            .child(
-                quiet(group, selected).child(
-                    icon_button(
-                        SharedString::from(format!("delete-{delete_id}")),
-                        IconName::Close,
-                        DELETE_TOOLTIP,
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        delete(command(crate::DELETE, &delete_id), cx);
-                    }),
-                ),
+            })),
+        )
+        .child(quiet(group.clone(), selected).children(open.map(|target| {
+            let missing = target_missing(&target, |path| path.exists());
+            icon_button(
+                SharedString::from(format!("open-{open_id}")),
+                Lucide::ExternalLink,
+                open_tooltip(missing),
             )
+            .disabled(missing)
+            .on_click(move |_, window, cx| {
+                // Opening is not choosing: no copy. The popover closes, as the user goes
+                // on in the opened app.
+                cx.stop_propagation();
+                open_entry(&target);
+                open_close(window, cx);
+            })
+        })))
+        .child(quiet(group.clone(), selected).children(never))
+        .child(
+            quiet(group, selected).child(
+                icon_button(
+                    SharedString::from(format!("delete-{delete_id}")),
+                    IconName::Close,
+                    DELETE_TOOLTIP,
+                )
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    delete(command(crate::DELETE, &delete_id), cx);
+                }),
+            ),
+        )
     }
 }
 

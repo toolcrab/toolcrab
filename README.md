@@ -14,9 +14,15 @@ build, and the app is not notarised.
 ## Features
 
 - **Clipboard history**: text, links, images and files, newest first, with search and pinned
-  entries. Choosing an entry can paste it into the active app. Copies that look like a secret
-  (an API token, a private key) are not stored; a text that looks like a password is marked,
-  hidden from the CLI and MCP, and deleted after 5 minutes unless you keep it or pin it.
+  entries. Choosing an entry can paste it into the active app. A copy that looks like a
+  password, a token or a private key (also inside longer text, such as `password=…` lines) is
+  not saved by default: the bar above the history can keep it for 10 seconds, and the closed
+  island says "Password not saved". `[clipboard] passwords` can instead save it marked: shown
+  as dots (an eye shows it in that window), with Keep and Delete, highlighted in amber, hidden
+  from search, the CLI and MCP, and with `"expire"` deleted 5 minutes after the copy unless you
+  keep or pin it; the attention indicator counts such copies. With `"off"` nothing is
+  detected and Toolcrab saves passwords and tokens like any other text. Copies a password
+  manager marks as concealed are never saved.
 - **Audio mixer**: the apps that use audio, each with its own volume (0 to 200 %), mute and
   left/right balance, and a live level per app. A row's balance button shows on hover (and
   stays lit while the balance is off centre); it opens a slider under the row.
@@ -123,12 +129,15 @@ processes = false
 [clipboard]
 hotkey = "ctrl+opt+cmd+v"      # opens the popover on the clipboard tab; "" for none
 paste_on_select = true
-detect_passwords = true        # mark text copies that look like a password or token
-password_auto_delete = true    # delete a marked copy 5 minutes after it was copied
+passwords = "skip"             # a copy that looks like a password: "skip" (not saved),
+                               # "expire" (saved, deleted after 5 minutes), "mark" (saved),
+                               # "off" (no detection: saved like any text)
+password_signal = true         # island notice and attention indicator for such copies
 
 [clipboard.apps]               # per-app rules for text copies, by bundle id
 "com.example.PasswordApp" = "never"      # never save text copied there
 "com.example.Browser" = "passwords"      # save it, except what looks like a password
+                                         # (adds to "expire" and "mark"; nothing with "off")
 
 [popover]
 quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]

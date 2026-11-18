@@ -20,6 +20,7 @@ pub enum Glyph {
     Headphones,
     Bluetooth,
     Display,
+    Lock,
     /// A small square of the colour `0xRRGGBB`.
     Swatch(u32),
 }

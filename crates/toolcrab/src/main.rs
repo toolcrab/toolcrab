@@ -428,6 +428,32 @@ fn set_paste_on_select(on: bool, cx: &mut App) {
     model.update(cx, |model, _| model.set_paste_on_select(on));
 }
 
+/// Saves `[clipboard] passwords` and applies it to the next copy.
+fn set_password_mode(mode: toolcrab_clipboard::service::PasswordMode, cx: &mut App) {
+    settings::update(cx, |settings| {
+        settings.set_key("clipboard", "passwords", mode.as_config())
+    });
+    apply_secret_settings(cx);
+}
+
+/// Saves `[clipboard] password_signal` and applies it.
+fn set_password_signal(on: bool, cx: &mut App) {
+    settings::update(cx, |settings| {
+        settings.set_key("clipboard", "password_signal", on)
+    });
+    apply_secret_settings(cx);
+}
+
+fn apply_secret_settings(cx: &mut App) {
+    let secret = clipboard_settings(cx).secret_settings();
+    let model = cx.global::<ClipboardUi>().0.clone();
+    model.update(cx, |model, cx| {
+        model.handle().set_secret_settings(secret);
+        cx.notify();
+    });
+    cx.refresh_windows();
+}
+
 /// Saves each change of a clipboard app rule (from the UI or a command) to
 /// `[clipboard.apps]`, then fetches the app's look and redraws.
 fn watch_app_rules(clipboard: &ClipboardHandle, cx: &mut App) {

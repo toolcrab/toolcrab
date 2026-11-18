@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use toolcrab_core::{Command, CommandSpec};
 use toolcrab_platform::{Pasteboard, PasteboardContent, RichText};
 
-use crate::service::{AppRule, AppRules, ClipboardService, Entry, EntryKind, matches};
+use crate::service::{AppRule, AppRules, ClipboardService, Entry, EntryKind, matches_shown};
 
 pub const LIST: &str = "clipboard.list";
 pub const GET: &str = "clipboard.get";
@@ -281,9 +281,7 @@ fn list(entries: &[Entry], kind: Option<&str>, query: &str, limit: Option<i64>) 
         .iter()
         .enumerate()
         .filter(|(_, entry)| kind.is_none_or(|kind| type_name(&entry.kind) == kind))
-        .filter(|(_, entry)| {
-            matches(entry, query) && (!entry.is_likely_secret() || query.trim().is_empty())
-        })
+        .filter(|(_, entry)| matches_shown(entry, query))
         .take(limit)
         .map(|(position, entry)| {
             let mut item = json!({
@@ -374,21 +372,24 @@ pub(crate) fn type_name(kind: &EntryKind) -> &'static str {
     }
 }
 
+/// Up to `PREVIEW_CHARS` characters of `text` on one line, with `…` when cut.
+pub(crate) fn one_line(text: &str) -> String {
+    let mut line: String = text
+        .trim()
+        .chars()
+        .take(PREVIEW_CHARS)
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    if text.trim().chars().nth(PREVIEW_CHARS).is_some() {
+        line.push('…');
+    }
+    line
+}
+
 /// One line: up to 200 characters of text (with `…` when cut), `WxH image`, or file names.
 pub(crate) fn preview(kind: &EntryKind) -> String {
     match kind {
-        EntryKind::Text { text } | EntryKind::Link { url: text } => {
-            let mut line: String = text
-                .trim()
-                .chars()
-                .take(PREVIEW_CHARS)
-                .map(|c| if c.is_whitespace() { ' ' } else { c })
-                .collect();
-            if text.trim().chars().nth(PREVIEW_CHARS).is_some() {
-                line.push('…');
-            }
-            line
-        }
+        EntryKind::Text { text } | EntryKind::Link { url: text } => one_line(text),
         EntryKind::Image {
             width: Some(width),
             height: Some(height),

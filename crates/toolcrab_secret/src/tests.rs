@@ -73,8 +73,22 @@ fn length_boundaries_7_8_64_65() {
     assert_eq!(classify(&random(7)), Verdict::No, "7 chars");
     assert!(likely(&random(8)), "8 chars");
     assert!(likely(&random(30)), "30 chars");
-    assert!(likely(&random(64)), "64 chars");
-    assert_eq!(classify(&random(65)), Verdict::No, "65 chars");
+    assert_eq!(
+        classify(&random(64)),
+        Verdict::Likely(Reason::HighEntropy),
+        "64 chars"
+    );
+    assert_eq!(
+        classify(&random(65)),
+        Verdict::Likely(Reason::RandomMix),
+        "65 chars: past zxcvbn, still a random mix"
+    );
+    assert_eq!(
+        classify(&random(160)),
+        Verdict::Likely(Reason::RandomMix),
+        "160"
+    );
+    assert_eq!(classify(&random(161)), Verdict::No, "161 chars");
 }
 
 #[test]
@@ -137,8 +151,9 @@ fn github_tokens_positive_bare_prefix_and_near_misses() {
         TokenKind::GitHub,
     );
     assert_no(&["github_pat_", "see_github_pat_docs"]);
+    assert_token(&token(&["github", "_pat_"], 20), TokenKind::GitHub);
     assert_ne!(
-        classify(&token(&["github", "_pat_"], 39)),
+        classify(&token(&["github", "_pat_"], 19)),
         Verdict::Likely(Reason::KnownToken(TokenKind::GitHub))
     );
     let with_symbol = format!("{}!", token(&["gh", "p_"], 36));
@@ -149,11 +164,14 @@ fn github_tokens_positive_bare_prefix_and_near_misses() {
 }
 
 #[test]
-fn sk_api_keys_need_a_long_mixed_tail() {
+fn sk_api_keys_need_a_tail_of_20() {
     assert_token(&token(&["sk", "-"], 48), TokenKind::ApiKey);
+    assert_token(&token(&["sk", "-"], 20), TokenKind::ApiKey);
     assert_token(&format!("sk-proj-{}", tail(40)), TokenKind::ApiKey);
     assert_token(&format!("sk-ant-api03-{}", tail(60)), TokenKind::ApiKey);
-    assert_no(&["sk-", "sk-learn", "sk-this-is-a-long-kebab-name"]);
+    assert_no(&["sk-", "sk-learn"]);
+    // Any 20 word characters count, so a long kebab name is a known false positive.
+    assert_token("sk-this-is-a-long-kebab-name", TokenKind::ApiKey);
     assert_ne!(
         classify(&token(&["sk", "-"], 19)),
         Verdict::Likely(Reason::KnownToken(TokenKind::ApiKey)),
@@ -195,10 +213,11 @@ fn slack_tokens_by_each_letter() {
         Verdict::Likely(Reason::KnownToken(TokenKind::Slack)),
         "not a Slack letter"
     );
+    assert_token("xoxb-abcdefghijklmnop", TokenKind::Slack);
     assert_ne!(
-        classify("xoxb-abcdefghijklmnop"),
+        classify("xoxb-abcdefghi"),
         Verdict::Likely(Reason::KnownToken(TokenKind::Slack)),
-        "no digit"
+        "9 after the prefix"
     );
 }
 
@@ -444,4 +463,222 @@ fn the_class_rule_at_its_boundaries() {
         "15 chars, 2 classes"
     );
     assert!(likely("q9wmzr4t7xkp3vnb"), "16 chars, 2 classes");
+}
+
+// The cases of the filter that used to drop such copies before they were stored; each one it
+// caught is now Likely.
+
+fn assert_likely(inputs: &[&str]) {
+    for input in inputs {
+        assert!(likely(input), "must be Likely: {input:?}");
+    }
+}
+
+fn assert_reason(input: &str, reason: Reason) {
+    assert_eq!(classify(input), Verdict::Likely(reason), "{input:?}");
+}
+
+#[test]
+fn old_filter_ordinary_text_is_no() {
+    assert_no(&[
+        "",
+        "   ",
+        "\n\t",
+        "a",
+        "Hello, world!",
+        "Привет, мир! 👋 Ça va?",
+        "Meeting at 10:30 in room 4B, bring the Q3-report.",
+        "fn main() { println!(\"hi\"); }",
+        "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOC\n-----END PUBLIC KEY-----",
+    ]);
+}
+
+#[test]
+fn old_filter_private_keys() {
+    for pem in [
+        "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n",
+    ] {
+        assert_reason(pem, Reason::PrivateKey);
+    }
+}
+
+#[test]
+fn old_filter_sk_tokens_alone_and_in_a_sentence() {
+    assert_token(&token(&["sk", "-"], 32), TokenKind::ApiKey);
+    assert_token(&format!("sk-proj-{}_xyz", tail(16)), TokenKind::ApiKey);
+    assert_token("sk-abcdefghijklmnopqrst", TokenKind::ApiKey);
+    assert_reason(
+        "export KEY sk-abcdefghijklmnopqrst",
+        Reason::EmbeddedToken(TokenKind::ApiKey),
+    );
+    assert_no(&[
+        "we use sk-learn for that",
+        "sk-",
+        "sk-abcdefghijklmnopqrs",
+        "the sk-tokens are rotated weekly",
+    ]);
+}
+
+#[test]
+fn old_filter_github_aws_slack_and_jwt() {
+    assert_token(&token(&["gh", "p_"], 36), TokenKind::GitHub);
+    assert_token(
+        &format!("github_pat_11{}_{}", tail(9), tail(16)),
+        TokenKind::GitHub,
+    );
+    assert_no(&["ghp_", "ghp_short", "github_pat_", "see github_pat_docs"]);
+    let aws = format!("AK{}", "IAFAKEFAKEFAKE0000");
+    assert_token(&aws, TokenKind::AwsAccessKey);
+    assert_ne!(
+        classify(&aws[..19]),
+        Verdict::Likely(Reason::KnownToken(TokenKind::AwsAccessKey))
+    );
+    assert_no(&["AKIA"]);
+    assert_token(
+        &format!("xo{}", "xb-1234567890-abcdefghij"),
+        TokenKind::Slack,
+    );
+    assert_no(&["xoxb-", "xoxb-123"]);
+    assert_token(&format!("eyJhbGci.eyJzdWIi.{}", tail(40)), TokenKind::Jwt);
+    assert_reason(
+        "Authorization: Bearer eyJhbGci.eyJzdWIi.c2lnbmF0",
+        Reason::EmbeddedToken(TokenKind::Jwt),
+    );
+    assert_no(&[
+        "eyJhbGci",
+        "eyJhbGci.eyJzdWIi",
+        "eyJhbGci.eyJzdWIi.ab",
+        "eyJ.a.b",
+        "abc.def.ghi",
+    ]);
+    assert_ne!(
+        classify("eyJhbGci..c2lnbmF0"),
+        Verdict::Likely(Reason::KnownToken(TokenKind::Jwt)),
+        "an empty part"
+    );
+}
+
+#[test]
+fn old_filter_credential_assignments() {
+    for input in [
+        "password=hunter2",
+        "PASSWORD=hunter2",
+        "Password: hunter2",
+        "password = hunter2",
+        "db_password=hunter2",
+        "GITHUB_TOKEN=abc123",
+        "token: abc",
+        "api_key=\"abc\"",
+        "API-KEY: abc",
+        "apikey=xyz",
+        "\"token\": \"abc123\",",
+        "user=bob\npassword=hunter2\nhost=db",
+        "secret: s3cr3t",
+        "pwd=x",
+    ] {
+        assert_reason(input, Reason::CredentialAssignment);
+    }
+    assert_no(&[
+        "I forgot my password again",
+        "Reset your password: click the link below",
+        "password:",
+        "password =",
+        "password=\"\"",
+        "Tokens: see the docs for details",
+        "passwordless login is enabled",
+        "the token is valid for 1 hour",
+        "mytoken=abc",
+    ]);
+}
+
+#[test]
+fn old_filter_credential_flags() {
+    for input in [
+        "mysql -u root --password hunter2",
+        "cli login --TOKEN abc123",
+        "deploy --api-key xyz --verbose",
+    ] {
+        assert_reason(input, Reason::CredentialFlag);
+    }
+    assert_reason("tool --password=hunter2", Reason::CredentialAssignment);
+    assert_no(&["mysql -u root --password", "--token", "the password flag"]);
+}
+
+#[test]
+fn old_filter_random_mix_from_20_to_160_chars() {
+    let word = |length: usize| format!("a1!{}", "x".repeat(length - 3));
+    assert_eq!(classify(&word(19)), Verdict::No, "19 chars");
+    for length in [20, 90, 160] {
+        assert_reason(&word(length), Reason::RandomMix);
+    }
+    assert_eq!(classify(&word(161)), Verdict::No, "161 chars");
+    let twenty = format!("ж1!{}", "ж".repeat(17));
+    assert_eq!(twenty.chars().count(), 20);
+    assert_reason(&twenty, Reason::RandomMix);
+    assert_eq!(classify(&format!("ж1!{}", "ж".repeat(16))), Verdict::No);
+    assert_likely(&["Xk9#mP2$vL5@nQ8&wR3!", "  Xk9#mP2$vL5@nQ8&wR3!  "]);
+    assert_no(&[
+        "abcdefghijklmnopqrstuvwxy",
+        "1234567890123456789012345",
+        "!@#$%^&*()!@#$%^&*()!@#$%",
+        "abcdefghij1234567890abcde",
+        "abcdefghij!@#$%^&*()abcde",
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+        "report-2024-11-15.final.pdf",
+    ]);
+}
+
+#[test]
+fn old_filter_exempt_shapes_stay_no() {
+    assert_no(&[
+        "https://example.com/callback?code=Xk9mP2vL5nQ8wR3&state=a1!b2",
+        "http://localhost:8080/api/v1/items?id=42&sort=desc",
+        "550e8400-e29b-41d4-a716-446655440000",
+        "550E8400-E29B-41D4-A716-446655440000",
+        "/Users/me/projects/rust2/toolcrab/Cargo.toml",
+        "~/Library/Application Support/toolcrab2/config.toml",
+        "./target/debug/build/gpui-pre-9ada2f862dd02f93",
+        "alex.sample2024@example.com",
+    ]);
+    assert_likely(&["550e8400-e29b-41d4-a716-44665544#000"]);
+}
+
+#[test]
+fn a_sentence_with_a_token_is_likely_and_an_ordinary_one_is_not() {
+    let github = token(&["gh", "p_"], 36);
+    assert_reason(
+        &format!("Here is the key: {github} thanks"),
+        Reason::EmbeddedToken(TokenKind::GitHub),
+    );
+    let aws = format!("AK{}", "IAFAKEFAKEFAKE0000");
+    assert_reason(
+        &format!("line one\nline two\n{aws}\nline four"),
+        Reason::EmbeddedToken(TokenKind::AwsAccessKey),
+    );
+    assert_reason(
+        &format!("see (\"{github}\")"),
+        Reason::EmbeddedToken(TokenKind::GitHub),
+    );
+    assert_no(&[
+        "Here is the key to the office, thanks",
+        "Please review the pull request by Friday.",
+    ]);
+}
+
+#[test]
+fn old_filter_accepted_false_positives_and_misses() {
+    assert_likely(&[
+        "foo(bar1,baz2)+qux3*quux4",
+        "use the --password flag",
+        "-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIE3x9Q\n-----END CERTIFICATE-----",
+    ]);
+    // zxcvbn's verdict on "my_variable_name_2024_final" and "gpui-pre-0.3.12-beta.4-macos"
+    // differs between runs, so they are not asserted.
+    // A Windows path is a path now, also inside text: the old filter caught it.
+    assert_no(&["C:\\Users\\me\\Projects2\\toolcrab"]);
+    // A random key without symbols was missed; zxcvbn finds it now.
+    assert_reason("aB3dE5gH7jK9mN1pQ3sT5vW7yZ9", Reason::HighEntropy);
+    assert_no(&["summer2024", "please use hunter2 as the password"]);
 }

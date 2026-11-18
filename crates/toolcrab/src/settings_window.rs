@@ -16,11 +16,12 @@ use toolcrab_core::ThemeMode;
 
 use toolcrab_audio::SortMode;
 use toolcrab_audio::service::NEVER_CONTROLLED;
-use toolcrab_clipboard::service::AppRule;
-use toolcrab_clipboard::service::apps::is_protected;
+use toolcrab_clipboard::service::{AppRule, PasswordMode};
 use toolcrab_clipboard::ui::apps_logic::{
-    CONFIRM_BUTTONS, EMPTY_RULES_TEXT, NO_APPS_TEXT, add_choices, confirm_text, confirm_title,
+    CONFIRM_BUTTONS, EMPTY_RULES_TEXT, NO_APPS_TEXT, RULE_CHOICES, add_choices, added_rule,
+    confirm_text, confirm_title, needs_confirm, rule_label,
 };
+use toolcrab_clipboard::ui::secret_logic::{PASSWORD_MODE_CHOICES, password_mode_texts};
 use toolcrab_clipboard::{ClipboardHandle, ClipboardSettings};
 use toolcrab_ui::{Lucide, icon_button, tokens};
 
@@ -254,14 +255,52 @@ fn clipboard_page(cx: &App) -> SettingPage {
             )
             .into_any_element()
     });
+    let mode = crate::clipboard_settings(cx).password_mode();
+    let mode_options = PASSWORD_MODE_CHOICES
+        .iter()
+        .map(|(mode, label, _)| {
+            (
+                SharedString::from(mode.as_config()),
+                SharedString::from(*label),
+            )
+        })
+        .collect();
+    let mode_field = SettingField::dropdown(
+        mode_options,
+        |cx| SharedString::from(crate::clipboard_settings(cx).password_mode().as_config()),
+        |value, cx| {
+            if let Some(mode) = PasswordMode::parse(&value) {
+                crate::set_password_mode(mode, cx);
+            }
+        },
+    );
+    let mut passwords = SettingGroup::new().title("Passwords").item(
+        SettingItem::new("When a password is copied", mode_field)
+            .description(password_mode_texts(mode).1),
+    );
+    if mode != PasswordMode::Off {
+        let signal_field = SettingField::switch(
+            |cx| crate::clipboard_settings(cx).password_signal,
+            crate::set_password_signal,
+        );
+        passwords = passwords.item(
+            SettingItem::new("Show a signal when a password is detected", signal_field)
+                .description(
+                    "A short notice on the closed island, never the text. While saved \
+                     passwords are left, the attention indicator shows them too.",
+                ),
+        );
+    }
     SettingPage::new("Clipboard")
+        .group(passwords)
         .group(
             SettingGroup::new().item(
-                SettingItem::new("Never save from", SettingField::render(|_, _, cx| never_list(cx)))
+                SettingItem::new("App rules", SettingField::render(|_, _, cx| rules_list(cx)))
                     .layout(gpui::Axis::Vertical)
                     .description(
-                        "Nothing you copy in these apps is kept. Copies marked as secret, such \
-                         as passwords, are never kept from any app.",
+                        "Never save: nothing you copy in the app is kept. Delete passwords: what \
+                         looks like a password is not kept, even when the setting above saves \
+                         passwords. Remove a row to save everything again.",
                     ),
             ),
         )
@@ -286,15 +325,17 @@ fn clipboard_page(cx: &App) -> SettingPage {
     )
 }
 
-/// The apps never saved from (icon, name, bundle id, a remove button) and "Add app…".
-fn never_list(cx: &App) -> impl IntoElement + use<> {
+/// The apps with a rule (icon, name, bundle id, the rule's select, a remove button) and
+/// "Add app…".
+fn rules_list(cx: &App) -> impl IntoElement + use<> {
     let model = cx.global::<ClipboardUi>().0.clone();
     let handle = model.read(cx).handle().clone();
     let rules = handle.app_rules();
     let muted = cx.theme().muted_foreground;
     let rows: Vec<_> = rules
-        .keys()
-        .map(|app| {
+        .iter()
+        .map(|(app, rule)| {
+            let rule = *rule;
             let look = model.read(cx).app_look(app);
             let icon = match look.icon {
                 Some(icon) => img(icon)
@@ -309,6 +350,24 @@ fn never_list(cx: &App) -> impl IntoElement + use<> {
             };
             let remove = handle.clone();
             let removed = app.clone();
+            let choose = handle.clone();
+            let (chosen_app, chosen_name) = (app.clone(), look.name.to_string());
+            let select = Button::new(SharedString::from(format!("rule-select-{app}")))
+                .label(rule_label(rule))
+                .small()
+                .dropdown_menu(move |menu, _, _| {
+                    RULE_CHOICES.iter().fold(menu, |menu, (choice, label)| {
+                        let (handle, app, name, choice) = (
+                            choose.clone(),
+                            chosen_app.clone(),
+                            chosen_name.clone(),
+                            *choice,
+                        );
+                        menu.item(PopupMenuItem::new(*label).checked(choice == rule).on_click(
+                            move |_, window, cx| set_rule(&handle, &app, &name, choice, window, cx),
+                        ))
+                    })
+                });
             h_flex()
                 .gap_2()
                 .items_center()
@@ -326,6 +385,7 @@ fn never_list(cx: &App) -> impl IntoElement + use<> {
                                 .child(app.clone()),
                         ),
                 )
+                .child(select)
                 .child(
                     icon_button(
                         SharedString::from(format!("never-remove-{app}")),
@@ -353,8 +413,9 @@ fn never_list(cx: &App) -> impl IntoElement + use<> {
             choices.into_iter().fold(menu, |menu, (app, name)| {
                 let handle = add.clone();
                 menu.item(
-                    PopupMenuItem::new(name.clone())
-                        .on_click(move |_, window, cx| add_rule(&handle, &app, &name, window, cx)),
+                    PopupMenuItem::new(name.clone()).on_click(move |_, window, cx| {
+                        set_rule(&handle, &app, &name, added_rule(&app), window, cx)
+                    }),
                 )
             })
         });
@@ -368,10 +429,17 @@ fn never_list(cx: &App) -> impl IntoElement + use<> {
         .child(h_flex().child(add_button))
 }
 
-/// Never saves from `app`; a protected app is confirmed first.
-fn add_rule(handle: &ClipboardHandle, app: &str, name: &str, window: &mut Window, cx: &mut App) {
-    if !is_protected(app) {
-        handle.set_app_rule(app, Some(AppRule::Never));
+/// Gives `app` the rule `rule`; "Never save" for a protected app is confirmed first.
+fn set_rule(
+    handle: &ClipboardHandle,
+    app: &str,
+    name: &str,
+    rule: AppRule,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !needs_confirm(app, rule) {
+        handle.set_app_rule(app, Some(rule));
         return;
     }
     let answers = [CONFIRM_BUTTONS[1], CONFIRM_BUTTONS[0]];

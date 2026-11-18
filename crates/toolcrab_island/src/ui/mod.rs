@@ -1340,6 +1340,7 @@ fn glyph_icon(glyph: Glyph) -> Option<Lucide> {
         Glyph::Headphones => Some(Lucide::Headphones),
         Glyph::Bluetooth => Some(Lucide::Bluetooth),
         Glyph::Display => Some(Lucide::Monitor),
+        Glyph::Lock => Some(Lucide::Lock),
         Glyph::Swatch(_) => None,
     }
 }

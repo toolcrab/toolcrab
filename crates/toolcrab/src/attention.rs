@@ -1,6 +1,6 @@
 //! Things that want the user's attention, from several features: a pure model (`Attention`:
 //! items by source, replaced as a whole), the producers (Homebrew updates or a failed check,
-//! a missing Accessibility permission), and the small warning button with a count that lists
+//! clipboard copies that look like passwords, a missing Accessibility permission), and the small warning button with a count that lists
 //! them in a menu (in the popover's header row and the island's quick strip). Unlike the
 //! island's `notice` channel, these stay until their cause is gone and lead somewhere.
 
@@ -17,6 +17,7 @@ use crate::settings_window::SettingsPage;
 
 pub const HOMEBREW: &str = toolcrab_homebrew::ID;
 pub const ACCESSIBILITY: &str = "accessibility";
+pub const CLIPBOARD: &str = "clipboard";
 /// The id of the island's quick-strip item.
 pub const QUICK_ID: &str = "attention";
 /// The popover's header row while there are items.
@@ -111,6 +112,23 @@ pub fn homebrew_items(
     }
 }
 
+/// The clipboard's item while `likely` entries are marked as likely passwords and `signal`
+/// (`SecretSettings::signals_attention`): a count, never their text.
+pub fn clipboard_items(likely: usize, signal: bool) -> Vec<Item> {
+    let text = match likely {
+        _ if !signal => return Vec::new(),
+        0 => return Vec::new(),
+        1 => "1 copy looks like a password".to_string(),
+        count => format!("{count} copies look like passwords"),
+    };
+    vec![Item {
+        source: CLIPBOARD,
+        severity: Severity::Warning,
+        text,
+        target: Target::Tool(CLIPBOARD),
+    }]
+}
+
 /// The Accessibility item: while it is not granted and a feature that needs it is on.
 pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
     if granted || !needed {
@@ -144,6 +162,18 @@ pub fn current(cx: &App) -> Attention {
             crate::homebrew::upgradable(cx),
             failed,
             crate::homebrew::homebrew_settings(cx).attention,
+        ),
+    );
+    let likely = cx
+        .try_global::<crate::ClipboardUi>()
+        .map_or(0, |ui| ui.0.read(cx).likely_count());
+    attention.set(
+        CLIPBOARD,
+        clipboard_items(
+            likely,
+            crate::clipboard_settings(cx)
+                .secret_settings()
+                .signals_attention(),
         ),
     );
     attention.set(
@@ -392,6 +422,40 @@ mod tests {
             (items[0].severity, items[0].target),
             (Severity::Warning, Target::RequestAccessibility)
         );
+    }
+
+    #[test]
+    fn the_clipboard_counts_likely_passwords_while_the_signal_is_on() {
+        assert!(clipboard_items(0, true).is_empty(), "none left");
+        assert!(clipboard_items(3, false).is_empty(), "signal off");
+        assert!(clipboard_items(0, false).is_empty());
+        let one = clipboard_items(1, true);
+        assert_eq!(one.len(), 1);
+        assert_eq!(
+            (one[0].source, one[0].severity, one[0].target),
+            (CLIPBOARD, Severity::Warning, Target::Tool(CLIPBOARD))
+        );
+        assert_eq!(one[0].text, "1 copy looks like a password");
+        assert_eq!(
+            clipboard_items(2, true)[0].text,
+            "2 copies look like passwords"
+        );
+        assert_eq!(
+            CLIPBOARD,
+            crate::popover::CLIPBOARD_SECTION,
+            "opens the clipboard tool"
+        );
+    }
+
+    #[test]
+    fn the_clipboard_item_sits_beside_homebrew_and_clears_alone() {
+        let mut attention = Attention::default();
+        attention.set(HOMEBREW, homebrew_items(Some(2), false, true));
+        attention.set(CLIPBOARD, clipboard_items(1, true));
+        assert_eq!(attention.count(), 2, "both reasons at once");
+        attention.set(CLIPBOARD, clipboard_items(0, true));
+        assert_eq!(attention.count(), 1);
+        assert_eq!(attention.items()[0].source, HOMEBREW);
     }
 
     #[test]
