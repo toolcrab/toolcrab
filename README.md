@@ -15,7 +15,8 @@ build, and the app is not notarised.
 
 - **Clipboard history**: text, links, images and files, newest first, with search and pinned
   entries. Choosing an entry can paste it into the active app. Copies that look like a secret
-  (an API token, a private key) are not stored.
+  (an API token, a private key) are not stored; a text that looks like a password is marked,
+  hidden from the CLI and MCP, and deleted after 5 minutes unless you keep it or pin it.
 - **Audio mixer**: the apps that use audio, each with its own volume (0 to 200 %), mute and
   left/right balance, and a live level per app. A row's balance button shows on hover (and
   stays lit while the balance is off centre); it opens a slider under the row.
@@ -122,9 +123,12 @@ processes = false
 [clipboard]
 hotkey = "ctrl+opt+cmd+v"      # opens the popover on the clipboard tab; "" for none
 paste_on_select = true
+detect_passwords = true        # mark text copies that look like a password or token
+password_auto_delete = true    # delete a marked copy 5 minutes after it was copied
 
-[clipboard.apps]               # apps whose copies are never saved, by bundle id
-"com.example.PasswordApp" = "never"
+[clipboard.apps]               # per-app rules for text copies, by bundle id
+"com.example.PasswordApp" = "never"      # never save text copied there
+"com.example.Browser" = "passwords"      # save it, except what looks like a password
 
 [popover]
 quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
@@ -168,7 +172,8 @@ With the app running, `toolcrab --help` (or
 
 ```sh
 toolcrab clipboard list --limit 5   # the five newest clipboard entries
-toolcrab clipboard app-rule com.apple.Notes never   # stop saving copies made in Notes
+toolcrab clipboard app-rule com.apple.Notes never   # stop saving text copied in Notes
+toolcrab clipboard get <id> --reveal  # show a likely password (masked in list and get)
 toolcrab audio set Music 50         # play Music at half its volume
 toolcrab timer start 10m Tea        # a ten-minute timer named "Tea"
 toolcrab awake on                   # keep the Mac awake
@@ -212,6 +217,7 @@ only from the app's buttons.
 | `toolcrab_homebrew` | Homebrew packages, upgrades and updates |
 | `toolcrab_timer` | Timers |
 | `toolcrab_island` | The island window and its pure state machine |
+| `toolcrab_secret` | The "likely password" check of copied text |
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together.
 

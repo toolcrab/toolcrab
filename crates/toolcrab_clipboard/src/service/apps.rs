@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 pub enum AppRule {
     /// Nothing copied in the app is saved.
     Never,
+    /// A copy that looks like a password is not saved (it can still be undone for a while);
+    /// other copies are.
+    Passwords,
 }
 
 impl AppRule {
@@ -15,6 +18,7 @@ impl AppRule {
     pub fn parse(word: &str) -> Option<Self> {
         match word {
             "never" => Some(Self::Never),
+            "passwords" => Some(Self::Passwords),
             _ => None,
         }
     }
@@ -23,6 +27,7 @@ impl AppRule {
     pub fn as_config(self) -> &'static str {
         match self {
             Self::Never => "never",
+            Self::Passwords => "passwords",
         }
     }
 }
@@ -41,6 +46,11 @@ pub fn rules_from_config(apps: &BTreeMap<String, String>) -> AppRules {
 /// Whether a copy made in `source_app` is saved; a copy from an unknown app always is.
 pub fn saves_from(rules: &AppRules, source_app: Option<&str>) -> bool {
     source_app.is_none_or(|app| rules.get(app) != Some(&AppRule::Never))
+}
+
+/// Whether a likely password copied in `source_app` is held back instead of saved.
+pub fn holds_passwords(rules: &AppRules, source_app: Option<&str>) -> bool {
+    source_app.is_some_and(|app| rules.get(app) == Some(&AppRule::Passwords))
 }
 
 /// Browsers, terminals and editors: most of what people copy comes from them, so "never save"
@@ -123,17 +133,18 @@ mod tests {
 
     #[test]
     fn every_rule_round_trips_through_its_word_and_unknown_words_are_none() {
-        assert_eq!(
-            AppRule::parse(AppRule::Never.as_config()),
-            Some(AppRule::Never)
-        );
+        for rule in [AppRule::Never, AppRule::Passwords] {
+            assert_eq!(AppRule::parse(rule.as_config()), Some(rule));
+        }
         for unknown in [
             "",
             "Never",
             "NEVER",
             " never",
             "save",
-            "passwords",
+            "Passwords",
+            "password",
+            "passwords ",
             "always",
         ] {
             assert_eq!(AppRule::parse(unknown), None, "{unknown:?}");
@@ -148,11 +159,13 @@ mod tests {
             ("com.b", "passwords"),
             ("com.c", "Never"),
             ("com.d", "never"),
+            ("com.e", "later"),
         ]));
         assert_eq!(
             rules.into_iter().collect::<Vec<_>>(),
             [
                 ("com.a".to_string(), AppRule::Never),
+                ("com.b".to_string(), AppRule::Passwords),
                 ("com.d".to_string(), AppRule::Never)
             ]
         );
@@ -173,6 +186,20 @@ mod tests {
             "rule keys are exact"
         );
         assert!(saves_from(&AppRules::new(), Some("com.banned")));
+    }
+
+    #[test]
+    fn a_passwords_app_is_saved_but_holds_its_passwords() {
+        let rules = rules_from_config(&config(&[
+            ("com.vault", "passwords"),
+            ("com.banned", "never"),
+        ]));
+        assert!(saves_from(&rules, Some("com.vault")));
+        assert!(holds_passwords(&rules, Some("com.vault")));
+        assert!(!holds_passwords(&rules, Some("com.banned")));
+        assert!(!holds_passwords(&rules, Some("com.other")));
+        assert!(!holds_passwords(&rules, Some("com.VAULT")));
+        assert!(!holds_passwords(&rules, None));
     }
 
     #[test]

@@ -1,0 +1,9 @@
+[package]
+name = "toolcrab_secret"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zxcvbn.workspace = true

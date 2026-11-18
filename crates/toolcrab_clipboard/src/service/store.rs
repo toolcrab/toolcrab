@@ -12,8 +12,8 @@ use toolcrab_core::write_atomically;
 use super::history::Entry;
 
 /// Format version of `history.json`. A file with another version is treated as broken.
-/// Entries gained the optional `rich` field without a version change: older files load
-/// (no formatting), and serde ignores the field in an older app.
+/// Entries gained the optional `rich` and `secret` fields without a version change: older
+/// files load (no formatting, no mark), and serde ignores the fields in an older app.
 const VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
@@ -250,9 +250,10 @@ mod tests {
         store.save(&entries).unwrap();
         let saved = String::from_utf8(fs::read(store.history_path()).unwrap()).unwrap();
         assert!(
-            !saved.contains("rich"),
-            "a plain entry writes no rich key: {saved}"
+            !saved.contains("rich") && !saved.contains("secret"),
+            "a plain entry writes no rich or secret key: {saved}"
         );
+        assert_eq!(entries[0].secret, None);
     }
 
     #[test]

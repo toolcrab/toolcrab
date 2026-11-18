@@ -1,6 +1,8 @@
 //! The clipboard's commands. `list` and `get` read a snapshot of the history; `copy` writes
 //! the pasteboard; `pin`, `unpin`, `delete` and `clear` change the history and save it;
-//! `apps` and `app_rule` read and change the per-app rules (the app saves them). They
+//! `apps` and `app_rule` read and change the per-app rules (the app saves them). The text of
+//! an entry marked as a likely password is masked in `list` and `get`, unless `get` names it
+//! by id with `reveal`; `copy` always writes the real text. They
 //! run on the main thread; the only disk work is the small history save and, for `copy`,
 //! reading an image's PNG or a text's formatting files (each at most 1 MiB).
 
@@ -25,6 +27,9 @@ pub const APP_RULE: &str = "clipboard.app_rule";
 
 /// The `rule` word of `app_rule` that removes an app's rule.
 const SAVE: &str = "save";
+
+/// Stands for the text of a likely password; its length says nothing about the real one.
+pub(crate) const MASK: &str = "••••••••";
 
 /// Characters of text shown in a `list` preview.
 pub(crate) const PREVIEW_CHARS: usize = 200;
@@ -78,10 +83,20 @@ pub fn specs() -> Vec<CommandSpec> {
                 },
             }),
         },
-        entry_spec(
-            GET,
-            "Get one entry's content: text, image file path or file paths.",
-        ),
+        CommandSpec {
+            name: GET.into(),
+            description: "Get one entry's content: text, image file path or file paths. A likely \
+                          password is masked unless named by id with --reveal."
+                .into(),
+            params: {
+                let mut params = entry_params();
+                params["properties"]["reveal"] = json!({
+                    "type": "boolean",
+                    "description": "Show the text of a likely password (the entry must be given by id).",
+                });
+                params
+            },
+        },
         CommandSpec {
             name: COPY.into(),
             description: "Put an entry back on the clipboard, with its formatting (with --plain: \
@@ -114,12 +129,15 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: APPS.into(),
-            description: "List the apps whose copies are never saved.".into(),
+            description: "List the per-app rules: apps whose copies are never saved (never) or \
+                          whose likely passwords are not saved (passwords)."
+                .into(),
             params: json!({ "type": "object", "properties": {} }),
         },
         CommandSpec {
             name: APP_RULE.into(),
-            description: "Never save copies made in an app (never), or save them again (save)."
+            description: "Never save text copied in an app (never), skip only what looks like a \
+                          password (passwords), or save everything again (save)."
                 .into(),
             params: json!({
                 "type": "object",
@@ -130,8 +148,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     },
                     "rule": {
                         "type": "string",
-                        "enum": [AppRule::Never.as_config(), SAVE],
-                        "description": "never: skip its copies; save: save them as usual.",
+                        "enum": [AppRule::Never.as_config(), AppRule::Passwords.as_config(), SAVE],
+                        "description": "never: skip its text copies; passwords: skip its likely \
+                                        passwords; save: save them as usual.",
                     },
                 },
                 "required": ["app", "rule"],
@@ -227,6 +246,7 @@ fn read(
             entries,
             image_path,
             command.args["entry"].as_str().unwrap_or_default(),
+            command.args["reveal"].as_bool().unwrap_or(false),
         ),
         other => bail!("unknown command `{other}`"),
     }
@@ -254,35 +274,64 @@ fn content_of(entry: &Entry, image_path: &dyn Fn(&str) -> PathBuf) -> Result<Pas
 }
 
 /// `index` is the 1-based position in the whole history, so it stays valid for `get` after a
-/// filtered list.
+/// filtered list. A likely password matches only a blank query, so a query cannot probe it.
 fn list(entries: &[Entry], kind: Option<&str>, query: &str, limit: Option<i64>) -> Value {
     let limit = limit.map_or(usize::MAX, |limit| limit.max(0) as usize);
     let items: Vec<Value> = entries
         .iter()
         .enumerate()
         .filter(|(_, entry)| kind.is_none_or(|kind| type_name(&entry.kind) == kind))
-        .filter(|(_, entry)| matches(entry, query))
+        .filter(|(_, entry)| {
+            matches(entry, query) && (!entry.is_likely_secret() || query.trim().is_empty())
+        })
         .take(limit)
         .map(|(position, entry)| {
-            json!({
+            let mut item = json!({
                 "index": position + 1,
                 "id": entry.id,
                 "type": type_name(&entry.kind),
                 "created_at": entry.created_at,
                 "pinned": entry.pinned,
-                "source_app": entry.source_app,
-                "preview": preview(&entry.kind),
-            })
+                "source_app": entry.app(),
+                "preview": if entry.is_likely_secret() { MASK.to_string() } else { preview(&entry.kind) },
+            });
+            with_secret(&mut item, entry);
+            item
         })
         .collect();
     Value::Array(items)
 }
 
-fn get(entries: &[Entry], image_path: &dyn Fn(&str) -> PathBuf, wanted: &str) -> Result<Value> {
+/// Adds `"secret": "likely" | "kept"` to an entry's output when it has a mark.
+fn with_secret(item: &mut Value, entry: &Entry) {
+    if let Some(mark) = entry.secret {
+        item["secret"] = json!(mark.as_str());
+    }
+}
+
+/// `reveal` shows a likely password's text, only for an entry named by id: an index can point
+/// at another entry once the history changed.
+fn get(
+    entries: &[Entry],
+    image_path: &dyn Fn(&str) -> PathBuf,
+    wanted: &str,
+    reveal: bool,
+) -> Result<Value> {
     let entry = find(entries, wanted)?;
-    Ok(match &entry.kind {
-        EntryKind::Text { text } => json!({ "type": "text", "text": text }),
-        EntryKind::Link { url } => json!({ "type": "link", "text": url }),
+    if entry.is_likely_secret() && reveal && entry.id != wanted {
+        bail!("--reveal needs the entry's id, not its index");
+    }
+    let masked = entry.is_likely_secret() && !reveal;
+    let text = |text: &str| {
+        if masked {
+            MASK.to_string()
+        } else {
+            text.to_string()
+        }
+    };
+    let mut item = match &entry.kind {
+        EntryKind::Text { text: body } => json!({ "type": "text", "text": text(body) }),
+        EntryKind::Link { url } => json!({ "type": "link", "text": text(url) }),
         EntryKind::Image {
             file,
             width,
@@ -295,7 +344,9 @@ fn get(entries: &[Entry], image_path: &dyn Fn(&str) -> PathBuf, wanted: &str) ->
             "height": height,
         }),
         EntryKind::Files { paths } => json!({ "type": "files", "paths": paths }),
-    })
+    };
+    with_secret(&mut item, entry);
+    Ok(item)
 }
 
 /// An entry by 1-based index (all digits) or by id (anything else).
@@ -369,6 +420,7 @@ mod tests {
             pinned: false,
             source_app: None,
             rich: None,
+            secret: None,
         }
     }
 
@@ -797,11 +849,12 @@ mod tests {
         let check = |args: Value| toolcrab_core::validate_args(&spec, &args);
         assert!(check(json!({ "app": "com.a", "rule": "never" })).is_ok());
         assert!(check(json!({ "app": "com.a", "rule": "save" })).is_ok());
+        assert!(check(json!({ "app": "com.a", "rule": "passwords" })).is_ok());
         for bad in [
             json!({ "app": "com.a" }),
             json!({ "rule": "never" }),
             json!({ "app": "com.a", "rule": "Never" }),
-            json!({ "app": "com.a", "rule": "passwords" }),
+            json!({ "app": "com.a", "rule": "Passwords" }),
             json!({ "app": 1, "rule": "never" }),
         ] {
             assert!(check(bad.clone()).is_err(), "{bad}");
@@ -815,6 +868,145 @@ mod tests {
         assert_eq!(
             toolcrab_core::validate_args(list_spec, &json!({ "query": 5 })),
             Err("`query` must be a string".into())
+        );
+    }
+
+    fn secret(id: &str, body: &str, mark: crate::service::SecretMark) -> Entry {
+        Entry {
+            secret: Some(mark),
+            ..text(id, body)
+        }
+    }
+
+    /// A likely password, a kept one and a plain text.
+    fn with_secrets() -> Vec<Entry> {
+        use crate::service::SecretMark::{Kept, Likely};
+        vec![
+            secret("pw", "Xk9mP2vL5qWzR7tB", Likely),
+            secret("kept", "Kq8mR2vL5qWz", Kept),
+            text("plain", "plain words"),
+            Entry {
+                kind: EntryKind::Link {
+                    url: "https://example.com/Xk9mP2".into(),
+                },
+                ..secret("link", "", Likely)
+            },
+        ]
+    }
+
+    #[test]
+    fn list_masks_a_likely_password_with_a_fixed_mask_and_names_the_mark() {
+        let result = run(&with_secrets(), LIST, json!({})).unwrap();
+        assert_eq!(result[0]["preview"], MASK);
+        assert_eq!(result[0]["secret"], "likely");
+        assert_eq!(result[1]["preview"], "Kq8mR2vL5qWz");
+        assert_eq!(result[1]["secret"], "kept");
+        assert_eq!(result[2]["preview"], "plain words");
+        assert!(result[2].get("secret").is_none(), "absent without a mark");
+        assert_eq!(result[3]["preview"], MASK);
+        let short = run(
+            &[secret("s", "Xk9#mP2$", crate::service::SecretMark::Likely)],
+            LIST,
+            json!({}),
+        )
+        .unwrap();
+        assert_eq!(short[0]["preview"], MASK, "the same mask for any length");
+        assert_eq!(MASK.chars().count(), 8);
+        assert!(!result.to_string().contains("Xk9mP2vL5qWzR7tB"), "{result}");
+    }
+
+    #[test]
+    fn a_query_never_finds_a_likely_password_by_its_text() {
+        let entries = with_secrets();
+        for query in ["Xk9", "xk9mp2vl5qwzr7tb", "example"] {
+            assert_eq!(
+                run(&entries, LIST, json!({ "query": query })).unwrap(),
+                json!([]),
+                "{query}"
+            );
+        }
+        assert_eq!(
+            indexes(&run(&entries, LIST, json!({ "query": "Kq8" })).unwrap()),
+            [(2, "kept".into())]
+        );
+        assert_eq!(
+            run(&entries, LIST, json!({ "query": " " }))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn get_masks_a_likely_password_unless_its_id_comes_with_reveal() {
+        let entries = with_secrets();
+        let masked = json!({ "type": "text", "text": MASK, "secret": "likely" });
+        assert_eq!(run(&entries, GET, json!({ "entry": "1" })).unwrap(), masked);
+        assert_eq!(
+            run(&entries, GET, json!({ "entry": "pw" })).unwrap(),
+            masked
+        );
+        assert_eq!(
+            run(&entries, GET, json!({ "entry": "pw", "reveal": false })).unwrap(),
+            masked
+        );
+        assert_eq!(
+            run(&entries, GET, json!({ "entry": "pw", "reveal": true })).unwrap(),
+            json!({ "type": "text", "text": "Xk9mP2vL5qWzR7tB", "secret": "likely" })
+        );
+        let error = run(&entries, GET, json!({ "entry": "1", "reveal": true })).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "--reveal needs the entry's id, not its index"
+        );
+        assert_eq!(
+            run(&entries, GET, json!({ "entry": "4" })).unwrap(),
+            json!({ "type": "link", "text": MASK, "secret": "likely" })
+        );
+        assert_eq!(
+            run(&entries, GET, json!({ "entry": "2" })).unwrap(),
+            json!({ "type": "text", "text": "Kq8mR2vL5qWz", "secret": "kept" })
+        );
+        assert_eq!(
+            run(&entries, GET, json!({ "entry": "3", "reveal": true })).unwrap(),
+            json!({ "type": "text", "text": "plain words" }),
+            "reveal on a plain entry changes nothing"
+        );
+        let spec = spec(GET);
+        assert!(
+            toolcrab_core::validate_args(&spec, &json!({ "entry": "pw", "reveal": true })).is_ok()
+        );
+        assert!(
+            toolcrab_core::validate_args(&spec, &json!({ "entry": "pw", "reveal": "yes" }))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn list_shows_no_app_for_images_and_files() {
+        let mut image = image("i", None);
+        image.source_app = Some("com.tinyspeck.slackmacgap".into());
+        let mut note = text("t", "x");
+        note.source_app = Some("com.apple.Notes".into());
+        let result = run(&[image, note], LIST, json!({})).unwrap();
+        assert_eq!(result[0]["source_app"], Value::Null);
+        assert_eq!(result[1]["source_app"], "com.apple.Notes");
+    }
+
+    #[test]
+    fn app_rule_takes_passwords() {
+        assert_eq!(
+            app_rule(&json!({ "app": "com.vault", "rule": "passwords" })).unwrap(),
+            ("com.vault".to_string(), Some(AppRule::Passwords))
+        );
+        let rules: AppRules = [("com.vault".to_string(), AppRule::Passwords)]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            apps(&rules),
+            json!([{ "app": "com.vault", "rule": "passwords" }])
         );
     }
 }

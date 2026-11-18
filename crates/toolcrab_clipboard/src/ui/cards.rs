@@ -33,7 +33,7 @@ use super::selection::{self, Selection};
 use super::{
     Choice, ClipboardModel, CopyNth, CopySelected, CopySelectedPlain, DeleteSelected, Dismiss,
     Dispatch, SelectNext, SelectPrevious, TogglePinSelected, app_badge, banner_bar, choose,
-    command, ids, never_save_button, pin_tooltip, unix_now,
+    command, entry_look, ids, never_save_button, pin_tooltip, unix_now,
 };
 use crate::service::formatting::{Span, Style, spans_from_html};
 use crate::service::{Entry, EntryKind, matches};
@@ -879,10 +879,7 @@ impl ClipboardCards {
             cx,
         );
         // The app sits over the preview's corner, like the files' "+N": the card keeps its size.
-        let app = entry
-            .source_app
-            .as_deref()
-            .map(|app| self.model.read(cx).app_look(app));
+        let app = entry_look(&self.model, entry, cx);
         let app_chip = app_badge(
             app,
             12.0,

@@ -39,6 +39,7 @@ flowchart TD
         timer[toolcrab_timer]
         island[toolcrab_island]
     end
+    secret[toolcrab_secret]
     ipc[toolcrab_ipc]
     core[toolcrab_core]
     platform[toolcrab_platform]
@@ -54,9 +55,11 @@ flowchart TD
     clipboard & audio & awake & color & monitor & processes & homebrew & timer & island --> ui
     clipboard & audio & color & monitor & processes & homebrew & timer & island --> platform
     processes --> monitor
+    clipboard --> secret
 ```
 
-`toolcrab_core`, `toolcrab_platform` and `toolcrab_ui` depend on no other Toolcrab crate.
+`toolcrab_core`, `toolcrab_platform`, `toolcrab_ui` and `toolcrab_secret` depend on no other
+Toolcrab crate.
 `toolcrab_awake` does not use `toolcrab_platform`: it runs `/usr/bin/caffeinate` as a child
 process. `toolcrab_processes` uses `toolcrab_monitor` only for its byte formatting.
 `toolcrab_homebrew` uses `toolcrab_platform` only to open a URL or Terminal and to send
@@ -80,6 +83,7 @@ SIGTERM to the `brew` child it started.
 | `toolcrab_homebrew` | Installed and outdated Homebrew packages; upgrade one, upgrade all, update, one at a time, with a log |
 | `toolcrab_timer` | Countdown timers on wall-clock time |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
+| `toolcrab_secret` | "Likely password" check of a copied text: token shapes, PEM keys, zxcvbn; pure, no UI or OS |
 
 ## 4. The feature contract
 

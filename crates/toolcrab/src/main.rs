@@ -266,6 +266,7 @@ fn start_features(cx: &mut App) {
     cx.set_global(AwakeUi(awake));
     let clipboard_config = clipboard_settings(cx);
     clipboard.set_app_rules(clipboard_config.app_rules());
+    clipboard.set_secret_settings(clipboard_config.secret_settings());
     watch_app_rules(&clipboard, cx);
     // Created before the first sync so the models also hear about the initial load.
     let model = ClipboardModel::new(clipboard, cx);

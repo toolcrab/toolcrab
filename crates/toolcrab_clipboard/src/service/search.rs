@@ -46,6 +46,7 @@ mod tests {
             pinned: false,
             source_app: Some("com.apple.Notes".into()),
             rich: None,
+            secret: None,
         }
     }
 

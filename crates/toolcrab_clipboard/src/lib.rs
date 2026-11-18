@@ -18,7 +18,7 @@ use serde_json::Value;
 use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::Pasteboard;
 
-use service::{AppRule, AppRules, ClipboardService, Entry, Shared};
+use service::{AppRule, AppRules, ClipboardService, Entry, SecretSettings, Shared};
 
 pub use commands::{APP_RULE, APPS, CLEAR, COPY, DELETE, PIN, UNPIN};
 
@@ -32,8 +32,12 @@ pub struct ClipboardSettings {
     /// After an entry is chosen in the popover, paste it into the active app (needs the
     /// Accessibility permission; without it the entry is only copied).
     pub paste_on_select: bool,
-    /// `[clipboard.apps]`: bundle id → rule word (`"never"`). A word this version does not
-    /// know is kept here and ignored (see `app_rules`).
+    /// Mark text copies that look like a password or token (`SecretSettings::detect`).
+    pub detect_passwords: bool,
+    /// Delete a likely password a few minutes after its copy (`SecretSettings::auto_delete`).
+    pub password_auto_delete: bool,
+    /// `[clipboard.apps]`: bundle id → rule word (`"never"`, `"passwords"`). A word this
+    /// version does not know is kept here and ignored (see `app_rules`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub apps: BTreeMap<String, String>,
 }
@@ -43,6 +47,8 @@ impl Default for ClipboardSettings {
         Self {
             hotkey: "ctrl+opt+cmd+v".into(),
             paste_on_select: true,
+            detect_passwords: true,
+            password_auto_delete: true,
             apps: BTreeMap::new(),
         }
     }
@@ -52,6 +58,13 @@ impl ClipboardSettings {
     /// The rules this version knows.
     pub fn app_rules(&self) -> AppRules {
         service::apps::rules_from_config(&self.apps)
+    }
+
+    pub fn secret_settings(&self) -> SecretSettings {
+        SecretSettings {
+            detect: self.detect_passwords,
+            auto_delete: self.password_auto_delete,
+        }
     }
 }
 
@@ -157,6 +170,22 @@ impl ClipboardHandle {
     /// Ends the undo window of the last `never_save`, deleting its files.
     pub fn finish_never_save(&self) {
         self.shared.finish_never_save();
+    }
+
+    /// Applies `[clipboard] detect_passwords` and `password_auto_delete`.
+    pub fn set_secret_settings(&self, settings: SecretSettings) {
+        self.shared.set_secret_settings(settings);
+    }
+
+    /// "Keep" on a likely password: see `Shared::keep_secret`.
+    pub fn keep_secret(&self, id: &str) -> Result<bool> {
+        self.shared.keep_secret(id)
+    }
+
+    /// The app whose likely password is held back and can still be brought back with
+    /// `undo_never_save` (for `service::PASSWORD_UNDO_WINDOW`).
+    pub fn held_password_app(&self) -> Option<String> {
+        self.shared.held_password_app()
     }
 }
 
@@ -1264,6 +1293,8 @@ mod tests {
             ClipboardSettings {
                 hotkey: "ctrl+opt+cmd+v".into(),
                 paste_on_select: true,
+                detect_passwords: true,
+                password_auto_delete: true,
                 apps: BTreeMap::new(),
             }
         );
@@ -1391,7 +1422,7 @@ mod tests {
 
     #[test]
     fn unknown_rule_words_are_ignored_and_odd_ids_are_kept() {
-        let text = "[clipboard.apps]\n\"com.a\" = \"passwords\"\n\"com.b\" = \"Never\"\n\
+        let text = "[clipboard.apps]\n\"com.a\" = \"later\"\n\"com.b\" = \"Never\"\n\
                     \"com.c\" = \"never\"\n\"a b/c\\\\d.ü€\" = \"never\"\n\"\" = \"never\"\n";
         assert_eq!(
             rules_of(text).unwrap(),
@@ -1400,10 +1431,7 @@ mod tests {
         let section = settings_from(text)
             .section::<ClipboardSettings>("clipboard")
             .unwrap();
-        assert_eq!(
-            section.apps["com.a"], "passwords",
-            "kept for a newer version"
-        );
+        assert_eq!(section.apps["com.a"], "later", "kept for a newer version");
         assert!(section.paste_on_select, "other keys keep their defaults");
     }
 
@@ -1425,7 +1453,7 @@ mod tests {
         let path = tmp.join("config.toml");
         std::fs::write(
             &path,
-            "[clipboard]\nhotkey = \"cmd+shift+v\"\nfuture = 1\n[clipboard.apps]\n\"com.new\" = \"passwords\"\n",
+            "[clipboard]\nhotkey = \"cmd+shift+v\"\nfuture = 1\n[clipboard.apps]\n\"com.new\" = \"later\"\n",
         )
         .unwrap();
         let mut settings = toolcrab_core::Settings::load(&path).unwrap();
@@ -1439,10 +1467,7 @@ mod tests {
             [never("com.a"), never("com.b.\"quoted\" id")]
         );
         assert_eq!(section.hotkey, "cmd+shift+v");
-        assert_eq!(
-            section.apps["com.new"], "passwords",
-            "an unknown word survives"
-        );
+        assert_eq!(section.apps["com.new"], "later", "an unknown word survives");
 
         let mut settings = reloaded;
         save_app_rule(&mut settings, "com.a", None);
@@ -1532,5 +1557,76 @@ mod tests {
             (true, true, true, false)
         );
         assert_eq!(hotkey.key, toolcrab_platform::Key::Letter('v'));
+    }
+
+    #[test]
+    fn password_settings_default_on_and_read_explicit_values() {
+        let section = |text| {
+            settings_from(text)
+                .section::<ClipboardSettings>("clipboard")
+                .map(|section| section.secret_settings())
+        };
+        assert_eq!(section("").unwrap(), SecretSettings::default());
+        assert_eq!(
+            SecretSettings::default(),
+            SecretSettings {
+                detect: true,
+                auto_delete: true
+            }
+        );
+        assert_eq!(
+            section("[clipboard]\ndetect_passwords = false\n").unwrap(),
+            SecretSettings {
+                detect: false,
+                auto_delete: true
+            }
+        );
+        assert_eq!(
+            section("[clipboard]\npassword_auto_delete = false\n").unwrap(),
+            SecretSettings {
+                detect: true,
+                auto_delete: false
+            }
+        );
+        assert!(section("[clipboard]\ndetect_passwords = 1\n").is_err());
+    }
+
+    #[test]
+    fn a_likely_password_is_masked_in_list_and_copied_back_for_real() {
+        let (mut registry, pasteboard, _dir, handle) = setup("feat-secret", true);
+        let password = "vQ8nRt2LmX4pK7sB";
+        copy_all(&mut registry, &pasteboard, &[text(password), text("other")]);
+        let items = wait_list(&mut registry, |items| items.len() == 2);
+        assert_eq!(items[1]["preview"], commands::MASK);
+        assert_eq!(items[1]["secret"], "likely");
+        let id = items[1]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            run(&mut registry, commands::GET, json!({ "entry": "2" })).unwrap()["text"],
+            commands::MASK
+        );
+        assert_eq!(
+            run(
+                &mut registry,
+                commands::GET,
+                json!({ "entry": id, "reveal": true })
+            )
+            .unwrap()["text"],
+            password
+        );
+        run(&mut registry, commands::COPY, json!({ "entry": "2" })).unwrap();
+        assert_eq!(
+            pasteboard.current(),
+            content(text(password)),
+            "the real text"
+        );
+        let items = wait_list(&mut registry, |items| items[0]["id"] == id.as_str());
+        assert_eq!(
+            items[0]["secret"], "likely",
+            "still marked after the copy back"
+        );
+        assert!(handle.keep_secret(&id).unwrap());
+        let items = wait_list(&mut registry, |items| items[0]["secret"] == "kept");
+        assert_eq!(items[0]["preview"], password);
+        assert!(handle.entries()[0].secret == Some(service::SecretMark::Kept));
     }
 }

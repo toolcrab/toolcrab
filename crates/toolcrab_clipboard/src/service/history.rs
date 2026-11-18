@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 /// How many unpinned entries are kept. Pinned entries do not count.
 pub const MAX_UNPINNED: usize = 50;
 
+/// How long after its latest copy an entry still marked `Likely` is deleted (when enabled).
+pub const LIKELY_SECRET_LIFETIME_SECS: u64 = 5 * 60;
+
 /// One remembered copy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -22,6 +25,45 @@ pub struct Entry {
     /// files written before formatting was kept, and for plain copies).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich: Option<RichFiles>,
+    /// Set on a text copy that looks like a password or token (absent in older files; a value
+    /// this version does not know reads as absent).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_mark"
+    )]
+    pub secret: Option<SecretMark>,
+}
+
+/// What is known about an entry that looks secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SecretMark {
+    /// Classified as a likely password or token at capture.
+    Likely,
+    /// The user said to keep it; it is never flagged again.
+    Kept,
+}
+
+impl SecretMark {
+    /// The word in `history.json` and in command output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Likely => "likely",
+            Self::Kept => "kept",
+        }
+    }
+}
+
+fn lenient_mark<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SecretMark>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value.as_ref().and_then(serde_json::Value::as_str) {
+        Some("likely") => Some(SecretMark::Likely),
+        Some("kept") => Some(SecretMark::Kept),
+        _ => None,
+    })
 }
 
 /// The file names of a copy's formatting flavours, in `<dir>/rich/`.
@@ -48,6 +90,20 @@ impl Entry {
             .chain(self.rich.iter().flat_map(RichFiles::names))
             .map(str::to_string)
             .collect()
+    }
+
+    /// The app the copy came from. Only text copies name one: for an image or files the
+    /// frontmost app at the copy says nothing (a screenshot over Slack is not Slack's).
+    pub fn app(&self) -> Option<&str> {
+        self.kind
+            .is_text()
+            .then_some(self.source_app.as_deref())
+            .flatten()
+    }
+
+    /// True while the entry is marked as a likely secret.
+    pub fn is_likely_secret(&self) -> bool {
+        self.secret == Some(SecretMark::Likely)
     }
 
     /// True when the entry has formatting to paste.
@@ -97,6 +153,11 @@ impl EntryKind {
         }
     }
 
+    /// Text or a link: the kinds a source app and the app rules apply to.
+    pub fn is_text(&self) -> bool {
+        matches!(self, EntryKind::Text { .. } | EntryKind::Link { .. })
+    }
+
     /// The image file name, for kinds that own one.
     pub fn image_file(&self) -> Option<&str> {
         match self {
@@ -141,9 +202,10 @@ impl History {
     }
 
     /// Puts `entry` on top of its group. If the same content is already present, that entry
-    /// moves up instead, keeping its id, pin and image; its time is updated, its source app
-    /// too when the new copy names one, and its formatting becomes the new copy's (also
-    /// none). Then drops the oldest unpinned entries beyond `MAX_UNPINNED`.
+    /// moves up instead, keeping its id, pin, image and secret mark (it takes the new copy's
+    /// mark only when it had none); its time is updated, its source app too when the new copy
+    /// names one, and its formatting becomes the new copy's (also none). Then drops the
+    /// oldest unpinned entries beyond `MAX_UNPINNED`.
     ///
     /// Returns the files (images, formatting) no entry refers to any more, for the caller to
     /// delete.
@@ -172,6 +234,7 @@ impl History {
                     orphans.push(file.to_string());
                 }
                 old.created_at = entry.created_at;
+                old.secret = old.secret.or(entry.secret);
                 if entry.source_app.is_some() {
                     old.source_app = entry.source_app;
                 }
@@ -217,6 +280,56 @@ impl History {
         let entry = self.entries.remove(index);
         let next = self.entries.get(index).map(|entry| entry.id.clone());
         Some(Taken { entry, index, next })
+    }
+
+    /// `entry`, not in the history, as if taken from the top: `put_back` adds it where a new
+    /// copy goes.
+    pub fn taken_new(&self, entry: Entry) -> Taken {
+        let next = self.entries.first().map(|first| first.id.clone());
+        Taken {
+            entry,
+            index: 0,
+            next,
+        }
+    }
+
+    /// True when an entry with the same content is marked `Kept`.
+    pub fn is_kept(&self, kind: &EntryKind) -> bool {
+        self.entries
+            .iter()
+            .any(|old| old.kind.same_content(kind) && old.secret == Some(SecretMark::Kept))
+    }
+
+    /// Marks entry `id` `Kept` when it is marked `Likely`; `None` when there is no such entry.
+    pub fn keep_secret(&mut self, id: &str) -> Option<Vec<String>> {
+        let entry = self.entries.iter_mut().find(|entry| entry.id == id)?;
+        if entry.secret == Some(SecretMark::Likely) {
+            entry.secret = Some(SecretMark::Kept);
+        }
+        Some(Vec::new())
+    }
+
+    /// True when any entry is marked `Likely`.
+    pub fn has_likely_secret(&self) -> bool {
+        self.entries.iter().any(Entry::is_likely_secret)
+    }
+
+    /// Removes the unpinned entries still marked `Likely` whose latest copy is at least
+    /// `LIKELY_SECRET_LIFETIME_SECS` before `now` (Unix seconds). Their files, or `None` when
+    /// nothing went.
+    pub fn remove_expired_secrets(&mut self, now: u64) -> Option<Vec<String>> {
+        let before = self.entries.len();
+        let mut orphans = Vec::new();
+        self.entries.retain(|entry| {
+            let expired = entry.is_likely_secret()
+                && !entry.pinned
+                && now.saturating_sub(entry.created_at) >= LIKELY_SECRET_LIFETIME_SECS;
+            if expired {
+                orphans.extend(entry.owned_files());
+            }
+            !expired
+        });
+        (self.entries.len() != before).then_some(orphans)
     }
 
     /// Puts a taken entry back where it was: before the entry that followed it in copy order,
@@ -291,6 +404,7 @@ pub(crate) mod tests {
             pinned: false,
             source_app: None,
             rich: None,
+            secret: None,
         }
     }
 
@@ -312,6 +426,7 @@ pub(crate) mod tests {
             pinned: false,
             source_app: None,
             rich: None,
+            secret: None,
         }
     }
 
@@ -325,6 +440,7 @@ pub(crate) mod tests {
             pinned: false,
             source_app: None,
             rich: None,
+            secret: None,
         }
     }
 
@@ -878,5 +994,144 @@ pub(crate) mod tests {
         let orphans = history.add(text("new", "new"));
         assert_eq!(orphans, ["img-old.png"]);
         assert_eq!(history.entries()[1].id, "img-new");
+    }
+
+    fn marked(id: &str, body: &str, mark: Option<SecretMark>, created_at: u64) -> Entry {
+        Entry {
+            secret: mark,
+            created_at,
+            ..text(id, body)
+        }
+    }
+
+    #[test]
+    fn a_copy_again_keeps_the_mark_and_takes_one_only_when_it_had_none() {
+        use SecretMark::{Kept, Likely};
+        for (old, new, expected) in [
+            (Some(Likely), None, Some(Likely)),
+            (Some(Kept), Some(Likely), Some(Kept)),
+            (Some(Kept), None, Some(Kept)),
+            (None, Some(Likely), Some(Likely)),
+            (None, None, None),
+        ] {
+            let mut history = History::from_entries(vec![marked("a", "pw", old, 1)]);
+            history.add(marked("b", " pw ", new, 2));
+            history.add_own(marked("c", "pw", None, 3));
+            let entries = history.entries();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(
+                (entries[0].id.as_str(), entries[0].secret),
+                ("a", expected),
+                "{old:?} + {new:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn expired_likely_entries_go_at_exactly_the_lifetime() {
+        let created = 1_000;
+        let lifetime = LIKELY_SECRET_LIFETIME_SECS;
+        let history = || {
+            let mut likely = marked("likely", "a", Some(SecretMark::Likely), created);
+            likely.rich = Some(RichFiles {
+                rtf: Some("l.rtf".into()),
+                html: None,
+            });
+            let mut pinned = marked("pinned", "b", Some(SecretMark::Likely), created);
+            pinned.pinned = true;
+            History::from_entries(vec![
+                likely,
+                pinned,
+                marked("kept", "c", Some(SecretMark::Kept), created),
+                marked("plain", "d", None, created),
+            ])
+        };
+        let mut early = history();
+        assert_eq!(
+            early.remove_expired_secrets(created + lifetime - 1),
+            None,
+            "5 min - 1 s"
+        );
+        assert_eq!(early.entries().len(), 4);
+        assert_eq!(history().remove_expired_secrets(created), None);
+        assert_eq!(
+            history().remove_expired_secrets(0),
+            None,
+            "a clock before the copy"
+        );
+        let mut due = history();
+        assert!(due.has_likely_secret());
+        assert_eq!(
+            due.remove_expired_secrets(created + lifetime),
+            Some(vec!["l.rtf".to_string()])
+        );
+        assert_eq!(
+            ids(&due),
+            ["pinned", "kept", "plain"],
+            "pinned, kept and plain stay"
+        );
+        assert!(due.has_likely_secret(), "the pinned one");
+        assert_eq!(due.remove_expired_secrets(created + 10 * lifetime), None);
+        assert!(
+            !History::from_entries(vec![marked("k", "x", Some(SecretMark::Kept), 1)])
+                .has_likely_secret()
+        );
+    }
+
+    #[test]
+    fn keep_marks_only_a_likely_entry_kept() {
+        let mut history = History::from_entries(vec![
+            marked("l", "a", Some(SecretMark::Likely), 1),
+            marked("p", "b", None, 1),
+        ]);
+        assert_eq!(history.keep_secret("l"), Some(vec![]));
+        assert_eq!(history.keep_secret("p"), Some(vec![]));
+        assert_eq!(history.keep_secret("nope"), None);
+        let marks: Vec<_> = history.entries().into_iter().map(|e| e.secret).collect();
+        assert_eq!(marks, [Some(SecretMark::Kept), None]);
+        assert!(history.is_kept(&EntryKind::Text { text: " a ".into() }));
+        assert!(!history.is_kept(&EntryKind::Text { text: "b".into() }));
+    }
+
+    #[test]
+    fn a_new_entry_taken_aside_goes_back_on_top() {
+        let mut history = history_of(3);
+        let taken = history.taken_new(text("new", "fresh"));
+        history.add(text("later", "later"));
+        assert_eq!(history.put_back(taken), Ok(vec![]));
+        assert_eq!(ids(&history), ["later", "new", "e0", "e1", "e2"]);
+        let mut empty = History::default();
+        let taken = empty.taken_new(text("only", "x"));
+        empty.put_back(taken).unwrap();
+        assert_eq!(ids(&empty), ["only"]);
+    }
+
+    #[test]
+    fn the_mark_reads_known_words_and_tolerates_the_rest() {
+        let entry = |secret: &str| -> Entry {
+            serde_json::from_str(&format!(
+                r#"{{"id":"a","kind":{{"type":"text","text":"x"}},"created_at":1,"pinned":false,"source_app":null{secret}}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(entry("").secret, None, "an older file");
+        assert_eq!(
+            entry(r#","secret":"likely""#).secret,
+            Some(SecretMark::Likely)
+        );
+        assert_eq!(entry(r#","secret":"kept""#).secret, Some(SecretMark::Kept));
+        for unknown in [
+            r#","secret":"later""#,
+            r#","secret":"Likely""#,
+            r#","secret":null"#,
+            r#","secret":5"#,
+            r#","secret":{}"#,
+        ] {
+            assert_eq!(entry(unknown).secret, None, "{unknown}");
+        }
+        let json = serde_json::to_string(&marked("a", "x", Some(SecretMark::Likely), 1)).unwrap();
+        assert!(json.contains(r#""secret":"likely""#), "{json}");
+        let json = serde_json::to_string(&text("a", "x")).unwrap();
+        assert!(!json.contains("secret"), "{json}");
     }
 }

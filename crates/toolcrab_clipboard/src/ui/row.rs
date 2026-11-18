@@ -15,7 +15,7 @@ pub struct Row {
     pub age: String,
     /// The entry has formatting (it offers "without formatting").
     pub rich: bool,
-    /// Bundle id of the app it was copied in, when known.
+    /// Bundle id of the app a text was copied in, when known (`Entry::app`).
     pub source_app: Option<String>,
 }
 
@@ -53,7 +53,7 @@ pub fn row(entry: &Entry, image_path: Option<PathBuf>, now: u64) -> Row {
         pinned: entry.pinned,
         age: relative_time(entry.created_at, now),
         rich: entry.has_rich(),
-        source_app: entry.source_app.clone(),
+        source_app: entry.app().map(str::to_string),
     }
 }
 
@@ -174,6 +174,7 @@ mod tests {
             pinned: true,
             source_app: None,
             rich: None,
+            secret: None,
         }
     }
 

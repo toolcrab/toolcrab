@@ -1,29 +1,22 @@
-//! "Never save from <App>" on an entry: when it is offered, the confirm for a protected app,
-//! the undo bar, and how an entry's source app is named. Pure functions, no GPUI.
+//! "Never save from <App>" on an entry: when its button shows, the undo bar, the confirm
+//! the settings page asks for a protected app, and how an entry's source app is named. Pure
+//! functions, no GPUI.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use crate::service::AppRules;
 use crate::service::apps::{fallback_name, is_own_app, is_protected};
+use crate::service::{AppRules, EntryKind, copied_hint};
 
 /// How long the undo bar stays; then the entry's files are deleted.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(6);
 
-/// Heights of the bar above the history: the undo line, and the confirm (title, two lines of
-/// text, the buttons).
+/// Height of the undo line above the history.
 pub const UNDO_BAR_HEIGHT: f32 = 32.0;
-pub const CONFIRM_BAR_HEIGHT: f32 = 92.0;
 
 /// The bar above the history, shared by every window that shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Banner {
-    /// A protected app: nothing changed yet; "Never save" goes on, Cancel drops it.
-    Confirm {
-        entry_id: String,
-        app: String,
-        name: String,
-    },
     /// The entry is gone and the rule set; Undo brings both back while it shows.
     Undo { app: String, name: String },
 }
@@ -31,7 +24,6 @@ pub enum Banner {
 impl Banner {
     pub fn height(&self) -> f32 {
         match self {
-            Banner::Confirm { .. } => CONFIRM_BAR_HEIGHT,
             Banner::Undo { .. } => UNDO_BAR_HEIGHT,
         }
     }
@@ -42,17 +34,26 @@ pub fn banner_height(banner: Option<&Banner>, gap: f32) -> f32 {
     banner.map_or(0.0, |banner| banner.height() + gap)
 }
 
-/// What the action starts with for an entry from `app`: the confirm for a protected app,
-/// else the change at once (`None`).
-pub fn first_step(entry_id: &str, app: &str, name: &str) -> Option<Banner> {
-    is_protected(app).then(|| Banner::Confirm {
-        entry_id: entry_id.to_string(),
-        app: app.to_string(),
-        name: name.to_string(),
-    })
+/// Whether an entry of `kind` from `source_app` shows the "Never save" button: only text
+/// names its app. A protected app gets its rule only from the settings page, which confirms
+/// first, so one click on a card never bans it.
+pub fn shows_never_save_button(kind: &EntryKind, source_app: Option<&str>) -> bool {
+    kind.is_text()
+        && offers_never_save(source_app)
+        && source_app.is_some_and(|app| !is_protected(app))
 }
 
-/// Whether an entry from `source_app` offers the action: it has a source app, not Toolcrab.
+/// The label shown where a text entry shows its app: `Image`, `File`, `N files`; `None` for
+/// text and links.
+pub fn kind_label(kind: &EntryKind) -> Option<String> {
+    match kind {
+        EntryKind::Text { .. } | EntryKind::Link { .. } => None,
+        EntryKind::Files { paths } if paths.len() == 1 => Some("File".into()),
+        EntryKind::Image { .. } | EntryKind::Files { .. } => Some(copied_hint(kind)),
+    }
+}
+
+/// Whether `source_app` can get a rule at all: it is named and it is not Toolcrab.
 pub fn offers_never_save(source_app: Option<&str>) -> bool {
     source_app.is_some_and(|app| !app.trim().is_empty() && !is_own_app(app))
 }
@@ -80,7 +81,7 @@ pub fn undo_text(name: &str) -> String {
     format!("Copies from {name} are no longer saved.")
 }
 
-/// The confirm's buttons, in order; the second is the one that goes on.
+/// The settings page's confirm buttons, in order; the second is the one that goes on.
 pub const CONFIRM_BUTTONS: [&str; 2] = ["Cancel", "Never save"];
 
 /// The settings list without rules.
@@ -114,30 +115,86 @@ pub fn add_choices(running: Vec<(String, String)>, rules: &AppRules) -> Vec<(Str
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_protected_apps_ask_first() {
-        assert_eq!(
-            first_step("e1", "com.apple.Safari", "Safari"),
-            Some(Banner::Confirm {
-                entry_id: "e1".into(),
-                app: "com.apple.Safari".into(),
-                name: "Safari".into(),
-            })
-        );
-        assert_eq!(
-            first_step("e1", "com.jetbrains.goland", "GoLand").map(|b| b.height()),
-            Some(CONFIRM_BAR_HEIGHT)
-        );
-        assert_eq!(first_step("e1", "com.apple.Notes", "Notes"), None);
-        assert_eq!(first_step("e1", "com.google.Chrome.helper", "Chrome"), None);
+    fn text() -> EntryKind {
+        EntryKind::Text { text: "x".into() }
+    }
+
+    fn image() -> EntryKind {
+        EntryKind::Image {
+            file: "a.png".into(),
+            sha256: String::new(),
+            width: None,
+            height: None,
+        }
+    }
+
+    fn files(count: usize) -> EntryKind {
+        EntryKind::Files {
+            paths: (0..count).map(|i| format!("/tmp/{i}").into()).collect(),
+        }
     }
 
     #[test]
-    fn the_action_is_offered_for_other_apps_only() {
+    fn the_button_shows_for_text_from_ordinary_apps_only() {
+        let link = EntryKind::Link {
+            url: "https://a.b".into(),
+        };
+        for app in [
+            "com.apple.Notes",
+            "com.google.Chrome.helper",
+            "com.jetbrains",
+        ] {
+            assert!(shows_never_save_button(&text(), Some(app)), "{app}");
+            assert!(shows_never_save_button(&link, Some(app)), "{app}");
+            assert!(!shows_never_save_button(&image(), Some(app)), "{app}");
+            assert!(!shows_never_save_button(&files(1), Some(app)), "{app}");
+            assert!(!shows_never_save_button(&files(3), Some(app)), "{app}");
+        }
+        for protected in [
+            "com.google.Chrome",
+            "com.apple.Safari",
+            "COM.GOOGLE.CHROME",
+            "com.jetbrains.goland",
+            "com.apple.Terminal",
+        ] {
+            assert!(
+                !shows_never_save_button(&text(), Some(protected)),
+                "{protected}"
+            );
+        }
+        for other in [
+            None,
+            Some(""),
+            Some("  "),
+            Some("org.toolcrab.Toolcrab"),
+            Some("org.toolcrab.Toolcrab.dev"),
+        ] {
+            assert!(!shows_never_save_button(&text(), other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn images_and_files_show_their_kind_and_text_shows_none() {
+        assert_eq!(kind_label(&text()), None);
+        assert_eq!(
+            kind_label(&EntryKind::Link {
+                url: "https://a.b".into()
+            }),
+            None
+        );
+        assert_eq!(kind_label(&image()).as_deref(), Some("Image"));
+        assert_eq!(kind_label(&files(1)).as_deref(), Some("File"));
+        assert_eq!(kind_label(&files(2)).as_deref(), Some("2 files"));
+        assert_eq!(kind_label(&files(100)).as_deref(), Some("100 files"));
+        assert_eq!(kind_label(&files(0)).as_deref(), Some("0 files"));
+    }
+
+    #[test]
+    fn every_named_app_but_toolcrab_can_get_a_rule() {
         assert!(offers_never_save(Some("com.apple.Notes")));
         assert!(
             offers_never_save(Some("com.apple.Safari")),
-            "protected: offered, then asked"
+            "protected: from the settings page"
         );
         assert!(!offers_never_save(None));
         assert!(!offers_never_save(Some("")));
@@ -211,8 +268,7 @@ mod tests {
         };
         assert_eq!(banner_height(None, 8.0), 0.0);
         assert_eq!(banner_height(Some(&undo), 8.0), UNDO_BAR_HEIGHT + 8.0);
-        let confirm = first_step("e", "com.apple.Terminal", "Terminal").unwrap();
-        assert_eq!(banner_height(Some(&confirm), 0.0), CONFIRM_BAR_HEIGHT);
+        assert_eq!(banner_height(Some(&undo), 0.0), UNDO_BAR_HEIGHT);
         assert!(UNDO_WINDOW >= Duration::from_secs(5) && UNDO_WINDOW <= Duration::from_secs(10));
     }
 }

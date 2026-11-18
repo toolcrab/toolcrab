@@ -34,8 +34,8 @@ use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, icon_button, toke
 use crate::ClipboardHandle;
 use crate::service::{Entry, matches};
 use apps_logic::{
-    Banner, CONFIRM_BAR_HEIGHT, CONFIRM_BUTTONS, UNDO_BAR_HEIGHT, UNDO_WINDOW, action_label,
-    app_name, confirm_text, confirm_title, first_step, offers_never_save, undo_text,
+    Banner, UNDO_BAR_HEIGHT, UNDO_WINDOW, action_label, app_name, kind_label,
+    shows_never_save_button, undo_text,
 };
 use cards_logic::{OpenTarget, open_target, open_tooltip, target_missing};
 use paste::{
@@ -159,7 +159,7 @@ pub struct ClipboardModel {
     paste_on_select: bool,
     /// By bundle id, fetched once (off the main thread) for the entries' and the rules' apps.
     looks: HashMap<String, AppLook>,
-    /// The confirm or undo bar of "never save from <App>", in every view of the history.
+    /// The undo bar of "never save from <App>", in every view of the history.
     banner: Option<Banner>,
     /// Ends the undo window; dropping it cancels the timer.
     banner_timer: Option<Task<()>>,
@@ -245,7 +245,7 @@ impl ClipboardModel {
         let apps: BTreeSet<String> = self
             .entries
             .iter()
-            .filter_map(|entry| entry.source_app.clone())
+            .filter_map(|entry| entry.app().map(str::to_string))
             .chain(self.handle.app_rules().into_keys())
             .collect();
         for app in apps {
@@ -278,37 +278,22 @@ impl ClipboardModel {
         }
     }
 
-    /// The confirm or undo bar to show above the history.
+    /// The undo bar to show above the history.
     pub fn banner(&self) -> Option<&Banner> {
         self.banner.as_ref()
     }
 
-    /// "Never save from <App>" on `entry`: asks first for a protected app, else takes the
-    /// entry out and sets the rule, with Undo for `UNDO_WINDOW`.
+    /// "Never save from <App>" on `entry`: takes the entry out and sets the rule, with Undo
+    /// for `UNDO_WINDOW`. Does nothing for an entry that does not show the button.
     pub fn start_never_save(&mut self, entry: &Entry, cx: &mut Context<Self>) {
         let Some(app) = entry
-            .source_app
-            .clone()
-            .filter(|app| offers_never_save(Some(app)))
+            .app()
+            .filter(|app| shows_never_save_button(&entry.kind, Some(app)))
         else {
             return;
         };
-        let name = self.app_look(&app).name.to_string();
-        match first_step(&entry.id, &app, &name) {
-            Some(confirm) => {
-                self.end_undo();
-                self.banner = Some(confirm);
-                cx.notify();
-            }
-            None => self.never_save(&entry.id, name, cx),
-        }
-    }
-
-    /// "Never save" on the confirm bar.
-    pub fn confirm_never_save(&mut self, cx: &mut Context<Self>) {
-        if let Some(Banner::Confirm { entry_id, name, .. }) = self.banner.clone() {
-            self.never_save(&entry_id, name, cx);
-        }
+        let name = self.app_look(app).name.to_string();
+        self.never_save(&entry.id, name, cx);
     }
 
     fn never_save(&mut self, id: &str, name: String, cx: &mut Context<Self>) {
@@ -340,8 +325,7 @@ impl ClipboardModel {
         cx.notify();
     }
 
-    /// Cancel on the confirm, or the end of the undo window: the bar goes, a pending undo
-    /// ends (its files are deleted).
+    /// The end of the undo window: the bar goes, the pending undo ends (its files are deleted).
     pub fn dismiss_banner(&mut self, cx: &mut Context<Self>) {
         self.end_undo();
         self.banner = None;
@@ -356,7 +340,7 @@ impl ClipboardModel {
     }
 }
 
-/// The bar above the history while a "never save" waits for its confirm or offers Undo.
+/// The bar above the history while a "never save" offers Undo.
 fn banner_bar(model: &Entity<ClipboardModel>, cx: &App) -> Option<AnyElement> {
     let banner = model.read(cx).banner()?.clone();
     let theme = cx.theme();
@@ -386,56 +370,6 @@ fn banner_bar(model: &Entity<ClipboardModel>, cx: &App) -> Option<AnyElement> {
                     }),
             )
             .into_any_element(),
-        Banner::Confirm { name, .. } => {
-            let cancel = model.clone();
-            bar.h(px(CONFIRM_BAR_HEIGHT))
-                .p_2()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_size(px(tokens::TEXT_BODY))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(confirm_title(&name)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .text_size(px(tokens::TEXT_SMALL))
-                        .text_color(theme.muted_foreground)
-                        .line_clamp(2)
-                        .child(confirm_text(&name)),
-                )
-                .child(
-                    h_flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("clipboard-never-cancel")
-                                .label(CONFIRM_BUTTONS[0])
-                                .ghost()
-                                .xsmall()
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    cancel.update(cx, |model, cx| model.dismiss_banner(cx));
-                                }),
-                        )
-                        .child(
-                            Button::new("clipboard-never-confirm")
-                                .label(CONFIRM_BUTTONS[1])
-                                .danger()
-                                .xsmall()
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    model.update(cx, |model, cx| model.confirm_never_save(cx));
-                                }),
-                        ),
-                )
-                .into_any_element()
-        }
     })
 }
 
@@ -447,9 +381,8 @@ fn never_save_button(
     cx: &App,
 ) -> Option<Button> {
     let app = entry
-        .source_app
-        .as_deref()
-        .filter(|app| offers_never_save(Some(app)))?;
+        .app()
+        .filter(|app| shows_never_save_button(&entry.kind, Some(app)))?;
     let name = model.read(cx).app_look(app).name;
     let model = model.clone();
     let entry = entry.clone();
@@ -459,6 +392,18 @@ fn never_save_button(
             model.update(cx, |model, cx| model.start_never_save(&entry, cx));
         }),
     )
+}
+
+/// What sits where an entry's app is shown: a text's app, or the kind of an image or files
+/// (a label, no icon).
+fn entry_look(model: &Entity<ClipboardModel>, entry: &Entry, cx: &App) -> Option<AppLook> {
+    if let Some(label) = kind_label(&entry.kind) {
+        return Some(AppLook {
+            name: label.into(),
+            icon: None,
+        });
+    }
+    entry.app().map(|app| model.read(cx).app_look(app))
 }
 
 /// An app's icon (`size` points), or its name when there is no icon or `with_name`; nothing
@@ -528,7 +473,7 @@ pub fn pin_tooltip(pinned: bool) -> &'static str {
 }
 
 /// Height the section needs for `rows` visible rows (search field, gap, rows or the empty
-/// text), so the popover can size itself to fit. A confirm or undo bar shows above the rows,
+/// text), so the popover can size itself to fit. An undo bar shows above the rows,
 /// which scroll to make room.
 pub fn section_height(rows: usize) -> f32 {
     let list = match rows {
@@ -963,10 +908,7 @@ impl ClipboardSection {
         let open_id = id.clone();
         let open_close = self.close.clone();
         let group = SharedString::from(format!("row-{id}"));
-        let look = row
-            .source_app
-            .as_deref()
-            .map(|app| self.model.read(cx).app_look(app));
+        let look = entry_look(&self.model, entry, cx);
         let badge = app_badge(
             look,
             14.0,
@@ -1256,6 +1198,7 @@ mod tests {
             pinned,
             source_app: None,
             rich: None,
+            secret: None,
         };
         assert!(!can_clear(&[]), "nothing copied");
         assert!(
