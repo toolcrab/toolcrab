@@ -1,6 +1,7 @@
 //! The clipboard history service: a background thread that watches the pasteboard, records
 //! new copies into the history and saves it. No UI.
 
+pub mod apps;
 mod content;
 pub mod formatting;
 mod history;
@@ -8,6 +9,7 @@ mod search;
 mod secrets;
 mod store;
 
+pub use apps::{AppRule, AppRules};
 pub use history::{Entry, EntryKind, MAX_UNPINNED, RichFiles};
 pub use search::matches;
 
@@ -22,12 +24,21 @@ use anyhow::Result;
 use toolcrab_core::notice::{Glyph, Notice, Notifier};
 use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
-use history::History;
+use history::{History, Taken};
 use store::Store;
 
 /// Called after the history changed, on the thread that changed it (the service thread for
 /// new copies and the initial load, the caller's thread for pin / delete / clear).
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;
+
+/// Called after one app's rule changed (`None`: the rule was removed), on the caller's thread.
+pub type OnRuleChange = Arc<dyn Fn(&str, Option<AppRule>) + Send + Sync>;
+
+/// An entry removed by "never save from its app", kept with its files until the undo ends.
+struct Pending {
+    taken: Taken,
+    app: String,
+}
 
 /// The history as readers see it. One `Shared` lives as long as the feature; a running
 /// service fills it, a stopping one empties it.
@@ -42,6 +53,10 @@ pub struct Shared {
     /// The pasteboard change count right after Toolcrab's own last write (see `own_write`).
     own_write: Mutex<Option<i64>>,
     notifier: Mutex<Notifier>,
+    /// Per-app rules; they outlive a stopped service, as the config does.
+    rules: Mutex<AppRules>,
+    on_rule_change: Mutex<Option<OnRuleChange>>,
+    pending: Mutex<Option<Pending>>,
 }
 
 /// The kind of the "Copied" notice on the closed island.
@@ -109,6 +124,119 @@ impl Shared {
         let on_change = lock(&self.on_change).clone();
         if let Some(on_change) = on_change {
             on_change();
+        }
+    }
+
+    /// A copy of the per-app rules.
+    pub fn app_rules(&self) -> AppRules {
+        lock(&self.rules).clone()
+    }
+
+    /// Replaces every rule (read from the config) without reporting a change.
+    pub fn set_app_rules(&self, rules: AppRules) {
+        *lock(&self.rules) = rules;
+    }
+
+    /// Sets or removes (`None`) the rule of one app; applies to the next copy. Reports the
+    /// change when it is one.
+    pub fn set_app_rule(&self, app: &str, rule: Option<AppRule>) {
+        let before = {
+            let mut rules = lock(&self.rules);
+            match rule {
+                Some(rule) => rules.insert(app.to_string(), rule),
+                None => rules.remove(app),
+            }
+        };
+        if before == rule {
+            return;
+        }
+        let on_rule_change = lock(&self.on_rule_change).clone();
+        if let Some(on_rule_change) = on_rule_change {
+            on_rule_change(app, rule);
+        }
+    }
+
+    /// Sets the callback for rule changes, replacing an earlier one.
+    pub fn set_on_rule_change(&self, on_rule_change: OnRuleChange) {
+        *lock(&self.on_rule_change) = Some(on_rule_change);
+    }
+
+    fn saves_from(&self, source_app: Option<&str>) -> bool {
+        apps::saves_from(&lock(&self.rules), source_app)
+    }
+
+    fn store(&self) -> Result<Store> {
+        match lock(&self.dir).clone() {
+            Some(dir) => Ok(Store::new(dir)),
+            None => anyhow::bail!("the clipboard is not running"),
+        }
+    }
+
+    /// "Never save from this app": takes entry `id` out of the history (its files stay until
+    /// `finish_never_save`, so `undo_never_save` can bring it back exactly) and sets the app's
+    /// rule to `Never`. An earlier pending undo is finished first. The app's bundle id, or
+    /// `None` (nothing changed) when there is no such entry or it has no source app.
+    pub fn never_save(&self, id: &str) -> Result<Option<String>> {
+        self.finish_never_save();
+        let store = self.store()?;
+        let taken = {
+            let mut history = lock(&self.history);
+            let Some(app) = history
+                .in_copy_order()
+                .iter()
+                .find(|entry| entry.id == id)
+                .and_then(|entry| entry.source_app.clone())
+            else {
+                return Ok(None);
+            };
+            let Some(taken) = history.take(id) else {
+                return Ok(None);
+            };
+            save(self, &store, &history)?;
+            Pending { taken, app }
+        };
+        let app = taken.app.clone();
+        *lock(&self.pending) = Some(taken);
+        self.set_app_rule(&app, Some(AppRule::Never));
+        self.notify();
+        Ok(Some(app))
+    }
+
+    /// Undoes the last `never_save`: the entry returns to its place (unless the same content
+    /// was copied again meanwhile; then only its files go) and the rule is removed. False when
+    /// there is nothing to undo.
+    pub fn undo_never_save(&self) -> Result<bool> {
+        let Some(Pending { taken, app }) = lock(&self.pending).take() else {
+            return Ok(false);
+        };
+        let store = self.store()?;
+        let restored = {
+            let mut history = lock(&self.history);
+            let restored = match history.put_back(taken) {
+                Ok(orphans) => {
+                    store.delete_files(&orphans);
+                    true
+                }
+                Err(entry) => {
+                    store.delete_files(&entry.owned_files());
+                    false
+                }
+            };
+            save(self, &store, &history)?;
+            restored
+        };
+        self.set_app_rule(&app, None);
+        self.notify();
+        Ok(restored)
+    }
+
+    /// Ends the undo of the last `never_save`: its entry's files are deleted.
+    pub fn finish_never_save(&self) {
+        let Some(Pending { taken, .. }) = lock(&self.pending).take() else {
+            return;
+        };
+        if let Ok(store) = self.store() {
+            store.delete_files(&taken.entry.owned_files());
         }
     }
 }
@@ -179,6 +307,16 @@ impl ClipboardService {
         }
     }
 
+    /// The per-app rules (see `Shared::app_rules`).
+    pub fn app_rules(&self) -> AppRules {
+        self.shared.app_rules()
+    }
+
+    /// Sets or removes one app's rule (see `Shared::set_app_rule`).
+    pub fn set_app_rule(&self, app: &str, rule: Option<AppRule>) {
+        self.shared.set_app_rule(app, rule);
+    }
+
     /// Pins or unpins an entry and saves. False when there is no entry with `id`.
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<bool> {
         let changed =
@@ -224,6 +362,7 @@ impl Drop for ClipboardService {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        self.shared.finish_never_save();
         *lock(&self.shared.history) = History::default();
         *lock(&self.shared.dir) = None;
         self.shared.notify();
@@ -304,6 +443,11 @@ impl Worker {
         else {
             return Ok(None);
         };
+        // Toolcrab's own write names no source: the frontmost app did not copy it.
+        let source_app = if own { None } else { source_app };
+        if !self.shared.saves_from(source_app.as_deref()) {
+            return Ok(None);
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let Some(kind) = content::kind_for(&content, &id) else {
             return Ok(None);
@@ -373,7 +517,7 @@ fn unix_now() -> u64 {
 mod tests {
     use super::*;
     use crate::test_dir;
-    use crate::test_support::{FakePasteboard, content};
+    use crate::test_support::{FakePasteboard, content, text_from};
     use std::fs;
     use std::time::Instant;
 
@@ -673,6 +817,315 @@ mod tests {
             b"{ not json"
         );
         assert_eq!(saved_texts(&dir), ["fresh"]);
+    }
+
+    fn start_with(
+        pasteboard: &FakePasteboard,
+        dir: &std::path::Path,
+        shared: &Arc<Shared>,
+    ) -> ClipboardService {
+        ClipboardService::start(
+            Box::new(pasteboard.clone()),
+            dir.to_path_buf(),
+            POLL,
+            shared.clone(),
+        )
+    }
+
+    type RuleChanges = Vec<(String, Option<AppRule>)>;
+
+    fn never(app: &str) -> AppRules {
+        [(app.to_string(), AppRule::Never)].into_iter().collect()
+    }
+
+    /// Copies `text` from `app` and waits (2 s at most) for `done`.
+    fn copy_from(
+        service: &ClipboardService,
+        pasteboard: &FakePasteboard,
+        text: &str,
+        app: Option<&str>,
+    ) {
+        pasteboard.copy(match app {
+            Some(app) => text_from(text, app),
+            None => content(PasteboardContent::Text(text.into())),
+        });
+        wait_for(service, |e| {
+            texts(e).first().map(String::as_str) == Some(text)
+        });
+    }
+
+    #[test]
+    fn a_never_app_is_skipped_and_other_and_unknown_apps_are_saved() {
+        let dir = test_dir("svc-rule-skip");
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        shared.set_app_rules(never("com.banned"));
+        let service = start_with(&pasteboard, &dir, &shared);
+        pasteboard.copy(text_from("secret", "com.banned"));
+        settle();
+        assert_eq!(service.entries(), []);
+        assert!(!dir.join("history.json").exists(), "nothing saved");
+        copy_from(&service, &pasteboard, "allowed", Some("com.other"));
+        copy_from(&service, &pasteboard, "unknown", None);
+        pasteboard.copy(content(PasteboardContent::Image(
+            content::tests::png_header(1, 1),
+        )));
+        settle();
+        pasteboard.copy(PasteboardRead::Content {
+            content: PasteboardContent::Image(content::tests::png_header(2, 2)),
+            source_app: Some("com.banned".into()),
+            rich: Default::default(),
+        });
+        settle();
+        assert_eq!(service.entries().len(), 3, "the banned image is not stored");
+        let images: Vec<_> = fs::read_dir(dir.join("images")).unwrap().collect();
+        assert_eq!(images.len(), 1, "no image file written for the banned copy");
+    }
+
+    #[test]
+    fn rules_apply_live_and_the_same_text_from_an_allowed_app_is_saved() {
+        let dir = test_dir("svc-rule-live");
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        copy_from(&service, &pasteboard, "before", Some("com.app"));
+        shared.set_app_rule("com.app", Some(AppRule::Never));
+        pasteboard.copy(text_from("while banned", "com.app"));
+        settle();
+        assert_eq!(texts(&service.entries()), ["before"]);
+        copy_from(&service, &pasteboard, "while banned", Some("com.allowed"));
+        assert_eq!(texts(&service.entries()), ["while banned", "before"]);
+        assert_eq!(
+            service.entries()[0].source_app.as_deref(),
+            Some("com.allowed")
+        );
+        shared.set_app_rule("com.app", None);
+        copy_from(&service, &pasteboard, "after", Some("com.app"));
+        assert_eq!(
+            texts(&service.entries()),
+            ["after", "while banned", "before"]
+        );
+    }
+
+    #[test]
+    fn rule_changes_are_reported_once_each_and_survive_a_stop() {
+        let shared = Arc::new(Shared::default());
+        let seen: Arc<Mutex<RuleChanges>> = Arc::default();
+        let sink = seen.clone();
+        shared.set_on_rule_change(Arc::new(move |app, rule| {
+            sink.lock().unwrap().push((app.to_string(), rule));
+        }));
+        shared.set_app_rules(never("com.from-config"));
+        shared.set_app_rule("com.a", Some(AppRule::Never));
+        shared.set_app_rule("com.a", Some(AppRule::Never));
+        shared.set_app_rule("com.a", None);
+        shared.set_app_rule("com.a", None);
+        shared.set_app_rule("com.from-config", None);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                ("com.a".to_string(), Some(AppRule::Never)),
+                ("com.a".to_string(), None),
+                ("com.from-config".to_string(), None),
+            ],
+            "loading the config reports nothing; no change reports nothing"
+        );
+        let dir = test_dir("svc-rule-stop");
+        shared.set_app_rule("com.kept", Some(AppRule::Never));
+        drop(start_with(&FakePasteboard::new(), &dir, &shared));
+        assert_eq!(shared.app_rules(), never("com.kept"));
+    }
+
+    #[test]
+    fn our_own_write_is_recorded_even_when_the_frontmost_app_is_banned() {
+        let dir = test_dir("svc-rule-own");
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        copy_from(&service, &pasteboard, "older", Some("com.notes"));
+        copy_from(&service, &pasteboard, "newer", None);
+        shared.set_app_rule("com.banned", Some(AppRule::Never));
+        shared.own_write(&pasteboard, || {
+            pasteboard.copy(text_from("older", "com.banned"))
+        });
+        let entries = wait_for(&service, |e| texts(e) == ["older", "newer"]);
+        assert_eq!(texts(&entries), ["older", "newer"]);
+        assert_eq!(
+            entries[0].source_app.as_deref(),
+            Some("com.notes"),
+            "the own write names no source"
+        );
+    }
+
+    /// A service with `a` (app `com.x`, oldest), `b` (pinned, rich, `com.x`), an image from
+    /// `com.x` and `d` (no app, newest): shown as b, d, image, a.
+    fn never_save_setup(
+        name: &str,
+    ) -> (
+        toolcrab_core::testing::TempDir,
+        FakePasteboard,
+        Arc<Shared>,
+        ClipboardService,
+    ) {
+        let dir = test_dir(name);
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        copy_from(&service, &pasteboard, "a", Some("com.x"));
+        pasteboard.copy(PasteboardRead::Content {
+            content: PasteboardContent::Text("b".into()),
+            source_app: Some("com.x".into()),
+            rich: RichText {
+                rtf: Some(b"{\\rtf1 b}".to_vec()),
+                html: Some(b"<b>b</b>".to_vec()),
+            },
+        });
+        wait_for(&service, |e| e.len() == 2);
+        let b = service.entries()[0].id.clone();
+        service.set_pinned(&b, true).unwrap();
+        pasteboard.copy(PasteboardRead::Content {
+            content: PasteboardContent::Image(content::tests::png_header(3, 3)),
+            source_app: Some("com.x".into()),
+            rich: Default::default(),
+        });
+        wait_for(&service, |e| e.len() == 3);
+        copy_from(&service, &pasteboard, "d", None);
+        (dir, pasteboard, shared, service)
+    }
+
+    fn files_in(dir: &std::path::Path, sub: &str) -> usize {
+        fs::read_dir(dir.join(sub)).map_or(0, |dir| dir.count())
+    }
+
+    fn copy_order_ids(shared: &Shared) -> Vec<String> {
+        lock(&shared.history)
+            .in_copy_order()
+            .iter()
+            .map(|e| e.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn never_save_takes_only_that_entry_and_undo_brings_it_back_exactly() {
+        let (dir, _pasteboard, shared, _service) = never_save_setup("svc-never-undo");
+        let before = shared.entries();
+        let order = copy_order_ids(&shared);
+        let b = before[0].clone();
+        assert!(b.pinned && b.has_rich());
+        assert_eq!(shared.never_save(&b.id).unwrap().as_deref(), Some("com.x"));
+        assert_eq!(shared.app_rules(), never("com.x"));
+        let left = shared.entries();
+        assert_eq!(left.len(), 3, "the other entries of com.x stay");
+        assert!(left.iter().all(|entry| entry.id != b.id));
+        assert_eq!(files_in(&dir, "rich"), 2, "the files wait for the undo");
+
+        assert!(shared.undo_never_save().unwrap());
+        assert_eq!(shared.entries(), before, "same id, pin, time, formatting");
+        assert_eq!(copy_order_ids(&shared), order);
+        assert_eq!(files_in(&dir, "rich"), 2);
+        assert_eq!(shared.app_rules(), AppRules::new(), "the rule is gone");
+        assert!(!shared.undo_never_save().unwrap(), "only once");
+    }
+
+    #[test]
+    fn undo_restores_the_place_among_neighbours_and_the_saved_file() {
+        let (dir, _pasteboard, shared, service) = never_save_setup("svc-never-place");
+        let order = copy_order_ids(&shared);
+        let image = service.entries()[2].clone();
+        assert!(matches!(image.kind, EntryKind::Image { .. }));
+        shared.never_save(&image.id).unwrap();
+        assert!(
+            dir.join("images")
+                .join(image.kind.image_file().unwrap())
+                .exists()
+        );
+        shared.undo_never_save().unwrap();
+        assert_eq!(copy_order_ids(&shared), order);
+        let png = dir.join("images").join(image.kind.image_file().unwrap());
+        assert!(png.exists(), "the image file is still there");
+        drop(service);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("history.json")).unwrap()).unwrap();
+        let saved_ids: Vec<&str> = saved["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(saved_ids, order);
+    }
+
+    #[test]
+    fn after_the_undo_window_the_files_are_gone_and_undo_does_nothing() {
+        let (dir, _pasteboard, shared, service) = never_save_setup("svc-never-finish");
+        let b = service.entries()[0].id.clone();
+        shared.never_save(&b).unwrap();
+        shared.finish_never_save();
+        assert_eq!(files_in(&dir, "rich"), 0);
+        assert!(!shared.undo_never_save().unwrap());
+        assert_eq!(shared.entries().len(), 3);
+        assert_eq!(shared.app_rules(), never("com.x"), "the rule stays");
+        shared.finish_never_save();
+    }
+
+    #[test]
+    fn a_second_never_save_finishes_the_first() {
+        let (dir, _pasteboard, shared, service) = never_save_setup("svc-never-twice");
+        let entries = service.entries();
+        let (b, image) = (entries[0].id.clone(), entries[2].clone());
+        shared.never_save(&b).unwrap();
+        shared.never_save(&image.id).unwrap();
+        assert_eq!(
+            files_in(&dir, "rich"),
+            0,
+            "the first one's files are deleted"
+        );
+        assert_eq!(files_in(&dir, "images"), 1, "the second one's wait");
+        assert!(shared.undo_never_save().unwrap());
+        let ids: Vec<String> = shared.entries().into_iter().map(|e| e.id).collect();
+        assert!(ids.contains(&image.id) && !ids.contains(&b));
+        assert_eq!(shared.app_rules(), AppRules::new());
+    }
+
+    #[test]
+    fn stopping_the_service_finishes_a_pending_undo() {
+        let (dir, _pasteboard, shared, service) = never_save_setup("svc-never-stop");
+        let b = service.entries()[0].id.clone();
+        shared.never_save(&b).unwrap();
+        drop(service);
+        assert_eq!(files_in(&dir, "rich"), 0);
+        assert!(shared.undo_never_save().is_ok_and(|undone| !undone));
+    }
+
+    #[test]
+    fn never_save_needs_a_known_entry_with_a_source_app() {
+        let (_dir, _pasteboard, shared, service) = never_save_setup("svc-never-none");
+        let without_app = service.entries()[1].clone();
+        assert_eq!(without_app.source_app, None);
+        assert_eq!(shared.never_save(&without_app.id).unwrap(), None);
+        assert_eq!(shared.never_save("nope").unwrap(), None);
+        assert_eq!(shared.entries().len(), 4, "nothing changed");
+        assert!(shared.app_rules().is_empty());
+        drop(service);
+        assert!(shared.never_save(&without_app.id).is_err(), "not running");
+    }
+
+    #[test]
+    fn undo_after_the_same_content_came_back_keeps_one_entry_and_drops_the_files() {
+        let (dir, pasteboard, shared, service) = never_save_setup("svc-never-dup");
+        let b = service.entries()[0].id.clone();
+        shared.never_save(&b).unwrap();
+        copy_from(&service, &pasteboard, "b", Some("com.other"));
+        assert!(!shared.undo_never_save().unwrap());
+        let found: Vec<Entry> = shared
+            .entries()
+            .into_iter()
+            .filter(|entry| texts(std::slice::from_ref(entry)) == ["b"])
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert_ne!(found[0].id, b);
+        assert_eq!(files_in(&dir, "rich"), 0);
+        assert!(shared.app_rules().is_empty());
     }
 
     #[test]

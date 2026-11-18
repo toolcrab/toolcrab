@@ -107,6 +107,21 @@ impl Settings {
         }
     }
 
+    /// Sets `key` of the table `[id.table]` to the string `value`, or removes it when `None`,
+    /// keeping the table's other keys. A missing table, or a value there that is not a table,
+    /// becomes a table.
+    pub fn set_table_entry(&mut self, id: &str, table: &str, key: &str, value: Option<&str>) {
+        let mut entries = match self.other.get(id).and_then(|section| section.get(table)) {
+            Some(toml::Value::Table(entries)) => entries.clone(),
+            _ => toml::Table::new(),
+        };
+        match value {
+            Some(value) => entries.insert(key.to_string(), value.into()),
+            None => entries.remove(key),
+        };
+        self.set_key(id, table, toml::Value::Table(entries));
+    }
+
     /// Whether the feature with this id should run. Features not listed are enabled.
     pub fn feature_enabled(&self, id: &str) -> bool {
         self.features.get(id).copied().unwrap_or(true)
@@ -538,6 +553,48 @@ mod tests {
         settings.set_key("broken", "on", true);
         assert_eq!(settings.other["broken"]["on"].as_bool(), Some(true));
         assert_eq!(settings.other["broken"].as_table().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn set_table_entry_adds_and_removes_one_key_and_keeps_the_rest() {
+        let mut settings = Settings::default();
+        settings.set_key("clipboard", "hotkey", "x");
+        settings.set_table_entry("clipboard", "apps", "com.a", Some("never"));
+        settings.set_table_entry("clipboard", "apps", "com.b", Some("future"));
+        settings.set_table_entry("clipboard", "apps", "com.a", Some("never"));
+        let apps = &settings.other["clipboard"]["apps"];
+        assert_eq!(apps.as_table().unwrap().len(), 2);
+        assert_eq!(apps["com.b"].as_str(), Some("future"));
+        settings.set_table_entry("clipboard", "apps", "com.a", None);
+        settings.set_table_entry("clipboard", "apps", "com.missing", None);
+        let apps = settings.other["clipboard"]["apps"].as_table().unwrap();
+        assert_eq!(apps.keys().collect::<Vec<_>>(), ["com.b"]);
+        assert_eq!(settings.other["clipboard"]["hotkey"].as_str(), Some("x"));
+        settings.set_table_entry("clipboard", "apps", "com.b", None);
+        assert!(
+            settings.other["clipboard"]["apps"]
+                .as_table()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn set_table_entry_replaces_a_non_table_and_creates_a_missing_section() {
+        let mut settings = Settings::default();
+        settings.set_table_entry("clipboard", "apps", "com.a", None);
+        assert!(
+            settings.other["clipboard"]["apps"]
+                .as_table()
+                .unwrap()
+                .is_empty()
+        );
+        settings.set_key("clipboard", "apps", 5);
+        settings.set_table_entry("clipboard", "apps", "com.a", Some("never"));
+        assert_eq!(
+            settings.other["clipboard"]["apps"]["com.a"].as_str(),
+            Some("never")
+        );
     }
 
     #[test]

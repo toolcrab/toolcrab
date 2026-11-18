@@ -60,6 +60,15 @@ impl Pasteboard for FakePasteboard {
     }
 }
 
+/// Text copied in the app `app`.
+pub(crate) fn text_from(text: &str, app: &str) -> PasteboardRead {
+    PasteboardRead::Content {
+        content: PasteboardContent::Text(text.into()),
+        source_app: Some(app.into()),
+        rich: Default::default(),
+    }
+}
+
 /// Content without a source app.
 pub(crate) fn content(content: PasteboardContent) -> PasteboardRead {
     PasteboardRead::Content {

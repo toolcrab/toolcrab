@@ -223,6 +223,7 @@ struct AwakeUi(toolcrab_awake::AwakeHandle);
 impl Global for AwakeUi {}
 
 /// The clipboard history as a GPUI entity, for the popover section.
+#[derive(Clone)]
 struct ClipboardUi(Entity<ClipboardModel>);
 
 impl Global for ClipboardUi {}
@@ -263,10 +264,14 @@ fn start_features(cx: &mut App) {
     cx.set_global(color::ColorUi(model));
     color::apply(cx);
     cx.set_global(AwakeUi(awake));
+    let clipboard_config = clipboard_settings(cx);
+    clipboard.set_app_rules(clipboard_config.app_rules());
+    watch_app_rules(&clipboard, cx);
     // Created before the first sync so the models also hear about the initial load.
     let model = ClipboardModel::new(clipboard, cx);
-    let paste_on_select = clipboard_settings(cx).paste_on_select;
-    model.update(cx, |model, _| model.set_paste_on_select(paste_on_select));
+    model.update(cx, |model, _| {
+        model.set_paste_on_select(clipboard_config.paste_on_select)
+    });
     cx.set_global(ClipboardUi(model));
     let model = AudioModel::new(audio, cx);
     let audio_config = audio_settings(cx);
@@ -420,6 +425,29 @@ fn set_paste_on_select(on: bool, cx: &mut App) {
     });
     let model = cx.global::<ClipboardUi>().0.clone();
     model.update(cx, |model, _| model.set_paste_on_select(on));
+}
+
+/// Saves each change of a clipboard app rule (from the UI or a command) to
+/// `[clipboard.apps]`, then fetches the app's look and redraws.
+fn watch_app_rules(clipboard: &ClipboardHandle, cx: &mut App) {
+    let (sender, mut changes) = mpsc::unbounded();
+    clipboard.on_app_rule_change(move |app, rule| {
+        let _ = sender.unbounded_send((app.to_string(), rule));
+    });
+    cx.spawn(async move |cx| {
+        while let Some((app, rule)) = changes.next().await {
+            cx.update(|cx| {
+                settings::update(cx, |settings| {
+                    toolcrab_clipboard::save_app_rule(settings, &app, rule)
+                });
+                if let Some(ClipboardUi(model)) = cx.try_global::<ClipboardUi>().cloned() {
+                    model.update(cx, |model, cx| model.load_looks(cx));
+                }
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
 }
 
 /// The `[audio]` section, or its defaults (with a message) when it is broken.

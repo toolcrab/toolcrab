@@ -18,6 +18,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use toolcrab_ui::{CloseSection, Lucide, Section, icon_button, tokens};
 
+use super::apps_logic::banner_height;
 use super::cards_logic::card_lines_styled;
 use super::cards_logic::{
     CardContent, FilePreview, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer, THUMBNAIL_CAP,
@@ -31,8 +32,8 @@ use super::row::relative_time;
 use super::selection::{self, Selection};
 use super::{
     Choice, ClipboardModel, CopyNth, CopySelected, CopySelectedPlain, DeleteSelected, Dismiss,
-    Dispatch, SelectNext, SelectPrevious, TogglePinSelected, choose, command, ids, pin_tooltip,
-    unix_now,
+    Dispatch, SelectNext, SelectPrevious, TogglePinSelected, app_badge, banner_bar, choose,
+    command, ids, never_save_button, pin_tooltip, unix_now,
 };
 use crate::service::formatting::{Span, Style, spans_from_html};
 use crate::service::{Entry, EntryKind, matches};
@@ -317,7 +318,8 @@ impl ClipboardCards {
 
     pub fn height(&self, cx: &App) -> f32 {
         let has_cards = !self.visible(cx).is_empty();
-        island_height(self.preview_box(cx), has_cards)
+        let banner = banner_height(self.model.read(cx).banner(), tokens::GAP);
+        island_height(self.preview_box(cx), has_cards) + banner
     }
 
     fn hover_card(&mut self, id: Option<String>, cx: &mut Context<Self>) {
@@ -637,6 +639,7 @@ impl Render for ClipboardCards {
             .size_full()
             .gap(px(tokens::GAP))
             .child(search)
+            .children(banner_bar(&self.model, cx))
             .child(row)
             .children(preview)
     }
@@ -869,6 +872,35 @@ impl ClipboardCards {
             (crate::PIN, IconName::Star)
         };
         let (pin_id, delete_id, open_id) = (id.clone(), id.clone(), id.clone());
+        let never_button = never_save_button(
+            &self.model,
+            entry,
+            SharedString::from(format!("card-never-{id}")),
+            cx,
+        );
+        // The app sits over the preview's corner, like the files' "+N": the card keeps its size.
+        let app = entry
+            .source_app
+            .as_deref()
+            .map(|app| self.model.read(cx).app_look(app));
+        let app_chip = app_badge(
+            app,
+            12.0,
+            true,
+            SharedString::from(format!("card-app-{id}")),
+            muted,
+        )
+        .map(|badge| {
+            div()
+                .absolute()
+                .left_1()
+                .bottom_1()
+                .max_w(px(tokens::CARD_WIDTH - 12.0))
+                .px_1()
+                .rounded(px(4.0))
+                .bg(theme.background.opacity(0.85))
+                .child(badge)
+        });
         // The bar is narrow: a card with the Open button leaves out the ⌘N hint.
         let hint = (index < 9).then(|| format!("⌘{}", index + 1));
         let click = click_hint(paste);
@@ -935,10 +967,12 @@ impl ClipboardCards {
             // A definite, clipped area: no picture can grow under the hint line or the bar.
             .child(
                 div()
+                    .relative()
                     .h(px(card_picture_box().1 + 2.0 * PREVIEW_INSET))
                     .flex_none()
                     .overflow_hidden()
-                    .child(preview),
+                    .child(preview)
+                    .children(app_chip),
             )
             .child(
                 // What a click does, without a tooltip (a tooltip over the card took its hover).
@@ -969,6 +1003,7 @@ impl ClipboardCards {
                     .child(div().flex_1().min_w_0().truncate().child(meta))
                     .children(plain_button)
                     .children(open_button)
+                    .children(never_button)
                     .child(
                         icon_button(
                             SharedString::from(format!("card-pin-{pin_id}")),

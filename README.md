@@ -123,6 +123,9 @@ processes = false
 hotkey = "ctrl+opt+cmd+v"      # opens the popover on the clipboard tab; "" for none
 paste_on_select = true
 
+[clipboard.apps]               # apps whose copies are never saved, by bundle id
+"com.example.PasswordApp" = "never"
+
 [popover]
 quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
 
@@ -165,6 +168,7 @@ With the app running, `toolcrab --help` (or
 
 ```sh
 toolcrab clipboard list --limit 5   # the five newest clipboard entries
+toolcrab clipboard app-rule com.apple.Notes never   # stop saving copies made in Notes
 toolcrab audio set Music 50         # play Music at half its volume
 toolcrab timer start 10m Tea        # a ten-minute timer named "Tea"
 toolcrab awake on                   # keep the Mac awake

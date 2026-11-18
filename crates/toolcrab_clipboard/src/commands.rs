@@ -1,5 +1,6 @@
 //! The clipboard's commands. `list` and `get` read a snapshot of the history; `copy` writes
-//! the pasteboard; `pin`, `unpin`, `delete` and `clear` change the history and save it. They
+//! the pasteboard; `pin`, `unpin`, `delete` and `clear` change the history and save it;
+//! `apps` and `app_rule` read and change the per-app rules (the app saves them). They
 //! run on the main thread; the only disk work is the small history save and, for `copy`,
 //! reading an image's PNG or a text's formatting files (each at most 1 MiB).
 
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 use toolcrab_core::{Command, CommandSpec};
 use toolcrab_platform::{Pasteboard, PasteboardContent, RichText};
 
-use crate::service::{ClipboardService, Entry, EntryKind, matches};
+use crate::service::{AppRule, AppRules, ClipboardService, Entry, EntryKind, matches};
 
 pub const LIST: &str = "clipboard.list";
 pub const GET: &str = "clipboard.get";
@@ -19,6 +20,11 @@ pub const PIN: &str = "clipboard.pin";
 pub const UNPIN: &str = "clipboard.unpin";
 pub const DELETE: &str = "clipboard.delete";
 pub const CLEAR: &str = "clipboard.clear";
+pub const APPS: &str = "clipboard.apps";
+pub const APP_RULE: &str = "clipboard.app_rule";
+
+/// The `rule` word of `app_rule` that removes an app's rule.
+const SAVE: &str = "save";
 
 /// Characters of text shown in a `list` preview.
 pub(crate) const PREVIEW_CHARS: usize = 200;
@@ -106,6 +112,32 @@ pub fn specs() -> Vec<CommandSpec> {
                 },
             }),
         },
+        CommandSpec {
+            name: APPS.into(),
+            description: "List the apps whose copies are never saved.".into(),
+            params: json!({ "type": "object", "properties": {} }),
+        },
+        CommandSpec {
+            name: APP_RULE.into(),
+            description: "Never save copies made in an app (never), or save them again (save)."
+                .into(),
+            params: json!({
+                "type": "object",
+                "properties": {
+                    "app": {
+                        "type": "string",
+                        "description": "The app's bundle id, e.g. com.apple.Notes.",
+                    },
+                    "rule": {
+                        "type": "string",
+                        "enum": [AppRule::Never.as_config(), SAVE],
+                        "description": "never: skip its copies; save: save them as usual.",
+                    },
+                },
+                "required": ["app", "rule"],
+                "x-positional": ["app", "rule"],
+            }),
+        },
     ]
 }
 
@@ -147,8 +179,35 @@ pub fn handle(
             let all = command.args["all"].as_bool().unwrap_or(false);
             Ok(json!({ "removed": service.clear(all)? }))
         }
+        APPS => Ok(apps(&service.app_rules())),
+        APP_RULE => {
+            let (app, rule) = app_rule(&command.args)?;
+            service.set_app_rule(&app, rule);
+            Ok(json!({ "app": app, "rule": rule.map_or(SAVE, AppRule::as_config) }))
+        }
         other => bail!("unknown command `{other}`"),
     }
+}
+
+/// `apps`: one `{ app, rule }` per rule, by bundle id.
+fn apps(rules: &AppRules) -> Value {
+    rules
+        .iter()
+        .map(|(app, rule)| json!({ "app": app, "rule": rule.as_config() }))
+        .collect()
+}
+
+/// The app (trimmed, not empty) and rule (`None` for `save`) of validated `app_rule` args.
+fn app_rule(args: &Value) -> Result<(String, Option<AppRule>)> {
+    let app = args["app"].as_str().unwrap_or_default().trim();
+    if app.is_empty() {
+        bail!("`app` must be a bundle id, e.g. com.apple.Notes");
+    }
+    let rule = match args["rule"].as_str().unwrap_or_default() {
+        SAVE => None,
+        word => Some(AppRule::parse(word).with_context(|| format!("unknown rule `{word}`"))?),
+    };
+    Ok((app.to_string(), rule))
 }
 
 /// `list` and `get` over a snapshot (pure). `image_path` maps an image file name to its path.
@@ -688,6 +747,65 @@ mod tests {
             json!([]),
             "the link matches the query but not the type"
         );
+    }
+
+    fn spec(name: &str) -> CommandSpec {
+        specs().into_iter().find(|spec| spec.name == name).unwrap()
+    }
+
+    #[test]
+    fn apps_lists_each_rule_by_bundle_id() {
+        assert_eq!(apps(&AppRules::new()), json!([]));
+        let rules: AppRules = [("com.b", AppRule::Never), ("com.a", AppRule::Never)]
+            .into_iter()
+            .map(|(app, rule)| (app.to_string(), rule))
+            .collect();
+        assert_eq!(
+            apps(&rules),
+            json!([{ "app": "com.a", "rule": "never" }, { "app": "com.b", "rule": "never" }])
+        );
+        assert!(toolcrab_core::validate_args(&spec(APPS), &json!({})).is_ok());
+    }
+
+    #[test]
+    fn app_rule_reads_never_and_save_and_trims_the_app() {
+        assert_eq!(
+            app_rule(&json!({ "app": " com.a ", "rule": "never" })).unwrap(),
+            ("com.a".to_string(), Some(AppRule::Never))
+        );
+        assert_eq!(
+            app_rule(&json!({ "app": "com.a", "rule": "save" })).unwrap(),
+            ("com.a".to_string(), None)
+        );
+        assert_eq!(
+            app_rule(&json!({ "app": "Отдел.приложение-1_x", "rule": "never" }))
+                .unwrap()
+                .0,
+            "Отдел.приложение-1_x",
+            "odd characters are kept"
+        );
+        for blank in ["", "   "] {
+            let error = app_rule(&json!({ "app": blank, "rule": "never" })).unwrap_err();
+            assert!(error.to_string().starts_with("`app` must be"), "{blank:?}");
+        }
+    }
+
+    #[test]
+    fn app_rule_spec_takes_app_and_rule_positionally_and_only_known_rules() {
+        let spec = spec(APP_RULE);
+        assert_eq!(spec.positional(), ["app", "rule"]);
+        let check = |args: Value| toolcrab_core::validate_args(&spec, &args);
+        assert!(check(json!({ "app": "com.a", "rule": "never" })).is_ok());
+        assert!(check(json!({ "app": "com.a", "rule": "save" })).is_ok());
+        for bad in [
+            json!({ "app": "com.a" }),
+            json!({ "rule": "never" }),
+            json!({ "app": "com.a", "rule": "Never" }),
+            json!({ "app": "com.a", "rule": "passwords" }),
+            json!({ "app": 1, "rule": "never" }),
+        ] {
+            assert!(check(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

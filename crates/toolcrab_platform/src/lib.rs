@@ -185,7 +185,8 @@ pub enum PasteboardRead {
     Concealed,
     Content {
         content: PasteboardContent,
-        /// Bundle id of the copying app, when it declared one (`org.nspasteboard.source`).
+        /// Bundle id of the copying app: the one it declared (`org.nspasteboard.source`), else
+        /// the active app at the time of the read.
         source_app: Option<String>,
         /// Formatting next to text (always empty for images and files).
         rich: RichText,
@@ -247,6 +248,36 @@ pub fn app_icon_png(pid: i32, pixels: u32) -> Option<Vec<u8>> {
         let _ = (pid, pixels);
         None
     }
+}
+
+/// An installed app found by its bundle id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledApp {
+    pub name: String,
+    /// The icon as PNG; `None` when it has no bitmap.
+    pub icon_png: Option<Vec<u8>>,
+}
+
+/// The installed app with `bundle_id` (its name, and its icon about `pixels` wide); `None` when
+/// no such app is installed. Takes a few milliseconds: call it off the main thread and cache it.
+pub fn installed_app(bundle_id: &str, pixels: u32) -> Option<InstalledApp> {
+    #[cfg(target_os = "macos")]
+    return macos::installed_app(bundle_id, pixels);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (bundle_id, pixels);
+        None
+    }
+}
+
+/// The running apps with a Dock icon and a bundle id, in no particular order.
+pub fn running_apps() -> Vec<AppInfo> {
+    #[cfg(target_os = "macos")]
+    return macos::running_apps();
+
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
 }
 
 /// Opens `url` with the system, for example a System Settings pane.

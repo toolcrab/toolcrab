@@ -5,20 +5,26 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{App, SharedString, div};
+use gpui::{App, ObjectFit, PromptLevel, SharedString, Window, div, img, px};
 use gpui_component::button::Button;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::setting::{
     SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
-use gpui_component::{Disableable, Icon, Sizable, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use toolcrab_core::ThemeMode;
 
 use toolcrab_audio::SortMode;
 use toolcrab_audio::service::NEVER_CONTROLLED;
-use toolcrab_clipboard::ClipboardSettings;
-use toolcrab_ui::Lucide;
+use toolcrab_clipboard::service::AppRule;
+use toolcrab_clipboard::service::apps::is_protected;
+use toolcrab_clipboard::ui::apps_logic::{
+    CONFIRM_BUTTONS, EMPTY_RULES_TEXT, NO_APPS_TEXT, add_choices, confirm_text, confirm_title,
+};
+use toolcrab_clipboard::{ClipboardHandle, ClipboardSettings};
+use toolcrab_ui::{Lucide, icon_button, tokens};
 
-use crate::{AudioUi, Features, settings};
+use crate::{AudioUi, ClipboardUi, Features, settings};
 
 /// The settings pages, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,7 +254,18 @@ fn clipboard_page(cx: &App) -> SettingPage {
             )
             .into_any_element()
     });
-    SettingPage::new("Clipboard").group(
+    SettingPage::new("Clipboard")
+        .group(
+            SettingGroup::new().item(
+                SettingItem::new("Never save from", SettingField::render(|_, _, cx| never_list(cx)))
+                    .layout(gpui::Axis::Vertical)
+                    .description(
+                        "Nothing you copy in these apps is kept. Copies marked as secret, such \
+                         as passwords, are never kept from any app.",
+                    ),
+            ),
+        )
+        .group(
         SettingGroup::new()
             .item(
                 SettingItem::new(
@@ -267,6 +284,111 @@ fn clipboard_page(cx: &App) -> SettingPage {
                     .description("Settings that have no control here yet live in this file."),
             ),
     )
+}
+
+/// The apps never saved from (icon, name, bundle id, a remove button) and "Add app…".
+fn never_list(cx: &App) -> impl IntoElement + use<> {
+    let model = cx.global::<ClipboardUi>().0.clone();
+    let handle = model.read(cx).handle().clone();
+    let rules = handle.app_rules();
+    let muted = cx.theme().muted_foreground;
+    let rows: Vec<_> = rules
+        .keys()
+        .map(|app| {
+            let look = model.read(cx).app_look(app);
+            let icon = match look.icon {
+                Some(icon) => img(icon)
+                    .size(px(tokens::APP_ICON))
+                    .flex_none()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+                None => div()
+                    .size(px(tokens::APP_ICON))
+                    .flex_none()
+                    .into_any_element(),
+            };
+            let remove = handle.clone();
+            let removed = app.clone();
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(icon)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_sm().truncate().child(look.name.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .truncate()
+                                .child(app.clone()),
+                        ),
+                )
+                .child(
+                    icon_button(
+                        SharedString::from(format!("never-remove-{app}")),
+                        gpui_component::IconName::Close,
+                        format!("Save copies from {} again", look.name),
+                    )
+                    .on_click(move |_, _, _| remove.set_app_rule(&removed, None)),
+                )
+        })
+        .collect();
+    let add = handle.clone();
+    let add_button = Button::new("clipboard-add-app")
+        .label("Add app…")
+        .small()
+        .dropdown_menu(move |menu, _, _| {
+            let running = toolcrab_platform::running_apps()
+                .into_iter()
+                .filter_map(|app| Some((app.bundle_id?, app.name)))
+                .collect();
+            let choices = add_choices(running, &add.app_rules());
+            if choices.is_empty() {
+                return menu.item(PopupMenuItem::new(NO_APPS_TEXT).disabled(true));
+            }
+            let menu = menu.max_h(px(320.0)).scrollable(true);
+            choices.into_iter().fold(menu, |menu, (app, name)| {
+                let handle = add.clone();
+                menu.item(
+                    PopupMenuItem::new(name.clone())
+                        .on_click(move |_, window, cx| add_rule(&handle, &app, &name, window, cx)),
+                )
+            })
+        });
+    v_flex()
+        .w_full()
+        .gap_2()
+        .when(rows.is_empty(), |this| {
+            this.child(div().text_sm().text_color(muted).child(EMPTY_RULES_TEXT))
+        })
+        .children(rows)
+        .child(h_flex().child(add_button))
+}
+
+/// Never saves from `app`; a protected app is confirmed first.
+fn add_rule(handle: &ClipboardHandle, app: &str, name: &str, window: &mut Window, cx: &mut App) {
+    if !is_protected(app) {
+        handle.set_app_rule(app, Some(AppRule::Never));
+        return;
+    }
+    let answers = [CONFIRM_BUTTONS[1], CONFIRM_BUTTONS[0]];
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        &confirm_title(name),
+        Some(&confirm_text(name)),
+        &answers,
+        cx,
+    );
+    let (handle, app) = (handle.clone(), app.to_string());
+    cx.spawn(async move |_| {
+        if answer.await == Ok(0) {
+            handle.set_app_rule(&app, Some(AppRule::Never));
+        }
+    })
+    .detach();
 }
 
 /// The apps whose volume Toolcrab never changes, and a reset of every remembered volume.

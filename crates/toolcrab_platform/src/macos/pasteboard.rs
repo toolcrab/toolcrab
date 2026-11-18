@@ -109,9 +109,11 @@ fn read_general() -> Result<PasteboardRead> {
         },
         ReadAs::Nothing => return Ok(PasteboardRead::Empty),
     };
+    // Few apps name themselves as the source; the active app is the one that copied.
     let source_app = pasteboard
         .stringForType(source_type())
-        .map(|bundle_id| bundle_id.to_string());
+        .map(|bundle_id| bundle_id.to_string())
+        .or_else(super::frontmost_bundle_id);
     let rich = match content {
         PasteboardContent::Text(_) => RichText {
             rtf: read_rich(&pasteboard, RTF),

@@ -1,21 +1,26 @@
 //! The clipboard section of the menu-bar popover (gpui + gpui-component). Reads go through a
 //! `ClipboardHandle`; every change is a command sent through `Dispatch`, the same commands the
-//! CLI and MCP use. Keys are GPUI actions bound to the section's key context (see `init`).
+//! CLI and MCP use, except "never save from <App>" and its undo, which only the UI offers and
+//! which go through the handle. Keys are GPUI actions bound to the section's key context (see
+//! `init`).
 
+pub mod apps_logic;
 pub mod cards;
 pub mod cards_logic;
 pub mod paste;
 pub mod row;
 pub mod selection;
 
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, KeyBinding, ObjectFit, ScrollHandle, SharedString, Subscription, Window,
-    actions, div, img, px,
+    AnyElement, App, Context, Entity, Image, ImageFormat, KeyBinding, ObjectFit, ScrollHandle,
+    SharedString, Subscription, Task, Window, actions, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -28,6 +33,10 @@ use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, icon_button, toke
 
 use crate::ClipboardHandle;
 use crate::service::{Entry, matches};
+use apps_logic::{
+    Banner, CONFIRM_BAR_HEIGHT, CONFIRM_BUTTONS, UNDO_BAR_HEIGHT, UNDO_WINDOW, action_label,
+    app_name, confirm_text, confirm_title, first_step, offers_never_save, undo_text,
+};
 use cards_logic::{OpenTarget, open_target, open_tooltip, target_missing};
 use paste::{
     PASTE_DELAY, effective_paste, plain_tooltip, row_tooltip, should_paste, shows_plain_button,
@@ -131,12 +140,29 @@ fn key_bindings() -> Vec<KeyBinding> {
 /// Runs a command in the app; true when it succeeded. The app reports errors itself.
 pub type Dispatch = Rc<dyn Fn(Command, &mut App) -> bool>;
 
+/// App icons are fetched at this size: sharp at 2× up to 32 points.
+const APP_ICON_PIXELS: u32 = 64;
+
+/// How an app is shown next to its copies and in the settings.
+#[derive(Clone)]
+pub struct AppLook {
+    pub name: SharedString,
+    /// `None` while it loads, or when the app is not installed.
+    pub icon: Option<Arc<Image>>,
+}
+
 /// The history as a GPUI entity, refreshed whenever the service reports a change.
 pub struct ClipboardModel {
     handle: ClipboardHandle,
     entries: Vec<Entry>,
     /// `[clipboard] paste_on_select`, kept here by the app.
     paste_on_select: bool,
+    /// By bundle id, fetched once (off the main thread) for the entries' and the rules' apps.
+    looks: HashMap<String, AppLook>,
+    /// The confirm or undo bar of "never save from <App>", in every view of the history.
+    banner: Option<Banner>,
+    /// Ends the undo window; dropping it cancels the timer.
+    banner_timer: Option<Task<()>>,
 }
 
 impl ClipboardModel {
@@ -147,16 +173,24 @@ impl ClipboardModel {
         handle.on_change(move || {
             let _ = sender.unbounded_send(());
         });
-        let model = cx.new(|_| Self {
-            entries: handle.entries(),
-            handle,
-            paste_on_select: true,
+        let model = cx.new(|cx| {
+            let mut model = Self {
+                entries: handle.entries(),
+                handle,
+                paste_on_select: true,
+                looks: HashMap::new(),
+                banner: None,
+                banner_timer: None,
+            };
+            model.load_looks(cx);
+            model
         });
         let weak = model.downgrade();
         cx.spawn(async move |cx| {
             while changes.next().await.is_some() {
                 let refreshed = weak.update(cx, |model, cx| {
                     model.entries = model.handle.entries();
+                    model.load_looks(cx);
                     cx.notify();
                 });
                 if refreshed.is_err() {
@@ -192,6 +226,278 @@ impl ClipboardModel {
             toolcrab_platform::accessibility_granted(),
         )
     }
+
+    pub fn handle(&self) -> &ClipboardHandle {
+        &self.handle
+    }
+
+    /// How `app` is shown: its name and icon once fetched, else the end of its bundle id.
+    pub fn app_look(&self, app: &str) -> AppLook {
+        self.looks.get(app).cloned().unwrap_or_else(|| AppLook {
+            name: app_name(app, None).into(),
+            icon: None,
+        })
+    }
+
+    /// Fetches the name and icon of every entry's app and every ruled app not asked for yet.
+    /// Each fetch redraws the windows, as the settings page does not observe this model.
+    pub fn load_looks(&mut self, cx: &mut Context<Self>) {
+        let apps: BTreeSet<String> = self
+            .entries
+            .iter()
+            .filter_map(|entry| entry.source_app.clone())
+            .chain(self.handle.app_rules().into_keys())
+            .collect();
+        for app in apps {
+            if self.looks.contains_key(&app) {
+                continue;
+            }
+            self.looks.insert(app.clone(), self.app_look(&app));
+            cx.spawn(async move |model, cx| {
+                let lookup = app.clone();
+                let found = cx
+                    .background_executor()
+                    .spawn(
+                        async move { toolcrab_platform::installed_app(&lookup, APP_ICON_PIXELS) },
+                    )
+                    .await;
+                let Some(found) = found else { return };
+                let look = AppLook {
+                    name: app_name(&app, Some(&found.name)).into(),
+                    icon: found
+                        .icon_png
+                        .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png))),
+                };
+                let _ = model.update(cx, |model, cx| {
+                    model.looks.insert(app, look);
+                    cx.notify();
+                    cx.refresh_windows();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// The confirm or undo bar to show above the history.
+    pub fn banner(&self) -> Option<&Banner> {
+        self.banner.as_ref()
+    }
+
+    /// "Never save from <App>" on `entry`: asks first for a protected app, else takes the
+    /// entry out and sets the rule, with Undo for `UNDO_WINDOW`.
+    pub fn start_never_save(&mut self, entry: &Entry, cx: &mut Context<Self>) {
+        let Some(app) = entry
+            .source_app
+            .clone()
+            .filter(|app| offers_never_save(Some(app)))
+        else {
+            return;
+        };
+        let name = self.app_look(&app).name.to_string();
+        match first_step(&entry.id, &app, &name) {
+            Some(confirm) => {
+                self.end_undo();
+                self.banner = Some(confirm);
+                cx.notify();
+            }
+            None => self.never_save(&entry.id, name, cx),
+        }
+    }
+
+    /// "Never save" on the confirm bar.
+    pub fn confirm_never_save(&mut self, cx: &mut Context<Self>) {
+        if let Some(Banner::Confirm { entry_id, name, .. }) = self.banner.clone() {
+            self.never_save(&entry_id, name, cx);
+        }
+    }
+
+    fn never_save(&mut self, id: &str, name: String, cx: &mut Context<Self>) {
+        self.banner_timer = None;
+        self.banner = match self.handle.never_save(id) {
+            Ok(Some(app)) => {
+                self.banner_timer = Some(cx.spawn(async move |model, cx| {
+                    cx.background_executor().timer(UNDO_WINDOW).await;
+                    let _ = model.update(cx, |model, cx| model.dismiss_banner(cx));
+                }));
+                Some(Banner::Undo { app, name })
+            }
+            Ok(None) => None,
+            Err(error) => {
+                eprintln!("toolcrab: {error:#}");
+                None
+            }
+        };
+        cx.notify();
+    }
+
+    /// Undo on the undo bar: the entry and the app's saving come back.
+    pub fn undo_never_save(&mut self, cx: &mut Context<Self>) {
+        self.banner_timer = None;
+        self.banner = None;
+        if let Err(error) = self.handle.undo_never_save() {
+            eprintln!("toolcrab: {error:#}");
+        }
+        cx.notify();
+    }
+
+    /// Cancel on the confirm, or the end of the undo window: the bar goes, a pending undo
+    /// ends (its files are deleted).
+    pub fn dismiss_banner(&mut self, cx: &mut Context<Self>) {
+        self.end_undo();
+        self.banner = None;
+        cx.notify();
+    }
+
+    fn end_undo(&mut self) {
+        self.banner_timer = None;
+        if matches!(self.banner, Some(Banner::Undo { .. })) {
+            self.handle.finish_never_save();
+        }
+    }
+}
+
+/// The bar above the history while a "never save" waits for its confirm or offers Undo.
+fn banner_bar(model: &Entity<ClipboardModel>, cx: &App) -> Option<AnyElement> {
+    let banner = model.read(cx).banner()?.clone();
+    let theme = cx.theme();
+    let bar = div()
+        .flex_none()
+        .rounded(px(tokens::RADIUS_CONTROL))
+        .bg(theme.secondary)
+        .border_1()
+        .border_color(theme.border);
+    let model = model.clone();
+    Some(match banner {
+        Banner::Undo { name, .. } => bar
+            .h(px(UNDO_BAR_HEIGHT))
+            .px_2()
+            .flex()
+            .gap_2()
+            .items_center()
+            .text_size(px(tokens::TEXT_SMALL))
+            .child(div().flex_1().min_w_0().truncate().child(undo_text(&name)))
+            .child(
+                Button::new("clipboard-undo-never")
+                    .label("Undo")
+                    .xsmall()
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        model.update(cx, |model, cx| model.undo_never_save(cx));
+                    }),
+            )
+            .into_any_element(),
+        Banner::Confirm { name, .. } => {
+            let cancel = model.clone();
+            bar.h(px(CONFIRM_BAR_HEIGHT))
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(tokens::TEXT_BODY))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(confirm_title(&name)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .text_size(px(tokens::TEXT_SMALL))
+                        .text_color(theme.muted_foreground)
+                        .line_clamp(2)
+                        .child(confirm_text(&name)),
+                )
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("clipboard-never-cancel")
+                                .label(CONFIRM_BUTTONS[0])
+                                .ghost()
+                                .xsmall()
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    cancel.update(cx, |model, cx| model.dismiss_banner(cx));
+                                }),
+                        )
+                        .child(
+                            Button::new("clipboard-never-confirm")
+                                .label(CONFIRM_BUTTONS[1])
+                                .danger()
+                                .xsmall()
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    model.update(cx, |model, cx| model.confirm_never_save(cx));
+                                }),
+                        ),
+                )
+                .into_any_element()
+        }
+    })
+}
+
+/// The "Never save from <App>" button of an entry; `None` when the entry does not offer it.
+fn never_save_button(
+    model: &Entity<ClipboardModel>,
+    entry: &Entry,
+    id: SharedString,
+    cx: &App,
+) -> Option<Button> {
+    let app = entry
+        .source_app
+        .as_deref()
+        .filter(|app| offers_never_save(Some(app)))?;
+    let name = model.read(cx).app_look(app).name;
+    let model = model.clone();
+    let entry = entry.clone();
+    Some(
+        icon_button(id, Lucide::Ban, action_label(&name)).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            model.update(cx, |model, cx| model.start_never_save(&entry, cx));
+        }),
+    )
+}
+
+/// An app's icon (`size` points), or its name when there is no icon or `with_name`; nothing
+/// for an entry without a source app.
+fn app_badge(
+    look: Option<AppLook>,
+    size: f32,
+    with_name: bool,
+    id: SharedString,
+    muted: gpui::Hsla,
+) -> Option<AnyElement> {
+    let look = look?;
+    let name = look.name.clone();
+    let show_name = with_name || look.icon.is_none();
+    Some(
+        h_flex()
+            .id(id)
+            .flex_none()
+            .min_w_0()
+            .gap_1()
+            .items_center()
+            .text_size(px(tokens::TEXT_SMALL))
+            .text_color(muted)
+            .when_some(look.icon, |this, icon| {
+                this.child(
+                    img(icon)
+                        .size(px(size))
+                        .flex_none()
+                        .object_fit(ObjectFit::Contain),
+                )
+            })
+            .when(show_name, |this| {
+                this.child(div().max_w(px(96.0)).truncate().child(look.name))
+            })
+            .when(!show_name, |this| {
+                this.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+            })
+            .into_any_element(),
+    )
 }
 
 const CLEAR_TOOLTIP: &str = "Clear unpinned entries";
@@ -222,7 +528,8 @@ pub fn pin_tooltip(pinned: bool) -> &'static str {
 }
 
 /// Height the section needs for `rows` visible rows (search field, gap, rows or the empty
-/// text), so the popover can size itself to fit.
+/// text), so the popover can size itself to fit. A confirm or undo bar shows above the rows,
+/// which scroll to make room.
 pub fn section_height(rows: usize) -> f32 {
     let list = match rows {
         0 => tokens::EMPTY_STATE_HEIGHT,
@@ -246,7 +553,8 @@ pub fn section(
     if presentation == Presentation::Island {
         return cards::island_section(model, dispatch, close, window, cx);
     }
-    let view = cx.new(|cx| ClipboardSection::new(model, dispatch, close, window, cx));
+    let wide = presentation == Presentation::Window;
+    let view = cx.new(|cx| ClipboardSection::new(model, dispatch, close, wide, window, cx));
     let height_view = view.clone();
     let focus_view = view.clone();
     Section {
@@ -269,6 +577,8 @@ pub struct ClipboardSection {
     model: Entity<ClipboardModel>,
     dispatch: Dispatch,
     close: CloseSection,
+    /// The main window: rows have room for the app's name next to its icon.
+    wide: bool,
     search: Entity<InputState>,
     query: String,
     selection: Selection,
@@ -281,6 +591,7 @@ impl ClipboardSection {
         model: Entity<ClipboardModel>,
         dispatch: Dispatch,
         close: CloseSection,
+        wide: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -301,6 +612,7 @@ impl ClipboardSection {
             model,
             dispatch,
             close,
+            wide,
             search,
             query: String::new(),
             selection: Selection::default(),
@@ -504,13 +816,14 @@ impl Render for ClipboardSection {
         let all_pinned = !can_clear(&model.entries);
         let now = unix_now();
         let paste = model.pastes();
-        let rows: Vec<(Row, Option<OpenTarget>)> = visible
+        let rows: Vec<(Row, Option<OpenTarget>, &Entry)> = visible
             .iter()
             .map(|entry| {
                 let image = model.handle.image_path(entry);
                 (
                     row::row(entry, image.clone(), now),
                     open_target(entry, image),
+                    entry,
                 )
             })
             .collect();
@@ -544,8 +857,8 @@ impl Render for ClipboardSection {
                 let items: Vec<_> = rows
                     .into_iter()
                     .enumerate()
-                    .map(|(index, (row, open))| {
-                        self.render_row(row, open, index, selected == Some(index), paste, cx)
+                    .map(|(index, (row, open, entry))| {
+                        self.render_row(row, open, entry, index, selected == Some(index), paste, cx)
                     })
                     .collect();
                 // The rows are direct children of the tracked element, so `scroll_to_item`
@@ -577,15 +890,18 @@ impl Render for ClipboardSection {
             .size_full()
             .gap(px(tokens::GAP))
             .child(header)
+            .children(banner_bar(&self.model, cx))
             .child(body)
     }
 }
 
 impl ClipboardSection {
+    #[allow(clippy::too_many_arguments)]
     fn render_row(
         &self,
         row: Row,
         open: Option<OpenTarget>,
+        entry: &Entry,
         index: usize,
         selected: bool,
         paste: bool,
@@ -647,6 +963,23 @@ impl ClipboardSection {
         let open_id = id.clone();
         let open_close = self.close.clone();
         let group = SharedString::from(format!("row-{id}"));
+        let look = row
+            .source_app
+            .as_deref()
+            .map(|app| self.model.read(cx).app_look(app));
+        let badge = app_badge(
+            look,
+            14.0,
+            self.wide,
+            SharedString::from(format!("app-{id}")),
+            muted,
+        );
+        let never = never_save_button(
+            &self.model,
+            entry,
+            SharedString::from(format!("never-{id}")),
+            cx,
+        );
         // Row buttons are always there but quiet; they come forward on hover and selection.
         // A pinned star stays fully visible so pins can be seen at a glance.
         let quiet = |group: SharedString, keep_visible: bool| {
@@ -679,6 +1012,7 @@ impl ClipboardSection {
                     .text_size(px(tokens::TEXT_BODY))
                     .child(content),
             )
+            .children(badge)
             .child(
                 div()
                     .text_size(px(tokens::TEXT_SMALL))
@@ -742,6 +1076,7 @@ impl ClipboardSection {
                     open_close(window, cx);
                 })
             })))
+            .child(quiet(group.clone(), selected).children(never))
             .child(
                 quiet(group, selected).child(
                     icon_button(

@@ -106,6 +106,15 @@ impl EntryKind {
     }
 }
 
+/// An entry taken out of the history, with its place in copy order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Taken {
+    pub entry: Entry,
+    index: usize,
+    /// The id of the entry right after it (older), `None` when it was the oldest.
+    next: Option<String>,
+}
+
 /// The history. Kept internally in copy order (newest first) and shown pinned-first, so an
 /// unpinned entry returns to its copy-order place.
 #[derive(Debug, Default)]
@@ -199,6 +208,39 @@ impl History {
     pub fn delete(&mut self, id: &str) -> Option<Vec<String>> {
         let index = self.entries.iter().position(|entry| entry.id == id)?;
         Some(self.entries.remove(index).owned_files())
+    }
+
+    /// Takes the entry with `id` out, keeping its files, to be put back by `put_back`; `None`
+    /// when there is no such entry.
+    pub fn take(&mut self, id: &str) -> Option<Taken> {
+        let index = self.entries.iter().position(|entry| entry.id == id)?;
+        let entry = self.entries.remove(index);
+        let next = self.entries.get(index).map(|entry| entry.id.clone());
+        Some(Taken { entry, index, next })
+    }
+
+    /// Puts a taken entry back where it was: before the entry that followed it in copy order,
+    /// at the end when it was the oldest, else at its old index. Returns the files the limit
+    /// dropped, or the entry itself when the same content was copied again meanwhile.
+    pub fn put_back(&mut self, taken: Taken) -> Result<Vec<String>, Box<Entry>> {
+        let Taken { entry, index, next } = taken;
+        if self
+            .entries
+            .iter()
+            .any(|old| old.kind.same_content(&entry.kind))
+        {
+            return Err(Box::new(entry));
+        }
+        let place = match &next {
+            Some(next) => self
+                .entries
+                .iter()
+                .position(|old| &old.id == next)
+                .unwrap_or(index.min(self.entries.len())),
+            None => self.entries.len(),
+        };
+        self.entries.insert(place, entry);
+        Ok(self.trim())
     }
 
     /// Removes every unpinned entry, or every entry when `all`. Returns how many were removed
@@ -714,6 +756,104 @@ pub(crate) mod tests {
             history.entries()[0].source_app.as_deref(),
             Some("com.apple.Safari")
         );
+    }
+
+    fn copy_order(history: &History) -> Vec<&str> {
+        history
+            .in_copy_order()
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn take_and_put_back_restores_the_exact_entry_in_its_place() {
+        for (id, expected_next) in [("e0", Some("e1")), ("e2", Some("e3")), ("e4", None)] {
+            let mut history = history_of(5);
+            let before = history.in_copy_order().to_vec();
+            let taken = history.take(id).unwrap();
+            assert_eq!(taken.next.as_deref(), expected_next, "{id}");
+            assert_eq!(history.in_copy_order().len(), 4);
+            assert_eq!(history.put_back(taken), Ok(vec![]));
+            assert_eq!(
+                history.in_copy_order(),
+                before,
+                "{id}: same place, same entry"
+            );
+        }
+        assert_eq!(History::default().take("nope"), None);
+    }
+
+    #[test]
+    fn put_back_keeps_pin_time_files_and_follows_its_neighbour() {
+        let mut entry = formatted("f", "styled", "s", true, true);
+        entry.pinned = true;
+        entry.created_at = 4242;
+        entry.source_app = Some("com.x".into());
+        let mut history =
+            History::from_entries(vec![text("a", "1"), entry.clone(), text("b", "2")]);
+        let taken = history.take("f").unwrap();
+        history.add(text("new", "newer copy"));
+        history.delete("a");
+        assert_eq!(history.put_back(taken), Ok(vec![]));
+        assert_eq!(
+            copy_order(&history),
+            ["new", "f", "b"],
+            "still right before `b`"
+        );
+        assert_eq!(history.entries()[0], entry, "pinned first, unchanged");
+    }
+
+    #[test]
+    fn put_back_without_its_neighbour_uses_the_old_index_and_the_oldest_goes_last() {
+        let mut history = history_of(4);
+        let taken = history.take("e1").unwrap();
+        history.delete("e2");
+        history.put_back(taken).unwrap();
+        assert_eq!(copy_order(&history), ["e0", "e1", "e3"]);
+
+        let mut history = history_of(3);
+        let taken = history.take("e2").unwrap();
+        history.add(text("n", "new"));
+        history.put_back(taken).unwrap();
+        assert_eq!(copy_order(&history), ["n", "e0", "e1", "e2"]);
+
+        let mut history = history_of(3);
+        let taken = history.take("e1").unwrap();
+        history.clear(true);
+        history.put_back(taken).unwrap();
+        assert_eq!(
+            copy_order(&history),
+            ["e1"],
+            "an emptied history: index clamped"
+        );
+    }
+
+    #[test]
+    fn put_back_of_content_copied_again_meanwhile_hands_the_entry_back() {
+        let mut history = history_of(3);
+        let taken = history.take("e1").unwrap();
+        history.add(text("again", " t1 "));
+        let refused = history.put_back(taken).unwrap_err();
+        assert_eq!(refused.id, "e1");
+        assert_eq!(copy_order(&history), ["again", "e0", "e2"]);
+    }
+
+    #[test]
+    fn put_back_at_the_limit_drops_the_oldest_unpinned() {
+        let mut history = history_of(MAX_UNPINNED);
+        let taken = history.take("e0").unwrap();
+        history.add(text("new", "new"));
+        let mut entries = history.in_copy_order().to_vec();
+        entries.last_mut().unwrap().kind = EntryKind::Image {
+            file: "last.png".into(),
+            sha256: "h".into(),
+            width: None,
+            height: None,
+        };
+        let mut history = History::from_entries(entries);
+        assert_eq!(history.put_back(taken), Ok(vec!["last.png".to_string()]));
+        assert_eq!(history.entries().len(), MAX_UNPINNED);
     }
 
     #[test]

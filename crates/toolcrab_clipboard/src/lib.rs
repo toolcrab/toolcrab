@@ -8,6 +8,7 @@ pub mod service;
 mod test_support;
 pub mod ui;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,9 +18,9 @@ use serde_json::Value;
 use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::Pasteboard;
 
-use service::{ClipboardService, Entry, Shared};
+use service::{AppRule, AppRules, ClipboardService, Entry, Shared};
 
-pub use commands::{CLEAR, COPY, DELETE, PIN, UNPIN};
+pub use commands::{APP_RULE, APPS, CLEAR, COPY, DELETE, PIN, UNPIN};
 
 /// The `[clipboard]` section of the config, read at launch.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -31,6 +32,10 @@ pub struct ClipboardSettings {
     /// After an entry is chosen in the popover, paste it into the active app (needs the
     /// Accessibility permission; without it the entry is only copied).
     pub paste_on_select: bool,
+    /// `[clipboard.apps]`: bundle id → rule word (`"never"`). A word this version does not
+    /// know is kept here and ignored (see `app_rules`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub apps: BTreeMap<String, String>,
 }
 
 impl Default for ClipboardSettings {
@@ -38,8 +43,21 @@ impl Default for ClipboardSettings {
         Self {
             hotkey: "ctrl+opt+cmd+v".into(),
             paste_on_select: true,
+            apps: BTreeMap::new(),
         }
     }
+}
+
+impl ClipboardSettings {
+    /// The rules this version knows.
+    pub fn app_rules(&self) -> AppRules {
+        service::apps::rules_from_config(&self.apps)
+    }
+}
+
+/// Writes one app's rule (`None`: removes it) to `[clipboard.apps]`, keeping the others.
+pub fn save_app_rule(settings: &mut toolcrab_core::Settings, app: &str, rule: Option<AppRule>) {
+    settings.set_table_entry("clipboard", "apps", app, rule.map(AppRule::as_config));
 }
 
 /// How often the pasteboard is checked for a new copy.
@@ -101,6 +119,44 @@ impl ClipboardHandle {
     /// Calls `callback` after every history change, from whichever thread made it.
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         self.shared.set_on_change(Arc::new(callback));
+    }
+
+    /// The per-app rules, also while the feature is stopped.
+    pub fn app_rules(&self) -> AppRules {
+        self.shared.app_rules()
+    }
+
+    /// Replaces every rule with the ones read from the config (reports no change).
+    pub fn set_app_rules(&self, rules: AppRules) {
+        self.shared.set_app_rules(rules);
+    }
+
+    /// Sets or removes (`None`) one app's rule; it applies to the next copy.
+    pub fn set_app_rule(&self, app: &str, rule: Option<AppRule>) {
+        self.shared.set_app_rule(app, rule);
+    }
+
+    /// Calls `callback` after a rule changed (from the UI or a command), so it can be saved.
+    pub fn on_app_rule_change(
+        &self,
+        callback: impl Fn(&str, Option<AppRule>) + Send + Sync + 'static,
+    ) {
+        self.shared.set_on_rule_change(Arc::new(callback));
+    }
+
+    /// "Never save from this entry's app": see `Shared::never_save`.
+    pub fn never_save(&self, id: &str) -> Result<Option<String>> {
+        self.shared.never_save(id)
+    }
+
+    /// Undoes the last `never_save`; see `Shared::undo_never_save`.
+    pub fn undo_never_save(&self) -> Result<bool> {
+        self.shared.undo_never_save()
+    }
+
+    /// Ends the undo window of the last `never_save`, deleting its files.
+    pub fn finish_never_save(&self) {
+        self.shared.finish_never_save();
     }
 }
 
@@ -304,6 +360,8 @@ mod tests {
                 "clipboard.unpin",
                 "clipboard.delete",
                 "clipboard.clear",
+                "clipboard.apps",
+                "clipboard.app_rule",
             ]
         );
     }
@@ -1206,6 +1264,7 @@ mod tests {
             ClipboardSettings {
                 hotkey: "ctrl+opt+cmd+v".into(),
                 paste_on_select: true,
+                apps: BTreeMap::new(),
             }
         );
     }
@@ -1296,6 +1355,170 @@ mod tests {
             !saved.contains("[clipboard]"),
             "a default is not written: {saved}"
         );
+    }
+
+    fn rules_of(text: &str) -> Result<Vec<(String, AppRule)>> {
+        let section = settings_from(text).section::<ClipboardSettings>("clipboard")?;
+        Ok(section.app_rules().into_iter().collect())
+    }
+
+    type RuleChanges = Vec<(String, Option<AppRule>)>;
+
+    fn never(app: &str) -> (String, AppRule) {
+        (app.to_string(), AppRule::Never)
+    }
+
+    #[test]
+    fn app_rules_from_the_config_empty_one_and_many() {
+        assert_eq!(rules_of("").unwrap(), []);
+        assert_eq!(rules_of("[clipboard]\n").unwrap(), []);
+        assert_eq!(rules_of("[clipboard.apps]\n").unwrap(), []);
+        assert_eq!(
+            rules_of("[clipboard.apps]\n\"com.a\" = \"never\"\n").unwrap(),
+            [never("com.a")]
+        );
+        let many: String = (0..30)
+            .map(|i| format!("\"com.app{i:02}\" = \"never\"\n"))
+            .collect();
+        let rules = rules_of(&format!(
+            "[clipboard]\nhotkey = \"\"\n[clipboard.apps]\n{many}"
+        ))
+        .unwrap();
+        assert_eq!(rules.len(), 30);
+        assert_eq!(rules[0], never("com.app00"));
+        assert_eq!(rules[29], never("com.app29"));
+    }
+
+    #[test]
+    fn unknown_rule_words_are_ignored_and_odd_ids_are_kept() {
+        let text = "[clipboard.apps]\n\"com.a\" = \"passwords\"\n\"com.b\" = \"Never\"\n\
+                    \"com.c\" = \"never\"\n\"a b/c\\\\d.ü€\" = \"never\"\n\"\" = \"never\"\n";
+        assert_eq!(
+            rules_of(text).unwrap(),
+            [never(""), never("a b/c\\d.ü€"), never("com.c")]
+        );
+        let section = settings_from(text)
+            .section::<ClipboardSettings>("clipboard")
+            .unwrap();
+        assert_eq!(
+            section.apps["com.a"], "passwords",
+            "kept for a newer version"
+        );
+        assert!(section.paste_on_select, "other keys keep their defaults");
+    }
+
+    #[test]
+    fn a_wrong_type_in_the_rules_makes_the_section_invalid_like_any_other_key() {
+        for text in [
+            "[clipboard.apps]\n\"com.a\" = 1\n",
+            "[clipboard.apps]\n\"com.a\" = [\"never\"]\n",
+            "[clipboard]\napps = \"never\"\n",
+            "[clipboard]\napps = [\"com.a\"]\n",
+        ] {
+            assert!(rules_of(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn rules_round_trip_through_the_file_after_add_and_remove() {
+        let tmp = test_dir("rt-apps");
+        let path = tmp.join("config.toml");
+        std::fs::write(
+            &path,
+            "[clipboard]\nhotkey = \"cmd+shift+v\"\nfuture = 1\n[clipboard.apps]\n\"com.new\" = \"passwords\"\n",
+        )
+        .unwrap();
+        let mut settings = toolcrab_core::Settings::load(&path).unwrap();
+        save_app_rule(&mut settings, "com.a", Some(AppRule::Never));
+        save_app_rule(&mut settings, "com.b.\"quoted\" id", Some(AppRule::Never));
+        settings.save(&path).unwrap();
+        let reloaded = toolcrab_core::Settings::load(&path).unwrap();
+        let section = reloaded.section::<ClipboardSettings>("clipboard").unwrap();
+        assert_eq!(
+            section.app_rules().into_iter().collect::<Vec<_>>(),
+            [never("com.a"), never("com.b.\"quoted\" id")]
+        );
+        assert_eq!(section.hotkey, "cmd+shift+v");
+        assert_eq!(
+            section.apps["com.new"], "passwords",
+            "an unknown word survives"
+        );
+
+        let mut settings = reloaded;
+        save_app_rule(&mut settings, "com.a", None);
+        save_app_rule(&mut settings, "com.never-there", None);
+        settings.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let section = toolcrab_core::Settings::load(&path)
+            .unwrap()
+            .section::<ClipboardSettings>("clipboard")
+            .unwrap();
+        assert_eq!(
+            section.app_rules().into_iter().collect::<Vec<_>>(),
+            [never("com.b.\"quoted\" id")]
+        );
+        assert!(saved.contains("future = 1"), "{saved}");
+        assert!(!saved.contains("com.a"), "{saved}");
+    }
+
+    #[test]
+    fn app_rule_commands_change_the_rules_report_them_and_skip_copies() {
+        let (mut registry, pasteboard, _dir, handle) = setup("feat-app-rule", true);
+        let seen: Arc<std::sync::Mutex<RuleChanges>> = Arc::default();
+        let sink = seen.clone();
+        handle.on_app_rule_change(move |app, rule| sink.lock().unwrap().push((app.into(), rule)));
+        assert_eq!(run(&mut registry, APPS, json!({})).unwrap(), json!([]));
+        assert_eq!(
+            run(
+                &mut registry,
+                APP_RULE,
+                json!({ "app": "com.banned", "rule": "never" })
+            )
+            .unwrap(),
+            json!({ "app": "com.banned", "rule": "never" })
+        );
+        assert_eq!(
+            run(&mut registry, APPS, json!({})).unwrap(),
+            json!([{ "app": "com.banned", "rule": "never" }])
+        );
+        pasteboard.copy(crate::test_support::text_from("skipped", "com.banned"));
+        thread::sleep(Duration::from_millis(50));
+        pasteboard.copy(crate::test_support::text_from("kept", "com.ok"));
+        assert_eq!(
+            previews(&wait_list(&mut registry, |items| !items.is_empty())),
+            ["kept"]
+        );
+        assert_eq!(
+            run(
+                &mut registry,
+                APP_RULE,
+                json!({ "app": "com.banned", "rule": "save" })
+            )
+            .unwrap(),
+            json!({ "app": "com.banned", "rule": "save" })
+        );
+        assert_eq!(handle.app_rules(), AppRules::new());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                ("com.banned".to_string(), Some(AppRule::Never)),
+                ("com.banned".to_string(), None)
+            ]
+        );
+        let error = run(
+            &mut registry,
+            APP_RULE,
+            json!({ "app": " ", "rule": "never" }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Failed);
+        let error = run(
+            &mut registry,
+            APP_RULE,
+            json!({ "app": "x", "rule": "sometimes" }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgs);
     }
 
     #[test]

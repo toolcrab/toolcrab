@@ -15,6 +15,8 @@ pub struct Row {
     pub age: String,
     /// The entry has formatting (it offers "without formatting").
     pub rich: bool,
+    /// Bundle id of the app it was copied in, when known.
+    pub source_app: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +53,7 @@ pub fn row(entry: &Entry, image_path: Option<PathBuf>, now: u64) -> Row {
         pinned: entry.pinned,
         age: relative_time(entry.created_at, now),
         rich: entry.has_rich(),
+        source_app: entry.source_app.clone(),
     }
 }
 
@@ -191,6 +194,7 @@ mod tests {
                 pinned: true,
                 age: "1 m".into(),
                 rich: false,
+                source_app: None,
             }
         );
     }

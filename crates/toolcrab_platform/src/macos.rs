@@ -40,7 +40,10 @@ pub(crate) use about::{machine_facts, user_full_name, user_name};
 pub(crate) use audio::MacAudioSource;
 pub(crate) use color::pick_color;
 pub(crate) use hotkey::register_hotkey;
-pub(crate) use icon::{app_icon_png, open_file, open_url, reveal_files};
+pub(crate) use icon::{
+    app_icon_png, frontmost_bundle_id, installed_app, open_file, open_url, reveal_files,
+    running_apps,
+};
 pub(crate) use media::send_media_key;
 pub(crate) use monitor::system_sample;
 pub(crate) use mute::{Side as MuteSide, current_mute};

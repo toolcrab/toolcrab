@@ -1,8 +1,14 @@
-//! App icons as PNG bytes, and opening URLs.
+//! App icons as PNG bytes, apps by bundle id, and opening URLs.
 
 use objc2::rc::autoreleasepool;
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSRunningApplication};
-use objc2_foundation::NSDictionary;
+use objc2_app_kit::{
+    NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep, NSRunningApplication,
+    NSWorkspace,
+};
+use objc2_foundation::{NSDictionary, NSString};
+
+use crate::InstalledApp;
+use crate::audio::AppInfo;
 
 /// The icon of the running app `pid`, as PNG, in the size closest to `pixels` (at least that
 /// big when available).
@@ -11,6 +17,65 @@ pub(crate) fn app_icon_png(pid: i32, pixels: u32) -> Option<Vec<u8>> {
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
         let icon = app.icon()?;
         image_png(&icon, pixels)
+    })
+}
+
+/// The installed app with `bundle_id`: the running app's name (else the app file's), and its
+/// icon in the size closest to `pixels`.
+pub(crate) fn installed_app(bundle_id: &str, pixels: u32) -> Option<InstalledApp> {
+    autoreleasepool(|_| {
+        let id = NSString::from_str(bundle_id);
+        let path = NSWorkspace::sharedWorkspace()
+            .URLForApplicationWithBundleIdentifier(&id)?
+            .path()?
+            .to_string();
+        let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
+        let name = running
+            .iter()
+            .find_map(|app| app.localizedName())
+            .map(|name| name.to_string())
+            .or_else(|| app_file_name(&path))?;
+        let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(&path));
+        Some(InstalledApp {
+            name,
+            icon_png: image_png(&icon, pixels),
+        })
+    })
+}
+
+/// `Safari` for `/Applications/Safari.app`.
+fn app_file_name(path: &str) -> Option<String> {
+    let name = std::path::Path::new(path).file_stem()?.to_str()?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The running regular apps (with a Dock icon) that have a bundle id.
+pub(crate) fn running_apps() -> Vec<AppInfo> {
+    autoreleasepool(|_| {
+        NSWorkspace::sharedWorkspace()
+            .runningApplications()
+            .iter()
+            .filter(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular)
+            .filter_map(|app| {
+                let bundle_id = app.bundleIdentifier()?.to_string();
+                let name = app
+                    .localizedName()
+                    .map_or_else(|| bundle_id.clone(), |name| name.to_string());
+                Some(AppInfo {
+                    pid: app.processIdentifier(),
+                    bundle_id: Some(bundle_id),
+                    name,
+                })
+            })
+            .collect()
+    })
+}
+
+/// The bundle id of the active app.
+pub(crate) fn frontmost_bundle_id() -> Option<String> {
+    autoreleasepool(|_| {
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        Some(app.bundleIdentifier()?.to_string())
     })
 }
 
@@ -118,5 +183,43 @@ mod tests {
     #[test]
     fn unknown_pid_has_no_icon() {
         assert_eq!(app_icon_png(i32::MAX, 48), None);
+    }
+
+    #[test]
+    fn an_unknown_bundle_id_is_no_installed_app() {
+        assert_eq!(installed_app("org.toolcrab.test.not-installed", 32), None);
+        assert_eq!(installed_app("", 32), None);
+    }
+
+    #[test]
+    fn a_system_app_is_found_by_bundle_id_with_a_name_and_an_icon() {
+        let finder = installed_app("com.apple.finder", 32).expect("Finder is always installed");
+        assert!(!finder.name.is_empty());
+        assert!(
+            finder
+                .icon_png
+                .is_some_and(|png| png.starts_with(b"\x89PNG"))
+        );
+    }
+
+    #[test]
+    fn app_file_names_drop_the_folder_and_the_extension() {
+        assert_eq!(
+            app_file_name("/Applications/Safari.app").as_deref(),
+            Some("Safari")
+        );
+        assert_eq!(
+            app_file_name("/Applications/Visual Studio Code.app").as_deref(),
+            Some("Visual Studio Code")
+        );
+        assert_eq!(app_file_name("/").as_deref(), None);
+    }
+
+    #[test]
+    fn running_apps_all_have_a_bundle_id_and_a_name() {
+        for app in running_apps() {
+            assert!(app.bundle_id.is_some_and(|id| !id.is_empty()));
+            assert!(!app.name.is_empty());
+        }
     }
 }

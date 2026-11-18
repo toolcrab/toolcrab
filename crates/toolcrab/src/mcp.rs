@@ -499,7 +499,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (46, 47));
+        assert_eq!((off.len(), on.len()), (48, 49));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -539,7 +539,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            46
+            48
         );
     }
 
@@ -715,6 +715,8 @@ mod tests {
                 "clipboard_unpin",
                 "clipboard_delete",
                 "clipboard_clear",
+                "clipboard_apps",
+                "clipboard_app_rule",
                 "audio_list",
                 "audio_set",
                 "audio_balance",
