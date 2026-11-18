@@ -339,6 +339,52 @@ mod tests {
     }
 
     #[test]
+    fn every_password_notice_fits_its_ears_untruncated() {
+        use toolcrab_clipboard::service::{
+            password_deleted_notice, password_notice, password_skipped_notice,
+        };
+        use toolcrab_core::notice::Detail;
+        use toolcrab_island::service::geometry::{EarContent, Rect, Screen, ear_side};
+        use toolcrab_island::service::tuning::*;
+        // The real width needs a window's text system; 0.75 em per character is above the
+        // average advance of the island's font, so a string that fits here fits on screen.
+        let wide = |text: &str| text.chars().count() as f32 * 0.75 * NOTICE_TEXT_SIZE;
+        let screen = |notch| Screen {
+            frame: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1512.0,
+                height: 982.0,
+            },
+            menu_bar_height: 37.0,
+            notch,
+        };
+        for notice in [
+            password_notice(),
+            password_deleted_notice(),
+            password_skipped_notice(),
+        ] {
+            let right = match &notice.detail {
+                Some(Detail::Text(text)) => wide(text),
+                Some(Detail::Meter(_)) => panic!("a password notice has no meter"),
+                None => 0.0,
+            };
+            let content = EarContent {
+                left: GLYPH_SIZE + GLYPH_GAP + wide(&notice.text),
+                right,
+            };
+            assert!(
+                ear_side(&screen(Some((185.0, 32.0))), content) < MAX_EAR_WIDTH,
+                "{notice:?} is cut on a notch"
+            );
+            assert!(
+                ear_side(&screen(None), content) < (MAX_CAPSULE_WIDTH - CAPSULE_WIDTH) / 2.0,
+                "{notice:?} is cut in a capsule"
+            );
+        }
+    }
+
+    #[test]
     fn other_features_keep_their_default_on() {
         let mut settings = Settings::default();
         assert!(feature_enabled(&settings, "clipboard", false));

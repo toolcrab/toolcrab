@@ -168,7 +168,7 @@ pub fn copied_notice(kind: &EntryKind) -> Notice {
     Notice::new(COPIED_NOTICE, Glyph::Clipboard, "Copied").detail(copied_hint(kind))
 }
 
-/// The kind of both password notices, so "deleted" replaces "Password?" in place.
+/// The kind of every password notice, so "deleted" replaces "Password?" in place.
 pub const PASSWORD_NOTICE: &str = "clipboard.password";
 
 /// How long a password notice shows.
@@ -186,7 +186,7 @@ pub fn password_notice() -> Notice {
 pub fn password_deleted_notice() -> Notice {
     Notice {
         duration: PASSWORD_NOTICE_DURATION,
-        ..Notice::new(PASSWORD_NOTICE, Glyph::Lock, "Password deleted")
+        ..Notice::new(PASSWORD_NOTICE, Glyph::Lock, "Password").detail("deleted")
     }
 }
 
@@ -194,7 +194,7 @@ pub fn password_deleted_notice() -> Notice {
 pub fn password_skipped_notice() -> Notice {
     Notice {
         duration: PASSWORD_NOTICE_DURATION,
-        ..Notice::new(PASSWORD_NOTICE, Glyph::Lock, "Password not saved")
+        ..Notice::new(PASSWORD_NOTICE, Glyph::Lock, "Password").detail("not saved")
     }
 }
 
@@ -1919,6 +1919,27 @@ mod tests {
     }
 
     #[test]
+    fn password_notices_split_their_words_over_both_ears_with_one_kind() {
+        let parts = |notice: Notice| {
+            assert_eq!(
+                (notice.kind, notice.glyph, notice.duration),
+                (PASSWORD_NOTICE, Glyph::Lock, PASSWORD_NOTICE_DURATION)
+            );
+            (notice.text, notice.detail)
+        };
+        let detail = |text: &str| Some(toolcrab_core::notice::Detail::Text(text.to_string()));
+        assert_eq!(parts(password_notice()), ("Password?".to_string(), None));
+        assert_eq!(
+            parts(password_deleted_notice()),
+            ("Password".to_string(), detail("deleted"))
+        );
+        assert_eq!(
+            parts(password_skipped_notice()),
+            ("Password".to_string(), detail("not saved"))
+        );
+    }
+
+    #[test]
     fn a_new_likely_password_posts_password_instead_of_copied_and_never_its_text() {
         let dir = test_dir("svc-secret-notice");
         let pasteboard = FakePasteboard::new();
@@ -2127,7 +2148,10 @@ mod tests {
         assert_eq!(held.app.as_deref(), Some("com.site"));
         assert!(held.skipped);
         settle();
-        assert_eq!(texts_of(&notices), ["Copied", "Password not saved"]);
+        let posted: Vec<Notice> = notices.try_iter().collect();
+        assert_eq!(posted.len(), 2);
+        assert_eq!(posted[0].text, "Copied");
+        assert_eq!(posted[1], password_skipped_notice());
         assert!(
             !fs::read_to_string(dir.join("history.json"))
                 .unwrap()
