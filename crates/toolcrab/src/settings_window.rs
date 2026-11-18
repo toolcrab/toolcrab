@@ -348,6 +348,50 @@ fn island_page(cx: &App) -> SettingPage {
         |cx| crate::island::island_settings(cx).open_on_hover,
         crate::island::set_open_on_hover,
     );
+    let mut hover_group =
+        SettingGroup::new().item(SettingItem::new("Open on hover", hover_field).description(
+            "Off: the island opens only on a click or the hotkey. Turn the island \
+             itself on or off in Modules.",
+        ));
+    if crate::island::island_settings(cx).open_on_hover {
+        let options = toolcrab_island::service::tuning::OPEN_DELAY_CHOICES
+            .into_iter()
+            .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))
+            .collect();
+        let delay_field = SettingField::dropdown(
+            options,
+            |cx| SharedString::from(crate::island::island_settings(cx).open_delay_ms.to_string()),
+            |value, cx| {
+                if let Ok(ms) = value.parse::<i64>() {
+                    crate::island::set_open_delay(ms, cx);
+                }
+            },
+        );
+        let options = toolcrab_island::HOVER_MODIFIER_CHOICES
+            .into_iter()
+            .map(|(value, label)| (SharedString::from(value), SharedString::from(label)))
+            .collect();
+        let key_field = SettingField::dropdown(
+            options,
+            |cx| {
+                let value = crate::island::island_settings(cx).hover_modifier;
+                let known = toolcrab_island::HOVER_MODIFIER_CHOICES
+                    .iter()
+                    .any(|(choice, _)| *choice == value);
+                SharedString::from(if known { value } else { "none".into() })
+            },
+            |value, cx| crate::island::set_hover_modifier(&value, cx),
+        );
+        hover_group = hover_group
+            .item(
+                SettingItem::new("Open delay", delay_field)
+                    .description("How long the pointer rests on the island before it opens."),
+            )
+            .item(SettingItem::new("Hover needs key", key_field).description(
+                "Hover peeks and opens only while this key is held, so aiming at the menu bar \
+                 does not open it. A click always opens.",
+            ));
+    }
     let hotkey = match crate::island::island_settings(cx).hotkey.trim() {
         "" => "None".to_string(),
         text => text.to_string(),
@@ -444,15 +488,10 @@ fn island_page(cx: &App) -> SettingPage {
         .group(closed)
         .group(behaviour)
         .group(
-            SettingGroup::new()
-                .item(SettingItem::new("Open on hover", hover_field).description(
-                    "Off: the island opens only on a click or the hotkey. Turn the island \
-                     itself on or off in Modules.",
-                ))
-                .item(SettingItem::new("Hotkey", hotkey_field).description(
-                    "Opens the island from any app. Set it as `[island] hotkey` in the config \
+            hover_group.item(SettingItem::new("Hotkey", hotkey_field).description(
+                "Opens the island from any app. Set it as `[island] hotkey` in the config \
                  file (for example \"ctrl+opt+cmd+i\"), then restart Toolcrab.",
-                )),
+            )),
         )
 }
 
@@ -658,12 +697,7 @@ fn color_page() -> SettingPage {
 
 /// "0.3 s", "1 s", "2 s" for a delay in milliseconds.
 fn delay_label(ms: i64) -> SharedString {
-    let seconds = ms as f64 / 1000.0;
-    if seconds.fract() == 0.0 {
-        format!("{seconds:.0} s").into()
-    } else {
-        format!("{seconds:.1} s").into()
-    }
+    format!("{} s", ms as f64 / 1000.0).into()
 }
 
 /// The reset button's label with the number of saved entries.
@@ -722,6 +756,12 @@ mod tests {
         assert_eq!(delay_label(600), "0.6 s");
         assert_eq!(delay_label(1000), "1 s");
         assert_eq!(delay_label(2000), "2 s");
+        assert_eq!(delay_label(250), "0.25 s");
+        assert_eq!(delay_label(500), "0.5 s");
+        assert_eq!(delay_label(800), "0.8 s");
+        assert_eq!(delay_label(1200), "1.2 s");
+        assert_eq!(delay_label(100), "0.1 s");
+        assert_eq!(delay_label(3000), "3 s");
     }
 
     #[test]

@@ -87,6 +87,8 @@ pub fn sync(cx: &mut App) {
                 Ok(island) => {
                     let settings = island_settings(cx);
                     island.set_close_on_leave(settings.close_on_leave, settings.close_delay(), cx);
+                    island.set_open_on_hover(settings.open_on_hover, settings.open_delay(), cx);
+                    island.set_hover_modifier(settings.hover_modifier(), cx);
                     let built: Built = Rc::default();
                     let record = built.clone();
                     island.set_quick_builder(
@@ -266,9 +268,30 @@ pub fn set_closed_island_key(key: &'static str, on: bool, cx: &mut App) {
 /// Saves `[island] open_on_hover` (keeping the section's other keys) and applies it.
 pub fn set_open_on_hover(on: bool, cx: &mut App) {
     settings::update(cx, |settings| settings.set_key(ID, "open_on_hover", on));
+    apply_open_on_hover(cx);
+}
+
+/// Saves `[island] open_delay_ms` and applies it.
+pub fn set_open_delay(ms: i64, cx: &mut App) {
+    settings::update(cx, |settings| settings.set_key(ID, "open_delay_ms", ms));
+    apply_open_on_hover(cx);
+}
+
+fn apply_open_on_hover(cx: &mut App) {
+    let settings = island_settings(cx);
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();
-        island.set_open_on_hover(on, cx);
+        island.set_open_on_hover(settings.open_on_hover, settings.open_delay(), cx);
+    }
+}
+
+/// Saves `[island] hover_modifier` (a value of `HOVER_MODIFIER_CHOICES`) and applies it.
+pub fn set_hover_modifier(value: &str, cx: &mut App) {
+    settings::update(cx, |settings| settings.set_key(ID, "hover_modifier", value));
+    let key = island_settings(cx).hover_modifier();
+    if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
+        let island = island.clone();
+        island.set_hover_modifier(key, cx);
     }
 }
 

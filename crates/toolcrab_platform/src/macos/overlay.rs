@@ -1,6 +1,7 @@
 //! What an overlay window at the top of the screen (the island) needs beyond GPUI: the notch
-//! geometry, Reduce Motion, screen-change and pointer notifications, and window settings
-//! (level, Spaces, shadow, click-through, key status without activating the app).
+//! geometry, Reduce Motion, screen-change and pointer notifications, held modifier keys, and
+//! window settings (level, Spaces, shadow, click-through, key status without activating the
+//! app).
 
 use std::ptr::NonNull;
 
@@ -13,8 +14,9 @@ use std::ffi::CString;
 use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
 use objc2::{Encode, sel};
 use objc2_app_kit::{
-    NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSEventType,
-    NSScreen, NSStatusWindowLevel, NSView, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
+    NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSEventModifierFlags,
+    NSEventType, NSScreen, NSStatusWindowLevel, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWorkspace,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -22,7 +24,9 @@ use objc2_foundation::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::{primary_height, to_top_left};
-use crate::{NotchSize, PointerEvent, PointerWatch, ScreenRect, ScreenWatch, TopOfScreen};
+use crate::{
+    ModifierKey, NotchSize, PointerEvent, PointerWatch, ScreenRect, ScreenWatch, TopOfScreen,
+};
 
 /// The primary screen (the one with the menu bar): its frame, menu bar height and notch.
 pub(crate) fn top_of_screen() -> Option<TopOfScreen> {
@@ -50,6 +54,23 @@ pub(crate) fn top_of_screen() -> Option<TopOfScreen> {
 
 pub(crate) fn reduce_motion() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// The class-level flags reflect the hardware state, so this works while the app is inactive.
+pub(crate) fn modifier_held(key: ModifierKey) -> bool {
+    key_held(key, NSEvent::modifierFlags_class())
+}
+
+/// Whether `key` is down in `flags`; other keys held too do not matter.
+fn key_held(key: ModifierKey, flags: NSEventModifierFlags) -> bool {
+    let bit = match key {
+        ModifierKey::Option => NSEventModifierFlags::Option,
+        ModifierKey::Control => NSEventModifierFlags::Control,
+        ModifierKey::Command => NSEventModifierFlags::Command,
+        ModifierKey::Shift => NSEventModifierFlags::Shift,
+        ModifierKey::Fn => NSEventModifierFlags::Function,
+    };
+    flags.contains(bit)
 }
 
 /// The `NSWindow` behind a GPUI window. Main thread only.
@@ -262,4 +283,50 @@ pub(crate) fn watch_screens(on_change: Box<dyn Fn()>) -> Result<Box<dyn ScreenWa
         )
     };
     Ok(Box::new(MacScreenWatch(observer)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEYS: [(ModifierKey, NSEventModifierFlags); 5] = [
+        (ModifierKey::Option, NSEventModifierFlags::Option),
+        (ModifierKey::Control, NSEventModifierFlags::Control),
+        (ModifierKey::Command, NSEventModifierFlags::Command),
+        (ModifierKey::Shift, NSEventModifierFlags::Shift),
+        (ModifierKey::Fn, NSEventModifierFlags::Function),
+    ];
+
+    #[test]
+    fn each_key_is_held_only_with_its_own_flag() {
+        for (key, flag) in KEYS {
+            assert!(key_held(key, flag), "{key:?} alone");
+            assert!(
+                !key_held(key, NSEventModifierFlags::empty()),
+                "{key:?}: nothing held"
+            );
+            for (other, other_flag) in KEYS {
+                if other != key {
+                    assert!(!key_held(key, other_flag), "{key:?} with only {other:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn other_keys_and_caps_lock_held_too_do_not_matter() {
+        let all = KEYS
+            .iter()
+            .fold(NSEventModifierFlags::CapsLock, |flags, (_, flag)| {
+                flags | *flag
+            });
+        for (key, flag) in KEYS {
+            assert!(key_held(key, all), "{key:?} with everything");
+            assert!(!key_held(key, all - flag), "{key:?} missing, the rest held");
+        }
+        assert!(!key_held(
+            ModifierKey::Shift,
+            NSEventModifierFlags::CapsLock
+        ));
+    }
 }

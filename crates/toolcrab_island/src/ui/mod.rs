@@ -22,7 +22,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
 use toolcrab_core::notice::{Detail, Glance, Glyph, Notice, Notifier};
-use toolcrab_platform::{PointerEvent, PointerWatch, ScreenWatch};
+use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, Lucide, QuickItem, QuickShape, Section, ShowSection, quick_strip_height, tokens,
@@ -179,10 +179,27 @@ impl Island {
         });
     }
 
-    pub fn set_open_on_hover(&self, on: bool, cx: &mut App) {
+    /// Applies `[island] open_on_hover` and its delay at once.
+    pub fn set_open_on_hover(&self, on: bool, delay: std::time::Duration, cx: &mut App) {
         let view = self.view.clone();
-        let _ = self.window.update(cx, |_, _, cx| {
-            let _ = view.update(cx, |view, _| view.machine.set_open_on_hover(on));
+        let _ = self.window.update(cx, |_, window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.machine.set_open_on_hover(on, delay);
+                // The new delay may already have passed.
+                view.handle(Event::Tick, window, cx);
+            });
+        });
+    }
+
+    /// Applies `[island] hover_modifier`: hover peeks and opens only while `key` is held.
+    pub fn set_hover_modifier(&self, key: Option<ModifierKey>, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.hover_modifier = key;
+                view.update_hover_block(cx);
+                view.handle(Event::Tick, window, cx);
+            });
         });
     }
 
@@ -379,6 +396,8 @@ pub struct IslandView {
     build_sections: BuildSections,
     open_settings: OpenSettings,
     hover_allowed: Option<HoverAllowed>,
+    /// The key hover needs (`[island] hover_modifier`).
+    hover_modifier: Option<ModifierKey>,
     on_open: Option<OnOpen>,
     build_quick: Option<BuildQuick>,
     build_panel: Option<BuildPanel>,
@@ -465,6 +484,7 @@ impl IslandView {
             build_sections,
             open_settings,
             hover_allowed: None,
+            hover_modifier: None,
             on_open: None,
             build_quick: None,
             build_panel: None,
@@ -688,11 +708,7 @@ impl IslandView {
         };
         let local = (x as f32 - self.frame.x, y as f32 - self.frame.y);
         self.pointer_at = Some(local);
-        let allowed = self
-            .hover_allowed
-            .as_ref()
-            .is_none_or(|allowed| allowed(cx));
-        self.machine.set_hover_blocked(!allowed);
+        self.update_hover_block(cx);
         let in_zone = self.zone().contains(local.0, local.1);
         if matches!(event, PointerEvent::Down(..)) {
             self.pressed_inside = in_zone;
@@ -715,6 +731,28 @@ impl IslandView {
         if released {
             self.pressed_inside = false;
         }
+    }
+
+    /// Hover is blocked while the tray popover is open or the key it needs is not held.
+    fn update_hover_block(&mut self, cx: &App) {
+        let popover_allowed = self
+            .hover_allowed
+            .as_ref()
+            .is_none_or(|allowed| allowed(cx));
+        let key_held = self
+            .hover_modifier
+            .is_none_or(toolcrab_platform::modifier_held);
+        self.machine
+            .set_hover_blocked(!(popover_allowed && key_held), Instant::now());
+    }
+
+    /// With a hover key the held keys are polled while the pointer rests on the closed shape.
+    fn polls_modifier(&self) -> bool {
+        self.hover_modifier.is_some()
+            && !self.is_open()
+            && self
+                .pointer_at
+                .is_some_and(|(x, y)| self.zone().contains(x, y))
     }
 
     /// The window takes clicks only while the pointer is on the island's zone.
@@ -941,15 +979,20 @@ impl IslandView {
 
     /// Wakes the machine when its next delay ends.
     fn schedule_deadline(&mut self, cx: &mut Context<Self>) {
-        let Some(deadline) = self.machine.next_deadline() else {
+        let now = Instant::now();
+        let poll = self.polls_modifier().then(|| now + MODIFIER_POLL);
+        let Some(deadline) = self.machine.next_deadline().into_iter().chain(poll).min() else {
             self._deadline = None;
             return;
         };
-        let wait = deadline.saturating_duration_since(Instant::now());
+        let wait = deadline.saturating_duration_since(now);
         self._deadline = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |this, cx| {
-                this.with_window(cx, |view, window, cx| view.handle(Event::Tick, window, cx));
+                this.with_window(cx, |view, window, cx| {
+                    view.update_hover_block(cx);
+                    view.handle(Event::Tick, window, cx);
+                });
             });
         }));
     }

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::tuning::{DEFAULT_CLOSE_DELAY, HOVER_OPEN_DELAY, PEEK_DELAY};
+use super::tuning::{DEFAULT_CLOSE_DELAY, DEFAULT_OPEN_DELAY, PEEK_DELAY};
 
 /// How the island is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +49,8 @@ pub struct Machine {
     phase: Phase,
     /// The pointer is on the island.
     inside: bool,
-    /// When the pointer arrived (for the peek and hover-open delays).
+    /// When the pointer arrived, or hover was last unblocked under it (the peek and
+    /// hover-open delays run from here).
     entered_at: Option<Instant>,
     /// When the pointer left the open island (the close timer runs from here).
     left_at: Option<Instant>,
@@ -64,8 +65,9 @@ pub struct Machine {
     /// False after the island closed under the pointer: hover opens it again only after the
     /// pointer left once, so Esc or a chosen entry does not reopen it at once.
     armed: bool,
-    /// Whether hovering may open the island (`[island] open_on_hover`).
+    /// Whether hovering may open the island (`[island] open_on_hover`), and after how long.
     open_on_hover: bool,
+    open_delay: Duration,
     /// Hovering does nothing (the tray popover is open; only one of them shows at a time).
     /// Clicks and the hotkey still open the island.
     hover_blocked: bool,
@@ -84,12 +86,17 @@ impl Machine {
             button_down: false,
             armed: true,
             open_on_hover,
+            open_delay: DEFAULT_OPEN_DELAY,
             hover_blocked: false,
         }
     }
 
-    /// Blocks or allows opening by hover. Blocking ends a peek.
-    pub fn set_hover_blocked(&mut self, blocked: bool) {
+    /// Blocks or allows opening by hover. Blocking ends a peek; unblocking under the pointer
+    /// starts the hover delays again from `now`.
+    pub fn set_hover_blocked(&mut self, blocked: bool, now: Instant) {
+        if self.hover_blocked && !blocked && self.inside {
+            self.entered_at = Some(now);
+        }
         self.hover_blocked = blocked;
         if blocked && self.phase == Phase::Peek {
             self.phase = Phase::Closed;
@@ -107,8 +114,11 @@ impl Machine {
         self.phase
     }
 
-    pub fn set_open_on_hover(&mut self, on: bool) {
+    /// Sets `[island] open_on_hover` and its delay. A running hover keeps its start, so it
+    /// opens at the new delay after the pointer arrived.
+    pub fn set_open_on_hover(&mut self, on: bool, delay: Duration) {
         self.open_on_hover = on;
+        self.open_delay = delay;
     }
 
     /// Closes from outside (an entry was chosen); like Esc.
@@ -119,11 +129,11 @@ impl Machine {
     /// When the caller must send the next `Tick`, if a delay is running.
     pub fn next_deadline(&self) -> Option<Instant> {
         match self.phase {
-            Phase::Closed if self.inside && self.armed && !self.hover_blocked => {
-                self.entered_at.map(|at| at + PEEK_DELAY)
-            }
+            Phase::Closed if self.inside && self.armed && !self.hover_blocked => self
+                .entered_at
+                .map(|at| at + PEEK_DELAY.min(self.open_delay)),
             Phase::Peek if self.inside && self.open_on_hover && !self.hover_blocked => {
-                self.entered_at.map(|at| at + HOVER_OPEN_DELAY)
+                self.entered_at.map(|at| at + self.open_delay)
             }
             Phase::Expanded { .. } if self.close_on_leave && !self.button_down => {
                 self.left_at.map(|at| at + self.close_delay)
@@ -258,9 +268,9 @@ mod tests {
 
     fn expanded_by_hover() -> (Machine, Instant) {
         let (mut machine, start) = hovered(true);
-        machine.step(Event::Tick, start + HOVER_OPEN_DELAY);
+        machine.step(Event::Tick, start + DEFAULT_OPEN_DELAY);
         assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
-        (machine, start + HOVER_OPEN_DELAY)
+        (machine, start + DEFAULT_OPEN_DELAY)
     }
 
     #[test]
@@ -278,12 +288,12 @@ mod tests {
         let (mut machine, start) = hovered(true);
         machine.step(Event::Tick, start + PEEK_DELAY);
         assert_eq!(
-            machine.step(Event::Tick, start + HOVER_OPEN_DELAY - MS),
+            machine.step(Event::Tick, start + DEFAULT_OPEN_DELAY - MS),
             Effect::None
         );
         assert_eq!(machine.phase(), Phase::Peek);
         assert_eq!(
-            machine.step(Event::Tick, start + HOVER_OPEN_DELAY),
+            machine.step(Event::Tick, start + DEFAULT_OPEN_DELAY),
             Effect::None,
             "no focus"
         );
@@ -386,8 +396,8 @@ mod tests {
     #[test]
     fn while_the_popover_is_open_hover_does_nothing_but_a_click_opens() {
         let mut machine = Machine::new(true);
-        machine.set_hover_blocked(true);
         let now = Instant::now();
+        machine.set_hover_blocked(true, now);
         machine.step(Event::Pointer(true), now);
         assert_eq!(machine.next_deadline(), None);
         machine.step(Event::Tick, now + Duration::from_secs(2));
@@ -407,13 +417,13 @@ mod tests {
         let (mut machine, start) = hovered(true);
         machine.step(Event::Tick, start + PEEK_DELAY);
         assert_eq!(machine.phase(), Phase::Peek);
-        machine.set_hover_blocked(true);
+        machine.set_hover_blocked(true, start + PEEK_DELAY);
         assert_eq!(machine.phase(), Phase::Closed);
-        machine.set_hover_blocked(false);
+        machine.set_hover_blocked(false, start + PEEK_DELAY);
         let back = start + Duration::from_secs(1);
         machine.step(Event::Pointer(false), back);
         machine.step(Event::Pointer(true), back);
-        machine.step(Event::Tick, back + HOVER_OPEN_DELAY);
+        machine.step(Event::Tick, back + DEFAULT_OPEN_DELAY);
         assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
     }
 
@@ -624,5 +634,198 @@ mod tests {
         let now = Instant::now();
         assert_eq!(wait_for(now + 5 * MS, now), 5 * MS);
         assert_eq!(wait_for(now, now + MS), Duration::ZERO);
+    }
+
+    /// Hovered with this open delay, from the returned time.
+    fn hovered_with(delay: Duration) -> (Machine, Instant) {
+        let mut machine = Machine::new(true);
+        machine.set_open_on_hover(true, delay);
+        let start = Instant::now();
+        machine.step(Event::Pointer(true), start);
+        (machine, start)
+    }
+
+    #[test]
+    fn hover_opens_exactly_at_the_configured_delay() {
+        for ms in [100, 250, 500, 1200, 3000] {
+            let delay = Duration::from_millis(ms);
+            let (mut machine, start) = hovered_with(delay);
+            machine.step(Event::Tick, start + delay - MS);
+            let before = if delay > PEEK_DELAY {
+                Phase::Peek
+            } else {
+                Phase::Closed
+            };
+            assert_eq!(machine.phase(), before, "{ms} ms: not one moment before");
+            assert_eq!(machine.next_deadline(), Some(start + delay));
+            machine.step(Event::Tick, start + delay);
+            assert_eq!(
+                machine.phase(),
+                Phase::Expanded { by_hover: true },
+                "{ms} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delay_shorter_than_the_peek_peeks_and_opens_together_never_peek_after_open() {
+        let delay = Duration::from_millis(100);
+        assert!(delay < PEEK_DELAY);
+        let (mut machine, start) = hovered_with(delay);
+        assert_eq!(
+            machine.next_deadline(),
+            Some(start + delay),
+            "the peek waits no longer"
+        );
+        machine.step(Event::Tick, start + delay - MS);
+        assert_eq!(machine.phase(), Phase::Closed);
+        machine.step(Event::Tick, start + delay);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
+    }
+
+    #[test]
+    fn with_the_default_delay_the_peek_keeps_its_own_delay() {
+        let (machine, start) = hovered_with(DEFAULT_OPEN_DELAY);
+        assert_eq!(machine.next_deadline(), Some(start + PEEK_DELAY));
+    }
+
+    #[test]
+    fn changing_the_open_delay_while_hovering_counts_from_the_first_touch() {
+        let (mut machine, start) = hovered_with(Duration::from_millis(1200));
+        machine.step(Event::Tick, start + Duration::from_millis(300));
+        assert_eq!(machine.phase(), Phase::Peek);
+        machine.set_open_on_hover(true, Duration::from_millis(800));
+        assert_eq!(
+            machine.next_deadline(),
+            Some(start + Duration::from_millis(800))
+        );
+        machine.step(Event::Tick, start + Duration::from_millis(799));
+        assert_eq!(machine.phase(), Phase::Peek);
+        machine.step(Event::Tick, start + Duration::from_millis(800));
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
+        let (mut machine, start) = hovered_with(Duration::from_millis(1200));
+        machine.step(Event::Tick, start + Duration::from_millis(600));
+        machine.set_open_on_hover(true, Duration::from_millis(250));
+        machine.step(Event::Tick, start + Duration::from_millis(600));
+        assert_eq!(
+            machine.phase(),
+            Phase::Expanded { by_hover: true },
+            "a shorter delay that already passed opens at the next tick"
+        );
+    }
+
+    /// Hover needs a key that is not held: the pointer arrives blocked, at the returned time.
+    fn hovered_without_key(delay: Duration) -> (Machine, Instant) {
+        let mut machine = Machine::new(true);
+        machine.set_open_on_hover(true, delay);
+        let start = Instant::now();
+        machine.set_hover_blocked(true, start);
+        machine.step(Event::Pointer(true), start);
+        (machine, start)
+    }
+
+    #[test]
+    fn without_the_key_hover_neither_peeks_nor_opens_however_long() {
+        let (mut machine, start) = hovered_without_key(DEFAULT_OPEN_DELAY);
+        assert_eq!(machine.next_deadline(), None);
+        for secs in [1, 10, 600] {
+            machine.step(Event::Pointer(true), start + Duration::from_secs(secs));
+            machine.step(Event::Tick, start + Duration::from_secs(secs));
+            assert_eq!(machine.phase(), Phase::Closed, "{secs} s");
+        }
+    }
+
+    #[test]
+    fn pressing_the_key_later_opens_the_delay_after_the_press_not_the_touch() {
+        let delay = Duration::from_millis(500);
+        let (mut machine, start) = hovered_without_key(delay);
+        let press = start + Duration::from_secs(3);
+        machine.set_hover_blocked(false, press);
+        machine.step(Event::Tick, press);
+        assert_eq!(
+            machine.phase(),
+            Phase::Closed,
+            "the touch long ago does not count"
+        );
+        machine.step(Event::Tick, press + PEEK_DELAY - MS);
+        assert_eq!(machine.phase(), Phase::Closed);
+        machine.step(Event::Tick, press + PEEK_DELAY);
+        assert_eq!(machine.phase(), Phase::Peek);
+        machine.step(Event::Tick, press + delay - MS);
+        assert_eq!(machine.phase(), Phase::Peek);
+        machine.step(Event::Tick, press + delay);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
+    }
+
+    #[test]
+    fn releasing_the_key_before_the_delay_cancels_and_a_new_press_starts_over() {
+        let delay = Duration::from_millis(500);
+        let (mut machine, start) = hovered_without_key(delay);
+        machine.set_hover_blocked(false, start);
+        machine.step(Event::Tick, start + PEEK_DELAY);
+        assert_eq!(machine.phase(), Phase::Peek);
+        let release = start + delay - MS;
+        machine.set_hover_blocked(true, release);
+        assert_eq!(machine.phase(), Phase::Closed, "the peek ends with the key");
+        machine.step(Event::Tick, start + Duration::from_secs(5));
+        assert_eq!(machine.phase(), Phase::Closed);
+        let again = start + Duration::from_secs(6);
+        machine.set_hover_blocked(false, again);
+        machine.step(Event::Tick, again + delay - MS);
+        assert_eq!(machine.phase(), Phase::Peek);
+        machine.step(Event::Tick, again + delay);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
+    }
+
+    #[test]
+    fn holding_the_key_does_not_restart_the_delay() {
+        let delay = Duration::from_millis(500);
+        let (mut machine, start) = hovered_with(delay);
+        for ms in [50, 200, 499] {
+            machine.set_hover_blocked(false, start + Duration::from_millis(ms));
+        }
+        machine.step(Event::Tick, start + delay);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
+    }
+
+    #[test]
+    fn a_click_opens_without_the_key() {
+        let (mut machine, start) = hovered_without_key(DEFAULT_OPEN_DELAY);
+        assert_eq!(machine.step(Event::Click, start + MS), Effect::Focus);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
+    }
+
+    #[test]
+    fn an_open_island_stays_open_when_the_key_is_released() {
+        let (mut machine, start) = hovered_with(DEFAULT_OPEN_DELAY);
+        machine.step(Event::Tick, start + DEFAULT_OPEN_DELAY);
+        let release = start + DEFAULT_OPEN_DELAY + MS;
+        machine.set_hover_blocked(true, release);
+        machine.step(Event::Tick, release + Duration::from_secs(10));
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
+        machine.step(Event::Pointer(false), release + Duration::from_secs(10));
+        machine.step(
+            Event::Tick,
+            release + Duration::from_secs(10) + DEFAULT_CLOSE_DELAY,
+        );
+        assert_eq!(
+            machine.phase(),
+            Phase::Closed,
+            "the close rules are unchanged"
+        );
+    }
+
+    #[test]
+    fn unblocking_with_the_pointer_away_changes_nothing() {
+        let mut machine = Machine::new(true);
+        let now = Instant::now();
+        machine.set_hover_blocked(true, now);
+        machine.set_hover_blocked(false, now);
+        assert_eq!(machine.next_deadline(), None);
+        machine.step(Event::Pointer(true), now + Duration::from_secs(1));
+        assert_eq!(
+            machine.next_deadline(),
+            Some(now + Duration::from_secs(1) + PEEK_DELAY)
+        );
     }
 }

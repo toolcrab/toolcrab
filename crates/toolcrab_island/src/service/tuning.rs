@@ -63,8 +63,16 @@ pub const CLOSE_MARGIN: f32 = 12.0;
 // Delays.
 /// Hovering this long shows the peek.
 pub const PEEK_DELAY: Duration = Duration::from_millis(120);
-/// Hovering this long in total (from the first touch) opens the island.
-pub const HOVER_OPEN_DELAY: Duration = Duration::from_millis(250);
+/// Hovering this long in total opens the island (`open_delay_ms`, kept between the bounds),
+/// counted from the first touch, or from when hover was last unblocked.
+pub const DEFAULT_OPEN_DELAY: Duration = Duration::from_millis(500);
+pub const MIN_OPEN_DELAY_MS: i64 = 100;
+pub const MAX_OPEN_DELAY_MS: i64 = 3000;
+/// The open delays the settings page offers, in milliseconds.
+pub const OPEN_DELAY_CHOICES: [i64; 4] = [250, 500, 800, 1200];
+/// With `[island] hover_modifier`, how often the held keys are read while the pointer rests
+/// on the closed island (no mouse event tells when a key goes down).
+pub const MODIFIER_POLL: Duration = Duration::from_millis(50);
 /// With `[island] close_on_leave`, the open island closes this long after the pointer left
 /// it (`close_delay_ms`, kept between the bounds).
 pub const DEFAULT_CLOSE_DELAY: Duration = Duration::from_millis(1000);
@@ -76,6 +84,11 @@ pub const CLOSE_DELAY_CHOICES: [i64; 4] = [300, 600, 1000, 2000];
 /// `close_delay_ms` from the config, clamped to the allowed range.
 pub fn clamp_close_delay(ms: i64) -> Duration {
     Duration::from_millis(ms.clamp(MIN_CLOSE_DELAY_MS, MAX_CLOSE_DELAY_MS) as u64)
+}
+
+/// `open_delay_ms` from the config, clamped to the allowed range.
+pub fn clamp_open_delay(ms: i64) -> Duration {
+    Duration::from_millis(ms.clamp(MIN_OPEN_DELAY_MS, MAX_OPEN_DELAY_MS) as u64)
 }
 
 // Motion.
@@ -129,6 +142,42 @@ mod tests {
         for choice in CLOSE_DELAY_CHOICES {
             assert_eq!(
                 clamp_close_delay(choice).as_millis() as i64,
+                choice,
+                "offered values are allowed"
+            );
+        }
+    }
+
+    #[test]
+    fn open_delay_is_clamped_on_both_sides() {
+        assert_eq!(clamp_open_delay(500), DEFAULT_OPEN_DELAY);
+        assert_eq!(
+            clamp_open_delay(MIN_OPEN_DELAY_MS),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            clamp_open_delay(MIN_OPEN_DELAY_MS + 1),
+            Duration::from_millis(101)
+        );
+        assert_eq!(
+            clamp_open_delay(MIN_OPEN_DELAY_MS - 1),
+            Duration::from_millis(100)
+        );
+        assert_eq!(clamp_open_delay(0), Duration::from_millis(100));
+        assert_eq!(clamp_open_delay(i64::MIN), Duration::from_millis(100));
+        assert_eq!(clamp_open_delay(MAX_OPEN_DELAY_MS), Duration::from_secs(3));
+        assert_eq!(
+            clamp_open_delay(MAX_OPEN_DELAY_MS - 1),
+            Duration::from_millis(2999)
+        );
+        assert_eq!(
+            clamp_open_delay(MAX_OPEN_DELAY_MS + 1),
+            Duration::from_secs(3)
+        );
+        assert_eq!(clamp_open_delay(i64::MAX), Duration::from_secs(3));
+        for choice in OPEN_DELAY_CHOICES {
+            assert_eq!(
+                clamp_open_delay(choice).as_millis() as i64,
                 choice,
                 "offered values are allowed"
             );

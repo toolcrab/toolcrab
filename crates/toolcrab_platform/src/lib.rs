@@ -17,7 +17,7 @@ pub use audio::{
     VolumeTap, audible_within, is_listed_output, process_buffer,
 };
 
-pub use hotkey::{Hotkey, Key, Modifiers};
+pub use hotkey::{Hotkey, Key, ModifierKey, Modifiers};
 
 /// Mouse button that clicked the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -351,6 +351,18 @@ pub enum PointerEvent {
     Moved(f64, f64),
     Down(f64, f64),
     Up(f64, f64),
+}
+
+/// Whether `key` is held right now, system-wide, in any app, without a permission.
+pub fn modifier_held(key: ModifierKey) -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::modifier_held(key);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = key;
+        false
+    }
 }
 
 /// An active pointer watch; dropping it stops it.

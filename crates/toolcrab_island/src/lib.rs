@@ -11,6 +11,7 @@ use anyhow::Result;
 use serde_json::Value;
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_platform::ModifierKey;
 
 pub const ID: &str = "island";
 
@@ -20,6 +21,11 @@ pub const ID: &str = "island";
 pub struct IslandSettings {
     /// Hovering the island opens it (it always opens on a click).
     pub open_on_hover: bool,
+    /// Milliseconds of hovering before it opens; kept between 100 and 3000 (see `open_delay`).
+    pub open_delay_ms: i64,
+    /// A key that must be held for hover to peek and open: a value of
+    /// `HOVER_MODIFIER_CHOICES`; `"none"` (or anything unknown) for no key.
+    pub hover_modifier: String,
     /// System-wide hotkey that opens the island, e.g. `"ctrl+opt+cmd+i"`; empty for none.
     pub hotkey: String,
     /// Close the open island when the pointer stays away from it for `close_delay_ms`.
@@ -41,6 +47,8 @@ impl Default for IslandSettings {
     fn default() -> Self {
         Self {
             open_on_hover: true,
+            open_delay_ms: 500,
+            hover_modifier: "none".into(),
             hotkey: String::new(),
             close_on_leave: true,
             close_delay_ms: 1000,
@@ -53,11 +61,38 @@ impl Default for IslandSettings {
 }
 
 impl IslandSettings {
+    /// The open delay, clamped to the allowed range.
+    pub fn open_delay(&self) -> std::time::Duration {
+        service::tuning::clamp_open_delay(self.open_delay_ms)
+    }
+
+    /// The key hover needs; `None` for none (also for an unknown value).
+    pub fn hover_modifier(&self) -> Option<ModifierKey> {
+        match self.hover_modifier.as_str() {
+            "option" => Some(ModifierKey::Option),
+            "control" => Some(ModifierKey::Control),
+            "command" => Some(ModifierKey::Command),
+            "shift" => Some(ModifierKey::Shift),
+            "fn" => Some(ModifierKey::Fn),
+            _ => None,
+        }
+    }
+
     /// The close delay, clamped to the allowed range.
     pub fn close_delay(&self) -> std::time::Duration {
         service::tuning::clamp_close_delay(self.close_delay_ms)
     }
 }
+
+/// The `[island] hover_modifier` values with their labels on the settings page.
+pub const HOVER_MODIFIER_CHOICES: [(&str, &str); 6] = [
+    ("none", "None"),
+    ("option", "Option ⌥"),
+    ("control", "Control ⌃"),
+    ("command", "Command ⌘"),
+    ("shift", "Shift ⇧"),
+    ("fn", "Fn"),
+];
 
 /// What the island shows when `[island] sections` is absent.
 pub const DEFAULT_SECTIONS: &[&str] = &["audio"];
@@ -354,6 +389,77 @@ mod tests {
         let section = read(&settings);
         assert!(!section.notify_copy && !section.notify_volume && !section.show_activities);
         assert!(section.open_on_hover, "other keys keep their defaults");
+    }
+
+    #[test]
+    fn open_delay_defaults_to_half_a_second_and_clamps() {
+        let mut settings = toolcrab_core::Settings::default();
+        let read = |settings: &toolcrab_core::Settings| settings.section::<IslandSettings>(ID);
+        assert_eq!(read(&settings).unwrap().open_delay_ms, 500);
+        assert_eq!(
+            read(&settings).unwrap().open_delay(),
+            std::time::Duration::from_millis(500)
+        );
+        for (ms, expected) in [
+            (-1, 100),
+            (0, 100),
+            (99, 100),
+            (100, 100),
+            (101, 101),
+            (800, 800),
+            (2999, 2999),
+            (3000, 3000),
+            (3001, 3000),
+            (i64::MAX, 3000),
+        ] {
+            settings.set_key(ID, "open_delay_ms", ms);
+            assert_eq!(
+                read(&settings).unwrap().open_delay().as_millis(),
+                expected,
+                "{ms}"
+            );
+        }
+        settings.set_key(ID, "open_delay_ms", "slow");
+        assert!(
+            read(&settings).is_err(),
+            "a wrong type: the app uses the defaults"
+        );
+    }
+
+    #[test]
+    fn every_hover_modifier_value_parses_and_unknown_means_none() {
+        let mut settings = toolcrab_core::Settings::default();
+        let read =
+            |settings: &toolcrab_core::Settings| settings.section::<IslandSettings>(ID).unwrap();
+        assert_eq!(read(&settings).hover_modifier, "none");
+        assert_eq!(read(&settings).hover_modifier(), None);
+        let expected = [
+            None,
+            Some(ModifierKey::Option),
+            Some(ModifierKey::Control),
+            Some(ModifierKey::Command),
+            Some(ModifierKey::Shift),
+            Some(ModifierKey::Fn),
+        ];
+        for ((value, _), key) in HOVER_MODIFIER_CHOICES.into_iter().zip(expected) {
+            settings.set_key(ID, "hover_modifier", value);
+            assert_eq!(read(&settings).hover_modifier(), key, "{value}");
+        }
+        for unknown in ["", "alt", "Option", " shift", "cmd", "hyper"] {
+            settings.set_key(ID, "hover_modifier", unknown);
+            assert_eq!(read(&settings).hover_modifier(), None, "{unknown:?}");
+        }
+        settings.set_key(ID, "hover_modifier", "shift");
+        let section = read(&settings);
+        assert!(section.open_on_hover, "other keys keep their defaults");
+        assert_eq!(section.open_delay_ms, 500);
+        assert_eq!(section.close_delay_ms, 1000);
+        settings.set_key(ID, "hover_modifier", 1);
+        assert!(
+            settings.section::<IslandSettings>(ID).is_err(),
+            "a wrong type: the app uses the defaults, so no key"
+        );
+        assert_eq!(IslandSettings::default().hover_modifier(), None);
     }
 
     #[cfg(debug_assertions)]

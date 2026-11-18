@@ -9,6 +9,16 @@ pub struct Modifiers {
     pub control: bool,
 }
 
+/// One modifier key on its own (held while doing something else, like hovering).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModifierKey {
+    Option,
+    Control,
+    Command,
+    Shift,
+    Fn,
+}
+
 /// The main key, by its position on a US keyboard layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
