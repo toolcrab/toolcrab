@@ -165,9 +165,13 @@ pub const REVEAL_PASSWORDS: &str = "reveal_passwords";
 pub struct AgentsSettings {
     /// Agents may change `Privacy` settings.
     pub privacy_write: bool,
-    /// Agents may read likely passwords in full (not read by anything yet).
+    /// Agents may read likely passwords in full (`clipboard.get` with `reveal`).
     pub reveal_passwords: bool,
 }
+
+/// The Settings page that holds the switches about agents (`[agents]`,
+/// `[processes] agent_stop`).
+pub const AGENTS_PAGE: &str = "Agents";
 
 /// The `[agents]` settings. They are part of the guard, so the core declares them.
 pub fn agent_settings() -> Vec<SettingSpec> {
@@ -180,6 +184,7 @@ pub fn agent_settings() -> Vec<SettingSpec> {
             json!(false),
             "Let MCP agents change privacy settings (passwords, privacy mode, capture, app rules).",
         )
+        .page(AGENTS_PAGE)
         .agent_switch(),
         SettingSpec::new(
             AGENTS,
@@ -189,6 +194,7 @@ pub fn agent_settings() -> Vec<SettingSpec> {
             json!(false),
             "Let MCP agents read likely passwords in the clipboard history in full.",
         )
+        .page(AGENTS_PAGE)
         .agent_switch(),
     ]
 }
@@ -198,6 +204,13 @@ pub fn privacy_write(settings: &Settings) -> bool {
     settings
         .section::<AgentsSettings>(AGENTS)
         .is_ok_and(|agents| agents.privacy_write)
+}
+
+/// `[agents] reveal_passwords`; false when absent or broken.
+pub fn reveal_passwords(settings: &Settings) -> bool {
+    settings
+        .section::<AgentsSettings>(AGENTS)
+        .is_ok_and(|agents| agents.reveal_passwords)
 }
 
 /// The distinct sections of `specs`, in their order (`""` for the top level).
@@ -458,7 +471,8 @@ pub fn check_write(spec: &SettingSpec, caller: Caller, privacy_write: bool) -> R
     Err(match spec.protection {
         Protection::AgentSwitch => format!(
             "Refused: agents may not change `{name}` (“{label}”). It decides what agents may \
-             do, so only the user can change it: {place}."
+             do, so only the user can change it, in {place}. Tell the user what you need and \
+             let them decide."
         ),
         _ => {
             let switch = agent_settings()
@@ -901,6 +915,36 @@ mod tests {
         let mut broken = Settings::default();
         broken.set_key(AGENTS, PRIVACY_WRITE, "yes");
         assert!(!privacy_write(&broken), "a broken value is off");
+    }
+
+    #[test]
+    fn the_reveal_switch_is_off_unless_set_to_true() {
+        let with = |value: toml::Value| {
+            let mut settings = Settings::default();
+            settings.set_key(AGENTS, REVEAL_PASSWORDS, value);
+            settings
+        };
+        assert!(!reveal_passwords(&Settings::default()));
+        assert!(reveal_passwords(&with(true.into())));
+        assert!(!reveal_passwords(&with(false.into())));
+        assert!(
+            !reveal_passwords(&with("true".into())),
+            "a broken value is off"
+        );
+        assert!(
+            !privacy_write(&with(true.into())),
+            "one switch does not turn on the other"
+        );
+    }
+
+    #[test]
+    fn the_agent_switches_live_on_the_agents_page() {
+        for spec in agent_settings() {
+            assert_eq!(
+                spec.place_text(),
+                format!("Settings → Agents → {}", spec.label)
+            );
+        }
     }
 
     #[test]

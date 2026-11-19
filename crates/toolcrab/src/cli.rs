@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use toolcrab_core::{COMMANDS_COMMAND, Command, CommandSpec};
+
+use crate::settings_commands::CAPABILITIES;
 use toolcrab_ipc::{NotRunning, Request, Response};
 
 pub const EXIT_OK: i32 = 0;
@@ -253,6 +255,9 @@ fn command_name<'a>(
     if first == COMMANDS_COMMAND {
         return Ok((first.clone(), &args[1..]));
     }
+    if first == "capabilities" {
+        return Ok((CAPABILITIES.to_string(), &args[1..]));
+    }
     let known = |name: &str| specs.iter().any(|spec| spec.name == name);
     let set = format!("{first}.set");
     // Only an on / off switch (`set` whose first positional value is a boolean) takes the
@@ -350,6 +355,8 @@ fn print_result(invocation: &Invocation, result: &Value, specs: &[CommandSpec]) 
         );
     } else if invocation.command.name == COMMANDS_COMMAND {
         print!("{}", command_list(specs));
+    } else if invocation.command.name == CAPABILITIES {
+        print!("{}", capabilities_text(result));
     } else {
         println!("{}", render(result));
     }
@@ -488,6 +495,7 @@ Usage:
   toolcrab                                  start the app (menu-bar icon)
   toolcrab <feature> <command> [args...]    run a command in the running app
   toolcrab commands [--json]                list every command (--json: with parameter schemas)
+  toolcrab capabilities [--json]            modules, commands with what they change, settings
   toolcrab mcp                              MCP server on stdin/stdout for desktop agents
   toolcrab <feature> --help                 commands of one feature
   toolcrab <feature> <command> --help       parameters of one command
@@ -516,6 +524,62 @@ pub fn command_list(specs: &[CommandSpec]) -> String {
         .iter()
         .map(|spec| format!("  {}\n      {}\n", usage_line(spec), spec.description))
         .collect()
+}
+
+/// `toolcrab.capabilities` as text: the version, the modules (on / off), each command with
+/// what it changes, and each setting with its value and where it is changed.
+pub fn capabilities_text(result: &Value) -> String {
+    let list = |key: &str| result[key].as_array().cloned().unwrap_or_default();
+    let mut text = format!("Toolcrab {}\n\nModules:\n", scalar(&result["version"]));
+    for feature in list("features") {
+        let on = if feature["on"] == Value::Bool(true) {
+            "on "
+        } else {
+            "off"
+        };
+        text.push_str(&format!(
+            "  {on}  {:<10} {}\n",
+            scalar(&feature["id"]),
+            scalar(&feature["name"])
+        ));
+    }
+    text.push_str("\nCommands:\n");
+    for command in list("commands") {
+        let Ok(spec) = serde_json::from_value::<CommandSpec>(command) else {
+            continue;
+        };
+        text.push_str(&format!(
+            "  {}\n      {} [{}]\n",
+            usage_line(&spec),
+            spec.description,
+            spec.effect.as_str().replace('_', " ")
+        ));
+    }
+    text.push_str("\nSettings (name = value; default; where to change it):\n");
+    for setting in list("settings") {
+        let access = if setting["agent_writable"] == Value::Bool(true) {
+            ""
+        } else {
+            "; agents may not change it"
+        };
+        text.push_str(&format!(
+            "  {} = {}  (default {}; {}{access})\n      {}\n",
+            scalar(&setting["name"]),
+            compact(&setting["value"]),
+            compact(&setting["default"]),
+            scalar(&setting["place"]),
+            scalar(&setting["description"])
+        ));
+    }
+    text
+}
+
+/// A value on one line: text as is, anything else as JSON.
+fn compact(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
 }
 
 /// The commands of one feature, or `None` when it has none.
@@ -603,10 +667,11 @@ fn value_hint(schema: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use toolcrab_core::Effect;
 
     fn specs() -> Vec<CommandSpec> {
         vec![
-            CommandSpec::without_params("commands", "List commands."),
+            CommandSpec::without_params("commands", "List commands.", Effect::ReadOnly),
             CommandSpec {
                 name: "clipboard.list".into(),
                 description: "List entries.".into(),
@@ -619,6 +684,7 @@ mod tests {
                         "pinned": { "type": "boolean" },
                     },
                 }),
+                effect: Effect::ReadOnly,
             },
             CommandSpec {
                 name: "clipboard.get".into(),
@@ -629,6 +695,7 @@ mod tests {
                     "required": ["entry"],
                     "x-positional": ["entry"],
                 }),
+                effect: Effect::ReadOnly,
             },
         ]
     }
@@ -1363,5 +1430,71 @@ mod tests {
         assert_eq!(render(&result), "▶  Browser\n   Музыка");
         let changed = json!([{ "name": "Music", "playing": false, "volume": 20, "muted": true }]);
         assert_eq!(render(&changed), "   Music  20%  muted");
+    }
+
+    #[test]
+    fn capabilities_is_a_word_of_its_own_and_reads_as_text() {
+        let mut specs = specs();
+        specs.push(CommandSpec::without_params(
+            CAPABILITIES,
+            "Everything.",
+            Effect::ReadOnly,
+        ));
+        assert_eq!(
+            parse_with(&["capabilities"], &specs),
+            (CAPABILITIES.to_string(), json!({}))
+        );
+        let invocation = parse(&args(&["capabilities", "--json"]), &specs).unwrap();
+        assert!(invocation.json);
+        let mut destructive = specs[2].clone();
+        destructive.name = "clipboard.delete".into();
+        destructive.effect = Effect::Destructive;
+        let result = json!({
+            "app": "Toolcrab",
+            "version": "9.9.9",
+            "features": [
+                { "id": "clipboard", "name": "Clipboard history", "on": true },
+                { "id": "processes", "name": "Processes", "on": false },
+            ],
+            "commands": [specs[2], destructive, { "name": "broken" }],
+            "settings": [
+                { "name": "clipboard.privacy", "value": true, "default": false,
+                  "place": "Settings → Clipboard → Privacy mode", "description": "Hide.",
+                  "agent_writable": false },
+                { "name": "monitor.cards", "value": ["gpu", "cpu"], "default": ["cpu"],
+                  "place": "config.toml", "description": "Cards.", "agent_writable": true },
+            ],
+        });
+        let text = capabilities_text(&result);
+        assert!(text.starts_with("Toolcrab 9.9.9\n"), "{text}");
+        assert!(
+            text.contains("  on   clipboard  Clipboard history\n"),
+            "{text}"
+        );
+        assert!(text.contains("  off  processes  Processes\n"), "{text}");
+        assert!(
+            text.contains("  toolcrab clipboard get <entry>\n      Get one entry. [read only]\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "  toolcrab clipboard delete <entry>\n      Get one entry. [destructive]\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("broken"), "a malformed command is skipped");
+        assert!(text.contains(
+            "  clipboard.privacy = true  (default false; Settings → Clipboard → Privacy mode; agents may not change it)\n"
+        ), "{text}");
+        assert!(
+            text.contains(
+                "  monitor.cards = [\"gpu\",\"cpu\"]  (default [\"cpu\"]; config.toml)\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            capabilities_text(&json!({})),
+            "Toolcrab -\n\nModules:\n\nCommands:\n\nSettings (name = value; default; where to change it):\n"
+        );
     }
 }

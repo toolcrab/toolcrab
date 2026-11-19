@@ -21,7 +21,7 @@ use toolcrab_platform::Pasteboard;
 
 use service::{AppRule, AppRules, ClipboardService, Entry, PasswordMode, SecretSettings, Shared};
 
-pub use commands::{APP_RULE, APPS, CLEAR, COPY, DELETE, PIN, UNPIN};
+pub use commands::{APP_RULE, APPS, CLEAR, COPY, DELETE, GET, LIST, PIN, UNPIN};
 
 /// The `[clipboard]` section of the config, read at launch.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -1827,6 +1827,51 @@ mod tests {
         assert!(
             !written.contains("\"passwords\""),
             "absent stays absent: {written}"
+        );
+    }
+
+    #[test]
+    fn no_command_answer_carries_a_likely_password_without_reveal() {
+        let (mut registry, pasteboard, _dir, handle) = setup("feat-secret-answers", true);
+        handle.set_secret_settings(SecretSettings {
+            mode: PasswordMode::Mark,
+            signal: true,
+        });
+        let password = "vQ8nRt2LmX4pK7sB";
+        copy_all(
+            &mut registry,
+            &pasteboard,
+            &[text(password), text("plain words")],
+        );
+        let items = wait_list(&mut registry, |items| items.len() == 2);
+        assert_eq!(items[1]["secret"], "likely");
+        assert!(items[0].get("secret").is_none(), "plain text is not marked");
+        let id = items[1]["id"].as_str().unwrap().to_string();
+        let mut answers = Vec::new();
+        for (name, args) in [
+            (commands::LIST, json!({})),
+            (commands::LIST, json!({ "query": "vQ8n" })),
+            (commands::LIST, json!({ "type": "text", "limit": 1000 })),
+            (commands::GET, json!({ "entry": "2" })),
+            (commands::GET, json!({ "entry": id })),
+            (commands::GET, json!({ "entry": id, "reveal": false })),
+            (commands::COPY, json!({ "entry": id })),
+            (commands::COPY, json!({ "entry": id, "plain": true })),
+            (commands::PIN, json!({ "entry": id })),
+            (commands::UNPIN, json!({ "entry": id })),
+            (commands::APPS, json!({})),
+        ] {
+            answers.push(run(&mut registry, name, args).unwrap());
+        }
+        answers.push(run(&mut registry, commands::DELETE, json!({ "entry": id })).unwrap());
+        answers.push(run(&mut registry, commands::CLEAR, json!({ "all": true })).unwrap());
+        for answer in &answers {
+            assert!(!answer.to_string().contains(password), "{answer}");
+        }
+        assert_eq!(answers[3]["text"], commands::MASK);
+        assert_eq!(
+            answers[0][0]["preview"], "plain words",
+            "unmarked text stays plain"
         );
     }
 

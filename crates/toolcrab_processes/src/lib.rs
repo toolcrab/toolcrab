@@ -10,7 +10,7 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature};
 
 use service::list::{Filter, Sort, filter_ports, rows, top};
 use service::stop::{Stopper, listener_on};
@@ -27,12 +27,20 @@ pub const DEFAULT_LIMIT: usize = 15;
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(default)]
 pub struct ProcessesSettings {
-    /// Offer `processes.stop` to MCP agents (the CLI may always stop).
+    /// MCP agents may stop processes: the tool is offered and the app runs it (the CLI may
+    /// always stop).
     pub agent_stop: bool,
     /// The sub-view shown last: `ports` or `processes`.
     pub view: Option<String>,
     /// The process list's sort shown last: `cpu` or `memory`.
     pub sort: Option<String>,
+}
+
+/// `[processes] agent_stop`; false when absent or broken.
+pub fn agent_stop(settings: &toolcrab_core::Settings) -> bool {
+    settings
+        .section::<ProcessesSettings>(ID)
+        .is_ok_and(|section| section.agent_stop)
 }
 
 /// The `[processes]` settings for the settings registry.
@@ -45,11 +53,11 @@ pub fn settings() -> Vec<SettingSpec> {
             "Let agents stop processes (MCP)",
             Kind::Bool,
             json!(false),
-            "Offer processes.stop to MCP agents; the CLI may always stop.",
+            "Let MCP agents stop processes (processes.stop); the CLI may always stop.",
         )
-        .page("Processes")
+        .page(toolcrab_core::setting::AGENTS_PAGE)
         .agent_switch()
-        .restart("when the agent's MCP server starts again"),
+        .restart("at once for calls; an agent lists the tool after its MCP server starts again"),
         SettingSpec::new(
             ID,
             "view",
@@ -134,6 +142,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 },
                 "x-positional": ["sort"],
             }),
+            effect: Effect::ReadOnly,
         },
         CommandSpec {
             name: PORTS.into(),
@@ -147,6 +156,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 },
                 "x-positional": ["filter"],
             }),
+            effect: Effect::ReadOnly,
         },
         CommandSpec {
             name: STOP.into(),
@@ -163,6 +173,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 },
                 "x-positional": ["pid"],
             }),
+            effect: Effect::Destructive,
         },
     ]
 }

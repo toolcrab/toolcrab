@@ -4,7 +4,14 @@
 //! from an agent (`Caller::Mcp`), so schemas, validation and errors match.
 //!
 //! Choices:
-//! - Requests are served before `initialize` too (lenient: some clients probe `tools/list`).
+//! - Requests are served before `initialize` too (lenient: some clients probe `tools/list`),
+//!   as for the newest protocol version.
+//! - Every tool carries `annotations` derived from its command's `Effect`, and a `title`;
+//!   both only for the protocol versions that know them (annotations since 2025-03-26, the
+//!   tool's own `title` since 2025-06-18).
+//! - A failing tool answers with a tool result with `isError: true` and one actionable text;
+//!   JSON-RPC errors are only for malformed requests and unknown tools (MCP 2025-11-25,
+//!   "Tools → Error Handling").
 //! - Batches (JSON arrays) are refused with -32600; newer MCP revisions dropped them.
 //! - stdout carries only protocol messages; diagnostics go to stderr.
 
@@ -13,7 +20,7 @@ use std::path::Path;
 
 use base64::Engine;
 use serde_json::{Value, json};
-use toolcrab_core::{Command, CommandSpec};
+use toolcrab_core::{Command, CommandSpec, Settings};
 use toolcrab_ipc::lines::{Line, read_line, skip_rest_of_line};
 
 /// Protocol revisions this server can answer with, newest first.
@@ -24,6 +31,14 @@ const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 /// Larger stored images are not embedded in a tool result; the result keeps the path.
 pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// The first protocol version with tool annotations, and the first with a tool `title`.
+const ANNOTATIONS_SINCE: &str = "2025-03-26";
+const TITLE_SINCE: &str = "2025-06-18";
+
+/// What an agent gets when the app does not answer on its socket. It must not start the app.
+pub const NOT_RUNNING: &str = "Toolcrab is not running, so this tool cannot reach it. Ask the \
+    user to start the Toolcrab app, then try again. Do not start it yourself.";
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -47,20 +62,51 @@ struct SocketBackend;
 
 impl Backend for SocketBackend {
     fn run(&self, command: Command) -> Result<Value, String> {
-        let socket = crate::ipc::socket_path().map_err(|error| format!("{error:#}"))?;
-        let response = toolcrab_ipc::send(&socket, &agent_request(command))
-            .map_err(|error| format!("{error:#}"))?;
+        let socket = crate::ipc::socket_path().map_err(|error| unreachable_app(&error))?;
+        let response = match toolcrab_ipc::send(&socket, &agent_request(command)) {
+            Ok(response) => response,
+            Err(error) if error.is::<toolcrab_ipc::NotRunning>() => return Err(NOT_RUNNING.into()),
+            Err(error) => return Err(unreachable_app(&error)),
+        };
         if response.ok {
             return Ok(response.result.unwrap_or(Value::Null));
         }
-        Err(response.error.map_or_else(
-            || "toolcrab answered with an error but no message".into(),
-            |e| e.message,
-        ))
+        Err(match response.error {
+            Some(error) => agent_error(&error.code, &error.message),
+            None => agent_error("failed", "Toolcrab answered with an error but no message"),
+        })
     }
 
     fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
         std::fs::read(path)
+    }
+}
+
+/// The socket exists but the talk failed (no answer in time, a broken reply).
+fn unreachable_app(error: &anyhow::Error) -> String {
+    format!(
+        "Cannot talk to Toolcrab: {error:#}. Try again in a moment; if it keeps failing, ask \
+         the user to check that the Toolcrab app is running and responds."
+    )
+}
+
+/// The text an agent gets for an error answer of the app (`code` as in the IPC protocol):
+/// the app's message, plus the next step where the message does not say it.
+pub fn agent_error(code: &str, message: &str) -> String {
+    let message = message.trim_end_matches('.');
+    match code {
+        "invalid_args" => format!(
+            "{message}. Check the arguments against this tool's input schema and call it again."
+        ),
+        "unknown_feature" | "unknown_command" => format!(
+            "{message}. The running Toolcrab app does not have this tool; it may be an older \
+             version. Ask the user to update or restart Toolcrab."
+        ),
+        "unavailable" => format!(
+            "{message}. Toolcrab is busy; wait a moment and try again. If it keeps happening, \
+             ask the user to check the Toolcrab app."
+        ),
+        _ => format!("{message}."),
     }
 }
 
@@ -77,11 +123,13 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("toolcrab: `toolcrab mcp` takes no arguments");
         return crate::cli::EXIT_USAGE;
     }
-    let specs = tool_specs(agents_may_stop());
+    let settings = config().unwrap_or_default();
+    let specs = tool_specs(toolcrab_processes::agent_stop(&settings));
+    let mut session = Session::new(&specs, instructions(&modules(&settings)));
     match serve(
         io::stdin().lock(),
         io::stdout().lock(),
-        &specs,
+        &mut session,
         &SocketBackend,
     ) {
         Ok(()) => crate::cli::EXIT_OK,
@@ -92,9 +140,9 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// Command specs of every feature and the settings commands, whether or not the app runs:
-/// tools are known up front. `processes.stop` is among them only when `agent_stop`
-/// (`[processes] agent_stop`).
+/// Command specs of every feature, the settings commands and `toolcrab.capabilities`,
+/// whether or not the app runs: tools are known up front. `processes.stop` is among them only
+/// when `agent_stop` (`[processes] agent_stop`); the app checks the switch again on each call.
 fn tool_specs(agent_stop: bool) -> Vec<CommandSpec> {
     crate::all_features()
         .features
@@ -105,16 +153,68 @@ fn tool_specs(agent_stop: bool) -> Vec<CommandSpec> {
         .collect()
 }
 
-/// `[processes] agent_stop` in the config file; false when it cannot be read.
-fn agents_may_stop() -> bool {
-    let Ok(dir) = toolcrab_platform::app_data_dir() else {
-        return false;
-    };
-    toolcrab_core::Settings::load(&dir.join("config.toml"))
-        .and_then(|settings| {
-            settings.section::<toolcrab_processes::ProcessesSettings>(toolcrab_processes::ID)
+/// The config file, read once at the start; `None` when it cannot be read.
+fn config() -> Option<Settings> {
+    let dir = toolcrab_platform::app_data_dir().ok()?;
+    Settings::load(&dir.join("config.toml")).ok()
+}
+
+/// `(name, on)` of every feature that offers agents a tool, in the app's order. The island
+/// (no tools) is left out, so the notch, which only the app can see, does not matter.
+fn modules(settings: &Settings) -> Vec<(&'static str, bool)> {
+    crate::all_features()
+        .features
+        .iter()
+        .filter(|feature| !feature.commands().is_empty())
+        .map(|feature| {
+            let on = crate::island::feature_enabled(settings, feature.id(), false);
+            (feature.name(), on)
         })
-        .is_ok_and(|settings| settings.agent_stop)
+        .collect()
+}
+
+/// The `instructions` of `initialize`: a short map of the app for an agent (under 1200
+/// bytes), naming the modules that are on (`modules`: name and on / off).
+pub fn instructions(modules: &[(&str, bool)]) -> String {
+    let on: Vec<&str> = modules
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(name, _)| *name)
+        .collect();
+    let on = if on.is_empty() {
+        "none".to_string()
+    } else {
+        on.join(", ")
+    };
+    format!(
+        "Toolcrab is a macOS menu-bar app with small everyday tools; these tools act in the \
+         running app on the user's Mac. Modules on: {on}. The user turns modules on and off in \
+         Settings → Modules. Tool names are the command names with _ for the dot \
+         (clipboard.list is clipboard_list). Call settings_list to see every option and its \
+         allowed values, or toolcrab_capabilities for everything at once. By default agents \
+         cannot change privacy settings, read likely passwords in full or stop processes; \
+         only the user can allow these, in Toolcrab's Settings. The user can see what you \
+         change. Never ask the user for a password. If a tool says Toolcrab is not running, \
+         ask the user to start it."
+    )
+}
+
+/// One server run: its tools, the `instructions` for `initialize`, and the protocol version
+/// agreed there (the newest until then).
+pub struct Session<'a> {
+    specs: &'a [CommandSpec],
+    instructions: String,
+    version: &'static str,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(specs: &'a [CommandSpec], instructions: String) -> Self {
+        Self {
+            specs,
+            instructions,
+            version: SUPPORTED_VERSIONS[0],
+        }
+    }
 }
 
 /// Reads messages from `input` until it ends and writes one line per response to `output`.
@@ -122,7 +222,7 @@ fn agents_may_stop() -> bool {
 pub fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
-    specs: &[CommandSpec],
+    session: &mut Session,
     backend: &dyn Backend,
 ) -> io::Result<()> {
     loop {
@@ -135,7 +235,7 @@ pub fn serve(
             }
             Line::Request(bytes) => match String::from_utf8(bytes) {
                 Ok(line) if line.trim().is_empty() => None,
-                Ok(line) => respond(line.trim_end_matches('\r'), specs, backend),
+                Ok(line) => respond(line.trim_end_matches('\r'), session, backend),
                 Err(_) => Some(error(Value::Null, PARSE_ERROR, "the message is not UTF-8")),
             },
         };
@@ -147,7 +247,7 @@ pub fn serve(
 }
 
 /// The response to one message, or `None` for notifications and client responses.
-pub fn respond(line: &str, specs: &[CommandSpec], backend: &dyn Backend) -> Option<Value> {
+pub fn respond(line: &str, session: &mut Session, backend: &dyn Backend) -> Option<Value> {
     let message: Value = match serde_json::from_str(line) {
         Ok(message) => message,
         Err(problem) => {
@@ -201,10 +301,13 @@ pub fn respond(line: &str, specs: &[CommandSpec], backend: &dyn Backend) -> Opti
         Some(_) => return Some(error(id, INVALID_PARAMS, "`params` must be an object")),
     };
     Some(match method {
-        "initialize" => success(id, initialize(&params)),
+        "initialize" => success(id, initialize(&params, session)),
         "ping" => success(id, json!({})),
-        "tools/list" => success(id, json!({ "tools": tools(specs) })),
-        "tools/call" => match call(&params, specs, backend) {
+        "tools/list" => success(
+            id,
+            json!({ "tools": tools(session.specs, session.version) }),
+        ),
+        "tools/call" => match call(&params, session.specs, backend) {
             Ok(result) => success(id, result),
             Err(message) => error(id, INVALID_PARAMS, message),
         },
@@ -220,26 +323,56 @@ fn error(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
 }
 
-/// Answers with the client's protocol version when supported, else with the newest one.
-fn initialize(params: &Value) -> Value {
+/// Answers with the client's protocol version when supported, else with the newest one, and
+/// keeps it for the session.
+fn initialize(params: &Value, session: &mut Session) -> Value {
     let asked = params["protocolVersion"].as_str();
-    let version = SUPPORTED_VERSIONS
+    session.version = SUPPORTED_VERSIONS
         .into_iter()
         .find(|version| Some(*version) == asked)
         .unwrap_or(SUPPORTED_VERSIONS[0]);
     json!({
-        "protocolVersion": version,
+        "protocolVersion": session.version,
         "capabilities": { "tools": {} },
         "serverInfo": { "name": "toolcrab", "version": env!("CARGO_PKG_VERSION") },
+        "instructions": session.instructions,
     })
 }
 
 /// `clipboard.list` → `clipboard_list` (some clients refuse dots in tool names).
-fn tool_name(command: &str) -> String {
+pub fn tool_name(command: &str) -> String {
     command.replace('.', "_")
 }
 
-fn tools(specs: &[CommandSpec]) -> Vec<Value> {
+/// `clipboard.app_rule` → `Clipboard: app rule`; `commands` → `Commands`.
+fn title(command: &str) -> String {
+    let (feature, action) = command.split_once('.').unwrap_or((command, ""));
+    let mut letters = feature.chars();
+    let feature: String = letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default();
+    if action.is_empty() {
+        return feature;
+    }
+    format!("{feature}: {}", action.replace('_', " "))
+}
+
+/// The MCP tool annotations of `spec`, from its `Effect`. Toolcrab acts on this Mac only, so
+/// no tool is open-world.
+pub fn annotations(spec: &CommandSpec) -> Value {
+    let (read_only, destructive, idempotent) = spec.effect.hints();
+    json!({
+        "title": title(&spec.name),
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": false,
+    })
+}
+
+/// The tool list for protocol `version`.
+fn tools(specs: &[CommandSpec], version: &str) -> Vec<Value> {
     specs
         .iter()
         .map(|spec| {
@@ -248,7 +381,18 @@ fn tools(specs: &[CommandSpec]) -> Vec<Value> {
                 // CLI-only hint; not part of the schema an agent needs.
                 schema.remove("x-positional");
             }
-            json!({ "name": tool_name(&spec.name), "description": spec.description, "inputSchema": schema })
+            let mut tool = json!({
+                "name": tool_name(&spec.name),
+                "description": spec.description,
+                "inputSchema": schema,
+            });
+            if version >= TITLE_SINCE {
+                tool["title"] = json!(title(&spec.name));
+            }
+            if version >= ANNOTATIONS_SINCE {
+                tool["annotations"] = annotations(spec);
+            }
+            tool
         })
         .collect()
 }
@@ -274,7 +418,12 @@ fn call(params: &Value, specs: &[CommandSpec], backend: &dyn Backend) -> Result<
                 first,
                 &mut |command| backend.run(command),
                 &mut |every| backend.wait(every),
-                || "no answer in time; the command may still finish in the app".to_string(),
+                || {
+                    "Toolcrab gave no final answer within 2 minutes; the action may still finish \
+                     in the app. Check its state with the matching list or status tool before \
+                     trying again."
+                        .to_string()
+                },
             )
         });
     Ok(match answer {
@@ -324,6 +473,7 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::path::PathBuf;
+    use toolcrab_core::Effect;
 
     /// Answers commands from a table and records every command it ran.
     #[derive(Default)]
@@ -365,8 +515,13 @@ mod tests {
         tool_specs(false)
     }
 
+    fn session(specs: &[CommandSpec]) -> Session<'_> {
+        Session::new(specs, "Test instructions.".into())
+    }
+
     fn ask(message: Value, backend: &FakeBackend) -> Option<Value> {
-        respond(&message.to_string(), &specs(), backend)
+        let specs = specs();
+        respond(&message.to_string(), &mut session(&specs), backend)
     }
 
     fn request(id: Value, method: &str, params: Value) -> Value {
@@ -446,6 +601,7 @@ mod tests {
                     "protocolVersion": "2025-06-18",
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "toolcrab", "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": "Test instructions.",
                 },
             })
         );
@@ -508,7 +664,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (52, 53));
+        assert_eq!((off.len(), on.len()), (53, 54));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -546,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_tools_take_text_values() {
+    fn the_settings_set_value_takes_any_json_shape_described_in_text() {
         let response = ask(
             request(json!(1), "tools/list", json!({})),
             &FakeBackend::default(),
@@ -558,7 +714,18 @@ mod tests {
             .find(|tool| tool["name"] == "settings_set")
             .unwrap();
         assert_eq!(set["inputSchema"]["required"], json!(["key", "value"]));
-        assert_eq!(set["inputSchema"]["properties"]["value"]["type"], "string");
+        let value = &set["inputSchema"]["properties"]["value"];
+        assert!(value.get("type").is_none(), "{value}");
+        let described = value["description"].as_str().unwrap();
+        for shape in [
+            "true or false",
+            "whole number",
+            "list",
+            "\"800\"",
+            "Not null",
+        ] {
+            assert!(described.contains(shape), "{shape}: {described}");
+        }
     }
 
     #[test]
@@ -572,7 +739,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            52
+            53
         );
     }
 
@@ -643,7 +810,11 @@ mod tests {
     fn malformed_json_is_a_parse_error() {
         for line in ["{", "not json", "{\"jsonrpc\":\"2.0\",", "'single'"] {
             assert_eq!(
-                error_of(respond(line, &specs(), &FakeBackend::default())),
+                error_of(respond(
+                    line,
+                    &mut session(&specs()),
+                    &FakeBackend::default()
+                )),
                 (Value::Null, PARSE_ERROR),
                 "{line}"
             );
@@ -660,7 +831,11 @@ mod tests {
             "null",
         ] {
             assert_eq!(
-                error_of(respond(line, &specs(), &FakeBackend::default())),
+                error_of(respond(
+                    line,
+                    &mut session(&specs()),
+                    &FakeBackend::default()
+                )),
                 (Value::Null, INVALID_REQUEST),
                 "{line}"
             );
@@ -793,6 +968,7 @@ mod tests {
                 "settings_get",
                 "settings_set",
                 "settings_reset",
+                "toolcrab_capabilities",
             ]
         );
         assert!(
@@ -1031,7 +1207,7 @@ mod tests {
     /// Feeds `input` to `serve` and returns the output lines parsed as JSON.
     fn serve_text(input: &[u8], backend: &FakeBackend) -> Vec<Value> {
         let mut output = Vec::new();
-        serve(input, &mut output, &specs(), backend).unwrap();
+        serve(input, &mut output, &mut session(&specs()), backend).unwrap();
         String::from_utf8(output)
             .unwrap()
             .lines()
@@ -1106,5 +1282,267 @@ mod tests {
         )
         .unwrap();
         assert_eq!(text["text"], "ответ 🦀");
+    }
+
+    /// Every tool in the newest protocol version.
+    fn listed(version: &str) -> Vec<Value> {
+        let specs = tool_specs(true);
+        let mut session = session(&specs);
+        let backend = FakeBackend::default();
+        let init = request(
+            json!(1),
+            "initialize",
+            json!({ "protocolVersion": version }),
+        );
+        respond(&init.to_string(), &mut session, &backend).unwrap();
+        let list = request(json!(2), "tools/list", json!({}));
+        let response = respond(&list.to_string(), &mut session, &backend).unwrap();
+        response["result"]["tools"].as_array().unwrap().clone()
+    }
+
+    /// The reviewed effect of every command an agent may get, by tool name.
+    const EFFECTS: [(&str, Effect); 54] = {
+        use Effect::{Changes, Destructive, Idempotent, ReadOnly};
+        [
+            ("clipboard_list", ReadOnly),
+            ("clipboard_get", ReadOnly),
+            ("clipboard_copy", Idempotent),
+            ("clipboard_pin", Changes),
+            ("clipboard_unpin", Changes),
+            ("clipboard_delete", Destructive),
+            ("clipboard_clear", Destructive),
+            ("clipboard_apps", ReadOnly),
+            ("clipboard_app_rule", Idempotent),
+            ("audio_list", ReadOnly),
+            ("audio_set", Idempotent),
+            ("audio_balance", Idempotent),
+            ("audio_mute", Idempotent),
+            ("audio_mute_all", Changes),
+            ("audio_mic_mute", Changes),
+            ("audio_status", ReadOnly),
+            ("audio_outputs", ReadOnly),
+            ("audio_set_output", Idempotent),
+            ("audio_app_output", Idempotent),
+            ("audio_reset", Destructive),
+            ("awake_set", Changes),
+            ("awake_status", ReadOnly),
+            ("color_pick", Changes),
+            ("color_pick_status", ReadOnly),
+            ("color_current", ReadOnly),
+            ("color_history", ReadOnly),
+            ("color_convert", ReadOnly),
+            ("color_contrast", ReadOnly),
+            ("color_clear", Destructive),
+            ("color_set", Idempotent),
+            ("color_remove", Destructive),
+            ("color_copy", Idempotent),
+            ("monitor_status", ReadOnly),
+            ("processes_list", ReadOnly),
+            ("processes_ports", ReadOnly),
+            ("processes_stop", Destructive),
+            ("homebrew_outdated", ReadOnly),
+            ("homebrew_refresh", ReadOnly),
+            ("timer_start", Changes),
+            ("timer_list", ReadOnly),
+            ("timer_pause", Idempotent),
+            ("timer_resume", Idempotent),
+            ("timer_add", Changes),
+            ("timer_restart", Changes),
+            ("timer_cancel", Destructive),
+            ("timer_dismiss", Destructive),
+            ("media_play_pause", Changes),
+            ("media_next", Changes),
+            ("media_previous", Changes),
+            ("settings_list", ReadOnly),
+            ("settings_get", ReadOnly),
+            ("settings_set", Idempotent),
+            ("settings_reset", Destructive),
+            ("toolcrab_capabilities", ReadOnly),
+        ]
+    };
+
+    #[test]
+    fn every_tool_is_annotated_as_reviewed() {
+        let tools = listed(SUPPORTED_VERSIONS[0]);
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        let reviewed: Vec<&str> = EFFECTS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, reviewed, "a new tool needs its row here");
+        for (tool, (name, effect)) in tools.iter().zip(EFFECTS) {
+            let (read_only, destructive, idempotent) = effect.hints();
+            let annotations = &tool["annotations"];
+            assert_eq!(annotations["readOnlyHint"], read_only, "{name}");
+            assert_eq!(annotations["destructiveHint"], destructive, "{name}");
+            assert_eq!(annotations["idempotentHint"], idempotent, "{name}");
+            assert_eq!(annotations["openWorldHint"], false, "{name}");
+            assert_eq!(annotations.as_object().unwrap().len(), 5, "{name}");
+            let title = annotations["title"].as_str().unwrap();
+            assert_eq!(tool["title"], title, "{name}");
+            assert!(
+                title.contains(": ") && !title.contains('_'),
+                "{name}: {title}"
+            );
+        }
+        assert_eq!(title("clipboard.app_rule"), "Clipboard: app rule");
+        assert_eq!(title("toolcrab.capabilities"), "Toolcrab: capabilities");
+        assert_eq!(title("commands"), "Commands");
+    }
+
+    #[test]
+    fn annotations_and_titles_follow_the_agreed_protocol_version() {
+        for (version, annotated, titled) in [
+            ("2024-11-05", false, false),
+            ("2025-03-26", true, false),
+            ("2025-06-18", true, true),
+            ("2025-11-25", true, true),
+            ("1999-01-01", true, true),
+        ] {
+            for tool in listed(version) {
+                assert_eq!(tool.get("annotations").is_some(), annotated, "{version}");
+                assert_eq!(tool.get("title").is_some(), titled, "{version}");
+                if annotated {
+                    assert!(tool["annotations"]["title"].is_string(), "{version}");
+                }
+            }
+        }
+        let before = ask(
+            request(json!(1), "tools/list", json!({})),
+            &FakeBackend::default(),
+        );
+        assert!(
+            before.unwrap()["result"]["tools"][0]["annotations"].is_object(),
+            "before initialize: the newest version"
+        );
+    }
+
+    /// The module names in `instructions`, between "Modules on: " and the next ". ".
+    fn modules_on(text: &str) -> Vec<String> {
+        let start = text.find("Modules on: ").unwrap() + "Modules on: ".len();
+        let end = start + text[start..].find(". ").unwrap();
+        text[start..end].split(", ").map(String::from).collect()
+    }
+
+    #[test]
+    fn instructions_name_the_modules_that_are_on_and_stay_short() {
+        let all = modules(&Settings::default());
+        let names: Vec<&str> = all.iter().map(|(name, _)| *name).collect();
+        assert!(
+            names.contains(&"Clipboard history") && names.contains(&"Homebrew"),
+            "{names:?}"
+        );
+        assert!(!names.contains(&"Island"), "the island offers no tool");
+        assert!(
+            all.iter().all(|(_, on)| *on),
+            "every feature is on by default"
+        );
+        let text = instructions(&all);
+        assert_eq!(modules_on(&text), names);
+        assert!(text.len() < 1200, "{} bytes", text.len());
+
+        let mut settings = Settings::default();
+        settings.features.insert("clipboard".into(), false);
+        settings.features.insert("homebrew".into(), false);
+        let some = modules(&settings);
+        let text = instructions(&some);
+        let shown = modules_on(&text);
+        for (name, on) in &some {
+            assert_eq!(shown.contains(&name.to_string()), *on, "{name}");
+        }
+        assert!(!text.contains("Clipboard history") && !text.contains("Homebrew"));
+
+        let none: Vec<(&str, bool)> = names.iter().map(|name| (*name, false)).collect();
+        assert_eq!(modules_on(&instructions(&none)), ["none"]);
+        for needed in [
+            "settings_list",
+            "toolcrab_capabilities",
+            "privacy settings",
+            "passwords",
+            "stop processes",
+            "The user can see what you change",
+            "Never ask the user for a password",
+            "ask the user to start it",
+        ] {
+            assert!(text.contains(needed), "{needed}");
+        }
+    }
+
+    #[test]
+    fn app_errors_become_texts_that_say_the_next_step() {
+        assert_eq!(
+            agent_error("invalid_args", "missing required parameter `entry`"),
+            "missing required parameter `entry`. Check the arguments against this tool's input \
+             schema and call it again."
+        );
+        for code in ["unknown_feature", "unknown_command"] {
+            let text = agent_error(code, "unknown command `x.y`");
+            assert!(text.starts_with("unknown command `x.y`. "), "{text}");
+            assert!(
+                text.contains("older version") && text.contains("Ask the user"),
+                "{text}"
+            );
+        }
+        let text = agent_error("unavailable", "the app did not answer in time.");
+        assert!(
+            text.starts_with("the app did not answer in time. Toolcrab is busy"),
+            "{text}"
+        );
+        assert_eq!(
+            agent_error("failed", "no entry 6: the history has 5 entries"),
+            "no entry 6: the history has 5 entries."
+        );
+        assert_eq!(
+            agent_error("failed", "Refused: x. Ask the user."),
+            "Refused: x. Ask the user.",
+            "one full stop"
+        );
+        assert_eq!(
+            agent_error("feature_not_running", "feature `timer` is off."),
+            "feature `timer` is off."
+        );
+        assert_eq!(agent_error("new_code", "something"), "something.");
+        assert!(NOT_RUNNING.contains("Ask the user to start the Toolcrab app"));
+        assert!(NOT_RUNNING.contains("Do not start it yourself"));
+        let message = unreachable_app(&anyhow::anyhow!("no answer from toolcrab"));
+        assert!(
+            message.starts_with("Cannot talk to Toolcrab: no answer from toolcrab. Try again"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_refused_or_failed_call_is_a_tool_error_and_never_a_protocol_error() {
+        for message in [NOT_RUNNING.to_string(), agent_error("invalid_args", "bad")] {
+            let backend = FakeBackend::answering("processes.list", Err(message.clone()));
+            let response = ask(
+                request(
+                    json!(1),
+                    "tools/call",
+                    json!({ "name": "processes_list", "arguments": { "limit": 0 } }),
+                ),
+                &backend,
+            )
+            .unwrap();
+            assert!(response.get("error").is_none(), "{response}");
+            assert_eq!(response["result"]["isError"], true);
+            assert_eq!(response["result"]["content"].as_array().unwrap().len(), 1);
+            assert_eq!(response["result"]["content"][0]["text"], message);
+        }
+    }
+
+    #[test]
+    fn a_poll_that_never_ends_says_what_to_do() {
+        let backend = FakeBackend::answering(
+            "color.pick",
+            Ok(json!({ "poll": { "command": "color.pick", "args": {} } })),
+        );
+        let result = call_tool("color_pick", json!({}), &backend);
+        assert_eq!(result["isError"], true);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("may still finish") && text.contains("status tool"),
+            "{text}"
+        );
     }
 }

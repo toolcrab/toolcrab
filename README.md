@@ -166,12 +166,12 @@ cards = ["gpu", "cpu", "memory"]
 wide = ["gpu"]
 
 [processes]
-agent_stop = false             # offer processes.stop to MCP agents
+agent_stop = false             # let MCP agents stop processes (processes.stop)
 
 [agents]                       # what MCP agents may do; agents can never change these
 privacy_write = false          # let agents change privacy settings (passwords, privacy mode,
                                # screen capture, app rules, the clipboard on / off)
-reveal_passwords = false       # let agents read likely passwords in full (not used yet)
+reveal_passwords = false       # let agents read likely passwords in full (clipboard get --reveal)
 
 [homebrew]
 check_every_hours = 6          # background check; 0 = only on open and Refresh
@@ -206,9 +206,11 @@ toolcrab settings list clipboard    # the clipboard settings: type, default, val
 toolcrab settings get island.open_delay_ms        # one setting
 toolcrab settings set island.open_delay_ms 800    # change it; it applies at once
 toolcrab settings reset island.open_delay_ms      # back to the default
+toolcrab capabilities               # modules, every command with what it changes, every setting
 ```
 
-`settings set` takes the value as text: `true` / `false`, a whole number, a word, or a list
+`settings set` takes the value as text (an agent may also send JSON: `true`, `800`,
+`["gpu", "cpu"]`): `true` / `false`, a whole number, a word, or a list
 as comma-separated words (`toolcrab settings set monitor.cards gpu,cpu,memory`). A setting
 without a section is named alone (`theme`); features are `features.<id>`. A change goes
 through the same code as the Settings window, so it shows at once and is saved; the result
@@ -221,13 +223,32 @@ is not running.
 `toolcrab mcp` is an MCP server over stdin / stdout. Point a desktop agent at the `toolcrab`
 binary with the single argument `mcp`. Tool names are the command names with `_` for `.`, for
 example `clipboard_list` or `timer_start`. Each call goes through the same socket as the CLI.
-Stopping processes is not offered to agents unless `[processes] agent_stop = true`. Homebrew
-is read only for the CLI and agents (`homebrew.outdated`, `homebrew.refresh`); upgrades run
-only from the app's buttons. Agents may read every setting, but may change privacy settings
-(and edit the clipboard's app rules) only with `[agents] privacy_write = true`, and never the
-switches about agents (`[agents]`, `[processes] agent_stop`); the CLI may change everything.
-This is a guard against mistakes, not a sandbox: an agent that can run shell commands can
-run the CLI or edit `config.toml` as well.
+
+- **Discovery.** `initialize` returns short `instructions` for the agent: what Toolcrab is,
+  which modules are on, what agents cannot do by default. The tool `toolcrab_capabilities`
+  (`toolcrab capabilities` in the terminal) gives everything in one answer: the version, the
+  modules (on / off), every command with its parameters and annotations, and every setting
+  with its value and allowed values; it holds no clipboard content.
+- **Annotations.** Every tool has a `title` and MCP `annotations` (`readOnlyHint`,
+  `destructiveHint`, `idempotentHint`, `openWorldHint`), from the class each command declares:
+  read only (list, get, status), idempotent (set a volume, a setting, a rule), changes
+  (toggles, start a timer, pin by index) or destructive (delete, clear, reset, cancel, stop a
+  process). No tool is open-world. They are hints for the agent's client, not a guard.
+- **What agents cannot do by default.** Change privacy settings or edit the clipboard's app
+  rules (allowed with `[agents] privacy_write = true`); read a likely password in full with
+  `clipboard_get` and `reveal` (allowed with `[agents] reveal_passwords = true`; without it
+  the entry stays masked in every answer); stop a process (`[processes] agent_stop = true`
+  offers the tool, and the app checks the switch again on each call). Agents can never change
+  these switches; the CLI may do everything.
+- **Errors.** A failed call is a tool result with `isError: true` and one text that says what
+  failed and what to do next (for example, ask the user to start Toolcrab when it is not
+  running; the server never starts it). Malformed requests and unknown tools are JSON-RPC
+  errors.
+
+Homebrew is read only for the CLI and agents (`homebrew.outdated`, `homebrew.refresh`);
+upgrades run only from the app's buttons. This is a guard against mistakes, not a sandbox: an
+agent that can run shell commands can run the CLI or edit `config.toml` as well. Text the
+password check did not mark is plain for agents too.
 
 ## Not yet
 

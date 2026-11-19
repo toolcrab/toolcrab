@@ -88,6 +88,22 @@ impl SettingsPage {
         Self::ALL.iter().position(|page| *page == self).unwrap_or(0)
     }
 
+    /// The page's title; also the `page` its settings name in the settings registry.
+    pub fn title(self) -> &'static str {
+        match self {
+            SettingsPage::General => "General",
+            SettingsPage::Modules => "Modules",
+            SettingsPage::Clipboard => "Clipboard",
+            SettingsPage::Audio => "Audio",
+            SettingsPage::Island => "Island",
+            SettingsPage::Color => "Colour",
+            SettingsPage::Monitor => "Monitor",
+            SettingsPage::Timer => "Timer",
+            SettingsPage::Processes => "Processes",
+            SettingsPage::Homebrew => "Homebrew",
+        }
+    }
+
     fn icon(self) -> Icon {
         match self {
             SettingsPage::General => Lucide::Settings2,
@@ -194,7 +210,7 @@ fn general_page(layout: Axis) -> SettingPage {
         ),
         layout,
     );
-    SettingPage::new("General")
+    SettingPage::new(SettingsPage::General.title())
         .group(quick_group(
             crate::quick::Place::Popover,
             "Quick strip in the menu-bar panel",
@@ -222,7 +238,7 @@ fn modules_page(cx: &App) -> SettingPage {
             );
             SettingItem::new(feature.name, field).description(feature.description)
         });
-    SettingPage::new("Modules").group(SettingGroup::new().items(items))
+    SettingPage::new(SettingsPage::Modules.title()).group(SettingGroup::new().items(items))
 }
 
 const ACCESSIBILITY_WHY: &str =
@@ -351,7 +367,7 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
         |cx| crate::clipboard_settings(cx).privacy,
         crate::set_privacy,
     );
-    SettingPage::new("Clipboard")
+    SettingPage::new(SettingsPage::Clipboard.title())
         .group(passwords)
         .group(
             SettingGroup::new()
@@ -582,7 +598,7 @@ fn audio_page() -> SettingPage {
                 window.refresh();
             })
     });
-    SettingPage::new("Audio").group(
+    SettingPage::new(SettingsPage::Audio.title()).group(
         SettingGroup::new()
             .item(
                 SettingItem::new("Playing apps first", sort_field).description(
@@ -753,7 +769,7 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
             )
             .description("Small icons that stay while something runs, like keep awake."),
         );
-    SettingPage::new("Island")
+    SettingPage::new(SettingsPage::Island.title())
         .group(quick_group(
             crate::quick::Place::Island,
             "Quick strip in the island",
@@ -796,7 +812,7 @@ fn timer_page(layout: Axis) -> SettingPage {
         ),
         layout,
     );
-    SettingPage::new("Timer").group(
+    SettingPage::new(SettingsPage::Timer.title()).group(
         SettingGroup::new()
             .item(
                 SettingItem::new("Sound at the end", sound_field)
@@ -818,7 +834,7 @@ fn processes_page() -> SettingPage {
         |cx| crate::processes::processes_settings(cx).agent_stop,
         crate::processes::set_agent_stop,
     );
-    SettingPage::new("Processes").group(SettingGroup::new().item(
+    SettingPage::new(SettingsPage::Processes.title()).group(SettingGroup::new().item(
         SettingItem::new("Let agents stop processes (MCP)", agent_field).description(
             "An agent could end a process with unsaved work in it. Takes effect when the \
              agent's MCP server starts again; the CLI may always stop.",
@@ -855,7 +871,7 @@ fn homebrew_page(layout: Axis) -> SettingPage {
         |cx| crate::homebrew::homebrew_settings(cx).attention,
         crate::homebrew::set_attention,
     );
-    SettingPage::new("Homebrew").group(
+    SettingPage::new(SettingsPage::Homebrew.title()).group(
         SettingGroup::new()
             .item(SettingItem::new("Check for updates", check_field).description(
                 "Runs `brew outdated` in the background (read only, no `brew update`). The list \
@@ -886,7 +902,7 @@ fn monitor_page() -> SettingPage {
         |cx| crate::monitor::monitor_settings(cx).models,
         crate::monitor::set_models,
     );
-    SettingPage::new("Monitor").group(SettingGroup::new().item(
+    SettingPage::new(SettingsPage::Monitor.title()).group(SettingGroup::new().item(
         SettingItem::new("Show loaded local models (Ollama, LM Studio)", models_field).description(
             "Asks the runners on this Mac (127.0.0.1) which models are loaded, only while \
                      the monitor is on screen. Nothing is loaded or unloaded.",
@@ -959,26 +975,26 @@ fn color_page(layout: Axis) -> SettingPage {
         ),
         layout,
     );
-    SettingPage::new("Colour").group(formats).group(
-        SettingGroup::new()
-            .item(
-                SettingItem::new("Copy after a pick", copy_field)
-                    .description("The format a picked colour is copied in."),
-            )
-            .item(
-                SettingItem::new("Upper-case HEX", upper_field)
-                    .description("#1E90FF instead of #1e90ff."),
-            )
-            .item(
-                SettingItem::new("Comma syntax", commas_field).description(
+    SettingPage::new(SettingsPage::Color.title())
+        .group(formats)
+        .group(
+            SettingGroup::new()
+                .item(
+                    SettingItem::new("Copy after a pick", copy_field)
+                        .description("The format a picked colour is copied in."),
+                )
+                .item(
+                    SettingItem::new("Upper-case HEX", upper_field)
+                        .description("#1E90FF instead of #1e90ff."),
+                )
+                .item(SettingItem::new("Comma syntax", commas_field).description(
                     "rgb(30, 144, 255) instead of rgb(30 144 255); also RGBA and HSL.",
+                ))
+                .item(
+                    SettingItem::new("History keeps", limit_field)
+                        .description("Older colours are dropped; a lower limit applies at once."),
                 ),
-            )
-            .item(
-                SettingItem::new("History keeps", limit_field)
-                    .description("Older colours are dropped; a lower limit applies at once."),
-            ),
-    )
+        )
 }
 
 /// "0.3 s", "1 s", "2 s" for a delay in milliseconds.

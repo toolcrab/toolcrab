@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::notice::{Activity, Glyph, Notifier, Priority};
-use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature};
 
 use service::{Awake, Caffeinate, Spawner};
 
@@ -125,11 +125,13 @@ impl Feature for AwakeFeature {
                     },
                     "x-positional": ["on"],
                 }),
+                effect: Effect::Changes,
             },
             CommandSpec {
                 name: STATUS.into(),
                 description: "Whether the Mac is kept awake: `on`.".into(),
                 params: json!({ "type": "object", "properties": {} }),
+                effect: Effect::ReadOnly,
             },
         ]
     }

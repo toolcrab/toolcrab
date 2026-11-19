@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use toolcrab_core::{Command, CommandSpec};
+use toolcrab_core::{Command, CommandSpec, Effect};
 use toolcrab_platform::{Pasteboard, PasteboardContent, RichText};
 
 use crate::service::{AppRule, AppRules, ClipboardService, Entry, EntryKind, matches_shown};
@@ -49,11 +49,12 @@ fn entry_params() -> Value {
     })
 }
 
-fn entry_spec(name: &str, description: &str) -> CommandSpec {
+fn entry_spec(name: &str, description: &str, effect: Effect) -> CommandSpec {
     CommandSpec {
         name: name.into(),
         description: description.into(),
         params: entry_params(),
+        effect,
     }
 }
 
@@ -82,6 +83,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     },
                 },
             }),
+            effect: Effect::ReadOnly,
         },
         CommandSpec {
             name: GET.into(),
@@ -92,10 +94,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 let mut params = entry_params();
                 params["properties"]["reveal"] = json!({
                     "type": "boolean",
-                    "description": "Show the text of a likely password (the entry must be given by id).",
+                    "description": "Show the text of a likely password (the entry must be given by id). \
+                                    Agents get it only when the user allows it.",
                 });
                 params
             },
+            effect: Effect::ReadOnly,
         },
         CommandSpec {
             name: COPY.into(),
@@ -110,13 +114,20 @@ pub fn specs() -> Vec<CommandSpec> {
                 });
                 params
             },
+            effect: Effect::Idempotent,
         },
         entry_spec(
             PIN,
             "Pin an entry: it stays on top and is never dropped by the limit.",
+            // Pinning moves the entry, so the same index then names another one.
+            Effect::Changes,
         ),
-        entry_spec(UNPIN, "Unpin an entry."),
-        entry_spec(DELETE, "Delete an entry from the history."),
+        entry_spec(UNPIN, "Unpin an entry.", Effect::Changes),
+        entry_spec(
+            DELETE,
+            "Delete an entry from the history.",
+            Effect::Destructive,
+        ),
         CommandSpec {
             name: CLEAR.into(),
             description: "Delete every unpinned entry (with --all: pinned ones too).".into(),
@@ -126,6 +137,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     "all": { "type": "boolean", "description": "Also delete pinned entries." },
                 },
             }),
+            effect: Effect::Destructive,
         },
         CommandSpec {
             name: APPS.into(),
@@ -133,6 +145,7 @@ pub fn specs() -> Vec<CommandSpec> {
                           whose likely passwords are not saved (passwords)."
                 .into(),
             params: json!({ "type": "object", "properties": {} }),
+            effect: Effect::ReadOnly,
         },
         CommandSpec {
             name: APP_RULE.into(),
@@ -156,6 +169,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "required": ["app", "rule"],
                 "x-positional": ["app", "rule"],
             }),
+            effect: Effect::Idempotent,
         },
     ]
 }

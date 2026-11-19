@@ -13,7 +13,7 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature};
 
 use service::duration::{clean_label, parse_duration};
 use service::store::Store;
@@ -167,7 +167,7 @@ impl TimerHandle {
     }
 }
 
-fn id_spec(name: &str, description: &str) -> CommandSpec {
+fn id_spec(name: &str, description: &str, effect: Effect) -> CommandSpec {
     CommandSpec {
         name: name.into(),
         description: description.into(),
@@ -177,6 +177,7 @@ fn id_spec(name: &str, description: &str) -> CommandSpec {
             "required": ["id"],
             "x-positional": ["id"],
         }),
+        effect,
     }
 }
 
@@ -195,10 +196,15 @@ fn specs() -> Vec<CommandSpec> {
                 "required": ["duration"],
                 "x-positional": ["duration", "label"],
             }),
+            effect: Effect::Changes,
         },
-        CommandSpec::without_params(LIST, "The timers: done first, then by nearest end."),
-        id_spec(PAUSE, "Pause a running timer."),
-        id_spec(RESUME, "Resume a paused timer."),
+        CommandSpec::without_params(
+            LIST,
+            "The timers: done first, then by nearest end.",
+            Effect::ReadOnly,
+        ),
+        id_spec(PAUSE, "Pause a running timer.", Effect::Idempotent),
+        id_spec(RESUME, "Resume a paused timer.", Effect::Idempotent),
         CommandSpec {
             name: ADD.into(),
             description: "Add time to a timer (`-1m` takes time away; at least 1 s stays).".into(),
@@ -211,10 +217,16 @@ fn specs() -> Vec<CommandSpec> {
                 "required": ["id", "duration"],
                 "x-positional": ["id", "duration"],
             }),
+            effect: Effect::Changes,
         },
-        id_spec(RESTART, "Run a timer again from its full time."),
-        id_spec(CANCEL, "Stop and remove a timer."),
-        id_spec(DISMISS, "Remove a done timer."),
+        // Throws away the time already run.
+        id_spec(
+            RESTART,
+            "Run a timer again from its full time.",
+            Effect::Changes,
+        ),
+        id_spec(CANCEL, "Stop and remove a timer.", Effect::Destructive),
+        id_spec(DISMISS, "Remove a done timer.", Effect::Destructive),
     ]
 }
 

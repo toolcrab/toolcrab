@@ -13,7 +13,7 @@ mod settings;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
-pub use commands::{Caller, Command, CommandError, CommandSpec, ErrorCode, validate_args};
+pub use commands::{Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, validate_args};
 pub use files::write_atomically;
 pub use settings::{Settings, ThemeMode};
 
@@ -166,7 +166,7 @@ impl Registry {
             ));
         };
         if !entry.running {
-            let message = format!("feature `{feature_id}` is disabled or not running");
+            let message = not_running_message(feature_id);
             return Err(CommandError::new(FeatureNotRunning, message));
         }
         let Some(spec) = entry
@@ -187,10 +187,19 @@ impl Registry {
     }
 }
 
+/// Says what is off and how it gets turned on.
+fn not_running_message(id: &str) -> String {
+    format!(
+        "feature `{id}` is not running: it is turned off or did not start. Turn it on with \
+         `settings.set features.{id} true`, or ask the user to turn it on in Settings → Modules."
+    )
+}
+
 fn commands_spec() -> CommandSpec {
     CommandSpec::without_params(
         COMMANDS_COMMAND,
         "List every available command with its parameters.",
+        Effect::ReadOnly,
     )
 }
 
@@ -246,8 +255,9 @@ mod tests {
                         "properties": { "text": { "type": "string" } },
                         "required": ["text"],
                     }),
+                    effect: Effect::ReadOnly,
                 },
-                CommandSpec::without_params(&format!("{}.fail", self.id), "Fail"),
+                CommandSpec::without_params(&format!("{}.fail", self.id), "Fail", Effect::Changes),
             ]
         }
 
@@ -476,7 +486,9 @@ mod tests {
             (
                 "off.echo",
                 ErrorCode::FeatureNotRunning,
-                "feature `off` is disabled or not running",
+                "feature `off` is not running: it is turned off or did not start. Turn it on with \
+                 `settings.set features.off true`, or ask the user to turn it on in Settings → \
+                 Modules.",
             ),
             (
                 "a.nope",

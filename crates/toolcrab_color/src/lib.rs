@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::notice::Notifier;
-use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature};
 
 use service::color::{Rgb, contrast, levels};
 use service::format::{Format, parse};
@@ -101,7 +101,7 @@ fn format_param() -> Value {
 }
 
 fn specs() -> Vec<CommandSpec> {
-    let one_color = |name: &str, description: &str| CommandSpec {
+    let one_color = |name: &str, description: &str, effect: Effect| CommandSpec {
         name: name.into(),
         description: description.into(),
         params: json!({
@@ -110,12 +110,14 @@ fn specs() -> Vec<CommandSpec> {
             "required": ["color"],
             "x-positional": ["color"],
         }),
+        effect,
     };
     vec![
         CommandSpec::without_params(
             PICK,
             "Show the colour loupe; the picked colour becomes current and is copied. Waits for \
              the click and returns the colour, or `cancelled` after Esc.",
+            Effect::Changes,
         ),
         CommandSpec {
             name: PICK_STATUS.into(),
@@ -125,9 +127,18 @@ fn specs() -> Vec<CommandSpec> {
                 "properties": { "pick": { "type": "integer", "minimum": 1, "description": "The pick number." } },
                 "required": ["pick"],
             }),
+            effect: Effect::ReadOnly,
         },
-        CommandSpec::without_params(CURRENT, "The current colour in the listed formats."),
-        CommandSpec::without_params(HISTORY, "The picked colours, newest first."),
+        CommandSpec::without_params(
+            CURRENT,
+            "The current colour in the listed formats.",
+            Effect::ReadOnly,
+        ),
+        CommandSpec::without_params(
+            HISTORY,
+            "The picked colours, newest first.",
+            Effect::ReadOnly,
+        ),
         CommandSpec {
             name: CONVERT.into(),
             description: "Write a colour in the listed formats (or one `format`). Changes nothing."
@@ -138,6 +149,7 @@ fn specs() -> Vec<CommandSpec> {
                 "required": ["color"],
                 "x-positional": ["color"],
             }),
+            effect: Effect::ReadOnly,
         },
         CommandSpec {
             name: CONTRAST.into(),
@@ -152,13 +164,23 @@ fn specs() -> Vec<CommandSpec> {
                 "required": ["a", "b"],
                 "x-positional": ["a", "b"],
             }),
+            effect: Effect::ReadOnly,
         },
-        CommandSpec::without_params(CLEAR, "Remove every colour from the history."),
+        CommandSpec::without_params(
+            CLEAR,
+            "Remove every colour from the history.",
+            Effect::Destructive,
+        ),
         one_color(
             SET,
             "Make a colour the current one (the history is unchanged).",
+            Effect::Idempotent,
         ),
-        one_color(REMOVE, "Remove one colour from the history."),
+        one_color(
+            REMOVE,
+            "Remove one colour from the history.",
+            Effect::Destructive,
+        ),
         CommandSpec {
             name: COPY.into(),
             description: "Copy the current colour, in the copy format or `format`.".into(),
@@ -166,6 +188,7 @@ fn specs() -> Vec<CommandSpec> {
                 "type": "object",
                 "properties": { "format": format_param() },
             }),
+            effect: Effect::Idempotent,
         },
     ]
 }

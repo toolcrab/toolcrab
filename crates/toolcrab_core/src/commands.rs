@@ -18,28 +18,76 @@
 //! ```
 //!
 //! Supported per property: `type` (`string`, `integer`, `boolean`), `description`, `enum`
-//! (strings), `minimum` / `maximum` (integers). `x-positional` lists the properties the CLI
-//! takes as positional words, in order; other tools ignore it. Any other keyword is ignored.
+//! (strings), `minimum` / `maximum` (integers). A property without `type` takes any JSON
+//! value; its description says which shapes, and the command checks them (the CLI sends it
+//! as text). `x-positional` lists the properties the CLI takes as positional words, in
+//! order; other tools ignore it. Any other keyword is ignored.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 /// Describes one command: its full name (`<feature id>.<command>`, e.g. `clipboard.list`), a
-/// one-line description and the parameter schema described in this module's docs.
+/// one-line description, the parameter schema described in this module's docs and what it
+/// does to the user's Mac and data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandSpec {
     pub name: String,
     pub description: String,
     pub params: Value,
+    /// Absent in a spec from an older app: then the most careful class, `Destructive`.
+    #[serde(default)]
+    pub effect: Effect,
+}
+
+/// What running a command does, declared next to each command. MCP derives its tool
+/// annotations from it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// Only reads; changes nothing.
+    ReadOnly,
+    /// Sets something to the given value: the same call again changes nothing more.
+    Idempotent,
+    /// Changes something, and the same call again changes it again (toggles, adds, starts,
+    /// works on an index that moves); loses nothing.
+    Changes,
+    /// May remove or end something that cannot be got back: delete, clear, reset, stop a
+    /// process.
+    #[default]
+    Destructive,
+}
+
+impl Effect {
+    /// `(read only, destructive, idempotent)`, as MCP's `readOnlyHint`, `destructiveHint` and
+    /// `idempotentHint` mean them.
+    pub fn hints(self) -> (bool, bool, bool) {
+        match self {
+            Effect::ReadOnly => (true, false, true),
+            Effect::Idempotent => (false, false, true),
+            Effect::Changes => (false, false, false),
+            Effect::Destructive => (false, true, false),
+        }
+    }
+
+    /// The word used in `toolcrab.capabilities` and the CLI help, e.g. `"read_only"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effect::ReadOnly => "read_only",
+            Effect::Idempotent => "idempotent",
+            Effect::Changes => "changes",
+            Effect::Destructive => "destructive",
+        }
+    }
 }
 
 impl CommandSpec {
     /// A spec without parameters.
-    pub fn without_params(name: &str, description: &str) -> Self {
+    pub fn without_params(name: &str, description: &str, effect: Effect) -> Self {
         Self {
             name: name.to_string(),
             description: description.to_string(),
             params: json!({ "type": "object", "properties": {} }),
+            effect,
         }
     }
 
@@ -215,6 +263,7 @@ fn check_value(key: &str, schema: &Value, value: &Value) -> Result<(), String> {
                 return Err(format!("`{key}` must be true or false"));
             }
         }
+        None if schema.get("type").is_none() => {}
         _ => return Err(format!("`{key}` has an unsupported schema type")),
     }
     Ok(())
@@ -241,6 +290,7 @@ mod tests {
                 "required": ["entry"],
                 "x-positional": ["entry"],
             }),
+            effect: Effect::ReadOnly,
         }
     }
 
@@ -369,7 +419,7 @@ mod tests {
 
     #[test]
     fn spec_without_params_accepts_only_empty_object() {
-        let spec = CommandSpec::without_params("demo.ping", "Ping");
+        let spec = CommandSpec::without_params("demo.ping", "Ping", Effect::ReadOnly);
         assert_eq!(validate_args(&spec, &json!({})), Ok(()));
         assert_eq!(
             validate_args(&spec, &json!({ "x": 1 })),
@@ -387,6 +437,62 @@ mod tests {
         let mut keys: Vec<_> = spec.properties().keys().cloned().collect();
         keys.sort();
         assert_eq!(keys, ["all", "entry", "kind", "limit", "offset", "weird"]);
+    }
+
+    #[test]
+    fn a_property_without_a_type_takes_any_json_value() {
+        let spec = CommandSpec {
+            params: json!({
+                "type": "object",
+                "properties": { "value": { "description": "Any shape." } },
+                "required": ["value"],
+            }),
+            ..spec()
+        };
+        for value in [
+            json!(true),
+            json!(800),
+            json!(-1.5),
+            json!("text"),
+            json!(["a", "b"]),
+            json!(null),
+            json!({ "a": 1 }),
+        ] {
+            assert_eq!(
+                validate_args(&spec, &json!({ "value": value })),
+                Ok(()),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            validate_args(&spec, &json!({})),
+            Err("missing required parameter `value`".into()),
+            "still required"
+        );
+    }
+
+    #[test]
+    fn effects_give_coherent_hints_and_a_missing_one_reads_as_destructive() {
+        assert_eq!(Effect::ReadOnly.hints(), (true, false, true));
+        assert_eq!(Effect::Idempotent.hints(), (false, false, true));
+        assert_eq!(Effect::Changes.hints(), (false, false, false));
+        assert_eq!(Effect::Destructive.hints(), (false, true, false));
+        for effect in [
+            Effect::ReadOnly,
+            Effect::Idempotent,
+            Effect::Changes,
+            Effect::Destructive,
+        ] {
+            assert_eq!(
+                serde_json::to_value(effect).unwrap(),
+                json!(effect.as_str())
+            );
+        }
+        let old: CommandSpec = serde_json::from_value(
+            json!({ "name": "a.b", "description": "", "params": { "type": "object" } }),
+        )
+        .unwrap();
+        assert_eq!(old.effect, Effect::Destructive);
     }
 
     #[test]

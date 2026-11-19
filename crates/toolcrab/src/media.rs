@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use toolcrab_audio::service::AudioApp;
 use toolcrab_audio::ui::AudioModel;
 use toolcrab_audio::ui::logic::{LEVEL_REFRESH, SHOWN_WITHIN, on_screen};
-use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature};
 use toolcrab_platform::{MediaKey, MediaKeyError};
 use toolcrab_ui::{Lucide, QuickItem, QuickKind, QuickShape, tokens};
 
@@ -78,7 +78,9 @@ impl Feature for MediaFeature {
             (PREVIOUS, "Go to the previous track."),
         ]
         .into_iter()
-        .map(|(name, what)| CommandSpec::without_params(name, &format!("{what} {ACTS_ON}")))
+        .map(|(name, what)| {
+            CommandSpec::without_params(name, &format!("{what} {ACTS_ON}"), Effect::Changes)
+        })
         .collect()
     }
 

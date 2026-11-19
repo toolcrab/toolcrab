@@ -1,15 +1,17 @@
-//! The app's settings registry (each module's declarations, collected here) and the
-//! `settings.list`, `settings.get`, `settings.set` and `settings.reset` commands for the CLI
-//! and agents. A change is stored like the Settings window stores it and then goes through
-//! the same apply function, so it shows at once. Writes from an agent pass the guard of
-//! `toolcrab_core::setting::check_write`, also for the commands that edit a protected table.
+//! The app's settings registry (each module's declarations, collected here), the
+//! `settings.list`, `settings.get`, `settings.set` and `settings.reset` commands and
+//! `toolcrab.capabilities` for the CLI and agents. A change is stored like the Settings window
+//! stores it and then goes through the same apply function, so it shows at once. Writes from
+//! an agent pass the guard of `toolcrab_core::setting::check_write`, also for the commands
+//! that edit a protected table; an agent's password reveal and process stop need their own
+//! switches (`check_agent_command`).
 
 use gpui::App;
 use serde_json::{Value, json};
 use toolcrab_core::setting::{self, Kind, SettingSpec};
 use toolcrab_core::{
-    COMMANDS_COMMAND, Caller, Command, CommandError, CommandSpec, ErrorCode, FeatureInfo, Settings,
-    validate_args,
+    COMMANDS_COMMAND, Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, FeatureInfo,
+    Settings, validate_args,
 };
 
 use crate::{Features, island, settings};
@@ -18,6 +20,7 @@ pub const LIST: &str = "settings.list";
 pub const GET: &str = "settings.get";
 pub const SET: &str = "settings.set";
 pub const RESET: &str = "settings.reset";
+pub const CAPABILITIES: &str = "toolcrab.capabilities";
 
 /// The `[features]` section: one switch per feature.
 const FEATURES: &str = "features";
@@ -62,13 +65,13 @@ pub fn all(features: &[FeatureInfo], has_notch: bool) -> Vec<SettingSpec> {
     specs
 }
 
-/// The settings commands, for the command list and the MCP tools.
+/// The settings commands and `toolcrab.capabilities`, for the command list and the MCP tools.
 pub fn specs() -> Vec<CommandSpec> {
     let name = json!({
         "type": "string",
         "description": "The setting as section.key, such as clipboard.privacy (theme has no section)",
     });
-    let one = |command: &str, description: &str| CommandSpec {
+    let one = |command: &str, description: &str, effect: Effect| CommandSpec {
         name: command.into(),
         description: description.into(),
         params: json!({
@@ -77,6 +80,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "required": ["key"],
             "x-positional": ["key"],
         }),
+        effect,
     };
     vec![
         CommandSpec {
@@ -91,8 +95,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 },
                 "x-positional": ["section"],
             }),
+            effect: Effect::ReadOnly,
         },
-        one(GET, "Show one setting with its value and what it may be."),
+        one(
+            GET,
+            "Show one setting with its value and what it may be.",
+            Effect::ReadOnly,
+        ),
         CommandSpec {
             name: SET.into(),
             description: "Change one setting; it applies at once, like in the Settings window. \
@@ -103,16 +112,31 @@ pub fn specs() -> Vec<CommandSpec> {
                 "type": "object",
                 "properties": {
                     "key": name,
+                    // No `type`: an agent may send the JSON type itself (see the description).
                     "value": {
-                        "type": "string",
-                        "description": "The new value: true or false, a whole number, a word, or a list as comma-separated words",
+                        "description": "The new value, as the setting's type (see settings.list): \
+                                        true or false, a whole number, a word, or a list of words or \
+                                        numbers. Text works too: \"true\", \"800\", or a list as \
+                                        comma-separated words (\"gpu,cpu\"). Not null and not an object.",
                     },
                 },
                 "required": ["key", "value"],
                 "x-positional": ["key", "value"],
             }),
+            effect: Effect::Idempotent,
         },
-        one(RESET, "Set one setting back to its default."),
+        one(
+            RESET,
+            "Set one setting back to its default.",
+            Effect::Destructive,
+        ),
+        CommandSpec::without_params(
+            CAPABILITIES,
+            "Everything Toolcrab offers in one answer: the app version, which modules are on, \
+             every command with its parameters and annotations, and every setting with its \
+             value and allowed values. Contains no clipboard content.",
+            Effect::ReadOnly,
+        ),
     ]
 }
 
@@ -127,14 +151,99 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
         }
         return Ok(list);
     }
+    if command.name == CAPABILITIES {
+        let spec = specs().into_iter().find(|spec| spec.name == CAPABILITIES);
+        validate_args(&spec.expect("declared above"), &command.args).map_err(invalid)?;
+        let registry = &cx.global::<Features>().0;
+        let mut commands = registry.commands();
+        commands.extend(specs());
+        let settings = list(&all_now(cx), None, settings::get(cx)).map_err(invalid)?;
+        return Ok(capabilities(&registry.features(), &commands, settings));
+    }
     if command.name.starts_with("settings.") {
         return run(command, caller, cx);
     }
-    if caller == Caller::Mcp {
-        let privacy_write = setting::privacy_write(settings::get(cx));
-        check_table_command(&all_now(cx), &command.name, caller, privacy_write).map_err(failed)?;
-    }
+    check_agent_command(&all_now(cx), &command, caller, settings::get(cx)).map_err(failed)?;
     cx.global_mut::<Features>().0.dispatch(command)
+}
+
+/// The guard for an agent's call of a feature command (the CLI passes): reading a likely password in full
+/// (`clipboard.get` with `reveal`) needs `[agents] reveal_passwords`, `processes.stop` needs
+/// `[processes] agent_stop`, and a command that edits a protected table passes `check_write`.
+/// A refusal says what, why and where the user allows it.
+fn check_agent_command(
+    specs: &[SettingSpec],
+    command: &Command,
+    caller: Caller,
+    settings: &Settings,
+) -> Result<(), String> {
+    if caller == Caller::Cli {
+        return Ok(());
+    }
+    let switch = |name: &str| setting::find(specs, name).expect("a declared switch");
+    if command.name == toolcrab_clipboard::GET
+        && command.args["reveal"] == json!(true)
+        && !setting::reveal_passwords(settings)
+    {
+        let spec = switch("agents.reveal_passwords");
+        return Err(format!(
+            "Refused: agents may not read a likely password in full (`reveal`) unless the user \
+             allows it. Call it again without `reveal` to get the entry masked. Only if the \
+             user wants an agent to read passwords, they turn on “{}” ({}). Never ask the user \
+             for a password.",
+            spec.label,
+            spec.place_text()
+        ));
+    }
+    if command.name == toolcrab_processes::STOP && !toolcrab_processes::agent_stop(settings) {
+        let spec = switch("processes.agent_stop");
+        return Err(format!(
+            "Refused: agents may not stop processes unless the user allows it, because unsaved \
+             work in the process is lost. Tell the user which process to stop (its name, pid or \
+             port) so they can stop it, or ask them to turn on “{}” ({}).",
+            spec.label,
+            spec.place_text()
+        ));
+    }
+    check_table_command(
+        specs,
+        &command.name,
+        Caller::Mcp,
+        setting::privacy_write(settings),
+    )
+}
+
+/// `toolcrab.capabilities`: the app version, the features (on or off), the `commands` with
+/// their annotations and the `settings` (as `settings.list` shows them). Nothing else is read,
+/// so no clipboard content and no key outside the registry is in it.
+fn capabilities(features: &[FeatureInfo], commands: &[CommandSpec], settings: Value) -> Value {
+    let features: Vec<Value> = features
+        .iter()
+        .map(|feature| {
+            json!({
+                "id": feature.id,
+                "name": feature.name,
+                "description": feature.description,
+                "on": feature.running,
+            })
+        })
+        .collect();
+    let commands: Vec<Value> = commands
+        .iter()
+        .map(|spec| {
+            let mut item = json!(spec);
+            item["tool"] = json!(crate::mcp::tool_name(&spec.name));
+            item["annotations"] = crate::mcp::annotations(spec);
+            item
+        })
+        .collect();
+    json!({
+        "app": "Toolcrab",
+        "version": env!("CARGO_PKG_VERSION"),
+        "features": features,
+        "commands": commands,
+        "settings": settings,
+    })
 }
 
 /// The guard for a command that edits a table setting (`clipboard.app_rule` edits
@@ -184,10 +293,27 @@ fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandE
     match command.name.as_str() {
         GET => Ok(setting::describe(found, settings::get(cx))),
         SET => {
-            let value = setting::parse_text(found, &text("value")).map_err(invalid)?;
+            let value = set_value(found, &command.args["value"]).map_err(invalid)?;
             change(found, value, caller, cx)
         }
         _ => change(found, found.default.clone(), caller, cx),
+    }
+}
+
+/// The value `settings.set` stores for `given`: text is read like the CLI's text, a boolean,
+/// number or list is taken as it is (then `validate` checks it). Null and objects are refused.
+fn set_value(spec: &SettingSpec, given: &Value) -> Result<Value, String> {
+    let name = spec.name();
+    match given {
+        Value::String(text) => setting::parse_text(spec, text),
+        Value::Bool(_) | Value::Number(_) | Value::Array(_) => Ok(given.clone()),
+        Value::Null => Err(format!(
+            "`value` is null; give `{name}` a value, or use `settings.reset` for its default"
+        )),
+        Value::Object(_) => Err(format!(
+            "`value` is an object; `{name}` takes true or false, a number, a word or a list \
+             (see `settings.get {name}`)"
+        )),
     }
 }
 
@@ -368,8 +494,10 @@ mod tests {
     const NOT_IN_CONFIG: [&str; 1] = ["audio.volumes"];
 
     /// Settings without a control in the Settings window (changed where they are used, or
-    /// only in config.toml). The `[agents]` switches get theirs in a later step.
-    const NO_SETTINGS_CONTROL: [&str; 12] = [
+    /// only in config.toml). The three agent switches name the coming Agents page, which
+    /// must exist before a release (`processes.agent_stop` still has its old control on the
+    /// Processes page until then).
+    const NO_SETTINGS_CONTROL: [&str; 13] = [
         "general.tab_order",
         "popover.section",
         "island.widgets",
@@ -382,6 +510,7 @@ mod tests {
         "processes.sort",
         "agents.privacy_write",
         "agents.reveal_passwords",
+        "processes.agent_stop",
     ];
 
     /// Every key a settings struct of a section reads.
@@ -746,14 +875,48 @@ mod tests {
         assert!(live("nope", "x").is_none());
     }
 
+    /// The titles of the Settings window's pages.
+    fn window_pages() -> Vec<&'static str> {
+        crate::settings_window::SettingsPage::ALL
+            .map(|page| page.title())
+            .to_vec()
+    }
+
     #[test]
     fn every_setting_has_a_settings_control_except_the_known_ones() {
+        let pages = window_pages();
         let without: BTreeSet<String> = registry()
             .into_iter()
-            .filter(|spec| !matches!(spec.place, Place::Settings { .. }))
+            .filter(|spec| !matches!(spec.place, Place::Settings { page } if pages.contains(&page)))
             .map(|spec| spec.name())
             .collect();
         assert_eq!(without, NO_SETTINGS_CONTROL.map(String::from).into());
+    }
+
+    #[test]
+    fn every_settings_page_in_the_registry_exists_except_the_coming_agents_page() {
+        let pages = window_pages();
+        let mut agents_page = BTreeSet::new();
+        for spec in registry() {
+            let Place::Settings { page } = spec.place else {
+                continue;
+            };
+            if page == setting::AGENTS_PAGE {
+                agents_page.insert(spec.name());
+                continue;
+            }
+            assert!(pages.contains(&page), "{}: no page `{page}`", spec.name());
+        }
+        assert!(
+            !pages.contains(&setting::AGENTS_PAGE),
+            "the Agents page exists now: drop its keys from NO_SETTINGS_CONTROL"
+        );
+        let switches = [
+            "agents.privacy_write",
+            "agents.reveal_passwords",
+            "processes.agent_stop",
+        ];
+        assert_eq!(agents_page, switches.map(String::from).into());
     }
 
     #[test]
@@ -831,12 +994,17 @@ mod tests {
             message.contains("“Agents may change privacy settings”"),
             "{message}"
         );
+        assert!(
+            message.contains("Settings → Agents → Agents may change privacy settings"),
+            "{message}"
+        );
         let message =
             setting::check_write(&named("processes.agent_stop"), Caller::Mcp, true).unwrap_err();
         assert!(
-            message.contains("Settings → Processes → Let agents stop processes (MCP)"),
+            message.contains("Settings → Agents → Let agents stop processes (MCP)"),
             "{message}"
         );
+        assert!(!message.contains("config.toml"), "{message}");
     }
 
     #[test]
@@ -1058,15 +1226,396 @@ mod tests {
             Ok(())
         );
         assert!(validate_args(spec(SET), &json!({ "key": "theme" })).is_err());
-        assert!(
-            validate_args(
-                spec(SET),
-                &json!({ "key": "clipboard.privacy", "value": true })
-            )
-            .is_err(),
-            "the value is text"
-        );
+        for value in [json!(true), json!(800), json!(["a"]), json!(null)] {
+            assert_eq!(
+                validate_args(spec(SET), &json!({ "key": "theme", "value": value })),
+                Ok(()),
+                "any JSON reaches `set_value`, which explains a wrong shape: {value}"
+            );
+        }
+        assert_eq!(spec(CAPABILITIES).effect, Effect::ReadOnly);
+        assert_eq!(validate_args(spec(CAPABILITIES), &json!({})), Ok(()));
+        assert!(validate_args(spec(CAPABILITIES), &json!({ "x": 1 })).is_err());
         assert_eq!(spec(SET).positional(), ["key", "value"]);
         assert_eq!(spec(RESET).required(), ["key"]);
+    }
+
+    /// `value` as `settings.set` stores it for `name`, checked like `change` checks it.
+    fn set(name: &str, value: Value) -> Result<Value, String> {
+        let spec = named(name);
+        let value = set_value(&spec, &value)?;
+        setting::validate(&spec, &value).map(|()| value)
+    }
+
+    #[test]
+    fn settings_set_takes_json_values_and_text_alike() {
+        assert_eq!(set("clipboard.privacy", json!(true)), Ok(json!(true)));
+        assert_eq!(set("clipboard.privacy", json!("true")), Ok(json!(true)));
+        assert_eq!(set("clipboard.privacy", json!(false)), Ok(json!(false)));
+        assert_eq!(set("island.open_delay_ms", json!(800)), Ok(json!(800)));
+        assert_eq!(set("island.open_delay_ms", json!("800")), Ok(json!(800)));
+        assert_eq!(
+            set("monitor.cards", json!(["gpu", "cpu"])),
+            Ok(json!(["gpu", "cpu"]))
+        );
+        assert_eq!(
+            set("monitor.cards", json!("gpu,cpu")),
+            Ok(json!(["gpu", "cpu"]))
+        );
+        assert_eq!(set("monitor.cards", json!([])), Ok(json!([])), "empty list");
+        assert_eq!(set("timer.presets", json!([3, 1440])), Ok(json!([3, 1440])));
+        assert_eq!(set("theme", json!("dark")), Ok(json!("dark")));
+    }
+
+    #[test]
+    fn settings_set_refuses_wrong_shapes_with_a_clear_message() {
+        let error = set("island.open_delay_ms", json!(null)).unwrap_err();
+        assert!(error.contains("`value` is null"), "{error}");
+        assert!(error.contains("settings.reset"), "{error}");
+        let error = set("island.open_delay_ms", json!({ "ms": 800 })).unwrap_err();
+        assert!(error.contains("`value` is an object"), "{error}");
+        assert!(
+            error.contains("settings.get island.open_delay_ms"),
+            "{error}"
+        );
+        for (name, value, message) in [
+            (
+                "clipboard.privacy",
+                json!(1),
+                "`clipboard.privacy` must be true or false",
+            ),
+            (
+                "clipboard.privacy",
+                json!("yes"),
+                "`clipboard.privacy` must be true or false, got `yes`",
+            ),
+            (
+                "island.open_delay_ms",
+                json!(800.5),
+                "`island.open_delay_ms` must be a whole number",
+            ),
+            (
+                "island.open_delay_ms",
+                json!(true),
+                "`island.open_delay_ms` must be a whole number",
+            ),
+            (
+                "island.open_delay_ms",
+                json!(99),
+                "`island.open_delay_ms` must be at least 100",
+            ),
+            (
+                "island.open_delay_ms",
+                json!(3001),
+                "`island.open_delay_ms` must be at most 3000",
+            ),
+            (
+                "monitor.cards",
+                json!(["a", "b"]),
+                "`monitor.cards`: unknown `a`",
+            ),
+            ("monitor.cards", json!("gpu"), ""),
+            (
+                "theme",
+                json!(5),
+                "`theme` must be one of: system, light, dark",
+            ),
+            (
+                "timer.presets",
+                json!(5),
+                "`timer.presets` must be a list of whole numbers",
+            ),
+            (
+                "clipboard.apps",
+                json!(["x"]),
+                "`clipboard.apps` is a table",
+            ),
+        ] {
+            let result = set(name, value.clone());
+            if message.is_empty() {
+                assert_eq!(result, Ok(json!(["gpu"])), "one word is a list of one");
+                continue;
+            }
+            let error = result.unwrap_err();
+            assert!(error.starts_with(message), "{name} {value}: {error}");
+        }
+    }
+
+    fn settings_with(lines: &str) -> Settings {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!("settings-with-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let dir = toolcrab_core::testing::TempDir::new(&name);
+        let path = dir.join("config.toml");
+        std::fs::write(&path, lines).unwrap();
+        Settings::load(&path).unwrap()
+    }
+
+    fn guard(command: &str, args: Value, caller: Caller, config: &str) -> Result<(), String> {
+        check_agent_command(
+            &registry(),
+            &Command::new(command, args),
+            caller,
+            &settings_with(config),
+        )
+    }
+
+    const REVEAL_ON: &str = "[agents]\nreveal_passwords = true\n";
+    const STOP_ON: &str = "[processes]\nagent_stop = true\n";
+
+    #[test]
+    fn an_agent_reads_a_password_in_full_only_with_the_switch_on() {
+        let get = toolcrab_clipboard::GET;
+        let reveal = json!({ "entry": "id-1", "reveal": true });
+        let error = guard(get, reveal.clone(), Caller::Mcp, "").unwrap_err();
+        assert!(
+            error.starts_with("Refused: agents may not read a likely password"),
+            "{error}"
+        );
+        assert!(error.contains("without `reveal`"), "{error}");
+        assert!(
+            error.contains(
+                "“Agents may read passwords” (Settings → Agents → Agents may read passwords)"
+            ),
+            "{error}"
+        );
+        assert!(
+            error.contains("Never ask the user for a password"),
+            "{error}"
+        );
+        assert!(!error.contains("config.toml"), "{error}");
+        for off in [
+            "[agents]\nreveal_passwords = false\n",
+            "[agents]\nreveal_passwords = \"yes\"\n",
+            "[agents]\nprivacy_write = true\n",
+        ] {
+            assert!(
+                guard(get, reveal.clone(), Caller::Mcp, off).is_err(),
+                "{off}"
+            );
+        }
+        assert_eq!(guard(get, reveal.clone(), Caller::Mcp, REVEAL_ON), Ok(()));
+        for config in ["", REVEAL_ON] {
+            assert_eq!(
+                guard(get, reveal.clone(), Caller::Cli, config),
+                Ok(()),
+                "the CLI keeps --reveal"
+            );
+        }
+        for masked in [
+            json!({ "entry": "1" }),
+            json!({ "entry": "id-1", "reveal": false }),
+        ] {
+            assert_eq!(
+                guard(get, masked.clone(), Caller::Mcp, ""),
+                Ok(()),
+                "{masked}: masked, so allowed"
+            );
+        }
+    }
+
+    #[test]
+    fn the_other_clipboard_commands_pass_for_an_agent_since_none_returns_a_password() {
+        use toolcrab_clipboard::{APPS, CLEAR, COPY, DELETE, LIST, PIN, UNPIN};
+        for (command, args) in [
+            (LIST, json!({})),
+            (LIST, json!({ "query": "pass", "type": "text", "limit": 5 })),
+            (COPY, json!({ "entry": "1" })),
+            (COPY, json!({ "entry": "1", "plain": true })),
+            (PIN, json!({ "entry": "1" })),
+            (UNPIN, json!({ "entry": "1" })),
+            (DELETE, json!({ "entry": "1" })),
+            (CLEAR, json!({ "all": true })),
+            (APPS, json!({})),
+        ] {
+            assert_eq!(guard(command, args, Caller::Mcp, ""), Ok(()), "{command}");
+        }
+    }
+
+    #[test]
+    fn an_agent_stops_a_process_only_with_the_switch_on() {
+        let stop = toolcrab_processes::STOP;
+        let args = json!({ "port": 3000 });
+        let error = guard(stop, args.clone(), Caller::Mcp, "").unwrap_err();
+        assert!(
+            error.starts_with("Refused: agents may not stop processes"),
+            "{error}"
+        );
+        assert!(
+            error.contains("Tell the user which process to stop"),
+            "{error}"
+        );
+        assert!(
+            error.contains("(Settings → Agents → Let agents stop processes (MCP))"),
+            "{error}"
+        );
+        assert!(
+            guard(
+                stop,
+                args.clone(),
+                Caller::Mcp,
+                "[processes]\nagent_stop = false\n"
+            )
+            .is_err()
+        );
+        assert!(
+            guard(
+                stop,
+                args.clone(),
+                Caller::Mcp,
+                "[processes]\nagent_stop = 1\n"
+            )
+            .is_err(),
+            "broken is off"
+        );
+        assert!(
+            guard(stop, args.clone(), Caller::Mcp, REVEAL_ON).is_err(),
+            "another switch"
+        );
+        assert_eq!(guard(stop, args.clone(), Caller::Mcp, STOP_ON), Ok(()));
+        for config in ["", STOP_ON] {
+            assert_eq!(
+                guard(stop, args.clone(), Caller::Cli, config),
+                Ok(()),
+                "the CLI may always stop"
+            );
+        }
+        for other in [toolcrab_processes::LIST, toolcrab_processes::PORTS] {
+            assert_eq!(guard(other, json!({}), Caller::Mcp, ""), Ok(()), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_agent_guard_still_covers_the_protected_table() {
+        let rule = json!({ "app": "com.a", "rule": "never" });
+        let app_rule = toolcrab_clipboard::APP_RULE;
+        assert!(guard(app_rule, rule.clone(), Caller::Mcp, "").is_err());
+        assert!(guard(app_rule, rule.clone(), Caller::Mcp, REVEAL_ON).is_err());
+        assert_eq!(
+            guard(
+                app_rule,
+                rule.clone(),
+                Caller::Mcp,
+                "[agents]\nprivacy_write = true\n"
+            ),
+            Ok(())
+        );
+        assert_eq!(guard(app_rule, rule, Caller::Cli, ""), Ok(()));
+    }
+
+    /// Every command an agent or the CLI can reach: the built-in list, every feature's and the
+    /// settings commands.
+    fn every_command() -> Vec<CommandSpec> {
+        let mut commands = vec![CommandSpec::without_params(
+            COMMANDS_COMMAND,
+            "List every available command with its parameters.",
+            Effect::ReadOnly,
+        )];
+        commands.extend(
+            crate::all_features()
+                .features
+                .iter()
+                .flat_map(|feature| feature.commands()),
+        );
+        commands.extend(specs());
+        commands
+    }
+
+    #[test]
+    fn capabilities_lists_every_command_and_setting_exactly_once() {
+        let mut settings = Settings::default();
+        settings.set_key("clipboard", "privacy", true);
+        let shown = capabilities(
+            &feature_infos(),
+            &every_command(),
+            list(&registry(), None, &settings).unwrap(),
+        );
+        assert_eq!(shown["app"], "Toolcrab");
+        assert_eq!(shown["version"], env!("CARGO_PKG_VERSION"));
+        let ids: Vec<&str> = shown["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|feature| feature["id"].as_str().unwrap())
+            .collect();
+        let want: Vec<&str> = feature_infos().iter().map(|feature| feature.id).collect();
+        assert_eq!(ids, want);
+        assert!(
+            shown["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|feature| feature["on"] == false)
+        );
+        let count = |items: &Value, name: &str| {
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["name"] == name)
+                .count()
+        };
+        for spec in every_command() {
+            assert_eq!(count(&shown["commands"], &spec.name), 1, "{}", spec.name);
+        }
+        assert_eq!(
+            shown["commands"].as_array().unwrap().len(),
+            every_command().len()
+        );
+        for spec in registry() {
+            assert_eq!(
+                count(&shown["settings"], &spec.name()),
+                1,
+                "{}",
+                spec.name()
+            );
+        }
+        assert_eq!(
+            shown["settings"].as_array().unwrap().len(),
+            registry().len()
+        );
+        let stop = shown["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == toolcrab_processes::STOP)
+            .unwrap();
+        assert_eq!(stop["tool"], "processes_stop");
+        assert_eq!(stop["effect"], "destructive");
+        assert_eq!(stop["annotations"]["destructiveHint"], true);
+        assert_eq!(stop["params"]["properties"]["port"]["type"], "integer");
+        let privacy = shown["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "clipboard.privacy")
+            .unwrap();
+        assert_eq!(privacy["value"], true, "the current value");
+    }
+
+    #[test]
+    fn capabilities_has_no_secret_and_no_clipboard_text() {
+        let secret = "Xk9mP2vL5qWzR7tB";
+        let settings = settings_with(&format!(
+            "[clipboard]\nprivacy = true\nnot_a_setting = \"{secret}\"\n\
+             [clipboard.apps]\n\"com.example.Vault\" = \"never\"\n\
+             [somewhere]\ntoken = \"{secret}\"\n"
+        ));
+        let shown = capabilities(
+            &feature_infos(),
+            &every_command(),
+            list(&registry(), None, &settings).unwrap(),
+        );
+        let text = shown.to_string();
+        assert!(!text.contains(secret), "only registry keys are read");
+        assert!(!text.contains("not_a_setting") && !text.contains("somewhere"));
+        assert!(
+            text.contains("com.example.Vault"),
+            "the app rules are settings, not secrets"
+        );
+        // No clipboard command runs: the answer has no entry, preview or text field.
+        for command in shown["commands"].as_array().unwrap() {
+            assert!(command.get("preview").is_none() && command.get("text").is_none());
+        }
     }
 }

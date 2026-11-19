@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature};
 
 use service::{
     Apply, AudioApp, AudioService, MAX_BALANCE, MAX_VOLUME, OwnerLookup, Setting, Shared,
@@ -344,6 +344,7 @@ impl Feature for AudioFeature {
                         "all": { "type": "boolean", "description": "Also system processes that are not apps." },
                     },
                 }),
+                effect: Effect::ReadOnly,
             },
             CommandSpec {
                 name: SET.into(),
@@ -358,6 +359,7 @@ impl Feature for AudioFeature {
                     "required": ["app", "volume"],
                     "x-positional": ["app", "volume"],
                 }),
+                effect: Effect::Idempotent,
             },
             CommandSpec {
                 name: BALANCE.into(),
@@ -373,6 +375,7 @@ impl Feature for AudioFeature {
                     "required": ["app", "balance"],
                     "x-positional": ["app", "balance"],
                 }),
+                effect: Effect::Idempotent,
             },
             CommandSpec {
                 name: MUTE.into(),
@@ -386,6 +389,7 @@ impl Feature for AudioFeature {
                     "required": ["app"],
                     "x-positional": ["app"],
                 }),
+                effect: Effect::Idempotent,
             },
             CommandSpec {
                 name: MUTE_ALL.into(),
@@ -399,6 +403,7 @@ impl Feature for AudioFeature {
                         "muted": { "type": "boolean", "description": "True to mute, false to unmute; omit to toggle." },
                     },
                 }),
+                effect: Effect::Changes,
             },
             CommandSpec {
                 name: MIC_MUTE.into(),
@@ -412,6 +417,7 @@ impl Feature for AudioFeature {
                     },
                     "x-positional": ["muted"],
                 }),
+                effect: Effect::Changes,
             },
             CommandSpec {
                 name: STATUS.into(),
@@ -419,10 +425,12 @@ impl Feature for AudioFeature {
                               the microphone is muted (null when the device has no mute control)."
                     .into(),
                 params: json!({ "type": "object", "properties": {} }),
+                effect: Effect::ReadOnly,
             },
             CommandSpec::without_params(
                 OUTPUTS,
                 "The output devices: `id` (stable), `name`, `transport` and which one is the default.",
+                Effect::ReadOnly,
             ),
             CommandSpec {
                 name: SET_OUTPUT.into(),
@@ -433,6 +441,7 @@ impl Feature for AudioFeature {
                     "required": ["device"],
                     "x-positional": ["device"],
                 }),
+                effect: Effect::Idempotent,
             },
             CommandSpec {
                 name: APP_OUTPUT.into(),
@@ -448,6 +457,7 @@ impl Feature for AudioFeature {
                     "required": ["app", "device"],
                     "x-positional": ["app", "device"],
                 }),
+                effect: Effect::Idempotent,
             },
             CommandSpec {
                 name: RESET.into(),
@@ -457,6 +467,7 @@ impl Feature for AudioFeature {
                     "properties": { "app": app },
                     "x-positional": ["app"],
                 }),
+                effect: Effect::Destructive,
             },
         ]
     }

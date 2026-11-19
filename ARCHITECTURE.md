@@ -113,8 +113,11 @@ All of this is in `toolcrab_core` (`src/lib.rs`, `src/commands.rs`, `src/setting
   `handle`.
 
 **Commands.** A `CommandSpec` has a `name` (`<feature id>.<command>`, such as
-`clipboard.list`), a one-line `description` and `params`, a small subset of JSON Schema
-(`string`, `integer`, `boolean`, `enum`, `minimum` / `maximum`, `required`). The extra key
+`clipboard.list`), a one-line `description`, `params`, a small subset of JSON Schema
+(`string`, `integer`, `boolean`, `enum`, `minimum` / `maximum`, `required`; a parameter
+without `type` takes any JSON value, only `settings.set`'s `value`), and an `effect`
+(`ReadOnly`, `Idempotent`, `Changes`, `Destructive`) declared next to the command, from which
+MCP derives its tool annotations. The extra key
 `x-positional` lists the parameters the CLI takes as plain words. A `Command` is a name plus a
 JSON object of arguments. A `CommandError` has a stable `ErrorCode` (`unknown_feature`,
 `feature_not_running`, `unknown_command`, `invalid_args`, `failed`, `unavailable`) and a
@@ -150,7 +153,9 @@ the struct default; every enum word round-trips through the module's parser.
 **Protection.** `Open` settings may be written by agents; `Privacy` ones (the password mode
 and signal, privacy mode, hiding from capture, the app rules, the clipboard feature switch)
 only while `[agents] privacy_write` is on; `AgentSwitch` ones (`[agents]`,
-`[processes] agent_stop`) never. Reading is always allowed.
+`[processes] agent_stop`) never. Reading is always allowed. The three agent switches name
+the Settings page "Agents" as their place; that page does not exist yet and must be built
+before a release.
 
 **Enabling and disabling.** At start the binary calls `registry.sync` with
 `island::feature_enabled`, which is `[features]` plus one special case: the island defaults to
@@ -201,8 +206,19 @@ sequenceDiagram
   then call the same apply function the Settings window calls after storing that key
   (`live`: `island::apply_open_on_hover`, `timer::apply`, `apply_secret_settings`, …;
   `[features]` goes through `set_feature_enabled`), and redraw every window. The answer says
-  when a setting needs a restart. A table setting refuses `set` and names its command; an
-  agent's call of that command (`clipboard.app_rule`) passes the same guard.
+  when a setting needs a restart. `set` takes the value as text (parsed like the CLI's) or,
+  from an agent, as a JSON boolean, number or list; null and objects are refused. A table
+  setting refuses `set` and names its command.
+- **Agent guard for feature commands** (`check_agent_command`, for `Caller::Mcp` only): a
+  call of a command that edits a protected table (`clipboard.app_rule`) passes `check_write`;
+  `clipboard.get` with `reveal` needs `[agents] reveal_passwords`; `processes.stop` needs
+  `[processes] agent_stop`. Every other clipboard answer masks a likely password for every
+  caller (`list`, a query, `get` without `reveal`) or carries no text (`copy`, `pin`,
+  `unpin`, `delete`, `clear`). A refusal says what, why and where the user allows it.
+- `toolcrab.capabilities` (also in `settings_commands.rs`) answers with the version, the
+  features (on / off), the running commands and the settings commands with their annotations,
+  and `settings.list`; only registry keys are read, so no clipboard content and no unknown
+  config key is in it. `toolcrab capabilities` prints it as text.
 - The socket also keeps a second instance out: the app starts the server before any feature,
   and exits if another instance answers on the socket.
 - The CLI (`cli.rs`) first asks for `commands`, then builds the `Command` from argv using the
@@ -212,9 +228,18 @@ sequenceDiagram
 - The MCP server (`mcp.rs`) speaks JSON-RPC 2.0 over stdin / stdout, one message per line. It
   builds its tool list from `all_features()` without the app running, names each tool after
   its command with `_` for `.`, and runs every call through the same socket.
-  `processes.stop` is offered only with `[processes] agent_stop = true`. Homebrew offers
+  `processes.stop` is offered only with `[processes] agent_stop = true` (read at the start;
+  the app checks it again per call). Homebrew offers
   only its two read commands; upgrades have no command and run from the section's buttons.
-  The four settings commands are tools too.
+  The four settings commands and `toolcrab.capabilities` are tools too. Each tool gets a
+  `title` and `annotations` from its `effect`, only for the protocol versions that define them
+  (annotations since 2025-03-26, the tool `title` since 2025-06-18; the version agreed in
+  `initialize` is kept per session). `initialize` also returns `instructions`, built from the
+  config file at the start: the modules that offer tools and are on, how to discover the
+  rest, what agents may not do by default. A failed call is a tool result with `isError: true`
+  whose text adds the next step to the app's message (`agent_error`); "not running" tells the
+  agent to ask the user to start Toolcrab. JSON-RPC errors are only for malformed messages and
+  unknown tools.
 
 The UI uses the same path without the socket: views get `crate::dispatch` as a callback, which
 calls `Registry::dispatch` directly (the agent guard is for socket callers only). Some fast

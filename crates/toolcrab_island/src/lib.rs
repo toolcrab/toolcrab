@@ -11,7 +11,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature};
 use toolcrab_platform::ModifierKey;
 
 pub const ID: &str = "island";
@@ -261,6 +261,7 @@ fn debug_commands(enabled: bool) -> Vec<CommandSpec> {
             "required": ["text"],
             "x-positional": ["text"],
         }),
+        effect: Effect::Changes,
     }]
 }
 

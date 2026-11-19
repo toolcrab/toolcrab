@@ -11,7 +11,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature};
 
 use service::brew::SystemRunner;
 use service::{Brew, Shared, State, Worker};
@@ -121,11 +121,13 @@ pub fn specs() -> Vec<CommandSpec> {
             OUTDATED,
             "The installed Homebrew formulae and casks that have a newer version, from the last \
              check (checks first when there was none). Read only.",
+            Effect::ReadOnly,
         ),
         CommandSpec::without_params(
             REFRESH,
             "Read the installed and outdated Homebrew packages again, then list the outdated \
              ones. Does not run `brew update`; installs and upgrades nothing.",
+            Effect::ReadOnly,
         ),
     ]
 }

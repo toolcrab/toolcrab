@@ -10,7 +10,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature};
 
 use service::{Sampler, Shared, SystemSource};
 
@@ -166,6 +166,7 @@ impl Feature for MonitorFeature {
         vec![CommandSpec::without_params(
             STATUS,
             "GPU, CPU, memory and swap load now, and the loaded local models (Ollama, LM Studio).",
+            Effect::ReadOnly,
         )]
     }
 
