@@ -23,6 +23,7 @@ mod color;
 mod devices;
 mod hotkey;
 mod icon;
+mod keyboard_layout;
 mod media;
 mod monitor;
 mod mute;

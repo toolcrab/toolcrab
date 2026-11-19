@@ -8,9 +8,7 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString};
 
-/// `kVK_ANSI_V`: the key at the V position of a US layout. ⌘ + this key is Paste in every
-/// layout, because apps match the menu shortcut by key code when ⌘ is held.
-const KEY_V: CGKeyCode = 0x09;
+use crate::macos::keyboard_layout;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -38,10 +36,13 @@ pub(crate) fn this_app_is_active() -> bool {
     NSRunningApplication::currentApplication().isActive()
 }
 
+/// Sends ⌘ plus the key that types `v` under ⌘ in the current layout (Dvorak moves it), which
+/// is what the app's Paste menu item matches.
 pub(crate) fn paste_into_frontmost() -> anyhow::Result<()> {
+    let key: CGKeyCode = keyboard_layout::letter_key_code(&keyboard_layout::command_layer(), 'v');
     let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState);
     for key_down in [true, false] {
-        let event = CGEvent::new_keyboard_event(source.as_deref(), KEY_V, key_down)
+        let event = CGEvent::new_keyboard_event(source.as_deref(), key, key_down)
             .ok_or_else(|| anyhow::anyhow!("cannot create the ⌘V key event"))?;
         // Only ⌘: modifiers the user still holds (from the hotkey) must not turn it into another shortcut.
         CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);

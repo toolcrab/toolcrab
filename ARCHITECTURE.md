@@ -420,12 +420,12 @@ danger colour; the icon and the count carry the meaning too.
 | --- | --- | --- |
 | Tray icon and its menu | `macos.rs` | `NSStatusItem` |
 | Reopen (Dock icon, Finder) | `macos.rs` | `NSAppleEventManager` handler for `rapp` |
-| Global hotkeys | `hotkey.rs` | Carbon `RegisterEventHotKey` (no permission) |
+| Global hotkeys | `hotkey.rs`, `keyboard_layout.rs` | Carbon `RegisterEventHotKey` (no permission); a letter is the key that types it under ⌘ in the layout current at launch (Dvorak moves it, Russian or Greek keep the QWERTY key), else its US position |
 | Pasteboard read / write | `pasteboard.rs` | `NSPasteboard` |
-| Paste into the front app | `paste.rs` | Accessibility check and prompt, synthetic ⌘V |
+| Paste into the front app | `paste.rs`, `keyboard_layout.rs` | Accessibility check and prompt, synthetic ⌘ + the key that types `v` under ⌘ in the current layout (`TISCopyCurrentKeyboardLayoutInputSource`, `UCKeyTranslate`), else `kVK_ANSI_V` |
 | Media keys | `media.rs` | system-defined events at the HID level (needs Accessibility) |
 | Audio processes and owners | `audio.rs`, `owner.rs` | Core Audio HAL, responsible process |
-| Volume and meter taps | `tap.rs` | process taps and private aggregate devices (macOS 14.4+); a volume tap multiplies by the app's gain, and its output channels 0 and 1 (counted across interleaved or per-channel buffers) by the app's balance, the far side fading linearly to 0; a mono output ignores the balance |
+| Volume and meter taps | `tap.rs` | process taps and private aggregate devices (macOS 14.4+); a volume tap plays the tap's stereo frames (`Mixdown`) on the device's channels 0 and 1 (counted across interleaved or per-channel buffers), × the app's gain and balance, the far side fading linearly to 0; channels from 2 on stay silent, as macOS plays stereo on a surround device; a mono output gets the mean of left and right and ignores the balance |
 | Output devices, mute, volume | `devices.rs`, `mute.rs`, `volume.rs` | HAL device properties |
 | Output balance (read and set) | `balance.rs` | AudioToolbox virtual main balance (`vmbc`), else the HAL stereo pan; not watched, read again on a new default device and when the mixer is shown |
 | Colour loupe | `color.rs` | `NSColorSampler` |
@@ -480,7 +480,8 @@ checked against brew's characters).
   and refreshes the model, which redraws the views.
 - **Real-time audio.** A tap's IO block runs on the audio server's real-time thread. It reads
   the gain and the balance and writes levels through atomics only, and never allocates or
-  locks. While a narrow mixer is drawn (its spectrum meters), it also copies the mono mix of
+  locks. It maps the tap's frames onto the device's layout frame by frame, with one limiter
+  factor for all output buffers (`Mixdown`, pure and tested without hardware). While a narrow mixer is drawn (its spectrum meters), it also copies the mono mix of
   each buffer into a fixed ring of atomics in `TapMeter`; the mixer asks again with each level
   read (600 ms lease), and the FFT (`toolcrab_audio::service::spectrum`) runs on the UI
   thread. Otherwise the IO block only checks that lease.

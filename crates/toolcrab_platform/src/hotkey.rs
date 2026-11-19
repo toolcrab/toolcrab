@@ -19,7 +19,8 @@ pub enum ModifierKey {
     Fn,
 }
 
-/// The main key, by its position on a US keyboard layout.
+/// The main key. A letter names what the key types with ⌘ in the current keyboard layout;
+/// digits, function keys and space are fixed positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     /// `a`..=`z`.

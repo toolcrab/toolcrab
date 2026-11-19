@@ -404,14 +404,12 @@ pub fn peak_of(samples: &[f32]) -> f32 {
         .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
 }
 
-/// The factors a volume tap multiplies each output channel with: the app's gain, and on the
-/// first two channels (left and right) its balance as well.
+/// The factors a volume tap multiplies the left and right output channels with: the app's
+/// gain and its balance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChannelGains {
     pub left: f32,
     pub right: f32,
-    /// Every channel after the first two (centre, surround), and the only one of a mono device.
-    pub other: f32,
 }
 
 impl ChannelGains {
@@ -430,57 +428,99 @@ impl ChannelGains {
             return Self {
                 left: gain,
                 right: gain,
-                other: gain,
             };
         }
         Self {
             left: gain * (1.0 - balance.max(0.0)),
             right: gain * (1.0 + balance.min(0.0)),
-            other: gain,
-        }
-    }
-
-    /// The factor of the device's channel `channel` (0 is left, 1 right).
-    pub fn of(&self, channel: usize) -> f32 {
-        match channel {
-            0 => self.left,
-            1 => self.right,
-            _ => self.other,
         }
     }
 }
 
-/// Copies `input` × the gain of each sample's channel into `output` for one buffer. `output`
-/// holds `channels` interleaved channels per frame (1 for one buffer of a planar layout), the
-/// first being the device's channel `first`. If the result would go above 1.0 the whole
-/// buffer is scaled down to peak at 1.0 (a simple limiter, so boosting never clips). Output
-/// samples beyond the input are silenced. Returns the input and output peaks.
-pub fn process_buffer(
-    input: &[f32],
-    output: &mut [f32],
+/// How one IO cycle of a volume tap plays the tap's frames on the output device, whatever
+/// its layout (interleaved, one buffer per channel, or a mix). The device's channel 0 gets
+/// the input's left, channel 1 its right (a mono input feeds both), each × its
+/// `ChannelGains`; a mono device gets the mean of left and right; channels from 2 on (centre,
+/// surround) get silence, as macOS plays stereo on a surround device. If the result would go
+/// above 1.0, every buffer is scaled by the same factor to peak at 1.0 (a simple limiter, so
+/// boosting never clips and the balance between the sides stays).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mixdown {
     gains: ChannelGains,
-    first: usize,
-    channels: usize,
-) -> (f32, f32) {
-    let channels = channels.max(1);
-    let shared = input.len().min(output.len());
-    let (mut peak_in, mut peak_out) = (0.0f32, 0.0f32);
-    for (index, (target, &sample)) in output[..shared].iter_mut().zip(input).enumerate() {
-        peak_in = peak_in.max(sample.abs());
-        *target = sample * gains.of(first + index % channels);
-        peak_out = peak_out.max(target.abs());
-    }
-    for target in &mut output[shared..] {
-        *target = 0.0;
-    }
-    if peak_out > 1.0 {
-        let scale = 1.0 / peak_out;
-        for target in &mut output[..shared] {
-            *target *= scale;
+    in_channels: usize,
+    mono_device: bool,
+    /// Frames played: those both the input and the longest output buffer hold.
+    frames: usize,
+    scale: f32,
+    /// The input's peak over the frames played.
+    pub peak_in: f32,
+}
+
+impl Mixdown {
+    /// `input` holds `in_channels` interleaved channels per frame (0 counts as 1); the device
+    /// has `device_channels` output channels in buffers of at most `out_frames` frames. Reads
+    /// the input once, for its peak and the limiter's factor.
+    pub fn new(
+        input: &[f32],
+        in_channels: usize,
+        gains: ChannelGains,
+        device_channels: usize,
+        out_frames: usize,
+    ) -> Self {
+        let in_channels = in_channels.max(1);
+        let mut mix = Self {
+            gains,
+            in_channels,
+            mono_device: device_channels < 2,
+            frames: (input.len() / in_channels).min(out_frames),
+            scale: 1.0,
+            peak_in: 0.0,
+        };
+        let mut loudest = 0.0f32;
+        for frame in input.chunks_exact(in_channels).take(mix.frames) {
+            mix.peak_in = mix.peak_in.max(peak_of(frame));
+            let (left, right) = mix.sides(frame);
+            loudest = loudest.max(left.abs()).max(right.abs());
         }
-        peak_out = 1.0;
+        if loudest > 1.0 {
+            mix.scale = 1.0 / loudest;
+        }
+        mix
     }
-    (peak_in, peak_out)
+
+    /// One frame's left and right × gains, before the limiter (a mono device: the mean twice).
+    fn sides(&self, frame: &[f32]) -> (f32, f32) {
+        let (left, right) = (frame[0], frame[1.min(frame.len() - 1)]);
+        if self.mono_device {
+            let mean = (left + right) / 2.0 * self.gains.left;
+            (mean, mean)
+        } else {
+            (left * self.gains.left, right * self.gains.right)
+        }
+    }
+
+    /// Writes one output buffer that holds `channels` interleaved channels per frame (1 for a
+    /// buffer of a planar layout), the first being the device's channel `first`; samples past
+    /// the frames played, or past the last whole frame, are silenced. Returns its peak.
+    pub fn render(&self, input: &[f32], output: &mut [f32], first: usize, channels: usize) -> f32 {
+        let channels = channels.max(1);
+        let frames = self.frames.min(output.len() / channels);
+        let mut peak = 0.0f32;
+        let source = input.chunks_exact(self.in_channels);
+        for (target, frame) in output.chunks_exact_mut(channels).zip(source).take(frames) {
+            let (left, right) = self.sides(frame);
+            for (offset, sample) in target.iter_mut().enumerate() {
+                *sample = match first + offset {
+                    0 => left * self.scale,
+                    1 => right * self.scale,
+                    _ => 0.0,
+                };
+                peak = peak.max(sample.abs());
+            }
+        }
+        output[frames * channels..].fill(0.0);
+        peak
+    }
 }
 
 /// An active watch; dropping it removes the listeners.
@@ -603,7 +643,6 @@ mod tests {
         ChannelGains {
             left: gain,
             right: gain,
-            other: gain,
         }
     }
 
@@ -757,104 +796,53 @@ mod tests {
     #[test]
     fn unity_gain_copies_samples_and_reports_peaks() {
         let input = [0.5, -0.25, 0.0, -0.75];
-        let mut output = [9.0; 4];
-        assert_eq!(
-            process_buffer(&input, &mut output, plain(1.0), 0, 1),
-            (0.75, 0.75)
-        );
-        assert_eq!(output, input);
+        let (out, peak_in, peak_out) = play(&input, 1, &[(1, 4)], 1.0, 0.0);
+        assert_eq!(out, [input.to_vec()]);
+        assert_eq!((peak_in, peak_out), (0.75, 0.75));
     }
 
     #[test]
     fn gain_scales_down_and_zero_silences() {
         let input = [0.5, -1.0];
-        let mut output = [0.0; 2];
-        assert_eq!(
-            process_buffer(&input, &mut output, plain(0.04), 0, 1),
-            (1.0, 0.04)
-        );
-        assert_eq!(output, [0.02, -0.04]);
-        assert_eq!(
-            process_buffer(&input, &mut output, plain(0.0), 0, 1),
-            (1.0, 0.0)
-        );
-        assert_eq!(output, [0.0, -0.0]);
+        let (out, peak_in, peak_out) = play(&input, 1, &[(1, 2)], 0.04, 0.0);
+        assert_eq!(out, [vec![0.02, -0.04]]);
+        assert_eq!((peak_in, peak_out), (1.0, 0.04));
+        let (out, peak_in, peak_out) = play(&input, 1, &[(1, 2)], 0.0, 0.0);
+        assert_eq!(out, [vec![0.0, -0.0]]);
+        assert_eq!((peak_in, peak_out), (1.0, 0.0));
     }
 
     #[test]
-    fn boost_below_full_scale_is_not_limited() {
-        let input = [0.4, -0.25];
-        let mut output = [0.0; 2];
-        assert_eq!(
-            process_buffer(&input, &mut output, plain(2.0), 0, 1),
-            (0.4, 0.8)
-        );
-        assert_eq!(output, [0.8, -0.5]);
-    }
-
-    #[test]
-    fn boost_exactly_to_full_scale_is_not_limited() {
-        let mut output = [0.0; 1];
-        assert_eq!(
-            process_buffer(&[0.5], &mut output, plain(2.0), 0, 1),
-            (0.5, 1.0)
-        );
-        assert_eq!(output, [1.0]);
+    fn boost_up_to_full_scale_is_not_limited() {
+        let (out, _, peak_out) = play(&[0.4, -0.25], 1, &[(1, 2)], 2.0, 0.0);
+        assert_eq!(out, [vec![0.8, -0.5]]);
+        assert_eq!(peak_out, 0.8);
+        let (out, _, peak_out) = play(&[0.5], 1, &[(1, 1)], 2.0, 0.0);
+        assert_eq!(out, [vec![1.0]], "exactly full scale");
+        assert_eq!(peak_out, 1.0);
     }
 
     #[test]
     fn boost_above_full_scale_is_limited_to_one_keeping_proportions() {
-        let input = [0.8, -0.4];
-        let mut output = [0.0; 2];
-        assert_eq!(
-            process_buffer(&input, &mut output, plain(2.0), 0, 1),
-            (0.8, 1.0)
-        );
-        assert_eq!(output, [1.0, -0.5]);
-    }
-
-    #[test]
-    fn longer_output_is_padded_with_silence_and_shorter_is_cut() {
-        let mut long = [7.0; 4];
-        process_buffer(&[0.5, 0.5], &mut long, plain(1.0), 0, 1);
-        assert_eq!(long, [0.5, 0.5, 0.0, 0.0]);
-        let mut short = [7.0; 1];
-        assert_eq!(
-            process_buffer(&[0.1, 0.9], &mut short, plain(1.0), 0, 1),
-            (0.1, 0.1),
-            "peak of what was copied"
-        );
-        assert_eq!(short, [0.1]);
-    }
-
-    #[test]
-    fn empty_buffers() {
-        let mut output = [3.0; 2];
-        assert_eq!(
-            process_buffer(&[], &mut output, plain(1.0), 0, 1),
-            (0.0, 0.0)
-        );
-        assert_eq!(output, [0.0, 0.0]);
-        assert_eq!(
-            process_buffer(&[0.5], &mut [], plain(1.0), 0, 1),
-            (0.0, 0.0)
-        );
+        let (out, peak_in, peak_out) = play(&[0.8, -0.4], 1, &[(1, 2)], 2.0, 0.0);
+        assert_eq!(out, [vec![1.0, -0.5]]);
+        assert_eq!((peak_in, peak_out), (0.8, 1.0));
     }
 
     #[test]
     fn balance_fades_the_far_side_linearly_and_never_boosts() {
         let gains = |gain, balance| {
             let g = ChannelGains::new(gain, balance, 2);
-            (g.left, g.right, g.other)
+            (g.left, g.right)
         };
-        assert_eq!(gains(1.0, 0.0), (1.0, 1.0, 1.0), "centre");
-        assert_eq!(gains(1.0, 1.0), (0.0, 1.0, 1.0), "full right");
-        assert_eq!(gains(1.0, -1.0), (1.0, 0.0, 1.0), "full left");
-        assert_eq!(gains(1.0, 0.25), (0.75, 1.0, 1.0));
-        assert_eq!(gains(1.0, -0.5), (1.0, 0.5, 1.0));
-        assert_eq!(gains(0.5, 0.5), (0.25, 0.5, 0.5), "on top of the volume");
-        assert_eq!(gains(2.0, -0.25), (2.0, 1.5, 2.0), "a boost keeps its side");
-        assert_eq!(gains(0.0, 0.7), (0.0, 0.0, 0.0), "silent stays silent");
+        assert_eq!(gains(1.0, 0.0), (1.0, 1.0), "centre");
+        assert_eq!(gains(1.0, 1.0), (0.0, 1.0), "full right");
+        assert_eq!(gains(1.0, -1.0), (1.0, 0.0), "full left");
+        assert_eq!(gains(1.0, 0.25), (0.75, 1.0));
+        assert_eq!(gains(1.0, -0.5), (1.0, 0.5));
+        assert_eq!(gains(0.5, 0.5), (0.25, 0.5), "on top of the volume");
+        assert_eq!(gains(2.0, -0.25), (2.0, 1.5), "a boost keeps its side");
+        assert_eq!(gains(0.0, 0.7), (0.0, 0.0), "silent stays silent");
         assert_eq!(gains(1.0, 3.0), gains(1.0, 1.0), "clamped");
         assert_eq!(gains(1.0, f32::NEG_INFINITY), gains(1.0, -1.0));
         assert_eq!(gains(1.0, f32::NAN), gains(1.0, 0.0), "NaN is the centre");
@@ -881,83 +869,207 @@ mod tests {
             (0.5, -0.5, 0.5, 0.25),
             (0.0, -0.5, 0.0, 0.0),
         ] {
-            let mut output = [9.0; 6];
-            let gains = ChannelGains::new(gain, balance, 2);
-            let (peak_in, peak_out) = process_buffer(&input, &mut output, gains, 0, 2);
+            let (out, peak_in, peak_out) = play(&input, 2, &[(2, 6)], gain, balance);
             let want: Vec<f32> = input
                 .iter()
                 .enumerate()
                 .map(|(i, s)| s * if i % 2 == 0 { left } else { right })
                 .collect();
-            assert_eq!(output.to_vec(), want, "{gain} {balance}");
+            assert_eq!(out, [want], "{gain} {balance}");
             assert_eq!(peak_in, 0.5);
             assert_eq!(peak_out, 0.5 * f32::max(left, right), "{gain} {balance}");
         }
     }
 
     #[test]
-    fn planar_stereo_gets_one_gain_per_buffer() {
-        let gains = ChannelGains::new(1.0, 0.5, 2);
-        let mut left = [9.0; 3];
-        let mut right = [9.0; 3];
-        process_buffer(&[0.4, -0.4, 0.2], &mut left, gains, 0, 1);
-        process_buffer(&[0.4, -0.4, 0.2], &mut right, gains, 1, 1);
-        assert_eq!(left, [0.2, -0.2, 0.1]);
-        assert_eq!(right, [0.4, -0.4, 0.2]);
-    }
-
-    #[test]
-    fn channels_after_the_first_two_keep_the_plain_gain() {
-        // Four interleaved channels: L, R, C, LFE.
-        let gains = ChannelGains::new(0.5, -1.0, 4);
-        let mut output = [9.0; 8];
-        process_buffer(&[1.0; 8], &mut output, gains, 0, 4);
-        assert_eq!(output, [0.5, 0.0, 0.5, 0.5, 0.5, 0.0, 0.5, 0.5]);
-        // A third planar buffer is channel 2.
-        let mut centre = [9.0; 2];
-        process_buffer(&[1.0, 1.0], &mut centre, gains, 2, 1);
-        assert_eq!(centre, [0.5, 0.5]);
-    }
-
-    #[test]
-    fn mono_output_plays_at_the_plain_gain() {
-        let gains = ChannelGains::new(0.5, 1.0, 1);
-        let mut output = [9.0; 3];
-        assert_eq!(
-            process_buffer(&[0.5, -1.0, 0.25], &mut output, gains, 0, 1),
-            (1.0, 0.5)
-        );
-        assert_eq!(output, [0.25, -0.5, 0.125]);
-    }
-
-    #[test]
-    fn zero_frames_and_zero_channels_are_harmless() {
-        let gains = ChannelGains::new(1.0, 0.5, 2);
-        assert_eq!(process_buffer(&[], &mut [], gains, 0, 2), (0.0, 0.0));
-        let mut output = [9.0; 2];
-        assert_eq!(process_buffer(&[], &mut output, gains, 0, 2), (0.0, 0.0));
-        assert_eq!(output, [0.0, 0.0]);
-        let mut output = [9.0; 2];
-        process_buffer(&[1.0, 1.0], &mut output, gains, 0, 0);
-        assert_eq!(output, [0.5, 0.5], "0 channels counts as 1: all channel 0");
-    }
-
-    #[test]
     fn the_limiter_uses_the_louder_side_after_the_balance() {
         // Boost 2.0 at full right: the left is silent, so only the right decides the limit.
-        let gains = ChannelGains::new(2.0, 1.0, 2);
-        let mut output = [0.0; 4];
+        let (out, peak_in, peak_out) = play(&[0.9, 0.4, 0.9, -0.25], 2, &[(2, 4)], 2.0, 1.0);
         assert_eq!(
-            process_buffer(&[0.9, 0.4, 0.9, -0.25], &mut output, gains, 0, 2),
-            (0.9, 0.8),
-            "0.4 × 2 is under full scale: not limited"
+            out,
+            [vec![0.0, 0.8, 0.0, -0.5]],
+            "0.4 × 2 is under full scale"
         );
-        assert_eq!(output, [0.0, 0.8, 0.0, -0.5]);
+        assert_eq!((peak_in, peak_out), (0.9, 0.8));
+        let (out, peak_in, peak_out) = play(&[0.1, 0.8, 0.1, -0.4], 2, &[(2, 4)], 2.0, 1.0);
+        assert_eq!(out, [vec![0.0, 1.0, 0.0, -0.5]]);
+        assert_eq!((peak_in, peak_out), (0.8, 1.0));
+    }
+
+    /// Plays one tap buffer (`in_channels` interleaved) on output buffers given as
+    /// (channels, samples), as `copy_with_gain` does. Returns the buffers and the peaks.
+    fn play(
+        input: &[f32],
+        in_channels: usize,
+        layout: &[(usize, usize)],
+        gain: f32,
+        balance: f32,
+    ) -> (Vec<Vec<f32>>, f32, f32) {
+        let mut outputs: Vec<Vec<f32>> = layout.iter().map(|&(_, n)| vec![9.0; n]).collect();
+        let device_channels = layout.iter().map(|&(c, _)| c.max(1)).sum();
+        let gains = ChannelGains::new(gain, balance, device_channels);
+        let out_frames = layout.iter().map(|&(c, n)| n / c.max(1)).max().unwrap_or(0);
+        let mix = Mixdown::new(input, in_channels, gains, device_channels, out_frames);
+        let (mut peak_out, mut first) = (0.0f32, 0);
+        for (out, &(channels, _)) in outputs.iter_mut().zip(layout) {
+            peak_out = peak_out.max(mix.render(input, out, first, channels));
+            first += channels.max(1);
+        }
+        (outputs, mix.peak_in, peak_out)
+    }
+
+    const STEREO: [f32; 6] = [0.1, -0.2, 0.3, -0.4, 0.5, -0.6];
+
+    #[test]
+    fn stereo_on_interleaved_stereo_is_copied_frame_for_frame() {
+        let (out, peak_in, peak_out) = play(&STEREO, 2, &[(2, 6)], 1.0, 0.0);
+        assert_eq!(out, [STEREO.to_vec()]);
+        assert_eq!((peak_in, peak_out), (0.6, 0.6));
+        let (out, ..) = play(&STEREO, 2, &[(2, 6)], 0.5, 0.0);
+        assert_eq!(out, [vec![0.05, -0.1, 0.15, -0.2, 0.25, -0.3]]);
+    }
+
+    #[test]
+    fn stereo_on_planar_stereo_splits_left_and_right() {
+        let (out, peak_in, peak_out) = play(&STEREO, 2, &[(1, 3), (1, 3)], 1.0, 0.0);
+        assert_eq!(out, [vec![0.1, 0.3, 0.5], vec![-0.2, -0.4, -0.6]]);
+        assert_eq!((peak_in, peak_out), (0.6, 0.6));
+    }
+
+    #[test]
+    fn stereo_on_a_mono_device_plays_the_mean_and_ignores_the_balance() {
+        let input = [0.5, 0.25, -1.0, 0.0, 0.5, -0.5];
+        for balance in [0.0, -1.0, 1.0] {
+            let (out, peak_in, peak_out) = play(&input, 2, &[(1, 3)], 1.0, balance);
+            assert_eq!(out, [vec![0.375, -0.5, 0.0]], "{balance}");
+            assert_eq!((peak_in, peak_out), (1.0, 0.5));
+        }
+    }
+
+    #[test]
+    fn stereo_on_six_interleaved_channels_plays_front_left_and_right_only() {
+        let (out, peak_in, peak_out) = play(&STEREO, 2, &[(6, 18)], 1.0, 0.0);
+        #[rustfmt::skip]
+        let want = vec![
+            0.1, -0.2, 0.0, 0.0, 0.0, 0.0,
+            0.3, -0.4, 0.0, 0.0, 0.0, 0.0,
+            0.5, -0.6, 0.0, 0.0, 0.0, 0.0,
+        ];
+        assert_eq!(out, [want]);
+        assert_eq!((peak_in, peak_out), (0.6, 0.6));
+    }
+
+    #[test]
+    fn stereo_on_six_planar_buffers_plays_the_first_two_only() {
+        let layout = [(1, 3); 6];
+        let (out, ..) = play(&STEREO, 2, &layout, 1.0, 0.0);
+        assert_eq!(out[0], [0.1, 0.3, 0.5]);
+        assert_eq!(out[1], [-0.2, -0.4, -0.6]);
+        for silent in &out[2..] {
+            assert_eq!(silent, &[0.0; 3]);
+        }
+    }
+
+    #[test]
+    fn mono_input_feeds_both_sides() {
+        let input = [0.2, -0.4, 0.6];
+        let (out, ..) = play(&input, 1, &[(2, 6)], 1.0, 0.0);
+        assert_eq!(out, [vec![0.2, 0.2, -0.4, -0.4, 0.6, 0.6]]);
+        let (out, ..) = play(&input, 1, &[(1, 3), (1, 3)], 1.0, 1.0);
+        assert_eq!(out, [vec![0.0, 0.0, 0.0], input.to_vec()], "full right");
+        let (out, ..) = play(&input, 1, &[(1, 3)], 1.0, 0.0);
+        assert_eq!(out, [input.to_vec()], "mono to mono is unchanged");
+    }
+
+    #[test]
+    fn zero_frames_silence_every_buffer() {
+        let (out, peak_in, peak_out) = play(&[], 2, &[(2, 4), (1, 2)], 1.0, 0.0);
+        assert_eq!(out, [vec![0.0; 4], vec![0.0; 2]]);
+        assert_eq!((peak_in, peak_out), (0.0, 0.0));
+        let (out, peak_in, peak_out) = play(&STEREO, 2, &[(2, 0)], 1.0, 0.0);
+        assert_eq!(out, [Vec::<f32>::new()]);
         assert_eq!(
-            process_buffer(&[0.1, 0.8, 0.1, -0.4], &mut output, gains, 0, 2),
-            (0.8, 1.0)
+            (peak_in, peak_out),
+            (0.0, 0.0),
+            "nothing played, nothing measured"
         );
-        assert_eq!(output, [0.0, 1.0, 0.0, -0.5]);
+        let (out, ..) = play(&STEREO, 2, &[], 1.0, 0.0);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn frames_beyond_the_shorter_side_are_cut_or_silenced() {
+        let (out, peak_in, _) = play(&STEREO, 2, &[(1, 2), (1, 2)], 1.0, 0.0);
+        assert_eq!(out, [vec![0.1, 0.3], vec![-0.2, -0.4]]);
+        assert_eq!(peak_in, 0.4, "peak of the frames played");
+        let (out, ..) = play(&STEREO, 2, &[(6, 24)], 1.0, 0.0);
+        assert_eq!(&out[0][..2], &[0.1, -0.2]);
+        assert_eq!(&out[0][12..14], &[0.5, -0.6]);
+        assert_eq!(&out[0][18..], &[0.0; 6], "fourth frame: no input");
+    }
+
+    #[test]
+    fn a_partial_frame_is_not_played() {
+        // Input: one frame and a stray left sample; output: two frames and a stray sample.
+        let (out, peak_in, _) = play(&[0.1, -0.2, 0.9], 2, &[(2, 5)], 1.0, 0.0);
+        assert_eq!(out, [vec![0.1, -0.2, 0.0, 0.0, 0.0]]);
+        assert_eq!(peak_in, 0.2);
+        let (out, ..) = play(&STEREO, 2, &[(6, 8)], 1.0, 0.0);
+        assert_eq!(out, [vec![0.1, -0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]);
+        let (out, ..) = play(&STEREO, 0, &[(1, 3)], 1.0, 0.0);
+        assert_eq!(
+            out,
+            [vec![0.1, -0.2, 0.3]],
+            "0 input channels counts as mono"
+        );
+    }
+
+    #[test]
+    fn full_balance_silences_one_side_on_every_layout() {
+        for layout in [&[(2, 6)][..], &[(1, 3), (1, 3)], &[(6, 18)]] {
+            let (left, ..) = play(&STEREO, 2, layout, 1.0, -1.0);
+            let (right, ..) = play(&STEREO, 2, layout, 1.0, 1.0);
+            let channel = |out: &[Vec<f32>], c: usize| -> Vec<f32> {
+                if out.len() == 2 {
+                    out[c].clone()
+                } else {
+                    let n = layout[0].0;
+                    out[0].iter().skip(c).step_by(n).copied().collect()
+                }
+            };
+            assert_eq!(channel(&left, 0), [0.1, 0.3, 0.5], "{layout:?}");
+            assert_eq!(channel(&left, 1), [0.0, 0.0, 0.0], "{layout:?}");
+            assert_eq!(channel(&right, 0), [0.0, 0.0, 0.0], "{layout:?}");
+            assert_eq!(channel(&right, 1), [-0.2, -0.4, -0.6], "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn the_limiter_scales_every_buffer_by_the_same_factor() {
+        // Boost 2: the left would reach 1.6, so both sides are scaled by 1 / 1.6.
+        let input = [0.8, 0.4, -0.4, -0.2];
+        let (out, peak_in, peak_out) = play(&input, 2, &[(1, 2), (1, 2)], 2.0, 0.0);
+        assert_eq!(out, [vec![1.0, -0.5], vec![0.5, -0.25]]);
+        assert_eq!((peak_in, peak_out), (0.8, 1.0));
+        let (out, ..) = play(&input, 2, &[(2, 4)], 2.0, 0.0);
+        assert_eq!(out, [vec![1.0, 0.5, -0.5, -0.25]], "interleaved alike");
+        let (out, _, peak_out) = play(&input, 2, &[(1, 2), (1, 2)], 2.0, -1.0);
+        assert_eq!(
+            out,
+            [vec![1.0, -0.5], vec![0.0, 0.0]],
+            "the silenced side has no say"
+        );
+        assert_eq!(peak_out, 1.0);
+        let (out, _, peak_out) = play(&input, 2, &[(1, 2), (1, 2)], 2.0, 1.0);
+        assert_eq!(
+            out,
+            [vec![0.0, 0.0], vec![0.8, -0.4]],
+            "0.4 × 2 is not limited"
+        );
+        assert_eq!(peak_out, 0.8);
+        let (out, _, peak_out) = play(&[0.8, 0.8], 2, &[(1, 1)], 2.0, 0.0);
+        assert_eq!(out, [vec![1.0]], "a mono device limits the mean");
+        assert_eq!(peak_out, 1.0);
     }
 
     #[test]

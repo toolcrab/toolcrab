@@ -9,6 +9,7 @@ use anyhow::{Result, bail};
 
 use crate::HotkeyRegistration;
 use crate::hotkey::{Hotkey, Key};
+use crate::macos::keyboard_layout;
 
 type OSStatus = i32;
 type EventTargetRef = *mut c_void;
@@ -172,7 +173,7 @@ pub(crate) fn register_hotkey(
     // SAFETY: plain values in, one out-pointer to a local.
     let status = unsafe {
         RegisterEventHotKey(
-            key_code(hotkey.key),
+            key_code(hotkey.key, &keyboard_layout::command_layer()),
             carbon_modifiers(&hotkey),
             EventHotKeyId {
                 signature: SIGNATURE,
@@ -209,18 +210,15 @@ fn carbon_modifiers(hotkey: &Hotkey) -> u32 {
     .sum()
 }
 
-/// macOS virtual key code: the key's position on an ANSI (US) keyboard.
-fn key_code(key: Key) -> u32 {
-    const LETTERS: [u32; 26] = [
-        0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16,
-        6,
-    ];
+/// macOS virtual key code: a letter's key in `layer` (the layout's ⌘ layer, see
+/// [`keyboard_layout`]), the other keys at their fixed positions.
+fn key_code(key: Key, layer: &[(u16, char)]) -> u32 {
     const DIGITS: [u32; 10] = [29, 18, 19, 20, 21, 23, 22, 26, 28, 25];
     const FUNCTION: [u32; 20] = [
         122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90,
     ];
     match key {
-        Key::Letter(c) => LETTERS[(c as u8 - b'a') as usize],
+        Key::Letter(c) => u32::from(keyboard_layout::letter_key_code(layer, c)),
         Key::Digit(d) => DIGITS[d as usize],
         Key::Function(n) => FUNCTION[(n - 1) as usize],
         Key::Space => 49,
@@ -245,8 +243,23 @@ mod tests {
             (Key::Function(20), 90),
             (Key::Space, 49),
         ] {
-            assert_eq!(key_code(key), code, "{key:?}");
+            assert_eq!(key_code(key, &[]), code, "{key:?}");
         }
+    }
+
+    #[test]
+    fn letters_follow_the_layout_and_other_keys_do_not() {
+        let dvorak = [(9, 'k'), (47, 'v'), (18, '1'), (49, ' ')];
+        assert_eq!(key_code(Key::Letter('v'), &dvorak), 47);
+        assert_eq!(key_code(Key::Letter('k'), &dvorak), 9);
+        assert_eq!(
+            key_code(Key::Letter('a'), &dvorak),
+            0,
+            "not in the layer: ANSI"
+        );
+        assert_eq!(key_code(Key::Digit(1), &[(5, '1')]), 18);
+        assert_eq!(key_code(Key::Space, &[(5, ' ')]), 49);
+        assert_eq!(key_code(Key::Function(1), &dvorak), 122);
     }
 
     #[test]

@@ -4,9 +4,9 @@
 //!    the app is heard only through us; a meter tap is "unmuted", so the app sounds as before;
 //! 2. a private aggregate device: the chosen output device (it gives the clock; the default
 //!    one for meters) plus that tap as input;
-//! 3. an IO block on the aggregate device. A volume tap copies the tap's samples × gain to the
-//!    output, with the app's balance on the left and right channels; a meter tap only measures
-//!    the peak and writes silence.
+//! 3. an IO block on the aggregate device. A volume tap plays the tap's stereo frames × gain
+//!    on the output's left and right channels (whatever the layout), with the app's balance;
+//!    a meter tap only measures the peak and writes silence.
 //!
 //! The IO block runs on the audio server's realtime thread: it reads the gain and the balance
 //! and writes the levels, and while the UI asks for them the latest mono samples, through
@@ -38,7 +38,7 @@ use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString};
 
 use super::audio::{default_output, process_object, read_value};
-use crate::audio::{ChannelGains, TapError, TapMeter, VolumeTap, peak_of, process_buffer};
+use crate::audio::{ChannelGains, Mixdown, TapError, TapMeter, VolumeTap, peak_of};
 
 /// The Core Audio objects of one tap. `Drop` releases whatever was created, in reverse order.
 struct MacVolumeTap {
@@ -243,10 +243,10 @@ fn aggregate_description(
     ])
 }
 
-/// Copies each input buffer to the output buffer at the same position (the tap gives one
-/// stereo stream; the speakers take one). The output's channels are counted across its
-/// buffers (interleaved or one per channel), so the balance reaches the device's channels 0
-/// and 1. Samples are 32-bit floats, the format the audio server uses for IO procs.
+/// Plays the tap's stream (its first input buffer, interleaved) on every output buffer, frame
+/// by frame (`Mixdown`). The output's channels are counted across its buffers (interleaved or
+/// one per channel), so left and right reach the device's channels 0 and 1. Samples are
+/// 32-bit floats, the format the audio server uses for IO procs.
 ///
 /// # Safety
 /// Both lists must be valid `AudioBufferList`s whose buffers hold `mDataByteSize` bytes.
@@ -255,33 +255,32 @@ unsafe fn copy_with_gain(
     output: NonNull<AudioBufferList>,
     meter: &TapMeter,
 ) {
-    let (mut peak_in, mut peak_out) = (0.0f32, 0.0f32);
     // SAFETY: the caller guarantees valid lists; `buffers` reads exactly `mNumberBuffers` entries.
     let (inputs, outputs) = unsafe { (buffers(input), buffers(output)) };
     let channels_of = |buffer: &AudioBuffer| (buffer.mNumberChannels as usize).max(1);
     let device_channels = outputs.iter().map(channels_of).sum();
+    let out_frames = outputs
+        .iter()
+        .map(|buffer| buffer.mDataByteSize as usize / size_of::<f32>() / channels_of(buffer))
+        .max()
+        .unwrap_or(0);
     let gains = ChannelGains::new(meter.gain(), meter.balance(), device_channels);
     let now = Instant::now();
-    if let Some(buffer) = inputs.first() {
-        // SAFETY: as below.
-        let source = unsafe { samples(buffer) };
-        meter.keep_samples(source, channels_of(buffer), meter.gain(), now);
-    }
-    let mut first = 0;
-    for (index, target) in outputs.iter().enumerate() {
+    let (source, in_channels): (&[f32], usize) = match inputs.first() {
         // SAFETY: each buffer's data holds `mDataByteSize` bytes of f32 samples.
+        Some(buffer) => (unsafe { samples(buffer) }, channels_of(buffer)),
+        None => (&[], 1),
+    };
+    meter.keep_samples(source, in_channels, meter.gain(), now);
+    let mix = Mixdown::new(source, in_channels, gains, device_channels, out_frames);
+    let (mut peak_out, mut first) = (0.0f32, 0);
+    for target in outputs {
+        // SAFETY: as above, writable.
         let out = unsafe { samples_mut(target) };
-        let source = inputs
-            .get(index)
-            .map(|buffer| unsafe { samples(buffer) })
-            .unwrap_or(&[]);
-        let channels = channels_of(target);
-        let (buffer_in, buffer_out) = process_buffer(source, out, gains, first, channels);
-        first += channels;
-        peak_in = peak_in.max(buffer_in);
-        peak_out = peak_out.max(buffer_out);
+        peak_out = peak_out.max(mix.render(source, out, first, channels_of(target)));
+        first += channels_of(target);
     }
-    meter.record(peak_in, peak_out, now);
+    meter.record(mix.peak_in, peak_out, now);
 }
 
 /// Measures the input peak and writes silence to the output (a meter tap plays nothing; the
