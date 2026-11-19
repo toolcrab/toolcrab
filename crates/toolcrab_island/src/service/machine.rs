@@ -3,7 +3,8 @@
 
 use std::time::{Duration, Instant};
 
-use super::tuning::{DEFAULT_CLOSE_DELAY, DEFAULT_OPEN_DELAY, PEEK_DELAY};
+use super::geometry::Place;
+use super::tuning::{DEFAULT_CLOSE_DELAY, DEFAULT_OPEN_DELAY, PEEK_DELAY, TOP_CLOSE_GRACE};
 
 /// How the island is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,8 +12,9 @@ pub enum Phase {
     Closed,
     /// Slightly grown under the pointer: "you can open me".
     Peek,
-    /// Open. A click outside or Esc closes it; with `close_on_leave`, so does the pointer
-    /// staying away for the close delay. `by_hover`: opened by hovering, so without focus.
+    /// Open. A click outside or on the top strip, or Esc, closes it; with `close_on_leave`, so
+    /// does the pointer staying away for the close delay. `by_hover`: opened by hovering, so
+    /// without focus.
     Expanded {
         by_hover: bool,
     },
@@ -22,10 +24,8 @@ pub enum Phase {
 pub enum Event {
     /// The pointer is now on the island (`true`) or off it, with the tolerance margin.
     Pointer(bool),
-    /// A mouse button went down on the island.
-    Click,
-    /// A mouse button went down elsewhere.
-    ClickOutside,
+    /// A mouse button went down at this place.
+    Press(Place),
     /// A mouse button was released.
     Release,
     Escape,
@@ -44,6 +44,29 @@ pub enum Effect {
     Unfocus,
 }
 
+/// What a mouse press does to the island.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickAction {
+    /// Open with focus (a hover-opened island keeps its size and takes focus).
+    Open,
+    Close,
+    Nothing,
+}
+
+/// What a press at `place` does in `phase`, `since_open` after the island opened (ignored
+/// unless expanded). The top strip toggles; the content never closes; outside closes.
+pub fn click_action(phase: Phase, place: Place, since_open: Duration) -> ClickAction {
+    let settled = since_open >= TOP_CLOSE_GRACE;
+    match (phase, place) {
+        (Phase::Closed | Phase::Peek, Place::Outside) => ClickAction::Nothing,
+        (Phase::Closed | Phase::Peek, Place::Top | Place::Content) => ClickAction::Open,
+        (Phase::Expanded { .. }, Place::Outside) => ClickAction::Close,
+        (Phase::Expanded { .. }, Place::Top) if settled => ClickAction::Close,
+        (Phase::Expanded { by_hover: true }, Place::Top | Place::Content) => ClickAction::Open,
+        (Phase::Expanded { by_hover: false }, Place::Top | Place::Content) => ClickAction::Nothing,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Machine {
     phase: Phase,
@@ -54,6 +77,8 @@ pub struct Machine {
     entered_at: Option<Instant>,
     /// When the pointer left the open island (the close timer runs from here).
     left_at: Option<Instant>,
+    /// When the island last went from not open to open.
+    opened_at: Option<Instant>,
     /// The pointer has been on the island since it opened (an island opened by the hotkey
     /// with the pointer elsewhere waits until the pointer came and went).
     entered_since_open: bool,
@@ -80,6 +105,7 @@ impl Machine {
             inside: false,
             entered_at: None,
             left_at: None,
+            opened_at: None,
             entered_since_open: false,
             close_on_leave: true,
             close_delay: DEFAULT_CLOSE_DELAY,
@@ -146,21 +172,18 @@ impl Machine {
     pub fn step(&mut self, event: Event, now: Instant) -> Effect {
         match event {
             Event::Pointer(inside) => self.pointer(inside, now),
-            Event::Click => {
+            Event::Press(place) => {
                 self.button_down = true;
-                match self.phase {
-                    Phase::Expanded { by_hover: false } => Effect::None,
-                    _ => {
-                        self.open(false);
+                let since_open = self
+                    .opened_at
+                    .map_or(Duration::MAX, |at| now.saturating_duration_since(at));
+                match click_action(self.phase, place, since_open) {
+                    ClickAction::Open => {
+                        self.open(false, now);
                         Effect::Focus
                     }
-                }
-            }
-            Event::ClickOutside => {
-                self.button_down = true;
-                match self.phase {
-                    Phase::Expanded { .. } => self.close_now(),
-                    _ => Effect::None,
+                    ClickAction::Close => self.close_now(),
+                    ClickAction::Nothing => Effect::None,
                 }
             }
             Event::Release => {
@@ -174,7 +197,7 @@ impl Machine {
             Event::Hotkey => match self.phase {
                 Phase::Expanded { .. } => self.close_now(),
                 _ => {
-                    self.open(false);
+                    self.open(false, now);
                     Effect::Focus
                 }
             },
@@ -182,11 +205,12 @@ impl Machine {
         }
     }
 
-    fn open(&mut self, by_hover: bool) {
+    fn open(&mut self, by_hover: bool, now: Instant) {
         let was_open = matches!(self.phase, Phase::Expanded { .. });
         self.phase = Phase::Expanded { by_hover };
         if !was_open {
             self.entered_since_open = self.inside;
+            self.opened_at = Some(now);
         }
         self.left_at = None;
     }
@@ -226,7 +250,7 @@ impl Machine {
                 self.tick(now)
             }
             Phase::Peek => {
-                self.open(true);
+                self.open(true, now);
                 Effect::None
             }
             Phase::Expanded { .. } => self.close_now(),
@@ -328,7 +352,7 @@ mod tests {
         machine.step(Event::Tick, start + Duration::from_secs(5));
         assert_eq!(machine.phase(), Phase::Peek);
         assert_eq!(
-            machine.step(Event::Click, start + Duration::from_secs(5)),
+            machine.step(Event::Press(Place::Content), start + Duration::from_secs(5)),
             Effect::Focus
         );
     }
@@ -337,12 +361,15 @@ mod tests {
     fn a_click_opens_at_once_with_focus_from_closed_or_peek() {
         let mut machine = Machine::new(true);
         let now = Instant::now();
-        assert_eq!(machine.step(Event::Click, now), Effect::Focus);
+        assert_eq!(
+            machine.step(Event::Press(Place::Content), now),
+            Effect::Focus
+        );
         assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
         let (mut machine, start) = hovered(true);
         machine.step(Event::Tick, start + PEEK_DELAY);
         assert_eq!(
-            machine.step(Event::Click, start + PEEK_DELAY),
+            machine.step(Event::Press(Place::Content), start + PEEK_DELAY),
             Effect::Focus
         );
     }
@@ -373,7 +400,7 @@ mod tests {
     #[test]
     fn a_held_button_keeps_a_hover_open_island_open_until_release() {
         let (mut machine, open) = expanded_by_hover();
-        machine.step(Event::Click, open);
+        machine.step(Event::Press(Place::Content), open);
         // Clicking inside turns it into a click-opened island (the user engaged).
         assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
         let (mut machine, open) = expanded_by_hover();
@@ -402,7 +429,10 @@ mod tests {
         assert_eq!(machine.next_deadline(), None);
         machine.step(Event::Tick, now + Duration::from_secs(2));
         assert_eq!(machine.phase(), Phase::Closed, "no peek, no open");
-        assert_eq!(machine.step(Event::Click, now), Effect::Focus);
+        assert_eq!(
+            machine.step(Event::Press(Place::Content), now),
+            Effect::Focus
+        );
         assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
         let mut machine = Machine::new(true);
         assert_eq!(
@@ -432,11 +462,14 @@ mod tests {
         let mut machine = Machine::new(true);
         let now = Instant::now();
         machine.step(Event::Pointer(true), now);
-        machine.step(Event::Click, now);
+        machine.step(Event::Press(Place::Content), now);
         machine.step(Event::Release, now);
-        assert_eq!(machine.step(Event::ClickOutside, now), Effect::Unfocus);
+        assert_eq!(
+            machine.step(Event::Press(Place::Outside), now),
+            Effect::Unfocus
+        );
         assert_eq!(machine.phase(), Phase::Closed);
-        machine.step(Event::Click, now);
+        machine.step(Event::Press(Place::Content), now);
         assert_eq!(machine.step(Event::Escape, now), Effect::Unfocus);
         assert_eq!(machine.phase(), Phase::Closed);
     }
@@ -447,7 +480,7 @@ mod tests {
         machine.set_close_on_leave(true, delay);
         let now = Instant::now();
         machine.step(Event::Pointer(true), now);
-        machine.step(Event::Click, now);
+        machine.step(Event::Press(Place::Content), now);
         machine.step(Event::Release, now);
         let left = now + Duration::from_secs(1);
         machine.step(Event::Pointer(false), left);
@@ -486,7 +519,7 @@ mod tests {
         machine.set_close_on_leave(true, delay);
         let now = Instant::now();
         machine.step(Event::Pointer(true), now);
-        machine.step(Event::Click, now); // a drag starts inside and leaves the island
+        machine.step(Event::Press(Place::Content), now); // a drag starts inside and leaves the island
         machine.step(Event::Pointer(false), now);
         machine.step(Event::Tick, now + delay * 5);
         assert_eq!(
@@ -531,7 +564,10 @@ mod tests {
             Phase::Expanded { by_hover: true },
             "hover-opened too"
         );
-        assert_eq!(machine.step(Event::ClickOutside, open), Effect::None);
+        assert_eq!(
+            machine.step(Event::Press(Place::Outside), open),
+            Effect::None
+        );
         assert_eq!(machine.phase(), Phase::Closed);
     }
 
@@ -552,7 +588,10 @@ mod tests {
         let mut machine = Machine::new(true);
         let now = Instant::now();
         assert_eq!(machine.step(Event::Escape, now), Effect::None);
-        assert_eq!(machine.step(Event::ClickOutside, now), Effect::None);
+        assert_eq!(
+            machine.step(Event::Press(Place::Outside), now),
+            Effect::None
+        );
         assert_eq!(machine.phase(), Phase::Closed);
     }
 
@@ -560,7 +599,7 @@ mod tests {
     fn a_hover_open_island_closes_on_click_outside_without_unfocus() {
         let (mut machine, open) = expanded_by_hover();
         assert_eq!(
-            machine.step(Event::ClickOutside, open),
+            machine.step(Event::Press(Place::Outside), open),
             Effect::None,
             "it had no focus"
         );
@@ -580,7 +619,7 @@ mod tests {
     #[test]
     fn closing_under_the_pointer_does_not_reopen_until_it_left_once() {
         let (mut machine, open) = expanded_by_hover();
-        machine.step(Event::Click, open);
+        machine.step(Event::Press(Place::Content), open);
         machine.step(Event::Release, open);
         machine.step(Event::Escape, open);
         assert_eq!(machine.next_deadline(), None);
@@ -602,7 +641,7 @@ mod tests {
         // The main window opened from a button in the hover-opened island: the press comes
         // first, the close while the button is still down, the release last.
         let (mut machine, open) = expanded_by_hover();
-        machine.step(Event::Click, open);
+        machine.step(Event::Press(Place::Content), open);
         assert_eq!(machine.close(), Effect::Unfocus, "the click took focus");
         machine.step(Event::Release, open + MS);
         machine.step(Event::Pointer(true), open + 2 * MS);
@@ -791,7 +830,10 @@ mod tests {
     #[test]
     fn a_click_opens_without_the_key() {
         let (mut machine, start) = hovered_without_key(DEFAULT_OPEN_DELAY);
-        assert_eq!(machine.step(Event::Click, start + MS), Effect::Focus);
+        assert_eq!(
+            machine.step(Event::Press(Place::Content), start + MS),
+            Effect::Focus
+        );
         assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
     }
 
@@ -827,5 +869,203 @@ mod tests {
             machine.next_deadline(),
             Some(now + Duration::from_secs(1) + PEEK_DELAY)
         );
+    }
+
+    #[test]
+    fn the_click_decision_table() {
+        use ClickAction::{Close, Nothing, Open};
+        let closed = Phase::Closed;
+        let peek = Phase::Peek;
+        let clicked = Phase::Expanded { by_hover: false };
+        let hovered = Phase::Expanded { by_hover: true };
+        let early = TOP_CLOSE_GRACE - MS;
+        let late = TOP_CLOSE_GRACE;
+        let cases = [
+            (closed, Place::Outside, late, Nothing),
+            (closed, Place::Top, late, Open),
+            (closed, Place::Content, late, Open),
+            (closed, Place::Top, Duration::ZERO, Open),
+            (peek, Place::Outside, late, Nothing),
+            (peek, Place::Top, late, Open),
+            (peek, Place::Content, late, Open),
+            (clicked, Place::Outside, early, Close),
+            (clicked, Place::Outside, late, Close),
+            (clicked, Place::Top, Duration::ZERO, Nothing),
+            (clicked, Place::Top, early, Nothing),
+            (clicked, Place::Top, late, Close),
+            (clicked, Place::Top, Duration::MAX, Close),
+            (clicked, Place::Content, early, Nothing),
+            (clicked, Place::Content, Duration::MAX, Nothing),
+            (hovered, Place::Outside, early, Close),
+            (hovered, Place::Top, early, Open),
+            (hovered, Place::Top, late, Close),
+            (hovered, Place::Content, early, Open),
+            (hovered, Place::Content, Duration::MAX, Open),
+        ];
+        for (phase, place, since_open, wanted) in cases {
+            assert_eq!(
+                click_action(phase, place, since_open),
+                wanted,
+                "{phase:?}, {place:?}, {since_open:?}"
+            );
+        }
+    }
+
+    /// Opened by a press on the closed shape under the pointer, at the returned time.
+    fn click_opened() -> (Machine, Instant) {
+        let mut machine = Machine::new(true);
+        let now = Instant::now();
+        machine.step(Event::Pointer(true), now);
+        assert_eq!(machine.step(Event::Press(Place::Top), now), Effect::Focus);
+        machine.step(Event::Release, now + MS);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
+        (machine, now)
+    }
+
+    #[test]
+    fn a_press_on_the_top_strip_closes_the_open_island_once_it_has_opened() {
+        let (mut machine, open) = click_opened();
+        assert_eq!(
+            machine.step(Event::Press(Place::Top), open + TOP_CLOSE_GRACE - MS),
+            Effect::None,
+            "still opening: a double click"
+        );
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
+        machine.step(Event::Release, open + TOP_CLOSE_GRACE - MS);
+        assert_eq!(
+            machine.step(Event::Press(Place::Top), open + TOP_CLOSE_GRACE),
+            Effect::Unfocus
+        );
+        assert_eq!(machine.phase(), Phase::Closed);
+        machine.step(Event::Release, open + TOP_CLOSE_GRACE + MS);
+        assert_eq!(machine.phase(), Phase::Closed, "the release does nothing");
+    }
+
+    #[test]
+    fn presses_on_the_content_never_close_and_outside_always_does() {
+        let (mut machine, open) = click_opened();
+        for secs in [0, 1, 60] {
+            let at = open + Duration::from_secs(secs);
+            assert_eq!(machine.step(Event::Press(Place::Content), at), Effect::None);
+            machine.step(Event::Release, at);
+            assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
+        }
+        let (mut machine, open) = click_opened();
+        assert_eq!(
+            machine.step(Event::Press(Place::Outside), open + MS),
+            Effect::Unfocus,
+            "even while opening"
+        );
+        assert_eq!(machine.phase(), Phase::Closed);
+    }
+
+    #[test]
+    fn a_hover_opened_island_closes_on_the_top_strip_without_unfocus_after_the_grace() {
+        let (mut machine, open) = expanded_by_hover();
+        assert_eq!(
+            machine.step(Event::Press(Place::Top), open + TOP_CLOSE_GRACE),
+            Effect::None,
+            "it had no focus"
+        );
+        assert_eq!(machine.phase(), Phase::Closed);
+        let (mut machine, open) = expanded_by_hover();
+        assert_eq!(
+            machine.step(Event::Press(Place::Top), open + MS),
+            Effect::Focus,
+            "a click just after the hover opening means open"
+        );
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
+    }
+
+    #[test]
+    fn the_grace_counts_from_the_opening_not_from_the_engaging_click() {
+        let (mut machine, open) = expanded_by_hover();
+        machine.step(Event::Press(Place::Content), open + MS);
+        machine.step(Event::Release, open + MS);
+        assert_eq!(
+            machine.step(Event::Press(Place::Top), open + TOP_CLOSE_GRACE),
+            Effect::Unfocus
+        );
+        assert_eq!(machine.phase(), Phase::Closed);
+    }
+
+    #[test]
+    fn a_hotkey_opening_closes_on_the_top_strip_too() {
+        let mut machine = Machine::new(true);
+        let now = Instant::now();
+        machine.step(Event::Hotkey, now);
+        machine.step(Event::Pointer(true), now + Duration::from_secs(2));
+        assert_eq!(
+            machine.step(Event::Press(Place::Top), now + Duration::from_secs(2)),
+            Effect::Unfocus
+        );
+        assert_eq!(machine.phase(), Phase::Closed);
+    }
+
+    #[test]
+    fn after_a_top_strip_close_hover_reopens_only_after_the_pointer_left_and_came_back() {
+        let delay = Duration::from_millis(250);
+        let (mut machine, open) = click_opened();
+        machine.set_open_on_hover(true, delay);
+        let closed = open + Duration::from_secs(1);
+        machine.step(Event::Press(Place::Top), closed);
+        machine.step(Event::Release, closed);
+        assert_eq!(machine.phase(), Phase::Closed);
+        // The pointer rests on the notch: moves inside it, the hover key goes down, time passes.
+        assert_eq!(machine.next_deadline(), None);
+        machine.step(Event::Pointer(true), closed + MS);
+        machine.set_hover_blocked(true, closed + 2 * MS);
+        machine.set_hover_blocked(false, closed + 3 * MS);
+        for secs in [1, 10, 600] {
+            machine.step(Event::Tick, closed + Duration::from_secs(secs));
+            assert_eq!(machine.phase(), Phase::Closed, "{secs} s: no peek, no open");
+        }
+        let back = closed + Duration::from_secs(700);
+        machine.step(Event::Pointer(false), back);
+        machine.step(Event::Pointer(true), back + MS);
+        machine.step(Event::Tick, back + MS + delay - MS);
+        assert_eq!(machine.phase(), Phase::Peek);
+        machine.step(Event::Tick, back + MS + delay);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
+    }
+
+    #[test]
+    fn after_a_top_strip_close_a_new_press_opens_at_once_and_starts_a_new_grace() {
+        let (mut machine, open) = click_opened();
+        let closed = open + TOP_CLOSE_GRACE;
+        machine.step(Event::Press(Place::Top), closed);
+        machine.step(Event::Release, closed);
+        // While the collapse still runs, the phase is already closed: a press reopens.
+        assert_eq!(
+            machine.step(Event::Press(Place::Top), closed + MS),
+            Effect::Focus
+        );
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
+        machine.step(Event::Release, closed + MS);
+        assert_eq!(
+            machine.step(Event::Press(Place::Top), closed + MS + TOP_CLOSE_GRACE - MS),
+            Effect::None,
+            "the new opening has its own grace"
+        );
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
+    }
+
+    #[test]
+    fn a_press_on_a_peek_opens_and_a_press_beside_a_closed_island_does_nothing() {
+        let (mut machine, start) = hovered(true);
+        machine.step(Event::Tick, start + PEEK_DELAY);
+        assert_eq!(machine.phase(), Phase::Peek);
+        assert_eq!(
+            machine.step(Event::Press(Place::Top), start + PEEK_DELAY),
+            Effect::Focus
+        );
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
+        let mut machine = Machine::new(true);
+        let now = Instant::now();
+        assert_eq!(
+            machine.step(Event::Press(Place::Outside), now),
+            Effect::None
+        );
+        assert_eq!(machine.phase(), Phase::Closed);
     }
 }

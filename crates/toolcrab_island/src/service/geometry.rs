@@ -197,6 +197,29 @@ pub fn pointer_zone(shape: &Shape, window_width: f32, margin: f32) -> Rect {
     with_ears.grown(margin)
 }
 
+/// Where a mouse press landed relative to the island.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// Off the pointer zone.
+    Outside,
+    /// On the zone, above the content: the band of the notch or the capsule.
+    Top,
+    /// On the zone, at the content's height or below.
+    Content,
+}
+
+/// Where a press at window-local `(x, y)` lands, `zone` being the pointer zone of the shape the
+/// island heads to. The top strip ends where the content begins (`top_clearance`).
+pub fn press_place(screen: &Screen, zone: &Rect, x: f32, y: f32) -> Place {
+    if !zone.contains(x, y) {
+        Place::Outside
+    } else if y < top_clearance(screen) {
+        Place::Top
+    } else {
+        Place::Content
+    }
+}
+
 /// The content's opacity at `progress` of a motion towards `target` (0 or 1): it fades in over
 /// the last part of opening and out over the first part of closing.
 pub fn content_opacity(progress: f32, target: f32) -> f32 {
@@ -565,6 +588,57 @@ mod tests {
         assert!(!zone.contains(right_edge + 0.5, 5.0), "just outside");
         assert!(zone.contains(window.width / 2.0, body.height + HOVER_MARGIN));
         assert!(!zone.contains(window.width / 2.0, body.height + HOVER_MARGIN + 0.5));
+    }
+
+    #[test]
+    fn a_press_on_the_open_island_is_top_strip_above_the_content_and_content_from_its_edge() {
+        for screen in [notched(), plain()] {
+            let window = window_frame(&screen);
+            let shape = Shape::expanded(&screen, EXPANDED_WIDTH, 300.0);
+            let zone = pointer_zone(&shape, window.width, CLOSE_MARGIN);
+            let content = content_rect(&screen, &shape, window.width);
+            let top = top_clearance(&screen);
+            assert_eq!(content.y, top, "the strip ends where the content begins");
+            let centre = window.width / 2.0;
+            let at = |x: f32, y: f32| press_place(&screen, &zone, x, y);
+            assert_eq!(at(centre, 0.0), Place::Top, "the very top edge");
+            assert_eq!(at(centre, top / 2.0), Place::Top, "on the notch or capsule");
+            assert_eq!(at(centre, top - 0.5), Place::Top, "just above the content");
+            assert_eq!(at(centre, top), Place::Content, "the content's first line");
+            assert_eq!(at(centre, top + 100.0), Place::Content);
+            let body = shape.body(window.width);
+            let right = body.x + body.width + shape.ear + CLOSE_MARGIN;
+            assert_eq!(
+                at(right, 1.0),
+                Place::Top,
+                "beside the notch, in the margin"
+            );
+            assert_eq!(at(right + 0.5, 1.0), Place::Outside, "just off the zone");
+            let bottom = body.height + CLOSE_MARGIN;
+            assert_eq!(at(centre, bottom), Place::Content);
+            assert_eq!(at(centre, bottom + 0.5), Place::Outside);
+        }
+    }
+
+    #[test]
+    fn a_press_on_the_closed_island_is_never_outside_while_on_its_zone() {
+        let screen = notched();
+        let window = window_frame(&screen);
+        let zone = pointer_zone(&Shape::closed(&screen), window.width, HOVER_MARGIN);
+        let centre = window.width / 2.0;
+        let at = |y: f32| press_place(&screen, &zone, centre, y);
+        assert_eq!(at(10.0), Place::Top);
+        assert_eq!(
+            at(32.0 + HOVER_MARGIN),
+            Place::Content,
+            "the margin below the notch"
+        );
+        assert_eq!(at(32.0 + HOVER_MARGIN + 0.5), Place::Outside);
+        assert_eq!(
+            press_place(&screen, &zone, centre - 200.0, 10.0),
+            Place::Outside,
+            "beside the notch: the menu bar"
+        );
     }
 
     #[test]

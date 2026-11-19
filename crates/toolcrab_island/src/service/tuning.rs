@@ -80,6 +80,9 @@ pub const MIN_CLOSE_DELAY_MS: i64 = 200;
 pub const MAX_CLOSE_DELAY_MS: i64 = 5000;
 /// The delays the settings page offers, in milliseconds.
 pub const CLOSE_DELAY_CHOICES: [i64; 4] = [300, 600, 1000, 2000];
+/// A press on the open island's top strip closes it only from this long after it opened, so a
+/// double click, or a click just after a hover opening, leaves it open.
+pub const TOP_CLOSE_GRACE: Duration = Duration::from_millis(400);
 
 /// `close_delay_ms` from the config, clamped to the allowed range.
 pub fn clamp_close_delay(ms: i64) -> Duration {

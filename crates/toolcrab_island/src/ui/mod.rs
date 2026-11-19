@@ -31,7 +31,7 @@ use toolcrab_ui::{
 use crate::service::board::{Board, Item};
 use crate::service::geometry::{
     EarContent, EarLayout, FrameState, PathStep, Rect, Screen, Shape, ear_side, ears_target,
-    expanded_width, outline, paint, painted_bounds, pointer_zone, window_frame,
+    expanded_width, outline, paint, painted_bounds, pointer_zone, press_place, window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
 use crate::service::spring::{Animated, Motion, Spring};
@@ -743,7 +743,8 @@ impl IslandView {
         let local = (x as f32 - self.frame.x, y as f32 - self.frame.y);
         self.pointer_at = Some(local);
         self.update_hover_block(cx);
-        let in_zone = self.zone().contains(local.0, local.1);
+        let zone = self.zone();
+        let in_zone = zone.contains(local.0, local.1);
         if matches!(event, PointerEvent::Down(..)) {
             self.pressed_inside = in_zone;
         }
@@ -752,11 +753,12 @@ impl IslandView {
         let released = matches!(event, PointerEvent::Up(..));
         let event = match event {
             PointerEvent::Moved(..) => Event::Pointer(inside),
-            PointerEvent::Down(..) if inside => Event::Click,
-            PointerEvent::Down(..) => Event::ClickOutside,
+            PointerEvent::Down(..) => {
+                Event::Press(press_place(&self.screen, &zone, local.0, local.1))
+            }
             PointerEvent::Up(..) => Event::Release,
         };
-        if matches!(event, Event::Click | Event::ClickOutside) {
+        if matches!(event, Event::Press(..)) {
             // The press may come without a move before it (a click right after a keyboard open).
             self.handle(Event::Pointer(inside), window, cx);
         }
