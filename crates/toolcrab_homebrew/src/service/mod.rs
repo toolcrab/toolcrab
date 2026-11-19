@@ -262,36 +262,64 @@ impl State {
     }
 }
 
+/// The worker sleeps at most this long at a time: its wait runs on the monotonic clock, which
+/// stands still while the Mac sleeps, so the wall clock is looked at again this often.
+const RECHECK: Duration = Duration::from_secs(60);
+
+/// A moment on both clocks: the wall clock keeps running while the Mac sleeps, the monotonic
+/// one never goes back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    pub wall: SystemTime,
+    pub mono: Instant,
+}
+
+impl Stamp {
+    pub fn now() -> Self {
+        Self {
+            wall: SystemTime::now(),
+            mono: Instant::now(),
+        }
+    }
+
+    /// The time since `earlier` by whichever clock moved further; a wall clock set back counts
+    /// as not moved.
+    fn since(self, earlier: Stamp) -> Duration {
+        let wall = self.wall.duration_since(earlier.wall).unwrap_or_default();
+        wall.max(self.mono.saturating_duration_since(earlier.mono))
+    }
+}
+
 /// Whether the timer asks for a check at `now`: never without an interval or a `brew`; first
 /// `FIRST_CHECK_DELAY` after `started`, then `interval` after the last attempt.
 pub fn due(
     interval: Option<Duration>,
-    last_attempt: Option<Instant>,
-    started: Instant,
+    last_attempt: Option<Stamp>,
+    started: Stamp,
     brew_missing: bool,
-    now: Instant,
+    now: Stamp,
 ) -> bool {
     match (interval, last_attempt) {
         (None, _) => false,
         _ if brew_missing => false,
-        (Some(_), None) => now.saturating_duration_since(started) >= FIRST_CHECK_DELAY,
-        (Some(interval), Some(at)) => now.saturating_duration_since(at) >= interval,
+        (Some(_), None) => now.since(started) >= FIRST_CHECK_DELAY,
+        (Some(interval), Some(at)) => now.since(at) >= interval,
     }
 }
 
-/// How long the worker may sleep before the timer is due (`None`: until woken).
+/// How long the worker may sleep before it looks at the timer again (`None`: until woken).
 fn sleep_for(
     interval: Option<Duration>,
-    last_attempt: Option<Instant>,
-    started: Instant,
-    now: Instant,
+    last_attempt: Option<Stamp>,
+    started: Stamp,
+    now: Stamp,
 ) -> Option<Duration> {
     let interval = interval?;
-    let at = match last_attempt {
-        None => started + FIRST_CHECK_DELAY,
-        Some(at) => at + interval,
+    let (from, wait) = match last_attempt {
+        None => (started, FIRST_CHECK_DELAY),
+        Some(at) => (at, interval),
     };
-    Some(at.saturating_duration_since(now))
+    Some(wait.saturating_sub(now.since(from)).min(RECHECK))
 }
 
 /// Hours between timed checks as a duration; 0 means never.
@@ -305,11 +333,11 @@ pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 struct Inner {
     state: State,
     interval: Option<Duration>,
-    last_attempt: Option<Instant>,
+    last_attempt: Option<Stamp>,
     /// An operation was started and the worker has not taken it yet.
     queued: bool,
     stopping: bool,
-    started: Option<Instant>,
+    started: Option<Stamp>,
 }
 
 /// What the worker, the UI and the commands share; lives as long as the feature.
@@ -317,6 +345,9 @@ pub struct Shared {
     inner: Mutex<Inner>,
     wake: Condvar,
     cancel: AtomicBool,
+    /// The worker is stopping: a running read is ended. Apart from `cancel`, which stays set
+    /// after a cancelled operation whose follow-up check must still run.
+    halt: AtomicBool,
     runner: Box<dyn Runner>,
     on_change: Mutex<Option<OnChange>>,
 }
@@ -347,10 +378,11 @@ fn read_json(
     runner: &dyn Runner,
     brew: &std::path::Path,
     args: &[&str],
+    stop: &AtomicBool,
 ) -> Result<String, CheckError> {
     let command = args.first().copied().unwrap_or_default().to_string();
     let output = runner
-        .read(brew, args, READ_TIMEOUT)
+        .read(brew, args, READ_TIMEOUT, stop)
         .map_err(|error| CheckError::Run(error.to_string()))?;
     if output.timed_out {
         return Err(CheckError::TimedOut {
@@ -374,6 +406,7 @@ impl Shared {
             inner: Mutex::default(),
             wake: Condvar::new(),
             cancel: AtomicBool::new(false),
+            halt: AtomicBool::new(false),
             runner,
             on_change: Mutex::new(None),
         }
@@ -514,9 +547,10 @@ impl Shared {
         let brew = self.runner.locate();
         let unreadable = |error: anyhow::Error| CheckError::Unreadable(format!("{error:#}"));
         let result = brew.as_ref().map(|path| {
-            read_json(self.runner.as_ref(), path, &OUTDATED_ARGS)
+            read_json(self.runner.as_ref(), path, &OUTDATED_ARGS, &self.halt)
                 .and_then(|old| {
-                    read_json(self.runner.as_ref(), path, &INSTALLED_ARGS).map(|all| (old, all))
+                    read_json(self.runner.as_ref(), path, &INSTALLED_ARGS, &self.halt)
+                        .map(|all| (old, all))
                 })
                 .and_then(|(old, all)| {
                     let outdated = parse::outdated(&old).map_err(unreadable)?;
@@ -524,9 +558,12 @@ impl Shared {
                     Ok(parse::merge(installed, outdated))
                 })
         });
+        if self.halt.load(Ordering::SeqCst) {
+            return;
+        }
         {
             let mut inner = lock(&self.inner);
-            inner.last_attempt = Some(Instant::now());
+            inner.last_attempt = Some(Stamp::now());
             inner.state.checking = false;
             match (brew, result) {
                 (None, _) | (_, None) => {
@@ -616,7 +653,7 @@ impl Shared {
                     if inner.stopping {
                         return;
                     }
-                    let now = Instant::now();
+                    let now = Stamp::now();
                     let started = *inner.started.get_or_insert(now);
                     if inner.queued {
                         break Task::Operation;
@@ -667,6 +704,7 @@ impl Shared {
     fn stop_thread(&self) {
         lock(&self.inner).stopping = true;
         self.cancel.store(true, Ordering::SeqCst);
+        self.halt.store(true, Ordering::SeqCst);
         self.wake.notify_all();
     }
 }
@@ -687,7 +725,7 @@ impl Worker {
         {
             let mut inner = lock(&shared.inner);
             inner.stopping = false;
-            inner.started = Some(Instant::now());
+            inner.started = Some(Stamp::now());
         }
         let worker = shared.clone();
         let thread = thread::Builder::new()
@@ -719,6 +757,7 @@ impl Drop for Worker {
             };
         }
         self.shared.cancel.store(false, Ordering::SeqCst);
+        self.shared.halt.store(false, Ordering::SeqCst);
         self.shared.notify();
     }
 }
@@ -740,6 +779,8 @@ pub(crate) mod tests {
         pub code: Mutex<Option<i32>>,
         /// An operation waits for a message here before it ends (or for the cancel).
         pub hold: Mutex<Option<mpsc::Receiver<()>>>,
+        /// A read waits for a message here before it answers (or for the stop).
+        pub read_hold: Mutex<Option<mpsc::Receiver<()>>>,
         pub reads: Mutex<Vec<Vec<String>>>,
         pub streams: Mutex<Vec<Vec<String>>>,
         pub cancelled: AtomicBool,
@@ -762,6 +803,7 @@ pub(crate) mod tests {
                 lines: Mutex::new(vec!["==> Upgrading".into(), "done".into()]),
                 code: Mutex::new(Some(0)),
                 hold: Mutex::new(None),
+                read_hold: Mutex::new(None),
                 reads: Mutex::default(),
                 streams: Mutex::default(),
                 cancelled: AtomicBool::new(false),
@@ -774,8 +816,22 @@ pub(crate) mod tests {
             lock(&self.brew).clone()
         }
 
-        fn read(&self, _: &Path, args: &[&str], _: Duration) -> std::io::Result<Output> {
+        fn read(
+            &self,
+            _: &Path,
+            args: &[&str],
+            _: Duration,
+            stop: &AtomicBool,
+        ) -> std::io::Result<Output> {
             lock(&self.reads).push(args.iter().map(|arg| arg.to_string()).collect());
+            let hold = lock(&self.read_hold).take();
+            if let Some(hold) = hold {
+                while hold.recv_timeout(Duration::from_millis(5)).is_err() {
+                    if stop.load(Ordering::SeqCst) {
+                        return Err(std::io::ErrorKind::Interrupted.into());
+                    }
+                }
+            }
             Ok(match args.first() {
                 Some(&"outdated") => lock(&self.outdated).clone(),
                 _ => lock(&self.installed).clone(),
@@ -819,6 +875,16 @@ pub(crate) mod tests {
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    impl Stamp {
+        /// This moment plus `awake` on the monotonic clock and `wall` on the wall clock.
+        fn later(self, awake: Duration, wall: Duration) -> Self {
+            Self {
+                wall: self.wall + wall,
+                mono: self.mono + awake,
+            }
         }
     }
 
@@ -911,46 +977,50 @@ pub(crate) mod tests {
 
     #[test]
     fn the_timer_is_off_at_zero_waits_after_the_start_and_then_the_interval() {
-        let start = Instant::now();
+        let start = Stamp::now();
         let hour = Duration::from_secs(3600);
         let ms = Duration::from_millis(1);
+        let awake = |d: Duration| start.later(d, d);
+        let due_at = |last: Option<Stamp>, now: Stamp| due(Some(hour), last, start, false, now);
         assert!(
-            !due(None, None, start, false, start + 1000 * hour),
+            !due(None, None, start, false, awake(1000 * hour)),
             "0: never"
         );
-        assert!(!due(None, Some(start), start, false, start + 1000 * hour));
-        assert!(!due(
-            Some(hour),
-            None,
-            start,
-            false,
-            start + FIRST_CHECK_DELAY - ms
-        ));
-        assert!(due(
-            Some(hour),
-            None,
-            start,
-            false,
-            start + FIRST_CHECK_DELAY
-        ));
-        assert!(!due(
-            Some(hour),
-            Some(start),
-            start,
-            false,
-            start + hour - ms
-        ));
+        assert!(!due(None, Some(start), start, false, awake(1000 * hour)));
+        assert!(!due_at(None, awake(FIRST_CHECK_DELAY - ms)));
+        assert!(due_at(None, awake(FIRST_CHECK_DELAY)));
+        assert!(!due_at(Some(start), awake(hour - ms)), "just before");
+        assert!(due_at(Some(start), awake(hour)), "exactly");
+        assert!(due_at(Some(start), awake(hour + ms)), "just after");
+        assert!(due_at(Some(start), awake(30 * hour)), "long overdue");
         assert!(
-            due(Some(hour), Some(start), start, false, start + hour),
-            "exactly"
-        );
-        assert!(
-            !due(Some(hour), Some(start), start, true, start + 2 * hour),
+            !due(Some(hour), Some(start), start, true, awake(2 * hour)),
             "no brew: nothing polls"
         );
         assert!(
-            !due(Some(hour), Some(start + hour), start, false, start),
+            due_at(Some(start), start.later(Duration::ZERO, hour)),
+            "the Mac slept an hour: the wall clock moved, the monotonic one did not"
+        );
+        assert!(
+            due_at(Some(start), start.later(ms, 24 * hour)),
+            "slept a day"
+        );
+        assert!(!due_at(Some(start), start.later(ms, hour - ms)));
+        assert!(
+            !due_at(Some(awake(hour)), start),
             "a clock before the attempt is not due"
+        );
+        let back = |awake_for: Duration| Stamp {
+            wall: start.wall - 48 * hour,
+            mono: start.mono + awake_for,
+        };
+        assert!(
+            !due_at(Some(start), back(hour - ms)),
+            "the wall clock went back: not due at once"
+        );
+        assert!(
+            due_at(Some(start), back(hour)),
+            "the wall clock went back: still due after the interval of awake time"
         );
         assert_eq!(sleep_for(None, None, start, start), None);
         assert_eq!(
@@ -958,8 +1028,22 @@ pub(crate) mod tests {
             Some(FIRST_CHECK_DELAY)
         );
         assert_eq!(
-            sleep_for(Some(hour), Some(start), start, start + 2 * hour),
+            sleep_for(Some(hour), Some(start), start, awake(2 * hour)),
             Some(Duration::ZERO)
+        );
+        assert_eq!(
+            sleep_for(Some(hour), Some(start), start, awake(10 * ms)),
+            Some(RECHECK),
+            "a long wait is cut, so a wake from sleep is noticed"
+        );
+        assert_eq!(
+            sleep_for(Some(hour), Some(start), start, awake(hour - 10 * ms)),
+            Some(10 * ms)
+        );
+        assert_eq!(
+            sleep_for(Some(hour), Some(start), start, start.later(ms, hour)),
+            Some(Duration::ZERO),
+            "after a sleep the wall clock says it is time"
         );
         assert_eq!(interval_from_hours(0), None);
         assert_eq!(interval_from_hours(1), Some(hour));
@@ -1205,6 +1289,33 @@ pub(crate) mod tests {
         let state = shared.state();
         assert!(state.operation.is_none() && state.packages.is_empty() && !state.checking);
         assert_eq!(state.brew, Brew::Unknown);
+    }
+
+    #[test]
+    fn stopping_during_a_slow_read_returns_at_once_and_reads_nothing_more() {
+        let (shared, runner) = shared();
+        let (release, hold) = mpsc::channel();
+        *lock(&runner.read_hold) = Some(hold);
+        let worker = Worker::start(shared.clone()).unwrap();
+        shared.refresh();
+        wait_for("the read", || !lock(&runner.reads).is_empty());
+        // A stop that waits for the read still ends, two seconds later, and fails below.
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(2));
+            let _ = release.send(());
+        });
+        let started = Instant::now();
+        drop(worker);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(1), "stop took {took:?}");
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(
+            lock(&runner.reads).len(),
+            1,
+            "the installed list is not read"
+        );
+        let state = shared.state();
+        assert!(!state.checking && state.packages.is_empty() && state.check_error.is_none());
     }
 
     #[test]

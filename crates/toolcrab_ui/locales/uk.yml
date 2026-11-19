@@ -435,6 +435,8 @@ attention:
       other: "%{count} запису схожі на паролі"
   accessibility:
     missing: "Немає дозволу Доступності (вставлення й медіаклавіші)"
+  settings:
+    config_broken: "Не вдалося прочитати config.toml, тому діють типові налаштування; файл збережено як %{file}"
 
 media:
   quick:

@@ -389,6 +389,23 @@ pub struct TopOfScreen {
     pub notch: Option<NotchSize>,
 }
 
+/// One display, top-left coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Display {
+    pub frame: ScreenRect,
+    /// The frame without the menu bar and the Dock.
+    pub visible: ScreenRect,
+}
+
+/// Every display, the primary one (with the menu bar) first. Main thread only; empty off macOS.
+pub fn displays() -> Vec<Display> {
+    #[cfg(target_os = "macos")]
+    return macos::displays();
+
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
 /// The primary screen's top: frame, menu bar height and notch. Main thread only.
 pub fn top_of_screen() -> Option<TopOfScreen> {
     #[cfg(target_os = "macos")]

@@ -415,6 +415,8 @@ attention:
       other: "%{count} cópias parecem senhas"
   accessibility:
     missing: "Falta a permissão de Acessibilidade (colar e teclas de mídia)"
+  settings:
+    config_broken: "Não foi possível ler o config.toml, então os ajustes padrão estão em uso; o arquivo foi guardado como %{file}"
 
 media:
   quick:

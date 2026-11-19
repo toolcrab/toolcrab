@@ -1,6 +1,7 @@
 //! Things that want the user's attention, from several features: a pure model (`Attention`:
 //! items by source, replaced as a whole), the producers (Homebrew updates or a failed check,
-//! clipboard copies that look like passwords, a missing Accessibility permission), and the small warning button with a count that lists
+//! clipboard copies that look like passwords, a missing Accessibility permission, a config file that
+//! could not be read), and the small warning button with a count that lists
 //! them in a menu (in the popover's header row and the island's quick strip). Unlike the
 //! island's `notice` channel, these stay until their cause is gone and lead somewhere.
 
@@ -18,6 +19,7 @@ use crate::settings_window::SettingsPage;
 pub const HOMEBREW: &str = toolcrab_homebrew::ID;
 pub const ACCESSIBILITY: &str = "accessibility";
 pub const CLIPBOARD: &str = "clipboard";
+pub const SETTINGS: &str = "settings";
 /// The id of the island's quick-strip item.
 pub const QUICK_ID: &str = "attention";
 /// The popover's header row while there are items.
@@ -38,6 +40,8 @@ pub enum Target {
     Settings(SettingsPage),
     /// Shows the system's Accessibility prompt.
     RequestAccessibility,
+    /// Shows the copy of the config file that failed to load in Finder; the item goes away.
+    RevealConfigCopy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +53,8 @@ pub struct Item {
     pub id: &'static str,
     /// How many of the thing there are (updates, copies), for an item that counts.
     pub count: Option<u64>,
+    /// A file name the text names (`%{file}`).
+    pub file: Option<String>,
     pub severity: Severity,
     /// In the current language; the items are made again for each draw (`current`).
     pub text: String,
@@ -105,6 +111,7 @@ pub fn homebrew_items(
         source: HOMEBREW,
         id,
         count,
+        file: None,
         severity,
         text,
         target: Target::Tool(HOMEBREW),
@@ -139,6 +146,7 @@ pub fn clipboard_items(likely: usize, signal: bool) -> Vec<Item> {
         source: CLIPBOARD,
         id: "clipboard.likely_passwords",
         count: Some(likely as u64),
+        file: None,
         severity: Severity::Warning,
         text: tn!("attention.clipboard.likely_passwords", likely as u64),
         target: Target::Tool(CLIPBOARD),
@@ -154,9 +162,31 @@ pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
         source: ACCESSIBILITY,
         id: "accessibility.missing",
         count: None,
+        file: None,
         severity: Severity::Warning,
         text: t!("attention.accessibility.missing"),
         target: Target::RequestAccessibility,
+    }]
+}
+
+/// The item for a config file that failed to load, naming its `copy`, until the user has looked
+/// at the copy (`Target::RevealConfigCopy`); a later save does not clear it.
+pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
+    let Some(copy) = copy else {
+        return Vec::new();
+    };
+    let file = copy.file_name().map_or_else(
+        || copy.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    vec![Item {
+        source: SETTINGS,
+        id: "settings.config_broken",
+        count: None,
+        severity: Severity::Error,
+        text: t!("attention.settings.config_broken", file = file),
+        file: Some(file),
+        target: Target::RevealConfigCopy,
     }]
 }
 
@@ -195,6 +225,10 @@ pub fn current(cx: &App) -> Attention {
         ),
     );
     attention.set(
+        SETTINGS,
+        config_items(crate::settings::broken_copy(cx).as_deref()),
+    );
+    attention.set(
         ACCESSIBILITY,
         accessibility_items(
             toolcrab_platform::accessibility_granted(),
@@ -207,9 +241,11 @@ pub fn current(cx: &App) -> Attention {
 /// The text of `item` in `locale`, from its id and count; `attention.list` gives the English.
 pub fn text_in(item: &Item, locale: &str) -> String {
     let key = format!("attention.{}", item.id);
+    let file = item.file.as_deref().unwrap_or_default();
+    let args: &[(&str, &dyn std::fmt::Display)] = &[("file", &file)];
     match item.count {
-        Some(count) => i18n::plural_in(locale, &key, count, &[]),
-        None => i18n::text_in(locale, &key, &[]),
+        Some(count) => i18n::plural_in(locale, &key, count, args),
+        None => i18n::text_in(locale, &key, args),
     }
 }
 
@@ -251,6 +287,14 @@ pub fn run(target: Target, cx: &mut App) {
         Target::Settings(page) => crate::main_window::show_settings(page, cx),
         Target::RequestAccessibility => {
             toolcrab_platform::request_accessibility();
+        }
+        Target::RevealConfigCopy => {
+            if let Some(copy) = crate::settings::broken_copy(cx)
+                && let Err(error) = toolcrab_platform::reveal_in_file_manager(&copy)
+            {
+                eprintln!("toolcrab: cannot show {}: {error:#}", copy.display());
+            }
+            crate::settings::forget_broken_copy(cx);
         }
     }
 }
@@ -448,6 +492,7 @@ mod tests {
             source,
             id: "test",
             count: None,
+            file: None,
             severity,
             text: text.into(),
             target: Target::Tool(source),
@@ -633,6 +678,47 @@ mod tests {
         attention.set(CLIPBOARD, clipboard_items(0, true));
         assert_eq!(attention.count(), 1);
         assert_eq!(attention.items()[0].source, HOMEBREW);
+    }
+
+    #[test]
+    fn a_broken_config_names_its_copy_until_it_is_seen() {
+        assert!(
+            config_items(None).is_empty(),
+            "nothing broken, or already seen"
+        );
+        let copy = std::path::Path::new("/data/toolcrab/config.toml.broken.2");
+        let items = config_items(Some(copy));
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            (items[0].source, items[0].severity, items[0].target),
+            (SETTINGS, Severity::Error, Target::RevealConfigCopy)
+        );
+        assert_eq!(
+            items[0].text,
+            "config.toml could not be read, so the defaults are in use; it was kept as config.toml.broken.2"
+        );
+        let mut attention = Attention::default();
+        attention.set(HOMEBREW, homebrew_items(Some(2), false, true));
+        attention.set(SETTINGS, items);
+        let listed = &listing(&attention)["items"][1];
+        assert_eq!(listed["id"], "settings.config_broken");
+        assert_eq!(listed["severity"], "error");
+        assert_eq!(listed["count"], serde_json::Value::Null);
+        assert_eq!(
+            listed["text"],
+            attention.items()[1].text,
+            "English, with the file name"
+        );
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            let text = text_in(&attention.items()[1], language.code);
+            assert!(
+                text.contains("config.toml.broken.2") && !text.contains("%{"),
+                "{} {text}",
+                language.code
+            );
+        }
+        attention.set(SETTINGS, config_items(None));
+        assert_eq!(attention.count(), 1, "seen: only Homebrew is left");
     }
 
     #[test]

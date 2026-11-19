@@ -395,6 +395,8 @@ attention:
       other: "%{count} kopya parolaya benziyor"
   accessibility:
     missing: "Erişilebilirlik izni eksik (yapıştırma ve medya tuşları)"
+  settings:
+    config_broken: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor; dosya %{file} olarak saklandı"
 
 media:
   quick:

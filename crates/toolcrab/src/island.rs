@@ -13,7 +13,7 @@ use toolcrab_ui::{Presentation, QuickShape};
 
 use crate::capture::{self, CaptureMode};
 use crate::settings_window::SettingsPage;
-use crate::{Features, main_window, popover, quick, settings, widgets};
+use crate::{Features, main_window, popover, quick, settings, theme, widgets};
 
 /// The open island window, if the feature runs, and what keeps its quick strip current.
 struct IslandUi(Option<Island>, Vec<Subscription>);
@@ -81,9 +81,12 @@ pub fn sync(cx: &mut App) {
     let open = cx.try_global::<IslandUi>().is_some_and(|ui| ui.0.is_some());
     match (running, open) {
         (true, false) => {
+            let built_for: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+            let record = built_for.clone();
             // Read at every opening, so a change in the settings shows the next time.
-            let build: BuildSections = Rc::new(|close, window, cx| {
+            let build: BuildSections = Rc::new(move |close, window, cx| {
                 let running = popover::running_section_ids(cx);
+                *record.borrow_mut() = running.clone();
                 let configured = island_settings(cx).sections;
                 let ids = shown_sections(configured.as_deref(), &running);
                 popover::build_sections(&ids, Presentation::Island, close, window, cx)
@@ -94,6 +97,7 @@ pub fn sync(cx: &mut App) {
             // Reads the mode at each frame, so a change shows at the next redraw.
             let hidden: CaptureHidden =
                 Rc::new(|drawn, cx| capture_hidden(capture::mode(cx), drawn));
+            let before = cx.windows();
             match Island::open(build, open_settings, open_on_hover, hidden, cx) {
                 Ok(island) => {
                     let settings = island_settings(cx);
@@ -116,7 +120,17 @@ pub fn sync(cx: &mut App) {
                     );
                     island.set_panel_builder(Rc::new(widgets::panel), cx);
                     island.set_open_in_window(Rc::new(main_window::show_tool), cx);
-                    let follow = follow_quick(island.clone(), built, cx);
+                    let mut follow = follow_quick(island.clone(), built, cx);
+                    follow.push(follow_features(island.clone(), built_for, cx));
+                    // The island lives while its feature runs, often without any other window,
+                    // so its window keeps a `System` theme in step with macOS.
+                    let opened = cx.windows().into_iter().find(|w| !before.contains(w));
+                    if let Some(appearance) = opened.and_then(|w| {
+                        w.update(cx, |_, window, _| theme::follow_system(window))
+                            .ok()
+                    }) {
+                        follow.push(appearance);
+                    }
                     // Only one of popover and island shows: hover waits while the popover is
                     // open, and an island that opens (click, hotkey) closes the popover.
                     island.set_popover_hooks(
@@ -194,6 +208,22 @@ fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription>
         cx.observe(&homebrew, move |_, cx| on_homebrew(cx)),
         cx.observe(&clipboard, move |_, cx| on_clipboard(cx)),
     ]
+}
+
+/// Rebuilds the island's sections when a feature with a section starts or stops; `built_for` is
+/// the running ids its last build saw. Fires on every command too, which costs a comparison.
+fn follow_features(
+    island: Island,
+    built_for: Rc<RefCell<Vec<&'static str>>>,
+    cx: &mut App,
+) -> Subscription {
+    cx.observe_global::<Features>(move |cx| {
+        let running = popover::running_section_ids(cx);
+        let (stale, missing) = popover::section_changes(&built_for.borrow(), &running);
+        if !stale.is_empty() || !missing.is_empty() {
+            island.reload(cx);
+        }
+    })
 }
 
 /// The island window while the feature runs and it could be opened.

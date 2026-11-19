@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
@@ -28,26 +29,73 @@ impl Global for IpcServer {}
 
 type Reply = std_mpsc::Sender<Result<Value, CommandError>>;
 
+/// Who got to a queued command first: the main thread starting it, or the socket thread
+/// giving up on it after `MAIN_THREAD_TIMEOUT`. Shared by both threads.
+#[derive(Default)]
+struct Ticket(AtomicU8);
+
+const QUEUED: u8 = 0;
+const STARTED: u8 = 1;
+const ABANDONED: u8 = 2;
+
+impl Ticket {
+    /// Main thread, before running the command: false when the client already gave up, so
+    /// the command must be skipped.
+    fn start(&self) -> bool {
+        self.0
+            .compare_exchange(QUEUED, STARTED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Socket thread, on timeout: the error for the client. A command not started yet will
+    /// never run; one already started may still complete.
+    fn abandon(&self) -> CommandError {
+        let state = self
+            .0
+            .compare_exchange(QUEUED, ABANDONED, Ordering::AcqRel, Ordering::Acquire);
+        let message = match state {
+            Ok(_) | Err(ABANDONED) => {
+                "toolcrab did not answer in time, so the command was not run and will not run; \
+                 it is safe to send it again"
+            }
+            Err(_) => {
+                "toolcrab did not finish the command in time; it is still running and may \
+                 complete, so check its result before sending it again"
+            }
+        };
+        CommandError::new(ErrorCode::Unavailable, message)
+    }
+}
+
 /// Starts the socket server. Commands are queued, with their caller, to a main-thread task
 /// that runs them with `settings_commands::dispatch` through `agent_log::dispatch`. Fails with
 /// `toolcrab_ipc::AlreadyRunning` if another instance is listening.
 pub fn start(cx: &mut App) -> anyhow::Result<()> {
     // Features may only be touched on the main thread, so socket threads send each command
     // here together with a channel for the answer.
-    let (sender, mut requests) = mpsc::unbounded::<(Command, Caller, Reply)>();
+    let (sender, mut requests) = mpsc::unbounded::<(Command, Caller, Reply, Arc<Ticket>)>();
     let handler: Handler = Arc::new(move |command, caller| {
         let (reply, answer) = std_mpsc::channel();
+        let ticket = Arc::new(Ticket::default());
         sender
-            .unbounded_send((command, caller, reply))
+            .unbounded_send((command, caller, reply, ticket.clone()))
             .map_err(|_| CommandError::new(ErrorCode::Unavailable, "toolcrab is shutting down"))?;
-        answer.recv_timeout(MAIN_THREAD_TIMEOUT).map_err(|_| {
-            CommandError::new(ErrorCode::Unavailable, "toolcrab did not answer in time")
-        })?
+        match answer.recv_timeout(MAIN_THREAD_TIMEOUT) {
+            Ok(result) => result,
+            // A command that finished right at the deadline still has its answer waiting.
+            Err(_) => {
+                let error = ticket.abandon();
+                answer.try_recv().unwrap_or(Err(error))
+            }
+        }
     });
     let server = Server::start(&socket_path()?, handler)?;
 
     cx.spawn(async move |cx| {
-        while let Some((command, caller, reply)) = requests.next().await {
+        while let Some((command, caller, reply, ticket)) = requests.next().await {
+            if !ticket.start() {
+                continue;
+            }
             if command.name == toolcrab_color::PICK {
                 // The loupe must not sample our own panels.
                 cx.update(crate::color::close_panels);
@@ -68,4 +116,73 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
     })
     .detach();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_abandoned_before_it_starts_is_skipped_and_the_error_says_it_did_not_run() {
+        let ticket = Ticket::default();
+        let error = ticket.abandon();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(
+            error.message.contains("was not run and will not run"),
+            "{}",
+            error.message
+        );
+        assert!(!ticket.start(), "a late main thread must skip it");
+        assert!(!ticket.start(), "and keep skipping it");
+    }
+
+    #[test]
+    fn command_started_before_the_timeout_runs_and_the_error_says_the_result_is_unknown() {
+        let ticket = Ticket::default();
+        assert!(ticket.start());
+        let error = ticket.abandon();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(error.message.contains("may complete"), "{}", error.message);
+        assert!(
+            error.message.contains("check its result"),
+            "{}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("safe to send it again"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn ticket_starts_once() {
+        let ticket = Ticket::default();
+        assert!(ticket.start());
+        assert!(!ticket.start());
+    }
+
+    #[test]
+    fn second_abandon_keeps_saying_not_run() {
+        let ticket = Ticket::default();
+        ticket.abandon();
+        assert!(ticket.abandon().message.contains("will not run"));
+    }
+
+    #[test]
+    fn start_and_abandon_racing_on_threads_agree() {
+        for _ in 0..200 {
+            let ticket = Arc::new(Ticket::default());
+            let other = ticket.clone();
+            let main = std::thread::spawn(move || other.start());
+            let error = ticket.abandon();
+            let started = main.join().unwrap();
+            assert_eq!(
+                started,
+                error.message.contains("may complete"),
+                "{}",
+                error.message
+            );
+        }
+    }
 }

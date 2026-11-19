@@ -132,7 +132,8 @@ most 120 s, until the answer has no `poll` (`crates/toolcrab/src/poll.rs`).
 enabled; a missing id means enabled) and everything else as raw TOML. A feature reads its own
 section with `section::<T>(id)`; the core does not know its keys. `set_key` changes one key and
 keeps the others, also keys this version does not know. Saving goes through
-`write_atomically`, so a reader never sees a half-written file.
+`write_atomically` (temp file, `sync_all`, rename, directory sync), so neither a reader nor a
+power loss sees a half-written or empty file.
 
 **The settings registry** (`src/setting.rs`). Every user-facing setting is declared once as a
 `SettingSpec`: section and key, `Kind` (bool, integer with a range, enum words, text with an
@@ -195,7 +196,9 @@ sequenceDiagram
   command with its caller through a channel to a GPUI task, which calls
   `settings_commands::dispatch`: the `settings.*` commands run there, everything else goes to
   `Registry::dispatch` (and `commands` lists both). If the main thread does not answer within
-  10 s, the error is `unavailable`.
+  10 s, the error is `unavailable`: a command it had not started by then is skipped and never
+  runs late (the message says so); one already started finishes, and the message says its
+  result is unknown, so a client must not resend a command that changes something blindly.
 - **Caller kind.** `caller` is `"cli"` or `"mcp"`; `toolcrab mcp` sends `"mcp"`, and a request
   without the field counts as the CLI, so older clients keep working with protocol version 1
   (an older app ignores the field). It is declared by the client: an agent with a shell can
@@ -306,8 +309,9 @@ flowchart LR
 
 - **Popover** (`crates/toolcrab/src/popover.rs`): a pop-up window under the tray icon with the
   quick strip, a tab strip (when more than one section runs) and a footer with Settings, Quit
-  and "Open in window". Its height is fixed when it opens: the tallest section, at most half the visible
-  screen; longer lists scroll.
+  and "Open in window". It opens on the display under the icon (else the primary one). Its height
+  is fixed when it opens: the tallest section, at most half of that display's visible area;
+  longer lists scroll. A feature that stops or starts while it is open drops or adds its tab.
 - **Island** (`crates/toolcrab_island`, glue in `crates/toolcrab/src/island.rs`): one
   transparent, non-activating panel at the top of the screen that stays open for the whole run.
   The black shape is drawn and animated inside it, and the window lets clicks through except
@@ -379,10 +383,12 @@ UI crate and a lasting activity follows a language change.
 **Attention** (`crates/toolcrab/src/attention.rs`). Things the user should act on, which,
 unlike notices, stay until their cause is gone and lead somewhere. The model is pure: items
 (`source`, `severity` Warning or Error, `text`, `target`: open a tool, open a settings page,
-or ask for Accessibility), set per source, each source replacing its own items. Producers
+or ask for Accessibility, or show a file), set per source, each source replacing its own items. Producers
 are computed when drawn: Homebrew (the update count of top-level packages, unless
-`[homebrew] attention = false`, or an error when the last check failed) and Accessibility
-(missing while pasting or the media keys are on). The popover shows a warning icon with the
+`[homebrew] attention = false`, or an error when the last check failed), Accessibility
+(missing while pasting or the media keys are on) and a `config.toml` that failed to load at start
+(`settings.config_broken`, an error naming the kept copy; choosing it shows the copy in Finder
+and removes the item, a later save does not). The popover shows a warning icon with the
 count in a header row that exists only while there are items (its height is counted when the
 popover opens); the island adds it as an automatic quick-strip item; a click lists the items.
 The main window's sidebar shows the same Homebrew count next to its row. Outdated
@@ -429,8 +435,10 @@ checked against brew's characters).
   `Registry::dispatch` runs there. Tray and hotkey callbacks arrive inside AppKit event
   handling and are forwarded through a channel to a GPUI task.
 - **Service threads.** Each feature that does slow work owns a thread: the Homebrew worker
-  reads the lists on the first show, on Refresh and every `check_every_hours` (the first timed
-  check 30 s after the start), and runs one operation at a time; the clipboard watcher
+  reads the lists on the first show, on Refresh and every `check_every_hours` of wall-clock
+  time, sleep included (the first timed check 30 s after the start), and runs one operation at
+  a time; stopping it kills a running read at once and gives a running operation SIGTERM, then
+  SIGKILL after 3 s; the clipboard watcher
   checks the pasteboard every 800 ms; the audio service has a controller thread that creates
   and removes taps, next to the platform's HAL watcher thread (HAL listeners only send a
   message; the watcher merges bursts and does all HAL reads); the timer has a waiter thread that
@@ -477,9 +485,12 @@ Everything lives under `~/Library/Application Support/toolcrab/`
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
 
-A config file that does not parse is left alone and the app uses the defaults; it is only
-replaced when the user changes a setting. A broken feature section falls back to that
-section's defaults with a one-line message on stderr.
+A config file that fails to load is first copied to `config.toml.broken` (then `.broken.1`,
+`.2`, …; an existing copy is never replaced, the same content is kept once) and the app uses
+the defaults, which the next save writes over it; when no copy can be made, nothing is saved.
+A broken feature section falls back to that section's defaults with a one-line message on
+stderr; `[clipboard]` falls back key by key instead (`Settings::section_by_key`), so one bad
+key does not drop the app rules.
 
 ## 10. Testing
 
@@ -552,7 +563,8 @@ section's defaults with a one-line message on stderr.
   long one into lines of at most 300 pt (the popover is 332 pt wide; the tooltip has a 12 pt
   margin) at spaces and between Chinese / Japanese characters, from estimated glyph widths:
   gpui-component's tooltip has no width limit and its `Button::tooltip` takes only a string.
-  A short trailing key hint such as `(⌘P)` stays with the word before it. After every theme
+  A short trailing key hint such as `(⌘P)` stays with the word before it; a word wider than
+  a line (a path) breaks after `/`, `\`, `-`, `_` or `.`, else at the limit. After every theme
   change `tooltip::apply_theme` sets the toolkit's tooltip surface (`tokens.popover`, which
   menus do not use) to the window background lifted by 0.18 lightness in a dark theme and
   shaded by 0.035 in a light one; the tooltip keeps the theme's border, shadow and text colour.

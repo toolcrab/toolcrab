@@ -470,9 +470,14 @@ mod tests {
         use service::brew::{INSTALLED_ARGS, OUTDATED_ARGS, READ_TIMEOUT, Runner};
         let runner = SystemRunner;
         let brew = runner.locate().expect("brew is installed");
+        let never = std::sync::atomic::AtomicBool::new(false);
         let started = std::time::Instant::now();
-        let old = runner.read(&brew, &OUTDATED_ARGS, READ_TIMEOUT).unwrap();
-        let all = runner.read(&brew, &INSTALLED_ARGS, READ_TIMEOUT).unwrap();
+        let old = runner
+            .read(&brew, &OUTDATED_ARGS, READ_TIMEOUT, &never)
+            .unwrap();
+        let all = runner
+            .read(&brew, &INSTALLED_ARGS, READ_TIMEOUT, &never)
+            .unwrap();
         let took = started.elapsed();
         assert_eq!((old.code, all.code), (Some(0), Some(0)));
         let outdated = service::parse::outdated(&old.stdout).unwrap();

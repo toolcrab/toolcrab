@@ -68,7 +68,13 @@ fn lines(paragraph: &str, limit: f32) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     let mut width = 0.0;
-    for (atom, spaced) in atoms(paragraph) {
+    let atoms = atoms(paragraph).into_iter().flat_map(|(atom, spaced)| {
+        split_wide(&atom, limit)
+            .into_iter()
+            .enumerate()
+            .map(move |(index, piece)| (piece, spaced && index == 0))
+    });
+    for (atom, spaced) in atoms {
         let gap = if spaced && !line.is_empty() {
             em(' ')
         } else {
@@ -87,6 +93,35 @@ fn lines(paragraph: &str, limit: f32) -> Vec<String> {
     }
     lines.push(line);
     lines
+}
+
+/// `atom` cut into pieces no wider than `limit` em: after the last `/`, `\\`, `-`, `_` or `.`
+/// that fits, else at the limit. An atom that fits stays whole.
+fn split_wide(atom: &str, limit: f32) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut rest = atom;
+    while rest.chars().map(em).sum::<f32>() > limit {
+        let mut width = 0.0;
+        let mut fit = 0;
+        let mut after_separator = None;
+        for (at, c) in rest.char_indices() {
+            width += em(c);
+            if width > limit {
+                break;
+            }
+            fit = at + c.len_utf8();
+            if "/\\-_.".contains(c) {
+                after_separator = Some(fit);
+            }
+        }
+        let cut = after_separator
+            .unwrap_or(fit)
+            .max(rest.chars().next().map_or(1, char::len_utf8));
+        pieces.push(rest[..cut].to_string());
+        rest = &rest[cut..];
+    }
+    pieces.push(rest.to_string());
+    pieces
 }
 
 /// The pieces a line may break between, each with whether a space comes before it. Words are
@@ -244,11 +279,54 @@ mod tests {
     }
 
     #[test]
-    fn existing_breaks_stay_and_a_word_wider_than_a_line_gets_its_own_line() {
+    fn existing_breaks_stay_and_double_spaces_collapse() {
         assert_eq!(text("one\ntwo"), "one\ntwo");
-        let path = "/".to_string() + &"verylongfoldername".repeat(4);
-        assert_eq!(text(format!("Open {path}")), format!("Open\n{path}"));
         assert_eq!(text("a  b"), "a b", "double spaces collapse");
+    }
+
+    fn fits(wrapped: &str) -> bool {
+        wrapped
+            .lines()
+            .all(|line| line.chars().map(em).sum::<f32>() <= limit())
+    }
+
+    #[test]
+    fn a_word_wider_than_a_line_breaks_after_a_separator() {
+        let path = "/Library/Application_Support/toolcrab/clipboard/images/2026-11-19_screenshot_of_a_\
+                    very_long_window_title.png";
+        let wrapped = text(format!("Open {path}"));
+        assert!(fits(&wrapped), "{wrapped}");
+        let squeezed =
+            |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
+        assert_eq!(
+            squeezed(&wrapped),
+            squeezed(&format!("Open {path}")),
+            "nothing lost"
+        );
+        assert!(wrapped.lines().count() > 1, "{wrapped}");
+        for line in wrapped.lines().take(wrapped.lines().count() - 1) {
+            let last = line.chars().last().unwrap();
+            assert!(
+                "/\\-_. ".contains(last) || !line.contains('/'),
+                "{line:?} ends at {last}"
+            );
+        }
+        let windows = "C:\\".to_string() + &"Folder\\".repeat(12) + "file.txt";
+        let wrapped = text(&windows);
+        assert!(fits(&wrapped) && wrapped.lines().count() > 1, "{wrapped}");
+        assert!(wrapped.lines().next().unwrap().ends_with('\\'));
+    }
+
+    #[test]
+    fn a_word_without_separators_is_cut_hard_at_the_limit() {
+        let word = "x".repeat(200);
+        let wrapped = text(&word);
+        assert!(fits(&wrapped), "{wrapped}");
+        assert_eq!(wrapped.replace('\n', ""), word);
+        let line: f32 = wrapped.lines().next().unwrap().chars().map(em).sum();
+        assert!(line > limit() - em('x'), "each hard-cut line is filled");
+        let exact: String = "x".repeat((limit() / em('x')) as usize);
+        assert_eq!(text(&exact), exact, "a word that just fits stays whole");
     }
 
     #[test]
@@ -266,9 +344,8 @@ mod tests {
                     language.code
                 );
                 for line in wrapped.lines() {
-                    let single_word = !line.contains(' ') && !line.chars().any(wide);
                     assert!(
-                        single_word || line.chars().map(em).sum::<f32>() <= limit(),
+                        line.chars().map(em).sum::<f32>() <= limit(),
                         "{}: {key}: {line}",
                         language.code
                     );

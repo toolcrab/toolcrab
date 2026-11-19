@@ -409,6 +409,8 @@ attention:
       other: "%{count} copies look like passwords"
   accessibility:
     missing: Accessibility permission is missing (paste and media keys)
+  settings:
+    config_broken: "config.toml could not be read, so the defaults are in use; it was kept as %{file}"
 
 media:
   quick:

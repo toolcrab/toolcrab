@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use toolcrab_core::write_atomically;
+use toolcrab_core::{move_aside, write_atomically};
 
 use super::history::Entry;
 
@@ -66,7 +66,8 @@ impl Store {
     /// entry refers to are deleted.
     ///
     /// On error (unreadable, not JSON, unknown version) the file is renamed to
-    /// `history.json.broken` so a later save cannot overwrite it, images are left alone so
+    /// `history.json.broken` (or `.broken.1`, … when taken, see `move_aside`) so a later save
+    /// cannot overwrite it, images are left alone so
     /// nothing more is lost, and the caller starts with an empty history. If even the rename
     /// fails, `history.json` stays and `has_history_file` tells the caller not to save.
     pub fn load(&self) -> Result<Vec<Entry>> {
@@ -83,9 +84,8 @@ impl Store {
             }
             Err(error) => error.context(format!("broken {}", path.display())),
         };
-        let broken = self.dir.join("history.json.broken");
-        match fs::rename(&path, &broken) {
-            Ok(()) => Err(error.context(format!("moved to {}", broken.display()))),
+        match move_aside(&path) {
+            Ok(broken) => Err(error.context(format!("moved to {}", broken.display()))),
             Err(rename_error) => {
                 Err(error.context(format!("cannot move it aside: {rename_error}")))
             }
@@ -425,16 +425,22 @@ mod tests {
     }
 
     #[test]
-    fn second_broken_file_replaces_the_first_broken_copy() {
+    fn a_later_broken_file_never_replaces_an_earlier_broken_copy() {
         let (_dir, store) = store("store-broken-twice");
-        fs::write(store.history_path(), b"one").unwrap();
-        let _ = store.load();
-        fs::write(store.history_path(), b"two").unwrap();
-        let _ = store.load();
-        assert_eq!(
-            fs::read(store.dir().join("history.json.broken")).unwrap(),
-            b"two"
-        );
+        for (content, copy) in [
+            (b"one", "history.json.broken"),
+            (b"two", "history.json.broken.1"),
+            (b"six", "history.json.broken.2"),
+        ] {
+            fs::write(store.history_path(), content).unwrap();
+            let error = format!("{:#}", store.load().unwrap_err());
+            assert!(error.contains(copy), "{error}");
+        }
+        for (copy, content) in [("", b"one"), (".1", b"two"), (".2", b"six")] {
+            let copy = store.dir().join(format!("history.json.broken{copy}"));
+            assert_eq!(fs::read(copy).unwrap(), content);
+        }
+        assert_eq!(store.load().unwrap(), []);
     }
 
     #[test]

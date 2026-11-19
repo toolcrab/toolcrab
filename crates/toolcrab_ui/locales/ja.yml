@@ -375,6 +375,8 @@ attention:
       other: "パスワードと思われるコピーが%{count}件あります"
   accessibility:
     missing: "アクセシビリティの許可がありません（ペーストとメディアキー）"
+  settings:
+    config_broken: "config.toml を読み込めなかったため、既定の設定を使用しています。ファイルは %{file} として保存されました"
 
 media:
   quick:

@@ -693,8 +693,9 @@ pub(crate) mod tests {
         outputs: Vec<toolcrab_platform::OutputDevice>,
         /// Each `set_default_output` call, in order.
         default_calls: Vec<String>,
-        /// Every `start_tap` call, in order.
+        /// Every `start_tap` call, in order, and when it came.
         started: Vec<Vec<i32>>,
+        started_at: Vec<std::time::Instant>,
         fail_with: Option<TapError>,
         /// Live passive meters: pids → meter.
         meters: Vec<(Vec<i32>, Arc<TapMeter>)>,
@@ -877,6 +878,18 @@ pub(crate) mod tests {
             self.0.lock().unwrap().started.clone()
         }
 
+        /// When each `start_tap` call on `pids` came.
+        fn started_at(&self, pids: &[i32]) -> Vec<std::time::Instant> {
+            let state = self.0.lock().unwrap();
+            state
+                .started
+                .iter()
+                .zip(&state.started_at)
+                .filter(|(started, _)| started.as_slice() == pids)
+                .map(|(_, at)| *at)
+                .collect()
+        }
+
         /// Live taps as (pids, gain, balance), rounded.
         fn tap_balances(&self) -> Vec<(Vec<i32>, f32, f32)> {
             let round = |value: f32| (value * 10_000.0).round() / 10_000.0;
@@ -915,6 +928,7 @@ pub(crate) mod tests {
         ) -> Result<Box<dyn VolumeTap>, TapError> {
             let mut state = self.0.lock().unwrap();
             state.started.push(pids.to_vec());
+            state.started_at.push(std::time::Instant::now());
             if let Some(error) = &state.fail_with {
                 return Err(error.clone());
             }
@@ -2510,21 +2524,18 @@ pub(crate) mod tests {
     fn a_healable_failure_backs_off_between_tries() {
         let mut setup = saved_volumes_failing("au-backoff", TapError::NoOutputDevice);
         started(&mut setup);
-        wait_until("first try", || starts_on(&setup, &[200]) == 1);
-        let first = Instant::now();
-        wait_until_within("second try", Duration::from_secs(3), || {
-            starts_on(&setup, &[200]) == 2
+        // The gaps are measured between the tries themselves, as the fake saw them: the test
+        // notices a try only at its next poll, which under load is late.
+        wait_until_within("three tries", Duration::from_secs(8), || {
+            starts_on(&setup, &[200]) == 3
         });
-        let gap = first.elapsed();
+        let at = setup.source.started_at(&[200]);
+        let gap = at[1] - at[0];
         assert!(
             gap >= Duration::from_millis(900) && gap < Duration::from_millis(1500),
             "{gap:?}"
         );
-        let second = Instant::now();
-        wait_until_within("third try", Duration::from_secs(4), || {
-            starts_on(&setup, &[200]) == 3
-        });
-        let gap = second.elapsed();
+        let gap = at[2] - at[1];
         assert!(
             gap >= Duration::from_millis(1900) && gap < Duration::from_millis(2600),
             "{gap:?}"

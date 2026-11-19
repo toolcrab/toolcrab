@@ -435,6 +435,8 @@ attention:
       other: "%{count} записи похожи на пароли"
   accessibility:
     missing: "Нет разрешения Универсального доступа (вставка и медиаклавиши)"
+  settings:
+    config_broken: "Не удалось прочитать config.toml, поэтому действуют настройки по умолчанию; файл сохранён как %{file}"
 
 media:
   quick:

@@ -137,7 +137,8 @@ pub struct Shared {
     history: Mutex<History>,
     /// The history directory while a service runs.
     dir: Mutex<Option<PathBuf>>,
-    /// False when a broken `history.json` could not be moved aside: saving would overwrite it.
+    /// False until the saved history has loaded (saving the empty one would overwrite it), and
+    /// when a broken `history.json` could not be moved aside.
     save_enabled: AtomicBool,
     on_change: Mutex<Option<OnChange>>,
     /// The pasteboard change count right after Toolcrab's own last write (see `own_write`).
@@ -525,7 +526,7 @@ impl ClipboardService {
     /// Starts watching `pasteboard`, keeping the history in `dir` and publishing it in
     /// `shared`. Checks for a new copy every `poll_interval`. What is on the pasteboard right
     /// now is not recorded. The saved history is loaded on the service thread, so `entries`
-    /// can be empty briefly.
+    /// can be empty briefly; nothing is saved until it has loaded.
     pub fn start(
         pasteboard: Box<dyn Pasteboard>,
         dir: PathBuf,
@@ -536,7 +537,7 @@ impl ClipboardService {
         let start_count = pasteboard.change_count();
         let store = Store::new(dir.clone());
         *lock(&shared.dir) = Some(dir);
-        shared.save_enabled.store(true, Ordering::SeqCst);
+        shared.save_enabled.store(false, Ordering::SeqCst);
         let worker = Worker {
             pasteboard,
             store: store.clone(),
@@ -603,7 +604,7 @@ impl ClipboardService {
 
     /// Removes unpinned entries, or all when `all`, and saves. Returns how many went.
     pub fn clear(&self, all: bool) -> Result<usize> {
-        let removed = self.change(|history| Some(history.clear(all)))?;
+        let removed = self.change(|history| Some(history.clear(all)).filter(|(n, _)| *n > 0))?;
         Ok(removed.unwrap_or(0))
     }
 
@@ -665,13 +666,21 @@ struct Worker {
 
 impl Worker {
     fn run(self, start_count: i64, poll_interval: Duration, stopped: mpsc::Receiver<()>) {
-        match self.store.load() {
-            Ok(entries) => *lock(&self.shared.history) = History::from_entries(entries),
-            Err(error) => {
-                eprintln!("toolcrab: clipboard history starts empty: {error:#}");
-                let can_save = !self.store.has_history_file();
-                self.shared.save_enabled.store(can_save, Ordering::SeqCst);
-            }
+        let loaded = self.store.load();
+        {
+            // Under the history lock, so no change sees the loaded history unsaveable.
+            let mut history = lock(&self.shared.history);
+            let can_save = match loaded {
+                Ok(entries) => {
+                    *history = History::from_entries(entries);
+                    true
+                }
+                Err(error) => {
+                    eprintln!("toolcrab: clipboard history starts empty: {error:#}");
+                    !self.store.has_history_file()
+                }
+            };
+            self.shared.save_enabled.store(can_save, Ordering::SeqCst);
         }
         self.shared.notify();
         self.sweep();
@@ -691,7 +700,7 @@ impl Worker {
             }
             last_count = count;
             let own = self.shared.is_own_write(count);
-            match self.record(own) {
+            match self.record(own, count) {
                 Ok(Some((kind, new_secret))) => {
                     self.shared.notify();
                     let signal = self.shared.secret_settings().signal;
@@ -719,13 +728,19 @@ impl Worker {
     /// looks like a password is marked, or held back by a `Passwords` rule. The kind of the
     /// stored copy when the history changed, and whether it is a new likely password (not a
     /// copy again of one already marked, nor Toolcrab's own write). `own`: Toolcrab wrote it
-    /// (choosing an entry), so an existing entry keeps its formatting.
-    fn record(&self, own: bool) -> Result<Option<(EntryKind, bool)>> {
+    /// (choosing an entry), so an existing entry keeps its formatting. `count` is the change
+    /// count `own` was decided for: when the pasteboard changed again meanwhile, the content
+    /// read belongs to that newer copy, which the next poll records, so nothing is recorded.
+    fn record(&self, own: bool, count: i64) -> Result<Option<(EntryKind, bool)>> {
+        let read = self.pasteboard.read()?;
+        if self.pasteboard.change_count() != count {
+            return Ok(None);
+        }
         let PasteboardRead::Content {
             content,
             source_app,
             rich,
-        } = self.pasteboard.read()?
+        } = read
         else {
             return Ok(None);
         };
@@ -1022,6 +1037,44 @@ mod tests {
         }
         let entries = wait_for(&service, |e| !e.is_empty());
         assert_eq!(texts(&entries), ["after restart"]);
+    }
+
+    #[test]
+    fn a_change_before_the_load_never_overwrites_the_saved_history() {
+        // Big pinned texts make the load slow enough that the changes land before it.
+        let big = "x".repeat(4 << 20);
+        let saved: Vec<Entry> = (0..4)
+            .map(|i| Entry {
+                pinned: true,
+                ..history::tests::text(&format!("p{i}"), &format!("{i}{big}"))
+            })
+            .collect();
+        for round in 0..3 {
+            let dir = test_dir(&format!("svc-clear-before-load-{round}"));
+            Store::new(dir.to_path_buf()).save(&saved).unwrap();
+            let pasteboard = FakePasteboard::new();
+            let service = start(&pasteboard, &dir);
+            assert_eq!(service.clear(false).unwrap(), 0, "pinned entries stay");
+            let entries = wait_for(&service, |e| e.len() == saved.len());
+            assert_eq!(entries.len(), saved.len(), "round {round}");
+            drop(service);
+            assert_eq!(Store::new(dir.to_path_buf()).load().unwrap().len(), 4);
+        }
+    }
+
+    #[test]
+    fn clearing_nothing_writes_nothing() {
+        let dir = test_dir("svc-clear-nothing");
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        settle();
+        assert_eq!(service.clear(false).unwrap(), 0);
+        assert_eq!(service.clear(true).unwrap(), 0);
+        assert!(!dir.join("history.json").exists());
+        pasteboard.copy_text("one");
+        wait_for(&service, |e| e.len() == 1);
+        assert_eq!(service.clear(true).unwrap(), 1);
+        assert_eq!(saved_texts(&dir), Vec::<String>::new());
     }
 
     #[test]
@@ -1918,6 +1971,11 @@ mod tests {
         }));
         let service = start_with(&FakePasteboard::new(), &dir, &shared);
         wait_for(&service, |e| e.len() == 2);
+        // The load notifies after the entries are in; then give the polls time to add any.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while changes.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            thread::sleep(POLL);
+        }
         settle();
         let loaded = changes.load(Ordering::SeqCst);
         assert_eq!(loaded, 1, "only the load, no notice from the polls");
@@ -1943,6 +2001,104 @@ mod tests {
             loaded + 1,
             "no Likely entry: no wake-up"
         );
+    }
+
+    /// A pasteboard on which a user copy lands while the watcher reads it: `during_read` runs
+    /// once, inside the next `read`, before the content is taken.
+    struct CopiedDuringRead {
+        pasteboard: FakePasteboard,
+        during_read: Arc<Mutex<Option<PasteboardRead>>>,
+    }
+
+    impl Pasteboard for CopiedDuringRead {
+        fn change_count(&self) -> i64 {
+            self.pasteboard.change_count()
+        }
+
+        fn read(&self) -> anyhow::Result<PasteboardRead> {
+            if let Some(copy) = lock(&self.during_read).take() {
+                self.pasteboard.copy(copy);
+            }
+            self.pasteboard.read()
+        }
+
+        fn write(&self, content: &PasteboardContent, rich: &RichText) -> anyhow::Result<()> {
+            self.pasteboard.write(content, rich)
+        }
+    }
+
+    #[test]
+    fn a_user_copy_right_after_an_own_write_is_recorded_once_as_the_users() {
+        let dir = test_dir("svc-own-then-user");
+        let pasteboard = FakePasteboard::new();
+        let during_read = Arc::new(Mutex::new(None));
+        let (shared, notices) = noticed(SecretSettings::default());
+        let service = ClipboardService::start(
+            Box::new(CopiedDuringRead {
+                pasteboard: pasteboard.clone(),
+                during_read: during_read.clone(),
+            }),
+            dir.to_path_buf(),
+            POLL,
+            shared.clone(),
+        );
+        settle();
+        *lock(&during_read) = Some(with_rtf("the user's words", "com.example.Notes"));
+        shared.own_write(&pasteboard, || {
+            pasteboard
+                .write(&PasteboardContent::Text("own".into()), &RichText::default())
+                .unwrap()
+        });
+        wait_for(&service, |entries| {
+            entries
+                .first()
+                .is_some_and(|e| e.source_app.is_some() && e.rich.is_some())
+        });
+        settle();
+        let entries = service.entries();
+        assert_eq!(texts(&entries), ["the user's words"], "recorded once");
+        assert_eq!(entries[0].source_app.as_deref(), Some("com.example.Notes"));
+        assert!(entries[0].rich.is_some(), "its formatting is kept");
+        assert_eq!(
+            texts_of(&notices),
+            ["Copied"],
+            "one notice, for the user's copy"
+        );
+    }
+
+    #[test]
+    fn a_copy_from_a_never_app_right_after_an_own_write_is_not_saved() {
+        let dir = test_dir("svc-own-then-never");
+        let pasteboard = FakePasteboard::new();
+        let during_read = Arc::new(Mutex::new(None));
+        let (shared, notices) = noticed(SecretSettings::default());
+        shared.set_app_rules(never("com.example.Vault"));
+        let service = ClipboardService::start(
+            Box::new(CopiedDuringRead {
+                pasteboard: pasteboard.clone(),
+                during_read: during_read.clone(),
+            }),
+            dir.to_path_buf(),
+            POLL,
+            shared.clone(),
+        );
+        settle();
+        *lock(&during_read) = Some(text_from("vault secret words", "com.example.Vault"));
+        shared.own_write(&pasteboard, || {
+            pasteboard
+                .write(&PasteboardContent::Text("own".into()), &RichText::default())
+                .unwrap()
+        });
+        settle();
+        settle();
+        assert_eq!(
+            texts(&service.entries()),
+            Vec::<String>::new(),
+            "nothing kept"
+        );
+        let saved = fs::read_to_string(dir.join("history.json")).unwrap_or_default();
+        assert!(!saved.contains("vault"), "{saved}");
+        assert_eq!(texts_of(&notices), Vec::<String>::new());
     }
 
     /// A shared state whose notices land in the returned receiver.
@@ -2265,9 +2421,10 @@ mod tests {
         let first = wait_held(&shared).unwrap();
         pasteboard.copy(with_rtf("Xk9#mP2$vL5@nQ8&", "com.b"));
         let deadline = Instant::now() + Duration::from_secs(2);
-        while shared
+        // The hold may be empty for a moment while the second copy replaces the first.
+        while !shared
             .held_password()
-            .is_some_and(|held| held.id == first.id)
+            .is_some_and(|held| held.id != first.id)
             && Instant::now() < deadline
         {
             thread::sleep(POLL);

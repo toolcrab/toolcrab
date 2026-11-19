@@ -395,6 +395,8 @@ attention:
       other: "%{count} Kopien sehen wie Passwörter aus"
   accessibility:
     missing: "Berechtigung für Bedienungshilfen fehlt (Einsetzen und Medientasten)"
+  settings:
+    config_broken: "config.toml konnte nicht gelesen werden, daher gelten die Standardeinstellungen; die Datei wurde als %{file} aufbewahrt"
 
 media:
   quick:

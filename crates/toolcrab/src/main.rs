@@ -308,7 +308,7 @@ fn start_features(cx: &mut App) {
     }
     let settings = settings::get(cx);
     let notch = island::has_notch();
-    for error in registry.sync(&|id| island::feature_enabled(settings, id, notch)) {
+    for (_, error) in registry.sync(&|id| island::feature_enabled(settings, id, notch)) {
         eprintln!("toolcrab: {error:#}");
     }
     cx.set_global(Features(registry));
@@ -332,8 +332,9 @@ fn dispatch(command: Command, cx: &mut App) -> bool {
 }
 
 /// Turns a feature on or off (the Modules page, `settings.set features.<id>`): saves
-/// `[features]`, re-syncs the registry and redraws. A feature that fails to start is saved as
-/// off, and the error says why.
+/// `[features]`, re-syncs the registry and redraws. When `id` fails to start it is saved as
+/// off and the error says why; other features the sync retried and that failed again are only
+/// logged.
 fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), String> {
     settings::update(cx, |settings| {
         settings.features.insert(id.to_string(), enabled);
@@ -344,7 +345,15 @@ fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), Stri
         .global_mut::<Features>()
         .0
         .sync(&|feature| island::feature_enabled(&settings, feature, notch));
-    let result = match errors.into_iter().next() {
+    let mut own = None;
+    for (feature, error) in errors {
+        if feature == id {
+            own = Some(error);
+        } else {
+            eprintln!("toolcrab: {error:#}");
+        }
+    }
+    let result = match own {
         Some(error) => {
             settings::update(cx, |settings| {
                 settings.features.insert(id.to_string(), false);
@@ -602,17 +611,22 @@ fn apply_sort_mode(cx: &mut App) {
 
 /// The `[clipboard]` section, or its defaults (with a message) when it is broken.
 fn clipboard_settings(cx: &App) -> ClipboardSettings {
-    settings::get(cx)
-        .section::<ClipboardSettings>("clipboard")
-        .unwrap_or_else(|error| {
-            // TOML errors span several lines; keep the message on one.
-            let message = format!("{error:#}")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            eprintln!("toolcrab: {message}; using clipboard defaults");
-            ClipboardSettings::default()
-        })
+    clipboard_settings_of(settings::get(cx))
+}
+
+/// `[clipboard]` with each key that does not fit at its default, so one bad key never drops
+/// the app rules; each bad key is one line on stderr.
+fn clipboard_settings_of(settings: &toolcrab_core::Settings) -> ClipboardSettings {
+    let (section, errors) = settings.section_by_key::<ClipboardSettings>("clipboard");
+    for error in errors {
+        // TOML errors span several lines; keep the message on one.
+        let message = format!("{error:#}")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        eprintln!("toolcrab: {message}; using its default");
+    }
+    section
 }
 
 /// Registers `[island] hotkey` (none by default), like the clipboard hotkey.
@@ -671,6 +685,56 @@ fn register_clipboard_hotkey(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn clipboard_of(text: &str) -> ClipboardSettings {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = toolcrab_core::testing::TempDir::new(&format!("clipboard-section-{number}"));
+        std::fs::write(dir.join("config.toml"), text).unwrap();
+        clipboard_settings_of(&toolcrab_core::Settings::load(&dir.join("config.toml")).unwrap())
+    }
+
+    #[test]
+    fn a_wrong_clipboard_key_takes_its_default_alone_and_keeps_the_app_rules() {
+        let rules = "[clipboard.apps]\n\"com.1password.1password\" = \"never\"\n\"com.b\" = \"passwords\"\n";
+        for bad in [
+            "privacy = \"on\"",
+            "hotkey = 5",
+            "paste_on_select = \"yes\"",
+            "password_signal = []",
+            "passwords = false",
+        ] {
+            let read = clipboard_of(&format!("[clipboard]\nhistory_size = 7\n{bad}\n{rules}"));
+            assert_eq!(read.apps.len(), 2, "{bad}");
+            assert_eq!(read.apps["com.1password.1password"], "never", "{bad}");
+            assert_eq!(read.app_rules().len(), 2, "{bad}");
+        }
+        let read = clipboard_of(&format!(
+            "[clipboard]\nprivacy = \"on\"\nhotkey = \"cmd+k\"\npaste_on_select = false\n{rules}"
+        ));
+        let defaults = ClipboardSettings::default();
+        assert_eq!(
+            read.privacy, defaults.privacy,
+            "the bad key alone is the default"
+        );
+        assert_eq!(read.hotkey, "cmd+k");
+        assert!(!read.paste_on_select);
+    }
+
+    #[test]
+    fn several_wrong_clipboard_keys_and_a_wrong_rules_table_fall_back_one_by_one() {
+        let read = clipboard_of(
+            "[clipboard]\nprivacy = 1\nhotkey = 2\npassword_signal = false\napps = \"never\"\n",
+        );
+        let defaults = ClipboardSettings::default();
+        assert_eq!(read.privacy, defaults.privacy);
+        assert_eq!(read.hotkey, defaults.hotkey);
+        assert!(read.apps.is_empty(), "the rules themselves are the bad key");
+        assert!(!read.password_signal, "a good key next to bad ones is kept");
+        assert!(clipboard_of("[clipboard]\nprivacy = true\n").privacy);
+        assert_eq!(clipboard_of(""), defaults, "no section");
+        assert_eq!(clipboard_of("clipboard = 3\n"), defaults, "not a table");
+    }
 
     #[test]
     fn tray_menu_has_settings_separator_quit() {

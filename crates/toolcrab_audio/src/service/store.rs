@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use toolcrab_core::write_atomically;
+use toolcrab_core::{move_aside, write_atomically};
 
 use super::volume::{Route, Setting};
 
@@ -45,7 +45,7 @@ impl VolumeStore {
     }
 
     /// The stored settings. A missing file gives none. A broken file (unreadable, not JSON,
-    /// unknown version) is renamed to `volumes.json.broken` and reported; the caller starts
+    /// unknown version) is renamed to `volumes.json.broken` (`.broken.1`, … when taken) and reported; the caller starts
     /// empty.
     /// The stored volumes (see `load_all`).
     pub fn load(&self) -> Result<BTreeMap<String, Setting>> {
@@ -53,7 +53,7 @@ impl VolumeStore {
     }
 
     /// The stored volumes and output choices. A missing file gives none. A broken file
-    /// (unreadable, not JSON, unknown version) is renamed to `volumes.json.broken` and
+    /// (unreadable, not JSON, unknown version) is renamed to `volumes.json.broken` (`.broken.1`, … when taken) and
     /// reported; the caller starts empty.
     pub fn load_all(&self) -> Result<Saved> {
         let path = self.path();
@@ -68,9 +68,8 @@ impl VolumeStore {
             Ok(settings) => return Ok(settings),
             Err(error) => error.context(format!("broken {}", path.display())),
         };
-        let broken = self.dir.join("volumes.json.broken");
-        match fs::rename(&path, &broken) {
-            Ok(()) => Err(error.context(format!("moved to {}", broken.display()))),
+        match move_aside(&path) {
+            Ok(broken) => Err(error.context(format!("moved to {}", broken.display()))),
             Err(rename_error) => {
                 Err(error.context(format!("cannot move it aside: {rename_error}")))
             }
@@ -332,5 +331,18 @@ mod tests {
             "{error:#}"
         );
         assert!(store.dir().join("volumes.json.broken").is_dir());
+    }
+
+    #[test]
+    fn a_later_broken_file_never_replaces_an_earlier_broken_copy() {
+        let dir = TempDir::new("vol-broken-twice");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        for content in [b"one", b"two"] {
+            fs::write(store.path(), content).unwrap();
+            store.load().unwrap_err();
+        }
+        let copy = |name: &str| fs::read(store.dir().join(name)).unwrap();
+        assert_eq!(copy("volumes.json.broken"), b"one");
+        assert_eq!(copy("volumes.json.broken.1"), b"two");
     }
 }

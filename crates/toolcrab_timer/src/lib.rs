@@ -173,7 +173,7 @@ fn id_spec(name: &str, description: &str, effect: Effect) -> CommandSpec {
         description: description.into(),
         params: json!({
             "type": "object",
-            "properties": { "id": { "type": "integer", "minimum": 1, "description": "The timer's number (see timer.list)." } },
+            "properties": { "id": { "type": "integer", "minimum": 1, "maximum": u32::MAX, "description": "The timer's number (see timer.list)." } },
             "required": ["id"],
             "x-positional": ["id"],
         }),
@@ -211,7 +211,7 @@ fn specs() -> Vec<CommandSpec> {
             params: json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "integer", "minimum": 1, "description": "The timer's number." },
+                    "id": { "type": "integer", "minimum": 1, "maximum": u32::MAX, "description": "The timer's number." },
                     "duration": { "type": "string", "description": "How much, such as 5m or -30s." },
                 },
                 "required": ["id", "duration"],
@@ -294,7 +294,13 @@ impl Feature for TimerFeature {
         }
         let args = &command.args;
         let shared = &self.shared;
-        let id = args["id"].as_u64().unwrap_or_default() as u32;
+        let id = match args.get("id") {
+            None => 0,
+            Some(id) => id
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .ok_or_else(|| anyhow!("`id` must be 1 to {}", u32::MAX))?,
+        };
         let changed = |result: Result<(), String>| -> Result<Value> {
             result.map_err(|error| anyhow!(error))?;
             let now = shared.now();
@@ -411,6 +417,43 @@ mod tests {
             "unknown now"
         );
         assert!(rig.notices.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn timer_ids_out_of_u32_range_are_refused_and_never_wrap_to_another_timer() {
+        use toolcrab_core::ErrorCode;
+        let dir = TempDir::new("timer-id-range");
+        let (mut registry, _rig) = registry(&dir);
+        run(&mut registry, START, json!({ "duration": "25" })).unwrap();
+        // 2^32 + 1 wrapped to 1 before.
+        for name in [PAUSE, RESUME, RESTART, CANCEL, DISMISS] {
+            for id in [json!(4_294_967_297_u64), json!(4_294_967_296_u64)] {
+                let error = run(&mut registry, name, json!({ "id": id })).unwrap_err();
+                assert_eq!(error.code, ErrorCode::InvalidArgs, "{name} {id}");
+                assert!(error.message.contains("4294967295"), "{}", error.message);
+            }
+        }
+        let error = run(
+            &mut registry,
+            ADD,
+            json!({ "id": 4_294_967_297_u64, "duration": "1m" }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgs);
+        for id in [json!(u64::MAX), json!(0), json!(-1), json!(i64::MIN)] {
+            let error = run(&mut registry, CANCEL, json!({ "id": id })).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgs, "{id}");
+        }
+        // The largest valid id passes the checks and is just unknown.
+        let error = run(&mut registry, CANCEL, json!({ "id": 4_294_967_295_u64 })).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Failed, "{}", error.message);
+        let list = run(&mut registry, LIST, json!({})).unwrap();
+        assert_eq!(list["timers"][0]["id"], 1, "timer 1 is untouched");
+        assert_eq!(list["timers"][0]["state"], "running");
+        assert_eq!(
+            run(&mut registry, CANCEL, json!({ "id": 1 })).unwrap(),
+            json!({ "id": 1, "removed": true })
+        );
     }
 
     #[test]

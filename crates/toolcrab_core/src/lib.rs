@@ -1,7 +1,7 @@
 //! Core building blocks shared by all features: the `Feature` trait, the `Registry` that
 //! starts, stops and dispatches commands to features, the app `Settings` and the `setting`
-//! registry that describes them, a safe file write and the `notice` channel from features to
-//! the closed island.
+//! registry that describes them, a safe file write, a kept or moved-aside copy of a broken file and the
+//! `notice` channel from features to the closed island.
 //! Knows nothing about UI or the OS.
 
 pub mod choice;
@@ -14,7 +14,7 @@ mod settings;
 pub mod testing;
 
 pub use commands::{Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, validate_args};
-pub use files::write_atomically;
+pub use files::{keep_copy, move_aside, write_atomically};
 pub use settings::{Settings, ThemeMode};
 
 use anyhow::Result;
@@ -91,9 +91,10 @@ impl Registry {
     /// Starts every enabled feature that is not running and stops every running feature that is
     /// disabled. Calling it again with the same `enabled` changes nothing.
     ///
-    /// Returns the errors of features that failed to start; those stay stopped, the others are
-    /// still synced.
-    pub fn sync(&mut self, enabled: &dyn Fn(&str) -> bool) -> Vec<anyhow::Error> {
+    /// Returns `(feature id, error)` for each feature that failed to start, in registration
+    /// order; those stay stopped, the others are still synced. A feature enabled earlier that
+    /// failed is retried, so the list can name features other than the one just changed.
+    pub fn sync(&mut self, enabled: &dyn Fn(&str) -> bool) -> Vec<(&'static str, anyhow::Error)> {
         let mut errors = Vec::new();
         for entry in &mut self.entries {
             let id = entry.feature.id();
@@ -102,7 +103,7 @@ impl Registry {
                 match entry.feature.start() {
                     Ok(()) => entry.running = true,
                     Err(error) => {
-                        errors.push(error.context(format!("feature `{id}` failed to start")))
+                        errors.push((id, error.context(format!("feature `{id}` failed to start"))))
                     }
                 }
             } else if !want && entry.running {
@@ -378,9 +379,51 @@ mod tests {
         flags[0].set(true);
         let errors = registry.sync(&|_| true);
         assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].to_string(), "feature `bad` failed to start");
-        assert_eq!(errors[0].root_cause().to_string(), "boom");
+        assert_eq!(errors[0].0, "bad");
+        assert_eq!(errors[0].1.to_string(), "feature `bad` failed to start");
+        assert_eq!(errors[0].1.root_cause().to_string(), "boom");
         assert_eq!(*log.borrow(), ["bad:start", "good:start"]);
+    }
+
+    #[test]
+    fn enabling_one_feature_reports_only_the_retried_failing_one_under_its_own_id() {
+        let (mut registry, _, flags) = registry(&["audio", "timer", "color"]);
+        flags[0].set(true);
+        // Launch: audio fails and stays enabled but stopped; timer is off.
+        let errors = registry.sync(&|id| id != "timer");
+        assert_eq!(
+            errors.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            ["audio"]
+        );
+        // The user turns timer on: audio is retried and fails again, timer runs.
+        let errors = registry.sync(&|_| true);
+        assert_eq!(
+            errors.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            ["audio"]
+        );
+        assert!(!errors.iter().any(|(id, _)| *id == "timer"));
+        assert!(registry.is_running("timer"));
+        assert!(registry.is_running("color"));
+        assert!(!registry.is_running("audio"));
+        // Turning timer off again also reports audio only, and stops timer.
+        let errors = registry.sync(&|id| id != "timer");
+        assert_eq!(
+            errors.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            ["audio"]
+        );
+        assert!(!registry.is_running("timer"));
+    }
+
+    #[test]
+    fn several_failing_features_each_get_their_own_id_in_registration_order() {
+        let (mut registry, _, flags) = registry(&["a", "b", "c"]);
+        flags[0].set(true);
+        flags[2].set(true);
+        let errors = registry.sync(&|_| true);
+        let ids: Vec<_> = errors.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, ["a", "c"]);
+        assert_eq!(errors[1].1.to_string(), "feature `c` failed to start");
+        assert!(registry.is_running("b"));
     }
 
     #[test]

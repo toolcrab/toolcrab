@@ -102,10 +102,10 @@ pub fn agent_error(code: &str, message: &str) -> String {
             "{message}. The running Toolcrab app does not have this tool; it may be an older \
              version. Ask the user to update or restart Toolcrab."
         ),
-        "unavailable" => format!(
-            "{message}. Toolcrab is busy; wait a moment and try again. If it keeps happening, \
-             ask the user to check the Toolcrab app."
-        ),
+        // The message says whether the command ran, so a retry could do it twice.
+        "unavailable" => {
+            format!("{message}. If it keeps happening, ask the user to check the Toolcrab app.")
+        }
         _ => format!("{message}."),
     }
 }
@@ -1522,11 +1522,23 @@ mod tests {
                 "{text}"
             );
         }
-        let text = agent_error("unavailable", "the app did not answer in time.");
-        assert!(
-            text.starts_with("the app did not answer in time. Toolcrab is busy"),
-            "{text}"
-        );
+        // The app's timeout messages say whether the command ran; the suffix must not
+        // contradict "it may still complete" with a blind "try again".
+        for message in [
+            "toolcrab did not finish the command in time; it is still running and may complete, \
+             so check its result before sending it again",
+            "toolcrab did not answer in time, so the command was not run and will not run; \
+             it is safe to send it again",
+            "toolcrab is shutting down",
+        ] {
+            let text = agent_error("unavailable", message);
+            assert!(text.starts_with(&format!("{message}. ")), "{text}");
+            assert!(!text.contains("try again"), "{text}");
+            assert!(
+                text.contains("ask the user to check the Toolcrab app"),
+                "{text}"
+            );
+        }
         assert_eq!(
             agent_error("failed", "no entry 6: the history has 5 entries"),
             "no entry 6: the history has 5 entries."

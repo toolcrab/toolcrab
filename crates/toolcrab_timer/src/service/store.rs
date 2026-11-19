@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use toolcrab_core::write_atomically;
+use toolcrab_core::{move_aside, write_atomically};
 
 use super::timers::Timers;
 
@@ -33,7 +33,7 @@ impl Store {
     }
 
     /// The saved timers. A missing file gives none. A broken file (unreadable, not JSON,
-    /// another version) is renamed to `timers.json.broken`, and the error says so; the caller
+    /// another version) is renamed to `timers.json.broken` (`.broken.1`, … when taken), and the error says so; the caller
     /// starts empty.
     pub fn load(&self) -> Result<Timers> {
         let path = self.path();
@@ -48,9 +48,8 @@ impl Store {
             Ok(timers) => return Ok(timers),
             Err(error) => error.context(format!("broken {}", path.display())),
         };
-        let broken = self.dir.join("timers.json.broken");
-        match fs::rename(&path, &broken) {
-            Ok(()) => Err(error.context(format!("moved to {}", broken.display()))),
+        match move_aside(&path) {
+            Ok(broken) => Err(error.context(format!("moved to {}", broken.display()))),
             Err(rename_error) => {
                 Err(error.context(format!("cannot move it aside: {rename_error}")))
             }
@@ -125,5 +124,18 @@ mod tests {
             );
             assert_eq!(store.load().unwrap(), Timers::default());
         }
+    }
+
+    #[test]
+    fn a_later_broken_file_never_replaces_an_earlier_broken_copy() {
+        let dir = TempDir::new("timer-broken-twice");
+        let store = Store::new(dir.path().to_path_buf());
+        for content in [b"one", b"two"] {
+            std::fs::write(store.path(), content).unwrap();
+            store.load().unwrap_err();
+        }
+        let copy = |name: &str| std::fs::read(dir.path().join(name)).unwrap();
+        assert_eq!(copy("timers.json.broken"), b"one");
+        assert_eq!(copy("timers.json.broken.1"), b"two");
     }
 }

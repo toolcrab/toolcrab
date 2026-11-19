@@ -816,7 +816,11 @@ mod tests {
         run(&mut registry, commands::DELETE, json!({ "entry": "1" })).unwrap();
         assert!(rich_files(&dir).is_empty());
         rich_copy(&pasteboard, "again", Some(b"{\\rtf1 x}"), None);
-        wait_list(&mut registry, |items| items.len() == 1);
+        // Wait for this copy itself: the own write of the `copy` above may still be recorded
+        // first (it is a copy on the pasteboard too), and its entry is not this one.
+        wait_list(&mut registry, |items| {
+            items.iter().any(|item| item["preview"] == "again")
+        });
         run(&mut registry, commands::CLEAR, json!({ "all": true })).unwrap();
         assert!(rich_files(&dir).is_empty(), "clear removes them too");
     }
@@ -1171,16 +1175,50 @@ mod tests {
     }
 
     #[test]
+    fn a_change_listener_runs_after_the_copy_is_in_the_history() {
+        // Listening before the start makes the load's notification part of what is seen.
+        let (mut registry, pasteboard, _dir, handle) = setup("feat-notify-order", false);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (reader, record) = (handle.clone(), seen.clone());
+        handle.on_change(move || {
+            let count = reader.entries().len();
+            if let Ok(mut seen) = record.lock() {
+                seen.push(count);
+            }
+        });
+        assert!(registry.sync(&|_| true).is_empty());
+        copy_all(&mut registry, &pasteboard, &[text("a")]);
+        let seen_now = || seen.lock().map(|seen| seen.clone()).unwrap_or_default();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while seen_now().last() != Some(&1) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            seen_now(),
+            [0, 1],
+            "the load (empty), then the copy (listed)"
+        );
+    }
+
+    #[test]
     fn handle_reports_changes_and_is_empty_while_stopped() {
-        let (mut registry, pasteboard, _dir, handle) = setup("feat-handle", true);
+        // Listening before the start, so every notification of this service is counted.
+        let (mut registry, pasteboard, _dir, handle) = setup("feat-handle", false);
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = changes.clone();
         handle.on_change(move || {
             counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         });
+        assert!(registry.sync(&|_| true).is_empty());
         copy_all(&mut registry, &pasteboard, &[text("a")]);
+        // The watcher notifies after the copy is in the history, so the entry can be listed
+        // before its notification has run: wait for it (one for the load, one for the copy).
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while changes.load(std::sync::atomic::Ordering::SeqCst) < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
         let after_copy = changes.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(after_copy >= 1, "copy notified");
+        assert_eq!(after_copy, 2, "the load and the copy notified, once each");
         assert_eq!(handle.entries().len(), 1);
 
         run(&mut registry, commands::PIN, json!({ "entry": "1" })).unwrap();

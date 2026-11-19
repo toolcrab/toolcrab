@@ -25,7 +25,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::{primary_height, to_top_left};
 use crate::{
-    ModifierKey, NotchSize, PointerEvent, PointerWatch, ScreenRect, ScreenWatch, TopOfScreen,
+    Display, ModifierKey, NotchSize, PointerEvent, PointerWatch, ScreenRect, ScreenWatch,
+    TopOfScreen,
 };
 
 /// The primary screen (the one with the menu bar): its frame, menu bar height and notch.
@@ -50,6 +51,20 @@ pub(crate) fn top_of_screen() -> Option<TopOfScreen> {
         menu_bar_height: menu_bar_height.max(0.0),
         notch: notch.filter(|notch| notch.width > 0.0),
     })
+}
+
+pub(crate) fn displays() -> Vec<Display> {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Vec::new();
+    };
+    let primary = primary_height(mtm);
+    NSScreen::screens(mtm)
+        .iter()
+        .map(|screen| Display {
+            frame: to_top_left(screen.frame(), primary),
+            visible: to_top_left(screen.visibleFrame(), primary),
+        })
+        .collect()
 }
 
 pub(crate) fn reduce_motion() -> bool {

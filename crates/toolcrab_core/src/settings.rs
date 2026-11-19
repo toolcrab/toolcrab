@@ -82,6 +82,40 @@ impl Settings {
         }
     }
 
+    /// Like `section`, but a key that does not fit `T` takes its default alone, so one bad key
+    /// does not drop the section's other keys. Gives one error per bad key (or one for a
+    /// section that is not a table).
+    pub fn section_by_key<T: DeserializeOwned + Default>(
+        &self,
+        id: &str,
+    ) -> (T, Vec<anyhow::Error>) {
+        let error = match self.section(id) {
+            Ok(value) => return (value, Vec::new()),
+            Err(error) => error,
+        };
+        let Some(toml::Value::Table(table)) = self.other.get(id) else {
+            return (T::default(), vec![error]);
+        };
+        let mut errors = Vec::new();
+        let mut good = toml::Table::new();
+        for (key, value) in table {
+            let alone = toml::Table::from_iter([(key.clone(), value.clone())]);
+            match toml::Value::Table(alone).try_into::<T>() {
+                Ok(_) => {
+                    good.insert(key.clone(), value.clone());
+                }
+                Err(cause) => errors.push(anyhow::Error::new(cause).context(format!(
+                    "invalid `{key}` in the [{id}] section of the config"
+                ))),
+            }
+        }
+        match toml::Value::Table(good).try_into() {
+            Ok(value) => (value, errors),
+            // Keys that fit alone but not together: nothing to keep.
+            Err(_) => (T::default(), vec![error]),
+        }
+    }
+
     /// Writes `value` as the section `[id]`, replacing the whole section (keys `T` does not
     /// know are dropped from that one section; other sections are untouched).
     pub fn set_section<T: Serialize>(&mut self, id: &str, value: &T) -> Result<()> {
@@ -409,6 +443,65 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn section_by_key_drops_only_the_keys_that_do_not_fit() {
+        let (demo, errors) = load_text("by-key-good", "[demo]\nhotkey = \"k\"\ncount = 2\n")
+            .unwrap()
+            .section_by_key::<Demo>("demo");
+        assert_eq!(
+            (demo, errors.len()),
+            (
+                Demo {
+                    hotkey: "k".into(),
+                    count: 2
+                },
+                0
+            )
+        );
+
+        let settings = load_text(
+            "by-key-one",
+            "[demo]\nhotkey = \"k\"\ncount = \"many\"\nextra = 1\n",
+        )
+        .unwrap();
+        let (demo, errors) = settings.section_by_key::<Demo>("demo");
+        assert_eq!(
+            demo,
+            Demo {
+                hotkey: "k".into(),
+                count: 0
+            }
+        );
+        let messages: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            messages,
+            ["invalid `count` in the [demo] section of the config"]
+        );
+
+        let settings = load_text("by-key-all", "[demo]\nhotkey = 1\ncount = -1\n").unwrap();
+        let (demo, errors) = settings.section_by_key::<Demo>("demo");
+        assert_eq!((demo, errors.len()), (Demo::default(), 2), "every key bad");
+    }
+
+    #[test]
+    fn section_by_key_of_a_missing_empty_or_non_table_section() {
+        for (name, text, errors) in [
+            ("by-key-missing", "theme = \"dark\"", 0),
+            ("by-key-empty", "[demo]\n", 0),
+            ("by-key-number", "demo = 3\n", 1),
+            ("by-key-text", "demo = \"x\"\n", 1),
+        ] {
+            let (demo, found) = load_text(name, text)
+                .unwrap()
+                .section_by_key::<Demo>("demo");
+            assert_eq!((demo, found.len()), (Demo::default(), errors), "{text}");
+        }
+        let (_, found) = load_text("by-key-msg", "demo = 3\n")
+            .unwrap()
+            .section_by_key::<Demo>("demo");
+        assert_eq!(found[0].to_string(), "invalid [demo] section in the config");
     }
 
     #[test]

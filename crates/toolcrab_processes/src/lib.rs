@@ -170,7 +170,7 @@ pub fn specs() -> Vec<CommandSpec> {
             params: json!({
                 "type": "object",
                 "properties": {
-                    "pid": { "type": "integer", "minimum": 2, "description": "The process id." },
+                    "pid": { "type": "integer", "minimum": 2, "maximum": i32::MAX, "description": "The process id." },
                     "port": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "Stop the process listening on this TCP port." },
                     "force": { "type": "boolean", "description": "SIGKILL instead of SIGTERM: no chance to clean up." },
                 },
@@ -227,17 +227,15 @@ fn ports_value(shared: &Shared, args: &Value) -> Value {
 
 fn stop_value(shared: &Shared, args: &Value) -> Result<Value> {
     let force = args["force"].as_bool().unwrap_or(false);
-    let pid = number(args, "pid")?;
+    let pid = number(args, "pid")?
+        .map(|pid| i32::try_from(pid).map_err(|_| anyhow!("`pid` must be 2 to {}", i32::MAX)))
+        .transpose()?;
     let pid = match number(args, "port")? {
         Some(port) => {
             let port = u16::try_from(port).map_err(|_| anyhow!("a port is 0 to 65535"))?;
-            let pid = pid.map(|pid| pid as i32);
             listener_on(&shared.current(false).ports, port, pid).map_err(|error| anyhow!(error))?
         }
-        None => {
-            let pid = pid.ok_or_else(|| anyhow!("name a pid or a port"))?;
-            i32::try_from(pid).map_err(|_| anyhow!("no process has pid {pid}"))?
-        }
+        None => pid.ok_or_else(|| anyhow!("name a pid or a port"))?,
     };
     let name = shared.stop(pid, None, force)?;
     let signal = if force { "SIGKILL" } else { "SIGTERM" };
@@ -367,6 +365,54 @@ mod tests {
         assert!(text.contains("3000") && text.contains("8080"), "{text}");
         let filtered = run(&mut registry, PORTS, json!({ "filter": "80" })).unwrap();
         assert_eq!(filtered["ports"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pids_outside_2_to_i32_max_are_refused_and_never_wrap_to_another_process() {
+        use toolcrab_core::ErrorCode;
+        let (mut registry, source) = registry();
+        let code = |registry: &mut Registry, args: Value| {
+            registry
+                .dispatch(Command::new(STOP, args))
+                .map_err(|error| (error.code, error.message))
+        };
+        // 2^32 + 11 wrapped to 11, the listener on port 3000.
+        let wraps = 4_294_967_307_u64;
+        for args in [
+            json!({ "port": 3000, "pid": wraps }),
+            json!({ "pid": wraps }),
+            json!({ "pid": 2_147_483_648_u64 }),
+            json!({ "port": 3000, "pid": 2_147_483_648_u64 }),
+        ] {
+            let (code, message) = code(&mut registry, args.clone()).unwrap_err();
+            assert_eq!(code, ErrorCode::InvalidArgs, "{args}: {message}");
+            assert!(message.contains("2147483647"), "{message}");
+        }
+        for pid in [
+            json!(u64::MAX),
+            json!(1),
+            json!(0),
+            json!(-1),
+            json!(i64::MIN),
+        ] {
+            for args in [json!({ "pid": pid }), json!({ "port": 3000, "pid": pid })] {
+                let (code, _) = code(&mut registry, args.clone()).unwrap_err();
+                assert_eq!(code, ErrorCode::InvalidArgs, "{args}");
+            }
+        }
+        // The largest pid passes the checks; it does not listen on the port.
+        let (code_max, message) =
+            code(&mut registry, json!({ "port": 3000, "pid": 2_147_483_647 })).unwrap_err();
+        assert_eq!(code_max, ErrorCode::Failed);
+        assert!(
+            message.contains("pid 2147483647 does not listen on port 3000"),
+            "{message}"
+        );
+        assert!(signals(&source).is_empty(), "nothing was signalled");
+        // Pid 2, the smallest allowed, gets past the checks too.
+        let (code_min, _) = code(&mut registry, json!({ "port": 3000, "pid": 2 })).unwrap_err();
+        assert_eq!(code_min, ErrorCode::Failed);
+        assert!(signals(&source).is_empty());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The popover window shown under the tray icon: a tab strip (when more than one feature
 //! with a section runs), the chosen section, and a footer with Settings, Quit and "Open in
 //! window". Its height is decided when it opens (the tallest section, at most half the visible
-//! screen) and stays while it is open: a search shows fewer rows in the same window, and longer
+//! area of the display under the tray icon) and stays while it is open: a search shows fewer rows in the same window, and longer
 //! lists scroll.
 //! Resizing an open window showed one stretched frame (see `open`).
 
@@ -270,11 +270,31 @@ pub fn close(cx: &mut App) {
         .update(cx, |_, window, _| window.remove_window());
 }
 
+/// The display under the tray icon: the one holding the icon's centre (a display's left and top
+/// edges count as on it, the right and bottom ones as on the next), else the first (primary).
+fn display_for(
+    anchor: ScreenRect,
+    displays: &[toolcrab_platform::Display],
+) -> Option<&toolcrab_platform::Display> {
+    let (x, y) = (
+        anchor.x + anchor.width / 2.0,
+        anchor.y + anchor.height / 2.0,
+    );
+    let on = |r: ScreenRect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+    displays
+        .iter()
+        .find(|display| on(display.frame))
+        .or(displays.first())
+}
+
 /// Top-left corner of the popover: centred under the icon, moved left or right as needed to
-/// stay on a screen `screen_width` wide (pinned to the left edge if the screen is narrower).
-fn origin(anchor: ScreenRect, screen_width: f32) -> (f32, f32) {
+/// stay on a screen starting at `screen_left` and `screen_width` wide (pinned to its left edge
+/// if the screen is narrower).
+fn origin(anchor: ScreenRect, screen_left: f32, screen_width: f32) -> (f32, f32) {
     let centered_x = anchor.x as f32 + anchor.width as f32 / 2.0 - WIDTH / 2.0;
-    let x = centered_x.min(screen_width - WIDTH).max(0.0);
+    let x = centered_x
+        .min(screen_left + screen_width - WIDTH)
+        .max(screen_left);
     let y = (anchor.y + anchor.height) as f32;
     (x, y)
 }
@@ -301,16 +321,29 @@ fn popover_height(body: f32, screen_height: f32) -> f32 {
     wanted.max(tokens::MIN_PANEL_HEIGHT.min(most)).min(most)
 }
 
-fn visible_screen_height(cx: &App) -> f32 {
-    cx.primary_display().map_or(800.0, |display| {
-        display.visible_bounds().size.height.as_f32()
-    })
-}
-
 /// The ids of the sections whose features run, in the shared tab order.
 pub(crate) fn running_section_ids(cx: &App) -> Vec<&'static str> {
     let features = &cx.global::<Features>().0;
     crate::tabs::running(&crate::tabs::order(cx), |id| features.is_running(id))
+}
+
+/// How built sections `built` differ from the running ones `running`: the ids to drop (their
+/// feature stopped) and the ids to build (their feature started). Order does not count.
+pub(crate) fn section_changes<'a>(
+    built: &[&'a str],
+    running: &[&'static str],
+) -> (Vec<&'a str>, Vec<&'static str>) {
+    let stale = built
+        .iter()
+        .copied()
+        .filter(|id| !running.contains(id))
+        .collect();
+    let missing = running
+        .iter()
+        .copied()
+        .filter(|id| !built.contains(id))
+        .collect();
+    (stale, missing)
 }
 
 /// The section shown last, from `[popover] section`.
@@ -448,10 +481,14 @@ pub(crate) fn build_sections(
 }
 
 fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Result<OpenPopover> {
-    let screen_width = cx
-        .primary_display()
-        .map_or(f32::MAX, |display| display.bounds().size.width.as_f32());
-    let (x, y) = origin(anchor, screen_width);
+    let displays = toolcrab_platform::displays();
+    let display = display_for(anchor, &displays);
+    let (left, width) = display.map_or((0.0, f32::MAX), |display| {
+        (display.frame.x as f32, display.frame.width as f32)
+    });
+    // GPUI places the window relative to the primary display, whose top-left is the global
+    // origin, so global coordinates reach every display.
+    let (x, y) = origin(anchor, left, width);
     let ids = running_section_ids(cx);
     let saved = saved_section(cx);
     let active = pick_section(&ids, wanted.or(saved.as_deref()));
@@ -463,7 +500,7 @@ fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Resul
     // the new size (the resize came after that frame's layout), so the height is set here only.
     let height = popover_height(
         body_height(&heights) + strip + attention,
-        visible_screen_height(cx),
+        display.map_or(800.0, |display| display.visible.height as f32),
     );
 
     let options = WindowOptions {
@@ -515,6 +552,8 @@ pub struct Popover {
     /// Redraws the attention row when the Homebrew state or the clipboard changes.
     _homebrew: Subscription,
     _clipboard: Subscription,
+    /// Drops and builds tabs when a feature stops or starts while the popover is open.
+    _features: Subscription,
 }
 
 impl Popover {
@@ -595,6 +634,9 @@ impl Popover {
             _clipboard: cx.observe(&cx.global::<crate::ClipboardUi>().0.clone(), |_, _, cx| {
                 cx.notify()
             }),
+            _features: cx.observe_global_in::<Features>(window, |popover, window, cx| {
+                popover.sync_sections(window, cx)
+            }),
         };
         popover.show(active, window, cx);
         popover
@@ -602,6 +644,30 @@ impl Popover {
 
     fn ids(&self) -> Vec<&'static str> {
         self.sections.iter().map(|section| section.id).collect()
+    }
+
+    /// Matches the tabs to the running features; the shown tab stays unless it stopped. The
+    /// window keeps its height, so a tab that starts may scroll.
+    fn sync_sections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let running = running_section_ids(cx);
+        let (stale, missing) = section_changes(&self.ids(), &running);
+        if stale.is_empty() && missing.is_empty() {
+            return;
+        }
+        let active = self.sections.get(self.active).map(|section| section.id);
+        self.sections.retain(|section| !stale.contains(&section.id));
+        let close: CloseSection = Rc::new(|window, _| window.remove_window());
+        let built = build_sections(&missing, Presentation::Popover, close, window, cx);
+        self.sections.extend(built);
+        self.sections
+            .sort_by_key(|section| running.iter().position(|id| *id == section.id));
+        match active.and_then(|id| self.sections.iter().position(|s| s.id == id)) {
+            Some(index) => {
+                self.active = index;
+                cx.notify();
+            }
+            None => self.show(0, window, cx),
+        }
     }
 
     /// Shows section `index` and gives it focus. Only swaps which existing view is drawn; the
@@ -847,35 +913,35 @@ mod tests {
     #[test]
     fn centred_under_an_icon_in_the_middle() {
         assert_eq!(
-            origin(icon_at(1000.0), 1728.0),
+            origin(icon_at(1000.0), 0.0, 1728.0),
             (1015.0 - WIDTH / 2.0, 24.0)
         );
     }
 
     #[test]
     fn icon_at_far_left_pins_to_left_edge() {
-        assert_eq!(origin(icon_at(0.0), 1728.0), (0.0, 24.0));
+        assert_eq!(origin(icon_at(0.0), 0.0, 1728.0), (0.0, 24.0));
     }
 
     #[test]
     fn icon_at_far_right_pins_to_right_edge() {
-        assert_eq!(origin(icon_at(1698.0), 1728.0), (1728.0 - WIDTH, 24.0));
+        assert_eq!(origin(icon_at(1698.0), 0.0, 1728.0), (1728.0 - WIDTH, 24.0));
     }
 
     #[test]
     fn exactly_fitting_on_either_side_is_not_moved() {
         // Centre at WIDTH / 2: the popover touches the left edge exactly.
         let left = icon_at(f64::from(WIDTH / 2.0) - 15.0);
-        assert_eq!(origin(left, 1728.0).0, 0.0);
+        assert_eq!(origin(left, 0.0, 1728.0).0, 0.0);
         // Centre at screen - WIDTH / 2: touches the right edge exactly.
         let right = icon_at(1728.0 - f64::from(WIDTH / 2.0) - 15.0);
-        assert_eq!(origin(right, 1728.0).0, 1728.0 - WIDTH);
+        assert_eq!(origin(right, 0.0, 1728.0).0, 1728.0 - WIDTH);
     }
 
     #[test]
     fn screen_narrower_than_popover_pins_to_left_edge() {
-        assert_eq!(origin(icon_at(100.0), WIDTH - 1.0).0, 0.0);
-        assert_eq!(origin(icon_at(100.0), WIDTH).0, 0.0);
+        assert_eq!(origin(icon_at(100.0), 0.0, WIDTH - 1.0).0, 0.0);
+        assert_eq!(origin(icon_at(100.0), 0.0, WIDTH).0, 0.0);
     }
 
     #[test]
@@ -886,18 +952,198 @@ mod tests {
             width: 30.0,
             height: 22.0,
         };
-        assert_eq!(origin(icon, 1728.0).1, 27.0);
+        assert_eq!(origin(icon, 0.0, 1728.0).1, 27.0);
     }
 
     #[test]
     fn unknown_screen_width_only_clamps_left() {
-        assert_eq!(origin(icon_at(1e6), f32::MAX).0, 1e6 + 15.0 - WIDTH / 2.0);
+        assert_eq!(
+            origin(icon_at(1e6), 0.0, f32::MAX).0,
+            1e6 + 15.0 - WIDTH / 2.0
+        );
+    }
+
+    fn display(x: f64, y: f64, width: f64, height: f64) -> toolcrab_platform::Display {
+        let frame = ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        toolcrab_platform::Display {
+            frame,
+            visible: ScreenRect {
+                y: y + 24.0,
+                height: height - 24.0,
+                ..frame
+            },
+        }
+    }
+
+    /// A 1728 × 1117 primary display, a 2560 × 1440 one to its right, one to its left and one
+    /// above it.
+    fn desk() -> Vec<toolcrab_platform::Display> {
+        vec![
+            display(0.0, 0.0, 1728.0, 1117.0),
+            display(1728.0, 0.0, 2560.0, 1440.0),
+            display(-1920.0, 0.0, 1920.0, 1080.0),
+            display(0.0, -1080.0, 1920.0, 1080.0),
+        ]
+    }
+
+    fn icon_on(x: f64, y: f64) -> ScreenRect {
+        ScreenRect {
+            x,
+            y,
+            width: 30.0,
+            height: 24.0,
+        }
+    }
+
+    #[test]
+    fn a_stopped_feature_drops_its_tab_and_a_started_one_adds_it() {
+        let built = ["clipboard", "audio", "timer"];
+        assert_eq!(
+            section_changes(&built, &["clipboard", "timer"]),
+            (vec!["audio"], vec![]),
+            "the middle tab stops"
+        );
+        assert_eq!(
+            section_changes(&built, &["audio", "timer"]),
+            (vec!["clipboard"], vec![]),
+            "the first tab stops"
+        );
+        assert_eq!(
+            section_changes(&built, &[]),
+            (built.to_vec(), vec![]),
+            "every feature stops"
+        );
+        assert_eq!(
+            section_changes(&built, &["clipboard", "audio", "color", "timer"]),
+            (vec![], vec!["color"]),
+            "one starts"
+        );
+        assert_eq!(
+            section_changes(&built, &["color", "audio"]),
+            (vec!["clipboard", "timer"], vec!["color"]),
+            "stops and starts at once"
+        );
+        assert_eq!(
+            section_changes(&[], &["timer"]),
+            (vec![], vec!["timer"]),
+            "the first tab of an empty popover"
+        );
+    }
+
+    #[test]
+    fn reordered_or_unchanged_tabs_are_no_change() {
+        let built = ["clipboard", "audio", "timer"];
+        let none = (vec![], vec![]);
+        assert_eq!(section_changes(&built, &built), none);
+        assert_eq!(
+            section_changes(&built, &["timer", "clipboard", "audio"]),
+            none
+        );
+        assert_eq!(section_changes(&[], &[]), none);
+    }
+
+    #[test]
+    fn the_display_is_the_one_under_the_icon() {
+        let desk = desk();
+        let pick = |icon| display_for(icon, &desk).copied();
+        assert_eq!(pick(icon_on(1000.0, 0.0)), Some(desk[0]), "primary");
+        assert_eq!(pick(icon_on(3000.0, 0.0)), Some(desk[1]), "right");
+        assert_eq!(pick(icon_on(-200.0, 0.0)), Some(desk[2]), "left");
+        assert_eq!(pick(icon_on(500.0, -1080.0)), Some(desk[3]), "above");
+        assert_eq!(
+            pick(icon_on(4000.0, 1200.0)),
+            Some(desk[1]),
+            "below the primary's bottom, still on the taller right display"
+        );
+    }
+
+    #[test]
+    fn an_icon_centred_on_a_shared_edge_belongs_to_the_display_after_it() {
+        let desk = desk();
+        // Centre exactly at x 1728: the right display's left edge.
+        let icon = icon_on(1713.0, 0.0);
+        assert_eq!(display_for(icon, &desk).copied(), Some(desk[1]));
+        // One point to the left: still the primary.
+        let icon = icon_on(1712.0, 0.0);
+        assert_eq!(display_for(icon, &desk).copied(), Some(desk[0]));
+        // Centre at y 0 between the display above and the primary: the primary.
+        let icon = icon_on(500.0, -12.0);
+        assert_eq!(display_for(icon, &desk).copied(), Some(desk[0]));
+    }
+
+    #[test]
+    fn an_icon_off_every_display_falls_back_to_the_primary() {
+        let desk = desk();
+        assert_eq!(
+            display_for(icon_on(9000.0, 0.0), &desk).copied(),
+            Some(desk[0])
+        );
+        assert_eq!(
+            display_for(icon_on(100.0, 5000.0), &desk).copied(),
+            Some(desk[0])
+        );
+        assert_eq!(display_for(icon_on(100.0, 0.0), &[]), None);
+    }
+
+    #[test]
+    fn on_a_second_display_the_popover_stays_on_it_under_the_icon() {
+        let right = desk()[1];
+        let (left, width) = (right.frame.x as f32, right.frame.width as f32);
+        assert_eq!(
+            origin(icon_on(3000.0, 0.0), left, width).0,
+            3015.0 - WIDTH / 2.0,
+            "middle"
+        );
+        assert_eq!(
+            origin(icon_on(1730.0, 0.0), left, width).0,
+            1728.0,
+            "pinned to its left edge, not onto the primary"
+        );
+        assert_eq!(
+            origin(icon_on(4280.0, 0.0), left, width).0,
+            4288.0 - WIDTH,
+            "pinned to its right edge"
+        );
+        let other = desk()[2];
+        assert_eq!(
+            origin(
+                icon_on(-30.0, 0.0),
+                other.frame.x as f32,
+                other.frame.width as f32
+            )
+            .0,
+            -WIDTH,
+            "a display left of the primary has negative x"
+        );
+    }
+
+    #[test]
+    fn the_height_cap_is_half_of_the_display_under_the_icon() {
+        let desk = desk();
+        let tall = section_height(200);
+        let on = |icon| {
+            popover_height(
+                tall,
+                display_for(icon, &desk).unwrap().visible.height as f32,
+            )
+        };
+        assert_eq!(on(icon_on(1000.0, 0.0)), (1117.0 - 24.0) / 2.0, "primary");
+        assert_eq!(
+            on(icon_on(3000.0, 0.0)),
+            (1440.0 - 24.0) / 2.0,
+            "the taller one"
+        );
     }
 
     /// An icon at x 1000 and the 400-point-tall popover opened under it.
     fn press_frames() -> (ScreenRect, ScreenRect) {
         let icon = icon_at(1000.0);
-        let (x, y) = origin(icon, 1728.0);
+        let (x, y) = origin(icon, 0.0, 1728.0);
         let popover = ScreenRect {
             x: f64::from(x),
             y: f64::from(y),

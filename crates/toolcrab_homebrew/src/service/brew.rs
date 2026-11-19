@@ -129,8 +129,15 @@ pub struct Output {
 pub trait Runner: Send + Sync {
     /// Where `brew` is now; `None` when Homebrew is not installed.
     fn locate(&self) -> Option<PathBuf>;
-    /// Runs `brew args` to its end, at most `timeout`.
-    fn read(&self, brew: &Path, args: &[&str], timeout: Duration) -> io::Result<Output>;
+    /// Runs `brew args` to its end, at most `timeout`. Once `stop` is true the child is killed
+    /// and the read fails with `ErrorKind::Interrupted`, without waiting for its output.
+    fn read(
+        &self,
+        brew: &Path,
+        args: &[&str],
+        timeout: Duration,
+        stop: &AtomicBool,
+    ) -> io::Result<Output>;
     /// Runs `brew args`, handing each output line (stdout and stderr) to `line` as it comes.
     /// Once `cancel` is true the child gets SIGTERM, then SIGKILL after `CANCEL_GRACE`.
     /// Returns the exit code (`None` when ended by a signal).
@@ -192,7 +199,13 @@ impl Runner for SystemRunner {
         locate(|path| path.is_file(), path.as_deref())
     }
 
-    fn read(&self, brew: &Path, args: &[&str], timeout: Duration) -> io::Result<Output> {
+    fn read(
+        &self,
+        brew: &Path,
+        args: &[&str],
+        timeout: Duration,
+        stop: &AtomicBool,
+    ) -> io::Result<Output> {
         let mut child = command(brew, args).spawn()?;
         let stdout = read_all(child.stdout.take().expect("piped"));
         let stderr = read_all(child.stderr.take().expect("piped"));
@@ -201,6 +214,12 @@ impl Runner for SystemRunner {
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break status;
+            }
+            if stop.load(Ordering::SeqCst) {
+                // A read changes nothing, so a kill is safe; a grandchild may hold the pipes.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
             }
             if Instant::now() >= deadline {
                 timed_out = true;
@@ -420,24 +439,43 @@ mod tests {
     fn the_system_runner_streams_times_out_and_cancels_its_own_child() {
         let sh = Path::new("/bin/sh");
         let runner = SystemRunner;
+        let never = AtomicBool::new(false);
         let output = runner
-            .read(sh, &["-c", "echo out; echo err >&2; exit 3"], READ_TIMEOUT)
+            .read(
+                sh,
+                &["-c", "echo out; echo err >&2; exit 3"],
+                READ_TIMEOUT,
+                &never,
+            )
             .unwrap();
         assert_eq!(
             (output.code, output.stdout.as_str(), output.stderr.as_str()),
             (Some(3), "out\n", "err\n")
         );
         let slow = runner
-            .read(sh, &["-c", "exec sleep 5"], Duration::from_millis(200))
+            .read(
+                sh,
+                &["-c", "exec sleep 5"],
+                Duration::from_millis(200),
+                &never,
+            )
             .unwrap();
         assert!(slow.timed_out && slow.code.is_none());
+        let stop = AtomicBool::new(true);
+        let started = Instant::now();
+        let stopped = runner.read(sh, &["-c", "exec sleep 30"], READ_TIMEOUT, &stop);
+        assert_eq!(
+            stopped.unwrap_err().kind(),
+            io::ErrorKind::Interrupted,
+            "a stopped read gives no output"
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
         let no_input = runner
-            .read(sh, &["-c", "read x; echo got:$x"], READ_TIMEOUT)
+            .read(sh, &["-c", "read x; echo got:$x"], READ_TIMEOUT, &never)
             .unwrap();
         assert_eq!(no_input.stdout, "got:\n", "stdin is closed, not waited on");
 
         let mut lines = Vec::new();
-        let never = AtomicBool::new(false);
         let args = ["-c".to_string(), "echo a; echo b >&2; exit 0".to_string()];
         let code = runner
             .stream(sh, &args, &never, &mut |line| lines.push(line))
