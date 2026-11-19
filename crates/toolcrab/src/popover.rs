@@ -8,16 +8,18 @@
 use std::rc::Rc;
 use std::time::Instant;
 
+use futures::StreamExt;
+use futures::channel::mpsc;
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, FocusHandle, Global, KeyBinding, Subscription, WeakEntity, Window,
+    App, Bounds, Context, FocusHandle, Global, KeyBinding, Subscription, Task, WeakEntity, Window,
     WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, div, point, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Root, Sizable, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
 use toolcrab_clipboard::ui::section_height;
-use toolcrab_platform::ScreenRect;
+use toolcrab_platform::{PointerEvent, PointerWatch, ScreenRect};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, Lucide, Presentation, QuickItem, Section, ShowSection, quick_strip_height, tokens,
@@ -180,7 +182,8 @@ pub fn toggle(
                     return;
                 }
             }
-            // Fails when the window is already gone (closed on deactivation); then a new one opens.
+            // Fails when the window is already gone (closed by deactivation or an outside
+            // press); then a new one opens.
             _ => {
                 if open
                     .window
@@ -243,6 +246,14 @@ fn origin(anchor: ScreenRect, screen_width: f32) -> (f32, f32) {
     let x = centered_x.min(screen_width - WIDTH).max(0.0);
     let y = (anchor.y + anchor.height) as f32;
     (x, y)
+}
+
+/// Whether a mouse press at `(x, y)` (top-left screen points) closes the popover: anywhere off
+/// both its frame `popover` and the tray icon's frame `icon`, edges counting as on them. A press
+/// on the icon is left to the icon, whose click toggles the popover once.
+fn press_closes(x: f64, y: f64, popover: ScreenRect, icon: ScreenRect) -> bool {
+    let on = |r: ScreenRect| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height;
+    !on(popover) && !on(icon)
 }
 
 /// Window height for a body `body` points tall when the visible screen (without menu bar and
@@ -426,9 +437,15 @@ fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Resul
         is_minimizable: false,
         ..Default::default()
     };
+    let frame = ScreenRect {
+        x: f64::from(x),
+        y: f64::from(y),
+        width: f64::from(WIDTH),
+        height: f64::from(height),
+    };
     let mut created = None;
     let window = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| Popover::new(&ids, &quick_ids, active, window, cx));
+        let view = cx.new(|cx| Popover::new(&ids, &quick_ids, active, (frame, anchor), window, cx));
         created = Some(view.clone());
         cx.new(|cx| Root::new(view, window, cx))
     })?;
@@ -449,6 +466,8 @@ pub struct Popover {
     switched_at: Option<Instant>,
     capture: crate::capture::Flag,
     _activation: Subscription,
+    _presses: Option<Box<dyn PointerWatch>>,
+    _close_on_press: Task<()>,
     _appearance: Subscription,
     _remember: Subscription,
     /// Redraws the attention row when the Homebrew state or the clipboard changes.
@@ -457,10 +476,12 @@ pub struct Popover {
 }
 
 impl Popover {
+    /// `frames` is the popover's own frame and the tray icon's, for `press_closes`.
     fn new(
         ids: &[&str],
         quick_ids: &[&str],
         active: usize,
+        frames: (ScreenRect, ScreenRect),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -477,10 +498,28 @@ impl Popover {
                 .unwrap_or(false)
         });
         let quick = quick::build(quick_ids, show_section, cx);
-        // Clicking outside makes the popover lose key status, which closes it.
+        // Losing key status closes it (another app or window comes forward) …
         let activation = cx.observe_window_activation(window, |_, window, _| {
             if !window.is_window_active() {
                 window.remove_window();
+            }
+        });
+        // … and so does any press outside it: a click in the menu bar takes no key status.
+        let (sender, mut presses) = mpsc::unbounded::<(f64, f64)>();
+        let watch = toolcrab_platform::watch_pointer(Box::new(move |event| {
+            if let PointerEvent::Down(x, y) = event {
+                let _ = sender.unbounded_send((x, y));
+            }
+        }))
+        .map_err(|error| eprintln!("toolcrab: the popover cannot watch clicks: {error:#}"))
+        .ok();
+        let handle = window.window_handle();
+        let close_on_press = cx.spawn(async move |_, cx| {
+            while let Some((x, y)) = presses.next().await {
+                if press_closes(x, y, frames.0, frames.1) {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    return;
+                }
             }
         });
         let sections = build_sections(
@@ -506,6 +545,8 @@ impl Popover {
             switched_at: None,
             capture: crate::capture::Flag::default(),
             _activation: activation,
+            _presses: watch,
+            _close_on_press: close_on_press,
             _appearance: theme::follow_system(window),
             _remember: remember,
             _homebrew: cx.observe(&homebrew, |_, _, cx| cx.notify()),
@@ -801,6 +842,88 @@ mod tests {
     #[test]
     fn unknown_screen_width_only_clamps_left() {
         assert_eq!(origin(icon_at(1e6), f32::MAX).0, 1e6 + 15.0 - WIDTH / 2.0);
+    }
+
+    /// An icon at x 1000 and the 400-point-tall popover opened under it.
+    fn press_frames() -> (ScreenRect, ScreenRect) {
+        let icon = icon_at(1000.0);
+        let (x, y) = origin(icon, 1728.0);
+        let popover = ScreenRect {
+            x: f64::from(x),
+            y: f64::from(y),
+            width: f64::from(WIDTH),
+            height: 400.0,
+        };
+        (popover, icon)
+    }
+
+    #[test]
+    fn a_press_in_the_menu_bar_beside_the_icon_closes_and_one_on_the_icon_does_not() {
+        let (popover, icon) = press_frames();
+        let closes = |x: f64, y: f64| press_closes(x, y, popover, icon);
+        assert!(
+            !closes(1015.0, 12.0),
+            "the icon's middle: its own click toggles"
+        );
+        assert!(!closes(1000.0, 0.0), "the icon's top left corner");
+        assert!(!closes(1030.0, 24.0), "the icon's bottom right corner");
+        assert!(
+            closes(999.5, 12.0),
+            "just left of the icon: another status item"
+        );
+        assert!(closes(1030.5, 12.0), "just right of the icon");
+        assert!(closes(400.0, 5.0), "the empty menu bar or an app menu");
+        assert!(closes(0.0, 0.0), "the Apple menu");
+        assert!(
+            closes(popover.x - 1.0, 12.0),
+            "the menu bar above the popover's left edge"
+        );
+    }
+
+    #[test]
+    fn a_press_inside_the_popover_up_to_its_edges_keeps_it_and_one_past_them_closes() {
+        let (popover, icon) = press_frames();
+        let closes = |x: f64, y: f64| press_closes(x, y, popover, icon);
+        let (left, top) = (popover.x, popover.y);
+        let (right, bottom) = (left + popover.width, top + popover.height);
+        let middle = left + popover.width / 2.0;
+        assert!(
+            !closes(middle, top + 200.0),
+            "a row, a dropdown or a tooltip"
+        );
+        for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+            assert!(!closes(x, y), "corner {x}, {y}");
+        }
+        assert!(closes(left - 0.5, top + 10.0), "the desktop to the left");
+        assert!(closes(right + 0.5, top + 10.0), "the desktop to the right");
+        assert!(closes(middle, bottom + 0.5), "below");
+        assert!(
+            !closes(middle, top - 0.5),
+            "the icon, right above the popover's middle"
+        );
+        assert!(
+            closes(left + 1.0, top - 0.5),
+            "the menu bar right above the popover"
+        );
+    }
+
+    #[test]
+    fn with_the_icon_hidden_only_the_popover_keeps_it_open() {
+        // The hotkey's anchor for a hidden icon: far right, no width.
+        let icon = ScreenRect {
+            x: f64::from(u32::MAX),
+            y: 0.0,
+            width: 0.0,
+            height: 24.0,
+        };
+        let (popover, _) = press_frames();
+        assert!(press_closes(1015.0, 12.0, popover, icon));
+        assert!(!press_closes(
+            popover.x + 1.0,
+            popover.y + 1.0,
+            popover,
+            icon
+        ));
     }
 
     const SCREEN: f32 = 1080.0;
