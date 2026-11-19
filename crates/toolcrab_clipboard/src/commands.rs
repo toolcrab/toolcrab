@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use toolcrab_core::{Command, CommandSpec, Effect};
+use toolcrab_core::{Command, CommandSpec, Effect, Gate, LogArgs, When};
 use toolcrab_platform::{Pasteboard, PasteboardContent, RichText};
 
 use crate::service::{AppRule, AppRules, ClipboardService, Entry, EntryKind, matches_shown};
@@ -35,6 +35,29 @@ pub(crate) const MASK: &str = "••••••••";
 /// Characters of text shown in a `list` preview.
 pub(crate) const PREVIEW_CHARS: usize = 200;
 
+/// An agent reads a likely password in full only with `[agents] reveal_passwords`.
+const REVEAL_GATE: Gate = Gate {
+    switch: "agents.reveal_passwords",
+    on: toolcrab_core::setting::reveal_passwords,
+    when: When::ReadsPrivate,
+    refusal: "Refused: agents may not read a likely password in full (`reveal`) unless the user \
+              allows it. Call it again without `reveal` to get the entry masked. Only if the \
+              user wants an agent to read passwords, they turn on {switch}. Never ask the user \
+              for a password.",
+};
+
+/// The same switch for a likely password put on the pasteboard, since any app or shell can
+/// read it there.
+const COPY_GATE: Gate = Gate {
+    switch: "agents.reveal_passwords",
+    on: toolcrab_core::setting::reveal_passwords,
+    when: When::NamesPrivate("entry"),
+    refusal: "Refused: agents may not put a likely password on the clipboard unless the user \
+              allows it, because any app or shell can read it there. Copy another entry, or tell \
+              the user which entry to copy so they do it themselves. Only if the user wants an \
+              agent to use passwords, they turn on {switch}. Never ask the user for a password.",
+};
+
 /// Params of a command that takes one entry by index or id.
 fn entry_params() -> Value {
     json!({
@@ -56,7 +79,10 @@ fn entry_spec(name: &str, description: &str, effect: Effect) -> CommandSpec {
         description: description.into(),
         params: entry_params(),
         effect,
+        rules: Default::default(),
     }
+    // An entry is named by index or id, and both are kept out of the agent log.
+    .logs(LogArgs::Safe)
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -88,6 +114,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 },
             }),
             effect: Effect::ReadOnly,
+            rules: Default::default(),
         },
         CommandSpec {
             name: GET.into(),
@@ -105,8 +132,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 params
             },
             effect: Effect::ReadOnly,
+            rules: Default::default(),
         }
-        .private_when("reveal"),
+        .private_when("reveal")
+        .gated(REVEAL_GATE)
+        .logs(LogArgs::Safe),
         CommandSpec {
             name: COPY.into(),
             description: "Put an entry back on the clipboard, with its formatting (with --plain: \
@@ -122,7 +152,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 params
             },
             effect: Effect::Idempotent,
-        },
+            rules: Default::default(),
+        }
+        .gated(COPY_GATE)
+        .logs(LogArgs::Safe),
         entry_spec(
             PIN,
             "Pin an entry: it stays on top and is never dropped by the limit.",
@@ -145,7 +178,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 },
             }),
             effect: Effect::Destructive,
-        },
+            rules: Default::default(),
+        }
+        .logs(LogArgs::Safe),
         CommandSpec {
             name: APPS.into(),
             description: "List the per-app rules: apps whose copies are never saved (never) or \
@@ -153,6 +188,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 .into(),
             params: json!({ "type": "object", "properties": {} }),
             effect: Effect::ReadOnly,
+            rules: Default::default(),
         },
         CommandSpec {
             name: APP_RULE.into(),
@@ -177,7 +213,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["app", "rule"],
             }),
             effect: Effect::Idempotent,
-        },
+            rules: Default::default(),
+        }
+        // A bundle id can say what the user works with; the rule word is safe.
+        .logs(LogArgs::Safe),
     ]
 }
 

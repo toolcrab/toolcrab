@@ -8,11 +8,12 @@ pub mod models;
 pub mod snapshot;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use toolcrab_core::lease::{Lease, SamplerThread};
 use toolcrab_platform::{CpuTicks, SystemSample};
 
 use history::{Histories, Metric};
@@ -46,11 +47,6 @@ impl Source for SystemSource {
     }
 }
 
-/// True while a lease that ends at `until` covers `now`.
-pub fn lease_active(until: Option<Instant>, now: Instant) -> bool {
-    until.is_some_and(|until| now < until)
-}
-
 /// The snapshot for two system readings and the models.
 pub fn snapshot_of(before: CpuTicks, sample: &SystemSample, models: Vec<Model>) -> Snapshot {
     let (swap_used, swap_total) = sample.swap.unwrap_or((0, 0));
@@ -72,14 +68,12 @@ pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 struct State {
     snapshot: Option<Snapshot>,
     histories: Histories,
-    lease_until: Option<Instant>,
-    stopping: bool,
 }
 
 /// What the sampler, the UI and the commands share; lives as long as the feature.
 pub struct Shared {
     state: Mutex<State>,
-    wake: Condvar,
+    lease: Arc<Lease>,
     source: Box<dyn Source>,
     models: AtomicBool,
     /// The card order and the full-width cards (`[monitor] cards`, `wide`).
@@ -97,7 +91,7 @@ impl Shared {
     pub fn new(source: Box<dyn Source>) -> Self {
         Self {
             state: Mutex::default(),
-            wake: Condvar::new(),
+            lease: Arc::new(Lease::new(LEASE)),
             source,
             models: AtomicBool::new(true),
             layout: Mutex::new((CardId::ALL.to_vec(), CardId::DEFAULT_WIDE.to_vec())),
@@ -133,16 +127,11 @@ impl Shared {
 
     /// Asks for samples for `LEASE` from now and wakes the sampler.
     pub fn keep_sampling(&self) {
-        let mut state = lock(&self.state);
-        let was_active = lease_active(state.lease_until, Instant::now());
-        state.lease_until = Some(Instant::now() + LEASE);
-        if !was_active {
-            self.wake.notify_all();
-        }
+        self.lease.renew();
     }
 
     pub fn is_sampling(&self) -> bool {
-        lease_active(lock(&self.state).lease_until, Instant::now())
+        self.lease.is_active()
     }
 
     pub fn snapshot(&self) -> Option<Snapshot> {
@@ -202,22 +191,11 @@ impl Shared {
         let mut before: Option<CpuTicks> = None;
         let mut models: Vec<Model> = Vec::new();
         let mut models_at: Option<Instant> = None;
-        loop {
-            {
-                let mut state = lock(&self.state);
-                while !state.stopping && !lease_active(state.lease_until, Instant::now()) {
-                    // Without a lease the next sample starts fresh.
-                    before = None;
-                    models_at = None;
-                    state = self
-                        .wake
-                        .wait(state)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                }
-                if state.stopping {
-                    return;
-                }
-            }
+        // Without a lease the next sample starts fresh.
+        while self.lease.wait_for_lease(|| {
+            before = None;
+            models_at = None;
+        }) {
             match self.source.system() {
                 Ok(sample) => {
                     let now = Instant::now();
@@ -236,52 +214,38 @@ impl Shared {
                 }
                 Err(error) => eprintln!("toolcrab: cannot read the system load: {error:#}"),
             }
-            let state = lock(&self.state);
-            if state.stopping {
+            if !self.lease.pause(SYSTEM_EVERY) {
                 return;
             }
-            let _ = self.wake.wait_timeout(state, SYSTEM_EVERY);
         }
-    }
-
-    fn stop(&self) {
-        lock(&self.state).stopping = true;
-        self.wake.notify_all();
     }
 }
 
 /// Runs the sampler thread while it exists.
 pub struct Sampler {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    thread: SamplerThread,
 }
 
 impl Sampler {
     pub fn start(shared: Arc<Shared>) -> Result<Self> {
-        lock(&shared.state).stopping = false;
         let worker = shared.clone();
-        let thread = thread::Builder::new()
-            .name("toolcrab-monitor".into())
-            .spawn(move || worker.run())?;
-        Ok(Self {
-            shared,
-            thread: Some(thread),
-        })
+        let thread = SamplerThread::spawn("toolcrab-monitor", shared.lease.clone(), move || {
+            worker.run()
+        })?;
+        Ok(Self { shared, thread })
     }
 }
 
 impl Drop for Sampler {
     fn drop(&mut self) {
-        self.shared.stop();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.thread.stop();
         {
             let mut state = lock(&self.shared.state);
             state.snapshot = None;
             state.histories.clear();
-            state.lease_until = None;
         }
+        self.shared.lease.end();
         self.shared.notify();
     }
 }
@@ -337,15 +301,6 @@ pub(crate) mod tests {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             thread::sleep(Duration::from_millis(5));
         }
-    }
-
-    #[test]
-    fn a_lease_covers_until_its_end_exactly() {
-        let now = Instant::now();
-        assert!(!lease_active(None, now));
-        assert!(lease_active(Some(now + Duration::from_millis(1)), now));
-        assert!(!lease_active(Some(now), now), "at the end it is over");
-        assert!(!lease_active(Some(now - Duration::from_millis(1)), now));
     }
 
     #[test]

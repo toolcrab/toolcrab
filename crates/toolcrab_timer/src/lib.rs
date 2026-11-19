@@ -13,7 +13,7 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Effect, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 
 use service::duration::{clean_label, parse_duration};
 use service::store::Store;
@@ -178,7 +178,9 @@ fn id_spec(name: &str, description: &str, effect: Effect) -> CommandSpec {
             "x-positional": ["id"],
         }),
         effect,
+        rules: Default::default(),
     }
+    .logs(LogArgs::All)
 }
 
 fn specs() -> Vec<CommandSpec> {
@@ -197,7 +199,9 @@ fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["duration", "label"],
             }),
             effect: Effect::Changes,
-        },
+            rules: Default::default(),
+        }
+        .logs(LogArgs::All),
         CommandSpec::without_params(
             LIST,
             "The timers: done first, then by nearest end.",
@@ -218,7 +222,9 @@ fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["id", "duration"],
             }),
             effect: Effect::Changes,
-        },
+            rules: Default::default(),
+        }
+        .logs(LogArgs::All),
         // Throws away the time already run.
         id_spec(
             RESTART,

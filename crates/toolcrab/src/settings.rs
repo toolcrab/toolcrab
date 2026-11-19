@@ -1,9 +1,13 @@
 //! The app's settings at runtime: loaded once at start, kept in a GPUI global, saved on change.
-//! A config file that fails to load is copied aside before anything is saved over it.
+//! A config file that fails to load is copied aside before anything is saved over it. A
+//! feature's section that does not fit reads as its defaults and is logged once.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, Global};
+use serde::de::DeserializeOwned;
 use toolcrab_core::Settings;
 
 use crate::{language, theme};
@@ -15,7 +19,12 @@ struct AppSettings {
     path: Option<PathBuf>,
     /// The copy of a config file that failed to load, until the user has looked at it.
     broken_copy: Option<PathBuf>,
+    /// The problems last logged per broken section (see `unlogged`).
+    logged: RefCell<Logged>,
 }
+
+/// Section id → the problem lines last logged for it.
+type Logged = BTreeMap<String, Vec<String>>;
 
 /// What starting from the config file at `path` gives.
 #[derive(Debug, PartialEq)]
@@ -95,6 +104,7 @@ pub fn init(cx: &mut App) {
         settings,
         path: path.filter(|_| save),
         broken_copy,
+        logged: RefCell::default(),
     });
 }
 
@@ -116,6 +126,80 @@ pub fn config_path(cx: &App) -> Option<PathBuf> {
 /// The current settings.
 pub fn get(cx: &App) -> &Settings {
     &cx.global::<AppSettings>().settings
+}
+
+/// Section `[id]` as `T`; one that does not fit gives `T::default()`, logged once until its
+/// problem changes.
+pub fn section<T: DeserializeOwned + Default>(cx: &App, id: &str) -> T {
+    let (value, problems) = read_section(get(cx), id);
+    log_once(cx, id, problems);
+    value
+}
+
+/// Like `section`, but a key that does not fit takes its default alone
+/// (`Settings::section_by_key`), so one bad key does not drop the section's other keys.
+pub fn section_by_key<T: DeserializeOwned + Default>(cx: &App, id: &str) -> T {
+    let (value, problems) = read_section_by_key(get(cx), id);
+    log_once(cx, id, problems);
+    value
+}
+
+/// `[id]` as `T` or its defaults, with the line to log when it does not fit.
+fn read_section<T: DeserializeOwned + Default>(settings: &Settings, id: &str) -> (T, Vec<String>) {
+    match settings.section(id) {
+        Ok(value) => (value, Vec::new()),
+        Err(error) => (
+            T::default(),
+            vec![format!("{}; using the [{id}] defaults", one_line(&error))],
+        ),
+    }
+}
+
+/// `[id]` as `T` key by key, with one line to log per key that does not fit.
+fn read_section_by_key<T: DeserializeOwned + Default>(
+    settings: &Settings,
+    id: &str,
+) -> (T, Vec<String>) {
+    let (value, errors) = settings.section_by_key(id);
+    let problems = errors
+        .iter()
+        .map(|error| format!("{}; using its default", one_line(error)))
+        .collect();
+    (value, problems)
+}
+
+/// TOML errors span several lines; a log line keeps them on one.
+fn one_line(error: &anyhow::Error) -> String {
+    format!("{error:#}")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn log_once(cx: &App, id: &str, problems: Vec<String>) {
+    let lines = unlogged(
+        &mut cx.global::<AppSettings>().logged.borrow_mut(),
+        id,
+        problems,
+    );
+    for line in lines {
+        eprintln!("toolcrab: {line}");
+    }
+}
+
+/// The lines of `problems` to log for `[id]`: all of them when they differ from those logged
+/// last for it, else none. A section read without problems is forgotten, so breaking it again
+/// later is logged again.
+fn unlogged(logged: &mut Logged, id: &str, problems: Vec<String>) -> Vec<String> {
+    if problems.is_empty() {
+        logged.remove(id);
+        return problems;
+    }
+    if logged.get(id) == Some(&problems) {
+        return Vec::new();
+    }
+    logged.insert(id.to_string(), problems.clone());
+    problems
 }
 
 /// Changes settings: runs `change`, applies the result and saves it to the config file.
@@ -207,6 +291,157 @@ mod tests {
             fs::read_to_string(dir.join("config.toml.broken")).unwrap(),
             "theme = 1"
         );
+    }
+
+    #[derive(Debug, Default, PartialEq, serde::Deserialize)]
+    #[serde(default)]
+    struct Demo {
+        on: bool,
+        count: i64,
+    }
+
+    fn parsed(text: &str) -> Settings {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = TempDir::new(&format!("section-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::write(dir.join("config.toml"), text).unwrap();
+        Settings::load(&dir.join("config.toml")).unwrap()
+    }
+
+    /// What one draw reads and logs of `[demo]` in `config`.
+    fn draw(config: &str, logged: &mut Logged) -> (Demo, Vec<String>) {
+        let (value, problems) = read_section(&parsed(config), "demo");
+        (value, unlogged(logged, "demo", problems))
+    }
+
+    #[test]
+    fn a_broken_section_reads_as_its_defaults_and_is_logged_once_until_it_changes() {
+        let mut logged = Logged::new();
+        let broken = "[demo]
+on = \"yes\"
+count = 3
+";
+        let (value, lines) = draw(broken, &mut logged);
+        assert_eq!(
+            value,
+            Demo::default(),
+            "one bad key drops the whole section"
+        );
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("[demo]") && lines[0].ends_with("using the [demo] defaults"));
+        assert!(!lines[0].contains('\n'), "{}", lines[0]);
+        for _ in 0..3 {
+            assert_eq!(draw(broken, &mut logged), (Demo::default(), Vec::new()));
+        }
+        let (_, again) = draw(
+            "[demo]
+count = \"many\"
+",
+            &mut logged,
+        );
+        assert_eq!(again.len(), 1, "broken differently");
+        assert_ne!(again, lines);
+        assert!(
+            draw(
+                "[demo]
+count = \"many\"
+",
+                &mut logged
+            )
+            .1
+            .is_empty()
+        );
+        assert_eq!(
+            draw(
+                "[demo]
+count = 4
+",
+                &mut logged
+            ),
+            (
+                Demo {
+                    on: false,
+                    count: 4
+                },
+                Vec::new()
+            ),
+            "fixed"
+        );
+        assert_eq!(
+            draw(broken, &mut logged).1,
+            lines,
+            "broken again after a fix"
+        );
+    }
+
+    #[test]
+    fn a_missing_or_good_section_logs_nothing_and_other_sections_are_apart() {
+        let mut logged = Logged::new();
+        assert_eq!(draw("", &mut logged), (Demo::default(), Vec::new()));
+        assert_eq!(
+            draw(
+                "[demo]
+on = true
+",
+                &mut logged
+            ),
+            (Demo { on: true, count: 0 }, Vec::new())
+        );
+        assert_eq!(
+            draw(
+                "demo = 3
+",
+                &mut logged
+            )
+            .1
+            .len(),
+            1,
+            "not a table"
+        );
+        let other = unlogged(&mut logged, "other", vec!["bad".into()]);
+        assert_eq!(other, ["bad"], "another section's problem is its own");
+        assert!(
+            draw(
+                "demo = 3
+",
+                &mut logged
+            )
+            .1
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn by_key_each_bad_key_takes_its_default_alone_and_logs_once() {
+        let mut logged = Logged::new();
+        let config = parsed(
+            "[demo]
+on = \"yes\"
+count = 3
+",
+        );
+        let (value, problems) = read_section_by_key::<Demo>(&config, "demo");
+        assert_eq!(
+            value,
+            Demo {
+                on: false,
+                count: 3
+            }
+        );
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("`on`") && problems[0].ends_with("using its default"));
+        assert_eq!(unlogged(&mut logged, "demo", problems.clone()), problems);
+        assert!(unlogged(&mut logged, "demo", problems).is_empty());
+        let config = parsed(
+            "[demo]
+on = \"yes\"
+count = \"x\"
+",
+        );
+        let (value, problems) = read_section_by_key::<Demo>(&config, "demo");
+        assert_eq!(value, Demo::default());
+        assert_eq!(problems.len(), 2, "one line per bad key");
+        assert_eq!(unlogged(&mut logged, "demo", problems).len(), 2);
     }
 
     #[test]

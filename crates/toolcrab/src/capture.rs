@@ -88,14 +88,6 @@ pub fn mode(cx: &App) -> CaptureMode {
     mode_of(settings::get(cx))
 }
 
-/// Saves `[general] hide_from_capture` and redraws every window, which applies it.
-pub fn set_mode(mode: CaptureMode, cx: &mut App) {
-    settings::update(cx, |settings| {
-        settings.set_key(SECTION, KEY, mode.as_config())
-    });
-    cx.refresh_windows();
-}
-
 /// Whether the shown section (`None`: none) is the clipboard history.
 pub fn shows_clipboard(section: Option<&str>) -> bool {
     section == Some(CLIPBOARD_SECTION)

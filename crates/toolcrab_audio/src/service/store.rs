@@ -2,16 +2,20 @@
 //! 100 %, not muted and at the centre are not stored.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use toolcrab_core::{move_aside, write_atomically};
+use toolcrab_core::VersionedFile;
 
 use super::volume::{Route, Setting};
 
-const VERSION: u32 = 1;
+const FILE: VersionedFile = VersionedFile {
+    version: 1,
+    not_this_file: "not a volumes file",
+    unknown_version: "unknown volumes file version",
+    invalid: "invalid volumes",
+};
 
 #[derive(Serialize, Deserialize)]
 struct VolumesFile {
@@ -44,36 +48,17 @@ impl VolumeStore {
         self.dir.join("volumes.json")
     }
 
-    /// The stored settings. A missing file gives none. A broken file (unreadable, not JSON,
-    /// unknown version) is renamed to `volumes.json.broken` (`.broken.1`, … when taken) and reported; the caller starts
-    /// empty.
     /// The stored volumes (see `load_all`).
     pub fn load(&self) -> Result<BTreeMap<String, Setting>> {
         self.load_all().map(|saved| saved.apps)
     }
 
     /// The stored volumes and output choices. A missing file gives none. A broken file
-    /// (unreadable, not JSON, unknown version) is renamed to `volumes.json.broken` (`.broken.1`, … when taken) and
-    /// reported; the caller starts empty.
+    /// (unreadable, not JSON, unknown version) is renamed to `volumes.json.broken` (`.broken.1`,
+    /// … when taken) and reported; the caller starts empty.
     pub fn load_all(&self) -> Result<Saved> {
-        let path = self.path();
-        let loaded = match fs::read(&path) {
-            Ok(bytes) => parse(&bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Saved::default());
-            }
-            Err(error) => Err(anyhow::Error::from(error).context("cannot read the file")),
-        };
-        let error = match loaded {
-            Ok(settings) => return Ok(settings),
-            Err(error) => error.context(format!("broken {}", path.display())),
-        };
-        match move_aside(&path) {
-            Ok(broken) => Err(error.context(format!("moved to {}", broken.display()))),
-            Err(rename_error) => {
-                Err(error.context(format!("cannot move it aside: {rename_error}")))
-            }
-        }
+        let saved = FILE.load(&self.path(), |file: VolumesFile| Ok(saved_of(file)))?;
+        Ok(saved.unwrap_or_default())
     }
 
     /// Replaces the file with `settings`, leaving out default ones.
@@ -93,11 +78,11 @@ impl VolumeStore {
             .map(|(app, setting)| (app.clone(), *setting))
             .collect();
         let file = VolumesFile {
-            version: VERSION,
+            version: FILE.version,
             apps,
             outputs: outputs.clone(),
         };
-        write_atomically(&self.path(), &serde_json::to_vec_pretty(&file)?)
+        FILE.save(&self.path(), &file)
     }
 
     #[cfg(test)]
@@ -106,31 +91,23 @@ impl VolumeStore {
     }
 }
 
-fn parse(bytes: &[u8]) -> Result<Saved> {
-    #[derive(Deserialize)]
-    struct Version {
-        version: u32,
-    }
-    let Version { version } = serde_json::from_slice(bytes).context("not a volumes file")?;
-    if version != VERSION {
-        bail!("unknown volumes file version {version}");
-    }
-    let file: VolumesFile = serde_json::from_slice(bytes).context("invalid volumes")?;
+fn saved_of(file: VolumesFile) -> Saved {
     // An out-of-range value written by hand is brought back into range.
-    Ok(Saved {
+    Saved {
         apps: file
             .apps
             .into_iter()
             .map(|(app, setting)| (app, setting.with_volume(i64::from(setting.volume))))
             .collect(),
         outputs: file.outputs,
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::TempDir;
+    use std::fs;
 
     fn settings(pairs: &[(&str, u16, bool)]) -> BTreeMap<String, Setting> {
         pairs
@@ -331,6 +308,135 @@ mod tests {
             "{error:#}"
         );
         assert!(store.dir().join("volumes.json.broken").is_dir());
+    }
+
+    const FIXTURE: &str = r#"{
+  "version": 1,
+  "apps": {
+    "com.example.a": {
+      "volume": 20,
+      "muted": false
+    },
+    "com.example.b": {
+      "volume": 150,
+      "muted": true,
+      "balance": -30
+    }
+  },
+  "outputs": {
+    "com.example.a": {
+      "uid": "device-1",
+      "name": "Desk speakers"
+    }
+  }
+}"#;
+
+    fn fixture() -> (BTreeMap<String, Setting>, BTreeMap<String, Route>) {
+        let mut apps = settings(&[
+            ("com.example.a", 20, false),
+            ("com.example.idle", 100, false),
+        ]);
+        apps.insert(
+            "com.example.b".into(),
+            Setting::new(150, true).with_balance(-30),
+        );
+        let outputs = [(
+            "com.example.a".to_string(),
+            Route {
+                uid: "device-1".into(),
+                name: "Desk speakers".into(),
+            },
+        )]
+        .into();
+        (apps, outputs)
+    }
+
+    fn mode(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn the_file_is_written_byte_for_byte_as_before_and_is_the_owners_only() {
+        let dir = TempDir::new("vol-fixture");
+        let store = VolumeStore::new(dir.path().join("audio"));
+        let (apps, outputs) = fixture();
+        store.save_all(&apps, &outputs).unwrap();
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), FIXTURE);
+        assert_eq!(mode(&store.path()), 0o600);
+        assert_eq!(mode(&dir.path().join("audio")), 0o700);
+        store.save(&BTreeMap::new()).unwrap();
+        assert_eq!(
+            fs::read_to_string(store.path()).unwrap(),
+            "{\n  \"version\": 1,\n  \"apps\": {}\n}"
+        );
+        fs::write(store.path(), FIXTURE).unwrap();
+        let saved = store.load_all().unwrap();
+        let mut stored = apps.clone();
+        stored.remove("com.example.idle");
+        assert_eq!((saved.apps, saved.outputs), (stored, outputs));
+    }
+
+    #[test]
+    fn a_newer_file_next_to_a_broken_copy_goes_to_the_next_number_with_the_whole_message() {
+        let dir = TempDir::new("vol-fixture-newer");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        fs::write(dir.path().join("volumes.json.broken"), b"older").unwrap();
+        let newer = FIXTURE.replace("\"version\": 1", "\"version\": 2");
+        fs::write(store.path(), &newer).unwrap();
+        let path = store.path().display().to_string();
+        assert_eq!(
+            format!("{:#}", store.load_all().unwrap_err()),
+            format!("moved to {path}.broken.1: broken {path}: unknown volumes file version 2")
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("volumes.json.broken.1")).unwrap(),
+            newer
+        );
+        fs::write(store.path(), b"").unwrap();
+        assert_eq!(
+            format!("{:#}", store.load().unwrap_err()),
+            format!(
+                "moved to {path}.broken.2: broken {path}: not a volumes file: EOF while parsing \
+                 a value at line 1 column 0"
+            )
+        );
+        fs::write(store.path(), br#"{"version":1}"#).unwrap();
+        assert_eq!(
+            format!("{:#}", store.load().unwrap_err()),
+            format!(
+                "moved to {path}.broken.3: broken {path}: invalid volumes: missing field `apps` \
+                 at line 1 column 13"
+            )
+        );
+        assert_eq!(store.load_all().unwrap(), Saved::default());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_moved_aside_says_so_and_stays() {
+        let dir = TempDir::new("vol-fixture-stuck");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        fs::write(store.path(), b"x").unwrap();
+        let path = store.path().display().to_string();
+        let loaded = with_read_only(dir.path(), || store.load().map_err(|e| format!("{e:#}")));
+        let error = loaded.unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "cannot move it aside: Permission denied (os error 13): broken {path}: not a \
+                 volumes file: "
+            )),
+            "{error}"
+        );
+        assert_eq!(fs::read(store.path()).unwrap(), b"x");
+    }
+
+    /// Runs `body` with `dir` read-only, so nothing in it can be renamed.
+    fn with_read_only<T>(dir: &std::path::Path, body: impl FnOnce() -> T) -> T {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let result = body();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        result
     }
 
     #[test]

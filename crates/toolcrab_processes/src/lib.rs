@@ -10,7 +10,7 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Effect, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature, Gate, LogArgs, When};
 
 use service::list::{Filter, Sort, filter_ports, rows, top};
 use service::stop::{Reason, Stopper, listener_on};
@@ -127,6 +127,17 @@ impl ProcessesHandle {
     }
 }
 
+/// An agent stops a process only with `[processes] agent_stop`, since unsaved work in it is
+/// lost; without it agents are not offered `processes.stop`.
+const STOP_GATE: Gate = Gate {
+    switch: "processes.agent_stop",
+    on: agent_stop,
+    when: When::Always,
+    refusal: "Refused: agents may not stop processes unless the user allows it, because unsaved \
+              work in the process is lost. Tell the user which process to stop (its name, pid or \
+              port) so they can stop it, or ask them to turn on {switch}.",
+};
+
 /// The command specs; `processes.stop` is the one an MCP agent gets only by a setting.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -145,6 +156,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["sort"],
             }),
             effect: Effect::ReadOnly,
+            rules: Default::default(),
         },
         CommandSpec {
             name: PORTS.into(),
@@ -159,6 +171,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["filter"],
             }),
             effect: Effect::ReadOnly,
+            rules: Default::default(),
         },
         CommandSpec {
             name: STOP.into(),
@@ -177,7 +190,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["pid"],
             }),
             effect: Effect::Destructive,
-        },
+            rules: Default::default(),
+        }
+        .gated(STOP_GATE)
+        .logs(LogArgs::All),
     ]
 }
 

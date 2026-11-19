@@ -2,9 +2,10 @@
 //! or reads something private (`CommandSpec::reads_private`, such as a password reveal), and
 //! each call the agent guard refuses, goes into a short in-memory log (`agents.log`) and
 //! onto the closed island as a notice; calls in quick succession share one notice. The CLI's
-//! calls are the user's own and stay out. A summary carries only safe arguments: no clipboard
-//! text, and no value of a setting that is not `Protection::Open`. The command answers in
-//! English; the Agents page and the notice use UI texts.
+//! calls are the user's own and stay out. A summary carries only the arguments the command's
+//! spec declares loggable (`CommandSpec::log_args`; undeclared: flags, numbers and schema
+//! words), so no clipboard text and no value of a setting that is not `Protection::Open`. The
+//! command answers in English; the Agents page and the notice use UI texts.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -13,7 +14,9 @@ use gpui::{App, Global};
 use serde_json::{Value, json};
 use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_core::setting::{self, Protection, SettingSpec};
-use toolcrab_core::{Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, validate_args};
+use toolcrab_core::{
+    Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, LogArgs, validate_args,
+};
 
 use crate::{island, settings_commands};
 
@@ -169,7 +172,13 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
     if seen(caller, spec.as_ref(), &args, outcome) {
         let row = Row {
             at: unix_now(),
-            summary: summary(&name, &args, spec.as_ref(), &settings_commands::all_now(cx)),
+            summary: summary(
+                &name,
+                &args,
+                spec.as_ref(),
+                logged_args(&name),
+                &settings_commands::all_now(cx),
+            ),
             command: name,
             outcome,
         };
@@ -263,30 +272,36 @@ fn notice(run: &Run) -> Notice {
     }
 }
 
-/// One line about a call: the command and its safe arguments. `settings.set` shows the key, and
-/// the value only for an `Open` setting; `settings.reset` the key. A clipboard command shows
-/// only flags, numbers and words of its schema, never an entry or a query.
+/// What a row may show of a call of `name`, as its spec declares, running or not.
+fn logged_args(name: &str) -> LogArgs {
+    settings_commands::declared(name).map_or(LogArgs::Safe, CommandSpec::log_args)
+}
+
+/// One line about a call: the command and the arguments `log` lets it show. `spec` (the running
+/// command's, `None` while its feature is off) gives the schema words.
 fn summary(
     name: &str,
     args: &Value,
     spec: Option<&CommandSpec>,
+    log: LogArgs,
     settings: &[SettingSpec],
 ) -> String {
-    if name == settings_commands::SET || name == settings_commands::RESET {
-        let found = args["key"]
-            .as_str()
-            .and_then(|key| setting::find(settings, key).ok());
-        return match found {
-            Some(found)
-                if name == settings_commands::SET && found.protection == Protection::Open =>
-            {
-                format!("{name} {} = {}", found.name(), shown(&args["value"]))
-            }
-            Some(found) => format!("{name} {}", found.name()),
-            None => name.to_string(),
-        };
-    }
-    let clipboard = name.starts_with("clipboard.");
+    let all = match log {
+        LogArgs::Setting { key, value } => {
+            let found = args[key]
+                .as_str()
+                .and_then(|key| setting::find(settings, key).ok());
+            return match (found, value) {
+                (Some(found), Some(value)) if found.protection == Protection::Open => {
+                    format!("{name} {} = {}", found.name(), shown(&args[value]))
+                }
+                (Some(found), _) => format!("{name} {}", found.name()),
+                (None, _) => name.to_string(),
+            };
+        }
+        LogArgs::Safe => false,
+        LogArgs::All => true,
+    };
     let listed = |key: &str, word: &str| {
         spec.and_then(|spec| spec.params["properties"][key]["enum"].as_array())
             .is_some_and(|words| words.iter().any(|known| known == word))
@@ -296,8 +311,8 @@ fn summary(
         let safe = match value {
             Value::Null => false,
             Value::Bool(_) | Value::Number(_) => true,
-            Value::String(word) => !clipboard || listed(key, word),
-            Value::Array(_) | Value::Object(_) => !clipboard,
+            Value::String(word) => all || listed(key, word),
+            Value::Array(_) | Value::Object(_) => all,
         };
         if safe {
             parts.push(format!("{key}={}", shown(value)));
@@ -432,7 +447,7 @@ mod tests {
     fn sum(name: &str, args: Value) -> String {
         let specs = every_spec();
         let spec = specs.iter().find(|spec| spec.name == name);
-        summary(name, &args, spec, &registry())
+        summary(name, &args, spec, logged_args(name), &registry())
     }
 
     #[test]
@@ -604,6 +619,14 @@ mod tests {
             assert_eq!(notice.text, Label::key("agent_log.notice.title"));
             assert_eq!(toolcrab_island::ui::label_text(&notice.text), "Agent");
             assert_eq!(notice.duration, NOTICE_DURATION);
+            let all_off = toolcrab_island::IslandSettings {
+                notify_copy: false,
+                notify_volume: false,
+                show_activities: false,
+                ..Default::default()
+            };
+            assert_eq!(notice.island_switch, None);
+            assert!(all_off.allows(&notice), "agent notices always show");
             match notice.detail {
                 Some(toolcrab_core::notice::Detail::Text(text)) => {
                     assert!(matches!(text, Label::Key { .. }), "{text:?}");
@@ -1089,6 +1112,311 @@ mod tests {
             (0, 1),
             "a pause starts a new run"
         );
+    }
+
+    /// A value for every property of `spec`: the first schema word, the lowest number, `true`,
+    /// and for free text and untyped values a marker that names the property.
+    fn sample_args(spec: &CommandSpec) -> Value {
+        let mut args = serde_json::Map::new();
+        for (key, schema) in spec.properties() {
+            let value = match (schema["type"].as_str(), schema["enum"].get(0)) {
+                (_, Some(word)) => word.clone(),
+                (Some("integer"), _) => json!(schema["minimum"].as_i64().unwrap_or(7)),
+                (Some("boolean"), _) => json!(true),
+                (Some("string"), _) => json!(format!("<{key}>")),
+                _ => json!(["<a>", "<b>"]),
+            };
+            args.insert(key, value);
+        }
+        Value::Object(args)
+    }
+
+    /// The row and the notice of each logged command, called by an agent with `sample_args`
+    /// (`name: notice | summary`) and with arguments the schema would refuse (`name odd:`),
+    /// then `settings.set` and `settings.reset` of each kind of key.
+    const LOGGED: &str = r#"clipboard.get: revealed | clipboard.get reveal=true
+clipboard.get odd: clipboard.get x_number=1.5
+clipboard.copy: changed | clipboard.copy plain=true
+clipboard.copy odd: clipboard.copy x_number=1.5
+clipboard.pin: changed | clipboard.pin
+clipboard.pin odd: clipboard.pin x_number=1.5
+clipboard.unpin: changed | clipboard.unpin
+clipboard.unpin odd: clipboard.unpin x_number=1.5
+clipboard.delete: changed | clipboard.delete
+clipboard.delete odd: clipboard.delete x_number=1.5
+clipboard.clear: changed | clipboard.clear all=true
+clipboard.clear odd: clipboard.clear x_number=1.5
+clipboard.app_rule: changed | clipboard.app_rule rule=never
+clipboard.app_rule odd: clipboard.app_rule x_number=1.5
+audio.set: changed | audio.set app=<app> volume=0
+audio.set odd: audio.set app=<app> volume=<volume> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.balance: changed | audio.balance app=<app> balance=-100
+audio.balance odd: audio.balance app=<app> balance=<balance> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.mute: changed | audio.mute app=<app> muted=true
+audio.mute odd: audio.mute app=<app> muted=<muted> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.mute_all: changed | audio.mute_all muted=true
+audio.mute_all odd: audio.mute_all muted=<muted> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.mic_mute: changed | audio.mic_mute muted=true
+audio.mic_mute odd: audio.mic_mute muted=<muted> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.device_balance: changed | audio.device_balance balance=-100
+audio.device_balance odd: audio.device_balance balance=<balance> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.set_output: changed | audio.set_output device=<device>
+audio.set_output odd: audio.set_output device=<device> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.app_output: changed | audio.app_output app=<app> device=<device>
+audio.app_output odd: audio.app_output app=<app> device=<device> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+audio.reset: changed | audio.reset app=<app>
+audio.reset odd: audio.reset app=<app> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+awake.set: changed | awake.set on=true
+awake.set odd: awake.set on=<on> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+color.pick: changed | color.pick
+color.pick odd: color.pick x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+color.clear: changed | color.clear
+color.clear odd: color.clear x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+color.set: changed | color.set color=<color>
+color.set odd: color.set color=<color> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+color.remove: changed | color.remove color=<color>
+color.remove odd: color.remove color=<color> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+color.copy: changed | color.copy format=hex
+color.copy odd: color.copy format=<format> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+processes.stop: changed | processes.stop pid=2 port=0 force=true
+processes.stop odd: processes.stop pid=<pid> port=<port> force=<force> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+timer.start: changed | timer.start duration=<duration> label=<label>
+timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+timer.pause: changed | timer.pause id=1
+timer.pause odd: timer.pause id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+timer.resume: changed | timer.resume id=1
+timer.resume odd: timer.resume id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+timer.add: changed | timer.add id=1 duration=<duration>
+timer.add odd: timer.add id=<id> duration=<duration> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+timer.restart: changed | timer.restart id=1
+timer.restart odd: timer.restart id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+timer.cancel: changed | timer.cancel id=1
+timer.cancel odd: timer.cancel id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+timer.dismiss: changed | timer.dismiss id=1
+timer.dismiss odd: timer.dismiss id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+media.play_pause: changed | media.play_pause
+media.play_pause odd: media.play_pause x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+media.next: changed | media.next
+media.next odd: media.next x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+media.previous: changed | media.previous
+media.previous odd: media.previous x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+settings.set: changed | settings.set
+settings.set odd: settings.set
+settings.reset: changed | settings.reset
+settings.reset odd: settings.reset
+island.open: changed | island.open section=clipboard
+island.open odd: island.open section=<section> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+island.close: changed | island.close
+island.close odd: island.close x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+popover.open: changed | popover.open section=clipboard
+popover.open odd: popover.open section=<section> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+popover.close: changed | popover.close
+popover.close odd: popover.close x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+window.open: changed | window.open tool=home page=general
+window.open odd: window.open tool=<tool> page=<page> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+window.close: changed | window.close window=main
+window.close odd: window.close window=<window> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+widgets.add: changed | widgets.add place=island widget=cpu
+widgets.add odd: widgets.add place=<place> widget=<widget> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+widgets.remove: changed | widgets.remove place=island widget=cpu
+widgets.remove odd: widgets.remove place=<place> widget=<widget> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+widgets.move: changed | widgets.move place=island widget=cpu position=1
+widgets.move odd: widgets.move place=<place> widget=<widget> position=<position> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+widgets.wide: changed | widgets.wide place=island widget=cpu on=true
+widgets.wide odd: widgets.wide place=<place> widget=<widget> on=<on> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+settings.set: settings.set island.open_delay_ms = 800
+settings.reset: settings.reset island.open_delay_ms
+settings.set: settings.set theme = dark
+settings.reset: settings.reset theme
+settings.set: settings.set monitor.cards = ["gpu","cpu"]
+settings.reset: settings.reset monitor.cards
+settings.set: settings.set clipboard.privacy
+settings.reset: settings.reset clipboard.privacy
+settings.set: settings.set agents.reveal_passwords
+settings.reset: settings.reset agents.reveal_passwords
+settings.set: settings.set
+settings.reset: settings.reset
+refused: blocked"#;
+
+    #[test]
+    fn every_logged_command_keeps_its_row_and_notice_byte_for_byte() {
+        let notice_of = |act| {
+            let run = next_run(None, Instant::now(), act);
+            match notice(&run).detail {
+                Some(toolcrab_core::notice::Detail::Text(text)) => {
+                    toolcrab_island::ui::label_text(&text)
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        let mut lines = Vec::new();
+        for spec in every_spec() {
+            let args = sample_args(&spec);
+            if !seen(Caller::Mcp, Some(&spec), &args, Outcome::Ok) {
+                assert!(
+                    spec.effect == Effect::ReadOnly,
+                    "{}: only reads stay out",
+                    spec.name
+                );
+                continue;
+            }
+            let row = summary(&spec.name, &args, Some(&spec), spec.log_args(), &registry());
+            let act = notice_of(Act::of(Some(&spec), Outcome::Ok));
+            lines.push(format!("{}: {act} | {row}", spec.name));
+            // A refused call may carry what the schema would refuse: words outside it, any
+            // shape, unknown keys.
+            let mut odd: serde_json::Map<String, Value> = spec
+                .properties()
+                .keys()
+                .map(|key| (key.clone(), json!(format!("<{key}>"))))
+                .collect();
+            odd.insert("x_list".into(), json!(["<a>"]));
+            odd.insert("x_object".into(), json!({ "a": "<b>" }));
+            odd.insert("x_null".into(), Value::Null);
+            odd.insert("x_number".into(), json!(1.5));
+            let odd = Value::Object(odd);
+            let row = summary(&spec.name, &odd, Some(&spec), spec.log_args(), &registry());
+            lines.push(format!("{} odd: {row}", spec.name));
+        }
+        for (key, value) in [
+            ("island.open_delay_ms", json!(800)),
+            ("theme", json!("dark")),
+            ("monitor.cards", json!(["gpu", "cpu"])),
+            ("clipboard.privacy", json!(true)),
+            ("agents.reveal_passwords", json!(true)),
+            ("no.such", json!(1)),
+        ] {
+            let args = json!({ "key": key, "value": value });
+            for name in [settings_commands::SET, settings_commands::RESET] {
+                lines.push(format!("{name}: {}", sum(name, args.clone())));
+            }
+        }
+        lines.push(format!(
+            "refused: {}",
+            notice_of(Act::of(None, Outcome::Refused))
+        ));
+        let text = lines.join("\n");
+        assert_eq!(text, LOGGED, "\n{text}\n");
+    }
+
+    #[test]
+    fn every_command_the_log_can_show_declares_what_its_row_shows() {
+        use toolcrab_core::When;
+        let mut declared: Vec<String> = Vec::new();
+        for spec in every_spec() {
+            let logged =
+                spec.effect != Effect::ReadOnly || spec.params.get("x-private-flag").is_some();
+            if !logged {
+                continue;
+            }
+            let Some(log) = spec.rules.log else {
+                panic!(
+                    "{}: a command an agent's call of is logged must say what its row shows \
+                     (`CommandSpec::logs`): `Safe` for anything private, `All` only when every \
+                     argument is harmless to show",
+                    spec.name
+                );
+            };
+            if let LogArgs::Setting { key, value } = log {
+                let properties = spec.properties();
+                assert!(properties.contains_key(key), "{}: {key}", spec.name);
+                assert!(
+                    value.is_none_or(|value| properties.contains_key(value)),
+                    "{}",
+                    spec.name
+                );
+            }
+            if log != LogArgs::All {
+                declared.push(format!("{} {log:?}", spec.name));
+            }
+        }
+        assert_eq!(
+            declared,
+            [
+                "clipboard.get Safe",
+                "clipboard.copy Safe",
+                "clipboard.pin Safe",
+                "clipboard.unpin Safe",
+                "clipboard.delete Safe",
+                "clipboard.clear Safe",
+                "clipboard.app_rule Safe",
+                "settings.set Setting { key: \"key\", value: Some(\"value\") }",
+                "settings.reset Setting { key: \"key\", value: None }",
+            ],
+            "every other logged command shows all its arguments, as reviewed"
+        );
+        let registry = registry();
+        let mut gated = Vec::new();
+        for spec in every_spec() {
+            for gate in &spec.rules.gates {
+                gated.push(format!("{} {:?} {}", spec.name, gate.when, gate.switch));
+                let switch = setting::find(&registry, gate.switch).unwrap();
+                assert_eq!(switch.protection, Protection::AgentSwitch, "{}", spec.name);
+                assert!(gate.refusal.starts_with("Refused: "), "{}", spec.name);
+                assert_eq!(gate.refusal.matches("{switch}").count(), 1, "{}", spec.name);
+                match gate.when {
+                    When::ReadsPrivate => {
+                        assert!(spec.params.get("x-private-flag").is_some(), "{}", spec.name)
+                    }
+                    When::NamesPrivate(arg) => {
+                        assert_eq!(spec.properties()[arg]["type"], "string", "{}", spec.name)
+                    }
+                    When::Always => {}
+                }
+            }
+        }
+        assert_eq!(
+            gated,
+            [
+                "clipboard.get ReadsPrivate agents.reveal_passwords",
+                "clipboard.copy NamesPrivate(\"entry\") agents.reveal_passwords",
+                "processes.stop Always processes.agent_stop",
+            ],
+            "the switches agents need, as reviewed"
+        );
+    }
+
+    #[test]
+    fn an_undeclared_command_shows_only_flags_numbers_and_schema_words() {
+        let spec = CommandSpec {
+            params: json!({
+                "type": "object",
+                "properties": {
+                    "kind": { "type": "string", "enum": ["a", "b"] },
+                    "text": { "type": "string" },
+                },
+            }),
+            ..CommandSpec::without_params("demo.add", "", Effect::Changes)
+        };
+        let args = json!({
+            "kind": "a",
+            "text": "Xk9mP2vL5q",
+            "on": true,
+            "n": 3,
+            "list": ["Xk9mP2vL5q"],
+            "object": { "a": "Xk9mP2vL5q" },
+            "none": null,
+        });
+        assert_eq!(spec.log_args(), LogArgs::Safe);
+        let row = summary(&spec.name, &args, Some(&spec), spec.log_args(), &[]);
+        assert_eq!(row, "demo.add kind=a on=true n=3");
+        assert_eq!(
+            summary(&spec.name, &args, None, spec.log_args(), &[]),
+            "demo.add on=true n=3",
+            "no schema, no word"
+        );
+        assert_eq!(
+            summary(
+                &spec.name,
+                &json!({ "kind": "c" }),
+                Some(&spec),
+                LogArgs::Safe,
+                &[]
+            ),
+            "demo.add",
+            "a word outside the schema"
+        );
+        assert_eq!(logged_args("demo.add"), LogArgs::Safe, "unknown: safe");
     }
 
     #[test]

@@ -1,21 +1,28 @@
 //! Core building blocks shared by all features: the `Feature` trait, the `Registry` that
 //! starts, stops and dispatches commands to features, the app `Settings` and the `setting`
-//! registry that describes them, a safe file write, a kept or moved-aside copy of a broken file and the
-//! `notice` channel from features to the closed island.
+//! registry that describes them, a safe file write, a kept or moved-aside copy of a broken file,
+//! a feature's versioned JSON file (`VersionedFile`), the watcher `lease` of a sampler thread and
+//! the `notice` channel from features to the closed island.
 //! Knows nothing about UI or the OS.
 
 pub mod choice;
 mod commands;
 mod files;
+pub mod lease;
 pub mod notice;
 pub mod setting;
 mod settings;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+mod versioned;
 
-pub use commands::{Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, validate_args};
+pub use commands::{
+    Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, Gate, LogArgs, Rules, When,
+    validate_args,
+};
 pub use files::{keep_copy, move_aside, restrict_to_owner, write_atomically};
 pub use settings::{Settings, ThemeMode};
+pub use versioned::VersionedFile;
 
 use anyhow::Result;
 use serde_json::Value;
@@ -31,12 +38,14 @@ pub trait Feature {
     /// Stable unique id, used in settings and logs (for example `"clipboard"`).
     fn id(&self) -> &'static str;
 
-    /// Name shown in the settings window.
+    /// English name for agents and the CLI (`toolcrab.capabilities`); the settings window
+    /// shows `features.<id>.name` from the locale files.
     fn name(&self) -> &'static str {
         self.id()
     }
 
-    /// One-line description shown in the settings window.
+    /// English one-line description for agents and the CLI; the settings window shows
+    /// `features.<id>.description`.
     fn description(&self) -> &'static str {
         ""
     }
@@ -257,6 +266,7 @@ mod tests {
                         "required": ["text"],
                     }),
                     effect: Effect::ReadOnly,
+                    rules: Default::default(),
                 },
                 CommandSpec::without_params(&format!("{}.fail", self.id), "Fail", Effect::Changes),
             ]

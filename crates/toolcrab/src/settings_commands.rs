@@ -1,17 +1,17 @@
 //! The app's settings registry (each module's declarations, collected here), the
 //! `settings.list`, `settings.get`, `settings.set` and `settings.reset` commands and
-//! `toolcrab.capabilities` for the CLI and agents. A change is stored like the Settings window
-//! stores it and then goes through the same apply function, so it shows at once. Writes from
+//! `toolcrab.capabilities` for the CLI and agents. A change is checked, stored and applied at
+//! once (`change`); the Settings window writes through the same path (`change_by_user`). Writes from
 //! an agent pass the guard of `toolcrab_core::setting::check_write`, also for the commands
-//! that edit a protected table; an agent's password reveal (also onto the pasteboard) and
-//! process stop need their own switches (`check_agent_command`).
+//! that edit a protected table; any other call of an agent needs the switches its command's
+//! spec declares (`CommandSpec::gated`, checked in `check_agent_command`).
 
 use gpui::App;
 use serde_json::{Value, json};
 use toolcrab_core::setting::{self, Kind, SettingSpec};
 use toolcrab_core::{
     COMMANDS_COMMAND, Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, FeatureInfo,
-    Settings, validate_args,
+    LogArgs, Settings, When, validate_args,
 };
 
 use crate::{Features, island, settings};
@@ -83,6 +83,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "x-positional": ["key"],
         }),
         effect,
+        rules: Default::default(),
     };
     vec![
         CommandSpec {
@@ -98,6 +99,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["section"],
             }),
             effect: Effect::ReadOnly,
+            rules: Default::default(),
         },
         one(
             GET,
@@ -126,12 +128,21 @@ pub fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["key", "value"],
             }),
             effect: Effect::Idempotent,
-        },
+            rules: Default::default(),
+        }
+        .logs(LogArgs::Setting {
+            key: "key",
+            value: Some("value"),
+        }),
         one(
             RESET,
             "Set one setting back to its default.",
             Effect::Destructive,
-        ),
+        )
+        .logs(LogArgs::Setting {
+            key: "key",
+            value: None,
+        }),
         CommandSpec::without_params(
             CAPABILITIES,
             "Everything Toolcrab offers in one answer: the app version, which modules are on, \
@@ -180,111 +191,99 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
     if crate::ui_commands::handles(&command.name) {
         return crate::ui_commands::run(command, caller, cx);
     }
+    let spec = declared(&command.name);
     let clipboard = cx
         .try_global::<crate::ClipboardUi>()
         .map(|ui| ui.0.read(cx).handle().clone());
-    let command = match &clipboard {
-        Some(clipboard) if command.name == toolcrab_clipboard::COPY => {
-            copy_by_id(command, &clipboard.entries())?
-        }
+    let command = match (&clipboard, names_entry(spec)) {
+        (Some(clipboard), Some(arg)) => by_lasting_name(command, arg, &clipboard.entries())?,
         _ => command,
     };
-    let likely_password = |wanted: &str| {
+    let names_private = |wanted: &str| {
         clipboard
             .as_ref()
             .is_some_and(|c| c.names_likely_password(wanted))
     };
     check_agent_command(
         &all_now(cx),
+        spec,
         &command,
         caller,
         settings::get(cx),
-        &likely_password,
+        &names_private,
     )
     .map_err(failed)?;
     cx.global_mut::<Features>().0.dispatch(command)
 }
 
-/// `command` with the entry a `clipboard.copy` names in `entries` given by its lasting name,
+/// The spec of `name` among every feature's commands, running or not, and the app's.
+pub(crate) fn declared(name: &str) -> Option<&'static CommandSpec> {
+    static ALL: std::sync::OnceLock<Vec<CommandSpec>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        crate::all_features()
+            .features
+            .iter()
+            .flat_map(|feature| feature.commands())
+            .chain(app_specs())
+            .collect()
+    })
+    .iter()
+    .find(|spec| spec.name == name)
+}
+
+/// The property of a command whose entry the guard judges (`When::NamesPrivate`).
+fn names_entry(spec: Option<&CommandSpec>) -> Option<&'static str> {
+    spec?.rules.gates.iter().find_map(|gate| match gate.when {
+        When::NamesPrivate(arg) => Some(arg),
+        _ => None,
+    })
+}
+
+/// `command` with the clipboard entry its `arg` names in `entries` given by its lasting name,
 /// so the guard and the handler, each with its own look at the history, mean the same entry.
-fn copy_by_id(
+fn by_lasting_name(
     command: Command,
+    arg: &str,
     entries: &[toolcrab_clipboard::service::Entry],
 ) -> Result<Command, CommandError> {
     let mut command = command;
-    if command.name == toolcrab_clipboard::COPY
-        && let Some(wanted) = command.args["entry"].as_str()
-    {
+    if let Some(wanted) = command.args[arg].as_str() {
         let name = toolcrab_clipboard::lasting_name(entries, wanted)
             .map_err(|error| failed(format!("{error:#}")))?;
-        command.args["entry"] = json!(name);
+        command.args[arg] = json!(name);
     }
     Ok(command)
 }
 
-/// Whether `caller` may put an entry on the pasteboard: an agent puts a likely password there
-/// only with `[agents] reveal_passwords`, since any app or shell can read it there; the CLI
-/// always may.
-fn may_copy(caller: Caller, reveal_passwords: bool, likely_password: bool) -> bool {
-    caller == Caller::Cli || !likely_password || reveal_passwords
-}
-
-/// The guard for an agent's call of a feature command (the CLI passes): reading a likely
-/// password in full (`clipboard.get` with `reveal`) or putting one on the pasteboard
-/// (`clipboard.copy` of an entry `likely_password` names) needs `[agents] reveal_passwords`,
-/// `processes.stop` needs `[processes] agent_stop`, and a command that edits a protected table
-/// passes `check_write`. A refusal says what, why and where the user allows it.
+/// The guard for an agent's call of a feature command (the CLI passes): every switch `spec`
+/// declares (`CommandSpec::gated`) that the call needs must be on, and a command that edits a
+/// protected table passes `check_write`. `names_private` says whether a text argument names
+/// something private (a likely password in the clipboard history). A refusal says what, why
+/// and where the user allows it.
 fn check_agent_command(
     specs: &[SettingSpec],
+    spec: Option<&CommandSpec>,
     command: &Command,
     caller: Caller,
     settings: &Settings,
-    likely_password: &dyn Fn(&str) -> bool,
+    names_private: &dyn Fn(&str) -> bool,
 ) -> Result<(), String> {
     if caller == Caller::Cli {
         return Ok(());
     }
-    let switch = |name: &str| setting::find(specs, name).expect("a declared switch");
-    if command.name == toolcrab_clipboard::GET
-        && command.args["reveal"] == json!(true)
-        && !setting::reveal_passwords(settings)
-    {
-        let spec = switch("agents.reveal_passwords");
-        return Err(format!(
-            "Refused: agents may not read a likely password in full (`reveal`) unless the user \
-             allows it. Call it again without `reveal` to get the entry masked. Only if the \
-             user wants an agent to read passwords, they turn on “{}” ({}). Never ask the user \
-             for a password.",
-            spec.label,
-            spec.place_text()
-        ));
-    }
-    if command.name == toolcrab_clipboard::COPY
-        && !may_copy(
-            caller,
-            setting::reveal_passwords(settings),
-            likely_password(command.args["entry"].as_str().unwrap_or_default()),
-        )
-    {
-        let spec = switch("agents.reveal_passwords");
-        return Err(format!(
-            "Refused: agents may not put a likely password on the clipboard unless the user \
-             allows it, because any app or shell can read it there. Copy another entry, or tell \
-             the user which entry to copy so they do it themselves. Only if the user wants an \
-             agent to use passwords, they turn on “{}” ({}). Never ask the user for a password.",
-            spec.label,
-            spec.place_text()
-        ));
-    }
-    if command.name == toolcrab_processes::STOP && !toolcrab_processes::agent_stop(settings) {
-        let spec = switch("processes.agent_stop");
-        return Err(format!(
-            "Refused: agents may not stop processes unless the user allows it, because unsaved \
-             work in the process is lost. Tell the user which process to stop (its name, pid or \
-             port) so they can stop it, or ask them to turn on “{}” ({}).",
-            spec.label,
-            spec.place_text()
-        ));
+    for gate in spec.iter().flat_map(|spec| &spec.rules.gates) {
+        let needed = match gate.when {
+            When::Always => true,
+            When::ReadsPrivate => spec.is_some_and(|spec| spec.reads_private(&command.args)),
+            When::NamesPrivate(arg) => {
+                names_private(command.args[arg].as_str().unwrap_or_default())
+            }
+        };
+        if needed && !(gate.on)(settings) {
+            let switch = setting::find(specs, gate.switch).expect("a declared switch");
+            let named = format!("“{}” ({})", switch.label, switch.place_text());
+            return Err(gate.refusal.replace("{switch}", &named));
+        }
     }
     check_table_command(
         specs,
@@ -433,6 +432,24 @@ pub(crate) fn change(
     setting::validate(spec, &value).map_err(invalid)?;
     let privacy_write = setting::privacy_write(settings::get(cx));
     setting::check_write(spec, caller, privacy_write).map_err(failed)?;
+    store(spec, value, cx)
+}
+
+/// The user's change of setting `name` in the Settings window: `change` without the agent
+/// guard, which is only for agents.
+pub(crate) fn change_by_user(
+    name: &str,
+    value: Value,
+    cx: &mut App,
+) -> Result<Value, CommandError> {
+    let specs = all_now(cx);
+    let spec = setting::find(&specs, name).map_err(invalid)?;
+    setting::validate(spec, &value).map_err(invalid)?;
+    store(spec, value, cx)
+}
+
+/// Stores and applies a checked value, then redraws every window.
+fn store(spec: &SettingSpec, value: Value, cx: &mut App) -> Result<Value, CommandError> {
     let previous = setting::read(settings::get(cx), spec);
     if spec.section == FEATURES {
         let on = value.as_bool().unwrap_or(true);
@@ -469,8 +486,8 @@ pub(crate) fn change(
     }))
 }
 
-/// What applies a stored change of `[section] key` live: the function the Settings window
-/// calls after it stores the same key. `None`: no apply function is known (a new setting
+/// What applies a stored change of `[section] key` live, for a command and the Settings window
+/// alike. `None`: no apply function is known (a new setting
 /// without one; a test keeps this from happening). `[features]` goes through
 /// `set_feature_enabled` instead.
 fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
@@ -969,10 +986,10 @@ pub(crate) mod tests {
         assert!(live("nope", "x").is_none());
     }
 
-    /// The titles of the Settings window's pages.
-    fn window_pages() -> Vec<&'static str> {
+    /// The English names of the Settings window's pages: the `page` its settings name.
+    fn window_pages() -> Vec<String> {
         crate::settings_window::SettingsPage::ALL
-            .map(|page| page.title())
+            .map(|page| page.label())
             .to_vec()
     }
 
@@ -981,7 +998,7 @@ pub(crate) mod tests {
         let pages = window_pages();
         let without: BTreeSet<String> = registry()
             .into_iter()
-            .filter(|spec| !matches!(spec.place, Place::Settings { page } if pages.contains(&page)))
+            .filter(|spec| !matches!(spec.place, Place::Settings { page } if pages.iter().any(|p| p == page)))
             .map(|spec| spec.name())
             .collect();
         assert_eq!(without, NO_SETTINGS_CONTROL.map(String::from).into());
@@ -995,7 +1012,11 @@ pub(crate) mod tests {
             let Place::Settings { page } = spec.place else {
                 continue;
             };
-            assert!(pages.contains(&page), "{}: no page `{page}`", spec.name());
+            assert!(
+                pages.iter().any(|p| p == page),
+                "{}: no page `{page}`",
+                spec.name()
+            );
             if page == setting::AGENTS_PAGE {
                 agents_page.insert(spec.name());
             }
@@ -1057,15 +1078,7 @@ pub(crate) mod tests {
                 "{open}: the agent notice shows whatever it says"
             );
         }
-        let notice = |island: toolcrab_island::IslandSettings| {
-            island::allows_notice(crate::agent_log::NOTICE, &island)
-        };
-        assert!(notice(toolcrab_island::IslandSettings {
-            notify_copy: false,
-            notify_volume: false,
-            show_activities: false,
-            ..Default::default()
-        }));
+        // That the agent notice shows with every switch off: agent_log's notice test.
     }
 
     #[test]
@@ -1485,11 +1498,23 @@ pub(crate) mod tests {
     ) -> Result<(), String> {
         check_agent_command(
             &registry(),
+            declared(command),
             &Command::new(command, args),
             caller,
             &settings_with(config),
             &|wanted| toolcrab_clipboard::names_likely_password(entries, wanted),
         )
+    }
+
+    /// What `dispatch` makes of `command` before the guard, over the history `entries`.
+    fn copy_by_id(
+        command: Command,
+        entries: &[toolcrab_clipboard::service::Entry],
+    ) -> Result<Command, CommandError> {
+        match names_entry(declared(&command.name)) {
+            Some(arg) => by_lasting_name(command, arg, entries),
+            None => Ok(command),
+        }
     }
 
     /// A likely password, a kept one and a plain text, newest first.
@@ -1581,7 +1606,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn may_copy_decides_by_caller_switch_and_mark() {
+    fn a_copy_is_decided_by_caller_switch_and_mark() {
+        let copy = declared(toolcrab_clipboard::COPY);
         for (caller, switch, likely, allowed) in [
             (Caller::Mcp, false, true, false),
             (Caller::Mcp, true, true, true),
@@ -1591,8 +1617,17 @@ pub(crate) mod tests {
             (Caller::Cli, true, true, true),
             (Caller::Cli, false, false, true),
         ] {
+            let config = if switch { REVEAL_ON } else { "" };
+            let decided = check_agent_command(
+                &registry(),
+                copy,
+                &Command::new(toolcrab_clipboard::COPY, json!({ "entry": "x" })),
+                caller,
+                &settings_with(config),
+                &|wanted| likely && wanted == "x",
+            );
             assert_eq!(
-                may_copy(caller, switch, likely),
+                decided.is_ok(),
                 allowed,
                 "{caller:?} switch {switch} likely {likely}"
             );
@@ -1781,6 +1816,48 @@ pub(crate) mod tests {
         for other in [toolcrab_processes::LIST, toolcrab_processes::PORTS] {
             assert_eq!(guard(other, json!({}), Caller::Mcp, ""), Ok(()), "{other}");
         }
+    }
+
+    #[test]
+    fn every_agent_refusal_keeps_its_text_byte_for_byte() {
+        let history = history();
+        let refusal = |command: &str, args: Value| {
+            guard_over(&history, command, args, Caller::Mcp, "").unwrap_err()
+        };
+        assert_eq!(
+            refusal(
+                toolcrab_clipboard::GET,
+                json!({ "entry": "1", "reveal": true })
+            ),
+            "Refused: agents may not read a likely password in full (`reveal`) unless the user \
+             allows it. Call it again without `reveal` to get the entry masked. Only if the user \
+             wants an agent to read passwords, they turn on “Agents may read passwords” \
+             (Settings → Agents → Agents may read passwords). Never ask the user for a password."
+        );
+        assert_eq!(
+            refusal(toolcrab_clipboard::COPY, json!({ "entry": "marked" })),
+            "Refused: agents may not put a likely password on the clipboard unless the user \
+             allows it, because any app or shell can read it there. Copy another entry, or tell \
+             the user which entry to copy so they do it themselves. Only if the user wants an \
+             agent to use passwords, they turn on “Agents may read passwords” (Settings → Agents \
+             → Agents may read passwords). Never ask the user for a password."
+        );
+        assert_eq!(
+            refusal(toolcrab_processes::STOP, json!({ "pid": 2 })),
+            "Refused: agents may not stop processes unless the user allows it, because unsaved \
+             work in the process is lost. Tell the user which process to stop (its name, pid or \
+             port) so they can stop it, or ask them to turn on “Let agents stop processes (MCP)” \
+             (Settings → Agents → Let agents stop processes (MCP))."
+        );
+        let registry = registry();
+        let table = setting::find(&registry, "clipboard.apps").unwrap();
+        assert_eq!(
+            refusal(
+                toolcrab_clipboard::APP_RULE,
+                json!({ "app": "a", "rule": "never" })
+            ),
+            setting::check_write(table, Caller::Mcp, false).unwrap_err()
+        );
     }
 
     #[test]
@@ -2011,5 +2088,22 @@ pub(crate) mod tests {
         for command in shown["commands"].as_array().unwrap() {
             assert!(command.get("preview").is_none() && command.get("text").is_none());
         }
+    }
+
+    #[test]
+    fn settings_list_and_capabilities_stay_byte_for_byte() {
+        let listed = list(&registry(), None, &Settings::default()).unwrap();
+        let items = listed.as_array().unwrap();
+        crate::snapshot::check("settings_list.jsonl", &crate::snapshot::lines(items));
+        let mut shown = capabilities(&feature_infos(), &every_command(), listed.clone());
+        shown["version"] = json!("<version>");
+        let (commands, settings) = (shown["commands"].take(), shown["settings"].take());
+        assert_eq!(
+            settings, listed,
+            "capabilities lists the settings as settings.list"
+        );
+        let mut lines = vec![shown.to_string()];
+        lines.extend(crate::snapshot::lines(commands.as_array().unwrap()));
+        crate::snapshot::check("capabilities_commands.jsonl", &lines);
     }
 }

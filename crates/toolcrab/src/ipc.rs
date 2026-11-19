@@ -96,12 +96,9 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
             if !ticket.start() {
                 continue;
             }
-            if command.name == toolcrab_color::PICK {
-                // The loupe must not sample our own panels.
+            if let Some(delay) = clear_screen_delay(&command.name) {
                 cx.update(crate::color::close_panels);
-                cx.background_executor()
-                    .timer(toolcrab_color::PANEL_CLOSE_DELAY)
-                    .await;
+                cx.background_executor().timer(delay).await;
             }
             let result = cx.update(|cx| crate::agent_log::dispatch(command, caller, cx));
             let _ = reply.send(result);
@@ -118,9 +115,37 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How long after closing the app's panels a call of `name` runs, when its spec declares it
+/// needs a screen without them (`CommandSpec::clears_screen`).
+fn clear_screen_delay(name: &str) -> Option<Duration> {
+    crate::settings_commands::declared(name)?.rules.clear_screen
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_colour_pick_clears_the_screen_and_waits_the_panels_out() {
+        assert_eq!(
+            clear_screen_delay(toolcrab_color::PICK),
+            Some(toolcrab_color::PANEL_CLOSE_DELAY)
+        );
+        let mut names: Vec<String> = crate::all_features()
+            .features
+            .iter()
+            .flat_map(|feature| feature.commands())
+            .chain(crate::settings_commands::app_specs())
+            .map(|spec| spec.name)
+            .collect();
+        names.extend(["unknown.command".into(), "".into()]);
+        let clearing: Vec<&str> = names
+            .iter()
+            .filter(|name| clear_screen_delay(name).is_some())
+            .map(String::as_str)
+            .collect();
+        assert_eq!(clearing, [toolcrab_color::PICK]);
+    }
 
     #[test]
     fn command_abandoned_before_it_starts_is_skipped_and_the_error_says_it_did_not_run() {

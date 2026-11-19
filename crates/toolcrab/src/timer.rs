@@ -11,18 +11,9 @@ pub struct TimerUi(pub gpui::Entity<TimerModel>);
 
 impl Global for TimerUi {}
 
-/// The `[timer]` section, or its defaults (with a message) when it is broken.
+/// The `[timer]` section, or its defaults when it is broken.
 pub fn timer_settings(cx: &App) -> TimerSettings {
-    settings::get(cx)
-        .section::<TimerSettings>(ID)
-        .unwrap_or_else(|error| {
-            let message = format!("{error:#}")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            eprintln!("toolcrab: {message}; using timer defaults");
-            TimerSettings::default()
-        })
+    settings::section(cx, ID)
 }
 
 /// Gives the feature and the model the saved settings (at start and after every change).
@@ -32,19 +23,6 @@ pub fn apply(cx: &mut App) {
         let model = ui.0.clone();
         model.update(cx, |model, cx| model.set_settings(settings, cx));
     }
-}
-
-pub fn set_sound(on: bool, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(ID, "sound", on));
-    apply(cx);
-}
-
-pub fn set_default_minutes(minutes: f64, cx: &mut App) {
-    let minutes = minutes.round().clamp(1.0, 1440.0) as i64;
-    settings::update(cx, |settings| {
-        settings.set_key(ID, "default_minutes", minutes)
-    });
-    apply(cx);
 }
 
 /// The presets as the settings field shows them: "5, 10, 15, 25, 45".
@@ -64,10 +42,15 @@ pub fn parse_presets(text: &str) -> Vec<i64> {
         .collect()
 }
 
-pub fn set_presets(text: &str, cx: &mut App) {
-    let presets = parse_presets(text);
-    settings::update(cx, |settings| settings.set_key(ID, "presets", presets));
-    apply(cx);
+/// `[timer] presets` for the settings field's `text`: the presets the timer uses for it
+/// (`TimerSettings::presets`), so a word out of range, a repeat or an empty field never
+/// makes the field refuse.
+pub fn presets_value(text: &str) -> Vec<u64> {
+    TimerSettings {
+        presets: parse_presets(text),
+        ..TimerSettings::default()
+    }
+    .presets()
 }
 
 #[cfg(test)]

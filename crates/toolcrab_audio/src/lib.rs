@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Effect, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 
 use service::{
     Apply, AudioApp, AudioService, MAX_BALANCE, MAX_VOLUME, OwnerLookup, Setting, Shared,
@@ -346,6 +346,7 @@ impl Feature for AudioFeature {
                     },
                 }),
                 effect: Effect::ReadOnly,
+                rules: Default::default(),
             },
             CommandSpec {
                 name: SET.into(),
@@ -361,7 +362,9 @@ impl Feature for AudioFeature {
                     "x-positional": ["app", "volume"],
                 }),
                 effect: Effect::Idempotent,
-            },
+                rules: Default::default(),
+            }
+            .logs(LogArgs::All),
             CommandSpec {
                 name: BALANCE.into(),
                 description: "Set an app's left/right balance: -100 = full left, 0 = centre, 100 = full right. The \
@@ -377,7 +380,9 @@ impl Feature for AudioFeature {
                     "x-positional": ["app", "balance"],
                 }),
                 effect: Effect::Idempotent,
-            },
+                rules: Default::default(),
+            }
+            .logs(LogArgs::All),
             CommandSpec {
                 name: MUTE.into(),
                 description: "Mute or unmute an app (its volume is kept). Use this to silence music.".into(),
@@ -391,7 +396,9 @@ impl Feature for AudioFeature {
                     "x-positional": ["app"],
                 }),
                 effect: Effect::Idempotent,
-            },
+                rules: Default::default(),
+            }
+            .logs(LogArgs::All),
             CommandSpec {
                 name: MUTE_ALL.into(),
                 description: "Mute or unmute all sound: the system output mute of the current output device (what \
@@ -405,7 +412,9 @@ impl Feature for AudioFeature {
                     },
                 }),
                 effect: Effect::Changes,
-            },
+                rules: Default::default(),
+            }
+            .logs(LogArgs::All),
             CommandSpec {
                 name: MIC_MUTE.into(),
                 description: "Mute or unmute the microphone: the mute control of the current input device. Without \
@@ -419,7 +428,9 @@ impl Feature for AudioFeature {
                     "x-positional": ["muted"],
                 }),
                 effect: Effect::Changes,
-            },
+                rules: Default::default(),
+            }
+            .logs(LogArgs::All),
             CommandSpec {
                 name: DEVICE_BALANCE.into(),
                 description: "Set the left/right balance of the current output device (what the Sound settings \
@@ -435,7 +446,9 @@ impl Feature for AudioFeature {
                     "x-positional": ["balance"],
                 }),
                 effect: Effect::Idempotent,
-            },
+                rules: Default::default(),
+            }
+            .logs(LogArgs::All),
             CommandSpec {
                 name: STATUS.into(),
                 description: "The system audio state: `output_muted` = the output device is muted, `input_muted` = \
@@ -445,6 +458,7 @@ impl Feature for AudioFeature {
                     .into(),
                 params: json!({ "type": "object", "properties": {} }),
                 effect: Effect::ReadOnly,
+                rules: Default::default(),
             },
             CommandSpec::without_params(
                 OUTPUTS,
@@ -461,7 +475,9 @@ impl Feature for AudioFeature {
                     "x-positional": ["device"],
                 }),
                 effect: Effect::Idempotent,
-            },
+                rules: Default::default(),
+            }
+            .logs(LogArgs::All),
             CommandSpec {
                 name: APP_OUTPUT.into(),
                 description: "Play one app on a chosen output device, or `default` for the system default. \
@@ -477,7 +493,9 @@ impl Feature for AudioFeature {
                     "x-positional": ["app", "device"],
                 }),
                 effect: Effect::Idempotent,
-            },
+                rules: Default::default(),
+            }
+            .logs(LogArgs::All),
             CommandSpec {
                 name: RESET.into(),
                 description: "Set an app (or, without `app`, every app) back to 100 %, unmuted and centred.".into(),
@@ -487,7 +505,9 @@ impl Feature for AudioFeature {
                     "x-positional": ["app"],
                 }),
                 effect: Effect::Destructive,
-            },
+                rules: Default::default(),
+            }
+            .logs(LogArgs::All),
         ]
     }
 

@@ -363,45 +363,85 @@ fn remember_section(id: &str, cx: &mut App) {
     settings::update(cx, |settings| settings.set_key("popover", "section", id));
 }
 
-/// The section's height before its view exists (a new popover starts with an empty search).
+/// The feature behind a section: one builder and one first height each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SectionKind {
+    Clipboard,
+    Audio,
+    Color,
+    Monitor,
+    Processes,
+    Homebrew,
+    Timer,
+}
+
+/// The section `id` names; `None` for an id that is no section.
+fn section_kind(id: &str) -> Option<SectionKind> {
+    Some(match id {
+        "clipboard" => SectionKind::Clipboard,
+        "audio" => SectionKind::Audio,
+        "color" => SectionKind::Color,
+        "monitor" => SectionKind::Monitor,
+        "processes" => SectionKind::Processes,
+        "homebrew" => SectionKind::Homebrew,
+        "timer" => SectionKind::Timer,
+        _ => return None,
+    })
+}
+
+/// `section_kind`, logging an id that is no section (a missing arm in `section_kind`).
+fn known_section(id: &str) -> Option<SectionKind> {
+    let kind = section_kind(id);
+    if kind.is_none() {
+        debug_assert!(false, "no section for {id:?}");
+        eprintln!("toolcrab: no section for {id:?}, left out");
+    }
+    kind
+}
+
+/// The section's height before its view exists (a new popover starts with an empty search);
+/// 0 for an id that is no section, which `build_sections` leaves out too.
 fn first_section_height(id: &str, cx: &App) -> f32 {
-    match id {
-        "audio" => cx
+    let Some(kind) = known_section(id) else {
+        return 0.0;
+    };
+    match kind {
+        SectionKind::Audio => cx
             .global::<AudioUi>()
             .0
             .read(cx)
             .wanted_height(CONTENT_WIDTH),
-        "color" => cx
+        SectionKind::Color => cx
             .global::<crate::color::ColorUi>()
             .0
             .read(cx)
             .wanted_height(),
-        "monitor" => cx
+        SectionKind::Monitor => cx
             .global::<crate::monitor::MonitorUi>()
             .0
             .read(cx)
             .wanted_height(crate::monitor::POPOVER_WIDTH),
-        "processes" => cx
+        SectionKind::Processes => cx
             .global::<crate::processes::ProcessesUi>()
             .0
             .read(cx)
             .wanted_height(),
-        "timer" => cx
+        SectionKind::Timer => cx
             .global::<crate::timer::TimerUi>()
             .0
             .read(cx)
             .wanted_height(),
-        "homebrew" => cx
+        SectionKind::Homebrew => cx
             .global::<crate::homebrew::HomebrewUi>()
             .0
             .read(cx)
             .wanted_height(),
-        _ => section_height(cx.global::<ClipboardUi>().0.read(cx).len()),
+        SectionKind::Clipboard => section_height(cx.global::<ClipboardUi>().0.read(cx).len()),
     }
 }
 
 /// Builds the view of every section in `ids`, in that order, for a window that `close` closes
-/// (the popover, the island or the main window).
+/// (the popover, the island or the main window). An id that is no section is left out.
 pub(crate) fn build_sections(
     ids: &[&str],
     presentation: Presentation,
@@ -410,8 +450,9 @@ pub(crate) fn build_sections(
     cx: &mut App,
 ) -> Vec<Section> {
     ids.iter()
-        .map(|id| match *id {
-            "audio" => {
+        .filter_map(|id| known_section(id))
+        .map(|kind| match kind {
+            SectionKind::Audio => {
                 let model = cx.global::<AudioUi>().0.clone();
                 let expected = match presentation {
                     Presentation::Popover => CONTENT_WIDTH,
@@ -422,11 +463,11 @@ pub(crate) fn build_sections(
                 };
                 toolcrab_audio::ui::section(model, expected, window, cx)
             }
-            "timer" => {
+            SectionKind::Timer => {
                 let model = cx.global::<crate::timer::TimerUi>().0.clone();
                 toolcrab_timer::ui::section(model, Rc::new(crate::dispatch), window, cx)
             }
-            "monitor" => {
+            SectionKind::Monitor => {
                 let model = cx.global::<crate::monitor::MonitorUi>().0.clone();
                 let expected = match presentation {
                     Presentation::Popover => crate::monitor::POPOVER_WIDTH,
@@ -442,7 +483,7 @@ pub(crate) fn build_sections(
                     cx,
                 )
             }
-            "processes" => {
+            SectionKind::Processes => {
                 let model = cx.global::<crate::processes::ProcessesUi>().0.clone();
                 toolcrab_processes::ui::section(
                     model,
@@ -451,11 +492,11 @@ pub(crate) fn build_sections(
                     cx,
                 )
             }
-            "homebrew" => {
+            SectionKind::Homebrew => {
                 let model = cx.global::<crate::homebrew::HomebrewUi>().0.clone();
                 toolcrab_homebrew::ui::section(model, presentation, window, cx)
             }
-            "color" => {
+            SectionKind::Color => {
                 let model = cx.global::<crate::color::ColorUi>().0.clone();
                 toolcrab_color::ui::section(
                     model,
@@ -465,7 +506,7 @@ pub(crate) fn build_sections(
                     cx,
                 )
             }
-            _ => {
+            SectionKind::Clipboard => {
                 let model = cx.global::<ClipboardUi>().0.clone();
                 toolcrab_clipboard::ui::section(
                     model,
@@ -1576,5 +1617,39 @@ mod tests {
         }
         assert_eq!(section_title(""), None);
         assert_eq!(section_title("home"), None, "Home is no popover section");
+    }
+
+    #[test]
+    fn every_section_id_has_its_own_builder() {
+        let kinds: Vec<SectionKind> = SECTION_IDS
+            .iter()
+            .map(|id| section_kind(id).unwrap_or_else(|| panic!("{id} has no builder")))
+            .collect();
+        for (index, kind) in kinds.iter().enumerate() {
+            assert!(!kinds[..index].contains(kind), "{kind:?} shared");
+        }
+        assert_eq!(section_kind("clipboard"), Some(SectionKind::Clipboard));
+        assert_eq!(section_kind("audio"), Some(SectionKind::Audio));
+        assert_eq!(section_kind("timer"), Some(SectionKind::Timer));
+    }
+
+    #[test]
+    fn an_unknown_id_has_no_builder_and_never_falls_to_the_clipboard() {
+        for id in [
+            "",
+            "home",
+            "snippets",
+            "media",
+            "island",
+            "Clipboard",
+            " clipboard",
+        ] {
+            assert_eq!(section_kind(id), None, "{id:?}");
+        }
+        let clipboard: Vec<&str> = SECTION_IDS
+            .into_iter()
+            .filter(|id| section_kind(id) == Some(SectionKind::Clipboard))
+            .collect();
+        assert_eq!(clipboard, ["clipboard"]);
     }
 }

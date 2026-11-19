@@ -69,7 +69,7 @@ SIGTERM to the `brew` child it started.
 | Crate | Responsibility |
 | --- | --- |
 | `toolcrab` | Entry point; app wiring, popover, island glue, widget panels, quick strip, main window with its Home (`home.rs`) and settings pages, attention indicator (`attention.rs`), the settings commands (`settings_commands.rs`), the window and widget commands (`ui_commands.rs`), CLI client, MCP server, and the media-controls feature (`media.rs`) |
-| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting`), atomic file writes, the `notice` channel; knows nothing about UI or the OS |
+| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting`), atomic file writes, a feature's versioned JSON file (`VersionedFile`), the sampler lease (`lease`), the `notice` channel; knows nothing about UI or the OS |
 | `toolcrab_platform` | Portable access to OS services; the macOS backend in `src/macos/` |
 | `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
 | `toolcrab_ui` | Size tokens, `Section`, `QuickItem`, `ShowSection`, the quick-strip layout, drag to reorder (`sortable`), extra icons, the UI texts in the user's language (`i18n`, `locales/`) |
@@ -91,7 +91,9 @@ All of this is in `toolcrab_core` (`src/lib.rs`, `src/commands.rs`, `src/setting
 **`Feature`** is one independent piece of the app:
 
 - `id()` is the stable id used in the config and as the command prefix (`"clipboard"`);
-  `name()` and `description()` are shown on the Modules settings page.
+  `name()` and `description()` are the English texts agents and the CLI see
+  (`toolcrab.capabilities`); the Modules settings page shows `features.<id>.name` and
+  `features.<id>.description` from the locale files.
 - `start()` and `stop()` acquire and release what the feature needs. A failed `start` leaves
   the feature stopped.
 - `commands()` lists the feature's `CommandSpec`s while it runs; `handle(Command)` runs one.
@@ -122,7 +124,14 @@ MCP derives its tool annotations. The extra key
 `openWorldHint` (only Homebrew's two reads: `brew` downloads its index when it has none);
 `"x-private-flag": "<param>"` (`CommandSpec::private_when`) marks a read that is private
 when that boolean argument is true, for the agent log. MCP strips the `x-` keys from the
-tool schema. A `Command` is a name plus a
+tool schema. What the app does around a call is declared on the spec too, in `Rules` (kept
+in the app, never serialized): `logs(LogArgs)` says what an agent log row shows of the
+arguments (`Safe`: flags, numbers and schema words, also for an undeclared command; `All`;
+`Setting` for `settings.set` / `reset`), `gated(Gate)` names a switch an agent's call needs
+(always, for a private read, or when an argument names a likely password) with its refusal,
+and `clears_screen(delay)` makes the app close its panels first (`color.pick`). A test fails
+when a logged command (not `ReadOnly`, or a private read) declares no `LogArgs`, and lists
+the non-`All` ones and the gates as reviewed. A `Command` is a name plus a
 JSON object of arguments. A `CommandError` has a stable `ErrorCode` (`unknown_feature`,
 `feature_not_running`, `unknown_command`, `invalid_args`, `failed`, `unavailable`) and a
 message.
@@ -199,7 +208,9 @@ sequenceDiagram
   Features may only be touched on the main thread, so `crates/toolcrab/src/ipc.rs` sends each
   command with its caller through a channel to a GPUI task, which calls
   `settings_commands::dispatch`: the `settings.*` commands run there, everything else goes to
-  `Registry::dispatch` (and `commands` lists both). If the main thread does not answer within
+  `Registry::dispatch` (and `commands` lists both). A command whose spec declares
+  `clears_screen` (the colour pick, so the loupe never samples a panel) first closes the
+  popover and the island and waits the declared delay. If the main thread does not answer within
   10 s, the error is `unavailable`: a command it had not started by then is skipped and never
   runs late (the message says so); one already started finishes, and the message says its
   result is unknown, so a client must not resend a command that changes something blindly.
@@ -214,21 +225,29 @@ sequenceDiagram
   [section]`, `settings.get <key>`, `settings.set <key> <value>` and `settings.reset <key>`
   work on the registry. `set` and `reset` parse and validate the value, pass
   `check_write` for the caller, store it with `setting::write` inside `settings::update` and
-  then call the same apply function the Settings window calls after storing that key
-  (`live`: `island::apply_open_on_hover`, `timer::apply`, `apply_secret_settings`, …;
-  `[features]` goes through `set_feature_enabled`), and redraw every window. The answer says
+  then call the key's apply function (`live`: `island::apply_open_on_hover`, `timer::apply`,
+  `apply_secret_settings`, …; `[features]` goes through `set_feature_enabled`), and redraw
+  every window. The Settings window writes through the same path without the agent guard
+  (`change_by_user`: validate, store, apply), so a control holds no setter of its own; it
+  offers only values that pass (a number field clamps to the spec's range, the presets field
+  stores the presets the timer uses, a list drops words this version does not know). The
+  Modules page calls `set_feature_enabled` directly (its alert names the start error), and the
+  app rules table changes through the clipboard handle, like `clipboard.app_rule`. The answer says
   when a setting needs a restart. `set` takes the value as text (parsed like the CLI's) or,
   from an agent, as a JSON boolean, number or list; null and objects are refused. A table
   setting refuses `set` and names its command.
-- **Agent guard for feature commands** (`check_agent_command`, for `Caller::Mcp` only): a
-  call of a command that edits a protected table (`clipboard.app_rule`) passes `check_write`;
-  `clipboard.get` with `reveal` needs `[agents] reveal_passwords`, and so does
-  `clipboard.copy` of an entry still marked as a likely password (the text would reach the
-  pasteboard, where a shell agent reads it; `may_copy` decides, the clipboard's
-  `names_likely_password` says whether the entry is marked, so the feature never sees the
-  caller; `copy_by_id` first rewrites an index to the entry's id from one snapshot, so the
-  guard and the handler mean the same entry while the history moves); `processes.stop` needs
-  `[processes] agent_stop`. Every other clipboard answer masks a likely password for every
+- **Agent guard for feature commands** (`check_agent_command`, for `Caller::Mcp` only): it
+  reads the spec's declared gates (`settings_commands::declared` finds a spec whether its
+  feature runs or not) and knows no command by name. A call of a command that edits a
+  protected table (the `Kind::Table` setting names it, `clipboard.app_rule`) passes
+  `check_write`; `clipboard.get` with `reveal` (`When::ReadsPrivate`) needs
+  `[agents] reveal_passwords`, and so does `clipboard.copy` of an entry still marked as a
+  likely password (`When::NamesPrivate("entry")`: the text would reach the pasteboard, where a
+  shell agent reads it; the clipboard's `names_likely_password` says whether the entry is
+  marked, so the feature never sees the caller; `by_lasting_name` first rewrites an index to
+  the entry's id from one snapshot, so the guard and the handler mean the same entry while the
+  history moves); `processes.stop` (`When::Always`) needs `[processes] agent_stop`. Each gate
+  reads its switch with its owner's function, so a broken section reads as off. Every other clipboard answer masks a likely password for every
   caller (`list`, a query, `get` without `reveal`) or carries no text (`pin`, `unpin`,
   `delete`, `clear`). An entry the user kept (`SecretMark::Kept`, from "Keep" on the bar or
   "Keep: not a password") is a normal entry: never masked, and agents read it without any
@@ -260,9 +279,9 @@ sequenceDiagram
   `reveal`; it stays `readOnlyHint`, since it changes nothing), or the guard refused it (a
   `failed` error starting with `Refused:`); the
   pure `seen` decides. A row (time, command, summary, ok / refused) goes into an in-memory
-  ring of 50, read with `agents.log`; the summary shows only safe arguments (for
-  `settings.set` the value only of an `Open` setting, for clipboard commands only flags,
-  numbers and schema words). Each row also posts the `agents.changed` notice to the island's
+  ring of 50, read with `agents.log`; the summary shows only what the spec's `LogArgs`
+  allow (`settings.set` the value only of an `Open` setting, the clipboard commands `Safe`:
+  only flags, numbers and schema words). Each row also posts the `agents.changed` notice to the island's
   notifier (dropped while the island is off, which an agent needs `privacy_write` for); calls
   less than 2 s apart form one run, and the notice counts the run ("revealed" for a lone
   private read, never "changed").
@@ -275,7 +294,8 @@ sequenceDiagram
 - The MCP server (`mcp.rs`) speaks JSON-RPC 2.0 over stdin / stdout, one message per line. It
   builds its tool list from `all_features()` without the app running, names each tool after
   its command with `_` for `.`, and runs every call through the same socket.
-  `processes.stop` is offered only with `[processes] agent_stop = true` (read at the start;
+  A command with a `When::Always` gate (`processes.stop`) is offered only while its switch is
+  on (`CommandSpec::offered_to_agents`, `[processes] agent_stop = true`, read at the start;
   the app checks it again per call). Homebrew offers
   only its two read commands; upgrades have no command and run from the section's buttons.
   The four settings commands, `toolcrab.capabilities` and the window commands are tools too. Each tool gets a
@@ -360,7 +380,9 @@ flowchart LR
 UI text key, looked up when drawn), `icon`,
 a view, a height function, a focus function and an optional preferred island width.
 `popover::build_sections(ids, presentation, close, …)` builds them for the popover, the island
-and the main window. `Presentation` (`Popover`, `Island`, `Window`) lets a section choose
+and the main window; it maps each id to its builder through one exhaustive match
+(`section_kind`), and an id it does not know is left out with a message, never shown as
+another section. `Presentation` (`Popover`, `Island`, `Window`) lets a section choose
 another view (the clipboard shows cards in the island); `Window` is the popover's view at the
 window's width. The tab order is one list for both,
 `[general] tab_order`; the island shows only the sections that `[island] sections` names
@@ -392,14 +414,20 @@ scrolls; `[window] home_widgets` and `[window] home_wide_widgets`; absent means 
 with the island off, items are dropped. Their texts are `Label`s: a UI text key (with its
 values and, for a plural, the count) or plain text such as a device name; the island looks a
 key up when it draws it (`toolcrab_island::ui::label_text`), so `toolcrab_core` needs no
-UI crate and a lasting activity follows a language change.
+UI crate and a lasting activity follows a language change. A notice that the user may mute
+names its `[island]` switch (`Notice::island_switch`: "Copied" names `notify_copy`, the volume
+and output notices `notify_volume`); `IslandSettings::allows` reads that switch, so neither
+the island crate nor its glue knows another feature's notice kinds. A notice without a switch
+(the agent notice, the password notices) always shows.
 
 **Attention** (`crates/toolcrab/src/attention.rs`). Things the user should act on, which,
 unlike notices, stay until their cause is gone and lead somewhere. The model is pure: items
-(`source`, `severity` Warning or Error, `text`, `target`: open a tool, open a settings page,
-or ask for Accessibility, or show a file), set per source, each source replacing its own items. Producers
+(`source`, `severity` Warning or Error, `text`, `target`: open a tool, ask for
+Accessibility, or show a file), set per source, each source replacing its own items. Producers
 are computed when drawn: Homebrew (the update count of top-level packages, unless
-`[homebrew] attention = false`, or an error when the last check failed), Accessibility
+`[homebrew] attention = false`, or an error when the last check failed), the clipboard (the
+count of entries marked as likely passwords while `SecretSettings::signals_attention`, never
+their text; it opens the clipboard tool), Accessibility
 (missing while pasting or the media keys are on) and a `config.toml` that failed to load at start
 (`settings.config_broken`, an error naming the kept copy; choosing it shows the copy in Finder
 and removes the item, a later save does not). The popover shows a warning icon with the
@@ -464,7 +492,8 @@ checked against brew's characters).
   on their own threads.
 - **Leases: read only while visible.** The monitor and processes samplers run only while
   someone holds a lease (6 s). Every drawn view, and every command, renews it, so the sampler
-  sleeps when nothing shows its numbers. The audio level meters work the same way with a 600 ms
+  sleeps when nothing shows its numbers; both run on `toolcrab_core::lease` (`Lease`,
+  `SamplerThread`). The audio level meters work the same way with a 600 ms
   lease: the mixer renews it about 12 times a second while it is drawn and stops when it has not
   been drawn for 250 ms, so meter taps go away within a second after the mixer is hidden. The
   80 ms timers of the mixer (33 ms while a level indicator moves) and the media controls end
@@ -514,12 +543,19 @@ folder loses it); a failure is one line on stderr and the service runs anyway, a
 without the flag (`BackupExclusionError::Unsupported`) logs nothing. Everything else is
 backed up.
 
+The four JSON files above are read and written through `toolcrab_core::VersionedFile`: a
+missing file is empty; a broken one or one of another version is moved to `<name>.broken`
+(`.broken.1`, … when taken, never replaced) and the feature starts empty, with an error naming
+both paths.
+
 A config file that fails to load is first copied to `config.toml.broken` (then `.broken.1`,
 `.2`, …; an existing copy is never replaced, the same content is kept once) and the app uses
 the defaults, which the next save writes over it; when no copy can be made, nothing is saved.
 A broken feature section falls back to that section's defaults with a one-line message on
 stderr; `[clipboard]` falls back key by key instead (`Settings::section_by_key`), so one bad
-key does not drop the app rules.
+key does not drop the app rules. The binary reads every section through
+`settings::section` / `settings::section_by_key`, which log a broken section once and again
+only when its problem changes (or after it was read fine), not at every draw.
 
 ## 10. Testing
 
@@ -533,6 +569,12 @@ key does not drop the app rules.
   only against it); the MCP server takes a `Backend` (`FakeBackend` in tests); the
   HAL watcher's listener bookkeeping is tested against `FakeHal`. `toolcrab_core::testing`
   (feature `test-support`) offers a temporary directory guard to all crates.
+  `toolcrab_core::lease::Lease::with_clock` takes a fake clock, so the lease's end is tested
+  to the nanosecond without waiting; each versioned store pins its JSON file byte for byte.
+- **Golden outputs.** `settings.list` (defaults), `toolcrab.capabilities` and the MCP tool
+  list are pinned byte for byte in `crates/toolcrab/src/snapshots/` (one compact JSON item per
+  line; `TOOLCRAB_BLESS=1 cargo test` rewrites them after a meant change), the agent log row
+  and notice of every logged command and each refusal text in the tests themselves.
 - **Ignored tests for the real system.** A few `#[ignore]` tests read this Mac (devices,
   machine numbers, processes, ports, Homebrew's read-only lists) or write the real
   pasteboard, for a manual comparison.

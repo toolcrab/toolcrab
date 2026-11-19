@@ -9,7 +9,7 @@ pub mod ui;
 
 use anyhow::Result;
 use serde_json::{Value, json};
-use toolcrab_core::notice::Notifier;
+use toolcrab_core::notice::{Notice, Notifier};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature};
 use toolcrab_platform::ModifierKey;
@@ -83,7 +83,34 @@ impl IslandSettings {
     pub fn close_delay(&self) -> std::time::Duration {
         service::tuning::clamp_close_delay(self.close_delay_ms)
     }
+
+    /// Whether `notice` shows: its `island_switch` is on, or it names none. A switch that is
+    /// no notice switch here is a mistake of its feature; the notice shows, with a message.
+    pub fn allows(&self, notice: &Notice) -> bool {
+        let Some(key) = notice.island_switch else {
+            return true;
+        };
+        self.notice_switch(key).unwrap_or_else(|| {
+            eprintln!(
+                "toolcrab: notice {}: no [island] switch {key:?}",
+                notice.kind
+            );
+            true
+        })
+    }
+
+    /// The value of the notice switch `key`; `None` for a key that is no notice switch.
+    fn notice_switch(&self, key: &str) -> Option<bool> {
+        match key {
+            "notify_copy" => Some(self.notify_copy),
+            "notify_volume" => Some(self.notify_volume),
+            _ => None,
+        }
+    }
 }
+
+/// The `[island]` keys a notice may name as its `island_switch`.
+pub const NOTICE_SWITCHES: [&str; 2] = ["notify_copy", "notify_volume"];
 
 /// The `[island]` settings of this crate for the settings registry; the app adds the island's
 /// quick strip and widget panel. `section_ids` are the sections the app can show.
@@ -262,6 +289,7 @@ fn debug_commands(enabled: bool) -> Vec<CommandSpec> {
             "x-positional": ["text"],
         }),
         effect: Effect::Changes,
+        rules: Default::default(),
     }]
 }
 
@@ -484,6 +512,65 @@ mod tests {
         let section = read(&settings);
         assert!(!section.notify_copy && !section.notify_volume && !section.show_activities);
         assert!(section.open_on_hover, "other keys keep their defaults");
+    }
+
+    fn switched(key: Option<&'static str>) -> Notice {
+        let notice = Notice::new("some.notice", toolcrab_core::notice::Glyph::Clipboard, "x");
+        match key {
+            Some(key) => notice.island_switch(key),
+            None => notice,
+        }
+    }
+
+    #[test]
+    fn a_notice_shows_while_the_switch_it_names_is_on() {
+        let mut settings = IslandSettings::default();
+        let copy = switched(Some("notify_copy"));
+        let volume = switched(Some("notify_volume"));
+        assert!(settings.allows(&copy) && settings.allows(&volume));
+        settings.notify_copy = false;
+        assert!(!settings.allows(&copy));
+        assert!(settings.allows(&volume), "independent");
+        settings.notify_volume = false;
+        assert!(!settings.allows(&volume));
+        settings.notify_copy = true;
+        assert!(settings.allows(&copy) && !settings.allows(&volume));
+    }
+
+    #[test]
+    fn a_notice_without_a_switch_or_with_a_non_notice_key_always_shows() {
+        let settings = IslandSettings {
+            notify_copy: false,
+            notify_volume: false,
+            show_activities: false,
+            open_on_hover: false,
+            ..IslandSettings::default()
+        };
+        assert!(settings.allows(&switched(None)));
+        for key in [
+            "",
+            "show_activities",
+            "open_on_hover",
+            "notify_snippets",
+            "Notify_copy",
+        ] {
+            assert!(settings.allows(&switched(Some(key))), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn every_notice_switch_is_a_bool_setting_of_the_island() {
+        let specs = settings(&[]);
+        for key in NOTICE_SWITCHES {
+            let spec = specs.iter().find(|spec| spec.key == key).unwrap();
+            assert!(matches!(spec.kind, Kind::Bool), "{key}");
+            let defaults = IslandSettings::default();
+            assert_eq!(defaults.notice_switch(key), Some(true), "{key} defaults on");
+        }
+        assert_eq!(
+            IslandSettings::default().notice_switch("show_activities"),
+            None
+        );
     }
 
     #[test]

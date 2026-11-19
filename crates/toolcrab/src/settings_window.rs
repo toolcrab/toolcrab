@@ -14,9 +14,9 @@ use gpui_component::setting::{
     SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
-use serde_json::json;
+use serde_json::{Value, json};
 use toolcrab_core::ThemeMode;
-use toolcrab_core::setting::{self, Place, SettingSpec};
+use toolcrab_core::setting::{self, Kind, Place, SettingSpec};
 
 use toolcrab_audio::SortMode;
 use toolcrab_audio::service::{Denial, NEVER_CONTROLLED};
@@ -130,25 +130,6 @@ impl SettingsPage {
         }
     }
 
-    /// The page's English title: the `page` its settings name in the settings registry (the
-    /// sidebar shows `label`).
-    #[cfg(test)]
-    pub fn title(self) -> &'static str {
-        match self {
-            SettingsPage::General => "General",
-            SettingsPage::Modules => "Modules",
-            SettingsPage::Agents => setting::AGENTS_PAGE,
-            SettingsPage::Clipboard => "Clipboard",
-            SettingsPage::Audio => "Audio",
-            SettingsPage::Island => "Island",
-            SettingsPage::Color => "Colour",
-            SettingsPage::Monitor => "Monitor",
-            SettingsPage::Timer => "Timer",
-            SettingsPage::Processes => "Processes",
-            SettingsPage::Homebrew => "Homebrew",
-        }
-    }
-
     /// The page's name in the sidebar, in the user's language.
     pub fn label(self) -> String {
         match self {
@@ -253,7 +234,11 @@ fn quick_group(place: crate::quick::Place, title: String) -> SettingGroup {
             let label = crate::quick::item_label(id).unwrap_or_default();
             let field = SettingField::checkbox(
                 move |cx| crate::quick::is_chosen(place, id, cx),
-                move |on, cx| crate::quick::set_chosen(place, id, on, cx),
+                move |on, cx| {
+                    let list = crate::quick::chosen_after(place, id, on, cx);
+                    let name = crate::quick::setting(place).name();
+                    store(&name, json!(known_words(&name, list)), cx);
+                },
             );
             SettingItem::new(label, field)
         }))
@@ -269,8 +254,8 @@ fn general_page(layout: Axis) -> SettingPage {
             theme_options,
             |cx| theme_value(settings::get(cx).theme),
             |value, cx| {
-                let mode = theme_from_value(&value);
-                settings::update(cx, |settings| settings.theme = mode);
+                let word = theme_value(theme_from_value(&value));
+                store("theme", json!(word.as_ref()), cx);
             },
         ),
         layout,
@@ -283,7 +268,7 @@ fn general_page(layout: Axis) -> SettingPage {
         SettingField::dropdown(
             language_options,
             |cx| SharedString::from(crate::language::chosen(cx)),
-            |value, cx| crate::language::set(&value, cx),
+            |value, cx| store("general.language", json!(value.as_ref()), cx),
         ),
         layout,
     );
@@ -359,7 +344,7 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
     });
     let paste_field = SettingField::switch(
         |cx| crate::clipboard_settings(cx).paste_on_select,
-        crate::set_paste_on_select,
+        |on, cx| store("clipboard.paste_on_select", json!(on), cx),
     );
     let access_field = SettingField::render(|options, _, _| {
         if toolcrab_platform::accessibility_granted() {
@@ -403,11 +388,7 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
         SettingField::dropdown(
             mode_options,
             |cx| SharedString::from(crate::clipboard_settings(cx).password_mode().as_config()),
-            |value, cx| {
-                if let Some(mode) = PasswordMode::parse(&value) {
-                    crate::set_password_mode(mode, cx);
-                }
-            },
+            |value, cx| store("clipboard.passwords", json!(value.as_ref()), cx),
         ),
         layout,
     );
@@ -420,7 +401,7 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
     if mode != PasswordMode::Off {
         let signal_field = SettingField::switch(
             |cx| crate::clipboard_settings(cx).password_signal,
-            crate::set_password_signal,
+            |on, cx| store("clipboard.password_signal", json!(on), cx),
         );
         passwords = passwords.item(
             SettingItem::new(setting_label("clipboard.password_signal"), signal_field)
@@ -440,17 +421,13 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
         SettingField::dropdown(
             capture_options,
             |cx| SharedString::from(capture::mode(cx).as_config()),
-            |value, cx| {
-                if let Some(mode) = CaptureMode::parse(&value) {
-                    capture::set_mode(mode, cx);
-                }
-            },
+            |value, cx| store("general.hide_from_capture", json!(value.as_ref()), cx),
         ),
         layout,
     );
     let privacy_field = SettingField::switch(
         |cx| crate::clipboard_settings(cx).privacy,
-        crate::set_privacy,
+        |on, cx| store("clipboard.privacy", json!(on), cx),
     );
     SettingPage::new(SettingsPage::Clipboard.label())
         .group(passwords)
@@ -669,7 +646,7 @@ fn audio_page() -> SettingPage {
             } else {
                 SortMode::Fixed
             };
-            crate::set_sort_mode(mode, cx);
+            store("audio.sort", json!(mode.as_config()), cx);
         },
     );
     let order_field = SettingField::render(|options, _, cx| {
@@ -679,7 +656,7 @@ fn audio_page() -> SettingPage {
             .small()
             .disabled(!manual)
             .on_click(|_, window, cx| {
-                crate::reset_mixer_order(cx);
+                store("audio.order", json!([]), cx);
                 window.refresh();
             })
     });
@@ -708,7 +685,7 @@ fn audio_page() -> SettingPage {
 fn island_page(layout: Axis, cx: &App) -> SettingPage {
     let hover_field = SettingField::switch(
         |cx| crate::island::island_settings(cx).open_on_hover,
-        crate::island::set_open_on_hover,
+        |on, cx| store("island.open_on_hover", json!(on), cx),
     );
     let mut hover_group = SettingGroup::new().item(
         SettingItem::new(setting_label("island.open_on_hover"), hover_field)
@@ -727,7 +704,7 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
                 },
                 |value, cx| {
                     if let Ok(ms) = value.parse::<i64>() {
-                        crate::island::set_open_delay(ms, cx);
+                        store("island.open_delay_ms", json!(ms), cx);
                     }
                 },
             ),
@@ -752,7 +729,7 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
                         .any(|(choice, _)| *choice == value);
                     SharedString::from(if known { value } else { "none".into() })
                 },
-                |value, cx| crate::island::set_hover_modifier(&value, cx),
+                |value, cx| store("island.hover_modifier", json!(value.as_ref()), cx),
             ),
             layout,
         );
@@ -778,13 +755,20 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
             let title = crate::popover::section_title(id).unwrap_or_default();
             let field = SettingField::switch(
                 move |cx| crate::island::shows_section(id, cx),
-                move |on, cx| crate::island::set_shows_section(id, on, cx),
+                move |on, cx| {
+                    let list = crate::island::sections_after(id, on, cx);
+                    store(
+                        "island.sections",
+                        json!(known_words("island.sections", list)),
+                        cx,
+                    );
+                },
             );
             SettingItem::new(title, field).description(t!("settings.island.sections_description"))
         }));
     let close_field = SettingField::switch(
         |cx| crate::island::island_settings(cx).close_on_leave,
-        crate::island::set_close_on_leave,
+        |on, cx| store("island.close_on_leave", json!(on), cx),
     );
     let mut behaviour = SettingGroup::new().item(
         SettingItem::new(setting_label("island.close_on_leave"), close_field)
@@ -807,7 +791,7 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
                 },
                 |value, cx| {
                     if let Ok(ms) = value.parse::<i64>() {
-                        crate::island::set_close_delay(ms, cx);
+                        store("island.close_delay_ms", json!(ms), cx);
                     }
                 },
             ),
@@ -821,7 +805,7 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
     let closed_switch = |key: &'static str, read: fn(&toolcrab_island::IslandSettings) -> bool| {
         SettingField::switch(
             move |cx| read(&crate::island::island_settings(cx)),
-            move |on, cx| crate::island::set_closed_island_key(key, on, cx),
+            move |on, cx| store(&format!("island.{key}"), json!(on), cx),
         )
     };
     let closed = SettingGroup::new()
@@ -867,12 +851,13 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
 fn timer_page(layout: Axis) -> SettingPage {
     let sound_field = SettingField::switch(
         |cx| crate::timer::timer_settings(cx).sound,
-        crate::timer::set_sound,
+        |on, cx| store("timer.sound", json!(on), cx),
     );
+    let (min, max) = integer_range(DEFAULT_MINUTES);
     let default_field = SettingField::number_input(
         gpui_component::setting::NumberFieldOptions {
-            min: 1.0,
-            max: 1440.0,
+            min: min as f64,
+            max: max as f64,
             step: 1.0,
         },
         |cx| {
@@ -881,12 +866,18 @@ fn timer_page(layout: Axis) -> SettingPage {
                 .as_secs() as f64
                 / 60.0
         },
-        crate::timer::set_default_minutes,
+        |minutes, cx| store(DEFAULT_MINUTES, json!(default_minutes(minutes)), cx),
     );
     let presets_field = capped(
         SettingField::input(
             |cx| SharedString::from(crate::timer::presets_text(cx)),
-            |text, cx| crate::timer::set_presets(&text, cx),
+            |text, cx| {
+                store(
+                    "timer.presets",
+                    json!(crate::timer::presets_value(&text)),
+                    cx,
+                )
+            },
         ),
         layout,
     );
@@ -938,16 +929,10 @@ fn agents_page(cx: &App) -> SettingPage {
     let config = SharedString::from(desktop_config(cli));
     let switches = agent_switches().into_iter().map(|spec| {
         let description = switch_description(&spec);
-        let (read, write) = (spec.clone(), spec.clone());
+        let (read, name) = (spec.clone(), spec.name());
         let field = SettingField::switch(
             move |cx| agent_switch_on(&read, settings::get(cx)),
-            move |on, cx| {
-                settings::update(cx, |settings| {
-                    if let Err(error) = setting::write(settings, &write, &json!(on)) {
-                        eprintln!("toolcrab: {error}");
-                    }
-                })
-            },
+            move |on, cx| store(&name, json!(on), cx),
         );
         SettingItem::new(setting_label(&spec.name()), field).description(description)
     });
@@ -1122,7 +1107,7 @@ fn homebrew_page(layout: Axis) -> SettingPage {
             },
             |value, cx| {
                 if let Ok(hours) = value.parse::<u32>() {
-                    crate::homebrew::set_check_hours(hours, cx);
+                    store("homebrew.check_every_hours", json!(hours), cx);
                 }
             },
         ),
@@ -1130,7 +1115,7 @@ fn homebrew_page(layout: Axis) -> SettingPage {
     );
     let attention_field = SettingField::switch(
         |cx| crate::homebrew::homebrew_settings(cx).attention,
-        crate::homebrew::set_attention,
+        |on, cx| store("homebrew.attention", json!(on), cx),
     );
     SettingPage::new(SettingsPage::Homebrew.label()).group(
         SettingGroup::new()
@@ -1158,7 +1143,7 @@ fn check_label(hours: u32) -> SharedString {
 fn monitor_page() -> SettingPage {
     let models_field = SettingField::switch(
         |cx| crate::monitor::monitor_settings(cx).models,
-        crate::monitor::set_models,
+        |on, cx| store("monitor.models", json!(on), cx),
     );
     SettingPage::new(SettingsPage::Monitor.label()).group(
         SettingGroup::new().item(
@@ -1178,7 +1163,10 @@ fn color_page(layout: Axis) -> SettingPage {
         .items(Format::ALL.into_iter().map(|format| {
             let field = SettingField::checkbox(
                 move |cx| crate::color::shows_format(format, cx),
-                move |on, cx| crate::color::set_format(format, on, cx),
+                move |on, cx| {
+                    let list = crate::color::formats_after(format, on, cx);
+                    store("color.formats", json!(list), cx);
+                },
             );
             SettingItem::new(toolcrab_color::ui::logic::format_label(format), field)
         }));
@@ -1197,7 +1185,7 @@ fn color_page(layout: Axis) -> SettingPage {
             |cx| SharedString::from(crate::color::color_settings(cx).copy_format().name()),
             |value, cx| {
                 if let Some(format) = Format::from_name(&value) {
-                    crate::color::set_copy_format(format, cx);
+                    store("color.copy_format", json!(format.name()), cx);
                 }
             },
         ),
@@ -1205,11 +1193,11 @@ fn color_page(layout: Axis) -> SettingPage {
     );
     let upper_field = SettingField::switch(
         |cx| crate::color::color_settings(cx).uppercase_hex,
-        |on, cx| crate::color::set_bool("uppercase_hex", on, cx),
+        |on, cx| store("color.uppercase_hex", json!(on), cx),
     );
     let commas_field = SettingField::switch(
         |cx| crate::color::color_settings(cx).legacy_commas,
-        |on, cx| crate::color::set_bool("legacy_commas", on, cx),
+        |on, cx| store("color.legacy_commas", json!(on), cx),
     );
     let limit_options = HISTORY_LIMIT_CHOICES
         .into_iter()
@@ -1226,7 +1214,7 @@ fn color_page(layout: Axis) -> SettingPage {
             |cx| SharedString::from(crate::color::color_settings(cx).history_limit().to_string()),
             |value, cx| {
                 if let Ok(limit) = value.parse::<i64>() {
-                    crate::color::set_history_limit(limit, cx);
+                    store("color.history_limit", json!(limit), cx);
                 }
             },
         ),
@@ -1253,6 +1241,57 @@ fn color_page(layout: Axis) -> SettingPage {
                         .description(t!("settings.color.history_limit_description")),
                 ),
         )
+}
+
+/// Stores `value` for registry setting `name` the way `settings.set` does: check, store and
+/// apply at once. The controls offer only values that pass; a refusal is logged.
+fn store(name: &str, value: Value, cx: &mut App) {
+    if let Err(error) = crate::settings_commands::change_by_user(name, value, cx) {
+        eprintln!("toolcrab: {}", error.message);
+    }
+}
+
+/// Registry setting `name`, whatever this Mac's features.
+fn registry_spec(name: &str) -> SettingSpec {
+    crate::settings_commands::all(&[], false)
+        .into_iter()
+        .find(|spec| spec.name() == name)
+        .unwrap_or_else(|| panic!("`{name}` is a registry setting"))
+}
+
+/// `list` with only the words list setting `name` knows, each once: a word from another
+/// version would make the registry refuse the whole list, and this version never shows it.
+fn known_words(name: &str, list: Vec<String>) -> Vec<String> {
+    let Kind::List {
+        members: Some(members),
+    } = registry_spec(name).kind
+    else {
+        return list;
+    };
+    let mut known: Vec<String> = Vec::new();
+    for word in list {
+        if members.contains(&word.as_str()) && !known.contains(&word) {
+            known.push(word);
+        }
+    }
+    known
+}
+
+/// The range of integer setting `name` in the registry.
+fn integer_range(name: &str) -> (i64, i64) {
+    match registry_spec(name).kind {
+        Kind::Integer { min, max } => (min, max),
+        _ => panic!("`{name}` is an integer setting"),
+    }
+}
+
+const DEFAULT_MINUTES: &str = "timer.default_minutes";
+
+/// `[timer] default_minutes` for the number field's `minutes`: rounded and kept within the
+/// setting's range, as the field takes any number typed.
+fn default_minutes(minutes: f64) -> i64 {
+    let (min, max) = integer_range(DEFAULT_MINUTES);
+    minutes.round().clamp(min as f64, max as f64) as i64
 }
 
 /// "0.3 s", "1 s", "2 s" for a delay in milliseconds.
@@ -1491,10 +1530,7 @@ mod tests {
     }
 
     #[test]
-    fn every_page_label_is_the_english_title_and_every_feature_has_its_texts() {
-        for page in SettingsPage::ALL {
-            assert_eq!(page.label(), page.title(), "{page:?}");
-        }
+    fn every_feature_has_its_texts() {
         for feature in crate::all_features().features {
             let english = |what: &str| {
                 toolcrab_ui::i18n::text_in("en", &format!("features.{}.{what}", feature.id()), &[])
@@ -1703,7 +1739,7 @@ mod tests {
                 spec.place_text(),
                 format!(
                     "Settings → {} → {}",
-                    SettingsPage::Agents.title(),
+                    SettingsPage::Agents.label(),
                     spec.label
                 ),
                 "the refusal texts name this page"
@@ -1824,6 +1860,399 @@ mod tests {
         assert!(
             room - f32::from(FIELD_MAX_W) < 1.,
             "the cap wastes room: {room}"
+        );
+    }
+
+    /// The CLI text `settings.set` takes for `value`.
+    fn cli_text(value: &Value) -> String {
+        match value {
+            Value::String(text) => text.clone(),
+            Value::Array(items) => items.iter().map(cli_text).collect::<Vec<_>>().join(","),
+            other => other.to_string(),
+        }
+    }
+
+    fn saved(settings: &toolcrab_core::Settings) -> Vec<u8> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!("window-write-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let dir = toolcrab_core::testing::TempDir::new(&name);
+        let path = dir.join("config.toml");
+        settings.save(&path).unwrap();
+        std::fs::read(&path).unwrap()
+    }
+
+    type OldWrite = Box<dyn Fn(&mut toolcrab_core::Settings)>;
+
+    /// What an old setter did: `set_key(section, key, value)`. A macro, as the binary has no
+    /// `toml` to name `set_key`'s value type with.
+    macro_rules! old_key {
+        ($section:expr, $key:expr, $value:expr) => {{
+            let value = $value;
+            Box::new(move |settings: &mut toolcrab_core::Settings| {
+                settings.set_key($section, $key, value.clone())
+            }) as OldWrite
+        }};
+    }
+
+    #[test]
+    fn every_window_write_stores_what_its_old_setter_and_settings_set_store() {
+        use toolcrab_audio::SortMode;
+        use toolcrab_color::service::format::Format;
+        use toolcrab_color::service::settings::HISTORY_LIMIT_CHOICES;
+        use toolcrab_island::service::tuning::{CLOSE_DELAY_CHOICES, OPEN_DELAY_CHOICES};
+        let base = parsed(
+            "[clipboard]\nhistory_size = 7\n[island]\nfuture = \"x\"\n[timer]\nsound = false\n\
+             [color]\nhistory_limit = 25\n",
+        );
+        let quick: Vec<String> = known_words(
+            "popover.quick",
+            vec![
+                crate::quick::ITEMS[2].0.into(),
+                crate::quick::ITEMS[0].0.into(),
+            ],
+        );
+        let sections = known_words("island.sections", vec!["timer".into(), "clipboard".into()]);
+        let formats: Vec<String> = vec![Format::ALL[1].name().into(), Format::ALL[0].name().into()];
+        let presets = crate::timer::presets_value("5, 10,25");
+        let minutes = default_minutes(24.6);
+        let cases: Vec<(&str, Value, OldWrite)> = vec![
+            (
+                "theme",
+                json!(theme_value(ThemeMode::Dark).as_ref()),
+                Box::new(|settings| settings.theme = ThemeMode::Dark),
+            ),
+            (
+                "general.language",
+                json!("en"),
+                old_key!("general", "language", "en"),
+            ),
+            (
+                "general.hide_from_capture",
+                json!(CaptureMode::Never.as_config()),
+                old_key!(
+                    "general",
+                    "hide_from_capture",
+                    CaptureMode::Never.as_config()
+                ),
+            ),
+            (
+                "popover.quick",
+                json!(quick),
+                old_key!("popover", "quick", quick.clone()),
+            ),
+            (
+                "island.quick",
+                json!(quick),
+                old_key!("island", "quick", quick.clone()),
+            ),
+            (
+                "clipboard.paste_on_select",
+                json!(false),
+                old_key!("clipboard", "paste_on_select", false),
+            ),
+            (
+                "clipboard.passwords",
+                json!(PasswordMode::Mark.as_config()),
+                old_key!("clipboard", "passwords", PasswordMode::Mark.as_config()),
+            ),
+            (
+                "clipboard.password_signal",
+                json!(true),
+                old_key!("clipboard", "password_signal", true),
+            ),
+            (
+                "clipboard.privacy",
+                json!(true),
+                old_key!("clipboard", "privacy", true),
+            ),
+            (
+                "audio.sort",
+                json!(SortMode::Fixed.as_config()),
+                old_key!("audio", "sort", SortMode::Fixed.as_config()),
+            ),
+            (
+                "audio.order",
+                json!([]),
+                old_key!("audio", "order", Vec::<String>::new()),
+            ),
+            (
+                "island.open_on_hover",
+                json!(true),
+                old_key!("island", "open_on_hover", true),
+            ),
+            (
+                "island.open_delay_ms",
+                json!(OPEN_DELAY_CHOICES[0]),
+                old_key!("island", "open_delay_ms", OPEN_DELAY_CHOICES[0]),
+            ),
+            (
+                "island.hover_modifier",
+                json!("option"),
+                old_key!("island", "hover_modifier", "option"),
+            ),
+            (
+                "island.sections",
+                json!(sections),
+                old_key!("island", "sections", sections.clone()),
+            ),
+            (
+                "island.close_on_leave",
+                json!(false),
+                old_key!("island", "close_on_leave", false),
+            ),
+            (
+                "island.close_delay_ms",
+                json!(CLOSE_DELAY_CHOICES[3]),
+                old_key!("island", "close_delay_ms", CLOSE_DELAY_CHOICES[3]),
+            ),
+            (
+                "island.notify_copy",
+                json!(false),
+                old_key!("island", "notify_copy", false),
+            ),
+            (
+                "island.notify_volume",
+                json!(false),
+                old_key!("island", "notify_volume", false),
+            ),
+            (
+                "island.show_activities",
+                json!(false),
+                old_key!("island", "show_activities", false),
+            ),
+            ("timer.sound", json!(true), old_key!("timer", "sound", true)),
+            (
+                "timer.default_minutes",
+                json!(minutes),
+                old_key!(
+                    "timer",
+                    "default_minutes",
+                    24.6f64.round().clamp(1.0, 1440.0) as i64
+                ),
+            ),
+            (
+                "timer.presets",
+                json!(presets),
+                old_key!("timer", "presets", crate::timer::parse_presets("5, 10,25")),
+            ),
+            (
+                "homebrew.check_every_hours",
+                json!(6u32),
+                old_key!("homebrew", "check_every_hours", i64::from(6u32)),
+            ),
+            (
+                "homebrew.attention",
+                json!(false),
+                old_key!("homebrew", "attention", false),
+            ),
+            (
+                "monitor.models",
+                json!(false),
+                old_key!("monitor", "models", false),
+            ),
+            (
+                "color.formats",
+                json!(formats),
+                old_key!("color", "formats", formats.clone()),
+            ),
+            (
+                "color.copy_format",
+                json!(Format::ALL[2].name()),
+                old_key!("color", "copy_format", Format::ALL[2].name()),
+            ),
+            (
+                "color.uppercase_hex",
+                json!(true),
+                old_key!("color", "uppercase_hex", true),
+            ),
+            (
+                "color.legacy_commas",
+                json!(true),
+                old_key!("color", "legacy_commas", true),
+            ),
+            (
+                "color.history_limit",
+                json!(HISTORY_LIMIT_CHOICES[4]),
+                old_key!("color", "history_limit", HISTORY_LIMIT_CHOICES[4]),
+            ),
+        ];
+        let mut agent_cases: Vec<(String, Value, OldWrite)> = agent_switches()
+            .into_iter()
+            .map(|spec| {
+                let old = spec.clone();
+                let write: OldWrite =
+                    Box::new(move |settings| setting::write(settings, &old, &json!(true)).unwrap());
+                (spec.name(), json!(true), write)
+            })
+            .collect();
+        assert_eq!(agent_cases.len(), 3);
+        let mut all: Vec<(String, Value, OldWrite)> = cases
+            .into_iter()
+            .map(|(name, value, old)| (name.to_string(), value, old))
+            .collect();
+        all.append(&mut agent_cases);
+        for (name, value, old_write) in all {
+            let spec = registry_spec(&name);
+            let mut old = base.clone();
+            old_write(&mut old);
+            let mut window = base.clone();
+            setting::write(&mut window, &spec, &value).unwrap_or_else(|error| panic!("{error}"));
+            let cli_value = setting::parse_text(&spec, &cli_text(&value)).unwrap();
+            let mut cli = base.clone();
+            setting::write(&mut cli, &spec, &cli_value).unwrap();
+            assert_eq!(
+                window, old,
+                "{name}: the window writes what its setter wrote"
+            );
+            assert_eq!(window, cli, "{name}: and what `settings.set` writes");
+            assert_eq!(saved(&window), saved(&old), "{name}: byte for byte");
+            assert_ne!(window, base, "{name}: the case changes something");
+        }
+    }
+
+    #[test]
+    fn every_choice_a_window_control_offers_passes_the_registry_check() {
+        use toolcrab_color::service::format::Format;
+        use toolcrab_color::service::settings::HISTORY_LIMIT_CHOICES;
+        use toolcrab_island::service::tuning::{CLOSE_DELAY_CHOICES, OPEN_DELAY_CHOICES};
+        let valid = |name: &str, value: Value| {
+            let spec = registry_spec(name);
+            assert_eq!(setting::validate(&spec, &value), Ok(()), "{name} = {value}");
+        };
+        for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
+            valid("theme", json!(theme_value(mode).as_ref()));
+        }
+        for (word, _) in crate::language::choices() {
+            valid("general.language", json!(word));
+        }
+        for mode in CaptureMode::ALL {
+            valid("general.hide_from_capture", json!(mode.as_config()));
+        }
+        for (mode, _, _) in password_mode_choices() {
+            valid("clipboard.passwords", json!(mode.as_config()));
+        }
+        for mode in [
+            toolcrab_audio::SortMode::ActiveFirst,
+            toolcrab_audio::SortMode::Fixed,
+        ] {
+            valid("audio.sort", json!(mode.as_config()));
+        }
+        valid("audio.order", json!([]));
+        for ms in OPEN_DELAY_CHOICES {
+            valid("island.open_delay_ms", json!(ms));
+        }
+        for ms in CLOSE_DELAY_CHOICES {
+            valid("island.close_delay_ms", json!(ms));
+        }
+        for (word, _) in toolcrab_island::HOVER_MODIFIER_CHOICES {
+            valid("island.hover_modifier", json!(word));
+        }
+        for hours in toolcrab_homebrew::CHECK_CHOICES {
+            valid("homebrew.check_every_hours", json!(hours));
+        }
+        for format in Format::ALL {
+            valid("color.copy_format", json!(format.name()));
+        }
+        valid(
+            "color.formats",
+            json!(Format::ALL.map(|format| format.name())),
+        );
+        for limit in HISTORY_LIMIT_CHOICES {
+            valid("color.history_limit", json!(limit));
+        }
+        let every_item: Vec<String> = crate::quick::ITEMS
+            .iter()
+            .map(|(id, _)| id.to_string())
+            .collect();
+        valid(
+            "popover.quick",
+            json!(known_words("popover.quick", every_item.clone())),
+        );
+        valid(
+            "island.quick",
+            json!(known_words("island.quick", every_item)),
+        );
+        let every_section: Vec<String> = crate::popover::SECTION_IDS
+            .iter()
+            .map(|id| id.to_string())
+            .collect();
+        valid(
+            "island.sections",
+            json!(known_words("island.sections", every_section)),
+        );
+    }
+
+    #[test]
+    fn the_default_minutes_field_rounds_and_clamps_to_the_registry_range_instead_of_refusing() {
+        let (min, max) = integer_range(DEFAULT_MINUTES);
+        assert_eq!((min, max), (1, 1440), "the range the field showed before");
+        for (typed, stored) in [
+            (f64::MIN, min),
+            (-5.0, min),
+            (0.0, min),
+            (0.4, min),
+            (1.0, 1),
+            (1.5, 2),
+            (24.4, 24),
+            (24.5, 25),
+            (1439.6, 1440),
+            (1440.0, 1440),
+            (1440.4, 1440),
+            (1441.0, max),
+            (f64::MAX, max),
+        ] {
+            assert_eq!(default_minutes(typed), stored, "{typed}");
+            let spec = registry_spec(DEFAULT_MINUTES);
+            assert_eq!(setting::validate(&spec, &json!(stored)), Ok(()), "{typed}");
+        }
+    }
+
+    #[test]
+    fn the_presets_field_stores_the_presets_the_timer_uses_so_nothing_typed_is_refused() {
+        let spec = registry_spec("timer.presets");
+        let defaults = toolcrab_timer::TimerSettings::default().presets();
+        for (typed, stored) in [
+            ("5, 10, 25", vec![5, 10, 25]),
+            ("5 10,15  25", vec![5, 10, 15, 25]),
+            ("1, 1440", vec![1, 1440]),
+            ("0, 5, 1441, -3", vec![5]),
+            ("5, 5, 10", vec![5, 10]),
+            ("5m, x, 7", vec![7]),
+            ("1,2,3,4,5,6,7,8,9,10", vec![1, 2, 3, 4, 5, 6, 7, 8]),
+            ("", defaults.clone()),
+            ("0, 2000, words", defaults.clone()),
+        ] {
+            let value = crate::timer::presets_value(typed);
+            assert_eq!(value, stored, "{typed:?}");
+            assert_eq!(setting::validate(&spec, &json!(value)), Ok(()), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_keeps_only_the_words_its_setting_knows_each_once_in_order() {
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let (a, b) = (
+            crate::popover::SECTION_IDS[0],
+            crate::popover::SECTION_IDS[1],
+        );
+        assert_eq!(
+            known_words("island.sections", ids(&[b, "from-a-newer-version", a, b])),
+            ids(&[b, a])
+        );
+        assert_eq!(
+            known_words("island.sections", Vec::new()),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            known_words("island.sections", ids(&["x"])),
+            Vec::<String>::new()
+        );
+        let numbers = ids(&["anything"]);
+        assert_eq!(
+            known_words("timer.presets", numbers.clone()),
+            numbers,
+            "not a word list"
         );
     }
 }

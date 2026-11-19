@@ -13,18 +13,9 @@ pub struct MonitorUi(pub gpui::Entity<MonitorModel>);
 
 impl Global for MonitorUi {}
 
-/// The `[monitor]` section, or its defaults (with a message) when it is broken.
+/// The `[monitor]` section, or its defaults when it is broken.
 pub fn monitor_settings(cx: &App) -> MonitorSettings {
-    settings::get(cx)
-        .section::<MonitorSettings>(ID)
-        .unwrap_or_else(|error| {
-            let message = format!("{error:#}")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            eprintln!("toolcrab: {message}; using monitor defaults");
-            MonitorSettings::default()
-        })
+    settings::section(cx, ID)
 }
 
 /// Gives the feature the saved settings (at start and after every change).
@@ -59,11 +50,5 @@ pub fn set_order(order: Vec<CardId>, cx: &mut App) {
     }
     let list: Vec<String> = order.iter().map(|card| card.name().to_string()).collect();
     settings::update(cx, |settings| settings.set_key(ID, "cards", list));
-    apply(cx);
-}
-
-/// Saves `[monitor] models` and applies it.
-pub fn set_models(on: bool, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(ID, "models", on));
     apply(cx);
 }

@@ -70,12 +70,6 @@ pub fn apply(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Saves `word` as `[general] language` and applies it.
-pub fn set(word: &str, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(SECTION, KEY, word));
-    apply(cx);
-}
-
 /// The choices of the Settings select: "System" in the current language, then each
 /// language with a file under its own name.
 pub fn choices() -> Vec<(&'static str, String)> {

@@ -71,10 +71,7 @@ pub enum MeterAction {
     Destroy { app: String },
 }
 
-/// True while the UI's request (`until`) has not run out at `now`.
-pub fn lease_active(until: Option<Instant>, now: Instant) -> bool {
-    until.is_some_and(|until| now < until)
-}
+pub use toolcrab_core::lease::lease_active;
 
 /// The steps from the `current` meters to the wanted ones. `playing` maps each controllable
 /// app with an open output stream to its pids; apps in `volume_taps` already have a volume

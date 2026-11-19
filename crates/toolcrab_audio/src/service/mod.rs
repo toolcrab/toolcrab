@@ -118,8 +118,11 @@ pub fn output_notice(device: &OutputDevice) -> toolcrab_core::notice::Notice {
         Transport::Display => Glyph::Display,
         _ => Glyph::Speaker,
     };
-    Notice::new(OUTPUT_NOTICE, glyph, device.name.clone())
+    Notice::new(OUTPUT_NOTICE, glyph, device.name.clone()).island_switch(NOTIFY_SWITCH)
 }
+
+/// The `[island]` switch that gates the volume and output notices.
+pub const NOTIFY_SWITCH: &str = "notify_volume";
 
 enum Message {
     Update(Result<AudioSnapshot>),

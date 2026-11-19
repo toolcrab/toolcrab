@@ -25,9 +25,17 @@
 //! may reach outside this Mac (MCP's `openWorldHint`). `"x-private-flag": "<property>"` on
 //! the top level says a successful call with that boolean property `true` reads something
 //! private (the app logs an agent's such read). Any other keyword is ignored.
+//!
+//! What the app does around a call is declared on the spec too, in [`Rules`] (not sent over
+//! the socket): what the agent log may show of the arguments, the switches an agent's call
+//! needs and whether the app clears the screen of its panels first.
+
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+
+use crate::Settings;
 
 /// Describes one command: its full name (`<feature id>.<command>`, e.g. `clipboard.list`), a
 /// one-line description, the parameter schema described in this module's docs and what it
@@ -40,6 +48,69 @@ pub struct CommandSpec {
     /// Absent in a spec from an older app: then the most careful class, `Destructive`.
     #[serde(default)]
     pub effect: Effect,
+    /// Only the app that declares the command knows them; a spec read from the socket has none.
+    #[serde(skip)]
+    pub rules: Rules,
+}
+
+/// What the app does around a call of a command, declared next to it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Rules {
+    /// What an agent log row may show of the arguments; `None` (not declared) reads as
+    /// [`LogArgs::Safe`].
+    pub log: Option<LogArgs>,
+    /// The switches an agent's call needs, checked in order.
+    pub gates: Vec<Gate>,
+    /// Before the call the app closes its panels and waits this long, so the command sees the
+    /// screen without them (the color loupe).
+    pub clear_screen: Option<Duration>,
+}
+
+/// What an agent log row shows of a call's arguments, cut short.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogArgs {
+    /// Flags, numbers and words of the schema's `enum`; no free text, list or object.
+    Safe,
+    /// Every argument but null.
+    All,
+    /// The setting the `key` property names, and the `value` property only for an
+    /// `Open` setting (`setting::Protection`); nothing else.
+    Setting {
+        key: &'static str,
+        value: Option<&'static str>,
+    },
+}
+
+/// A switch the user turns on before an agent may make a call; the CLI never needs one.
+#[derive(Debug, Clone, Copy)]
+pub struct Gate {
+    /// The switch's setting, as `section.key`; its label and place go into the refusal.
+    pub switch: &'static str,
+    /// Whether the switch is on; its owner reads it, so a broken section reads as off.
+    pub on: fn(&Settings) -> bool,
+    pub when: When,
+    /// The refusal the agent gets, starting with `Refused:`; `{switch}` becomes the switch's
+    /// label and place.
+    pub refusal: &'static str,
+}
+
+impl PartialEq for Gate {
+    fn eq(&self, other: &Self) -> bool {
+        (self.switch, self.when, self.refusal) == (other.switch, other.when, other.refusal)
+    }
+}
+
+/// Which agent calls need a [`Gate`]'s switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    /// Every call; while the switch is off agents are not offered the command at all.
+    Always,
+    /// A call that reads something private ([`CommandSpec::reads_private`]).
+    ReadsPrivate,
+    /// A call whose text property names something the app judges private (an entry of the
+    /// clipboard history that is a likely password). The app pins the property to the
+    /// entry's lasting name first, so the guard and the command mean the same entry.
+    NamesPrivate(&'static str),
 }
 
 /// What running a command does, declared next to each command. MCP derives its tool
@@ -91,6 +162,7 @@ impl CommandSpec {
             description: description.to_string(),
             params: json!({ "type": "object", "properties": {} }),
             effect,
+            rules: Rules::default(),
         }
     }
 
@@ -139,6 +211,39 @@ impl CommandSpec {
         if let Some(params) = self.params.as_object_mut() {
             params.insert("x-private-flag".into(), json!(flag));
         }
+        self
+    }
+
+    /// The same spec, declaring what an agent log row may show of its arguments.
+    pub fn logs(mut self, log: LogArgs) -> Self {
+        self.rules.log = Some(log);
+        self
+    }
+
+    /// What an agent log row may show of the arguments: the declared [`LogArgs`], else `Safe`.
+    pub fn log_args(&self) -> LogArgs {
+        self.rules.log.unwrap_or(LogArgs::Safe)
+    }
+
+    /// The same spec, with one more switch an agent's call needs.
+    pub fn gated(mut self, gate: Gate) -> Self {
+        self.rules.gates.push(gate);
+        self
+    }
+
+    /// Whether agents are offered the command under `settings`: every [`When::Always`] switch
+    /// is on.
+    pub fn offered_to_agents(&self, settings: &Settings) -> bool {
+        self.rules
+            .gates
+            .iter()
+            .all(|gate| gate.when != When::Always || (gate.on)(settings))
+    }
+
+    /// The same spec, declared to need a screen without the app's panels, `delay` after they
+    /// close.
+    pub fn clears_screen(mut self, delay: Duration) -> Self {
+        self.rules.clear_screen = Some(delay);
         self
     }
 }
@@ -324,6 +429,7 @@ mod tests {
                 "x-positional": ["entry"],
             }),
             effect: Effect::ReadOnly,
+            rules: Default::default(),
         }
     }
 
@@ -500,6 +606,72 @@ mod tests {
         let mut odd = spec();
         odd.params["x-private-flag"] = json!(true);
         assert!(!odd.reads_private(&json!({ "true": true })), "not a name");
+    }
+
+    const GATE: Gate = Gate {
+        switch: "agents.demo",
+        on: |settings| settings.features.get("demo") == Some(&true),
+        when: When::Always,
+        refusal: "Refused: turn on {switch}.",
+    };
+
+    #[test]
+    fn an_undeclared_log_reads_as_safe_and_the_last_declaration_wins() {
+        assert_eq!(spec().rules, Rules::default());
+        assert_eq!(spec().log_args(), LogArgs::Safe);
+        assert_eq!(spec().logs(LogArgs::All).log_args(), LogArgs::All);
+        let setting = LogArgs::Setting {
+            key: "key",
+            value: None,
+        };
+        assert_eq!(spec().logs(LogArgs::All).logs(setting).log_args(), setting);
+        assert_eq!(spec().logs(LogArgs::Safe).rules.log, Some(LogArgs::Safe));
+    }
+
+    #[test]
+    fn only_an_always_switch_that_is_off_hides_a_command_from_agents() {
+        let mut on = Settings::default();
+        on.features.insert("demo".into(), true);
+        let off = Settings::default();
+        assert!(spec().offered_to_agents(&off), "no switch");
+        let always = spec().gated(GATE);
+        assert!(!always.offered_to_agents(&off));
+        assert!(always.offered_to_agents(&on));
+        for when in [When::ReadsPrivate, When::NamesPrivate("entry")] {
+            let sometimes = spec().gated(Gate { when, ..GATE });
+            assert!(
+                sometimes.offered_to_agents(&off),
+                "{when:?}: checked per call"
+            );
+        }
+        let both = spec()
+            .gated(Gate {
+                when: When::ReadsPrivate,
+                ..GATE
+            })
+            .gated(GATE);
+        assert_eq!(both.rules.gates.len(), 2, "in order");
+        assert_eq!(both.rules.gates[1], GATE);
+        assert!(!both.offered_to_agents(&off));
+    }
+
+    #[test]
+    fn rules_stay_in_the_app_and_out_of_the_wire_format() {
+        let plain = spec();
+        let ruled = spec()
+            .logs(LogArgs::All)
+            .gated(GATE)
+            .clears_screen(Duration::from_millis(200));
+        assert_eq!(ruled.rules.clear_screen, Some(Duration::from_millis(200)));
+        assert_eq!(plain.rules.clear_screen, None);
+        assert_eq!(
+            serde_json::to_value(&ruled).unwrap(),
+            serde_json::to_value(&plain).unwrap()
+        );
+        let read: CommandSpec =
+            serde_json::from_value(serde_json::to_value(&ruled).unwrap()).unwrap();
+        assert_eq!(read, plain, "a spec read from the socket has no rules");
+        assert_ne!(read, ruled);
     }
 
     #[test]

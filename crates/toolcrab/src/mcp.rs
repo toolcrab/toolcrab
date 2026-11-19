@@ -130,7 +130,7 @@ pub fn run(args: &[String]) -> i32 {
         return crate::cli::EXIT_USAGE;
     }
     let settings = config().unwrap_or_default();
-    let specs = tool_specs(toolcrab_processes::agent_stop(&settings));
+    let specs = tool_specs(&settings);
     let mut session = Session::new(&specs, instructions(&modules(&settings)));
     match serve(
         io::stdin().lock(),
@@ -147,15 +147,16 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// Command specs of every feature and of the app (`settings_commands::app_specs`),
-/// whether or not the app runs: tools are known up front. `processes.stop` is among them only
-/// when `agent_stop` (`[processes] agent_stop`); the app checks the switch again on each call.
-fn tool_specs(agent_stop: bool) -> Vec<CommandSpec> {
+/// whether or not the app runs: tools are known up front. A command that always needs a switch
+/// (`processes.stop`: `[processes] agent_stop`) is among them only while the switch is on in
+/// `settings` (`CommandSpec::offered_to_agents`); the app checks it again on each call.
+fn tool_specs(settings: &Settings) -> Vec<CommandSpec> {
     crate::all_features()
         .features
         .iter()
         .flat_map(|feature| feature.commands())
         .chain(crate::settings_commands::app_specs())
-        .filter(|spec| agent_stop || spec.name != toolcrab_processes::STOP)
+        .filter(|spec| spec.offered_to_agents(settings))
         .collect()
 }
 
@@ -535,7 +536,7 @@ mod tests {
 
     /// The real feature specs, as `toolcrab mcp` sees them.
     fn specs() -> Vec<CommandSpec> {
-        tool_specs(false)
+        tool_specs(&stop_switch(false))
     }
 
     fn session(specs: &[CommandSpec]) -> Session<'_> {
@@ -677,10 +678,17 @@ mod tests {
         );
     }
 
+    /// Settings with `[processes] agent_stop` on or off.
+    fn stop_switch(on: bool) -> Settings {
+        let mut settings = Settings::default();
+        settings.set_key("processes", "agent_stop", on);
+        settings
+    }
+
     #[test]
     fn the_stop_tool_is_offered_only_with_the_agent_switch_on() {
         let names = |agent_stop: bool| -> Vec<String> {
-            tool_specs(agent_stop)
+            tool_specs(&stop_switch(agent_stop))
                 .iter()
                 .map(|spec| tool_name(&spec.name))
                 .collect()
@@ -691,7 +699,20 @@ mod tests {
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
-        let stop = tool_specs(true)
+        let mut broken = stop_switch(true);
+        broken.set_key("processes", "view", 3);
+        assert!(
+            !tool_specs(&broken)
+                .iter()
+                .any(|spec| spec.name == toolcrab_processes::STOP),
+            "a broken section reads as off"
+        );
+        assert_eq!(
+            tool_specs(&Settings::default()).len(),
+            off.len(),
+            "absent is off"
+        );
+        let stop = tool_specs(&stop_switch(true))
             .into_iter()
             .find(|spec| spec.name == toolcrab_processes::STOP)
             .unwrap();
@@ -1397,7 +1418,7 @@ mod tests {
 
     /// Every tool in the newest protocol version.
     fn listed(version: &str) -> Vec<Value> {
-        let specs = tool_specs(true);
+        let specs = tool_specs(&stop_switch(true));
         let mut session = session(&specs);
         let backend = FakeBackend::default();
         let init = request(
@@ -1688,6 +1709,39 @@ mod tests {
         assert!(
             text.contains("may still finish") && text.contains("status tool"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn the_tool_list_of_every_version_stays_byte_for_byte() {
+        let newest = listed(SUPPORTED_VERSIONS[0]);
+        crate::snapshot::check("mcp_tools.jsonl", &crate::snapshot::lines(&newest));
+        // An older version drops only the trailing keys it does not know yet.
+        for version in &SUPPORTED_VERSIONS[1..] {
+            let want: Vec<String> = newest
+                .iter()
+                .map(|tool| {
+                    let mut tool = tool.clone();
+                    let tool_map = tool.as_object_mut().unwrap();
+                    if *version < TITLE_SINCE {
+                        tool_map.remove("title");
+                    }
+                    if *version < ANNOTATIONS_SINCE {
+                        tool_map.remove("annotations");
+                    }
+                    tool.to_string()
+                })
+                .collect();
+            assert_eq!(crate::snapshot::lines(&listed(version)), want, "{version}");
+        }
+        let without: Vec<Value> = listed(SUPPORTED_VERSIONS[0])
+            .into_iter()
+            .filter(|tool| tool["name"] != "processes_stop")
+            .collect();
+        assert_eq!(
+            tools(&tool_specs(&stop_switch(false)), SUPPORTED_VERSIONS[0]),
+            without,
+            "the switch off takes only processes_stop away"
         );
     }
 }

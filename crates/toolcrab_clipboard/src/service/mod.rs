@@ -203,7 +203,11 @@ pub fn copied_notice(kind: &EntryKind) -> Notice {
         Label::key("clipboard.notice.copied"),
     )
     .detail(copied_hint(kind))
+    .island_switch(NOTIFY_SWITCH)
 }
+
+/// The `[island]` switch that gates "Copied".
+pub const NOTIFY_SWITCH: &str = "notify_copy";
 
 /// The kind of every password notice, so "deleted" replaces "Password?" in place.
 pub const PASSWORD_NOTICE: &str = "clipboard.password";
@@ -1048,6 +1052,17 @@ mod tests {
             )
         );
         assert!(!format!("{notice:?}").contains("private"));
+        assert_eq!(notice.island_switch, Some("notify_copy"));
+        for notice in [
+            password_notice(),
+            password_deleted_notice(),
+            password_skipped_notice(),
+        ] {
+            assert_eq!(
+                notice.island_switch, None,
+                "password notices follow [clipboard] password_signal, not an island switch"
+            );
+        }
     }
 
     /// Lets the service poll a few times, for checks that something did NOT happen.

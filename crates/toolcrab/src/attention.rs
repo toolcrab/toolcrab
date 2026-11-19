@@ -14,8 +14,6 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, IconName, Sizable};
 use toolcrab_ui::{QuickItem, QuickKind, QuickShape, i18n, t, tn, tokens};
 
-use crate::settings_window::SettingsPage;
-
 pub const HOMEBREW: &str = toolcrab_homebrew::ID;
 pub const ACCESSIBILITY: &str = "accessibility";
 pub const CLIPBOARD: &str = "clipboard";
@@ -36,8 +34,6 @@ pub enum Severity {
 pub enum Target {
     /// Opens a tool (a feature id) in the main window.
     Tool(&'static str),
-    #[allow(dead_code)]
-    Settings(SettingsPage),
     /// Shows the system's Accessibility prompt.
     RequestAccessibility,
     /// Shows the copy of the config file that failed to load in Finder; the item goes away.
@@ -284,7 +280,6 @@ pub fn header_height(count: usize) -> f32 {
 pub fn run(target: Target, cx: &mut App) {
     match target {
         Target::Tool(id) => crate::main_window::show_tool(id, cx),
-        Target::Settings(page) => crate::main_window::show_settings(page, cx),
         Target::RequestAccessibility => {
             toolcrab_platform::request_accessibility();
         }

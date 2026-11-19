@@ -13,18 +13,9 @@ pub struct HomebrewUi(pub gpui::Entity<HomebrewModel>);
 
 impl Global for HomebrewUi {}
 
-/// The `[homebrew]` section, or its defaults (with a message) when it is broken.
+/// The `[homebrew]` section, or its defaults when it is broken.
 pub fn homebrew_settings(cx: &App) -> HomebrewSettings {
-    settings::get(cx)
-        .section::<HomebrewSettings>(ID)
-        .unwrap_or_else(|error| {
-            let message = format!("{error:#}")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            eprintln!("toolcrab: {message}; using homebrew defaults");
-            HomebrewSettings::default()
-        })
+    settings::section(cx, ID)
 }
 
 /// Gives the worker the saved interval (at start and after every change).
@@ -33,20 +24,6 @@ pub fn apply(cx: &mut App) {
     if let Some(ui) = cx.try_global::<HomebrewUi>() {
         ui.0.read(cx).handle().shared().set_interval(interval);
     }
-}
-
-/// Saves `[homebrew] check_every_hours` and applies it.
-pub fn set_check_hours(hours: u32, cx: &mut App) {
-    settings::update(cx, |settings| {
-        settings.set_key(ID, "check_every_hours", i64::from(hours))
-    });
-    apply(cx);
-}
-
-/// Saves `[homebrew] attention`; the indicator reads it at its next draw.
-pub fn set_attention(on: bool, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(ID, "attention", on));
-    cx.refresh_windows();
 }
 
 /// The top-level packages with an update (dependencies left out), while the feature runs;

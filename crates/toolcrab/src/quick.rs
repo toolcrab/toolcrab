@@ -241,14 +241,9 @@ pub fn is_chosen(place: Place, id: &str, cx: &App) -> bool {
     chosen(configured(place, cx).as_deref(), &DEFAULT, &[id]).contains(&id)
 }
 
-/// Shows or hides `id` at `place`: writes `[<place>] quick` and applies it (the island at
-/// once; the popover at its next opening, as opening Settings closes it).
-pub fn set_chosen(place: Place, id: &str, on: bool, cx: &mut App) {
-    let list = toggled(configured(place, cx).as_deref(), &DEFAULT, id, on);
-    settings::update(cx, |settings| settings.set_key(place.section(), KEY, list));
-    if place == Place::Island {
-        crate::island::reload(cx);
-    }
+/// `[<place>] quick` with `id` shown (`on`) or hidden.
+pub fn chosen_after(place: Place, id: &str, on: bool, cx: &App) -> Vec<String> {
+    toggled(configured(place, cx).as_deref(), &DEFAULT, id, on)
 }
 
 /// Saves the order after a drag of the shown items `shown` at `place` (nothing is written

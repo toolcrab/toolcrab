@@ -5,16 +5,21 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use toolcrab_core::{move_aside, write_atomically};
+use toolcrab_core::{VersionedFile, write_atomically};
 
 use super::history::Entry;
 
-/// Format version of `history.json`. A file with another version is treated as broken.
-/// Entries gained the optional `rich` and `secret` fields without a version change: older
-/// files load (no formatting, no mark), and serde ignores the fields in an older app.
-const VERSION: u32 = 1;
+/// `history.json`; a file with another version is broken. Entries gained the optional `rich`
+/// and `secret` fields without a version change: older files load (no formatting, no mark), and
+/// serde ignores the fields in an older app.
+const FILE: VersionedFile = VersionedFile {
+    version: 1,
+    not_this_file: "not a history file",
+    unknown_version: "unknown history version",
+    invalid: "invalid history entries",
+};
 
 #[derive(Serialize, Deserialize)]
 struct HistoryFile {
@@ -67,25 +72,11 @@ impl Store {
     /// nothing more is lost, and the caller starts with an empty history. If even the rename
     /// fails, `history.json` stays and `has_history_file` tells the caller not to save.
     pub fn load(&self) -> Result<Vec<Entry>> {
-        let path = self.history_path();
-        let loaded = match fs::read(&path) {
-            Ok(bytes) => parse(&bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(error) => Err(anyhow::Error::from(error).context("cannot read the file")),
-        };
-        let error = match loaded {
-            Ok(entries) => {
-                self.delete_orphan_files(&entries);
-                return Ok(entries);
-            }
-            Err(error) => error.context(format!("broken {}", path.display())),
-        };
-        match move_aside(&path) {
-            Ok(broken) => Err(error.context(format!("moved to {}", broken.display()))),
-            Err(rename_error) => {
-                Err(error.context(format!("cannot move it aside: {rename_error}")))
-            }
-        }
+        let entries = FILE
+            .load(&self.history_path(), |file: HistoryFile| Ok(file.entries))?
+            .unwrap_or_default();
+        self.delete_orphan_files(&entries);
+        Ok(entries)
     }
 
     /// Whether `history.json` exists (after a failed `load`: it could not be moved aside).
@@ -96,10 +87,10 @@ impl Store {
     /// Replaces `history.json` with `entries` in one step.
     pub fn save(&self, entries: &[Entry]) -> Result<()> {
         let file = HistoryFile {
-            version: VERSION,
+            version: FILE.version,
             entries: entries.to_vec(),
         };
-        write_atomically(&self.history_path(), &serde_json::to_vec_pretty(&file)?)
+        FILE.save(&self.history_path(), &file)
     }
 
     /// Path of the stored PNG `images/<file>`. `None` when `file` is not a plain `.png` name or
@@ -196,20 +187,6 @@ pub fn is_stored_image(images_dir: &Path, path: &Path) -> bool {
 /// A single file name that stays in its directory (no separator, not hidden, not `.`/`..`).
 fn is_plain_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\'])
-}
-
-fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
-    #[derive(Deserialize)]
-    struct Version {
-        version: u32,
-    }
-    // Check the version before the entries, so a newer format is reported as such.
-    let Version { version } = serde_json::from_slice(bytes).context("not a history file")?;
-    if version != VERSION {
-        bail!("unknown history version {version}");
-    }
-    let file: HistoryFile = serde_json::from_slice(bytes).context("invalid history entries")?;
-    Ok(file.entries)
 }
 
 #[cfg(test)]
@@ -475,6 +452,132 @@ mod tests {
             assert_eq!(fs::read(copy).unwrap(), content);
         }
         assert_eq!(store.load().unwrap(), []);
+    }
+
+    const FIXTURE: &str = r#"{
+  "version": 1,
+  "entries": [
+    {
+      "id": "a",
+      "kind": {
+        "type": "text",
+        "text": "formatted"
+      },
+      "created_at": 100,
+      "pinned": true,
+      "source_app": "com.example.editor",
+      "rich": {
+        "rtf": "a.rtf"
+      }
+    },
+    {
+      "id": "img",
+      "kind": {
+        "type": "image",
+        "file": "img.png",
+        "sha256": "h",
+        "width": 1,
+        "height": 1
+      },
+      "created_at": 100,
+      "pinned": false,
+      "source_app": null
+    }
+  ]
+}"#;
+
+    fn fixture_entries() -> Vec<Entry> {
+        let mut pinned = rich("a", true, false);
+        pinned.pinned = true;
+        pinned.source_app = Some("com.example.editor".into());
+        vec![pinned, image("img", "h")]
+    }
+
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn the_file_is_written_byte_for_byte_as_before_and_is_the_owners_only() {
+        let tmp = test_dir("store-fixture");
+        let store = Store::new(tmp.join("clipboard"));
+        store.save(&fixture_entries()).unwrap();
+        assert_eq!(fs::read_to_string(store.history_path()).unwrap(), FIXTURE);
+        assert_eq!(mode(&store.history_path()), 0o600);
+        assert_eq!(mode(store.dir()), 0o700);
+        store.write_image("img.png", b"png").unwrap();
+        store.write_rich("a.rtf", b"rtf").unwrap();
+        store.write_rich("orphan.html", b"x").unwrap();
+        fs::write(store.history_path(), FIXTURE).unwrap();
+        assert_eq!(store.load().unwrap(), fixture_entries());
+        assert_eq!(names_in(&store.dir().join("rich")), ["a.rtf"], "swept");
+        assert_eq!(names_in(&store.images_dir()), ["img.png"]);
+    }
+
+    #[test]
+    fn a_newer_file_next_to_a_broken_copy_goes_to_the_next_number_with_the_whole_message() {
+        let (_dir, store) = store("store-fixture-newer");
+        store.write_image("keep.png", b"1").unwrap();
+        fs::write(store.dir().join("history.json.broken"), b"older").unwrap();
+        let newer = FIXTURE.replace("\"version\": 1", "\"version\": 2");
+        fs::write(store.history_path(), &newer).unwrap();
+        let path = store.history_path().display().to_string();
+        assert_eq!(
+            format!("{:#}", store.load().unwrap_err()),
+            format!("moved to {path}.broken.1: broken {path}: unknown history version 2")
+        );
+        assert_eq!(
+            fs::read_to_string(store.dir().join("history.json.broken.1")).unwrap(),
+            newer
+        );
+        assert_eq!(names_in(&store.images_dir()), ["keep.png"], "not swept");
+        fs::write(store.history_path(), b"{").unwrap();
+        assert_eq!(
+            format!("{:#}", store.load().unwrap_err()),
+            format!(
+                "moved to {path}.broken.2: broken {path}: not a history file: EOF while parsing \
+                 an object at line 1 column 1"
+            )
+        );
+        fs::write(store.history_path(), br#"{"version":1}"#).unwrap();
+        assert_eq!(
+            format!("{:#}", store.load().unwrap_err()),
+            format!(
+                "moved to {path}.broken.3: broken {path}: invalid history entries: missing field \
+                 `entries` at line 1 column 13"
+            )
+        );
+        assert_eq!(store.load().unwrap(), []);
+        assert_eq!(
+            names_in(&store.images_dir()),
+            Vec::<String>::new(),
+            "empty: swept"
+        );
+    }
+
+    #[test]
+    fn a_history_that_cannot_be_moved_aside_stays_and_says_so() {
+        let (_dir, store) = store("store-fixture-stuck");
+        fs::write(store.history_path(), b"x").unwrap();
+        let path = store.history_path().display().to_string();
+        set_mode(store.dir(), 0o500);
+        let loaded = store.load().map_err(|e| format!("{e:#}"));
+        set_mode(store.dir(), 0o700);
+        let error = loaded.unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "cannot move it aside: Permission denied (os error 13): broken {path}: not a \
+                 history file: "
+            )),
+            "{error}"
+        );
+        assert!(store.has_history_file());
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 
     #[test]

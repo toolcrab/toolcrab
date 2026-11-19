@@ -8,7 +8,9 @@
 use gpui::App;
 use serde_json::{Value, json};
 use toolcrab_core::setting;
-use toolcrab_core::{Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, validate_args};
+use toolcrab_core::{
+    Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, LogArgs, validate_args,
+};
 use toolcrab_island::service::machine::Phase;
 
 use crate::settings_window::SettingsPage;
@@ -74,7 +76,9 @@ pub fn specs() -> Vec<CommandSpec> {
             description: description.into(),
             params,
             effect,
+            rules: Default::default(),
         }
+        .logs(LogArgs::All)
     };
     let mut tools = vec!["home"];
     tools.extend(popover::SECTION_IDS);
@@ -90,12 +94,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["section"],
             }),
             effect: Effect::Idempotent,
-        },
+            rules: Default::default(),
+        }
+        .logs(LogArgs::All),
         CommandSpec::without_params(
             ISLAND_CLOSE,
             "Close the open island, like Esc.",
             Effect::Idempotent,
-        ),
+        )
+        .logs(LogArgs::All),
         CommandSpec::without_params(
             ISLAND_STATUS,
             "Whether the island is closed, peeking or open, the tab it shows while open, and \
@@ -113,12 +120,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["section"],
             }),
             effect: Effect::Idempotent,
-        },
+            rules: Default::default(),
+        }
+        .logs(LogArgs::All),
         CommandSpec::without_params(
             POPOVER_CLOSE,
             "Close the menu-bar panel.",
             Effect::Idempotent,
-        ),
+        )
+        .logs(LogArgs::All),
         CommandSpec {
             name: WINDOW_OPEN.into(),
             description: "Bring the main window to the front, on a tool (Home or a running \
@@ -137,7 +147,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["tool"],
             }),
             effect: Effect::Idempotent,
-        },
+            rules: Default::default(),
+        }
+        .logs(LogArgs::All),
         CommandSpec {
             name: WINDOW_CLOSE.into(),
             description: "Close the main window, like its close button; Toolcrab keeps running in \
@@ -156,7 +168,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["window"],
             }),
             effect: Effect::Idempotent,
-        },
+            rules: Default::default(),
+        }
+        .logs(LogArgs::All),
         CommandSpec::without_params(
             ATTENTION_LIST,
             "What the attention indicator shows now (Homebrew updates or a failed check, copies \
@@ -177,6 +191,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["place"],
             }),
             effect: Effect::ReadOnly,
+            rules: Default::default(),
         },
         widget_spec(
             WIDGETS_ADD,

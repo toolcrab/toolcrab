@@ -25,17 +25,6 @@ pub struct Notices(pub Notifier);
 
 impl Global for Notices {}
 
-/// Whether `[island]` lets a notice of `kind` show. Unknown kinds (the debug notice) show.
-pub fn allows_notice(kind: &str, settings: &IslandSettings) -> bool {
-    match kind {
-        toolcrab_clipboard::service::COPIED_NOTICE => settings.notify_copy,
-        toolcrab_audio::service::VOLUME_NOTICE | toolcrab_audio::service::OUTPUT_NOTICE => {
-            settings.notify_volume
-        }
-        _ => true,
-    }
-}
-
 /// Whether the island is hidden from capture under `mode` while it draws section `drawn`
 /// (`None`: closed, peeking or empty). Its quick strip, widget panel and ears never show
 /// clipboard entries; the clipboard section holds the cards and the password card.
@@ -61,18 +50,9 @@ pub fn has_notch() -> bool {
     toolcrab_platform::top_of_screen().is_some_and(|top| top.notch.is_some())
 }
 
-/// The `[island]` section, or its defaults (with a message) when it is broken.
+/// The `[island]` section, or its defaults when it is broken.
 pub fn island_settings(cx: &App) -> IslandSettings {
-    settings::get(cx)
-        .section::<IslandSettings>(ID)
-        .unwrap_or_else(|error| {
-            let message = format!("{error:#}")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            eprintln!("toolcrab: {message}; using island defaults");
-            IslandSettings::default()
-        })
+    settings::section(cx, ID)
 }
 
 /// Opens or closes the island window to match whether the feature runs.
@@ -148,7 +128,7 @@ pub fn sync(cx: &mut App) {
                         let notifier = notices.0.clone();
                         island.connect_notices(
                             &notifier,
-                            Rc::new(|notice, cx| allows_notice(notice.kind, &island_settings(cx))),
+                            Rc::new(|notice, cx| island_settings(cx).allows(notice)),
                             cx,
                         );
                     }
@@ -270,28 +250,9 @@ pub fn shows_section(id: &str, cx: &App) -> bool {
     shown_sections(configured.as_deref(), &[id]).contains(&id)
 }
 
-/// Shows or hides section `id` in the island: saves `[island] sections` and rebuilds an open
-/// island at once.
-pub fn set_shows_section(id: &str, on: bool, cx: &mut App) {
-    let configured = island_settings(cx).sections;
-    let list = toggle_section(configured.as_deref(), id, on);
-    settings::update(cx, |settings| settings.set_key(ID, "sections", list));
-    if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
-        let island = island.clone();
-        island.reload(cx);
-    }
-}
-
-/// Saves `[island] close_on_leave` (keeping the section's other keys) and applies it.
-pub fn set_close_on_leave(on: bool, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(ID, "close_on_leave", on));
-    apply_close_on_leave(cx);
-}
-
-/// Saves `[island] close_delay_ms` and applies it.
-pub fn set_close_delay(ms: i64, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(ID, "close_delay_ms", ms));
-    apply_close_on_leave(cx);
+/// `[island] sections` with section `id` shown (`on`) or hidden.
+pub fn sections_after(id: &str, on: bool, cx: &App) -> Vec<String> {
+    toggle_section(island_settings(cx).sections.as_deref(), id, on)
 }
 
 /// Gives an open island the saved `close_on_leave` and `close_delay_ms`.
@@ -300,15 +261,6 @@ pub fn apply_close_on_leave(cx: &mut App) {
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();
         island.set_close_on_leave(settings.close_on_leave, settings.close_delay(), cx);
-    }
-}
-
-/// Saves one of the "On the closed island" switches (`notify_copy`, `notify_volume`,
-/// `show_activities`). The notice switches apply at the next notice; activities at once.
-pub fn set_closed_island_key(key: &'static str, on: bool, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(ID, key, on));
-    if key == "show_activities" {
-        apply_show_activities(cx);
     }
 }
 
@@ -321,18 +273,6 @@ pub fn apply_show_activities(cx: &mut App) {
     }
 }
 
-/// Saves `[island] open_on_hover` (keeping the section's other keys) and applies it.
-pub fn set_open_on_hover(on: bool, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(ID, "open_on_hover", on));
-    apply_open_on_hover(cx);
-}
-
-/// Saves `[island] open_delay_ms` and applies it.
-pub fn set_open_delay(ms: i64, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(ID, "open_delay_ms", ms));
-    apply_open_on_hover(cx);
-}
-
 /// Gives an open island the saved `open_on_hover` and `open_delay_ms`.
 pub fn apply_open_on_hover(cx: &mut App) {
     let settings = island_settings(cx);
@@ -340,12 +280,6 @@ pub fn apply_open_on_hover(cx: &mut App) {
         let island = island.clone();
         island.set_open_on_hover(settings.open_on_hover, settings.open_delay(), cx);
     }
-}
-
-/// Saves `[island] hover_modifier` (a value of `HOVER_MODIFIER_CHOICES`) and applies it.
-pub fn set_hover_modifier(value: &str, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(ID, "hover_modifier", value));
-    apply_hover_modifier(cx);
 }
 
 /// Gives an open island the saved `hover_modifier`.
@@ -379,20 +313,45 @@ mod tests {
     }
 
     #[test]
-    fn each_notice_kind_follows_its_switch_and_others_always_show() {
-        use toolcrab_audio::service::VOLUME_NOTICE;
-        use toolcrab_clipboard::service::COPIED_NOTICE;
+    fn each_feature_notice_follows_its_switch_and_others_always_show() {
+        use toolcrab_audio::service::{SystemOutput, output_notice, volume_notice};
+        use toolcrab_clipboard::service::{EntryKind, copied_notice, password_notice};
+        use toolcrab_platform::{OutputDevice, Transport};
+        let copied = copied_notice(&EntryKind::Text { text: "x".into() });
+        let output = |volume| SystemOutput {
+            device: Some("speakers".into()),
+            muted: Some(false),
+            volume: Some(volume),
+        };
+        let volume = volume_notice(Some(&output(0.2)), &output(0.8)).unwrap();
+        let device = output_notice(&OutputDevice {
+            uid: "uid".into(),
+            name: "Headphones".into(),
+            transport: Transport::Headphones,
+        });
+        for notice in [&copied, &volume, &device] {
+            let key = notice.island_switch.unwrap();
+            assert!(toolcrab_island::NOTICE_SWITCHES.contains(&key), "{key}");
+        }
         let mut settings = IslandSettings::default();
-        assert!(allows_notice(COPIED_NOTICE, &settings));
-        assert!(allows_notice(VOLUME_NOTICE, &settings));
+        assert!(settings.allows(&copied) && settings.allows(&volume) && settings.allows(&device));
         settings.notify_copy = false;
-        assert!(!allows_notice(COPIED_NOTICE, &settings));
-        assert!(allows_notice(VOLUME_NOTICE, &settings), "independent");
-        settings.notify_volume = false;
-        assert!(!allows_notice(VOLUME_NOTICE, &settings));
-        assert!(allows_notice("debug.notice", &settings));
+        assert!(!settings.allows(&copied));
         assert!(
-            allows_notice(toolcrab_clipboard::service::PASSWORD_NOTICE, &settings),
+            settings.allows(&volume) && settings.allows(&device),
+            "independent"
+        );
+        settings.notify_volume = false;
+        assert!(!settings.allows(&volume) && !settings.allows(&device));
+        settings.show_activities = false;
+        let unswitched = toolcrab_core::notice::Notice::new(
+            "debug.notice",
+            toolcrab_core::notice::Glyph::Clipboard,
+            "x",
+        );
+        assert!(settings.allows(&unswitched));
+        assert!(
+            settings.allows(&password_notice()),
             "the password notice follows [clipboard] password_signal instead"
         );
     }

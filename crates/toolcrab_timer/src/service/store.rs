@@ -1,15 +1,19 @@
 //! The timers on disk: `<dir>/timers.json`, written after every change.
 
-use std::fs;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use toolcrab_core::{move_aside, write_atomically};
+use toolcrab_core::VersionedFile;
 
 use super::timers::Timers;
 
-const VERSION: u32 = 1;
+const FILE: VersionedFile = VersionedFile {
+    version: 1,
+    not_this_file: "not a timers file",
+    unknown_version: "unknown timers version",
+    invalid: "invalid timers",
+};
 
 #[derive(Serialize, Deserialize)]
 struct TimersFile {
@@ -33,49 +37,20 @@ impl Store {
     }
 
     /// The saved timers. A missing file gives none. A broken file (unreadable, not JSON,
-    /// another version) is renamed to `timers.json.broken` (`.broken.1`, … when taken), and the error says so; the caller
-    /// starts empty.
+    /// another version) is renamed to `timers.json.broken` (`.broken.1`, … when taken), and the
+    /// error says so; the caller starts empty.
     pub fn load(&self) -> Result<Timers> {
-        let path = self.path();
-        let loaded = match fs::read(&path) {
-            Ok(bytes) => parse(&bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Timers::default());
-            }
-            Err(error) => Err(anyhow::Error::from(error).context("cannot read the file")),
-        };
-        let error = match loaded {
-            Ok(timers) => return Ok(timers),
-            Err(error) => error.context(format!("broken {}", path.display())),
-        };
-        match move_aside(&path) {
-            Ok(broken) => Err(error.context(format!("moved to {}", broken.display()))),
-            Err(rename_error) => {
-                Err(error.context(format!("cannot move it aside: {rename_error}")))
-            }
-        }
+        let timers = FILE.load(&self.path(), |file: TimersFile| Ok(file.timers))?;
+        Ok(timers.unwrap_or_default())
     }
 
     pub fn save(&self, timers: &Timers) -> Result<()> {
         let file = TimersFile {
-            version: VERSION,
+            version: FILE.version,
             timers: timers.clone(),
         };
-        write_atomically(&self.path(), &serde_json::to_vec_pretty(&file)?)
+        FILE.save(&self.path(), &file)
     }
-}
-
-fn parse(bytes: &[u8]) -> Result<Timers> {
-    #[derive(Deserialize)]
-    struct Version {
-        version: u32,
-    }
-    let Version { version } = serde_json::from_slice(bytes).context("not a timers file")?;
-    if version != VERSION {
-        bail!("unknown timers version {version}");
-    }
-    let file: TimersFile = serde_json::from_slice(bytes).context("invalid timers")?;
-    Ok(file.timers)
 }
 
 #[cfg(test)]
@@ -124,6 +99,87 @@ mod tests {
             );
             assert_eq!(store.load().unwrap(), Timers::default());
         }
+    }
+
+    const FIXTURE: &str = r#"{
+  "version": 1,
+  "timers": [
+    {
+      "id": 1,
+      "label": "tea",
+      "total_ms": 60000,
+      "state": "running",
+      "ends_at": 1000060000
+    },
+    {
+      "id": 2,
+      "label": null,
+      "total_ms": 90000,
+      "state": "paused",
+      "remaining_ms": 80000
+    }
+  ],
+  "next_id": 3
+}"#;
+
+    fn fixture_timers() -> Timers {
+        let mut timers = Timers::default();
+        timers
+            .start(Duration::from_secs(60), Some("tea".into()), at(0))
+            .unwrap();
+        let paused = timers.start(Duration::from_secs(90), None, at(0)).unwrap();
+        timers.pause(paused, at(10)).unwrap();
+        timers
+    }
+
+    fn mode(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn the_file_is_written_byte_for_byte_as_before_and_is_the_owners_only() {
+        let dir = TempDir::new("timer-fixture");
+        let store = Store::new(dir.path().join("timer"));
+        store.save(&fixture_timers()).unwrap();
+        assert_eq!(std::fs::read_to_string(store.path()).unwrap(), FIXTURE);
+        assert_eq!(mode(&store.path()), 0o600);
+        assert_eq!(mode(&dir.path().join("timer")), 0o700);
+        std::fs::write(store.path(), FIXTURE).unwrap();
+        assert_eq!(store.load().unwrap(), fixture_timers());
+    }
+
+    #[test]
+    fn a_newer_file_next_to_a_broken_copy_goes_to_the_next_number_with_the_whole_message() {
+        let dir = TempDir::new("timer-fixture-newer");
+        let store = Store::new(dir.path().to_path_buf());
+        std::fs::write(dir.path().join("timers.json.broken"), b"older").unwrap();
+        let newer = FIXTURE.replace("\"version\": 1", "\"version\": 2");
+        std::fs::write(store.path(), &newer).unwrap();
+        let path = store.path().display().to_string();
+        assert_eq!(
+            format!("{:#}", store.load().unwrap_err()),
+            format!("moved to {path}.broken.1: broken {path}: unknown timers version 2")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("timers.json.broken.1")).unwrap(),
+            newer
+        );
+        std::fs::write(store.path(), b"{").unwrap();
+        assert_eq!(
+            format!("{:#}", store.load().unwrap_err()),
+            format!(
+                "moved to {path}.broken.2: broken {path}: not a timers file: EOF while parsing \
+                 an object at line 1 column 1"
+            )
+        );
+        std::fs::write(store.path(), br#"{"version":1}"#).unwrap();
+        assert!(
+            format!("{:#}", store.load().unwrap_err()).starts_with(&format!(
+                "moved to {path}.broken.3: broken {path}: invalid timers: "
+            ))
+        );
+        assert_eq!(store.load().unwrap(), Timers::default());
     }
 
     #[test]

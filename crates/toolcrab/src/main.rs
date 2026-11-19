@@ -24,6 +24,8 @@ mod quick;
 mod settings;
 mod settings_commands;
 mod settings_window;
+#[cfg(test)]
+mod snapshot;
 mod tabs;
 mod theme;
 mod timer;
@@ -473,25 +475,11 @@ fn tray_anchor(cx: &App) -> ScreenRect {
         })
 }
 
-/// Saves `[clipboard] paste_on_select` (keeping the section's other keys) and applies it.
-fn set_paste_on_select(on: bool, cx: &mut App) {
-    settings::update(cx, |settings| {
-        settings.set_key("clipboard", "paste_on_select", on)
-    });
-    apply_paste_on_select(cx);
-}
-
 /// Tells the popover the saved `[clipboard] paste_on_select`.
 fn apply_paste_on_select(cx: &mut App) {
     let on = clipboard_settings(cx).paste_on_select;
     let model = cx.global::<ClipboardUi>().0.clone();
     model.update(cx, |model, _| model.set_paste_on_select(on));
-}
-
-/// Saves `[clipboard] privacy` and applies it to every history view.
-fn set_privacy(on: bool, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key("clipboard", "privacy", on));
-    apply_privacy(cx);
 }
 
 /// Gives every history view the saved `[clipboard] privacy`.
@@ -506,22 +494,6 @@ fn apply_privacy(cx: &mut App) {
 fn save_privacy(on: bool, cx: &mut App) {
     settings::update(cx, |settings| settings.set_key("clipboard", "privacy", on));
     cx.refresh_windows();
-}
-
-/// Saves `[clipboard] passwords` and applies it to the next copy.
-fn set_password_mode(mode: toolcrab_clipboard::service::PasswordMode, cx: &mut App) {
-    settings::update(cx, |settings| {
-        settings.set_key("clipboard", "passwords", mode.as_config())
-    });
-    apply_secret_settings(cx);
-}
-
-/// Saves `[clipboard] password_signal` and applies it.
-fn set_password_signal(on: bool, cx: &mut App) {
-    settings::update(cx, |settings| {
-        settings.set_key("clipboard", "password_signal", on)
-    });
-    apply_secret_settings(cx);
 }
 
 /// Gives the clipboard the saved password mode and signal.
@@ -558,18 +530,9 @@ fn watch_app_rules(clipboard: &ClipboardHandle, cx: &mut App) {
     .detach();
 }
 
-/// The `[audio]` section, or its defaults (with a message) when it is broken.
+/// The `[audio]` section, or its defaults when it is broken.
 fn audio_settings(cx: &App) -> AudioSettings {
-    settings::get(cx)
-        .section::<AudioSettings>("audio")
-        .unwrap_or_else(|error| {
-            let message = format!("{error:#}")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            eprintln!("toolcrab: {message}; using audio defaults");
-            AudioSettings::default()
-        })
+    settings::section(cx, "audio")
 }
 
 /// Saves `[audio] sort` (keeping the section's other keys).
@@ -583,23 +546,11 @@ fn save_mixer_order(order: Vec<String>, cx: &mut App) {
     settings::update(cx, |settings| settings.set_key("audio", "order", order));
 }
 
-/// Goes back to the automatic mixer order: clears `[audio] order` and re-sorts at once.
-fn reset_mixer_order(cx: &mut App) {
-    save_mixer_order(Vec::new(), cx);
-    apply_mixer_order(cx);
-}
-
 /// Gives the mixer the saved `[audio] order`.
 fn apply_mixer_order(cx: &mut App) {
     let order = audio_settings(cx).order;
     let model = cx.global::<AudioUi>().0.clone();
     model.update(cx, |model, cx| model.set_manual_order(order, cx));
-}
-
-/// Sets the sort mode from the Audio settings page: saves it and re-sorts an open mixer.
-fn set_sort_mode(mode: SortMode, cx: &mut App) {
-    save_sort_mode(mode, cx);
-    apply_sort_mode(cx);
 }
 
 /// Gives the mixer the saved `[audio] sort`.
@@ -609,24 +560,10 @@ fn apply_sort_mode(cx: &mut App) {
     model.update(cx, |model, cx| model.set_sort_mode(mode, cx));
 }
 
-/// The `[clipboard]` section, or its defaults (with a message) when it is broken.
-fn clipboard_settings(cx: &App) -> ClipboardSettings {
-    clipboard_settings_of(settings::get(cx))
-}
-
 /// `[clipboard]` with each key that does not fit at its default, so one bad key never drops
-/// the app rules; each bad key is one line on stderr.
-fn clipboard_settings_of(settings: &toolcrab_core::Settings) -> ClipboardSettings {
-    let (section, errors) = settings.section_by_key::<ClipboardSettings>("clipboard");
-    for error in errors {
-        // TOML errors span several lines; keep the message on one.
-        let message = format!("{error:#}")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        eprintln!("toolcrab: {message}; using its default");
-    }
-    section
+/// the app rules.
+fn clipboard_settings(cx: &App) -> ClipboardSettings {
+    settings::section_by_key(cx, "clipboard")
 }
 
 /// Registers `[island] hotkey` (none by default), like the clipboard hotkey.
@@ -691,7 +628,10 @@ mod tests {
         let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = toolcrab_core::testing::TempDir::new(&format!("clipboard-section-{number}"));
         std::fs::write(dir.join("config.toml"), text).unwrap();
-        clipboard_settings_of(&toolcrab_core::Settings::load(&dir.join("config.toml")).unwrap())
+        toolcrab_core::Settings::load(&dir.join("config.toml"))
+            .unwrap()
+            .section_by_key::<ClipboardSettings>("clipboard")
+            .0
     }
 
     #[test]

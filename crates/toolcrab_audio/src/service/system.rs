@@ -40,7 +40,7 @@ pub fn volume_notice(before: Option<&SystemOutput>, now: &SystemOutput) -> Optio
         (_, Some(volume)) => Notice::new(VOLUME_NOTICE, Glyph::Speaker, "").meter(volume),
         (_, None) => Notice::new(VOLUME_NOTICE, Glyph::Speaker, ""),
     };
-    Some(notice)
+    Some(notice.island_switch(super::NOTIFY_SWITCH))
 }
 
 #[cfg(test)]
@@ -59,6 +59,11 @@ mod tests {
     fn shown(notice: Option<Notice>) -> Option<(Glyph, Option<Detail>)> {
         notice.map(|notice| {
             assert_eq!(notice.kind, VOLUME_NOTICE);
+            assert_eq!(
+                notice.island_switch,
+                Some("notify_volume"),
+                "every volume notice"
+            );
             (notice.glyph, notice.detail)
         })
     }

@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::notice::Notifier;
-use toolcrab_core::{Command, CommandSpec, Effect, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 
 use service::color::{Rgb, contrast, levels};
 use service::format::{Format, parse};
@@ -111,6 +111,7 @@ fn specs() -> Vec<CommandSpec> {
             "x-positional": ["color"],
         }),
         effect,
+        rules: Default::default(),
     };
     vec![
         CommandSpec::without_params(
@@ -118,7 +119,10 @@ fn specs() -> Vec<CommandSpec> {
             "Show the colour loupe; the picked colour becomes current and is copied. Waits for \
              the click and returns the colour, or `cancelled` after Esc.",
             Effect::Changes,
-        ),
+        )
+        // The loupe must not sample the app's own panels.
+        .clears_screen(PANEL_CLOSE_DELAY)
+        .logs(LogArgs::All),
         CommandSpec {
             name: PICK_STATUS.into(),
             description: "Where pick number `pick` (from color.pick) stands.".into(),
@@ -128,6 +132,7 @@ fn specs() -> Vec<CommandSpec> {
                 "required": ["pick"],
             }),
             effect: Effect::ReadOnly,
+            rules: Default::default(),
         },
         CommandSpec::without_params(
             CURRENT,
@@ -150,6 +155,7 @@ fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["color"],
             }),
             effect: Effect::ReadOnly,
+            rules: Default::default(),
         },
         CommandSpec {
             name: CONTRAST.into(),
@@ -165,22 +171,26 @@ fn specs() -> Vec<CommandSpec> {
                 "x-positional": ["a", "b"],
             }),
             effect: Effect::ReadOnly,
+            rules: Default::default(),
         },
         CommandSpec::without_params(
             CLEAR,
             "Remove every colour from the history.",
             Effect::Destructive,
-        ),
+        )
+        .logs(LogArgs::All),
         one_color(
             SET,
             "Make a colour the current one (the history is unchanged).",
             Effect::Idempotent,
-        ),
+        )
+        .logs(LogArgs::All),
         one_color(
             REMOVE,
             "Remove one colour from the history.",
             Effect::Destructive,
-        ),
+        )
+        .logs(LogArgs::All),
         CommandSpec {
             name: COPY.into(),
             description: "Copy the current colour, in the copy format or `format`.".into(),
@@ -189,7 +199,9 @@ fn specs() -> Vec<CommandSpec> {
                 "properties": { "format": format_param() },
             }),
             effect: Effect::Idempotent,
-        },
+            rules: Default::default(),
+        }
+        .logs(LogArgs::All),
     ]
 }
 

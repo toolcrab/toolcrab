@@ -1,11 +1,10 @@
 //! The picked colours, newest first, each once, and their file `<dir>/history.json`.
 
-use std::fs;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use toolcrab_core::{move_aside, write_atomically};
+use toolcrab_core::VersionedFile;
 
 use super::color::Rgb;
 use super::format::{Format, Style, parse, print};
@@ -60,7 +59,12 @@ impl History {
     }
 }
 
-const VERSION: u32 = 1;
+const FILE: VersionedFile = VersionedFile {
+    version: 1,
+    not_this_file: "not a history file",
+    unknown_version: "unknown history version",
+    invalid: "invalid colours",
+};
 
 #[derive(Serialize, Deserialize)]
 struct HistoryFile {
@@ -88,55 +92,33 @@ impl Store {
     /// `history.json.broken` (`.broken.1`, … when taken), and the error says so; the caller
     /// starts empty.
     pub fn load(&self) -> Result<Vec<Rgb>> {
-        let path = self.path();
-        let loaded = match fs::read(&path) {
-            Ok(bytes) => parse_file(&bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => Err(anyhow::Error::from(error).context("cannot read the file")),
-        };
-        let error = match loaded {
-            Ok(colors) => return Ok(colors),
-            Err(error) => error.context(format!("broken {}", path.display())),
-        };
-        match move_aside(&path) {
-            Ok(broken) => Err(error.context(format!("moved to {}", broken.display()))),
-            Err(rename_error) => {
-                Err(error.context(format!("cannot move it aside: {rename_error}")))
-            }
-        }
+        let colors = FILE.load(&self.path(), |file: HistoryFile| {
+            file.colors
+                .iter()
+                .map(|text| {
+                    parse(text).map_err(|error| anyhow::anyhow!("colour `{text}`: {error}"))
+                })
+                .collect()
+        })?;
+        Ok(colors.unwrap_or_default())
     }
 
     pub fn save(&self, colors: &[Rgb]) -> Result<()> {
         let file = HistoryFile {
-            version: VERSION,
+            version: FILE.version,
             colors: colors
                 .iter()
                 .map(|color| print(*color, Format::Hex, Style::default()))
                 .collect(),
         };
-        write_atomically(&self.path(), &serde_json::to_vec_pretty(&file)?)
+        FILE.save(&self.path(), &file)
     }
-}
-
-fn parse_file(bytes: &[u8]) -> Result<Vec<Rgb>> {
-    #[derive(Deserialize)]
-    struct Version {
-        version: u32,
-    }
-    let Version { version } = serde_json::from_slice(bytes).context("not a history file")?;
-    if version != VERSION {
-        bail!("unknown history version {version}");
-    }
-    let file: HistoryFile = serde_json::from_slice(bytes).context("invalid colours")?;
-    file.colors
-        .iter()
-        .map(|text| parse(text).map_err(|error| anyhow::anyhow!("colour `{text}`: {error}")))
-        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use toolcrab_core::testing::TempDir;
 
     fn grey(level: u8) -> Rgb {
@@ -228,6 +210,75 @@ mod tests {
             );
             assert_eq!(store.load().unwrap(), [], "{name}: empty afterwards");
         }
+    }
+
+    const FIXTURE: &str =
+        "{\n  \"version\": 1,\n  \"colors\": [\n    \"#1e90ff\",\n    \"#000000\"\n  ]\n}";
+
+    fn mode(path: &std::path::Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn the_file_is_written_byte_for_byte_as_before_and_is_the_owners_only() {
+        let dir = TempDir::new("color-fixture");
+        let store = Store::new(dir.path().join("color"));
+        let colors = vec![Rgb::new(30, 144, 255), Rgb::BLACK];
+        store.save(&colors).unwrap();
+        assert_eq!(fs::read_to_string(store.path()).unwrap(), FIXTURE);
+        assert_eq!(mode(&store.path()), 0o600);
+        assert_eq!(mode(&dir.path().join("color")), 0o700);
+        store.save(&[]).unwrap();
+        assert_eq!(
+            fs::read_to_string(store.path()).unwrap(),
+            "{\n  \"version\": 1,\n  \"colors\": []\n}"
+        );
+        fs::write(store.path(), FIXTURE).unwrap();
+        assert_eq!(store.load().unwrap(), colors);
+    }
+
+    #[test]
+    fn a_newer_file_next_to_a_broken_copy_goes_to_the_next_number_with_the_whole_message() {
+        let dir = TempDir::new("color-fixture-newer");
+        let store = Store::new(dir.path().to_path_buf());
+        fs::write(dir.path().join("history.json.broken"), b"older").unwrap();
+        let newer = FIXTURE.replace("\"version\": 1", "\"version\": 2");
+        fs::write(store.path(), &newer).unwrap();
+        let path = store.path().display().to_string();
+        assert_eq!(
+            format!("{:#}", store.load().unwrap_err()),
+            format!("moved to {path}.broken.1: broken {path}: unknown history version 2")
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("history.json.broken.1")).unwrap(),
+            newer
+        );
+        fs::write(store.path(), br##"{"version":1,"colors":["#00000g"]}"##).unwrap();
+        let error = format!("{:#}", store.load().unwrap_err());
+        assert!(
+            error.starts_with(&format!(
+                "moved to {path}.broken.2: broken {path}: colour `#00000g`: "
+            )),
+            "{error}"
+        );
+        fs::write(store.path(), b"[]").unwrap();
+        let error = format!("{:#}", store.load().unwrap_err());
+        assert!(
+            error.starts_with(&format!(
+                "moved to {path}.broken.3: broken {path}: not a history file: "
+            )),
+            "{error}"
+        );
+        fs::write(store.path(), br#"{"version":1}"#).unwrap();
+        let error = format!("{:#}", store.load().unwrap_err());
+        assert!(
+            error.starts_with(&format!(
+                "moved to {path}.broken.4: broken {path}: invalid colours: "
+            )),
+            "{error}"
+        );
+        assert_eq!(store.load().unwrap(), []);
     }
 
     #[test]

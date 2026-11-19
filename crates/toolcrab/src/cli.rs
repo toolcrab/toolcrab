@@ -685,6 +685,7 @@ mod tests {
                     },
                 }),
                 effect: Effect::ReadOnly,
+                rules: Default::default(),
             },
             CommandSpec {
                 name: "clipboard.get".into(),
@@ -696,6 +697,7 @@ mod tests {
                     "x-positional": ["entry"],
                 }),
                 effect: Effect::ReadOnly,
+                rules: Default::default(),
             },
         ]
     }

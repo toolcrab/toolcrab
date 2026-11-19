@@ -1,6 +1,7 @@
 //! Small items a feature shows on the closed island: a timed `Notice` ("Copied", the volume)
 //! and a persistent `Activity` (keep awake). Features post them to a `Notifier`; the app
 //! connects the island to it. Nothing connected (island off) → items are dropped silently.
+//! A notice names the `[island]` switch that gates it, so the island knows no notice kinds.
 //! Pure and thread-safe: features post from their own threads. A text is a `Label`: a UI text
 //! key looked up in the user's language where the island draws it, or plain text.
 
@@ -121,10 +122,13 @@ pub struct Notice {
     pub detail: Option<Detail>,
     pub priority: Priority,
     pub duration: Duration,
+    /// The `[island]` switch (a boolean key, e.g. `"notify_copy"`) that must be on for the
+    /// notice to show; `None`: it always shows.
+    pub island_switch: Option<&'static str>,
 }
 
 impl Notice {
-    /// A notice with normal priority and the default duration.
+    /// A notice with normal priority, the default duration and no switch.
     pub fn new(kind: &'static str, glyph: Glyph, text: impl Into<Label>) -> Self {
         Self {
             kind,
@@ -133,7 +137,14 @@ impl Notice {
             detail: None,
             priority: Priority::Normal,
             duration: DEFAULT_NOTICE_DURATION,
+            island_switch: None,
         }
+    }
+
+    /// Shows the notice only while `[island] key` is on.
+    pub fn island_switch(mut self, key: &'static str) -> Self {
+        self.island_switch = Some(key);
+        self
     }
 
     pub fn detail(mut self, text: impl Into<Label>) -> Self {
@@ -389,6 +400,14 @@ mod tests {
         let notice = Notice::new("x", Glyph::Clipboard, "Copied");
         assert_eq!(notice.priority, Priority::Normal);
         assert_eq!(notice.duration, DEFAULT_NOTICE_DURATION);
+        assert_eq!(
+            notice.island_switch, None,
+            "always shown unless a switch is named"
+        );
+        assert_eq!(
+            notice.island_switch("notify_copy").island_switch,
+            Some("notify_copy")
+        );
         assert_eq!(DEFAULT_NOTICE_DURATION, Duration::from_millis(1500));
         assert!(Priority::Low < Priority::Normal && Priority::Normal < Priority::High);
     }

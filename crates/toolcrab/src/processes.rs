@@ -13,14 +13,9 @@ pub struct ProcessesUi(pub gpui::Entity<ProcessesModel>);
 
 impl Global for ProcessesUi {}
 
-/// The `[processes]` section, or its defaults (with a message) when it is broken.
+/// The `[processes]` section, or its defaults when it is broken.
 pub fn processes_settings(cx: &App) -> ProcessesSettings {
-    settings::get(cx)
-        .section::<ProcessesSettings>(ID)
-        .unwrap_or_else(|error| {
-            eprintln!("toolcrab: {error:#}; using processes defaults");
-            ProcessesSettings::default()
-        })
+    settings::section(cx, ID)
 }
 
 /// Gives the section the saved sub-view and sort (at start and after every change).

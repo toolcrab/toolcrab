@@ -15,18 +15,9 @@ pub struct ColorUi(pub gpui::Entity<ColorModel>);
 
 impl Global for ColorUi {}
 
-/// The `[color]` section, or its defaults (with a message) when it is broken.
+/// The `[color]` section, or its defaults when it is broken.
 pub fn color_settings(cx: &App) -> ColorSettings {
-    settings::get(cx)
-        .section::<ColorSettings>(ID)
-        .unwrap_or_else(|error| {
-            let message = format!("{error:#}")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            eprintln!("toolcrab: {message}; using colour defaults");
-            ColorSettings::default()
-        })
+    settings::section(cx, ID)
 }
 
 /// Gives the feature the saved settings (at start and after every change).
@@ -46,8 +37,8 @@ pub fn shows_format(format: Format, cx: &App) -> bool {
     color_settings(cx).formats().contains(&format)
 }
 
-/// Lists or unlists `format`: writes `[color] formats` and applies it.
-pub fn set_format(format: Format, on: bool, cx: &mut App) {
+/// `[color] formats` with `format` listed (`on`) or not.
+pub fn formats_after(format: Format, on: bool, cx: &App) -> Vec<String> {
     let settings = color_settings(cx);
     // Start from what is shown, so unchecking a default format keeps the other defaults.
     let shown: Vec<String> = settings
@@ -56,29 +47,7 @@ pub fn set_format(format: Format, on: bool, cx: &mut App) {
         .map(|format| format.name().to_string())
         .collect();
     let configured = settings.formats.as_ref().map(|_| shown.as_slice());
-    let list = toggled(configured, &default_names(), format.name(), on);
-    settings::update(cx, |settings| settings.set_key(ID, "formats", list));
-    apply(cx);
-}
-
-/// Writes one `[color]` switch and applies it.
-pub fn set_bool(key: &str, value: bool, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(ID, key, value));
-    apply(cx);
-}
-
-/// Writes `[color] history_limit` and applies it.
-pub fn set_history_limit(limit: i64, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(ID, "history_limit", limit));
-    apply(cx);
-}
-
-/// Writes `[color] copy_format` and applies it.
-pub fn set_copy_format(format: Format, cx: &mut App) {
-    settings::update(cx, |settings| {
-        settings.set_key(ID, "copy_format", format.name())
-    });
-    apply(cx);
+    toggled(configured, &default_names(), format.name(), on)
 }
 
 /// Closes the popover and the island, so the loupe does not sample them.
