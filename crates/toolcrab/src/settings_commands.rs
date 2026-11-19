@@ -48,6 +48,7 @@ pub fn all(features: &[FeatureInfo], has_notch: bool) -> Vec<SettingSpec> {
     }
     specs.push(crate::capture::setting());
     specs.push(crate::tabs::setting());
+    specs.push(crate::language::setting());
     specs.push(crate::quick::setting(crate::quick::Place::Popover));
     specs.push(crate::popover::setting());
     specs.extend(toolcrab_island::settings(&crate::popover::SECTION_IDS));
@@ -462,6 +463,7 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         | ("clipboard", "hotkey")
         | ("processes", "agent_stop")
         | ("agents", _) => nothing,
+        ("general", "language") => crate::language::apply,
         ("island", "open_on_hover" | "open_delay_ms") => island::apply_open_on_hover,
         ("island", "close_on_leave" | "close_delay_ms") => island::apply_close_on_leave,
         ("island", "hover_modifier") => island::apply_hover_modifier,
@@ -529,9 +531,10 @@ mod tests {
     }
 
     /// Keys the code reads by hand from `Settings::other`, not through a settings struct.
-    const HAND_READ: [&str; 8] = [
+    const HAND_READ: [&str; 9] = [
         "general.hide_from_capture",
         "general.tab_order",
+        "general.language",
         "popover.quick",
         "island.quick",
         "island.widgets",
@@ -603,6 +606,7 @@ mod tests {
         let mut used = vec![
             key_name(crate::capture::SECTION, crate::capture::KEY),
             key_name(crate::tabs::SECTION, crate::tabs::KEY),
+            key_name(crate::language::SECTION, crate::language::KEY),
         ];
         for place in [Strip::Popover, Strip::Island] {
             used.push(key_name(place.section(), crate::quick::KEY));
@@ -801,6 +805,10 @@ mod tests {
             crate::capture::CaptureMode::default()
         );
         assert_eq!(
+            crate::language::chosen_of(&capture),
+            crate::language::chosen_of(&Settings::default())
+        );
+        assert_eq!(
             registry_defaults("").theme,
             toolcrab_core::ThemeMode::default()
         );
@@ -845,6 +853,17 @@ mod tests {
                     }
                     "general.hide_from_capture" => {
                         crate::capture::CaptureMode::parse(word).map(|mode| mode.as_config().into())
+                    }
+                    "general.language" => {
+                        use toolcrab_ui::i18n::{available, resolve};
+                        let mut settings = Settings::default();
+                        setting::write(&mut settings, &spec, &json!(word)).unwrap();
+                        let chosen = crate::language::chosen_of(&settings);
+                        let no_system: [&str; 0] = [];
+                        // A code must show that very language, whatever the Mac prefers.
+                        (chosen == crate::language::SYSTEM
+                            || resolve(chosen, &no_system, &available()) == chosen)
+                            .then(|| chosen.to_string())
                     }
                     "popover.section" => crate::popover::SECTION_IDS
                         .contains(word)

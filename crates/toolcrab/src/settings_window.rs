@@ -27,7 +27,7 @@ use toolcrab_clipboard::ui::apps_logic::{
 };
 use toolcrab_clipboard::ui::secret_logic::{PASSWORD_MODE_CHOICES, password_mode_texts};
 use toolcrab_clipboard::{ClipboardHandle, ClipboardSettings};
-use toolcrab_ui::{Lucide, icon_button, tokens};
+use toolcrab_ui::{Lucide, icon_button, t, tokens};
 
 use crate::capture::{self, CaptureMode};
 use crate::{AudioUi, ClipboardUi, Features, settings};
@@ -237,16 +237,33 @@ fn general_page(layout: Axis) -> SettingPage {
         ),
         layout,
     );
+    let language_options = crate::language::choices()
+        .into_iter()
+        .map(|(word, label)| (SharedString::from(word), SharedString::from(label)))
+        .collect();
+    let language_field = capped(
+        SettingField::dropdown(
+            language_options,
+            |cx| SharedString::from(crate::language::chosen(cx)),
+            |value, cx| crate::language::set(&value, cx),
+        ),
+        layout,
+    );
     SettingPage::new(SettingsPage::General.title())
         .group(quick_group(
             crate::quick::Place::Popover,
             "Quick strip in the menu-bar panel",
         ))
         .group(
-            SettingGroup::new().item(
-                SettingItem::new("Theme", theme_field)
-                    .description("Light, dark, or follow the macOS appearance."),
-            ),
+            SettingGroup::new()
+                .item(
+                    SettingItem::new("Theme", theme_field)
+                        .description("Light, dark, or follow the macOS appearance."),
+                )
+                .item(
+                    SettingItem::new(t!("settings.general.language.title"), language_field)
+                        .description(t!("settings.general.language.description")),
+                ),
         )
 }
 

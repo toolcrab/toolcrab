@@ -1,0 +1,51 @@
+# The source texts. Keys are area.screen.name; a plural key has one form per CLDR category
+# (`one`, `other`, ...) and gets `%{count}`. Other languages go in <code>.yml next to this file.
+settings:
+  general:
+    language:
+      title: Language
+      description: The language of Toolcrab's windows. System takes the first language in the macOS list that Toolcrab has.
+      system: System
+
+timer:
+  action:
+    pause: Pause
+    resume: Resume
+    add_minute: Add 1 minute
+    restart: Restart
+    cancel: Cancel
+    dismiss: Dismiss
+  section:
+    input_placeholder: "Custom: 1h20m, 90s, 1:30… then a label"
+    empty: No timers. Pick a preset or type a time.
+    start: Start
+    preset_label: "%{minutes}m"
+    preset_tooltip:
+      one: Start a %{count} minute timer
+      other: Start a %{count} minute timer
+  row:
+    untitled: Timer
+    done: Done
+    paused: Paused
+    done_just_now: Done just now
+    done_minutes_ago:
+      one: Done %{count} min ago
+      other: Done %{count} min ago
+    done_hours_ago:
+      one: Done %{count} h ago
+      other: Done %{count} h ago
+  quick:
+    start: Start a %{duration} timer
+    pause: Pause “%{title}” (%{remaining} left)
+    resume: Resume “%{title}” (%{remaining} left)
+    done: Timer done
+    done_named: “%{label}” is done
+    left: "%{remaining} left"
+    left_named: “%{label}”, %{remaining} left
+    with_others:
+      one: "%{tooltip}; %{count} other timer running"
+      other: "%{tooltip}; %{count} other timers running"
+    with_hint: "%{tooltip} (%{hint})"
+  widget:
+    none: No timer
+    none_tooltip: Open the Timer tab

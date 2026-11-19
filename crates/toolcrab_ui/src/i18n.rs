@@ -1,0 +1,861 @@
+//! The UI texts in the user's language. One YAML file per language in this crate's `locales/`
+//! (`en.yml` is the source and the fallback), compiled in by `rust-i18n`, which also holds the
+//! current locale that gpui-component's own texts follow. Look a text up with [`t!`](crate::t)
+//! and a count with [`tn!`](crate::tn); both read the current locale.
+//!
+//! Tests must not change the current locale (it is one global for every test thread): they
+//! assert through English, the locale until something sets another one, or name a locale with
+//! [`text_in`] / [`plural_in`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
+
+use icu_plurals::{PluralCategory, PluralRules, PluralRulesPreferences};
+
+rust_i18n::i18n!("locales", fallback = "en");
+
+/// The source language, used where a text is missing.
+pub const SOURCE: &str = "en";
+
+/// A language Toolcrab can be shown in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Language {
+    /// The locale code, also the file name in `locales/` and the `[general] language` word.
+    pub code: &'static str,
+    /// Its name in that language; never translated.
+    pub name: &'static str,
+}
+
+/// Every language Toolcrab knows, in the order the language choice lists them.
+pub const LANGUAGES: [Language; 12] = [
+    Language {
+        code: "en",
+        name: "English",
+    },
+    Language {
+        code: "uk",
+        name: "Українська",
+    },
+    Language {
+        code: "ru",
+        name: "Русский",
+    },
+    Language {
+        code: "de",
+        name: "Deutsch",
+    },
+    Language {
+        code: "es-419",
+        name: "Español (Latinoamérica)",
+    },
+    Language {
+        code: "es-ES",
+        name: "Español (España)",
+    },
+    Language {
+        code: "fr-CA",
+        name: "Français (Canada)",
+    },
+    Language {
+        code: "fr-FR",
+        name: "Français (France)",
+    },
+    Language {
+        code: "it",
+        name: "Italiano",
+    },
+    Language {
+        code: "ja",
+        name: "日本語",
+    },
+    Language {
+        code: "pt-BR",
+        name: "Português (Brasil)",
+    },
+    Language {
+        code: "tr",
+        name: "Türkçe",
+    },
+];
+
+/// The codes of the languages that have a file, in [`LANGUAGES`] order; English is always one.
+pub fn available() -> Vec<&'static str> {
+    let compiled = _rust_i18n_backend().available_locales();
+    LANGUAGES
+        .iter()
+        .map(|language| language.code)
+        .filter(|code| compiled.iter().any(|locale| locale == code))
+        .collect()
+}
+
+/// The native name of `code`; `None` for a code Toolcrab does not know.
+pub fn name(code: &str) -> Option<&'static str> {
+    LANGUAGES
+        .iter()
+        .find(|language| language.code == code)
+        .map(|language| language.name)
+}
+
+/// The locale to show for the `[general] language` word `chosen`: that language when it is
+/// `available`; otherwise (also for `"system"` and unknown words) the first of the OS
+/// languages `system` (most preferred first) that maps to an available one; else English.
+pub fn resolve(chosen: &str, system: &[impl AsRef<str>], available: &[&str]) -> &'static str {
+    let has = |code: &str| available.contains(&code);
+    if let Some(language) = LANGUAGES.iter().find(|l| l.code == chosen && has(l.code)) {
+        return language.code;
+    }
+    system
+        .iter()
+        .filter_map(|tag| system_language(tag.as_ref()))
+        .find(|code| has(code))
+        .unwrap_or(SOURCE)
+}
+
+/// The Toolcrab language for one OS language tag such as `uk-UA`, `es-419` or `pt_BR`
+/// (any case; a POSIX `.UTF-8` or `@…` tail is ignored); `None` for a language it does not
+/// know. Spanish of Spain (and plain `es`) is `es-ES`, every other Spanish `es-419`; French of
+/// Canada is `fr-CA`, every other French `fr-FR`; every Portuguese is `pt-BR`.
+pub fn system_language(tag: &str) -> Option<&'static str> {
+    let tag = tag
+        .split(['.', '@'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut parts = tag.split(['-', '_']);
+    let language = parts.next().unwrap_or_default();
+    // The region is the first two-letter or three-digit subtag after the language (a script
+    // such as `Latn` comes before it).
+    let region = parts.find(|part| {
+        (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
+            || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
+    });
+    Some(match (language, region) {
+        ("en", _) => "en",
+        ("uk", _) => "uk",
+        ("ru", _) => "ru",
+        ("de", _) => "de",
+        ("es", None | Some("es")) => "es-ES",
+        ("es", _) => "es-419",
+        ("fr", Some("ca")) => "fr-CA",
+        ("fr", _) => "fr-FR",
+        ("it", _) => "it",
+        ("ja", _) => "ja",
+        ("pt", _) => "pt-BR",
+        ("tr", _) => "tr",
+        _ => return None,
+    })
+}
+
+/// Makes `code` the current locale for Toolcrab's and gpui-component's texts. Main thread;
+/// redraw the windows afterwards.
+pub fn set_locale(code: &str) {
+    rust_i18n::set_locale(code);
+}
+
+/// The current locale code.
+pub fn locale() -> String {
+    rust_i18n::locale().to_string()
+}
+
+/// The text of `key` in the current locale, with each `%{name}` of `args` filled in. A key
+/// that no file has comes back as the key itself.
+pub fn text(key: &str, args: &[(&str, &dyn Display)]) -> String {
+    text_in(&rust_i18n::locale(), key, args)
+}
+
+/// [`text`] in `locale`.
+pub fn text_in(locale: &str, key: &str, args: &[(&str, &dyn Display)]) -> String {
+    let found = _rust_i18n_try_translate(locale, key);
+    fill(found.as_deref().unwrap_or(key), args)
+}
+
+/// The form of plural `key` for `count` in the current locale, with `%{count}` and `args`
+/// filled in.
+pub fn plural(key: &str, count: u64, args: &[(&str, &dyn Display)]) -> String {
+    plural_in(&rust_i18n::locale(), key, count, args)
+}
+
+/// [`plural`] in `locale`. The form comes from the first locale of the fallback chain
+/// (`es-419`, `es`, English) that has the key, by that locale's plural rules, so an English
+/// fallback reads as English; a missing form is taken from `other`.
+pub fn plural_in(locale: &str, key: &str, count: u64, args: &[(&str, &dyn Display)]) -> String {
+    let backend = _rust_i18n_backend();
+    let form = fallback_chain(locale).into_iter().find_map(|locale| {
+        let other = backend.translate(locale, &format!("{key}.other"))?;
+        let category = category(locale, count);
+        Some(
+            backend
+                .translate(locale, &format!("{key}.{category}"))
+                .unwrap_or(other),
+        )
+    });
+    let mut all: Vec<(&str, &dyn Display)> = vec![("count", &count)];
+    all.extend_from_slice(args);
+    fill(form.as_deref().unwrap_or(key), &all)
+}
+
+/// `locale`, its parents (`es-419` → `es`) and English, without repeats.
+fn fallback_chain(locale: &str) -> Vec<&str> {
+    let mut chain = vec![locale];
+    let mut rest = locale;
+    while let Some(end) = rest.rfind('-') {
+        rest = &rest[..end];
+        chain.push(rest);
+    }
+    if !chain.contains(&SOURCE) {
+        chain.push(SOURCE);
+    }
+    chain
+}
+
+fn fill(text: &str, args: &[(&str, &dyn Display)]) -> String {
+    if args.is_empty() {
+        return text.to_string();
+    }
+    let names: Vec<&str> = args.iter().map(|(name, _)| *name).collect();
+    let values: Vec<String> = args.iter().map(|(_, value)| value.to_string()).collect();
+    rust_i18n::replace_patterns(text, &names, &values)
+}
+
+fn rules(locale: &str) -> Option<PluralRules> {
+    let prefs = PluralRulesPreferences::from_locale_strict(&locale.parse().ok()?)
+        .unwrap_or_else(|prefs| prefs);
+    PluralRules::try_new_cardinal(prefs).ok()
+}
+
+fn category_name(category: PluralCategory) -> &'static str {
+    match category {
+        PluralCategory::Zero => "zero",
+        PluralCategory::One => "one",
+        PluralCategory::Two => "two",
+        PluralCategory::Few => "few",
+        PluralCategory::Many => "many",
+        PluralCategory::Other => "other",
+    }
+}
+
+/// The CLDR plural category (`one`, `few`, …) of `count` in `locale`; `other` for a locale
+/// without rules.
+pub fn category(locale: &str, count: u64) -> &'static str {
+    rules(locale).map_or("other", |rules| category_name(rules.category_for(count)))
+}
+
+/// The plural categories CLDR uses in `locale`, in CLDR order; `other` is always one.
+pub fn categories(locale: &str) -> Vec<&'static str> {
+    rules(locale).map_or(vec!["other"], |rules| {
+        rules.categories().map(category_name).collect()
+    })
+}
+
+/// The texts of `locale` as compiled in, by key; empty for a locale without a file.
+pub fn messages(locale: &str) -> BTreeMap<String, String> {
+    _rust_i18n_backend()
+        .messages_for_locale(locale)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect()
+}
+
+/// What is wrong with a translation, found by [`check`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// English has the key, the translation does not (for a plural key: no form at all).
+    MissingKey(String),
+    /// The translation has a key English does not have, or a plural form its language does
+    /// not use.
+    UnknownKey(String),
+    /// A plural key lacks a form its language needs.
+    MissingCategory { key: String, category: &'static str },
+    /// The English text has `%{name}`, the translation does not.
+    MissingPlaceholder { key: String, name: String },
+    /// The translation has `%{name}`, the English text does not; it would be shown as typed.
+    UnknownPlaceholder { key: String, name: String },
+}
+
+/// Compares the texts of `locale` (`messages`) with the English ones: every key, every plural
+/// form CLDR wants for `locale`, and every placeholder. A plural key is one whose English has
+/// an `other` form; each form of a translation is compared with the English `other`.
+pub fn check(
+    english: &BTreeMap<String, String>,
+    locale: &str,
+    messages: &BTreeMap<String, String>,
+) -> Vec<Problem> {
+    let plurals: BTreeSet<&str> = english
+        .keys()
+        .filter_map(|key| key.strip_suffix(".other"))
+        .collect();
+    let is_form = |key: &str| {
+        key.rsplit_once('.').is_some_and(|(base, category)| {
+            plurals.contains(base) && PluralCategory::get_for_cldr_string(category).is_some()
+        })
+    };
+    // Each wanted key with the English text its placeholders come from.
+    let mut wanted: BTreeMap<String, &str> = english
+        .iter()
+        .filter(|(key, _)| !is_form(key))
+        .map(|(key, text)| (key.clone(), text.as_str()))
+        .collect();
+    let mut problems = Vec::new();
+    for base in &plurals {
+        let reference = english[&format!("{base}.other")].as_str();
+        let prefix = format!("{base}.");
+        let any_form = messages.keys().any(|key| {
+            key.strip_prefix(&prefix)
+                .is_some_and(|rest| !rest.contains('.'))
+        });
+        for category in categories(locale) {
+            let key = format!("{base}.{category}");
+            if messages.contains_key(&key) {
+                wanted.insert(key, reference);
+            } else if any_form {
+                problems.push(Problem::MissingCategory {
+                    key: base.to_string(),
+                    category,
+                });
+            }
+        }
+        if !any_form {
+            problems.push(Problem::MissingKey(base.to_string()));
+        }
+    }
+    for (key, reference) in &wanted {
+        let Some(text) = messages.get(key) else {
+            if !is_form(key) {
+                problems.push(Problem::MissingKey(key.clone()));
+            }
+            continue;
+        };
+        let (want, have) = (placeholders(reference), placeholders(text));
+        for name in want.difference(&have) {
+            problems.push(Problem::MissingPlaceholder {
+                key: key.clone(),
+                name: name.to_string(),
+            });
+        }
+        for name in have.difference(&want) {
+            problems.push(Problem::UnknownPlaceholder {
+                key: key.clone(),
+                name: name.to_string(),
+            });
+        }
+    }
+    for key in messages.keys().filter(|key| !wanted.contains_key(*key)) {
+        problems.push(Problem::UnknownKey(key.clone()));
+    }
+    problems
+}
+
+/// The names of the `%{name}` placeholders in `text`.
+fn placeholders(text: &str) -> BTreeSet<&str> {
+    text.split("%{")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('}').map(|(name, _)| name))
+        .collect()
+}
+
+/// The text of `key` in the current locale: `t!("timer.section.empty")`, or with placeholders
+/// `t!("timer.quick.start", duration = text)`. Each value may be anything that is `Display`.
+#[macro_export]
+macro_rules! t {
+    ($key:expr $(, $name:ident = $value:expr)* $(,)?) => {
+        $crate::i18n::text(
+            $key,
+            &[$((stringify!($name), &$value as &dyn ::std::fmt::Display)),*],
+        )
+    };
+}
+
+/// The form of a plural key for a count in the current locale, with `%{count}` filled in:
+/// `tn!("timer.quick.with_others", others, tooltip = text)`. Never build a plural by hand.
+#[macro_export]
+macro_rules! tn {
+    ($key:expr, $count:expr $(, $name:ident = $value:expr)* $(,)?) => {
+        $crate::i18n::plural(
+            $key,
+            $count,
+            &[$((stringify!($name), &$value as &dyn ::std::fmt::Display)),*],
+        )
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+        entries
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn every_locale_file_is_a_known_language_and_complete() {
+        let english = messages(SOURCE);
+        assert!(!english.is_empty());
+        assert_eq!(check(&english, SOURCE, &english), [], "English itself");
+        for locale in _rust_i18n_backend().available_locales() {
+            assert!(
+                name(&locale).is_some(),
+                "locales/{locale}.yml is no known language"
+            );
+            assert_eq!(check(&english, &locale, &messages(&locale)), [], "{locale}");
+        }
+        let available = available();
+        assert_eq!(available[0], SOURCE);
+        assert!(available.iter().all(|code| name(code).is_some()));
+    }
+
+    #[test]
+    fn the_language_list_has_twelve_distinct_codes_each_a_language_of_its_own() {
+        let codes: BTreeSet<&str> = LANGUAGES.iter().map(|l| l.code).collect();
+        assert_eq!(codes.len(), 12);
+        for language in LANGUAGES {
+            assert_eq!(
+                system_language(language.code),
+                Some(language.code),
+                "{language:?}"
+            );
+            assert!(!categories(language.code).is_empty());
+        }
+        assert_eq!(name("uk"), Some("Українська"));
+        assert_eq!(name("UK"), None, "codes are exact");
+        assert_eq!(name("zh-CN"), None);
+    }
+
+    #[test]
+    fn system_tags_map_with_their_region_case_and_separator() {
+        let cases = [
+            ("en", Some("en")),
+            ("en-GB", Some("en")),
+            ("uk-UA", Some("uk")),
+            ("ru-UA", Some("ru")),
+            ("de-AT", Some("de")),
+            ("de-CH", Some("de")),
+            ("es", Some("es-ES")),
+            ("es-ES", Some("es-ES")),
+            ("es_es", Some("es-ES")),
+            ("es-419", Some("es-419")),
+            ("es-MX", Some("es-419")),
+            ("es-US", Some("es-419")),
+            ("es-Latn-ES", Some("es-ES")),
+            ("es-Latn-AR", Some("es-419")),
+            ("fr-CA", Some("fr-CA")),
+            ("fr_CA", Some("fr-CA")),
+            ("fr", Some("fr-FR")),
+            ("fr-FR", Some("fr-FR")),
+            ("fr-BE", Some("fr-FR")),
+            ("fr-CH", Some("fr-FR")),
+            ("pt", Some("pt-BR")),
+            ("pt_BR", Some("pt-BR")),
+            ("pt-PT", Some("pt-BR")),
+            ("PT-br", Some("pt-BR")),
+            ("it-IT", Some("it")),
+            ("ja-JP", Some("ja")),
+            ("tr-TR", Some("tr")),
+            ("uk_UA.UTF-8", Some("uk")),
+            ("de_DE@euro", Some("de")),
+            ("zh-Hans-CN", None),
+            ("nb-NO", None),
+            ("ukr", None),
+            ("e", None),
+            ("", None),
+            ("-", None),
+        ];
+        for (tag, want) in cases {
+            assert_eq!(system_language(tag), want, "{tag:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_takes_an_available_choice_else_the_first_available_system_language() {
+        let only_english = ["en"];
+        let several = ["en", "uk", "de", "es-419"];
+        let none: [&str; 0] = [];
+        assert_eq!(
+            resolve("system", &none, &only_english),
+            "en",
+            "empty OS list"
+        );
+        assert_eq!(resolve("system", &["uk-UA", "en-US"], &only_english), "en");
+        assert_eq!(
+            resolve("system", &["uk-UA", "de-DE"], &several),
+            "uk",
+            "the first"
+        );
+        assert_eq!(
+            resolve("system", &["fr-FR", "de-DE", "uk"], &several),
+            "de",
+            "skips one without a file"
+        );
+        assert_eq!(
+            resolve("system", &["zh-CN", "es-MX"], &several),
+            "es-419",
+            "skips an unknown one"
+        );
+        assert_eq!(
+            resolve("system", &["zh-CN", "ko"], &several),
+            "en",
+            "nothing matches"
+        );
+        assert_eq!(
+            resolve("system", &["", "de"], &several),
+            "de",
+            "an empty tag"
+        );
+        assert_eq!(
+            resolve("de", &["uk"], &several),
+            "de",
+            "a fixed choice wins"
+        );
+        assert_eq!(
+            resolve("en", &["uk"], &several),
+            "en",
+            "English can be chosen"
+        );
+        assert_eq!(resolve("ja", &["uk"], &several), "uk", "no file: as system");
+        assert_eq!(
+            resolve("klingon", &["de"], &several),
+            "de",
+            "an unknown word: as system"
+        );
+        assert_eq!(resolve("DE", &["uk"], &several), "uk", "codes are exact");
+        assert_eq!(resolve("", &none, &none), "en", "nothing at all");
+    }
+
+    #[test]
+    fn plural_categories_come_from_cldr_for_each_language() {
+        assert_eq!(categories("en"), ["one", "other"]);
+        assert_eq!(categories("uk"), ["one", "few", "many", "other"]);
+        assert_eq!(categories("ru"), ["one", "few", "many", "other"]);
+        assert_eq!(categories("ja"), ["other"]);
+        assert_eq!(categories("fr-FR"), ["one", "many", "other"]);
+        assert_eq!(categories("not a locale"), ["other"]);
+        for (locale, count, want) in [
+            ("en", 0, "other"),
+            ("en", 1, "one"),
+            ("en", 2, "other"),
+            ("uk", 0, "many"),
+            ("uk", 1, "one"),
+            ("uk", 2, "few"),
+            ("uk", 4, "few"),
+            ("uk", 5, "many"),
+            ("uk", 11, "many"),
+            ("uk", 14, "many"),
+            ("uk", 21, "one"),
+            ("uk", 22, "few"),
+            ("uk", 111, "many"),
+            ("ru", 101, "one"),
+            ("fr-FR", 0, "one"),
+            ("fr-FR", 1, "one"),
+            ("fr-FR", 2, "other"),
+            ("fr-CA", 1_000_000, "many"),
+            ("ja", 1, "other"),
+            ("tr", 1, "one"),
+            ("pt-BR", 0, "one"),
+            ("en", u64::MAX, "other"),
+        ] {
+            assert_eq!(category(locale, count), want, "{locale} {count}");
+        }
+    }
+
+    #[test]
+    fn texts_fill_placeholders_and_a_missing_key_shows_itself() {
+        assert_eq!(text_in("en", "timer.row.done", &[]), "Done");
+        assert_eq!(
+            text_in(
+                "en",
+                "timer.quick.left_named",
+                &[("label", &"tea"), ("remaining", &"1:00")]
+            ),
+            "“tea”, 1:00 left"
+        );
+        assert_eq!(
+            text_in(
+                "en",
+                "timer.quick.left",
+                &[("remaining", &"1:00"), ("unused", &1)]
+            ),
+            "1:00 left",
+            "an argument without a placeholder"
+        );
+        assert_eq!(
+            text_in("en", "timer.quick.left", &[]),
+            "%{remaining} left",
+            "a placeholder without an argument stays"
+        );
+        assert_eq!(text_in("en", "no.such.key", &[]), "no.such.key");
+        assert_eq!(
+            text_in("uk", "timer.row.done", &[]),
+            "Done",
+            "a language without a file"
+        );
+        assert_eq!(
+            text_in("es-419", "timer.row.paused", &[]),
+            "Paused",
+            "through es"
+        );
+    }
+
+    #[test]
+    fn plurals_pick_the_form_by_count_and_fall_back_to_english_rules() {
+        let key = "timer.quick.with_others";
+        let tooltip: [(&str, &dyn Display); 1] = [("tooltip", &"1:00 left")];
+        assert_eq!(
+            plural_in("en", key, 1, &tooltip),
+            "1:00 left; 1 other timer running"
+        );
+        assert_eq!(
+            plural_in("en", key, 0, &tooltip),
+            "1:00 left; 0 other timers running"
+        );
+        assert_eq!(
+            plural_in("en", key, 2, &tooltip),
+            "1:00 left; 2 other timers running"
+        );
+        // Without a Ukrainian file the English text is used with the English rule: 21 is
+        // "one" in Ukrainian but not in English.
+        assert_eq!(
+            plural_in("uk", key, 21, &tooltip),
+            "1:00 left; 21 other timers running"
+        );
+        assert_eq!(
+            plural_in("uk", key, 1, &tooltip),
+            "1:00 left; 1 other timer running"
+        );
+        assert_eq!(plural_in("en", "no.such.plural", 3, &[]), "no.such.plural");
+        assert_eq!(fallback_chain("es-419"), ["es-419", "es", "en"]);
+        assert_eq!(fallback_chain("en"), ["en"]);
+        assert_eq!(
+            fallback_chain("zh-Hant-TW"),
+            ["zh-Hant-TW", "zh-Hant", "zh", "en"]
+        );
+    }
+
+    #[test]
+    fn the_macros_read_the_current_locale_which_tests_leave_english() {
+        assert_eq!(locale(), SOURCE);
+        assert_eq!(crate::t!("timer.row.done"), "Done");
+        let label = String::from("tea");
+        assert_eq!(
+            crate::t!("timer.quick.left_named", label = label, remaining = "0:30",),
+            "“tea”, 0:30 left"
+        );
+        assert_eq!(
+            crate::tn!("timer.row.done_minutes_ago", 3),
+            "Done 3 min ago"
+        );
+        assert_eq!(
+            crate::tn!("timer.quick.with_others", 1, tooltip = "x"),
+            "x; 1 other timer running"
+        );
+    }
+
+    fn english() -> BTreeMap<String, String> {
+        map(&[
+            ("a.title", "Title"),
+            ("a.greet", "Hello, %{name}, from %{app}"),
+            ("a.files.one", "%{count} file"),
+            ("a.files.other", "%{count} files"),
+        ])
+    }
+
+    #[test]
+    fn a_complete_translation_has_no_problem_whatever_its_plural_forms() {
+        let ukrainian = map(&[
+            ("a.title", "Назва"),
+            ("a.greet", "%{app} вітає, %{name}"),
+            ("a.files.one", "%{count} файл"),
+            ("a.files.few", "%{count} файли"),
+            ("a.files.many", "%{count} файлів"),
+            ("a.files.other", "%{count} файла"),
+        ]);
+        assert_eq!(check(&english(), "uk", &ukrainian), []);
+        let japanese = map(&[
+            ("a.title", "タイトル"),
+            ("a.greet", "%{name}さん、%{app}より"),
+            ("a.files.other", "%{count} 個のファイル"),
+        ]);
+        assert_eq!(check(&english(), "ja", &japanese), [], "only `other`");
+        assert_eq!(check(&english(), "en", &english()), []);
+    }
+
+    #[test]
+    fn a_missing_or_unknown_key_is_reported() {
+        let german = map(&[
+            ("a.greet", "Hallo, %{name}, von %{app}"),
+            ("a.files.one", "%{count} Datei"),
+            ("a.files.other", "%{count} Dateien"),
+            ("a.extra", "Extra"),
+        ]);
+        assert_eq!(
+            check(&english(), "de", &german),
+            [
+                Problem::MissingKey("a.title".into()),
+                Problem::UnknownKey("a.extra".into()),
+            ]
+        );
+        let empty = BTreeMap::new();
+        assert_eq!(
+            check(&english(), "de", &empty),
+            [
+                Problem::MissingKey("a.files".into()),
+                Problem::MissingKey("a.greet".into()),
+                Problem::MissingKey("a.title".into()),
+            ],
+            "a plural key without any form counts once"
+        );
+    }
+
+    #[test]
+    fn a_missing_plural_form_or_one_the_language_does_not_use_is_reported() {
+        let russian = map(&[
+            ("a.title", "Заголовок"),
+            ("a.greet", "Привет, %{name}, от %{app}"),
+            ("a.files.one", "%{count} файл"),
+            ("a.files.many", "%{count} файлов"),
+            ("a.files.other", "%{count} файла"),
+        ]);
+        assert_eq!(
+            check(&english(), "ru", &russian),
+            [Problem::MissingCategory {
+                key: "a.files".into(),
+                category: "few"
+            }]
+        );
+        let japanese = map(&[
+            ("a.title", "タイトル"),
+            ("a.greet", "%{name} %{app}"),
+            ("a.files.one", "%{count} 個"),
+            ("a.files.other", "%{count} 個"),
+        ]);
+        assert_eq!(
+            check(&english(), "ja", &japanese),
+            [Problem::UnknownKey("a.files.one".into())]
+        );
+        let english_without_one = map(&[
+            ("a.title", "Title"),
+            ("a.greet", "Hello, %{name}, from %{app}"),
+            ("a.files.other", "%{count} files"),
+        ]);
+        assert_eq!(
+            check(&english(), "en", &english_without_one),
+            [Problem::MissingCategory {
+                key: "a.files".into(),
+                category: "one"
+            }],
+            "English needs its own forms too"
+        );
+    }
+
+    #[test]
+    fn a_missing_or_unknown_placeholder_is_reported_also_in_each_plural_form() {
+        let french = map(&[
+            ("a.title", "Titre"),
+            ("a.greet", "Bonjour, %{name}"),
+            ("a.files.one", "un fichier"),
+            ("a.files.many", "%{count} de fichiers"),
+            ("a.files.other", "%{count} fichiers %{cuont}"),
+        ]);
+        assert_eq!(
+            check(&english(), "fr-FR", &french),
+            [
+                Problem::MissingPlaceholder {
+                    key: "a.files.one".into(),
+                    name: "count".into()
+                },
+                Problem::UnknownPlaceholder {
+                    key: "a.files.other".into(),
+                    name: "cuont".into()
+                },
+                Problem::MissingPlaceholder {
+                    key: "a.greet".into(),
+                    name: "app".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn placeholders_are_read_by_name_and_broken_ones_are_ignored() {
+        let names = |text| placeholders(text).into_iter().collect::<Vec<_>>();
+        assert_eq!(names("%{a} and %{b}, %{a}"), ["a", "b"]);
+        assert_eq!(names("no placeholder, 100%"), Vec::<&str>::new());
+        assert_eq!(names("%{open"), Vec::<&str>::new());
+        assert_eq!(names("%{}"), [""]);
+    }
+
+    /// Every key the code looks up exists in English, and every English key is looked up.
+    #[test]
+    fn the_code_and_the_english_file_name_the_same_keys() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        // This file looks up made-up keys in its tests.
+        let this_file = root.join("src").join("i18n.rs");
+        let mut used = BTreeSet::new();
+        let mut dirs = vec![root.parent().unwrap().to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") && path != this_file {
+                    used.extend(keys_in(&std::fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        let english = messages(SOURCE);
+        let plurals: BTreeSet<String> = english
+            .keys()
+            .filter_map(|key| key.strip_suffix(".other").map(String::from))
+            .collect();
+        let defined: BTreeSet<String> = english
+            .keys()
+            .map(|key| {
+                key.rsplit_once('.')
+                    .filter(|(base, _)| plurals.contains(*base))
+                    .map_or(key.clone(), |(base, _)| base.to_string())
+            })
+            .collect();
+        let missing: Vec<_> = used.difference(&defined).collect();
+        let unused: Vec<_> = defined.difference(&used).collect();
+        assert!(
+            missing.is_empty(),
+            "looked up but not in en.yml: {missing:?}"
+        );
+        assert!(
+            unused.is_empty(),
+            "in en.yml but never looked up: {unused:?}"
+        );
+    }
+
+    /// The literal keys of the `t!` and `tn!` calls in `source`.
+    fn keys_in(source: &str) -> Vec<String> {
+        let mut keys = Vec::new();
+        for marker in ["t!(", "tn!("] {
+            for (at, _) in source.match_indices(marker) {
+                let before = source[..at].chars().next_back();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let Some(rest) = source[at + marker.len()..].trim_start().strip_prefix('"') else {
+                    continue;
+                };
+                if let Some(end) = rest.find('"') {
+                    keys.push(rest[..end].to_string());
+                }
+            }
+        }
+        keys
+    }
+
+    #[test]
+    fn keys_are_found_only_in_t_and_tn_calls() {
+        let source = r#"t!("a.b") tn!("c.d", 2) format!("x") print!("y") crate::t!("e.f")
+            t!(
+                "g.h",
+                x = 1
+            ) t!(key) tn!(name, 2)"#;
+        assert_eq!(keys_in(source), ["a.b", "e.f", "g.h", "c.d"]);
+    }
+}

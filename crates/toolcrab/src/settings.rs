@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use gpui::{App, Global};
 use toolcrab_core::Settings;
 
-use crate::theme;
+use crate::{language, theme};
 
 /// Current settings plus where they are saved. `None` path: the config location is unknown,
 /// changes apply but are not saved.
@@ -16,7 +16,8 @@ struct AppSettings {
 
 impl Global for AppSettings {}
 
-/// Loads the config file, stores the settings as a global and applies the theme.
+/// Loads the config file, stores the settings as a global and applies the theme and the
+/// language.
 /// Must run before the first window opens.
 pub fn init(cx: &mut App) {
     let path = match toolcrab_platform::app_data_dir() {
@@ -35,6 +36,7 @@ pub fn init(cx: &mut App) {
         None => Settings::default(),
     };
     theme::apply(settings.theme, cx);
+    language::init(&settings);
     cx.set_global(AppSettings { settings, path });
 }
 

@@ -17,7 +17,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, icon_button, tokens};
+use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, icon_button, t, tn, tokens};
 
 use crate::service::duration::parse_start;
 use crate::service::timers::{State, Timer};
@@ -152,6 +152,8 @@ pub struct TimerSection {
     model: Entity<TimerModel>,
     dispatch: Dispatch,
     input: Entity<InputState>,
+    /// The input's placeholder as last set; set again when the language changes.
+    placeholder: String,
     /// Why the typed time was refused.
     hint: Option<String>,
     _tick: Option<Task<()>>,
@@ -165,7 +167,8 @@ impl TimerSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(INPUT_PLACEHOLDER));
+        let placeholder = t!("timer.section.input_placeholder");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
@@ -178,6 +181,7 @@ impl TimerSection {
             model,
             dispatch,
             input,
+            placeholder,
             hint: None,
             _tick: None,
             _subscriptions: subscriptions,
@@ -210,7 +214,7 @@ impl TimerSection {
         let id = timer.id;
         let button = |name: &'static str,
                       icon: Lucide,
-                      tooltip: &'static str,
+                      tooltip: String,
                       action: &'static str,
                       args: serde_json::Value| {
             let dispatch = self.dispatch.clone();
@@ -230,7 +234,7 @@ impl TimerSection {
                 button(
                     "pause",
                     Lucide::Pause,
-                    "Pause",
+                    t!("timer.action.pause"),
                     crate::PAUSE,
                     target.clone(),
                 )
@@ -238,7 +242,7 @@ impl TimerSection {
                 button(
                     "add",
                     Lucide::Plus,
-                    "Add 1 minute",
+                    t!("timer.action.add_minute"),
                     crate::ADD,
                     json!({ "id": id, "duration": "1m" }),
                 )
@@ -246,19 +250,25 @@ impl TimerSection {
                 button(
                     "restart",
                     Lucide::RotateCcw,
-                    "Restart",
+                    t!("timer.action.restart"),
                     crate::RESTART,
                     target.clone(),
                 )
                 .into_any_element(),
-                button("cancel", Lucide::X, "Cancel", crate::CANCEL, target.clone())
-                    .into_any_element(),
+                button(
+                    "cancel",
+                    Lucide::X,
+                    t!("timer.action.cancel"),
+                    crate::CANCEL,
+                    target.clone(),
+                )
+                .into_any_element(),
             ],
             State::Paused { .. } => vec![
                 button(
                     "resume",
                     Lucide::Play,
-                    "Resume",
+                    t!("timer.action.resume"),
                     crate::RESUME,
                     target.clone(),
                 )
@@ -266,7 +276,7 @@ impl TimerSection {
                 button(
                     "add",
                     Lucide::Plus,
-                    "Add 1 minute",
+                    t!("timer.action.add_minute"),
                     crate::ADD,
                     json!({ "id": id, "duration": "1m" }),
                 )
@@ -274,19 +284,25 @@ impl TimerSection {
                 button(
                     "restart",
                     Lucide::RotateCcw,
-                    "Restart",
+                    t!("timer.action.restart"),
                     crate::RESTART,
                     target.clone(),
                 )
                 .into_any_element(),
-                button("cancel", Lucide::X, "Cancel", crate::CANCEL, target.clone())
-                    .into_any_element(),
+                button(
+                    "cancel",
+                    Lucide::X,
+                    t!("timer.action.cancel"),
+                    crate::CANCEL,
+                    target.clone(),
+                )
+                .into_any_element(),
             ],
             State::Done { .. } => vec![
                 button(
                     "restart",
                     Lucide::RotateCcw,
-                    "Restart",
+                    t!("timer.action.restart"),
                     crate::RESTART,
                     target.clone(),
                 )
@@ -294,7 +310,7 @@ impl TimerSection {
                 button(
                     "dismiss",
                     Lucide::X,
-                    "Dismiss",
+                    t!("timer.action.dismiss"),
                     crate::DISMISS,
                     target.clone(),
                 )
@@ -304,7 +320,7 @@ impl TimerSection {
         let done = timer.is_done();
         let subtitle = done_ago(timer, now).unwrap_or_else(|| {
             if matches!(timer.state, State::Paused { .. }) {
-                "Paused".into()
+                t!("timer.row.paused")
             } else {
                 String::new()
             }
@@ -344,7 +360,7 @@ impl TimerSection {
                             .font_family(theme.mono_font_family.clone())
                             .text_size(px(18.0))
                             .when(done, |this| this.text_color(theme.warning))
-                            .child(remaining_text(timer, now)),
+                            .child(remaining_label(timer, now)),
                     )
                     .children(buttons),
             )
@@ -366,7 +382,14 @@ impl TimerSection {
 }
 
 impl Render for TimerSection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let placeholder = t!("timer.section.input_placeholder");
+        if placeholder != self.placeholder {
+            self.placeholder = placeholder.clone();
+            self.input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx)
+            });
+        }
         let model = self.model.read(cx);
         let timers = model.handle.shared().timers();
         let presets = model.settings.presets();
@@ -379,10 +402,10 @@ impl Render for TimerSection {
             .children(presets.into_iter().map(|minutes| {
                 let entity = entity.clone();
                 Button::new(SharedString::from(format!("timer-preset-{minutes}")))
-                    .label(format!("{minutes}m"))
+                    .label(t!("timer.section.preset_label", minutes = minutes))
                     .small()
                     .tab_stop(true)
-                    .tooltip(format!("Start a {minutes} minute timer"))
+                    .tooltip(tn!("timer.section.preset_tooltip", minutes))
                     .on_click(move |_, _, cx| {
                         entity.update(cx, |this, cx| {
                             this.start(Duration::from_secs(minutes * 60), None, cx)
@@ -397,7 +420,7 @@ impl Render for TimerSection {
                     .child(div().flex_1().child(Input::new(&self.input).small()))
                     .child(
                         Button::new("timer-start")
-                            .label("Start")
+                            .label(t!("timer.section.start"))
                             .primary()
                             .small()
                             .tab_stop(true)
@@ -421,7 +444,7 @@ impl Render for TimerSection {
                 .justify_center()
                 .text_size(px(tokens::TEXT_SMALL))
                 .text_color(theme.muted_foreground)
-                .child(EMPTY_TEXT)
+                .child(t!("timer.section.empty"))
                 .into_any_element()
         } else {
             div()
@@ -536,12 +559,12 @@ impl Render for QuickTimer {
             let show_section = self.show_section.clone();
             return Button::new("widget-timer-none")
                 .icon(Lucide::Timer)
-                .label(NO_TIMER_TEXT)
+                .label(t!("timer.widget.none"))
                 .ghost()
                 .small()
                 .tab_stop(true)
                 .text_color(cx.theme().muted_foreground)
-                .tooltip(NO_TIMER_TOOLTIP)
+                .tooltip(t!("timer.widget.none_tooltip"))
                 .on_click(move |_, window, cx| {
                     show_section(crate::ID, window, cx);
                 })
@@ -559,7 +582,11 @@ impl Render for QuickTimer {
             .ghost()
             .small()
             .tab_stop(true)
-            .tooltip(format!("{tooltip} ({})", toolcrab_ui::sortable::DRAG_HINT))
+            .tooltip(t!(
+                "timer.quick.with_hint",
+                tooltip = tooltip,
+                hint = toolcrab_ui::sortable::DRAG_HINT
+            ))
             .when(!text.is_empty(), |this| this.label(text))
             .on_click(move |_, window, cx| {
                 if opens_tab && show_section(crate::ID, window, cx) {
@@ -571,8 +598,8 @@ impl Render for QuickTimer {
             let target = json!({ "id": group.id });
             let toggle = group.toggle.map(|toggle| {
                 let (icon, tip) = match toggle {
-                    QuickAction::Resume(_) => (Lucide::Play, "Resume"),
-                    _ => (Lucide::Pause, "Pause"),
+                    QuickAction::Resume(_) => (Lucide::Play, t!("timer.action.resume")),
+                    _ => (Lucide::Pause, t!("timer.action.pause")),
                 };
                 let dispatch = self.dispatch.clone();
                 toolcrab_ui::quick_toggle("quick-timer-toggle", icon, false, false, tip).on_click(
@@ -582,8 +609,8 @@ impl Render for QuickTimer {
                 )
             });
             let (name, tip) = match group.close {
-                QuickClose::Cancel => (crate::CANCEL, "Cancel"),
-                QuickClose::Dismiss => (crate::DISMISS, "Dismiss"),
+                QuickClose::Cancel => (crate::CANCEL, t!("timer.action.cancel")),
+                QuickClose::Dismiss => (crate::DISMISS, t!("timer.action.dismiss")),
             };
             let dispatch = self.dispatch.clone();
             let close =

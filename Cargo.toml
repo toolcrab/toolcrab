@@ -33,8 +33,13 @@ gpui-kit-assets = "=0.9.1"
 # so the build does not need Xcode's separately downloaded Metal Toolchain.
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "runtime_shaders"] }
 futures = "0.3"
+# Plural categories (CLDR) for the UI texts; the same ICU4X version as the rest of the lock.
+icu_plurals = "=2.4.0"
+# The UI texts; the version gpui-component already uses, so both share one current locale.
+rust-i18n = "=4.2.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sys-locale = "=0.3.2"
 sha2 = "0.11"
 toml = "1"
 uuid = { version = "1", features = ["v4"] }

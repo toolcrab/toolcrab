@@ -2,30 +2,37 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use toolcrab_ui::{QuickKind, QuickShape, tokens};
+use toolcrab_ui::{QuickKind, QuickShape, t, tn, tokens};
 
 use crate::service::duration::format_remaining;
 use crate::service::timers::{State, Timer};
 
-pub const INPUT_PLACEHOLDER: &str = "Custom: 1h20m, 90s, 1:30… then a label";
-pub const EMPTY_TEXT: &str = "No timers. Pick a preset or type a time.";
-/// The timer widget without timers, and its tooltip.
-pub const NO_TIMER_TEXT: &str = "No timer";
-pub const NO_TIMER_TOOLTIP: &str = "Open the Timer tab";
 pub const ROW_HEIGHT: f32 = 44.0;
 pub const PRESET_HEIGHT: f32 = 26.0;
 pub const HINT_HEIGHT: f32 = 16.0;
 /// Rows shown before the list scrolls.
 pub const VISIBLE_ROWS: usize = 4;
 
+/// The label, or "Timer" in the user's language.
 pub fn title(timer: &Timer) -> String {
-    timer.label.clone().unwrap_or_else(|| "Timer".into())
+    timer
+        .label
+        .clone()
+        .unwrap_or_else(|| t!("timer.row.untitled"))
 }
 
-/// The big time of a row: the time left, or "Done".
+/// The time left, or "Done", for the commands' answers: never translated.
 pub fn remaining_text(timer: &Timer, now: SystemTime) -> String {
     match timer.state {
         State::Done { .. } => "Done".into(),
+        _ => format_remaining(timer.remaining(now)),
+    }
+}
+
+/// The big time of a row: the time left, or "Done" in the user's language.
+pub fn remaining_label(timer: &Timer, now: SystemTime) -> String {
+    match timer.state {
+        State::Done { .. } => t!("timer.row.done"),
         _ => format_remaining(timer.remaining(now)),
     }
 }
@@ -41,9 +48,9 @@ pub fn done_ago(timer: &Timer, now: SystemTime) -> Option<String> {
         .unwrap_or(Duration::ZERO)
         .as_secs();
     Some(match ago {
-        0..60 => "Done just now".into(),
-        60..3600 => format!("Done {} min ago", ago / 60),
-        _ => format!("Done {} h ago", ago / 3600),
+        0..60 => t!("timer.row.done_just_now"),
+        60..3600 => tn!("timer.row.done_minutes_ago", ago / 60),
+        _ => tn!("timer.row.done_hours_ago", ago / 3600),
     })
 }
 
@@ -56,7 +63,7 @@ pub fn progress(timer: &Timer, now: SystemTime) -> f32 {
     (1.0 - timer.remaining(now).as_secs_f64() / total).clamp(0.0, 1.0) as f32
 }
 
-/// The list as a small table, for the CLI.
+/// The list as a small table, for the CLI; never translated.
 pub fn table(timers: &[Timer], now: SystemTime) -> String {
     if timers.is_empty() {
         return "No timers.".into();
@@ -74,7 +81,7 @@ pub fn table(timers: &[Timer], now: SystemTime) -> String {
                 timer.id,
                 state,
                 remaining_text(timer, now),
-                title(timer)
+                timer.label.as_deref().unwrap_or("Timer")
             )
         })
         .collect::<Vec<_>>()
@@ -120,23 +127,17 @@ pub fn quick_text(timers: &[Timer], now: SystemTime, default: Duration) -> (Stri
     match quick_action(timers) {
         QuickAction::Start => (
             String::new(),
-            format!("Start a {} timer", format_remaining(default)),
+            t!("timer.quick.start", duration = format_remaining(default)),
         ),
         QuickAction::Pause(id) | QuickAction::Resume(id) => {
             let timer = timers.iter().find(|timer| timer.id == id).expect("listed");
-            let verb = if timer.is_running() {
-                "Pause"
+            let (title, remaining) = (title(timer), remaining_label(timer, now));
+            let tooltip = if timer.is_running() {
+                t!("timer.quick.pause", title = title, remaining = remaining)
             } else {
-                "Resume"
+                t!("timer.quick.resume", title = title, remaining = remaining)
             };
-            (
-                remaining_text(timer, now),
-                format!(
-                    "{verb} “{}” ({} left)",
-                    title(timer),
-                    remaining_text(timer, now)
-                ),
-            )
+            (remaining, tooltip)
         }
     }
 }
@@ -203,22 +204,21 @@ pub fn quick_group(timers: &[Timer], now: SystemTime) -> Option<QuickGroup> {
         }
     };
     let timer = timers.iter().find(|timer| timer.id == id)?;
-    let text = remaining_text(timer, now);
+    let text = remaining_label(timer, now);
     let others = timers
         .iter()
         .filter(|other| other.id != id && other.is_running())
         .count();
-    let mut tooltip = match (&timer.label, timer.is_done()) {
-        (Some(label), true) => format!("“{label}” is done"),
-        (None, true) => "Timer done".into(),
-        (Some(label), false) => format!("“{label}”, {text} left"),
-        (None, false) => format!("{text} left"),
+    let tooltip = match (&timer.label, timer.is_done()) {
+        (Some(label), true) => t!("timer.quick.done_named", label = label),
+        (None, true) => t!("timer.quick.done"),
+        (Some(label), false) => t!("timer.quick.left_named", label = label, remaining = text),
+        (None, false) => t!("timer.quick.left", remaining = text),
     };
-    match others {
-        0 => {}
-        1 => tooltip.push_str("; 1 other timer running"),
-        others => tooltip.push_str(&format!("; {others} other timers running")),
-    }
+    let tooltip = match others {
+        0 => tooltip,
+        others => tn!("timer.quick.with_others", others as u64, tooltip = tooltip),
+    };
     let (toggle, close) = match timer.state {
         State::Running { .. } => (Some(QuickAction::Pause(id)), QuickClose::Cancel),
         State::Paused { .. } => (Some(QuickAction::Resume(id)), QuickClose::Cancel),
@@ -288,8 +288,17 @@ mod tests {
             Some("Done 1 min ago")
         );
         assert_eq!(
+            done_ago(&done, at(60 + 3599)).as_deref(),
+            Some("Done 59 min ago"),
+            "the last minute before an hour"
+        );
+        assert_eq!(
             done_ago(&done, at(60 + 3600)).as_deref(),
             Some("Done 1 h ago")
+        );
+        assert_eq!(
+            done_ago(&done, at(60 + 2 * 3600 + 59)).as_deref(),
+            Some("Done 2 h ago")
         );
         assert_eq!(
             done_ago(&done, at(0)).as_deref(),
@@ -414,6 +423,29 @@ mod tests {
         assert_eq!(
             quick_group(&[done_with_label], at(30)).unwrap().tooltip,
             "“eggs” is done"
+        );
+    }
+
+    #[test]
+    fn the_ui_texts_are_english_by_default_and_the_command_texts_always() {
+        let mut timers = timers();
+        timers.refresh(at(60));
+        let done = timers.get(2).unwrap().clone();
+        assert_eq!(remaining_label(&done, at(60)), "Done");
+        assert_eq!(remaining_text(&done, at(60)), "Done");
+        assert_eq!(title(&done), "Timer", "no label");
+        let tea = timers.get(1).unwrap().clone();
+        assert_eq!(remaining_label(&tea, at(60)), "9:00");
+        assert_eq!(title(&tea), "tea");
+        let text = table(&[done.clone(), tea], at(60));
+        assert!(
+            text.contains("done") && text.contains("Done") && text.contains("Timer"),
+            "{text}"
+        );
+        assert_eq!(
+            quick_group(&[done], at(60)).unwrap().text,
+            "Done",
+            "the quick group shows the UI word"
         );
     }
 

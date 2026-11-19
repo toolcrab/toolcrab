@@ -73,7 +73,7 @@ SIGTERM to the `brew` child it started.
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting`), atomic file writes, the `notice` channel; knows nothing about UI or the OS |
 | `toolcrab_platform` | Portable access to OS services; the macOS backend in `src/macos/` |
 | `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
-| `toolcrab_ui` | Size tokens, `Section`, `QuickItem`, `ShowSection`, the quick-strip layout, drag to reorder (`sortable`), extra icons |
+| `toolcrab_ui` | Size tokens, `Section`, `QuickItem`, `ShowSection`, the quick-strip layout, drag to reorder (`sortable`), extra icons, the UI texts in the user's language (`i18n`, `locales/`) |
 | `toolcrab_clipboard` | Clipboard history: watcher thread, history, password modes and holds, store, popover and island views |
 | `toolcrab_audio` | Apps that use audio, per-app volume taps, level meters, output devices and balance, mute |
 | `toolcrab_awake` | Keep awake through a `caffeinate` child process |
@@ -403,6 +403,7 @@ danger colour; the icon and the count carry the meaning too.
 | Output balance (read and set) | `balance.rs` | AudioToolbox virtual main balance (`vmbc`), else the HAL stereo pan; not watched, read again on a new default device and when the mixer is shown |
 | Colour loupe | `color.rs` | `NSColorSampler` |
 | Machine load | `monitor.rs` | mach `host_statistics`, sysctl, IOKit `PerformanceStatistics` |
+| Preferred languages | `lib.rs` | the `sys-locale` crate (the macOS language list, in order) |
 | Machine facts, user name | `about.rs` | sysctl (`kern.osproductversion`, `hw.model`, `machdep.cpu.brand_string`, `hw.memsize`, `kern.boottime`), `NSFullUserName`, `NSUserName` |
 | Processes and ports | `processes.rs` | libproc, signals |
 | Island window support, hiding from capture | `overlay.rs` | notch geometry, Reduce Motion, pointer and screen watches, window level, `NSWindow.sharingType` (none hides any Toolcrab window from screen capture) |
@@ -490,7 +491,42 @@ section's defaults with a one-line message on stderr.
   pasteboard, for a manual comparison.
   Run them with `cargo test --workspace -- --ignored`.
 
-## 11. Conventions
+## 11. Localisation
+
+- **Where.** `toolcrab_ui::i18n`, since every crate with a view depends on `toolcrab_ui`.
+  One `rust_i18n::i18n!` there compiles `crates/toolcrab_ui/locales/<code>.yml` in (a
+  `build.rs` rebuilds on a change); one directory, because `rust-i18n`'s own `t!` looks the
+  text up in the calling crate and would need a copy of every file per crate. The app's
+  `t!("area.screen.name", name = value)` and `tn!(key, count, …)` macros look up in that one
+  backend from any crate. `rust-i18n` also holds the current locale, which gpui-component's
+  own texts follow, so one `set_locale` switches both.
+- **Files.** `en.yml` is the source and the fallback. Keys are `area.screen.name`, texts are
+  whole sentences with named placeholders (`%{label}`). A plural key has one form per CLDR
+  category (`one`, `few`, `many`, `other`, …) and gets `%{count}`; `tn!` picks the form by
+  `icu_plurals` for the first locale of the fallback chain that has the key, so an English
+  fallback uses the English rule.
+- **Languages.** `i18n::LANGUAGES` lists the twelve Toolcrab knows (`en`, `uk`, `ru`, `de`,
+  `es-419`, `es-ES`, `fr-CA`, `fr-FR`, `it`, `ja`, `pt-BR`, `tr`) with their native names;
+  `available()` keeps those with a file. `[general] language` (`crates/toolcrab/src/language.rs`)
+  is `"system"` or one of those codes; its enum words, and the select on the General page,
+  list only languages with a file. `i18n::resolve` maps the choice and the OS languages
+  (`toolcrab_platform::preferred_languages`, in order) to a locale: the first OS language
+  Toolcrab has, Spanish of Spain and plain `es` as `es-ES`, other Spanish as `es-419`,
+  `fr-CA` alone, other French as `fr-FR`, every Portuguese as `pt-BR`; else English. A change
+  sets the locale and redraws every window; views look texts up when drawn (an input sets its
+  placeholder again when it differs).
+- **Not translated:** commands and their descriptions, JSON keys and answers (the timer's
+  `remaining` stays "Done"), CLI tables, config keys, logs, and errors returned to the CLI or
+  MCP, also when the UI shows them (the timer's parse hints).
+- **Checks** (`toolcrab_ui::i18n` tests): every locale file is a known language and passes
+  `check` against English (no missing or unknown key, every placeholder of the English text,
+  every plural form CLDR wants for that language, no form it does not use); every literal key
+  of a `t!` / `tn!` call in `crates/` is in `en.yml`, and every key there is used. Tests never
+  change the global locale: they assert through English or pass a locale to `text_in` /
+  `plural_in`.
+- **Converted so far:** the timer's views and the language row of the General page.
+
+## 12. Conventions
 
 - Commit messages follow Conventional Commits (`feat(scope): …`, `fix(scope): …`).
 - The code is kept free of clippy warnings (`cargo clippy --workspace --all-targets -- -D

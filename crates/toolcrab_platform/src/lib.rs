@@ -604,6 +604,12 @@ pub fn user_name() -> Option<String> {
     None
 }
 
+/// The user's preferred languages as BCP 47 tags (`uk-UA`, `es-419`), most preferred first;
+/// empty when the OS gives none. Read at each call.
+pub fn preferred_languages() -> Vec<String> {
+    sys_locale::get_locales().collect()
+}
+
 /// A media key, as the keyboard's play / pause, next and previous keys send it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKey {

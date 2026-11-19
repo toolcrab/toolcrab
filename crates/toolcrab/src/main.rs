@@ -12,6 +12,7 @@ mod home;
 mod homebrew;
 mod ipc;
 mod island;
+mod language;
 mod main_window;
 mod mcp;
 mod media;

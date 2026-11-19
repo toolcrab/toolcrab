@@ -1,7 +1,9 @@
 //! UI pieces shared by the app and the feature crates: design tokens (sizes only; colours come
 //! from gpui-component's theme), an icon button with a tooltip, the app's extra icons, and the
-//! description of a popover section, and reorder by drag (`sortable`).
+//! description of a popover section, reorder by drag (`sortable`), and the UI texts in the
+//! user's language (`i18n`, with the `t!` and `tn!` macros).
 
+pub mod i18n;
 pub mod sortable;
 
 use std::borrow::Cow;
