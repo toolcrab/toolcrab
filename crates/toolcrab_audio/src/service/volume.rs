@@ -104,51 +104,75 @@ impl Setting {
     }
 }
 
-const CALL_REASON: &str = "it is a call app; changing its audio can break calls";
-const PRO_AUDIO_REASON: &str = "it is a music production app that manages its own audio";
+/// Why an app is never controlled. `Display` is the English reason the commands return.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Denial {
+    /// No bundle id, so its volume could not be remembered.
+    NoBundle,
+    /// Toolcrab itself.
+    Toolcrab,
+    /// A call app: a tap can break echo cancellation and calls.
+    CallApp,
+    /// A music production app that manages its own audio routing.
+    ProAudio,
+}
 
-/// Bundle id prefixes that are never tapped, with the reason: call apps (a tap can break echo
-/// cancellation and calls) and music production apps (they manage their own audio routing).
-pub const NEVER_CONTROLLED: &[(&str, &str)] = &[
-    ("us.zoom.xos", CALL_REASON),
-    ("com.microsoft.teams", CALL_REASON),
-    ("com.hnc.Discord", CALL_REASON),
-    ("com.apple.FaceTime", CALL_REASON),
-    ("com.skype.skype", CALL_REASON),
-    ("com.cisco.webexmeetingsapp", CALL_REASON),
-    ("Cisco-Systems.Spark", CALL_REASON),
-    ("com.apple.logic10", PRO_AUDIO_REASON),
-    ("com.apple.mainstage", PRO_AUDIO_REASON),
-    ("com.apple.garageband", PRO_AUDIO_REASON),
-    ("com.ableton.live", PRO_AUDIO_REASON),
-    ("com.bitwig.BitwigStudio", PRO_AUDIO_REASON),
-    ("com.image-line.flstudio", PRO_AUDIO_REASON),
-    ("com.avid.ProTools", PRO_AUDIO_REASON),
-    ("com.cockos.reaper", PRO_AUDIO_REASON),
-    ("com.presonus.studioone", PRO_AUDIO_REASON),
-    ("com.steinberg.cubase", PRO_AUDIO_REASON),
+impl std::fmt::Display for Denial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Denial::NoBundle => "it has no bundle id, so its volume could not be remembered",
+            Denial::Toolcrab => "it is Toolcrab itself",
+            Denial::CallApp => "it is a call app; changing its audio can break calls",
+            Denial::ProAudio => "it is a music production app that manages its own audio",
+        })
+    }
+}
+
+/// Bundle id prefixes that are never tapped, with the reason.
+pub const NEVER_CONTROLLED: &[(&str, Denial)] = &[
+    ("us.zoom.xos", Denial::CallApp),
+    ("com.microsoft.teams", Denial::CallApp),
+    ("com.hnc.Discord", Denial::CallApp),
+    ("com.apple.FaceTime", Denial::CallApp),
+    ("com.skype.skype", Denial::CallApp),
+    ("com.cisco.webexmeetingsapp", Denial::CallApp),
+    ("Cisco-Systems.Spark", Denial::CallApp),
+    ("com.apple.logic10", Denial::ProAudio),
+    ("com.apple.mainstage", Denial::ProAudio),
+    ("com.apple.garageband", Denial::ProAudio),
+    ("com.ableton.live", Denial::ProAudio),
+    ("com.bitwig.BitwigStudio", Denial::ProAudio),
+    ("com.image-line.flstudio", Denial::ProAudio),
+    ("com.avid.ProTools", Denial::ProAudio),
+    ("com.cockos.reaper", Denial::ProAudio),
+    ("com.presonus.studioone", Denial::ProAudio),
+    ("com.steinberg.cubase", Denial::ProAudio),
 ];
 
 /// Why an app cannot be controlled, or `None` when it can.
 pub fn not_controllable_reason(row: &AppRow) -> Option<String> {
-    let Some(bundle_id) = &row.bundle_id else {
-        return Some("it has no bundle id, so its volume could not be remembered".into());
-    };
-    bundle_reason(bundle_id)
+    denial(row.bundle_id.as_deref()).map(|denial| denial.to_string())
 }
 
 /// Why the app `bundle_id` cannot be controlled (Toolcrab itself, the deny-list), if so.
 pub fn bundle_reason(bundle_id: &str) -> Option<String> {
+    bundle_denial(bundle_id).map(|denial| denial.to_string())
+}
+
+/// Why an app with `bundle_id` (`None`: it has none) is never controlled, if so.
+pub fn denial(bundle_id: Option<&str>) -> Option<Denial> {
+    bundle_id.map_or(Some(Denial::NoBundle), bundle_denial)
+}
+
+/// Why the app `bundle_id` is never controlled (Toolcrab itself, the deny-list), if so.
+pub fn bundle_denial(bundle_id: &str) -> Option<Denial> {
     if bundle_id.starts_with("org.toolcrab.Toolcrab") {
-        return Some("it is Toolcrab itself".into());
+        return Some(Denial::Toolcrab);
     }
-    if let Some((_, reason)) = NEVER_CONTROLLED
+    NEVER_CONTROLLED
         .iter()
         .find(|(prefix, _)| bundle_id.starts_with(prefix))
-    {
-        return Some((*reason).into());
-    }
-    None
+        .map(|(_, denial)| *denial)
 }
 
 /// True for failures that can go away by themselves (the app's processes come back, an output

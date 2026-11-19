@@ -21,7 +21,7 @@ use gpui::{
     canvas, div, point, px, size,
 };
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
-use toolcrab_core::notice::{Detail, Glance, Glyph, Notice, Notifier};
+use toolcrab_core::notice::{Detail, Glance, Glyph, Label, Notice, Notifier};
 use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
@@ -98,8 +98,6 @@ pub type CaptureHidden = Rc<dyn Fn(Option<&'static str>, &App) -> bool>;
 /// Asked for every notice before it may show (the app checks `[island] notify_*` there).
 pub type AllowNotice = Rc<dyn Fn(&Notice, &App) -> bool>;
 
-const EMPTY_TEXT: &str = "Nothing is chosen for the island yet.";
-const CHOOSE_LABEL: &str = "Choose what the island shows…";
 /// Height of the empty state (text and button).
 const EMPTY_HEIGHT: f32 = 72.0;
 
@@ -428,7 +426,31 @@ enum Signal {
 struct EarItem {
     glyph: Glyph,
     text: Option<gpui::SharedString>,
-    detail: Option<Detail>,
+    detail: Option<EarDetail>,
+}
+
+/// A notice's detail with its text looked up.
+#[derive(Debug, Clone, PartialEq)]
+enum EarDetail {
+    Text(gpui::SharedString),
+    Meter(f32),
+}
+
+/// The text of `label` in the current language: a key is looked up, plain text is kept.
+pub fn label_text(label: &Label) -> String {
+    match label {
+        Label::Plain(text) => text.clone(),
+        Label::Key { key, count, args } => {
+            let args: Vec<(&str, &dyn std::fmt::Display)> = args
+                .iter()
+                .map(|(name, value)| (*name, value as &dyn std::fmt::Display))
+                .collect();
+            match count {
+                Some(count) => toolcrab_ui::i18n::plural(key, *count, &args),
+                None => toolcrab_ui::i18n::text(key, &args),
+            }
+        }
+    }
 }
 
 pub struct IslandView {
@@ -693,8 +715,8 @@ impl IslandView {
                     .as_ref()
                     .map_or(0.0, |text| GLYPH_GAP + measure(text));
             let right = match &item.detail {
-                Some(Detail::Text(text)) => measure(&text.clone().into()),
-                Some(Detail::Meter(_)) => METER_WIDTH,
+                Some(EarDetail::Text(text)) => measure(text),
+                Some(EarDetail::Meter(_)) => METER_WIDTH,
                 None => 0.0,
             };
             ear_side(&self.screen, EarContent { left, right })
@@ -1124,10 +1146,10 @@ impl IslandView {
                         .justify_center()
                         .text_size(px(tokens::TEXT_BODY))
                         .text_color(cx.theme().muted_foreground)
-                        .child(EMPTY_TEXT)
+                        .child(toolcrab_ui::t!("island.panel.empty"))
                         .child(
                             gpui_component::button::Button::new("island-choose")
-                                .label(CHOOSE_LABEL)
+                                .label(toolcrab_ui::t!("island.panel.choose"))
                                 .small()
                                 .on_click(move |_, _, cx| open_settings(cx)),
                         ),
@@ -1158,15 +1180,19 @@ impl IslandView {
         let open_in_window = self.open_in_window.clone().map(|open| {
             let id = section.id;
             let entity = cx.entity();
-            toolcrab_ui::icon_button("island-open-in-window", Lucide::AppWindow, "Open in window")
-                .on_click(move |_, window, cx| {
-                    open(id, cx);
-                    entity.update(cx, |view, cx| {
-                        let before = view.machine.phase();
-                        let effect = view.machine.close();
-                        view.after_step(before, effect, window, cx);
-                    });
-                })
+            toolcrab_ui::icon_button(
+                "island-open-in-window",
+                Lucide::AppWindow,
+                toolcrab_ui::t!("island.panel.open_in_window"),
+            )
+            .on_click(move |_, window, cx| {
+                open(id, cx);
+                entity.update(cx, |view, cx| {
+                    let before = view.machine.phase();
+                    let effect = view.machine.close();
+                    view.after_step(before, effect, window, cx);
+                });
+            })
         });
         let tabs = (self.sections.len() > 1).then(|| {
             h_flex()
@@ -1361,23 +1387,22 @@ impl Render for IslandView {
 
 /// What the ears show for `item`.
 fn ear_item(item: &Item<'_>) -> EarItem {
-    let clean = |text: &str| -> gpui::SharedString { text.replace(['\n', '\r'], " ").into() };
+    let clean = |label: &Label| -> Option<gpui::SharedString> {
+        let text = label_text(label).replace(['\n', '\r'], " ");
+        (!text.is_empty()).then(|| text.into())
+    };
     match item {
         Item::Notice(notice) => EarItem {
             glyph: notice.glyph,
-            text: (!notice.text.is_empty()).then(|| clean(&notice.text)),
-            detail: notice.detail.clone().map(|detail| match detail {
-                Detail::Text(text) => Detail::Text(clean(&text).to_string()),
-                meter => meter,
+            text: clean(&notice.text),
+            detail: notice.detail.as_ref().map(|detail| match detail {
+                Detail::Text(text) => EarDetail::Text(clean(text).unwrap_or_default()),
+                Detail::Meter(level) => EarDetail::Meter(*level),
             }),
         },
         Item::Activity(activity) => EarItem {
             glyph: activity.glyph,
-            text: activity
-                .text
-                .as_deref()
-                .filter(|text| !text.is_empty())
-                .map(clean),
+            text: activity.text.as_ref().and_then(clean),
             detail: None,
         },
     }
@@ -1451,14 +1476,14 @@ fn render_ears(item: &EarItem, layout: EarLayout, opacity: f32) -> gpui::AnyElem
             .child(text)
     });
     let detail = item.detail.clone().map(|detail| match detail {
-        Detail::Text(text) => div()
+        EarDetail::Text(text) => div()
             .min_w_0()
             .truncate()
             .text_size(px(NOTICE_TEXT_SIZE))
             .text_color(foreground.opacity(0.7))
             .child(text)
             .into_any_element(),
-        Detail::Meter(level) => div()
+        EarDetail::Meter(level) => div()
             .flex_none()
             .w(px(METER_WIDTH))
             .h(px(METER_HEIGHT))
@@ -1504,6 +1529,44 @@ fn render_ears(item: &EarItem, layout: EarLayout, opacity: f32) -> gpui::AnyElem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_are_looked_up_and_plain_text_is_kept() {
+        assert_eq!(label_text(&Label::from("Desk speakers")), "Desk speakers");
+        assert_eq!(label_text(&Label::from("")), "");
+        assert_eq!(
+            label_text(&Label::key("island.panel.open_in_window")),
+            "Open in window"
+        );
+        assert_eq!(
+            label_text(&Label::key("format.percent").arg("value", "42")),
+            "42%"
+        );
+        for (count, text) in [
+            (0, "0 min ago"),
+            (1, "1 min ago"),
+            (2, "2 min ago"),
+            (59, "59 min ago"),
+        ] {
+            assert_eq!(
+                label_text(&Label::plural("format.ago.minutes", count)),
+                text
+            );
+        }
+        assert_eq!(label_text(&Label::key("island.no.such")), "island.no.such");
+    }
+
+    #[test]
+    fn the_panel_texts_are_english_by_default() {
+        assert_eq!(
+            toolcrab_ui::t!("island.panel.empty"),
+            "Nothing is chosen for the island yet."
+        );
+        assert_eq!(
+            toolcrab_ui::t!("island.panel.choose"),
+            "Choose what the island shows…"
+        );
+    }
 
     #[test]
     fn the_drawn_section_is_the_shown_tab_only_while_content_exists() {

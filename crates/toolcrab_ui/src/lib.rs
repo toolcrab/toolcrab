@@ -167,8 +167,9 @@ pub type ShowSection = Rc<dyn Fn(&str, &mut Window, &mut App) -> bool>;
 pub struct Section {
     /// The feature id, also used to remember the last section and to find its settings page.
     pub id: &'static str,
-    /// Shown as the tab's tooltip.
-    pub title: &'static str,
+    /// The key of its title (`key!("timer.section.title")`), shown as the tab's tooltip and
+    /// looked up when drawn.
+    pub title_key: &'static str,
     pub icon: Icon,
     pub view: AnyView,
     /// How tall the section's content wants to be now, so the popover can fit it.
@@ -219,8 +220,8 @@ impl QuickShape {
 pub struct QuickItem {
     /// Stable id used in `[popover] quick` and `[island] quick`, e.g. `"audio.output_mute"`.
     pub id: &'static str,
-    /// Shown in Settings next to its checkbox.
-    pub title: &'static str,
+    /// The key of its title (`key!(…)`), looked up when drawn.
+    pub title_key: &'static str,
     pub view: AnyView,
     /// Its kind and the width it takes, for laying out the strip before drawing.
     pub shape: QuickShape,
@@ -350,7 +351,7 @@ pub fn quick_strip(
             .flex_none()
             .child(item.view.clone());
         match sortable {
-            Some(sortable) => sortable.item(item.id, item.title, None, element, cx),
+            Some(sortable) => sortable.item(item.id, crate::t!(item.title_key), None, element, cx),
             None => element.into_any_element(),
         }
     };
@@ -408,7 +409,7 @@ pub fn quick_toggle(
         .size(px(tokens::QUICK_TOGGLE_WIDTH))
         .selected(active)
         .tab_stop(true)
-        .tooltip(format!("{} ({})", tooltip.into(), sortable::DRAG_HINT));
+        .tooltip(sortable::with_drag_hint(&tooltip.into()));
     if danger { button.danger() } else { button }
 }
 
@@ -442,6 +443,7 @@ pub fn tab_strip(
         .flex_none()
         .gap_1()
         .children(sections.iter().enumerate().map(|(index, section)| {
+            let title = crate::t!(section.title_key);
             let on_select = on_select.clone();
             let tab = Button::new(SharedString::from(format!("section-tab-{}", section.id)))
                 .icon(section.icon.clone())
@@ -450,13 +452,9 @@ pub fn tab_strip(
                 .size(px(tokens::TAB_BUTTON))
                 .tab_stop(true)
                 .selected(index == active)
-                .tooltip(format!(
-                    "{} (⌃⇥ next; {}, or ⌥⇧← / ⌥⇧→)",
-                    section.title,
-                    sortable::DRAG_HINT
-                ))
+                .tooltip(crate::t!("ui.tabs.tooltip", title = title))
                 .on_click(move |_, window, cx| on_select(index, window, cx));
-            sortable.item(section.id, section.title, None, tab, cx)
+            sortable.item(section.id, title, None, tab, cx)
         }))
 }
 

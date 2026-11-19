@@ -244,7 +244,7 @@ mod tests {
         assert_eq!(activity_ids(&notifier), [ACTIVITY]);
         let activity = &notifier.activities()[0];
         assert_eq!(
-            (activity.glyph, activity.text.as_deref()),
+            (activity.glyph, activity.text.clone()),
             (Glyph::Coffee, None),
             "icon only"
         );

@@ -26,20 +26,18 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use toolcrab_ui::sortable::Sortable;
 use toolcrab_ui::{
-    Lucide, QuickItem, QuickShape, Section, ShowSection, balance_icon, icon_button, tokens,
+    Lucide, QuickItem, QuickShape, Section, ShowSection, balance_icon, icon_button, t, tokens,
 };
 
-use crate::service::{AudioApp, MAX_BALANCE, MAX_VOLUME, balance_label};
+use crate::service::{AudioApp, MAX_BALANCE, MAX_VOLUME};
 use crate::{AudioHandle, SortMode};
 use logic::{
-    ANIMATION_FRAME, BALANCE_RESET_TOOLTIP, BALANCE_ROW_HEIGHT, BALANCE_TOOLTIP,
-    BUTTON_LINE_HEIGHT, EMPTY_TEXT, FINE_STEP, LEVEL_REFRESH, LEVEL_SHOWN, METER_BAR_GAP,
-    METER_BAR_WIDTH, METER_BARS, METER_BUTTONS_GAP, METER_HEIGHT, METER_WIDTH, MixerOrder,
-    NAME_WIDTH, NARROW_LINE_HEIGHT, NARROW_NAME_WIDTH, PERCENT_WIDTH, PERMISSION_TEXT,
-    RESET_TOOLTIP, RowLayout, SHOWN_WITHIN, SLIDER_TOOLTIP, STEP, bar_heights, bar_time,
-    is_boosted, is_listed, meter_bars, mixer_height, move_selection, mute_tooltip, on_screen,
-    percent_text, permission_refused, row_gap, row_height, row_key, row_layout, shows_reset, snap,
-    sort_tooltip, step,
+    ANIMATION_FRAME, BALANCE_ROW_HEIGHT, BUTTON_LINE_HEIGHT, FINE_STEP, LEVEL_REFRESH, LEVEL_SHOWN,
+    METER_BAR_GAP, METER_BAR_WIDTH, METER_BARS, METER_BUTTONS_GAP, METER_HEIGHT, METER_WIDTH,
+    MixerOrder, NAME_WIDTH, NARROW_LINE_HEIGHT, NARROW_NAME_WIDTH, PERCENT_WIDTH, RowLayout,
+    SHOWN_WITHIN, STEP, balance_label, bar_heights, bar_time, is_boosted, is_listed, meter_bars,
+    mixer_height, move_selection, mute_tooltip, on_screen, percent_text, permission_refused,
+    row_gap, row_height, row_key, row_layout, shows_reset, snap, sort_tooltip, step,
 };
 
 const CONTEXT: &str = "MixerSection";
@@ -306,7 +304,7 @@ pub fn section(
     let focus_view = view.clone();
     Section {
         id: "audio",
-        title: "Volume mixer",
+        title_key: toolcrab_ui::key!("audio.section.title"),
         // Not the speaker: that is the output-mute button in the quick strip above the tabs.
         icon: Lucide::SlidersHorizontal.into(),
         view: AnyView::from(view),
@@ -851,7 +849,7 @@ impl Render for MixerSection {
                 .justify_center()
                 .text_size(px(tokens::TEXT_BODY))
                 .text_color(cx.theme().muted_foreground)
-                .child(EMPTY_TEXT)
+                .child(t!("audio.mixer.empty"))
                 .into_any_element()
         } else {
             let model = self.model.clone();
@@ -934,7 +932,7 @@ impl MixerSection {
         let model = self.model.clone();
         let balance_model = self.model.clone();
         let balance = logic::balance_button(self.model.read(cx).output_balance).map(|active| {
-            icon_button("mixer-balance", balance_icon(), BALANCE_TOOLTIP)
+            icon_button("mixer-balance", balance_icon(), t!("audio.balance.tooltip"))
                 .flex_none()
                 .selected(active)
                 .on_click(move |_, _, cx| {
@@ -996,7 +994,7 @@ fn balance_row(
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme();
-    let side = |text: &'static str| div().flex_none().child(text);
+    let side = |text: String| div().flex_none().child(text);
     h_flex()
         .id(SharedString::from(format!("{id}-row")))
         .h(px(BALANCE_ROW_HEIGHT))
@@ -1005,9 +1003,9 @@ fn balance_row(
         .px_1()
         .text_size(px(tokens::TEXT_SMALL))
         .text_color(theme.muted_foreground)
-        .child(side("L"))
+        .child(side(t!("audio.balance.left_side")))
         .child(div().flex_1().min_w_0().child(Slider::new(slider)))
-        .child(side("R"))
+        .child(side(t!("audio.balance.right_side")))
         .child(
             div()
                 .w(px(BALANCE_LABEL_WIDTH))
@@ -1018,12 +1016,12 @@ fn balance_row(
         )
         .child(
             Button::new(SharedString::from(format!("{id}-reset")))
-                .label("Reset")
+                .label(t!("audio.balance.reset"))
                 .ghost()
                 .xsmall()
                 .flex_none()
                 .disabled(balance == 0)
-                .tooltip(BALANCE_RESET_TOOLTIP)
+                .tooltip(t!("audio.balance.reset_tooltip"))
                 .on_click(move |_, _, cx| on_reset(cx)),
         )
 }
@@ -1059,14 +1057,15 @@ fn output_picker(
     let icon = current.map_or(Lucide::Speaker, |device| {
         logic::transport_icon(device.transport)
     });
-    let name = current.map_or("No output".to_string(), |device| device.name.clone());
+    let name = current.map(|device| device.name.as_str());
+    let (tooltip, name) = (logic::output_tooltip(name), logic::output_name(name));
     let handle = model.read(cx).handle.clone();
     let button = Button::new(id)
         .icon(icon)
         .ghost()
         .small()
         .tab_stop(true)
-        .tooltip(format!("Output: {name} — click to switch"))
+        .tooltip(tooltip)
         .when(with_name, |this| this.label(name));
     button.dropdown_menu(move |menu, _, _| {
         let handle = handle.clone();
@@ -1096,7 +1095,7 @@ pub fn output_quick_item(model: Entity<AudioModel>, cx: &mut App) -> QuickItem {
     });
     QuickItem {
         id: OUTPUT_ID,
-        title: "Output device",
+        title_key: toolcrab_ui::key!("audio.quick.output.title"),
         view: view.into(),
         shape: QuickShape::TOGGLE,
     }
@@ -1143,16 +1142,18 @@ impl Render for OutputWidget {
         let icon = current.map_or(Lucide::Speaker, |device| {
             logic::transport_icon(device.transport)
         });
-        let name = current.map_or("No output".to_string(), |device| device.name.clone());
+        let name = current.map(|device| device.name.as_str());
+        let tooltip = logic::output_widget_tooltip(name);
+        let name = logic::output_name(name);
         let show_section = self.show_section.clone();
         h_flex().size_full().min_w_0().child(
             Button::new("widget-output-device")
                 .icon(icon)
-                .label(name.clone())
+                .label(name)
                 .ghost()
                 .small()
                 .tab_stop(true)
-                .tooltip(format!("Output: {name} — open the mixer to switch"))
+                .tooltip(tooltip)
                 .on_click(move |_, window, cx| {
                     show_section("audio", window, cx);
                 }),
@@ -1167,8 +1168,16 @@ pub const MIC_MUTE_ID: &str = "audio.mic_mute";
 /// mute. Each follows the model (and so outside changes, through the watcher).
 pub fn quick_items(model: Entity<AudioModel>, cx: &mut App) -> Vec<QuickItem> {
     [
-        (OUTPUT_MUTE_ID, "Mute all sound", QuickMute::Output),
-        (MIC_MUTE_ID, "Mute the microphone", QuickMute::Microphone),
+        (
+            OUTPUT_MUTE_ID,
+            toolcrab_ui::key!("audio.quick.output_mute.title"),
+            QuickMute::Output,
+        ),
+        (
+            MIC_MUTE_ID,
+            toolcrab_ui::key!("audio.quick.mic_mute.title"),
+            QuickMute::Microphone,
+        ),
     ]
     .into_iter()
     .map(|(id, title, kind)| {
@@ -1176,7 +1185,7 @@ pub fn quick_items(model: Entity<AudioModel>, cx: &mut App) -> Vec<QuickItem> {
         let view = cx.new(|cx| QuickMuteButton::new(model, kind, cx));
         QuickItem {
             id,
-            title,
+            title_key: title,
             view: view.into(),
             shape: QuickShape::TOGGLE,
         }
@@ -1296,13 +1305,13 @@ fn render_notice(cx: &App) -> impl IntoElement + use<> {
         .border_1()
         .border_color(theme.warning)
         .text_size(px(tokens::TEXT_SMALL))
-        .child(PERMISSION_TEXT)
+        .child(t!("audio.permission.text"))
         .child(
             Button::new("open-audio-privacy")
                 .icon(Lucide::ExternalLink)
-                .label("Open System Settings")
+                .label(t!("audio.permission.open"))
                 .xsmall()
-                .tooltip("Open Privacy & Security → Screen & System Audio Recording")
+                .tooltip(t!("audio.permission.open_tooltip"))
                 .on_click(|_, _, _| {
                     let url = toolcrab_platform::AUDIO_CAPTURE_SETTINGS_URL;
                     if let Err(error) = toolcrab_platform::open_url(url) {
@@ -1327,7 +1336,7 @@ impl MixerSection {
         let level = self.levels.get(&key).copied().unwrap_or(0.0);
         let boosted = is_boosted(app.volume);
         let controllable = app.controllable;
-        let reason = app.reason.clone().map(SharedString::from);
+        let reason = logic::reason_label(app).map(SharedString::from);
         let icon = app
             .bundle_id
             .as_ref()
@@ -1371,7 +1380,7 @@ impl MixerSection {
 
         let slider_tip = match reason.clone().filter(|_| !controllable) {
             Some(reason) => reason,
-            None => SharedString::from(SLIDER_TOOLTIP),
+            None => SharedString::from(t!("audio.row.slider")),
         };
         // The mark at 100 % sits under the slider, at the middle of a 0–200 track.
         let mark = div()
@@ -1415,7 +1424,7 @@ impl MixerSection {
             icon_button(
                 SharedString::from(format!("reset-{key}")),
                 Lucide::RotateCcw,
-                RESET_TOOLTIP,
+                t!("audio.row.reset"),
             )
             .on_click(move |_, _, cx| {
                 reset_entity.update(cx, |this, cx| this.reset(&reset_app, cx));

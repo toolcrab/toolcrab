@@ -589,7 +589,7 @@ mod tests {
             .iter()
             .map(|glance| match glance {
                 Glance::Notice(notice) => {
-                    (notice.text.as_str(), notice.glyph, notice.detail.clone())
+                    (notice.text.clone(), notice.glyph, notice.detail.clone())
                 }
                 other => panic!("{other:?}"),
             })
@@ -597,9 +597,13 @@ mod tests {
         assert_eq!(
             notices,
             [
-                ("Hi", Glyph::Clipboard, None),
-                ("Hi", Glyph::Clipboard, Some(Detail::Text("there".into()))),
-                ("Vol", Glyph::Speaker, Some(Detail::Meter(1.0))),
+                ("Hi".into(), Glyph::Clipboard, None),
+                (
+                    "Hi".into(),
+                    Glyph::Clipboard,
+                    Some(Detail::Text("there".into()))
+                ),
+                ("Vol".into(), Glyph::Speaker, Some(Detail::Meter(1.0))),
             ]
         );
     }

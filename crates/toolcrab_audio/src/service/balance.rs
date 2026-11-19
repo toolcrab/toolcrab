@@ -32,15 +32,6 @@ pub fn snap_balance(balance: i32) -> i32 {
     }
 }
 
-/// The balance as text: "Centre", "L 30", "R 100".
-pub fn balance_label(balance: i32) -> String {
-    match balance.clamp(-MAX_BALANCE, MAX_BALANCE) {
-        0 => "Centre".to_string(),
-        left if left < 0 => format!("L {}", -left),
-        right => format!("R {right}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,17 +98,5 @@ mod tests {
         assert_eq!(snap_balance(-100), -100);
         assert_eq!(snap_balance(250), 100);
         assert_eq!(snap_balance(-250), -100);
-    }
-
-    #[test]
-    fn labels_name_the_side() {
-        assert_eq!(balance_label(0), "Centre");
-        assert_eq!(balance_label(-30), "L 30");
-        assert_eq!(balance_label(30), "R 30");
-        assert_eq!(balance_label(1), "R 1");
-        assert_eq!(balance_label(-1), "L 1");
-        assert_eq!(balance_label(100), "R 100");
-        assert_eq!(balance_label(-100), "L 100");
-        assert_eq!(balance_label(500), "R 100");
     }
 }

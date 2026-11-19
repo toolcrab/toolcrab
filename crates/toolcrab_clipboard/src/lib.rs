@@ -587,9 +587,9 @@ mod tests {
             .iter()
             .map(|notice| {
                 assert_eq!(notice.kind, service::COPIED_NOTICE);
-                assert_eq!(notice.text, "Copied");
+                assert_eq!(service::english(&notice.text), "Copied");
                 match &notice.detail {
-                    Some(Detail::Text(text)) => text.clone(),
+                    Some(Detail::Text(text)) => service::english(text),
                     other => panic!("{other:?}"),
                 }
             })

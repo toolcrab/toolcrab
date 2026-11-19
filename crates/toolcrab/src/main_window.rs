@@ -460,7 +460,7 @@ impl MainWindow {
             .on_click(self.on_go(Request::Tools(Some(home::ID)), cx));
         let rows: Vec<SidebarMenuItem> = std::iter::once(home_row)
             .chain(self.tools.iter().map(|section| {
-                let row = SidebarMenuItem::new(section.title)
+                let row = SidebarMenuItem::new(toolcrab_ui::t!(section.title_key))
                     .icon(section.icon.clone())
                     .active(Some(section.id) == shown)
                     .on_click(self.on_go(Request::Tools(Some(section.id)), cx));
@@ -507,23 +507,24 @@ impl MainWindow {
 
     /// A tool's title (with a gear to its settings page when it has one) above its view.
     fn render_tool(&self, section: &Section, cx: &Context<Self>) -> AnyElement {
+        let title = toolcrab_ui::t!(section.title_key);
         let gear = page_for_feature(section.id).map(|page| {
             icon_button(
                 "main-window-tool-settings",
                 Lucide::Settings,
-                format!("{} settings", section.title),
+                format!("{title} settings"),
             )
             .on_click(self.on_go(Request::Settings(Some(page)), cx))
             .into_any_element()
         });
-        self.render_page(section.title, gear, section.view.clone(), cx)
+        self.render_page(title.into(), gear, section.view.clone(), cx)
     }
 
     /// `title` (and `action` at its right) above `view`, which gets the rest of the window and
     /// scrolls when it does not scroll itself.
     fn render_page(
         &self,
-        title: &'static str,
+        title: gpui::SharedString,
         action: Option<AnyElement>,
         view: gpui::AnyView,
         cx: &Context<Self>,
@@ -564,7 +565,7 @@ impl MainWindow {
             .home
             .get_or_insert_with(|| cx.new(HomeView::new))
             .clone();
-        self.render_page(home::TITLE, None, home.into(), cx)
+        self.render_page(home::TITLE.into(), None, home.into(), cx)
     }
 
     /// Instead of Home or a tool while the window is not in use: their views are not drawn,

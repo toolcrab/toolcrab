@@ -95,31 +95,6 @@ pub fn cpu_percent(before: CpuTicks, now: CpuTicks) -> f64 {
     clamp_percent(busy as f64 / total as f64 * 100.0)
 }
 
-/// `1.5 GB`, `512 MB`, `0 B`: binary units with the short names Activity Monitor uses, one
-/// decimal from GB on.
-pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    // A value that rounds up to 1024 moves to the next unit ("1024.0 MB" reads badly).
-    let decimals = if unit >= 3 { 1 } else { 0 };
-    let scale = 10f64.powi(decimals);
-    if (value * scale).round() / scale >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    let decimals = if unit >= 3 { 1 } else { 0 };
-    format!(
-        "{value:.decimals$} {}",
-        UNITS[unit],
-        decimals = decimals as usize
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,28 +139,6 @@ mod tests {
             cpu_percent(at(50, 200), at(10, 100)),
             0.0,
             "counters went back"
-        );
-    }
-
-    #[test]
-    fn bytes_at_the_unit_edges() {
-        assert_eq!(format_bytes(0), "0 B");
-        assert_eq!(format_bytes(1023), "1023 B");
-        assert_eq!(format_bytes(1024), "1 KB");
-        assert_eq!(
-            format_bytes(1024 * 1024 - 1),
-            "1 MB",
-            "rounds up into the next unit"
-        );
-        assert_eq!(format_bytes(512 * 1024 * 1024), "512 MB");
-        assert_eq!(format_bytes(GIB), "1.0 GB");
-        assert_eq!(format_bytes(GIB + GIB / 2), "1.5 GB");
-        assert_eq!(format_bytes(GIB * 1024 - 1), "1.0 TB");
-        assert_eq!(format_bytes(128 * GIB), "128.0 GB");
-        assert_eq!(
-            format_bytes(u64::MAX),
-            "16777216.0 TB",
-            "huge sizes stay in TB"
         );
     }
 

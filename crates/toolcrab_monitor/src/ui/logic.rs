@@ -1,11 +1,12 @@
-//! What the monitor shows: its rows, the model lines, the quick-strip texts, the CLI table and
-//! the sizes. Pure, no GPUI.
+//! What the monitor shows: the cards and the quick-strip texts (in the UI language), the model
+//! lines, the CLI rows and table (English) and the sizes. Pure, no GPUI.
 
-use toolcrab_ui::{QuickKind, QuickShape, tokens};
+use toolcrab_ui::{QuickKind, QuickShape, i18n, t, tokens};
 
 use crate::service::history::{HISTORY_CAPACITY, Metric};
 use crate::service::layout::{CardId, Row as LayoutRow};
-use crate::service::snapshot::{Pressure, Snapshot, clamp_percent, format_bytes, share};
+use crate::service::snapshot::{Pressure, Snapshot, clamp_percent, share};
+use toolcrab_ui::i18n::bytes as format_bytes;
 
 /// Longer model names are cut with an ellipsis.
 pub const MAX_NAME_CHARS: usize = 40;
@@ -28,8 +29,6 @@ pub const WIDGET_LINE: f32 = 14.0;
 pub const WIDGET_GRAPH: f32 =
     tokens::WIDGET_HEIGHT - 2.0 * tokens::WIDGET_PADDING - WIDGET_LINE - INNER_GAP;
 const _: () = assert!(WIDGET_GRAPH >= 10.0);
-/// Shown before the first snapshot arrives.
-pub const WAITING_TEXT: &str = "Reading the system load…";
 
 /// How a value is coloured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +48,8 @@ impl Tone {
     }
 }
 
-/// One load row: label, value text, the bar's fill (0–1; `None`: no value, no bar fill).
+/// One load row of the CLI table: label, value text, the bar's fill (0–1; `None`: no value, no
+/// bar fill).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub label: &'static str,
@@ -66,7 +66,7 @@ fn fill(percent: f64) -> f32 {
     (clamp_percent(percent) / 100.0) as f32
 }
 
-/// GPU, CPU, memory and (when there is swap) swap.
+/// GPU, CPU, memory and (when there is swap) swap, in English.
 pub fn rows(snapshot: &Snapshot) -> Vec<Row> {
     let mut rows = vec![
         Row {
@@ -142,11 +142,16 @@ fn shorten(name: &str) -> String {
     format!("{kept}…")
 }
 
+/// A share for the UI, clamped to 0–100.
+fn percent_label(percent: f64) -> String {
+    i18n::percent(clamp_percent(percent))
+}
+
 /// `GPU 37%`, or `GPU —` without a value.
 pub fn gpu_indicator(snapshot: Option<&Snapshot>) -> String {
     match snapshot.and_then(|snapshot| snapshot.gpu_percent) {
-        Some(percent) => format!("GPU {}", percent_text(percent)),
-        None => "GPU —".into(),
+        Some(percent) => t!("monitor.quick.gpu.text", value = percent_label(percent)),
+        None => t!("monitor.quick.gpu.none"),
     }
 }
 
@@ -154,10 +159,13 @@ pub fn gpu_indicator(snapshot: Option<&Snapshot>) -> String {
 pub fn memory_indicator(snapshot: Option<&Snapshot>) -> (String, Tone) {
     match snapshot {
         Some(snapshot) => (
-            format!("RAM {}", percent_text(snapshot.memory_percent())),
+            t!(
+                "monitor.quick.memory.text",
+                value = percent_label(snapshot.memory_percent())
+            ),
             Tone::of(snapshot.pressure),
         ),
-        None => ("RAM —".into(), Tone::Normal),
+        None => (t!("monitor.quick.memory.none"), Tone::Normal),
     }
 }
 
@@ -208,7 +216,8 @@ pub fn graph_bars(values: &[f64], width: f32, height: f32) -> Vec<(f32, f32, f32
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     pub id: CardId,
-    pub title: &'static str,
+    /// The title's key, looked up when drawn.
+    pub title_key: &'static str,
     pub value: String,
     pub value_tone: Tone,
     pub metric: Metric,
@@ -220,45 +229,57 @@ pub struct Card {
     pub models: Vec<ModelLine>,
 }
 
+/// The key of card `id`'s title.
+pub fn card_title_key(id: CardId) -> &'static str {
+    match id {
+        CardId::Gpu => toolcrab_ui::key!("monitor.card.gpu"),
+        CardId::Cpu => toolcrab_ui::key!("monitor.card.cpu"),
+        CardId::Memory => toolcrab_ui::key!("monitor.card.memory"),
+    }
+}
+
 pub fn card(id: CardId, snapshot: &Snapshot, show_models: bool) -> Card {
-    let mut lines = rows(snapshot).into_iter();
-    let (Some(gpu), Some(cpu), Some(memory)) = (lines.next(), lines.next(), lines.next()) else {
-        unreachable!("rows always has GPU, CPU and memory");
-    };
+    let title_key = card_title_key(id);
     match id {
         CardId::Gpu => Card {
             id,
-            title: "GPU",
-            value: gpu.value,
+            title_key,
+            value: snapshot
+                .gpu_percent
+                .map_or_else(|| t!("monitor.card.no_value"), percent_label),
             value_tone: Tone::Normal,
             metric: Metric::Gpu,
-            bar: gpu.fill.unwrap_or(0.0),
+            bar: snapshot.gpu_percent.map_or(0.0, fill),
             swap: None,
             models: model_lines(snapshot, show_models),
         },
         CardId::Cpu => Card {
             id,
-            title: "CPU",
-            value: cpu.value,
+            title_key,
+            value: percent_label(snapshot.cpu_percent),
             value_tone: Tone::Normal,
             metric: Metric::Cpu,
-            bar: cpu.fill.unwrap_or(0.0),
+            bar: fill(snapshot.cpu_percent),
             swap: None,
             models: Vec::new(),
         },
         CardId::Memory => Card {
             id,
-            title: "Memory",
-            value: memory.value,
-            value_tone: memory.tone,
+            title_key,
+            value: t!(
+                "monitor.card.memory_value",
+                used = format_bytes(snapshot.memory_used),
+                total = format_bytes(snapshot.memory_total)
+            ),
+            value_tone: Tone::of(snapshot.pressure),
             metric: Metric::Memory,
-            bar: memory.fill.unwrap_or(0.0),
+            bar: fill(snapshot.memory_percent()),
             swap: (snapshot.swap_total > 0).then(|| {
                 (
-                    format!(
-                        "Swap {} of {}",
-                        format_bytes(snapshot.swap_used),
-                        format_bytes(snapshot.swap_total)
+                    t!(
+                        "monitor.card.swap",
+                        used = format_bytes(snapshot.swap_used),
+                        total = format_bytes(snapshot.swap_total)
                     ),
                     fill(share(snapshot.swap_used, snapshot.swap_total)),
                 )
@@ -483,8 +504,8 @@ mod tests {
     fn cards_carry_their_value_bar_swap_and_models() {
         let gpu = card(CardId::Gpu, &snapshot(), true);
         assert_eq!(
-            (gpu.title, gpu.value.as_str(), gpu.bar),
-            ("GPU", "38%", 0.375)
+            (t!(gpu.title_key), gpu.value.as_str(), gpu.bar),
+            ("GPU".to_string(), "38%", 0.375)
         );
         assert_eq!(gpu.models.len(), 1, "models live in the GPU card");
         assert!(
@@ -498,12 +519,16 @@ mod tests {
             gpu_percent: None,
             ..snapshot()
         };
+        let blank = card(CardId::Gpu, &no_gpu, true);
         assert_eq!(
-            card(CardId::Gpu, &no_gpu, true).bar,
-            0.0,
-            "no value: an empty bar"
+            (blank.value.as_str(), blank.bar),
+            ("—", 0.0),
+            "no value: a dash and an empty bar"
         );
+        assert_eq!(t!(cpu.title_key), "CPU");
         let memory = card(CardId::Memory, &snapshot(), true);
+        assert_eq!(t!(memory.title_key), "Memory");
+        assert_eq!(memory.value, "61.0 GB of 128.0 GB");
         assert_eq!(memory.bar, 61.0 / 128.0);
         assert_eq!(memory.swap, None, "no swap: no swap line");
         assert!(memory.models.is_empty());
@@ -515,6 +540,16 @@ mod tests {
         };
         let memory = card(CardId::Memory, &swapping, true);
         assert_eq!(memory.swap, Some(("Swap 1.0 GB of 4.0 GB".into(), 0.25)));
+        let over = Snapshot {
+            cpu_percent: 140.0,
+            ..snapshot()
+        };
+        assert_eq!(
+            card(CardId::Cpu, &over, true).value,
+            "100%",
+            "clamped like the CLI row"
+        );
+        assert_eq!(rows(&over)[1].value, "100%");
         assert_eq!(memory.value_tone, Tone::Danger);
     }
 

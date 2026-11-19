@@ -1,7 +1,11 @@
 //! The UI texts in the user's language. One YAML file per language in this crate's `locales/`
 //! (`en.yml` is the source and the fallback), compiled in by `rust-i18n`, which also holds the
 //! current locale that gpui-component's own texts follow. Look a text up with [`t!`](crate::t)
-//! and a count with [`tn!`](crate::tn); both read the current locale.
+//! and a count with [`tn!`](crate::tn); both read the current locale. A key kept as data (a
+//! section's title) is written [`key!`](crate::key) and looked up when drawn. Sizes, shares,
+//! clock times, short minutes, relative times and bare counts in the UI go through [`bytes`],
+//! [`percent`], [`clock`], [`minutes`], [`ago`], [`count`] and [`pixels`], so each kind is
+//! formatted in one place.
 //!
 //! Tests must not change the current locale (it is one global for every test thread): they
 //! assert through English, the locale until something sets another one, or name a locale with
@@ -257,6 +261,103 @@ pub fn messages(locale: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// A size in bytes: `1.5 GB`, `512 MB`, `0 B`; binary units with the short names Activity
+/// Monitor uses, one decimal from GB on.
+pub fn bytes(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < 4 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    // A value that rounds up to 1024 moves to the next unit ("1024.0 MB" reads badly).
+    let decimals = |unit: usize| if unit >= 3 { 1 } else { 0 };
+    let scale = 10f64.powi(decimals(unit));
+    if (value * scale).round() / scale >= 1024.0 && unit < 4 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let value = format!("{value:.decimals$}", decimals = decimals(unit) as usize);
+    match unit {
+        0 => crate::t!("format.bytes.b", value = value),
+        1 => crate::t!("format.bytes.kb", value = value),
+        2 => crate::t!("format.bytes.mb", value = value),
+        3 => crate::t!("format.bytes.gb", value = value),
+        _ => crate::t!("format.bytes.tb", value = value),
+    }
+}
+
+/// A share in percent, rounded to a whole number: `42%`.
+pub fn percent(value: f64) -> String {
+    crate::t!("format.percent", value = format!("{value:.0}"))
+}
+
+/// A share in percent with one decimal below 10 (`0.4%`, `9.9%`), whole from there (`312%`).
+pub fn percent_fine(value: f64) -> String {
+    let value = if value < 9.95 {
+        format!("{value:.1}")
+    } else {
+        format!("{value:.0}")
+    };
+    crate::t!("format.percent", value = value)
+}
+
+/// A ratio to one with two decimals: `4.48:1`.
+pub fn ratio(value: f64) -> String {
+    crate::t!("format.ratio", value = format!("{value:.2}"))
+}
+
+/// A time on a clock face: `0:59`, `12:05`, `1:02:03`, rounded up to the whole second so a
+/// running countdown never shows 0:00.
+pub fn clock(time: std::time::Duration) -> String {
+    let seconds = time.as_secs() + u64::from(time.subsec_nanos() > 0);
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// A compact age from `seconds`: `now` under a minute, then `N m`, `N h`, `N d`.
+pub fn age(seconds: u64) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    match seconds {
+        0..MINUTE => crate::t!("format.age.now"),
+        MINUTE..HOUR => crate::tn!("format.age.minutes", seconds / MINUTE),
+        HOUR..DAY => crate::tn!("format.age.hours", seconds / HOUR),
+        _ => crate::tn!("format.age.days", seconds / DAY),
+    }
+}
+
+/// A whole number of minutes in short: `5m`.
+pub fn minutes(count: u64) -> String {
+    crate::t!("format.minutes", count = count)
+}
+
+/// How long ago, from `seconds`: "just now" under a minute, then whole minutes, hours and
+/// days.
+pub fn ago(seconds: u64) -> String {
+    match seconds {
+        0..60 => crate::t!("format.ago.just_now"),
+        60..3600 => crate::tn!("format.ago.minutes", seconds / 60),
+        3600..86_400 => crate::tn!("format.ago.hours", seconds / 3600),
+        _ => crate::tn!("format.ago.days", seconds / 86_400),
+    }
+}
+
+/// A bare count (a badge, a number beside a label).
+pub fn count(count: u64) -> String {
+    count.to_string()
+}
+
+/// An image size in pixels: `800 × 600`.
+pub fn pixels(width: u32, height: u32) -> String {
+    crate::t!("format.pixels", width = width, height = height)
+}
+
 /// What is wrong with a translation, found by [`check`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
@@ -363,6 +464,15 @@ macro_rules! t {
             $key,
             &[$((stringify!($name), &$value as &dyn ::std::fmt::Display)),*],
         )
+    };
+}
+
+/// A key kept as data, looked up later with `t!` (`title_key: toolcrab_ui::key!("timer.section.title")`);
+/// it is the key itself, written this way so the key check sees it.
+#[macro_export]
+macro_rules! key {
+    ($key:literal) => {
+        $key
     };
 }
 
@@ -599,6 +709,82 @@ mod tests {
     }
 
     #[test]
+    fn sizes_move_to_the_next_unit_at_1024_and_show_a_decimal_from_gb_on() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        for (value, want) in [
+            (0, "0 B"),
+            (1023, "1023 B"),
+            (1024, "1 KB"),
+            (1024 * 1024 - 1, "1 MB"),
+            (512 * 1024 * 1024, "512 MB"),
+            (GIB, "1.0 GB"),
+            (GIB + GIB / 2, "1.5 GB"),
+            (GIB * 1024 - 1, "1.0 TB"),
+            (128 * GIB, "128.0 GB"),
+            (u64::MAX, "16777216.0 TB"),
+        ] {
+            assert_eq!(bytes(value), want, "{value}");
+        }
+    }
+
+    #[test]
+    fn shares_clocks_ages_counts_and_pixels_read_as_english() {
+        assert_eq!(percent(0.0), "0%");
+        assert_eq!(percent(42.4), "42%");
+        assert_eq!(percent(99.5), "100%", "rounded");
+        assert_eq!(percent(200.0), "200%");
+        let clock_of = |ms: u64| clock(std::time::Duration::from_millis(ms));
+        assert_eq!(clock_of(0), "0:00");
+        assert_eq!(clock_of(1), "0:01", "never 0:00 while time is left");
+        assert_eq!(clock_of(59_000), "0:59");
+        assert_eq!(clock_of(59_001), "1:00");
+        assert_eq!(clock_of(3_599_000), "59:59");
+        assert_eq!(clock_of(3_600_000), "1:00:00");
+        assert_eq!(clock_of(3_723_000), "1:02:03");
+        for (seconds, want) in [
+            (0, "just now"),
+            (59, "just now"),
+            (60, "1 min ago"),
+            (119, "1 min ago"),
+            (3599, "59 min ago"),
+            (3600, "1 h ago"),
+            (7200, "2 h ago"),
+            (86_399, "23 h ago"),
+            (86_400, "1 d ago"),
+            (400 * 86_400, "400 d ago"),
+        ] {
+            assert_eq!(ago(seconds), want, "{seconds}");
+        }
+        assert_eq!(percent_fine(0.0), "0.0%");
+        assert_eq!(percent_fine(0.44), "0.4%");
+        assert_eq!(percent_fine(9.94), "9.9%");
+        assert_eq!(percent_fine(9.95), "10%", "the boundary");
+        assert_eq!(percent_fine(312.4), "312%");
+        assert_eq!(ratio(21.0), "21.00:1");
+        assert_eq!(ratio(4.4799), "4.48:1");
+        assert_eq!(ratio(1.0), "1.00:1");
+        for (seconds, want) in [
+            (0, "now"),
+            (59, "now"),
+            (60, "1 m"),
+            (3599, "59 m"),
+            (3600, "1 h"),
+            (86_399, "23 h"),
+            (86_400, "1 d"),
+            (6 * 86_400 + 86_399, "6 d"),
+            (400 * 86_400, "400 d"),
+        ] {
+            assert_eq!(age(seconds), want, "{seconds}");
+        }
+        assert_eq!(minutes(5), "5m");
+        assert_eq!(minutes(1440), "1440m");
+        assert_eq!(count(0), "0");
+        assert_eq!(count(1234), "1234");
+        assert_eq!(pixels(800, 600), "800 × 600");
+        assert_eq!(pixels(0, 0), "0 × 0");
+    }
+
+    #[test]
     fn plurals_pick_the_form_by_count_and_fall_back_to_english_rules() {
         let key = "timer.quick.with_others";
         let tooltip: [(&str, &dyn Display); 1] = [("tooltip", &"1:00 left")];
@@ -642,10 +828,7 @@ mod tests {
             crate::t!("timer.quick.left_named", label = label, remaining = "0:30",),
             "“tea”, 0:30 left"
         );
-        assert_eq!(
-            crate::tn!("timer.row.done_minutes_ago", 3),
-            "Done 3 min ago"
-        );
+        assert_eq!(crate::tn!("format.ago.minutes", 3), "3 min ago");
         assert_eq!(
             crate::tn!("timer.quick.with_others", 1, tooltip = "x"),
             "x; 1 other timer running"
@@ -786,12 +969,11 @@ mod tests {
         assert_eq!(names("%{}"), [""]);
     }
 
-    /// Every key the code looks up exists in English, and every English key is looked up.
+    /// Every key the code (not its tests) looks up exists in English, and every English key is
+    /// looked up.
     #[test]
     fn the_code_and_the_english_file_name_the_same_keys() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        // This file looks up made-up keys in its tests.
-        let this_file = root.join("src").join("i18n.rs");
         let mut used = BTreeSet::new();
         let mut dirs = vec![root.parent().unwrap().to_path_buf()];
         while let Some(dir) = dirs.pop() {
@@ -799,8 +981,11 @@ mod tests {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
                     dirs.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs") && path != this_file {
-                    used.extend(keys_in(&std::fs::read_to_string(&path).unwrap()));
+                } else if path.extension().is_some_and(|ext| ext == "rs")
+                    && path.file_name() != Some("tests.rs".as_ref())
+                {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    used.extend(keys_in(without_tests(&source)));
                 }
             }
         }
@@ -818,7 +1003,12 @@ mod tests {
             })
             .collect();
         let missing: Vec<_> = used.difference(&defined).collect();
-        let unused: Vec<_> = defined.difference(&used).collect();
+        // Looked up by a key made from an id; the app's tests check those.
+        let made_from_ids = ["features."];
+        let unused: Vec<_> = defined
+            .difference(&used)
+            .filter(|key| !made_from_ids.iter().any(|prefix| key.starts_with(prefix)))
+            .collect();
         assert!(
             missing.is_empty(),
             "looked up but not in en.yml: {missing:?}"
@@ -829,10 +1019,18 @@ mod tests {
         );
     }
 
-    /// The literal keys of the `t!` and `tn!` calls in `source`.
+    /// `source` up to its test module; tests may use made-up keys.
+    fn without_tests(source: &str) -> &str {
+        source
+            .find("#[cfg(test)]\nmod tests {")
+            .map_or(source, |end| &source[..end])
+    }
+
+    /// The literal keys of the `t!`, `tn!`, `key!`, `Label::key` and `Label::plural` calls in
+    /// `source`.
     fn keys_in(source: &str) -> Vec<String> {
         let mut keys = Vec::new();
-        for marker in ["t!(", "tn!("] {
+        for marker in ["t!(", "tn!(", "key!(", "Label::key(", "Label::plural("] {
             for (at, _) in source.match_indices(marker) {
                 let before = source[..at].chars().next_back();
                 if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
@@ -850,12 +1048,23 @@ mod tests {
     }
 
     #[test]
+    fn the_test_module_is_left_out_of_the_scan() {
+        let source = "t!(\"a\")\n#[cfg(test)]\nmod tests {\n t!(\"made.up\") }";
+        assert_eq!(keys_in(without_tests(source)), ["a"]);
+        assert_eq!(without_tests("t!(\"a\")"), "t!(\"a\")", "no test module");
+    }
+
+    #[test]
     fn keys_are_found_only_in_t_and_tn_calls() {
         let source = r#"t!("a.b") tn!("c.d", 2) format!("x") print!("y") crate::t!("e.f")
             t!(
                 "g.h",
                 x = 1
-            ) t!(key) tn!(name, 2)"#;
-        assert_eq!(keys_in(source), ["a.b", "e.f", "g.h", "c.d"]);
+            ) t!(key) tn!(name, 2) title_key: toolcrab_ui::key!("i.j") Label::plural("k.l", 2)
+            monkey!("no") Label::key("m.n")"#;
+        assert_eq!(
+            keys_in(source),
+            ["a.b", "e.f", "g.h", "c.d", "i.j", "m.n", "k.l"]
+        );
     }
 }

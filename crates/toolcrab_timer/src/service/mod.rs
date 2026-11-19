@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
-use toolcrab_core::notice::{Activity, Glyph, Notice, Notifier, Priority};
+use toolcrab_core::notice::{Activity, Glyph, Label, Notice, Notifier, Priority};
 
 use store::Store;
 use timers::{Timer, Timers};
@@ -143,7 +143,7 @@ impl Shared {
                 notifier.set_activity(Activity {
                     id: ACTIVITY,
                     glyph: Glyph::Timer,
-                    text: Some(text),
+                    text: Some(text.into()),
                     priority: Priority::High,
                 });
                 true
@@ -205,7 +205,8 @@ impl Shared {
                 .collect()
         };
         for timer in &ended {
-            let mut notice = Notice::new(DONE_NOTICE, Glyph::Timer, "Timer done");
+            let mut notice =
+                Notice::new(DONE_NOTICE, Glyph::Timer, Label::key("timer.notice.done"));
             if let Some(label) = &timer.label {
                 notice = notice.detail(label.clone());
             }
@@ -410,8 +411,8 @@ pub(crate) mod tests {
         let notices = rig.notices.lock().unwrap();
         assert_eq!(notices.len(), 1);
         assert_eq!(
-            (notices[0].text.as_str(), notices[0].priority),
-            ("Timer done", Priority::High)
+            (notices[0].text.clone(), notices[0].priority),
+            (Label::key("timer.notice.done"), Priority::High)
         );
         assert_eq!(
             notices[0].detail,
@@ -472,8 +473,8 @@ pub(crate) mod tests {
         assert!(rig.shared.show_activity());
         let activity = &notifier.activities()[0];
         assert_eq!(
-            (activity.id, activity.text.as_deref()),
-            (ACTIVITY, Some("1:30"))
+            (activity.id, activity.text.clone()),
+            (ACTIVITY, Some("1:30".into()))
         );
         assert_eq!(activity.priority, Priority::High, "it wins over keep awake");
         rig.shared

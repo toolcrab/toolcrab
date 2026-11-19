@@ -19,7 +19,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
-use toolcrab_ui::{Lucide, Section, icon_button, tokens};
+use toolcrab_ui::{Lucide, Section, icon_button, t, tokens};
 
 use crate::ProcessesHandle;
 use crate::service::list::{Filter, Port, Row, Sort, bundle_of, filter_ports, rows, top};
@@ -121,7 +121,7 @@ pub fn section(
     let focus_view = view.clone();
     Section {
         id: crate::ID,
-        title: "Processes",
+        title_key: toolcrab_ui::key!("processes.section.title"),
         icon: Lucide::Cpu.into(),
         view: AnyView::from(view),
         height: Rc::new(move |cx| height_view.read(cx).model.read(cx).wanted_height()),
@@ -138,6 +138,9 @@ pub struct ProcessesSection {
     on_choice: OnChoice,
     ports_input: Entity<InputState>,
     processes_input: Entity<InputState>,
+    /// The inputs' placeholders as last set (ports, processes); set again when the language
+    /// changes.
+    placeholders: (String, String),
     /// The rows drawn last; `true` marks a row whose process is gone (kept while held).
     shown_ports: Vec<(Port, bool)>,
     shown_rows: Vec<(Row, bool)>,
@@ -156,9 +159,11 @@ impl ProcessesSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let ports_input = cx.new(|cx| InputState::new(window, cx).placeholder(PORT_PLACEHOLDER));
+        let placeholders = (placeholder(View::Ports), placeholder(View::Processes));
+        let ports_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholders.0.clone()));
         let processes_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(PROCESS_PLACEHOLDER));
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholders.1.clone()));
         // A new filter shows its rows at once, held or not.
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -180,6 +185,7 @@ impl ProcessesSection {
             on_choice,
             ports_input,
             processes_input,
+            placeholders,
             shown_ports: Vec::new(),
             shown_rows: Vec::new(),
             flows: Vec::new(),
@@ -248,7 +254,7 @@ impl ProcessesSection {
         let cancel = {
             let entity = entity.clone();
             Button::new(id("cancel"))
-                .label("Cancel")
+                .label(t!("processes.stop.cancel"))
                 .ghost()
                 .xsmall()
                 .tab_stop(true)
@@ -270,7 +276,11 @@ impl ProcessesSection {
             Phase::Confirm { force } => {
                 let force = *force;
                 let confirm = Button::new(id("confirm"))
-                    .label(if force { "Force stop" } else { "Stop" })
+                    .label(if force {
+                        t!("processes.stop.force")
+                    } else {
+                        t!("processes.stop.stop")
+                    })
                     .danger()
                     .xsmall()
                     .tab_stop(true)
@@ -284,20 +294,23 @@ impl ProcessesSection {
                             )
                         })
                     });
-                row.child(text(flow.question(), theme.foreground))
-                    .child(confirm)
-                    .child(cancel)
-                    .into_any_element()
+                row.child(text(
+                    stop_question(&flow.name, pid, force),
+                    theme.foreground,
+                ))
+                .child(confirm)
+                .child(cancel)
+                .into_any_element()
             }
             Phase::Waiting { .. } => row
                 .child(text(
-                    format!("Stopping {}…", flow.name),
+                    t!("processes.stop.stopping", name = flow.name),
                     theme.muted_foreground,
                 ))
                 .into_any_element(),
             Phase::StillRunning => {
                 let force = Button::new(id("force"))
-                    .label("Force stop")
+                    .label(t!("processes.stop.force"))
                     .danger()
                     .xsmall()
                     .tab_stop(true)
@@ -307,7 +320,7 @@ impl ProcessesSection {
                         })
                     });
                 row.child(text(
-                    format!("{} is still running.", flow.name),
+                    t!("processes.stop.still_running", name = flow.name),
                     theme.warning,
                 ))
                 .child(force)
@@ -315,11 +328,14 @@ impl ProcessesSection {
                 .into_any_element()
             }
             Phase::Stopped { .. } => row
-                .child(text(format!("{} stopped", flow.name), theme.success))
+                .child(text(
+                    t!("processes.stop.stopped", name = flow.name),
+                    theme.success,
+                ))
                 .into_any_element(),
-            Phase::Failed(error) => row
-                .child(text(error.clone(), theme.danger))
-                .child(cancel.label("OK"))
+            Phase::Failed(reason) => row
+                .child(text(reason_label(reason), theme.danger))
+                .child(cancel.label(t!("processes.stop.ok")))
                 .into_any_element(),
         }
     }
@@ -350,17 +366,20 @@ impl ProcessesSection {
         let entity = cx.entity();
         let stop: AnyElement = match (gone, refusal) {
             (true, _) => div().into_any_element(),
-            (false, Some(reason)) => div()
-                .id(SharedString::from(format!("processes-locked-{key}")))
-                .text_size(px(tokens::TEXT_SMALL))
-                .text_color(theme.muted_foreground)
-                .child("—")
-                .tooltip(move |window, cx| Tooltip::new(reason.to_string()).build(window, cx))
-                .into_any_element(),
+            (false, Some(reason)) => {
+                let reason = reason_label(&reason);
+                div()
+                    .id(SharedString::from(format!("processes-locked-{key}")))
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(theme.muted_foreground)
+                    .child("—")
+                    .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                    .into_any_element()
+            }
             (false, None) => icon_button(
                 SharedString::from(format!("processes-stop-{key}")),
                 Lucide::CircleStop,
-                format!("Stop {name} (pid {pid})"),
+                t!("processes.stop.tooltip", name = name, pid = pid),
             )
             .tab_stop(true)
             .on_click(move |_, _, cx| {
@@ -416,7 +435,17 @@ impl ProcessesSection {
 }
 
 impl Render for ProcessesSection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let placeholders = (placeholder(View::Ports), placeholder(View::Processes));
+        if placeholders != self.placeholders {
+            self.placeholders = placeholders.clone();
+            self.ports_input.update(cx, |input, cx| {
+                input.set_placeholder(placeholders.0, window, cx)
+            });
+            self.processes_input.update(cx, |input, cx| {
+                input.set_placeholder(placeholders.1, window, cx)
+            });
+        }
         let handle = self.model.read(cx).handle.clone();
         // Drawn means watched: keep the sampler going.
         handle.shared().keep_sampling();
@@ -431,13 +460,13 @@ impl Render for ProcessesSection {
             (model.view, model.sort)
         };
         let entity = cx.entity();
-        let switch_button = |label: &'static str, target: View| {
+        let switch_button = |target: View| {
             let entity = entity.clone();
             Button::new(SharedString::from(format!(
                 "processes-view-{}",
                 target.name()
             )))
-            .label(label)
+            .label(view_label(target))
             .xsmall()
             .ghost()
             .selected(view == target)
@@ -451,18 +480,12 @@ impl Render for ProcessesSection {
                 Sort::Memory => Sort::Cpu,
             };
             Button::new("processes-sort")
-                .label(match sort {
-                    Sort::Cpu => "By CPU",
-                    Sort::Memory => "By memory",
-                })
+                .label(sort_label(sort))
                 .icon(Lucide::ArrowDownWideNarrow)
                 .xsmall()
                 .ghost()
                 .tab_stop(true)
-                .tooltip(match next {
-                    Sort::Cpu => "Sort by CPU",
-                    Sort::Memory => "Sort by memory",
-                })
+                .tooltip(sort_tooltip(next))
                 .on_click(move |_, _, cx| {
                     entity.update(cx, |this, cx| this.choose(View::Processes, next, cx))
                 })
@@ -471,8 +494,8 @@ impl Render for ProcessesSection {
             .h(px(SWITCH_HEIGHT))
             .gap_1()
             .items_center()
-            .child(switch_button("Ports", View::Ports))
-            .child(switch_button("Processes", View::Processes))
+            .child(switch_button(View::Ports))
+            .child(switch_button(View::Processes))
             .child(div().flex_1())
             .children(sort_button);
         let input = Input::new(&self.input(cx)).small();
@@ -488,7 +511,7 @@ impl Render for ProcessesSection {
                     div()
                         .text_size(px(tokens::TEXT_SMALL))
                         .text_color(muted)
-                        .child(WAITING_TEXT),
+                        .child(t!("processes.section.waiting")),
                 )
                 .into_any_element();
         };
@@ -541,14 +564,7 @@ impl Render for ProcessesSection {
                     .iter()
                     .map(|(row, gone)| {
                         let icon = self.model.update(cx, |model, cx| model.icon(row, cx));
-                        let tooltip = format!(
-                            "pid {}{}",
-                            row.pid,
-                            row.path
-                                .as_ref()
-                                .map(|path| format!("\n{path}"))
-                                .unwrap_or_default()
-                        );
+                        let tooltip = process_tooltip(row);
                         self.render_row(
                             format!("{}-{}", row.pid, row.started_us),
                             (row.pid, row.started_us, row.name.clone()),
@@ -556,8 +572,11 @@ impl Render for ProcessesSection {
                             tooltip,
                             Some(format!(
                                 "{}  {}",
-                                cpu_text(row.cpu_percent),
-                                toolcrab_monitor::service::snapshot::format_bytes(row.resident)
+                                row.cpu_percent.map_or_else(
+                                    || "—".to_string(),
+                                    toolcrab_ui::i18n::percent_fine
+                                ),
+                                toolcrab_ui::i18n::bytes(row.resident)
                             )),
                             icon,
                             *gone,
@@ -575,10 +594,7 @@ impl Render for ProcessesSection {
                 .justify_center()
                 .text_size(px(tokens::TEXT_SMALL))
                 .text_color(muted)
-                .child(match view {
-                    View::Ports => EMPTY_PORTS,
-                    View::Processes => EMPTY_PROCESSES,
-                })
+                .child(empty_text(view))
         });
         let list = div()
             .id("processes-list")

@@ -20,8 +20,10 @@ use crate::{Lucide, tokens};
 
 /// The grip icon's size.
 pub const GRIP_SIZE: f32 = 12.0;
-/// What a tooltip adds for a draggable item.
-pub const DRAG_HINT: &str = "drag to reorder";
+/// The tooltip of a draggable item: `tooltip` and how to reorder it.
+pub fn with_drag_hint(tooltip: &str) -> String {
+    crate::t!("ui.sortable.with_drag_hint", tooltip = tooltip)
+}
 
 /// Which side of the target the dragged item goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

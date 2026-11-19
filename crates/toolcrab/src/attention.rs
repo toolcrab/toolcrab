@@ -260,7 +260,7 @@ pub fn button(
 pub fn quick_item(cx: &mut App) -> QuickItem {
     QuickItem {
         id: QUICK_ID,
-        title: "Needs attention",
+        title_key: toolcrab_ui::key!("attention.quick.title"),
         view: cx.new(|_| QuickButton).into(),
         shape: quick_shape(),
     }

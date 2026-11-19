@@ -33,7 +33,7 @@ use serde_json::json;
 use toolcrab_core::Command;
 
 use toolcrab_ui::{
-    CloseSection, Lucide, Presentation, QuickItem, QuickShape, Section, icon_button, tokens,
+    CloseSection, Lucide, Presentation, QuickItem, QuickShape, Section, icon_button, t, tokens,
 };
 
 use crate::ClipboardHandle;
@@ -46,9 +46,8 @@ use paste::{
 };
 use row::{Row, RowContent};
 use secret_logic::{
-    ContentLook, DELETE_LIKELY_TOOLTIP, EntryActions, HIDE_TOOLTIP, HeldBar, KEEP_TOOLTIP,
-    LIKELY_LABEL, PRIVACY_OFF_TOOLTIP, PRIVACY_ON_TOOLTIP, REVEAL_TOOLTIP, content_look,
-    deletes_in, entry_actions, held_bar, hover_change, passwords_rule_label,
+    ContentLook, EntryActions, HeldBar, content_look, deletes_in, entry_actions, held_bar,
+    hover_change, passwords_rule_label,
 };
 use selection::Selection;
 
@@ -508,10 +507,12 @@ fn likely_buttons(
     let keep_model = model.clone();
     let kept = entry.clone();
     buttons.push(
-        icon_button(id("keep"), IconName::Check, KEEP_TOOLTIP).on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            keep_model.update(cx, |model, _| model.keep(&kept));
-        }),
+        icon_button(id("keep"), IconName::Check, t!("clipboard.password.keep")).on_click(
+            move |_, _, cx| {
+                cx.stop_propagation();
+                keep_model.update(cx, |model, _| model.keep(&kept));
+            },
+        ),
     );
     let rule = |rule, shown, what| rule_button(model, entry, rule, shown, id(what), cx);
     buttons.extend(rule(
@@ -528,7 +529,7 @@ fn likely_buttons(
             .primary()
             .xsmall()
             .size(px(tokens::ICON_BUTTON))
-            .tooltip(DELETE_LIKELY_TOOLTIP)
+            .tooltip(t!("clipboard.password.delete"))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 dispatch(command(crate::DELETE, &delete_id), cx);
@@ -544,9 +545,9 @@ fn reveal_button(
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
     let (icon, tooltip) = if revealed {
-        (IconName::EyeOff, HIDE_TOOLTIP)
+        (IconName::EyeOff, t!("clipboard.password.hide"))
     } else {
-        (IconName::Eye, REVEAL_TOOLTIP)
+        (IconName::Eye, t!("clipboard.password.reveal"))
     };
     icon_button(id, icon, tooltip).on_click(on_click)
 }
@@ -558,7 +559,7 @@ fn likely_label(warning: gpui::Hsla) -> gpui::Div {
         .text_size(px(tokens::TEXT_SMALL))
         .text_color(warning)
         .whitespace_nowrap()
-        .child(LIKELY_LABEL)
+        .child(t!("clipboard.password.likely"))
 }
 
 /// What sits where an entry's app is shown: a text's app, or the kind of an image or files
@@ -612,8 +613,10 @@ fn app_badge(
     )
 }
 
-const CLEAR_TOOLTIP: &str = "Clear unpinned entries";
-const DELETE_TOOLTIP: &str = "Delete (⌘⌫)";
+/// Tooltip of an entry's Delete button.
+fn delete_tooltip() -> String {
+    t!("clipboard.entry.delete")
+}
 
 /// True when there is something for "Clear" to remove: an unpinned entry.
 pub fn can_clear(entries: &[Entry]) -> bool {
@@ -624,10 +627,10 @@ pub fn can_clear(entries: &[Entry]) -> bool {
 /// (pinned entries stay); disabled unless `enabled` (see `can_clear`).
 fn clear_button(dispatch: Dispatch, enabled: bool) -> Button {
     Button::new("clipboard-clear")
-        .label("Clear")
+        .label(t!("clipboard.section.clear"))
         .ghost()
         .xsmall()
-        .tooltip(CLEAR_TOOLTIP)
+        .tooltip(t!("clipboard.section.clear_tooltip"))
         .disabled(!enabled)
         .on_click(move |_, _, cx| {
             dispatch(Command::new(crate::CLEAR, json!({})), cx);
@@ -639,9 +642,9 @@ fn clear_button(dispatch: Dispatch, enabled: bool) -> Button {
 fn privacy_button(model: &Entity<ClipboardModel>, id: &'static str, cx: &App) -> Button {
     let on = model.read(cx).privacy();
     let (icon, tooltip) = if on {
-        (IconName::EyeOff, PRIVACY_ON_TOOLTIP)
+        (IconName::EyeOff, t!("clipboard.section.privacy_on"))
     } else {
-        (IconName::Eye, PRIVACY_OFF_TOOLTIP)
+        (IconName::Eye, t!("clipboard.section.privacy_off"))
     };
     let model = model.clone();
     icon_button(id, icon, tooltip)
@@ -668,11 +671,11 @@ fn toggle_privacy(model: &Entity<ClipboardModel>, cx: &mut App) {
 pub const PRIVACY_QUICK_ID: &str = "clipboard.privacy";
 
 /// The privacy mode quick item's tooltip for a state.
-pub fn privacy_quick_tooltip(on: bool) -> &'static str {
+pub fn privacy_quick_tooltip(on: bool) -> String {
     if on {
-        "Privacy mode: on"
+        t!("clipboard.quick.privacy.enabled")
     } else {
-        "Privacy mode: off"
+        t!("clipboard.quick.privacy.disabled")
     }
 }
 
@@ -681,7 +684,7 @@ pub fn privacy_quick_item(model: Entity<ClipboardModel>, cx: &mut App) -> QuickI
     let view = cx.new(|cx| PrivacyQuickButton::new(model, cx));
     QuickItem {
         id: PRIVACY_QUICK_ID,
-        title: "Privacy mode",
+        title_key: toolcrab_ui::key!("clipboard.quick.privacy.title"),
         view: view.into(),
         shape: QuickShape::TOGGLE,
     }
@@ -728,8 +731,12 @@ fn placeholder_bar(width: f32, color: gpui::Hsla) -> gpui::Div {
 }
 
 /// Tooltip of a row's pin button.
-pub fn pin_tooltip(pinned: bool) -> &'static str {
-    if pinned { "Unpin (⌘P)" } else { "Pin (⌘P)" }
+pub fn pin_tooltip(pinned: bool) -> String {
+    if pinned {
+        t!("clipboard.entry.unpin")
+    } else {
+        t!("clipboard.entry.pin")
+    }
 }
 
 /// Height the section needs for `rows` visible rows (search field, gap, rows or the empty
@@ -764,7 +771,7 @@ pub fn section(
     let focus_view = view.clone();
     Section {
         id: "clipboard",
-        title: "Clipboard history",
+        title_key: toolcrab_ui::key!("clipboard.section.title"),
         icon: Lucide::Clipboard.into(),
         view: view.into(),
         height: Rc::new(move |cx| section_height(height_view.read(cx).visible_count(cx))),
@@ -785,6 +792,8 @@ pub struct ClipboardSection {
     /// The main window: rows have room for the app's name next to its icon.
     wide: bool,
     search: Entity<InputState>,
+    /// The search field's placeholder as last set, set again when the language changes.
+    placeholder: String,
     query: String,
     selection: Selection,
     scroll: ScrollHandle,
@@ -804,7 +813,8 @@ impl ClipboardSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search history"));
+        let placeholder = t!("clipboard.section.search");
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         search.update(cx, |state, cx| state.focus(window, cx));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -823,6 +833,7 @@ impl ClipboardSection {
             close,
             wide,
             search,
+            placeholder,
             query: String::new(),
             selection: Selection::default(),
             scroll: ScrollHandle::new(),
@@ -1012,6 +1023,23 @@ fn command(name: &str, id: &str) -> Command {
     Command::new(name, json!({ "entry": id }))
 }
 
+/// Sets the search field's placeholder to `t!("clipboard.section.search")` when it differs from
+/// `shown` (the language changed), and remembers it there.
+fn set_placeholder<V>(
+    search: &Entity<InputState>,
+    shown: &mut String,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) {
+    let placeholder = t!("clipboard.section.search");
+    if placeholder != *shown {
+        *shown = placeholder.clone();
+        search.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx)
+        });
+    }
+}
+
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1019,7 +1047,8 @@ fn unix_now() -> u64 {
 }
 
 impl Render for ClipboardSection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        set_placeholder(&self.search, &mut self.placeholder, window, cx);
         let visible = self.visible(cx);
         let selected = self.selection.sync(&ids(&visible));
         // A row that went away sends no leave; it must not come back shown.
@@ -1055,9 +1084,9 @@ impl Render for ClipboardSection {
             .child(clear_button(dispatch, !all_pinned));
 
         let empty_text = if history_is_empty {
-            Some("Nothing copied yet")
+            Some(t!("clipboard.section.empty"))
         } else if rows.is_empty() {
-            Some("No matches")
+            Some(t!("clipboard.section.no_matches"))
         } else {
             None
         };
@@ -1154,7 +1183,7 @@ impl ClipboardSection {
                 .child(
                     div()
                         .text_color(muted)
-                        .child(size.unwrap_or_else(|| "image".into())),
+                        .child(size.unwrap_or_else(|| t!("clipboard.entry.image"))),
                 )
                 .into_any_element(),
             content if look == ContentLook::Hidden => h_flex()
@@ -1203,7 +1232,7 @@ impl ClipboardSection {
                 .child(
                     div()
                         .text_color(muted)
-                        .child(size.unwrap_or_else(|| "image".into())),
+                        .child(size.unwrap_or_else(|| t!("clipboard.entry.image"))),
                 )
                 .into_any_element(),
         };
@@ -1394,7 +1423,7 @@ impl ClipboardSection {
                 icon_button(
                     SharedString::from(format!("delete-{delete_id}")),
                     IconName::Close,
-                    DELETE_TOOLTIP,
+                    delete_tooltip(),
                 )
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -1590,7 +1619,7 @@ mod tests {
     fn pin_tooltip_names_the_action_for_each_state() {
         assert_eq!(pin_tooltip(false), "Pin (⌘P)");
         assert_eq!(pin_tooltip(true), "Unpin (⌘P)");
-        assert_eq!(DELETE_TOOLTIP, "Delete (⌘⌫)");
+        assert_eq!(delete_tooltip(), "Delete (⌘⌫)");
     }
 
     #[test]

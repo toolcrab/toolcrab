@@ -22,7 +22,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use toolcrab_core::notice::{Glyph, Notice, Notifier};
+use toolcrab_core::notice::{Glyph, Label, Notice, Notifier};
 use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
 use history::{History, Taken};
@@ -154,18 +154,36 @@ pub struct Shared {
 pub const COPIED_NOTICE: &str = "clipboard.copied";
 
 /// A very short hint of what was copied, never the content (the screen may be shared).
-pub fn copied_hint(kind: &EntryKind) -> String {
+pub fn copied_hint(kind: &EntryKind) -> Label {
     match kind {
-        EntryKind::Text { .. } => "Text".into(),
-        EntryKind::Link { .. } => "Link".into(),
-        EntryKind::Image { .. } => "Image".into(),
-        EntryKind::Files { paths } if paths.len() == 1 => "1 file".into(),
-        EntryKind::Files { paths } => format!("{} files", paths.len()),
+        EntryKind::Text { .. } => Label::key("clipboard.notice.text"),
+        EntryKind::Link { .. } => Label::key("clipboard.notice.link"),
+        EntryKind::Image { .. } => Label::key("clipboard.notice.image"),
+        EntryKind::Files { paths } => Label::plural("clipboard.notice.files", paths.len() as u64),
+    }
+}
+
+/// The English text of a notice's `label`, for tests.
+#[cfg(test)]
+pub(crate) fn english(label: &Label) -> String {
+    match label {
+        Label::Plain(text) => text.clone(),
+        Label::Key {
+            key,
+            count: Some(count),
+            ..
+        } => toolcrab_ui::i18n::plural_in("en", key, *count, &[]),
+        Label::Key { key, .. } => toolcrab_ui::i18n::text_in("en", key, &[]),
     }
 }
 
 pub fn copied_notice(kind: &EntryKind) -> Notice {
-    Notice::new(COPIED_NOTICE, Glyph::Clipboard, "Copied").detail(copied_hint(kind))
+    Notice::new(
+        COPIED_NOTICE,
+        Glyph::Clipboard,
+        Label::key("clipboard.notice.copied"),
+    )
+    .detail(copied_hint(kind))
 }
 
 /// The kind of every password notice, so "deleted" replaces "Password?" in place.
@@ -178,7 +196,11 @@ pub const PASSWORD_NOTICE_DURATION: Duration = Duration::from_secs(4);
 pub fn password_notice() -> Notice {
     Notice {
         duration: PASSWORD_NOTICE_DURATION,
-        ..Notice::new(PASSWORD_NOTICE, Glyph::Lock, "Password?")
+        ..Notice::new(
+            PASSWORD_NOTICE,
+            Glyph::Lock,
+            Label::key("clipboard.notice.password_maybe"),
+        )
     }
 }
 
@@ -186,7 +208,12 @@ pub fn password_notice() -> Notice {
 pub fn password_deleted_notice() -> Notice {
     Notice {
         duration: PASSWORD_NOTICE_DURATION,
-        ..Notice::new(PASSWORD_NOTICE, Glyph::Lock, "Password").detail("deleted")
+        ..Notice::new(
+            PASSWORD_NOTICE,
+            Glyph::Lock,
+            Label::key("clipboard.notice.password"),
+        )
+        .detail(Label::key("clipboard.notice.deleted"))
     }
 }
 
@@ -194,7 +221,12 @@ pub fn password_deleted_notice() -> Notice {
 pub fn password_skipped_notice() -> Notice {
     Notice {
         duration: PASSWORD_NOTICE_DURATION,
-        ..Notice::new(PASSWORD_NOTICE, Glyph::Lock, "Password").detail("not saved")
+        ..Notice::new(
+            PASSWORD_NOTICE,
+            Glyph::Lock,
+            Label::key("clipboard.notice.password"),
+        )
+        .detail(Label::key("clipboard.notice.not_saved"))
     }
 }
 
@@ -862,31 +894,46 @@ mod tests {
         let text = EntryKind::Text {
             text: "private words".into(),
         };
-        assert_eq!(copied_hint(&text), "Text");
+        assert_eq!(copied_hint(&text), Label::key("clipboard.notice.text"));
         let link = EntryKind::Link {
             url: "https://example.com".into(),
         };
-        assert_eq!(copied_hint(&link), "Link");
+        assert_eq!(copied_hint(&link), Label::key("clipboard.notice.link"));
         let image = EntryKind::Image {
             file: "a.png".into(),
             sha256: String::new(),
             width: None,
             height: None,
         };
-        assert_eq!(copied_hint(&image), "Image");
+        assert_eq!(copied_hint(&image), Label::key("clipboard.notice.image"));
         let files = |count: usize| EntryKind::Files {
             paths: (0..count)
                 .map(|index| PathBuf::from(format!("/tmp/{index}")))
                 .collect(),
         };
-        assert_eq!(copied_hint(&files(0)), "0 files");
-        assert_eq!(copied_hint(&files(1)), "1 file");
-        assert_eq!(copied_hint(&files(2)), "2 files");
-        assert_eq!(copied_hint(&files(120)), "120 files");
+        for (count, english) in [
+            (0, "0 files"),
+            (1, "1 file"),
+            (2, "2 files"),
+            (120, "120 files"),
+        ] {
+            assert_eq!(
+                copied_hint(&files(count)),
+                Label::plural("clipboard.notice.files", count as u64)
+            );
+            assert_eq!(
+                toolcrab_ui::i18n::plural("clipboard.notice.files", count as u64, &[]),
+                english
+            );
+        }
         let notice = copied_notice(&text);
         assert_eq!(
-            (notice.kind, notice.glyph, notice.text.as_str()),
-            (COPIED_NOTICE, Glyph::Clipboard, "Copied")
+            (notice.kind, notice.glyph, notice.text.clone()),
+            (
+                COPIED_NOTICE,
+                Glyph::Clipboard,
+                Label::key("clipboard.notice.copied")
+            )
         );
         assert!(!format!("{notice:?}").contains("private"));
     }
@@ -1915,7 +1962,10 @@ mod tests {
     }
 
     fn texts_of(notices: &mpsc::Receiver<Notice>) -> Vec<String> {
-        notices.try_iter().map(|notice| notice.text).collect()
+        notices
+            .try_iter()
+            .map(|notice| english(&notice.text))
+            .collect()
     }
 
     #[test]
@@ -1925,9 +1975,13 @@ mod tests {
                 (notice.kind, notice.glyph, notice.duration),
                 (PASSWORD_NOTICE, Glyph::Lock, PASSWORD_NOTICE_DURATION)
             );
-            (notice.text, notice.detail)
+            let detail = notice.detail.map(|detail| match detail {
+                toolcrab_core::notice::Detail::Text(text) => english(&text),
+                other => panic!("{other:?}"),
+            });
+            (english(&notice.text), detail)
         };
-        let detail = |text: &str| Some(toolcrab_core::notice::Detail::Text(text.to_string()));
+        let detail = |text: &str| Some(text.to_string());
         assert_eq!(parts(password_notice()), ("Password?".to_string(), None));
         assert_eq!(
             parts(password_deleted_notice()),
@@ -2150,7 +2204,7 @@ mod tests {
         settle();
         let posted: Vec<Notice> = notices.try_iter().collect();
         assert_eq!(posted.len(), 2);
-        assert_eq!(posted[0].text, "Copied");
+        assert_eq!(english(&posted[0].text), "Copied");
         assert_eq!(posted[1], password_skipped_notice());
         assert!(
             !fs::read_to_string(dir.join("history.json"))

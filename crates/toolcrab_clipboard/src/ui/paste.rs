@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use toolcrab_ui::t;
+
 /// How long after the popover closes the ⌘V is sent. The popover never activates Toolcrab, but
 /// it holds keyboard focus while open; the window server needs a moment after it closes to give
 /// focus back to the active app, or the keys would reach no one.
@@ -20,20 +22,20 @@ pub fn should_paste(count_before_copy: i64, count_now: i64, toolcrab_active: boo
 }
 
 /// The row's tooltip: what a click (or ↩) does.
-pub fn row_tooltip(paste: bool) -> &'static str {
+pub fn row_tooltip(paste: bool) -> String {
     if paste {
-        "Click to paste (↩)"
+        t!("clipboard.entry.click_paste")
     } else {
-        "Click to copy (↩)"
+        t!("clipboard.entry.click_copy")
     }
 }
 
 /// The tooltip of the "without formatting" button (⇧-click and ⇧↩ do the same).
-pub fn plain_tooltip(paste: bool) -> &'static str {
+pub fn plain_tooltip(paste: bool) -> String {
     if paste {
-        "Paste without formatting (⇧↩)"
+        t!("clipboard.entry.paste_plain")
     } else {
-        "Copy without formatting (⇧↩)"
+        t!("clipboard.entry.copy_plain")
     }
 }
 

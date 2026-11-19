@@ -121,7 +121,7 @@ pub fn quick_shape() -> QuickShape {
 /// The tooltip of a button: its action, or why it is dimmed.
 pub fn tooltip(action: &str, allowed: bool) -> String {
     if allowed {
-        format!("{action} ({})", toolcrab_ui::sortable::DRAG_HINT)
+        toolcrab_ui::sortable::with_drag_hint(action)
     } else {
         NEEDS_ACCESS.into()
     }
@@ -224,7 +224,7 @@ pub fn play_action(verb: &str, playing: &[&str]) -> String {
 pub fn quick_item(cx: &mut App) -> QuickItem {
     QuickItem {
         id: QUICK_ID,
-        title: "Media controls",
+        title_key: toolcrab_ui::key!("media.quick.title"),
         view: buttons(false, cx).into(),
         shape: quick_shape(),
     }

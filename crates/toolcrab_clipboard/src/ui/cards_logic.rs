@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use toolcrab_ui::tokens;
+use toolcrab_ui::{i18n, t, tokens};
 
 use crate::service::formatting::{self, Span};
 use crate::service::{Entry, EntryKind};
@@ -119,7 +119,7 @@ pub fn card_lines_styled(
 
 /// `1280 × 720`.
 pub fn pixel_size(size: (u32, u32)) -> String {
-    format!("{} × {}", size.0, size.1)
+    i18n::pixels(size.0, size.1)
 }
 
 /// The size to show content `width` × `height` at inside a box `box_width` × `box_height`:
@@ -321,7 +321,12 @@ pub fn thumbnail_file(entry: &Entry) -> Option<(std::path::PathBuf, usize)> {
 
 /// The "+N" badge for the files beyond the first.
 pub fn badge(extra: usize) -> Option<String> {
-    (extra > 0).then(|| format!("+{extra}"))
+    (extra > 0).then(|| {
+        t!(
+            "clipboard.card.more_files",
+            extra = i18n::count(extra as u64)
+        )
+    })
 }
 
 /// What identifies one generated file preview: the file and its modification time (a changed
@@ -393,22 +398,20 @@ pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// The card's dim hint of what a click does (the same rule as the popover's row tooltip).
-pub fn click_hint(paste: bool) -> &'static str {
+pub fn click_hint(paste: bool) -> String {
     if paste {
-        "Click to paste"
+        t!("clipboard.card.click_paste")
     } else {
-        "Click to copy"
+        t!("clipboard.card.click_copy")
     }
 }
 
-pub const OPEN_TOOLTIP: &str = "Open in default app";
-pub const OPEN_MISSING_TOOLTIP: &str = "The file is no longer there";
-
-pub fn open_tooltip(missing: bool) -> &'static str {
+/// The Open button's tooltip; `missing`: the file is gone.
+pub fn open_tooltip(missing: bool) -> String {
     if missing {
-        OPEN_MISSING_TOOLTIP
+        t!("clipboard.entry.open_missing")
     } else {
-        OPEN_TOOLTIP
+        t!("clipboard.entry.open")
     }
 }
 

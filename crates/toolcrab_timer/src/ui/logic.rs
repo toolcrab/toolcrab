@@ -2,9 +2,9 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use toolcrab_ui::{QuickKind, QuickShape, t, tn, tokens};
+use toolcrab_ui::{QuickKind, QuickShape, i18n, t, tn, tokens};
 
-use crate::service::duration::format_remaining;
+use crate::service::duration::{DurationError, format_remaining};
 use crate::service::timers::{State, Timer};
 
 pub const ROW_HEIGHT: f32 = 44.0;
@@ -29,11 +29,12 @@ pub fn remaining_text(timer: &Timer, now: SystemTime) -> String {
     }
 }
 
-/// The big time of a row: the time left, or "Done" in the user's language.
+/// The big time of a row: the time left, or "Done" in the user's language. The digits are
+/// those of `remaining_text`.
 pub fn remaining_label(timer: &Timer, now: SystemTime) -> String {
     match timer.state {
         State::Done { .. } => t!("timer.row.done"),
-        _ => format_remaining(timer.remaining(now)),
+        _ => i18n::clock(timer.remaining(now)),
     }
 }
 
@@ -47,11 +48,24 @@ pub fn done_ago(timer: &Timer, now: SystemTime) -> Option<String> {
         .duration_since(ended)
         .unwrap_or(Duration::ZERO)
         .as_secs();
-    Some(match ago {
-        0..60 => t!("timer.row.done_just_now"),
-        60..3600 => tn!("timer.row.done_minutes_ago", ago / 60),
-        _ => tn!("timer.row.done_hours_ago", ago / 3600),
-    })
+    Some(t!("timer.row.done_ago", ago = i18n::ago(ago)))
+}
+
+/// Why the typed time was refused, as shown under the input; the commands answer with the
+/// error's English `Display` instead.
+pub fn hint_text(error: &DurationError) -> String {
+    match error {
+        DurationError::Empty => t!("timer.hint.empty"),
+        DurationError::TooShort => t!("timer.hint.too_short"),
+        DurationError::TooLong => t!("timer.hint.too_long"),
+        DurationError::NotANumber(part) if part.is_empty() => t!("timer.hint.missing_number"),
+        DurationError::NotANumber(part) => t!("timer.hint.not_a_number", text = part),
+        DurationError::ClockPartTooBig(text) => t!("timer.hint.clock_part_too_big", text = text),
+        DurationError::NotAClock(text) => t!("timer.hint.not_a_clock", text = text),
+        DurationError::NotAUnit(unit) => t!("timer.hint.not_a_unit", unit = unit),
+        DurationError::UnitOrder(text) => t!("timer.hint.unit_order", text = text),
+        DurationError::NoUnitAtEnd(text) => t!("timer.hint.no_unit_at_end", text = text),
+    }
 }
 
 /// How much of the timer has passed, 0–1 (1 for a done timer).
@@ -127,7 +141,7 @@ pub fn quick_text(timers: &[Timer], now: SystemTime, default: Duration) -> (Stri
     match quick_action(timers) {
         QuickAction::Start => (
             String::new(),
-            t!("timer.quick.start", duration = format_remaining(default)),
+            t!("timer.quick.start", duration = i18n::clock(default)),
         ),
         QuickAction::Pause(id) | QuickAction::Resume(id) => {
             let timer = timers.iter().find(|timer| timer.id == id).expect("listed");
@@ -424,6 +438,46 @@ mod tests {
             quick_group(&[done_with_label], at(30)).unwrap().tooltip,
             "“eggs” is done"
         );
+    }
+
+    #[test]
+    fn every_parse_error_has_an_english_hint_apart_from_the_command_text() {
+        use DurationError::*;
+        for (error, hint) in [
+            (Empty, "Type a duration, such as 25, 10m, 1h20m or 1:30."),
+            (TooShort, "A timer needs at least 1 second."),
+            (TooLong, "A timer can run at most 24 hours."),
+            (
+                NotANumber(String::new()),
+                "A number is missing. Try 25, 10m or 1:30.",
+            ),
+            (NotANumber("x".into()), "“x” is not a whole number."),
+            (
+                ClockPartTooBig("1:60".into()),
+                "“1:60”: minutes and seconds go up to 59.",
+            ),
+            (
+                NotAClock("1:2:3:4".into()),
+                "“1:2:3:4” is not m:ss or h:mm:ss.",
+            ),
+            (NotAUnit('x'), "“x” is not a unit. Use h, m or s."),
+            (
+                UnitOrder("1m1h".into()),
+                "“1m1h”: write each unit once, hours before minutes.",
+            ),
+            (NoUnitAtEnd("5m5".into()), "“5m5” ends without a unit."),
+        ] {
+            assert_eq!(hint_text(&error), hint, "{error:?}");
+            assert_ne!(error.to_string(), hint, "the command keeps its own text");
+        }
+    }
+
+    #[test]
+    fn the_ui_clock_reads_like_the_commands_clock() {
+        for ms in [0, 1, 999, 1000, 59_001, 3_599_999, 3_600_000, 86_400_000] {
+            let time = Duration::from_millis(ms);
+            assert_eq!(i18n::clock(time), format_remaining(time), "{ms} ms");
+        }
     }
 
     #[test]

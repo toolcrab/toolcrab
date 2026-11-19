@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use toolcrab_ui::i18n;
+
 use crate::commands::{one_line, preview};
 use crate::service::{Entry, EntryKind};
 
@@ -29,7 +31,7 @@ pub enum RowContent {
     Text(String),
     /// One line holding the URL.
     Link(String),
-    /// Thumbnail source (while the feature runs) and `W×H` when known.
+    /// Thumbnail source (while the feature runs) and `W × H` when known.
     Image {
         path: Option<PathBuf>,
         size: Option<String>,
@@ -49,7 +51,7 @@ pub fn row(entry: &Entry, image_path: Option<PathBuf>, now: u64, revealed: bool)
             path: image_path,
             size: width
                 .zip(*height)
-                .map(|(width, height)| format!("{width}×{height}")),
+                .map(|(width, height)| i18n::pixels(width, height)),
         },
         EntryKind::Files { .. } => RowContent::Files(preview(&entry.kind)),
     };
@@ -77,10 +79,7 @@ pub fn relative_time(then: u64, now: u64) -> String {
     }
     let age = now.saturating_sub(then);
     match age {
-        _ if age < MINUTE => "now".to_string(),
-        _ if age < HOUR => format!("{} m", age / MINUTE),
-        _ if age < DAY => format!("{} h", age / HOUR),
-        _ if age < 7 * DAY => format!("{} d", age / DAY),
+        _ if age < 7 * DAY => i18n::age(age),
         _ => date(then),
     }
 }
@@ -136,6 +135,23 @@ mod tests {
         assert_eq!(relative_time(NOW - DAY, NOW), "1 d");
         assert_eq!(relative_time(NOW - 2 * DAY, NOW), "2 d");
         assert_eq!(relative_time(NOW - (7 * DAY - 1), NOW), "6 d");
+    }
+
+    #[test]
+    fn each_age_unit_reads_as_one_text_for_any_count() {
+        for (key, unit) in [
+            ("format.age.minutes", "m"),
+            ("format.age.hours", "h"),
+            ("format.age.days", "d"),
+        ] {
+            for count in [0, 1, 2, 59] {
+                assert_eq!(
+                    i18n::plural_in("en", key, count, &[]),
+                    format!("{count} {unit}"),
+                    "{key}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -263,7 +279,7 @@ mod tests {
             row.content,
             RowContent::Image {
                 path: Some(PathBuf::from("/i/x.png")),
-                size: Some("640×480".into())
+                size: Some("640 × 480".into())
             }
         );
     }

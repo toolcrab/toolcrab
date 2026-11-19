@@ -1,11 +1,14 @@
 //! What the section shows, as plain data: the filter and search, the row order, the version
-//! and time texts, the confirmation questions and the narrow section's height. Pure.
+//! and time texts, the confirmation questions, the refusals and check errors, and the narrow
+//! section's height. Pure; the texts are in the user's language unless a doc says otherwise.
 
 use std::time::Duration;
 
+use toolcrab_ui::{i18n, t, tn};
+
 use crate::service::brew::{Action, Kind};
 use crate::service::parse::Package;
-use crate::service::{Operation, Phase};
+use crate::service::{CheckError, Operation, Phase, Refusal};
 
 /// Which packages the wide list shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -25,12 +28,12 @@ impl Filter {
         Filter::Casks,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Filter::All => "All",
-            Filter::Outdated => "Outdated",
-            Filter::Formulae => "Formulae",
-            Filter::Casks => "Casks",
+            Filter::All => t!("homebrew.filter.all"),
+            Filter::Outdated => t!("homebrew.filter.outdated"),
+            Filter::Formulae => t!("homebrew.filter.formulae"),
+            Filter::Casks => t!("homebrew.filter.casks"),
         }
     }
 
@@ -44,12 +47,9 @@ impl Filter {
     }
 }
 
+/// The commands' answer when nothing is outdated; never translated.
 pub const UP_TO_DATE: &str = "Everything is up to date.";
-pub const NOT_INSTALLED: &str = "Homebrew is not installed.";
 pub const BREW_URL: &str = "https://brew.sh";
-pub const NOTHING_MATCHES: &str = "No package matches.";
-pub const WAITING_TEXT: &str = "Reading Homebrew…";
-pub const SEARCH_PLACEHOLDER: &str = "Search installed packages";
 
 pub const ROW_HEIGHT: f32 = 30.0;
 pub const HEADER_HEIGHT: f32 = 24.0;
@@ -99,7 +99,10 @@ pub fn dependency_count(packages: &[Package], filter: Filter, search: &str) -> u
 
 /// "Show dependencies (3)".
 pub fn dependencies_label(count: usize) -> String {
-    format!("Show dependencies ({count})")
+    t!(
+        "homebrew.filter.dependencies",
+        count = i18n::count(count as u64)
+    )
 }
 
 /// `1.9 → 2.0` while outdated, else the installed version.
@@ -115,61 +118,116 @@ pub fn version_text(package: &Package) -> String {
 
 /// "Updates 3".
 pub fn updates_title(count: usize) -> String {
-    format!("Updates {count}")
+    t!("homebrew.header.updates", count = i18n::count(count as u64))
 }
 
 /// "Checked just now", "Checked 5 min ago", "Checked 3 h ago", "Checked 2 d ago".
 pub fn checked_text(ago: Duration) -> String {
-    let minutes = ago.as_secs() / 60;
-    match minutes {
-        0 => "Checked just now".into(),
-        1..=59 => format!("Checked {minutes} min ago"),
-        60..=1439 => format!("Checked {} h ago", minutes / 60),
-        _ => format!("Checked {} d ago", minutes / 1440),
-    }
+    t!("homebrew.header.checked", ago = i18n::ago(ago.as_secs()))
 }
 
-/// `0:07`, `12:34`, `1:02:03`.
+/// `0:07`, `12:34`, `1:02:03`: whole seconds passed.
 pub fn elapsed_text(elapsed: Duration) -> String {
-    let seconds = elapsed.as_secs();
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
+    i18n::clock(Duration::from_secs(elapsed.as_secs()))
 }
 
-/// The question asked before `action` runs.
+/// The question asked before `action` runs; `count` is what Upgrade all would upgrade.
 pub fn question(action: &Action, count: usize) -> String {
     match action {
-        Action::Upgrade { name, .. } => format!("Upgrade {name}?"),
-        Action::UpgradeAll => match count {
-            1 => "Upgrade 1 package?".into(),
-            count => format!("Upgrade all {count} packages?"),
-        },
-        Action::Update => "Update Homebrew's package list?".into(),
+        Action::Upgrade { name, .. } => t!("homebrew.confirm.upgrade", name = name),
+        Action::UpgradeAll => tn!("homebrew.confirm.upgrade_all", count as u64),
+        Action::Update => t!("homebrew.confirm.update"),
     }
 }
 
 /// The confirm button's label.
-pub fn confirm_label(action: &Action) -> &'static str {
+pub fn confirm_label(action: &Action) -> String {
     match action {
-        Action::Upgrade { .. } | Action::UpgradeAll => "Upgrade",
-        Action::Update => "Update",
+        Action::Upgrade { .. } | Action::UpgradeAll => t!("homebrew.action.upgrade"),
+        Action::Update => t!("homebrew.action.update"),
+    }
+}
+
+/// The status card's title.
+pub fn action_title(action: &Action) -> String {
+    match action {
+        Action::Upgrade { name, .. } => t!("homebrew.card.upgrading", name = name),
+        Action::UpgradeAll => t!("homebrew.card.upgrading_all"),
+        Action::Update => t!("homebrew.card.updating"),
     }
 }
 
 /// The status card's text after the title: running, done or why it failed.
 pub fn result_text(operation: &Operation) -> String {
     match operation.phase {
-        Phase::Running if operation.cancelling => "Cancelling…".into(),
-        Phase::Running => "Running…".into(),
-        Phase::Succeeded => "Done".into(),
-        Phase::Cancelled => "Cancelled".into(),
-        Phase::Failed { code: Some(code) } => format!("Failed (exit {code})"),
-        Phase::Failed { code: None } => "Failed".into(),
+        Phase::Running if operation.cancelling => t!("homebrew.card.cancelling"),
+        Phase::Running => t!("homebrew.card.running"),
+        Phase::Succeeded => t!("homebrew.card.done"),
+        Phase::Cancelled => t!("homebrew.card.cancelled"),
+        Phase::Failed { code: Some(code) } => t!("homebrew.card.failed_exit", code = code),
+        Phase::Failed { code: None } => t!("homebrew.card.failed"),
     }
+}
+
+/// Why an action did not start, as the card says it; the commands answer with the refusal's
+/// English `Display` instead.
+pub fn refusal_text(refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::NotInstalled => t!("homebrew.refusal.not_installed"),
+        Refusal::Busy => t!("homebrew.refusal.busy"),
+        Refusal::BadName(name) => t!("homebrew.refusal.bad_name", name = name),
+        Refusal::Pinned(name) => t!("homebrew.refusal.pinned", name = name),
+    }
+}
+
+/// Why the last check failed, as the section says it; the commands answer with the error's
+/// English `Display` instead. brew's own lines (`detail`) are shown as brew printed them.
+pub fn check_error_text(error: &CheckError) -> String {
+    match error {
+        CheckError::Run(error) => t!("homebrew.check_error.run", error = error),
+        CheckError::TimedOut { command, seconds } => tn!(
+            "homebrew.check_error.timed_out",
+            *seconds,
+            command = command
+        ),
+        CheckError::Failed {
+            command,
+            code,
+            detail,
+        } => match (code, detail.is_empty()) {
+            (Some(code), true) => t!(
+                "homebrew.check_error.failed_exit",
+                command = command,
+                code = code
+            ),
+            (Some(code), false) => t!(
+                "homebrew.check_error.failed_exit_detail",
+                command = command,
+                code = code,
+                detail = detail
+            ),
+            (None, true) => t!("homebrew.check_error.failed_signal", command = command),
+            (None, false) => t!(
+                "homebrew.check_error.failed_signal_detail",
+                command = command,
+                detail = detail
+            ),
+        },
+        CheckError::Unreadable(why) => t!("homebrew.check_error.unreadable", detail = why),
+    }
+}
+
+/// The tag of a package's kind.
+pub fn kind_label(kind: Kind) -> String {
+    match kind {
+        Kind::Formula => t!("homebrew.row.formula"),
+        Kind::Cask => t!("homebrew.row.cask"),
+    }
+}
+
+/// "… 12 earlier lines not kept", the log's first line once lines were dropped.
+pub fn dropped_text(dropped: usize) -> String {
+    tn!("homebrew.log.dropped", dropped as u64)
 }
 
 /// The narrow section's height: the header, the status card when there is one, then
@@ -361,7 +419,9 @@ mod tests {
         assert_eq!(checked_text(min(60)), "Checked 1 h ago");
         assert_eq!(checked_text(min(1439)), "Checked 23 h ago");
         assert_eq!(checked_text(min(1440)), "Checked 1 d ago");
+        assert_eq!(checked_text(min(2 * 1440)), "Checked 2 d ago");
         assert_eq!(checked_text(min(10 * 1440)), "Checked 10 d ago");
+        assert_eq!(checked_text(min(400 * 1440)), "Checked 400 d ago");
     }
 
     #[test]
@@ -381,15 +441,147 @@ mod tests {
             kind: Kind::Formula,
         };
         assert_eq!(question(&one, 9), "Upgrade fetcher?");
+        assert_eq!(question(&Action::UpgradeAll, 0), "Upgrade all 0 packages?");
         assert_eq!(question(&Action::UpgradeAll, 1), "Upgrade 1 package?");
-        assert_eq!(question(&Action::UpgradeAll, 4), "Upgrade all 4 packages?");
+        assert_eq!(question(&Action::UpgradeAll, 2), "Upgrade all 2 packages?");
+        assert_eq!(
+            question(&Action::UpgradeAll, 125),
+            "Upgrade all 125 packages?"
+        );
         assert_eq!(
             question(&Action::Update, 0),
             "Update Homebrew's package list?"
         );
         assert_eq!(confirm_label(&one), "Upgrade");
+        assert_eq!(confirm_label(&Action::UpgradeAll), "Upgrade");
         assert_eq!(confirm_label(&Action::Update), "Update");
         assert_eq!(updates_title(0), "Updates 0");
+        assert_eq!(updates_title(17), "Updates 17");
+    }
+
+    #[test]
+    fn the_card_titles_name_the_action() {
+        let cask = Action::Upgrade {
+            name: "viewer-app".into(),
+            kind: Kind::Cask,
+        };
+        assert_eq!(action_title(&cask), "Upgrading viewer-app");
+        assert_eq!(action_title(&Action::UpgradeAll), "Upgrading all packages");
+        assert_eq!(action_title(&Action::Update), "Updating Homebrew");
+    }
+
+    #[test]
+    fn filters_kinds_and_dropped_lines_read_in_english() {
+        let labels: Vec<String> = Filter::ALL.iter().map(|filter| filter.label()).collect();
+        assert_eq!(labels, ["All", "Outdated", "Formulae", "Casks"]);
+        assert_eq!(kind_label(Kind::Formula), "formula");
+        assert_eq!(kind_label(Kind::Cask), "cask");
+        assert_eq!(dropped_text(1), "… 1 earlier line not kept");
+        assert_eq!(dropped_text(2), "… 2 earlier lines not kept");
+        assert_eq!(dropped_text(500), "… 500 earlier lines not kept");
+    }
+
+    #[test]
+    fn the_commands_keep_their_up_to_date_text() {
+        assert_eq!(UP_TO_DATE, "Everything is up to date.");
+        assert_eq!(t!("homebrew.list.up_to_date"), UP_TO_DATE);
+    }
+
+    #[test]
+    fn refusals_read_as_sentences_in_the_ui_and_unchanged_for_the_commands() {
+        for (refusal, ui, command) in [
+            (
+                Refusal::NotInstalled,
+                "Homebrew is not installed. Get it at brew.sh.",
+                "Homebrew is not installed (https://brew.sh)",
+            ),
+            (
+                Refusal::Busy,
+                "Wait until the running Homebrew task ends.",
+                "wait until the running Homebrew task ends",
+            ),
+            (
+                Refusal::BadName("a b".into()),
+                "“a b” is not a Homebrew package name.",
+                "`a b` is not a Homebrew package name",
+            ),
+            (
+                Refusal::Pinned("lang@3".into()),
+                "lang@3 is pinned. Unpin it in Terminal first.",
+                "lang@3 is pinned; unpin it in Terminal first",
+            ),
+        ] {
+            assert_eq!(refusal_text(&refusal), ui);
+            assert_eq!(refusal.to_string(), command);
+        }
+    }
+
+    #[test]
+    fn check_errors_read_as_sentences_in_the_ui_and_unchanged_for_the_commands() {
+        let failed = |code, detail: &str| CheckError::Failed {
+            command: "outdated".into(),
+            code,
+            detail: detail.into(),
+        };
+        let timed_out = |seconds| CheckError::TimedOut {
+            command: "info".into(),
+            seconds,
+        };
+        for (error, ui, command) in [
+            (
+                CheckError::Run("No such file".into()),
+                "Could not run brew: No such file",
+                "could not run brew: No such file",
+            ),
+            (
+                timed_out(0),
+                "“brew info” took longer than 0 seconds.",
+                "`brew info` took longer than 0 s",
+            ),
+            (
+                timed_out(1),
+                "“brew info” took longer than 1 second.",
+                "`brew info` took longer than 1 s",
+            ),
+            (
+                timed_out(2),
+                "“brew info” took longer than 2 seconds.",
+                "`brew info` took longer than 2 s",
+            ),
+            (
+                timed_out(60),
+                "“brew info” took longer than 60 seconds.",
+                "`brew info` took longer than 60 s",
+            ),
+            (
+                failed(Some(1), ""),
+                "“brew outdated” failed with exit code 1.",
+                "`brew outdated` failed (exit 1)",
+            ),
+            (
+                failed(Some(1), "Error: no network"),
+                "“brew outdated” failed with exit code 1: Error: no network",
+                "`brew outdated` failed (exit 1): Error: no network",
+            ),
+            (
+                failed(None, ""),
+                "“brew outdated” was stopped by a signal.",
+                "`brew outdated` failed (a signal)",
+            ),
+            (
+                failed(None, "Killed"),
+                "“brew outdated” was stopped by a signal: Killed",
+                "`brew outdated` failed (a signal): Killed",
+            ),
+            (
+                CheckError::Unreadable("`brew info` printed no valid JSON: eof".into()),
+                "Could not read Homebrew's answer: `brew info` printed no valid JSON: eof",
+                "`brew info` printed no valid JSON: eof",
+            ),
+        ] {
+            assert_eq!(check_error_text(&error), ui, "{error:?}");
+            assert_eq!(error.to_string(), command, "{error:?}");
+        }
     }
 
     #[test]

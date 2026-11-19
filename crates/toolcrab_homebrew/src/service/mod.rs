@@ -157,6 +157,50 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// Why a check failed. `Display` is the English text the commands return.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckError {
+    /// `brew` could not be started; the OS error.
+    Run(String),
+    /// `brew <command>` ran longer than `seconds`.
+    TimedOut { command: String, seconds: u64 },
+    /// `brew <command>` ended with `code` (`None`: a signal); `detail` is the first lines brew
+    /// printed, empty when it printed nothing.
+    Failed {
+        command: String,
+        code: Option<i32>,
+        detail: String,
+    },
+    /// brew's answer could not be read; why, in English.
+    Unreadable(String),
+}
+
+impl std::fmt::Display for CheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CheckError::Run(error) => write!(f, "could not run brew: {error}"),
+            CheckError::TimedOut { command, seconds } => {
+                write!(f, "`brew {command}` took longer than {seconds} s")
+            }
+            CheckError::Failed {
+                command,
+                code,
+                detail,
+            } => {
+                let code = code.map_or("a signal".to_string(), |code| format!("exit {code}"));
+                write!(f, "`brew {command}` failed ({code})")?;
+                if !detail.is_empty() {
+                    write!(f, ": {detail}")?;
+                }
+                Ok(())
+            }
+            CheckError::Unreadable(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for CheckError {}
+
 /// What the UI and the commands see.
 #[derive(Debug, Clone, Default)]
 pub struct State {
@@ -168,7 +212,7 @@ pub struct State {
     /// A check is asked for or runs.
     pub checking: bool,
     /// Why the last check failed.
-    pub check_error: Option<String>,
+    pub check_error: Option<CheckError>,
     pub operation: Option<Operation>,
 }
 
@@ -273,28 +317,28 @@ fn first_lines(output: &Output) -> String {
 }
 
 /// The JSON of a read, or why it failed.
-fn read_json(runner: &dyn Runner, brew: &std::path::Path, args: &[&str]) -> Result<String, String> {
-    let what = args.first().copied().unwrap_or_default();
+fn read_json(
+    runner: &dyn Runner,
+    brew: &std::path::Path,
+    args: &[&str],
+) -> Result<String, CheckError> {
+    let command = args.first().copied().unwrap_or_default().to_string();
     let output = runner
         .read(brew, args, READ_TIMEOUT)
-        .map_err(|error| format!("could not run brew: {error}"))?;
+        .map_err(|error| CheckError::Run(error.to_string()))?;
     if output.timed_out {
-        return Err(format!(
-            "`brew {what}` took longer than {} s",
-            READ_TIMEOUT.as_secs()
-        ));
+        return Err(CheckError::TimedOut {
+            command,
+            seconds: READ_TIMEOUT.as_secs(),
+        });
     }
     match output.code {
         Some(0) => Ok(output.stdout),
-        code => {
-            let code = code.map_or("a signal".to_string(), |code| format!("exit {code}"));
-            let detail = first_lines(&output);
-            Err(if detail.is_empty() {
-                format!("`brew {what}` failed ({code})")
-            } else {
-                format!("`brew {what}` failed ({code}): {detail}")
-            })
-        }
+        code => Err(CheckError::Failed {
+            command,
+            code,
+            detail: first_lines(&output),
+        }),
     }
 }
 
@@ -440,35 +484,35 @@ impl Shared {
     /// Reads both lists and stores them (or the error).
     fn check(&self) {
         let brew = self.runner.locate();
-        let result = match &brew {
-            None => Err(String::new()),
-            Some(path) => read_json(self.runner.as_ref(), path, &OUTDATED_ARGS)
+        let unreadable = |error: anyhow::Error| CheckError::Unreadable(format!("{error:#}"));
+        let result = brew.as_ref().map(|path| {
+            read_json(self.runner.as_ref(), path, &OUTDATED_ARGS)
                 .and_then(|old| {
                     read_json(self.runner.as_ref(), path, &INSTALLED_ARGS).map(|all| (old, all))
                 })
                 .and_then(|(old, all)| {
-                    let outdated = parse::outdated(&old).map_err(|error| format!("{error:#}"))?;
-                    let installed = parse::installed(&all).map_err(|error| format!("{error:#}"))?;
+                    let outdated = parse::outdated(&old).map_err(unreadable)?;
+                    let installed = parse::installed(&all).map_err(unreadable)?;
                     Ok(parse::merge(installed, outdated))
-                }),
-        };
+                })
+        });
         {
             let mut inner = lock(&self.inner);
             inner.last_attempt = Some(Instant::now());
             inner.state.checking = false;
             match (brew, result) {
-                (None, _) => {
+                (None, _) | (_, None) => {
                     inner.state.brew = Brew::Missing;
                     inner.state.packages.clear();
                     inner.state.check_error = None;
                 }
-                (Some(path), Ok(packages)) => {
+                (Some(path), Some(Ok(packages))) => {
                     inner.state.brew = Brew::Found(path);
                     inner.state.packages = packages;
                     inner.state.checked_at = Some(SystemTime::now());
                     inner.state.check_error = None;
                 }
-                (Some(path), Err(error)) => {
+                (Some(path), Some(Err(error))) => {
                     inner.state.brew = Brew::Found(path);
                     inner.state.check_error = Some(error);
                 }
@@ -937,17 +981,25 @@ pub(crate) mod tests {
         });
         let state = shared.state();
         assert_eq!(
-            state.check_error.as_deref(),
-            Some("`brew outdated` failed (exit 1): Error: no network line two line three")
+            state.check_error,
+            Some(CheckError::Failed {
+                command: "outdated".into(),
+                code: Some(1),
+                detail: "Error: no network line two line three".into(),
+            })
+        );
+        assert_eq!(
+            state.check_error.unwrap().to_string(),
+            "`brew outdated` failed (exit 1): Error: no network line two line three"
         );
         assert_eq!(state.packages.len(), 5, "the last good list stays");
         *lock(&runner.outdated) = ok("Not JSON");
         shared.refresh();
         wait_for("the bad JSON", || {
-            shared
-                .state()
-                .check_error
-                .is_some_and(|error| error.contains("no valid JSON"))
+            shared.state().check_error.is_some_and(|error| {
+                matches!(&error, CheckError::Unreadable(_))
+                    && error.to_string().contains("no valid JSON")
+            })
         });
         *lock(&runner.outdated) = Output {
             timed_out: true,
@@ -958,7 +1010,7 @@ pub(crate) mod tests {
             shared
                 .state()
                 .check_error
-                .is_some_and(|error| error.contains("longer than 60 s"))
+                .is_some_and(|error| error.to_string().contains("longer than 60 s"))
         });
     }
 
@@ -1130,5 +1182,43 @@ pub(crate) mod tests {
         let state = shared.state();
         assert!(state.operation.is_none() && state.packages.is_empty() && !state.checking);
         assert_eq!(state.brew, Brew::Unknown);
+    }
+
+    #[test]
+    fn the_command_texts_of_the_check_errors_are_unchanged() {
+        let failed = |code, detail: &str| CheckError::Failed {
+            command: "outdated".into(),
+            code,
+            detail: detail.into(),
+        };
+        for (error, text) in [
+            (
+                CheckError::Run("no such file".into()),
+                "could not run brew: no such file",
+            ),
+            (
+                CheckError::TimedOut {
+                    command: "info".into(),
+                    seconds: 60,
+                },
+                "`brew info` took longer than 60 s",
+            ),
+            (failed(Some(1), ""), "`brew outdated` failed (exit 1)"),
+            (
+                failed(Some(2), "Error: x"),
+                "`brew outdated` failed (exit 2): Error: x",
+            ),
+            (failed(None, ""), "`brew outdated` failed (a signal)"),
+            (
+                failed(None, "killed"),
+                "`brew outdated` failed (a signal): killed",
+            ),
+            (
+                CheckError::Unreadable("`brew info` printed no valid JSON: eof".into()),
+                "`brew info` printed no valid JSON: eof",
+            ),
+        ] {
+            assert_eq!(error.to_string(), text);
+        }
     }
 }

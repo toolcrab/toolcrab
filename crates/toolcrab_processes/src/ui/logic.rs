@@ -1,9 +1,12 @@
-//! What the section and the CLI show, as plain data: the row texts, the tables, and rows that
-//! hold their place while the pointer is over the list. Pure.
+//! What the section and the CLI show, as plain data: the row texts (in the UI language), the
+//! CLI tables (English), and rows that hold their place while the pointer is over the list.
+//! Pure.
 
-use toolcrab_monitor::service::snapshot::format_bytes;
+use toolcrab_ui::i18n::bytes as format_bytes;
+use toolcrab_ui::t;
 
-use crate::service::list::{Port, Row};
+use crate::service::list::{Port, Row, Sort};
+use crate::service::stop::Reason;
 
 /// Sub-views of the section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -32,11 +35,71 @@ impl View {
 pub const ROW_HEIGHT: f32 = 30.0;
 pub const SWITCH_HEIGHT: f32 = 24.0;
 pub const VISIBLE_ROWS: usize = 8;
+/// The CLI's text for no listening port.
 pub const EMPTY_PORTS: &str = "None of your processes listens on a TCP port.";
-pub const EMPTY_PROCESSES: &str = "No process matches.";
-pub const WAITING_TEXT: &str = "Reading processes…";
-pub const PORT_PLACEHOLDER: &str = "Filter: port or name";
-pub const PROCESS_PLACEHOLDER: &str = "Filter: name or pid";
+
+/// The switch button of `view`.
+pub fn view_label(view: View) -> String {
+    match view {
+        View::Ports => t!("processes.view.ports"),
+        View::Processes => t!("processes.view.processes"),
+    }
+}
+
+/// The sort button while the list is sorted by `sort`.
+pub fn sort_label(sort: Sort) -> String {
+    match sort {
+        Sort::Cpu => t!("processes.sort.cpu"),
+        Sort::Memory => t!("processes.sort.memory"),
+    }
+}
+
+/// The sort button's tooltip: what a click sorts by.
+pub fn sort_tooltip(next: Sort) -> String {
+    match next {
+        Sort::Cpu => t!("processes.sort.to_cpu"),
+        Sort::Memory => t!("processes.sort.to_memory"),
+    }
+}
+
+/// The filter field's placeholder in `view`.
+pub fn placeholder(view: View) -> String {
+    match view {
+        View::Ports => t!("processes.filter.ports"),
+        View::Processes => t!("processes.filter.processes"),
+    }
+}
+
+/// The list's text when `view` has no row.
+pub fn empty_text(view: View) -> String {
+    match view {
+        View::Ports => t!("processes.empty.ports"),
+        View::Processes => t!("processes.empty.processes"),
+    }
+}
+
+/// Why a stop was refused or failed, for the row.
+pub fn reason_label(reason: &Reason) -> String {
+    match reason {
+        Reason::System(pid) => t!("processes.reason.system", pid = pid),
+        Reason::Ourselves => t!("processes.reason.ourselves"),
+        Reason::OurParent => t!("processes.reason.our_parent"),
+        Reason::NotYours => t!("processes.reason.not_yours"),
+        Reason::Protected(name) => t!("processes.reason.protected", name = name),
+        Reason::Ended => t!("processes.reason.ended"),
+        Reason::Failed(error) => t!("processes.reason.failed", error = error),
+        Reason::SurvivedForce => t!("processes.reason.survived_force"),
+    }
+}
+
+/// The inline confirm's question: "Stop node (pid 123)?", or with `force` "Force stop …".
+pub fn stop_question(name: &str, pid: i32, force: bool) -> String {
+    if force {
+        t!("processes.stop.confirm_force", name = name, pid = pid)
+    } else {
+        t!("processes.stop.confirm", name = name, pid = pid)
+    }
+}
 
 /// The section's height for `rows` rows (at least one, at most `VISIBLE_ROWS`; more scroll).
 pub fn section_height(rows: usize) -> f32 {
@@ -64,16 +127,30 @@ pub fn port_title(port: &Port) -> String {
 
 /// The port row's tooltip: the addresses, the pid and the full working directory.
 pub fn port_tooltip(port: &Port) -> String {
-    let mut text = format!(
-        "{} on {} (pid {})",
-        port.name,
-        port.addresses.join(", "),
-        port.pid
-    );
-    if let Some(cwd) = &port.cwd {
-        text.push_str(&format!("\n{cwd}"));
+    let addresses = port.addresses.join(", ");
+    match &port.cwd {
+        Some(cwd) => t!(
+            "processes.port.tooltip_folder",
+            name = port.name,
+            addresses = addresses,
+            pid = port.pid,
+            folder = cwd
+        ),
+        None => t!(
+            "processes.port.tooltip",
+            name = port.name,
+            addresses = addresses,
+            pid = port.pid
+        ),
     }
-    text
+}
+
+/// The process row's tooltip: the pid and the executable's path.
+pub fn process_tooltip(row: &Row) -> String {
+    match &row.path {
+        Some(path) => t!("processes.row.tooltip_path", pid = row.pid, path = path),
+        None => t!("processes.row.tooltip", pid = row.pid),
+    }
 }
 
 /// The process row's title: the name, with the helper count of an app.
@@ -193,10 +270,90 @@ mod tests {
         );
         assert_eq!(port_title(&port(None)), "3000 · node");
         assert_eq!(
+            port_tooltip(&port(None)),
+            "node on 127.0.0.1, ::1 (pid 123)",
+            "no working directory: no second line"
+        );
+        assert_eq!(
             port_title(&port(Some("/"))),
             "3000 · node",
             "the root has no folder name"
         );
+    }
+
+    #[test]
+    fn a_process_row_tooltip_has_the_path_when_known() {
+        let mut with_path = row(7, "node", 1);
+        assert_eq!(process_tooltip(&with_path), "pid 7");
+        with_path.path = Some("/usr/local/bin/node".into());
+        assert_eq!(process_tooltip(&with_path), "pid 7\n/usr/local/bin/node");
+    }
+
+    #[test]
+    fn the_confirm_asks_to_stop_or_to_force_stop() {
+        assert_eq!(stop_question("node", 123, false), "Stop node (pid 123)?");
+        assert_eq!(
+            stop_question("node", 123, true),
+            "Force stop node (pid 123)?"
+        );
+    }
+
+    #[test]
+    fn every_reason_reads_as_a_sentence_and_names_its_details() {
+        let cases = [
+            (
+                Reason::System(1),
+                "Pid 1 belongs to the system and is never stopped.",
+            ),
+            (
+                Reason::Ourselves,
+                "That is Toolcrab itself; quit it from its menu.",
+            ),
+            (
+                Reason::OurParent,
+                "That process started Toolcrab and is not stopped from here.",
+            ),
+            (Reason::NotYours, "That process belongs to another user."),
+            (
+                Reason::Protected("Dock".into()),
+                "macOS needs Dock; it is never stopped from here.",
+            ),
+            (Reason::Ended, "This process has ended."),
+            (
+                Reason::Failed("no permission".into()),
+                "The process was not stopped: no permission",
+            ),
+            (
+                Reason::SurvivedForce,
+                "It is still running after a force stop.",
+            ),
+        ];
+        for (reason, text) in cases {
+            assert_eq!(reason_label(&reason), text);
+        }
+        assert_eq!(
+            Reason::Ended.to_string(),
+            "this process has ended",
+            "the CLI keeps its own English text"
+        );
+    }
+
+    #[test]
+    fn each_view_and_sort_has_its_own_texts() {
+        assert_eq!(view_label(View::Ports), "Ports");
+        assert_eq!(view_label(View::Processes), "Processes");
+        assert_eq!(sort_label(Sort::Cpu), "By CPU");
+        assert_eq!(sort_label(Sort::Memory), "By memory");
+        assert_eq!(sort_tooltip(Sort::Cpu), "Sort by CPU");
+        assert_eq!(sort_tooltip(Sort::Memory), "Sort by memory");
+        assert_eq!(placeholder(View::Ports), "Filter: port or name");
+        assert_eq!(placeholder(View::Processes), "Filter: name or pid");
+        assert_eq!(
+            empty_text(View::Ports),
+            EMPTY_PORTS,
+            "UI and CLI agree in English"
+        );
+        assert_eq!(empty_text(View::Processes), "No process matches.");
     }
 
     #[test]

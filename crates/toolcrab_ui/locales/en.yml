@@ -1,11 +1,448 @@
 # The source texts. Keys are area.screen.name; a plural key has one form per CLDR category
 # (`one`, `other`, ...) and gets `%{count}`. Other languages go in <code>.yml next to this file.
+format:
+  bytes:
+    b: "%{value} B"
+    kb: "%{value} KB"
+    mb: "%{value} MB"
+    gb: "%{value} GB"
+    tb: "%{value} TB"
+  percent: "%{value}%"
+  ratio: "%{value}:1"
+  minutes: "%{count}m"
+  ago:
+    just_now: just now
+    minutes:
+      one: "%{count} min ago"
+      other: "%{count} min ago"
+    hours:
+      one: "%{count} h ago"
+      other: "%{count} h ago"
+    days:
+      one: "%{count} d ago"
+      other: "%{count} d ago"
+  age:
+    now: now
+    minutes:
+      one: "%{count} m"
+      other: "%{count} m"
+    hours:
+      one: "%{count} h"
+      other: "%{count} h"
+    days:
+      one: "%{count} d"
+      other: "%{count} d"
+  pixels: "%{width} × %{height}"
+
+ui:
+  sortable:
+    with_drag_hint: "%{tooltip} (drag to reorder)"
+  tabs:
+    tooltip: "%{title} (⌃⇥ next; drag to reorder, or ⌥⇧← / ⌥⇧→)"
+
+# Looked up by feature id on the Modules page; the English must equal the feature's own name
+# and description, which the commands print.
+features:
+  audio:
+    name: Per-app audio
+    description: Shows which apps play sound and changes their volume.
+  awake:
+    name: Keep awake
+    description: A button that keeps the Mac and its display awake while it is on.
+  clipboard:
+    name: Clipboard history
+    description: Remembers copied text, links, images and files.
+  color:
+    name: Colour picker
+    description: Pick a colour from the screen, copy it in several formats and check its contrast.
+  homebrew:
+    name: Homebrew
+    description: Outdated Homebrew formulae and casks, with Upgrade and Update Homebrew.
+  island:
+    name: Island
+    description: Opens the clipboard and the mixer from the notch (or a capsule in the menu bar).
+  media:
+    name: Media controls
+    description: macOS does not let apps read track details. Toolcrab can send play / pause, next and previous like the media keys.
+  monitor:
+    name: System monitor
+    description: GPU, CPU, memory and swap load, and the models Ollama or LM Studio have loaded.
+  processes:
+    name: Processes
+    description: What listens on a port and what uses CPU or memory, with a safe Stop.
+  timer:
+    name: Timer
+    description: Countdown timers on the island, with a notice and a sound at the end.
+
 settings:
+  pages:
+    general: General
+    modules: Modules
+    agents: Agents
+    clipboard: Clipboard
+    audio: Audio
+    island: Island
+    color: Colour
+    monitor: Monitor
+    timer: Timer
+    processes: Processes
+    homebrew: Homebrew
   general:
     language:
       title: Language
       description: The language of Toolcrab's windows. System takes the first language in the macOS list that Toolcrab has.
       system: System
+
+attention:
+  quick:
+    title: Needs attention
+
+media:
+  quick:
+    title: Media controls
+
+widgets:
+  quick:
+    add:
+      title: Add a widget
+
+audio:
+  section:
+    title: Volume mixer
+  mixer:
+    empty: No apps are using audio
+    sort_on: "Playing apps first: on"
+    sort_off: "Playing apps first: off"
+  row:
+    mute: Mute (M)
+    unmute: Unmute (M)
+    reset: Reset to 100 % (R)
+    slider: Volume (← → by 5, ⇧ by 1; ↑ ↓ select)
+    balance: "Balance: %{balance}"
+  balance:
+    tooltip: Balance
+    centre: Centre
+    left: L %{amount}
+    right: R %{amount}
+    left_side: L
+    right_side: R
+    reset: Reset
+    reset_tooltip: Centre the balance
+  device:
+    system_default: System default
+    not_connected: "%{name} (not connected)"
+    plays_on_default: Plays on the system default — click to choose a device
+    plays_on: Plays on %{name}
+    gone: "%{name} is not connected; playing on the system default"
+  output:
+    none: No output
+    tooltip: "Output: %{name} — click to switch"
+    none_tooltip: "Output: No output — click to switch"
+    widget_tooltip: "Output: %{name} — open the mixer to switch"
+    widget_none_tooltip: "Output: No output — open the mixer to switch"
+  reason:
+    no_bundle: It has no bundle id, so its volume could not be remembered.
+    toolcrab: It is Toolcrab itself.
+    call_app: It is a call app; changing its audio can break calls.
+    pro_audio: It is a music production app that manages its own audio.
+    processes_gone: The app's audio processes are gone.
+    no_output_device: There is no audio output device.
+    refused: "macOS refused the audio tap (%{step}, error %{status}); the audio capture permission is probably missing: allow Toolcrab in System Settings → Privacy & Security → Screen & System Audio Recording."
+  permission:
+    text: Toolcrab may not change app volumes. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording.
+    open: Open System Settings
+    open_tooltip: Open Privacy & Security → Screen & System Audio Recording
+  quick:
+    output:
+      title: Output device
+    output_mute:
+      title: Mute all sound
+    mic_mute:
+      title: Mute the microphone
+    mute_all: Mute all sound
+    unmute_all: Unmute all sound
+    no_mute_control: This output device has no mute control
+    mic_mute_tooltip: Mute the microphone
+    mic_unmute: Unmute the microphone
+    no_mic_control: This input device has no mute control
+
+awake:
+  quick:
+    title: Keep the Mac awake
+    "on": "Keep awake: on"
+    "off": "Keep awake: off"
+
+clipboard:
+  section:
+    title: Clipboard history
+    search: Search history
+    empty: Nothing copied yet
+    no_matches: No matches
+    clear: Clear
+    clear_tooltip: Clear unpinned entries
+    privacy_on: "Privacy mode is on: point at an entry to read it"
+    privacy_off: "Privacy mode: hide the entries"
+  quick:
+    privacy:
+      title: Privacy mode
+      enabled: "Privacy mode: on"
+      disabled: "Privacy mode: off"
+  kind:
+    file: File
+    image: Image
+    files:
+      one: "%{count} file"
+      other: "%{count} files"
+  entry:
+    click_copy: Click to copy (↩)
+    click_paste: Click to paste (↩)
+    copy_plain: Copy without formatting (⇧↩)
+    paste_plain: Paste without formatting (⇧↩)
+    pin: Pin (⌘P)
+    unpin: Unpin (⌘P)
+    delete: Delete (⌘⌫)
+    open: Open in default app
+    open_missing: The file is no longer there
+    never_save: Never save from %{app}
+    image: image
+    image_missing: Image missing
+    file_missing: File missing
+  card:
+    click_copy: Click to copy
+    click_paste: Click to paste
+    more_files: "+%{extra}"
+  password:
+    likely: Looks like a password
+    reveal: Show the text
+    hide: Hide the text
+    keep: "Keep: not a password"
+    delete: Delete
+    always_delete: Always delete passwords from %{app}
+    deleted_soon: deleted soon
+    deleted_in:
+      one: "deleted in %{count} m"
+      other: "deleted in %{count} m"
+  banner:
+    undo: Undo
+    keep: Keep
+    never_saved: Copies from %{app} are no longer saved.
+    passwords_rule: Passwords from %{app} will be deleted.
+    skipped: Password not saved
+    held: Password from %{app} deleted
+  settings:
+    confirm_title: Never save from %{app}?
+    confirm_text: Toolcrab will stop saving everything you copy in %{app}.
+    confirm_cancel: Cancel
+    confirm_never_save: Never save
+    rule_never: Never save
+    rule_passwords: Delete passwords
+    empty_rules: Toolcrab saves copies from every app.
+    no_apps: No other apps are running
+    mode_skip: "Don't save it"
+    mode_skip_description: >-
+      A copy that looks like a password or token is not kept. For 10 seconds the bar above
+      the history can keep it.
+    mode_expire: Save, delete after 5 minutes
+    mode_expire_description: >-
+      It is saved, shown as dots, and deleted 5 minutes after the copy unless you keep or
+      pin it.
+    mode_mark: Save and mark it
+    mode_mark_description: It is saved, shown as dots, and stays until you delete it.
+    mode_off: Save like any text
+    mode_off_description: >-
+      Nothing is detected: Toolcrab then saves passwords and tokens like any other text.
+  notice:
+    copied: Copied
+    text: Text
+    link: Link
+    image: Image
+    files:
+      one: "%{count} file"
+      other: "%{count} files"
+    password_maybe: Password?
+    password: Password
+    deleted: deleted
+    not_saved: not saved
+
+color:
+  section:
+    title: Colour picker
+    pick: Pick colour
+    pick_tooltip: Pick a colour anywhere on the screen (Esc cancels)
+    no_colour: No colour yet
+    input_placeholder: "Type or paste a colour, e.g. #1e90ff"
+  format:
+    hex_alpha: HEX + alpha
+    copy: Copy
+    copy_tooltip: Click to copy
+  contrast:
+    placeholder: Compare with… (white and black)
+    white: White
+    black: Black
+    aa_large: AA large
+    aaa_large: AAA large
+    failed: "%{badge} ✕"
+  history:
+    title: History
+    clear: Clear
+    empty: Picked colours appear here.
+    swatch_tooltip: "%{color} — Click: make current · ⌥-click: compare with it"
+  quick:
+    pick:
+      title: Pick a colour
+
+homebrew:
+  section:
+    title: Homebrew
+  missing:
+    text: Homebrew is not installed.
+    get: Get Homebrew at brew.sh
+    look_again: Look again
+  header:
+    updates: Updates %{count}
+    checked: Checked %{ago}
+    refresh_tooltip: Check for updates
+    upgrade_all: Upgrade all
+    update: Update Homebrew
+    update_tooltip: Fetch the newest package list (brew update)
+  filter:
+    all: All
+    outdated: Outdated
+    formulae: Formulae
+    casks: Casks
+    search_placeholder: Search installed packages
+    dependencies: Show dependencies (%{count})
+    dependencies_tooltip: Packages Homebrew installed only for other packages
+  list:
+    waiting: Reading Homebrew…
+    nothing_matches: No package matches.
+    up_to_date: Everything is up to date.
+  row:
+    formula: formula
+    cask: cask
+    dependency: dependency
+    pinned: pinned
+  action:
+    upgrade: Upgrade
+    update: Update
+    cancel: Cancel
+    ok: OK
+  confirm:
+    upgrade: Upgrade %{name}?
+    upgrade_all:
+      one: Upgrade %{count} package?
+      other: Upgrade all %{count} packages?
+    update: Update Homebrew's package list?
+  card:
+    upgrading: Upgrading %{name}
+    upgrading_all: Upgrading all packages
+    updating: Updating Homebrew
+    running: Running…
+    cancelling: Cancelling…
+    done: Done
+    cancelled: Cancelled
+    failed: Failed
+    failed_exit: Failed (exit %{code})
+    cancel_tooltip: Stops brew; a package may be left half upgraded
+    terminal: Open Terminal
+    terminal_tooltip: "It needs your password. Copies “%{command}” and opens Terminal: paste it there."
+  log:
+    show: Log
+    hide: Hide log
+    copy: Copy
+    clear: Clear
+    dropped:
+      one: … %{count} earlier line not kept
+      other: … %{count} earlier lines not kept
+  refusal:
+    not_installed: Homebrew is not installed. Get it at brew.sh.
+    busy: Wait until the running Homebrew task ends.
+    bad_name: “%{name}” is not a Homebrew package name.
+    pinned: "%{name} is pinned. Unpin it in Terminal first."
+  check_error:
+    run: "Could not run brew: %{error}"
+    timed_out:
+      one: “brew %{command}” took longer than %{count} second.
+      other: “brew %{command}” took longer than %{count} seconds.
+    failed_exit: “brew %{command}” failed with exit code %{code}.
+    failed_exit_detail: "“brew %{command}” failed with exit code %{code}: %{detail}"
+    failed_signal: “brew %{command}” was stopped by a signal.
+    failed_signal_detail: "“brew %{command}” was stopped by a signal: %{detail}"
+    unreadable: "Could not read Homebrew's answer: %{detail}"
+
+island:
+  panel:
+    empty: Nothing is chosen for the island yet.
+    choose: Choose what the island shows…
+    open_in_window: Open in window
+
+monitor:
+  section:
+    title: System monitor
+    waiting: Reading the system load…
+  card:
+    gpu: GPU
+    cpu: CPU
+    memory: Memory
+    no_value: —
+    memory_value: "%{used} of %{total}"
+    swap: Swap %{used} of %{total}
+    half_width: Half width
+    full_width: Full width
+  quick:
+    gpu:
+      title: GPU load
+      text: GPU %{value}
+      none: GPU —
+    memory:
+      title: Memory use
+      text: RAM %{value}
+      none: RAM —
+
+processes:
+  section:
+    title: Processes
+    waiting: Reading processes…
+  view:
+    ports: Ports
+    processes: Processes
+  sort:
+    cpu: By CPU
+    memory: By memory
+    to_cpu: Sort by CPU
+    to_memory: Sort by memory
+  filter:
+    ports: "Filter: port or name"
+    processes: "Filter: name or pid"
+  empty:
+    ports: None of your processes listens on a TCP port.
+    processes: No process matches.
+  port:
+    tooltip: "%{name} on %{addresses} (pid %{pid})"
+    tooltip_folder: "%{name} on %{addresses} (pid %{pid})\n%{folder}"
+  row:
+    tooltip: pid %{pid}
+    tooltip_path: "pid %{pid}\n%{path}"
+  stop:
+    tooltip: Stop %{name} (pid %{pid})
+    confirm: Stop %{name} (pid %{pid})?
+    confirm_force: Force stop %{name} (pid %{pid})?
+    stop: Stop
+    force: Force stop
+    cancel: Cancel
+    ok: OK
+    stopping: Stopping %{name}…
+    still_running: "%{name} is still running."
+    stopped: "%{name} stopped"
+  reason:
+    system: Pid %{pid} belongs to the system and is never stopped.
+    ourselves: That is Toolcrab itself; quit it from its menu.
+    our_parent: That process started Toolcrab and is not stopped from here.
+    not_yours: That process belongs to another user.
+    protected: macOS needs %{name}; it is never stopped from here.
+    ended: This process has ended.
+    failed: "The process was not stopped: %{error}"
+    survived_force: It is still running after a force stop.
 
 timer:
   action:
@@ -16,25 +453,31 @@ timer:
     cancel: Cancel
     dismiss: Dismiss
   section:
+    title: Timer
     input_placeholder: "Custom: 1h20m, 90s, 1:30… then a label"
     empty: No timers. Pick a preset or type a time.
     start: Start
-    preset_label: "%{minutes}m"
     preset_tooltip:
       one: Start a %{count} minute timer
       other: Start a %{count} minute timer
+  hint:
+    empty: Type a duration, such as 25, 10m, 1h20m or 1:30.
+    too_short: A timer needs at least 1 second.
+    too_long: A timer can run at most 24 hours.
+    missing_number: A number is missing. Try 25, 10m or 1:30.
+    not_a_number: “%{text}” is not a whole number.
+    clock_part_too_big: "“%{text}”: minutes and seconds go up to 59."
+    not_a_clock: “%{text}” is not m:ss or h:mm:ss.
+    not_a_unit: “%{unit}” is not a unit. Use h, m or s.
+    unit_order: "“%{text}”: write each unit once, hours before minutes."
+    no_unit_at_end: “%{text}” ends without a unit.
   row:
     untitled: Timer
     done: Done
     paused: Paused
-    done_just_now: Done just now
-    done_minutes_ago:
-      one: Done %{count} min ago
-      other: Done %{count} min ago
-    done_hours_ago:
-      one: Done %{count} h ago
-      other: Done %{count} h ago
+    done_ago: Done %{ago}
   quick:
+    title: Timer
     start: Start a %{duration} timer
     pause: Pause “%{title}” (%{remaining} left)
     resume: Resume “%{title}” (%{remaining} left)
@@ -45,7 +488,8 @@ timer:
     with_others:
       one: "%{tooltip}; %{count} other timer running"
       other: "%{tooltip}; %{count} other timers running"
-    with_hint: "%{tooltip} (%{hint})"
+  notice:
+    done: Timer done
   widget:
     none: No timer
     none_tooltip: Open the Timer tab

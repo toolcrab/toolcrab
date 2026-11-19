@@ -16,7 +16,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use toolcrab_ui::sortable::Sortable;
-use toolcrab_ui::{Lucide, QuickItem, Section, tokens};
+use toolcrab_ui::{Lucide, QuickItem, Section, t, tokens};
 
 use crate::MonitorHandle;
 use crate::service::history::Metric;
@@ -118,7 +118,7 @@ pub fn section(
     let height_view = view.clone();
     Section {
         id: crate::ID,
-        title: "System monitor",
+        title_key: toolcrab_ui::key!("monitor.section.title"),
         icon: Lucide::Gauge.into(),
         view: AnyView::from(view),
         height: Rc::new(move |cx| {
@@ -246,7 +246,11 @@ impl MonitorSection {
                 } else {
                     Lucide::Maximize2
                 },
-                if full { "Half width" } else { "Full width" },
+                if full {
+                    t!("monitor.card.half_width")
+                } else {
+                    t!("monitor.card.full_width")
+                },
             )
             .tab_stop(true)
             .on_click(move |_, _, cx| toggle(id, !full, cx))
@@ -261,7 +265,7 @@ impl MonitorSection {
                 div()
                     .text_size(px(tokens::TEXT_SMALL))
                     .text_color(muted)
-                    .child(card.title),
+                    .child(t!(card.title_key)),
             )
             .child(
                 div()
@@ -355,7 +359,7 @@ impl Render for MonitorSection {
                 .text_size(px(tokens::TEXT_SMALL))
                 .text_color(cx.theme().muted_foreground)
                 .child(measure)
-                .child(WAITING_TEXT)
+                .child(t!("monitor.section.waiting"))
                 .into_any_element();
         };
         let show_models = shared.shows_models();
@@ -391,7 +395,7 @@ impl Render for MonitorSection {
                 .position(|card| *card == id)
                 .and_then(|index| self.focus.get(index));
             let card = card(id, &snapshot, show_models);
-            let title = card.title;
+            let title = t!(card.title_key);
             order.item_styled(
                 id.name(),
                 title,
@@ -454,13 +458,15 @@ impl Render for CardWidget {
         let color = card
             .as_ref()
             .and_then(|card| tone_color(card.value_tone, cx));
-        let (title, value, metric) = match card {
-            Some(card) => (card.title, card.value, card.metric),
-            None => {
-                let (title, metric) = before_snapshot(self.id);
-                (title, "—".into(), metric)
-            }
+        let (title_key, value, metric) = match card {
+            Some(card) => (card.title_key, card.value, card.metric),
+            None => (
+                card_title_key(self.id),
+                t!("monitor.card.no_value"),
+                metric_of(self.id),
+            ),
         };
+        let title = t!(title_key);
         v_flex()
             .size_full()
             .gap(px(INNER_GAP))
@@ -492,20 +498,28 @@ impl Render for CardWidget {
     }
 }
 
-/// A card's title and metric before the first snapshot.
-fn before_snapshot(id: CardId) -> (&'static str, Metric) {
+/// A card's metric before the first snapshot.
+fn metric_of(id: CardId) -> Metric {
     match id {
-        CardId::Cpu => ("CPU", Metric::Cpu),
-        CardId::Memory => ("Memory", Metric::Memory),
-        CardId::Gpu => ("GPU", Metric::Gpu),
+        CardId::Cpu => Metric::Cpu,
+        CardId::Memory => Metric::Memory,
+        CardId::Gpu => Metric::Gpu,
     }
 }
 
 /// The two read-only indicators: GPU load and memory (coloured by pressure).
 pub fn quick_items(model: Entity<MonitorModel>, cx: &mut App) -> Vec<QuickItem> {
     [
-        (GPU_QUICK_ID, "GPU load", Indicator::Gpu),
-        (MEMORY_QUICK_ID, "Memory use", Indicator::Memory),
+        (
+            GPU_QUICK_ID,
+            toolcrab_ui::key!("monitor.quick.gpu.title"),
+            Indicator::Gpu,
+        ),
+        (
+            MEMORY_QUICK_ID,
+            toolcrab_ui::key!("monitor.quick.memory.title"),
+            Indicator::Memory,
+        ),
     ]
     .into_iter()
     .map(|(id, title, kind)| {
@@ -517,7 +531,7 @@ pub fn quick_items(model: Entity<MonitorModel>, cx: &mut App) -> Vec<QuickItem> 
         });
         QuickItem {
             id,
-            title,
+            title_key: title,
             view: view.into(),
             shape: indicator_shape(),
         }

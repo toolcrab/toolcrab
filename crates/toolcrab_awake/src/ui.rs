@@ -20,12 +20,12 @@ const RECHECK: Duration = Duration::from_secs(2);
 /// Runs a command in the app; true when it succeeded.
 pub type Dispatch = Rc<dyn Fn(Command, &mut App) -> bool>;
 
-/// The tooltip for a state.
-pub fn tooltip(on: bool) -> &'static str {
+/// The tooltip for a state, in the user's language.
+pub fn tooltip(on: bool) -> String {
     if on {
-        "Keep awake: on"
+        toolcrab_ui::t!("awake.quick.on")
     } else {
-        "Keep awake: off"
+        toolcrab_ui::t!("awake.quick.off")
     }
 }
 
@@ -34,7 +34,7 @@ pub fn quick_item(handle: AwakeHandle, dispatch: Dispatch, cx: &mut App) -> Quic
     let view = cx.new(|cx| AwakeButton::new(handle, dispatch, cx));
     QuickItem {
         id: QUICK_ID,
-        title: "Keep the Mac awake",
+        title_key: toolcrab_ui::key!("awake.quick.title"),
         view: view.into(),
         shape: QuickShape::TOGGLE,
     }

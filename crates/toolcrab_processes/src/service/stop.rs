@@ -50,6 +50,8 @@ pub enum Reason {
     /// No process has the pid any more, or another one has it now.
     Ended,
     Failed(String),
+    /// Still running after a SIGKILL.
+    SurvivedForce,
 }
 
 impl std::fmt::Display for Reason {
@@ -68,6 +70,7 @@ impl std::fmt::Display for Reason {
             }
             Reason::Ended => f.write_str("this process has ended"),
             Reason::Failed(error) => write!(f, "the process was not stopped: {error}"),
+            Reason::SurvivedForce => f.write_str("it is still running after a force stop"),
         }
     }
 }
@@ -132,7 +135,7 @@ pub trait Stopper {
 /// Where a row's stop stands.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Phase {
-    /// The inline "Stop node (pid 123)?" question.
+    /// The inline "Stop node (pid 123)?" question; `force` after SIGTERM did not end it.
     Confirm {
         force: bool,
     },
@@ -147,7 +150,7 @@ pub enum Phase {
     Stopped {
         at: Instant,
     },
-    Failed(String),
+    Failed(Reason),
 }
 
 /// One row's stop.
@@ -170,15 +173,6 @@ impl StopFlow {
         }
     }
 
-    /// The confirm's question.
-    pub fn question(&self) -> String {
-        let verb = match self.phase {
-            Phase::Confirm { force: true } => "Force stop",
-            _ => "Stop",
-        };
-        format!("{verb} {} (pid {})?", self.name, self.pid)
-    }
-
     /// The confirm was answered yes: sends the signal.
     pub fn confirm(&mut self, now: Instant, stopper: &dyn Stopper) {
         let Phase::Confirm { force } = self.phase else {
@@ -186,7 +180,7 @@ impl StopFlow {
         };
         self.phase = match stopper.stop(self.pid, Some(self.started_us), force) {
             Ok(_) => Phase::Waiting { force, since: now },
-            Err(reason) => Phase::Failed(reason.to_string()),
+            Err(reason) => Phase::Failed(reason),
         };
     }
 
@@ -212,7 +206,7 @@ impl StopFlow {
             && now.saturating_duration_since(since) >= FORCE_AFTER
         {
             self.phase = if force {
-                Phase::Failed("it is still running after a force stop".into())
+                Phase::Failed(Reason::SurvivedForce)
             } else {
                 Phase::StillRunning
             };
@@ -419,7 +413,7 @@ mod tests {
         let start = Instant::now();
         let fake = stopper(true);
         let mut flow = StopFlow::ask(123, 9, "node");
-        assert_eq!(flow.question(), "Stop node (pid 123)?");
+        assert_eq!(flow.phase, Phase::Confirm { force: false });
         assert!(!flow.watching());
         flow.confirm(start, &fake);
         assert_eq!(*fake.signals.borrow(), [(123, false)]);
@@ -443,7 +437,6 @@ mod tests {
         assert_eq!(flow.phase, Phase::StillRunning);
         flow.offer_force();
         assert_eq!(flow.phase, Phase::Confirm { force: true });
-        assert_eq!(flow.question(), "Force stop node (pid 123)?");
         let later = start + Duration::from_secs(5);
         flow.confirm(later, &fake);
         assert_eq!(*fake.signals.borrow(), [(123, false), (123, true)]);
@@ -473,7 +466,7 @@ mod tests {
         };
         let mut flow = StopFlow::ask(5, 9, "node");
         flow.confirm(start, &refused);
-        assert_eq!(flow.phase, Phase::Failed("this process has ended".into()));
+        assert_eq!(flow.phase, Phase::Failed(Reason::Ended));
         assert!(refused.signals.borrow().is_empty());
 
         let stubborn = FakeStopper {
@@ -488,7 +481,7 @@ mod tests {
         flow.confirm(start, &stubborn);
         stubborn.alive.set(true);
         flow.tick(start + FORCE_AFTER, &stubborn);
-        assert!(matches!(flow.phase, Phase::Failed(_)));
+        assert_eq!(flow.phase, Phase::Failed(Reason::SurvivedForce));
     }
 
     #[test]

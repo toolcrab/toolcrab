@@ -394,12 +394,12 @@ mod tests {
             password_skipped_notice(),
         ] {
             let right = match &notice.detail {
-                Some(Detail::Text(text)) => wide(text),
+                Some(Detail::Text(text)) => wide(&toolcrab_island::ui::label_text(text)),
                 Some(Detail::Meter(_)) => panic!("a password notice has no meter"),
                 None => 0.0,
             };
             let content = EarContent {
-                left: GLYPH_SIZE + GLYPH_GAP + wide(&notice.text),
+                left: GLYPH_SIZE + GLYPH_GAP + wide(&toolcrab_island::ui::label_text(&notice.text)),
                 right,
             };
             assert!(

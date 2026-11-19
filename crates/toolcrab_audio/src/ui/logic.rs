@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use toolcrab_platform::TapError;
-use toolcrab_ui::tokens;
+use toolcrab_ui::{i18n, t, tokens};
 
 use crate::SortMode;
-use crate::service::{AudioApp, MAX_VOLUME, snap_balance};
+use crate::service::{AudioApp, Denial, MAX_BALANCE, MAX_VOLUME, denial, snap_balance};
 
 /// A dragged value this close to 100 % lands on 100 %.
 pub const SNAP_ZONE: u16 = 3;
@@ -28,16 +28,6 @@ pub const LEVEL_SHOWN: f32 = 0.02;
 pub const MIN_BAR: f32 = 0.15;
 /// The mixer grows up to this many rows; more rows scroll.
 pub const MAX_VISIBLE_ROWS: usize = 8;
-
-pub const MUTE_TOOLTIP: &str = "Mute (M)";
-pub const UNMUTE_TOOLTIP: &str = "Unmute (M)";
-pub const RESET_TOOLTIP: &str = "Reset to 100 % (R)";
-pub const SLIDER_TOOLTIP: &str = "Volume (← → by 5, ⇧ by 1; ↑ ↓ select)";
-pub const EMPTY_TEXT: &str = "No apps are using audio";
-pub const BALANCE_TOOLTIP: &str = "Balance";
-pub const BALANCE_RESET_TOOLTIP: &str = "Centre the balance";
-pub const PERMISSION_TEXT: &str = "Toolcrab may not change app volumes. Allow it in System \
-     Settings → Privacy & Security → Screen & System Audio Recording.";
 
 /// The key that identifies a row: the bundle id, or the pid for an app without one.
 pub fn row_key(app: &AudioApp) -> String {
@@ -81,7 +71,7 @@ pub fn app_device_menu(
 ) -> Vec<MenuLine> {
     let mut lines = vec![MenuLine {
         uid: None,
-        label: "System default".into(),
+        label: t!("audio.device.system_default"),
         checked: chosen.is_none(),
         enabled: true,
     }];
@@ -94,7 +84,7 @@ pub fn app_device_menu(
     if let Some(chosen) = chosen.filter(|chosen| !chosen.connected) {
         lines.push(MenuLine {
             uid: Some(chosen.uid.clone()),
-            label: format!("{} (not connected)", chosen.name),
+            label: t!("audio.device.not_connected", name = chosen.name),
             checked: true,
             enabled: false,
         });
@@ -121,12 +111,52 @@ pub fn default_device_menu(
 /// The tooltip of an app's device button.
 pub fn app_device_tooltip(chosen: Option<&crate::service::AppOutput>) -> String {
     match chosen {
-        None => "Plays on the system default — click to choose a device".into(),
-        Some(chosen) if chosen.connected => format!("Plays on {}", chosen.name),
-        Some(chosen) => format!(
-            "{} is not connected; playing on the system default",
-            chosen.name
-        ),
+        None => t!("audio.device.plays_on_default"),
+        Some(chosen) if chosen.connected => t!("audio.device.plays_on", name = chosen.name),
+        Some(chosen) => t!("audio.device.gone", name = chosen.name),
+    }
+}
+
+/// Why `app` cannot be controlled, or why its tap failed, in the user's language (the
+/// commands return the English `AudioApp::reason`).
+pub fn reason_label(app: &AudioApp) -> Option<String> {
+    if !app.controllable
+        && let Some(denial) = denial(app.bundle_id.as_deref())
+    {
+        return Some(match denial {
+            Denial::NoBundle => t!("audio.reason.no_bundle"),
+            Denial::Toolcrab => t!("audio.reason.toolcrab"),
+            Denial::CallApp => t!("audio.reason.call_app"),
+            Denial::ProAudio => t!("audio.reason.pro_audio"),
+        });
+    }
+    app.tap_error.as_ref().map(|error| match error {
+        TapError::ProcessesGone => t!("audio.reason.processes_gone"),
+        TapError::NoOutputDevice => t!("audio.reason.no_output_device"),
+        TapError::Refused { step, status } => {
+            t!("audio.reason.refused", step = step, status = status)
+        }
+    })
+}
+
+/// The output picker's tooltip for the current device's `name` (`None`: no output).
+pub fn output_tooltip(name: Option<&str>) -> String {
+    match name {
+        Some(name) => t!("audio.output.tooltip", name = name),
+        None => t!("audio.output.none_tooltip"),
+    }
+}
+
+/// The output widget's label for the current device's `name` (`None`: no output).
+pub fn output_name(name: Option<&str>) -> String {
+    name.map_or_else(|| t!("audio.output.none"), str::to_string)
+}
+
+/// The output widget's tooltip for the current device's `name` (`None`: no output).
+pub fn output_widget_tooltip(name: Option<&str>) -> String {
+    match name {
+        Some(name) => t!("audio.output.widget_tooltip", name = name),
+        None => t!("audio.output.widget_none_tooltip"),
     }
 }
 
@@ -222,41 +252,30 @@ pub const AUDIBLE_HOLD: Duration = Duration::from_secs(5);
 /// In "playing apps first", rows change groups at most this often.
 pub const REGROUP_EVERY: Duration = Duration::from_secs(1);
 
-pub const MUTE_ALL_TOOLTIP: &str = "Mute all sound";
-pub const UNMUTE_ALL_TOOLTIP: &str = "Unmute all sound";
-pub const NO_MUTE_CONTROL_TOOLTIP: &str = "This output device has no mute control";
-
 /// How the mute-all button looks for an output mute state: (tooltip, muted look, disabled).
 /// `None` = the device has no mute control: a disabled button that says so.
-pub fn mute_all_button(output_muted: Option<bool>) -> (&'static str, bool, bool) {
+pub fn mute_all_button(output_muted: Option<bool>) -> (String, bool, bool) {
     match output_muted {
-        Some(true) => (UNMUTE_ALL_TOOLTIP, true, false),
-        Some(false) => (MUTE_ALL_TOOLTIP, false, false),
-        None => (NO_MUTE_CONTROL_TOOLTIP, false, true),
+        Some(true) => (t!("audio.quick.unmute_all"), true, false),
+        Some(false) => (t!("audio.quick.mute_all"), false, false),
+        None => (t!("audio.quick.no_mute_control"), false, true),
     }
 }
-
-pub const MIC_MUTE_TOOLTIP: &str = "Mute the microphone";
-pub const MIC_UNMUTE_TOOLTIP: &str = "Unmute the microphone";
-pub const NO_MIC_CONTROL_TOOLTIP: &str = "This input device has no mute control";
 
 /// How the microphone button looks: (tooltip, muted look, disabled). `None` = the input device
 /// has no mute control.
-pub fn mic_button(input_muted: Option<bool>) -> (&'static str, bool, bool) {
+pub fn mic_button(input_muted: Option<bool>) -> (String, bool, bool) {
     match input_muted {
-        Some(true) => (MIC_UNMUTE_TOOLTIP, true, false),
-        Some(false) => (MIC_MUTE_TOOLTIP, false, false),
-        None => (NO_MIC_CONTROL_TOOLTIP, false, true),
+        Some(true) => (t!("audio.quick.mic_unmute"), true, false),
+        Some(false) => (t!("audio.quick.mic_mute_tooltip"), false, false),
+        None => (t!("audio.quick.no_mic_control"), false, true),
     }
 }
 
-pub const SORT_ON_TOOLTIP: &str = "Playing apps first: on";
-pub const SORT_OFF_TOOLTIP: &str = "Playing apps first: off";
-
-pub fn sort_tooltip(mode: SortMode) -> &'static str {
+pub fn sort_tooltip(mode: SortMode) -> String {
     match mode {
-        SortMode::ActiveFirst => SORT_ON_TOOLTIP,
-        SortMode::Fixed => SORT_OFF_TOOLTIP,
+        SortMode::ActiveFirst => t!("audio.mixer.sort_on"),
+        SortMode::Fixed => t!("audio.mixer.sort_off"),
     }
 }
 
@@ -377,7 +396,7 @@ pub fn step(volume: u16, delta: i32) -> u16 {
 
 /// The percent label, such as "85%".
 pub fn percent_text(volume: u16) -> String {
-    format!("{volume}%")
+    i18n::percent(f64::from(volume))
 }
 
 /// Above 100 % the sound is amplified (and can clip), so the slider turns orange.
@@ -390,8 +409,12 @@ pub fn shows_reset(app: &AudioApp) -> bool {
     app.volume != 100 || app.muted
 }
 
-pub fn mute_tooltip(muted: bool) -> &'static str {
-    if muted { UNMUTE_TOOLTIP } else { MUTE_TOOLTIP }
+pub fn mute_tooltip(muted: bool) -> String {
+    if muted {
+        t!("audio.row.unmute")
+    } else {
+        t!("audio.row.mute")
+    }
 }
 
 /// True when some tap was refused, which usually means the audio-capture permission is missing.
@@ -657,12 +680,18 @@ pub fn row_balance_button(app: &AudioApp, open: bool) -> Option<bool> {
     app.controllable.then_some(app.balance != 0 || open)
 }
 
+/// The balance as text: "Centre", "L 30", "R 100".
+pub fn balance_label(balance: i32) -> String {
+    match balance.clamp(-MAX_BALANCE, MAX_BALANCE) {
+        0 => t!("audio.balance.centre"),
+        left if left < 0 => t!("audio.balance.left", amount = -left),
+        right => t!("audio.balance.right", amount = right),
+    }
+}
+
 /// The tooltip of a row's balance button: "Balance: Centre", "Balance: L 30".
 pub fn row_balance_tooltip(balance: i32) -> String {
-    format!(
-        "{BALANCE_TOOLTIP}: {}",
-        crate::service::balance_label(balance)
-    )
+    t!("audio.row.balance", balance = balance_label(balance))
 }
 
 /// The balance for a dragged slider value (-100..=100), whole and snapped to the centre.
@@ -1089,15 +1118,19 @@ mod tests {
     fn mute_all_button_for_on_off_and_no_mute_control() {
         assert_eq!(
             mute_all_button(Some(false)),
-            ("Mute all sound", false, false)
+            ("Mute all sound".to_string(), false, false)
         );
         assert_eq!(
             mute_all_button(Some(true)),
-            ("Unmute all sound", true, false)
+            ("Unmute all sound".to_string(), true, false)
         );
         assert_eq!(
             mute_all_button(None),
-            ("This output device has no mute control", false, true)
+            (
+                "This output device has no mute control".to_string(),
+                false,
+                true
+            )
         );
     }
 
@@ -1105,15 +1138,19 @@ mod tests {
     fn mic_button_for_on_off_and_no_mute_control() {
         assert_eq!(
             mic_button(Some(false)),
-            ("Mute the microphone", false, false)
+            ("Mute the microphone".to_string(), false, false)
         );
         assert_eq!(
             mic_button(Some(true)),
-            ("Unmute the microphone", true, false)
+            ("Unmute the microphone".to_string(), true, false)
         );
         assert_eq!(
             mic_button(None),
-            ("This input device has no mute control", false, true)
+            (
+                "This input device has no mute control".to_string(),
+                false,
+                true
+            )
         );
     }
 
@@ -1694,5 +1731,118 @@ mod tests {
         assert_eq!(balance_from_slider(180.0), 100);
         assert_eq!(balance_from_slider(f32::NAN), 0);
         assert_eq!(balance_from_slider(f32::NEG_INFINITY), -100);
+    }
+
+    #[test]
+    fn balance_labels_name_the_side() {
+        assert_eq!(balance_label(0), "Centre");
+        assert_eq!(balance_label(-30), "L 30");
+        assert_eq!(balance_label(30), "R 30");
+        assert_eq!(balance_label(1), "R 1");
+        assert_eq!(balance_label(-1), "L 1");
+        assert_eq!(balance_label(100), "R 100");
+        assert_eq!(balance_label(-100), "L 100");
+        assert_eq!(balance_label(500), "R 100");
+        assert_eq!(balance_label(i32::MIN), "L 100");
+    }
+
+    #[test]
+    fn the_system_default_lines_and_tooltips_read_in_english() {
+        let lines = app_device_menu(&[], None);
+        assert_eq!(lines[0].label, "System default");
+        assert_eq!(
+            app_device_tooltip(None),
+            "Plays on the system default — click to choose a device"
+        );
+        let gone = crate::service::AppOutput {
+            uid: "x".into(),
+            name: "Old".into(),
+            connected: false,
+        };
+        assert_eq!(
+            app_device_tooltip(Some(&gone)),
+            "Old is not connected; playing on the system default"
+        );
+    }
+
+    #[test]
+    fn the_output_picker_and_widget_name_the_device_or_no_output() {
+        assert_eq!(output_name(Some("Desk")), "Desk");
+        assert_eq!(output_name(None), "No output");
+        assert_eq!(
+            output_tooltip(Some("Desk")),
+            "Output: Desk — click to switch"
+        );
+        assert_eq!(output_tooltip(None), "Output: No output — click to switch");
+        assert_eq!(
+            output_widget_tooltip(Some("Desk")),
+            "Output: Desk — open the mixer to switch"
+        );
+        assert_eq!(
+            output_widget_tooltip(None),
+            "Output: No output — open the mixer to switch"
+        );
+    }
+
+    #[test]
+    fn the_ui_reason_is_a_sentence_and_the_command_reason_stays_english() {
+        let denied = |bundle: Option<&str>| AudioApp {
+            controllable: false,
+            reason: crate::service::denial(bundle).map(|denial| denial.to_string()),
+            ..app("App", bundle)
+        };
+        let zoom = denied(Some("us.zoom.xos"));
+        assert_eq!(
+            reason_label(&zoom).unwrap(),
+            "It is a call app; changing its audio can break calls."
+        );
+        assert_eq!(
+            zoom.reason.as_deref(),
+            Some("it is a call app; changing its audio can break calls"),
+            "the commands' text"
+        );
+        assert_eq!(
+            reason_label(&denied(Some("com.ableton.live.12"))).unwrap(),
+            "It is a music production app that manages its own audio."
+        );
+        assert_eq!(
+            reason_label(&denied(Some("org.toolcrab.Toolcrab"))).unwrap(),
+            "It is Toolcrab itself."
+        );
+        assert_eq!(
+            reason_label(&denied(None)).unwrap(),
+            "It has no bundle id, so its volume could not be remembered."
+        );
+        assert_eq!(reason_label(&app("Music", Some("com.apple.Music"))), None);
+    }
+
+    #[test]
+    fn a_failed_tap_names_its_cause() {
+        let failed = |error: TapError| AudioApp {
+            reason: Some(error.to_string()),
+            tap_error: Some(error),
+            ..app("Music", Some("com.apple.Music"))
+        };
+        assert_eq!(
+            reason_label(&failed(TapError::ProcessesGone)).unwrap(),
+            "The app's audio processes are gone."
+        );
+        assert_eq!(
+            reason_label(&failed(TapError::NoOutputDevice)).unwrap(),
+            "There is no audio output device."
+        );
+        let refused = reason_label(&failed(TapError::Refused {
+            step: "create the tap",
+            status: -50,
+        }))
+        .unwrap();
+        assert!(
+            refused.starts_with("macOS refused the audio tap (create the tap, error -50);"),
+            "{refused}"
+        );
+        assert!(
+            refused.ends_with("Screen & System Audio Recording."),
+            "{refused}"
+        );
     }
 }

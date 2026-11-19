@@ -14,7 +14,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_ui::{CloseSection, Lucide, QuickItem, QuickShape, Section, icon_button, tokens};
+use toolcrab_ui::{CloseSection, Lucide, QuickItem, QuickShape, Section, icon_button, t, tokens};
 
 use crate::ColorHandle;
 use crate::service::color::Rgb;
@@ -94,7 +94,7 @@ pub fn section(
     let focus_view = view.clone();
     Section {
         id: crate::ID,
-        title: "Colour picker",
+        title_key: toolcrab_ui::key!("color.section.title"),
         icon: Lucide::Pipette.into(),
         view: AnyView::from(view),
         height: Rc::new(move |cx| height_view.read(cx).height(cx)),
@@ -112,6 +112,9 @@ pub struct ColorSection {
     close: CloseSection,
     input: Entity<InputState>,
     compare: Entity<InputState>,
+    /// The inputs' placeholders as last set (colour, compare); set again when the language
+    /// changes.
+    placeholders: (String, String),
     /// Why the typed colour was not taken.
     hint: Option<String>,
     /// The colour the current one is compared with (`None`: white and black).
@@ -128,8 +131,9 @@ impl ColorSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(INPUT_PLACEHOLDER));
-        let compare = cx.new(|cx| InputState::new(window, cx).placeholder(COMPARE_PLACEHOLDER));
+        let placeholders = placeholders();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholders.0.clone()));
+        let compare = cx.new(|cx| InputState::new(window, cx).placeholder(placeholders.1.clone()));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
@@ -154,6 +158,7 @@ impl ColorSection {
             close,
             input,
             compare,
+            placeholders,
             hint: None,
             compare_with: None,
             compare_hint: None,
@@ -211,6 +216,14 @@ impl ColorSection {
     }
 }
 
+/// The placeholders of the colour field and the compare field.
+fn placeholders() -> (String, String) {
+    (
+        t!("color.section.input_placeholder"),
+        t!("color.contrast.placeholder"),
+    )
+}
+
 fn swatch(color: Option<Rgb>, size: f32, border: gpui::Hsla) -> gpui::Div {
     let base = div()
         .size(px(size))
@@ -226,6 +239,16 @@ fn swatch(color: Option<Rgb>, size: f32, border: gpui::Hsla) -> gpui::Div {
 
 impl Render for ColorSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let placeholders = placeholders();
+        if placeholders != self.placeholders {
+            self.placeholders = placeholders.clone();
+            self.input.update(cx, |input, cx| {
+                input.set_placeholder(placeholders.0, window, cx)
+            });
+            self.compare.update(cx, |input, cx| {
+                input.set_placeholder(placeholders.1, window, cx)
+            });
+        }
         let handle = self.handle(cx);
         let shared = handle.shared();
         let current = shared.current();
@@ -248,11 +271,11 @@ impl Render for ColorSection {
             .child(
                 Button::new("color-pick")
                     .icon(Lucide::Pipette)
-                    .label(PICK_LABEL)
+                    .label(t!("color.section.pick"))
                     .primary()
                     .small()
                     .tab_stop(true)
-                    .tooltip(PICK_TOOLTIP)
+                    .tooltip(t!("color.section.pick_tooltip"))
                     .on_click(move |_, window, cx| {
                         close(window, cx);
                         pick_after_closing(dispatch.clone(), cx);
@@ -265,7 +288,7 @@ impl Render for ColorSection {
                     .text_color(muted)
                     .font_family(mono.clone())
                     .child(current.map_or_else(
-                        || "No colour yet".to_string(),
+                        || t!("color.section.no_colour"),
                         |color| print(color, Format::Hex, Style::default()),
                     )),
             );
@@ -294,7 +317,9 @@ impl Render for ColorSection {
                     .rounded(px(tokens::RADIUS_CONTROL))
                     .cursor_pointer()
                     .hover(|style| style.bg(gpui::black().opacity(0.06)))
-                    .tooltip(|window, cx| Tooltip::new("Click to copy").build(window, cx))
+                    .tooltip(|window, cx| {
+                        Tooltip::new(t!("color.format.copy_tooltip")).build(window, cx)
+                    })
                     .on_click(move |_, _, cx| {
                         row_entity.update(cx, |this, cx| this.copy(format, cx));
                     })
@@ -304,7 +329,7 @@ impl Render for ColorSection {
                             .flex_none()
                             .text_size(px(tokens::TEXT_SMALL))
                             .text_color(muted)
-                            .child(format.label()),
+                            .child(format_label(format)),
                     )
                     .child(
                         div()
@@ -319,7 +344,7 @@ impl Render for ColorSection {
                         icon_button(
                             SharedString::from(format!("copy-{}", format.name())),
                             IconName::Copy,
-                            "Copy",
+                            t!("color.format.copy"),
                         )
                         .tab_stop(true)
                         .on_click(move |_, _, cx| {
@@ -358,11 +383,7 @@ impl Render for ColorSection {
                                     .rounded(px(4.0))
                                     .text_color(gpui::white())
                                     .bg(if pass { success } else { danger.opacity(0.7) })
-                                    .child(if pass {
-                                        name.to_string()
-                                    } else {
-                                        format!("{name} ✕")
-                                    })
+                                    .child(badge_text(&name, pass))
                             }))
                     },
                 ))
@@ -377,11 +398,11 @@ impl Render for ColorSection {
                 div()
                     .text_size(px(tokens::TEXT_SMALL))
                     .text_color(muted)
-                    .child("History"),
+                    .child(t!("color.history.title")),
             )
             .child(
                 Button::new("color-clear")
-                    .label("Clear")
+                    .label(t!("color.history.clear"))
                     .ghost()
                     .xsmall()
                     .tab_stop(true)
@@ -395,7 +416,7 @@ impl Render for ColorSection {
                 .h(px(HINT_HEIGHT))
                 .text_size(px(tokens::TEXT_SMALL))
                 .text_color(muted)
-                .child(EMPTY_HISTORY)
+                .child(t!("color.history.empty"))
                 .into_any_element()
         } else {
             h_flex()
@@ -414,7 +435,8 @@ impl Render for ColorSection {
                         .relative()
                         .cursor_pointer()
                         .tooltip(move |window, cx| {
-                            Tooltip::new(format!("{hex} — {SWATCH_TOOLTIP}")).build(window, cx)
+                            Tooltip::new(t!("color.history.swatch_tooltip", color = hex))
+                                .build(window, cx)
                         })
                         .on_click(move |event, window, cx| {
                             if event.modifiers().alt {
@@ -461,7 +483,6 @@ impl Render for ColorSection {
                 }))
                 .into_any_element()
         };
-        let _ = window;
 
         // Content height, so a scrolling parent (the main window) can scroll it.
         v_flex()
@@ -483,7 +504,7 @@ pub fn quick_item(dispatch: Dispatch, close_panels: ClosePanels, cx: &mut App) -
     });
     QuickItem {
         id: QUICK_ID,
-        title: "Pick a colour",
+        title_key: toolcrab_ui::key!("color.quick.pick.title"),
         view: view.into(),
         shape: QuickShape::TOGGLE,
     }
@@ -502,7 +523,7 @@ impl Render for QuickPick {
             Lucide::Pipette,
             false,
             false,
-            PICK_TOOLTIP,
+            t!("color.section.pick_tooltip"),
         )
         .on_click(move |_, _, cx| {
             close_panels(cx);

@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use crate::service::apps::{fallback_name, is_own_app, is_protected};
-use crate::service::{AppRule, AppRules, EntryKind, copied_hint};
+use crate::service::{AppRule, AppRules, EntryKind};
+use toolcrab_ui::{t, tn};
 
 /// How long the undo bar stays; then the entry's files are deleted.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(6);
@@ -45,15 +46,15 @@ impl Banner {
             Banner::Undo { name, .. } => undo_text(name),
             Banner::PasswordsRule { name, .. } => passwords_rule_undo_text(name),
             Banner::Held { name, .. } => held_text(name),
-            Banner::Skipped { .. } => SKIPPED_TEXT.into(),
+            Banner::Skipped { .. } => t!("clipboard.banner.skipped"),
         }
     }
 
     /// The bar's button: Keep stores a skipped password, Undo reverts the rest.
-    pub fn button(&self) -> &'static str {
+    pub fn button(&self) -> String {
         match self {
-            Banner::Skipped { .. } => "Keep",
-            _ => "Undo",
+            Banner::Skipped { .. } => t!("clipboard.banner.keep"),
+            _ => t!("clipboard.banner.undo"),
         }
     }
 
@@ -85,8 +86,9 @@ pub fn shows_never_save_button(kind: &EntryKind, source_app: Option<&str>) -> bo
 pub fn kind_label(kind: &EntryKind) -> Option<String> {
     match kind {
         EntryKind::Text { .. } | EntryKind::Link { .. } => None,
-        EntryKind::Files { paths } if paths.len() == 1 => Some("File".into()),
-        EntryKind::Image { .. } | EntryKind::Files { .. } => Some(copied_hint(kind)),
+        EntryKind::Files { paths } if paths.len() == 1 => Some(t!("clipboard.kind.file")),
+        EntryKind::Image { .. } => Some(t!("clipboard.kind.image")),
+        EntryKind::Files { paths } => Some(tn!("clipboard.kind.files", paths.len() as u64)),
     }
 }
 
@@ -103,45 +105,47 @@ pub fn app_name(app: &str, installed_name: Option<&str>) -> String {
 }
 
 pub fn action_label(name: &str) -> String {
-    format!("Never save from {name}")
+    t!("clipboard.entry.never_save", app = name)
 }
 
 pub fn confirm_title(name: &str) -> String {
-    format!("Never save from {name}?")
+    t!("clipboard.settings.confirm_title", app = name)
 }
 
 pub fn confirm_text(name: &str) -> String {
-    format!("Toolcrab will stop saving everything you copy in {name}.")
+    t!("clipboard.settings.confirm_text", app = name)
 }
 
 pub fn undo_text(name: &str) -> String {
-    format!("Copies from {name} are no longer saved.")
+    t!("clipboard.banner.never_saved", app = name)
 }
 
 pub fn passwords_rule_undo_text(name: &str) -> String {
-    format!("Passwords from {name} will be deleted.")
+    t!("clipboard.banner.passwords_rule", app = name)
 }
 
-pub const SKIPPED_TEXT: &str = "Password not saved";
-
 pub fn held_text(name: &str) -> String {
-    format!("Password from {name} deleted")
+    t!("clipboard.banner.held", app = name)
 }
 
 /// The settings page's confirm buttons, in order; the second is the one that goes on.
-pub const CONFIRM_BUTTONS: [&str; 2] = ["Cancel", "Never save"];
+pub fn confirm_buttons() -> [String; 2] {
+    [
+        t!("clipboard.settings.confirm_cancel"),
+        t!("clipboard.settings.confirm_never_save"),
+    ]
+}
 
 /// The rules a row of the settings list can choose, with their labels.
-pub const RULE_CHOICES: [(AppRule, &str); 2] = [
-    (AppRule::Never, "Never save"),
-    (AppRule::Passwords, "Delete passwords"),
-];
+pub fn rule_choices() -> [(AppRule, String); 2] {
+    [AppRule::Never, AppRule::Passwords].map(|rule| (rule, rule_label(rule)))
+}
 
-pub fn rule_label(rule: AppRule) -> &'static str {
-    RULE_CHOICES
-        .iter()
-        .find(|(choice, _)| *choice == rule)
-        .map_or("", |(_, label)| label)
+pub fn rule_label(rule: AppRule) -> String {
+    match rule {
+        AppRule::Never => t!("clipboard.settings.rule_never"),
+        AppRule::Passwords => t!("clipboard.settings.rule_passwords"),
+    }
 }
 
 /// The rule "Add app…" gives `app`: "Delete passwords" for a protected app (no confirm), else
@@ -160,10 +164,14 @@ pub fn needs_confirm(app: &str, rule: AppRule) -> bool {
 }
 
 /// The settings list without rules.
-pub const EMPTY_RULES_TEXT: &str = "Toolcrab saves copies from every app.";
+pub fn empty_rules_text() -> String {
+    t!("clipboard.settings.empty_rules")
+}
 
 /// The "Add app…" menu without a running app to add.
-pub const NO_APPS_TEXT: &str = "No other apps are running";
+pub fn no_apps_text() -> String {
+    t!("clipboard.settings.no_apps")
+}
 
 /// The "Add app…" choices from the running apps `(bundle id, name)`: each app once, without
 /// Toolcrab and the apps that have a rule, by name (case does not matter), then bundle id.
@@ -296,7 +304,41 @@ mod tests {
             "Toolcrab will stop saving everything you copy in Safari."
         );
         assert_eq!(undo_text("Notes"), "Copies from Notes are no longer saved.");
-        assert_eq!(CONFIRM_BUTTONS, ["Cancel", "Never save"]);
+        assert_eq!(
+            passwords_rule_undo_text("Notes"),
+            "Passwords from Notes will be deleted."
+        );
+        assert_eq!(held_text("Notes"), "Password from Notes deleted");
+        assert_eq!(confirm_buttons(), ["Cancel", "Never save"]);
+        assert_eq!(empty_rules_text(), "Toolcrab saves copies from every app.");
+        assert_eq!(no_apps_text(), "No other apps are running");
+    }
+
+    #[test]
+    fn each_bar_says_what_happened_and_offers_its_button() {
+        let (app, name) = ("com.apple.Notes".to_string(), "Notes".to_string());
+        let undo = Banner::Undo {
+            app: app.clone(),
+            name: name.clone(),
+        };
+        let rule = Banner::PasswordsRule {
+            app: app.clone(),
+            name: name.clone(),
+        };
+        let held = Banner::Held {
+            id: "1".into(),
+            app,
+            name,
+        };
+        let skipped = Banner::Skipped { id: "2".into() };
+        assert_eq!(undo.text(), "Copies from Notes are no longer saved.");
+        assert_eq!(rule.text(), "Passwords from Notes will be deleted.");
+        assert_eq!(held.text(), "Password from Notes deleted");
+        assert_eq!(skipped.text(), "Password not saved");
+        for banner in [&undo, &rule, &held] {
+            assert_eq!(banner.button(), "Undo", "{banner:?}");
+        }
+        assert_eq!(skipped.button(), "Keep");
     }
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -337,7 +379,12 @@ mod tests {
 
     #[test]
     fn each_rule_choice_round_trips_and_protected_apps_default_to_passwords() {
-        for (rule, label) in RULE_CHOICES {
+        let choices = rule_choices();
+        assert_eq!(
+            choices.each_ref().map(|(rule, _)| *rule),
+            [AppRule::Never, AppRule::Passwords]
+        );
+        for (rule, label) in choices {
             assert_eq!(rule_label(rule), label);
             assert_eq!(AppRule::parse(rule.as_config()), Some(rule));
         }

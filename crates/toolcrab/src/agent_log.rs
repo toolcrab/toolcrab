@@ -478,12 +478,14 @@ mod tests {
                 refused,
             });
             assert_eq!(
-                (notice.kind, notice.glyph, notice.text.as_str()),
-                (NOTICE, Glyph::Agent, "Agent")
+                (notice.kind, notice.glyph, notice.text.clone()),
+                (NOTICE, Glyph::Agent, "Agent".into())
             );
             assert_eq!(notice.duration, NOTICE_DURATION);
             match notice.detail {
-                Some(toolcrab_core::notice::Detail::Text(text)) => text,
+                Some(toolcrab_core::notice::Detail::Text(text)) => {
+                    toolcrab_island::ui::label_text(&text)
+                }
                 other => panic!("{other:?}"),
             }
         };
@@ -535,9 +537,10 @@ mod tests {
             let Some(toolcrab_core::notice::Detail::Text(detail)) = &notice.detail else {
                 panic!("a text detail");
             };
+            let detail = toolcrab_island::ui::label_text(detail);
             let content = EarContent {
-                left: GLYPH_SIZE + GLYPH_GAP + wide(&notice.text),
-                right: wide(detail),
+                left: GLYPH_SIZE + GLYPH_GAP + wide(&toolcrab_island::ui::label_text(&notice.text)),
+                right: wide(&detail),
             };
             assert!(
                 ear_side(&screen(Some((185.0, 32.0))), content) < MAX_EAR_WIDTH,

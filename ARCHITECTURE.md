@@ -61,7 +61,8 @@ flowchart TD
 `toolcrab_core`, `toolcrab_platform`, `toolcrab_ui` and `toolcrab_secret` depend on no other
 Toolcrab crate.
 `toolcrab_awake` does not use `toolcrab_platform`: it runs `/usr/bin/caffeinate` as a child
-process. `toolcrab_processes` uses `toolcrab_monitor` only for its byte formatting.
+process. `toolcrab_processes` still declares `toolcrab_monitor` but no longer uses it (byte
+sizes are `toolcrab_ui::i18n::bytes` now); Cargo warns about it.
 `toolcrab_homebrew` uses `toolcrab_platform` only to open a URL or Terminal and to send
 SIGTERM to the `brew` child it started.
 
@@ -335,7 +336,8 @@ flowchart LR
   opening them never brings the main window forward; the island stays on screen when the app
   is hidden.
 
-**Sections.** A feature's `ui` module offers a `toolcrab_ui::Section`: `id`, `title`, `icon`,
+**Sections.** A feature's `ui` module offers a `toolcrab_ui::Section`: `id`, `title_key` (a
+UI text key, looked up when drawn), `icon`,
 a view, a height function, a focus function and an optional preferred island width.
 `popover::build_sections(ids, presentation, close, …)` builds them for the popover, the island
 and the main window. `Presentation` (`Popover`, `Island`, `Window`) lets a section choose
@@ -367,7 +369,10 @@ scrolls; `[window] home_widgets` and `[window] home_wide_widgets`; absent means 
 
 **Notices.** Features post a timed `Notice` ("Copied", the volume) or a lasting `Activity`
 (keep awake) to a `toolcrab_core::notice::Notifier`. The island connects to it while it runs;
-with the island off, items are dropped.
+with the island off, items are dropped. Their texts are `Label`s: a UI text key (with its
+values and, for a plural, the count) or plain text such as a device name; the island looks a
+key up when it draws it (`toolcrab_island::ui::label_text`), so `toolcrab_core` needs no
+UI crate and a lasting activity follows a language change.
 
 **Attention** (`crates/toolcrab/src/attention.rs`). Things the user should act on, which,
 unlike notices, stay until their cause is gone and lead somewhere. The model is pure: items
@@ -498,7 +503,10 @@ section's defaults with a one-line message on stderr.
   `build.rs` rebuilds on a change); one directory, because `rust-i18n`'s own `t!` looks the
   text up in the calling crate and would need a copy of every file per crate. The app's
   `t!("area.screen.name", name = value)` and `tn!(key, count, …)` macros look up in that one
-  backend from any crate. `rust-i18n` also holds the current locale, which gpui-component's
+  backend from any crate. A key kept as data is written `key!("…")` and looked up when drawn:
+  `Section::title_key`, `QuickItem::title_key`, monitor card titles. `Feature::name` and
+  `description` stay English (the commands print them); the Modules page looks up
+  `features.<id>.name` / `.description`, and `SettingsPage::label` the page names. `rust-i18n` also holds the current locale, which gpui-component's
   own texts follow, so one `set_locale` switches both.
 - **Files.** `en.yml` is the source and the fallback. Keys are `area.screen.name`, texts are
   whole sentences with named placeholders (`%{label}`). A plural key has one form per CLDR
@@ -515,16 +523,28 @@ section's defaults with a one-line message on stderr.
   `fr-CA` alone, other French as `fr-FR`, every Portuguese as `pt-BR`; else English. A change
   sets the locale and redraws every window; views look texts up when drawn (an input sets its
   placeholder again when it differs).
-- **Not translated:** commands and their descriptions, JSON keys and answers (the timer's
-  `remaining` stays "Done"), CLI tables, config keys, logs, and errors returned to the CLI or
-  MCP, also when the UI shows them (the timer's parse hints).
+- **Formats.** Each kind shown in the UI has one function in `toolcrab_ui::i18n`: `bytes`,
+  `percent` / `percent_fine`, `ratio`, `clock`, `minutes`, `ago` (relative), `age`
+  (compact), `count`, `pixels`; each fills a `format.*` key, so units and number formatting
+  have one place.
+- **Not translated:** commands and their descriptions, setting specs, JSON keys and answers,
+  CLI tables, config keys, logs, and errors returned to the CLI or MCP. Where the UI shows the
+  same fact, the code keeps a structured value and the UI maps it to its own key: the timer's
+  `DurationError`, Homebrew's `Refusal` and `CheckError`, the audio `Denial` and tap errors,
+  the processes stop `Reason` (each `Display` is the unchanged command text); a text shared
+  with a command has an English function for it and a UI one (`remaining_text` /
+  `remaining_label`).
 - **Checks** (`toolcrab_ui::i18n` tests): every locale file is a known language and passes
   `check` against English (no missing or unknown key, every placeholder of the English text,
   every plural form CLDR wants for that language, no form it does not use); every literal key
-  of a `t!` / `tn!` call in `crates/` is in `en.yml`, and every key there is used. Tests never
+  of a `t!` / `tn!` / `key!` / `Label::key` / `Label::plural` call in the non-test code of
+  `crates/` is in `en.yml`, and every key there is used (the `features.*` keys, made from an
+  id, are checked against `Feature::name` / `description` by a test in the app). Tests never
   change the global locale: they assert through English or pass a locale to `text_in` /
   `plural_in`.
-- **Converted so far:** the timer's views and the language row of the General page.
+- **Converted so far:** every feature crate and `toolcrab_ui`, the notices, the titles, the
+  page names and the Modules page; the rest of the app crate (menus, Home, settings rows,
+  popover, widgets) is next.
 
 ## 12. Conventions
 

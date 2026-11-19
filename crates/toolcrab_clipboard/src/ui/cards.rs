@@ -16,7 +16,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
-use toolcrab_ui::{CloseSection, Lucide, Section, icon_button, tokens};
+use toolcrab_ui::{CloseSection, Lucide, Section, icon_button, t, tokens};
 
 use super::apps_logic::banner_height;
 use super::cards_logic::card_lines_styled;
@@ -34,8 +34,8 @@ use super::selection::{self, Selection};
 use super::{
     Choice, ClipboardModel, CopyNth, CopySelected, CopySelectedPlain, DeleteSelected, Dismiss,
     Dispatch, SelectNext, SelectPrevious, TogglePinSelected, app_badge, banner_bar, choose,
-    command, entry_look, ids, likely_buttons, likely_label, pin_tooltip, placeholder_bar,
-    privacy_button, reveal_button, rule_button, unix_now,
+    command, delete_tooltip, entry_look, ids, likely_buttons, likely_label, pin_tooltip,
+    placeholder_bar, privacy_button, reveal_button, rule_button, set_placeholder, unix_now,
 };
 use crate::service::formatting::{Span, Style, spans_from_html};
 use crate::service::{AppRule, Entry, EntryKind, matches_shown};
@@ -71,7 +71,6 @@ fn highlight(style: Style, link_color: gpui::Hsla) -> gpui::HighlightStyle {
 }
 
 pub(super) const CONTEXT: &str = "ClipboardCards";
-const DELETE_TOOLTIP: &str = "Delete (⌘⌫)";
 
 /// The clipboard's section for the island.
 pub fn island_section(
@@ -86,7 +85,7 @@ pub fn island_section(
     let focus_view = view.clone();
     Section {
         id: "clipboard",
-        title: "Clipboard history",
+        title_key: toolcrab_ui::key!("clipboard.section.title"),
         icon: Lucide::Clipboard.into(),
         view: view.into(),
         height: Rc::new(move |cx| height_view.read(cx).height(cx)),
@@ -103,6 +102,8 @@ pub struct ClipboardCards {
     dispatch: Dispatch,
     close: CloseSection,
     search: Entity<InputState>,
+    /// The search field's placeholder as last set, set again when the language changes.
+    placeholder: String,
     query: String,
     selection: Selection,
     scroll: ScrollHandle,
@@ -133,7 +134,8 @@ impl ClipboardCards {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search history"));
+        let placeholder = t!("clipboard.section.search");
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
@@ -161,6 +163,7 @@ impl ClipboardCards {
             dispatch,
             close,
             search,
+            placeholder,
             query: String::new(),
             selection: Selection::default(),
             scroll: ScrollHandle::new(),
@@ -510,7 +513,8 @@ impl ClipboardCards {
 }
 
 impl Render for ClipboardCards {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        set_placeholder(&self.search, &mut self.placeholder, window, cx);
         let visible = self.visible(cx);
         self.request_thumbnails(&visible, cx);
         self.request_formatting(&visible, cx);
@@ -563,15 +567,19 @@ impl Render for ClipboardCards {
                             .rounded(px(tokens::RADIUS_CONTROL))
                             .bg(cx.theme().muted)
                             .object_fit(ObjectFit::Contain)
-                            .with_fallback(|| div().child("Image missing").into_any_element()),
+                            .with_fallback(|| {
+                                div()
+                                    .child(t!("clipboard.entry.image_missing"))
+                                    .into_any_element()
+                            }),
                     ),
             )
         });
 
         let empty_text = if history_is_empty {
-            Some("Nothing copied yet")
+            Some(t!("clipboard.section.empty"))
         } else if visible.is_empty() {
-            Some("No matches")
+            Some(t!("clipboard.section.no_matches"))
         } else {
             None
         };
@@ -678,7 +686,11 @@ impl Render for ClipboardCards {
 fn picture(source: ImageSource, size: Option<(f32, f32)>, background: gpui::Hsla) -> gpui::Div {
     let image = img(source)
         .object_fit(ObjectFit::Contain)
-        .with_fallback(|| div().child("Image missing").into_any_element());
+        .with_fallback(|| {
+            div()
+                .child(t!("clipboard.entry.image_missing"))
+                .into_any_element()
+        });
     let image = match size {
         Some((width, height)) => image.w(px(width)).h(px(height)),
         None => image.size_full(),
@@ -781,7 +793,7 @@ impl ClipboardCards {
                 .items_center()
                 .justify_center()
                 .text_color(muted)
-                .child("File missing")
+                .child(t!("clipboard.entry.file_missing"))
                 .into_any_element(),
         }
     }
@@ -939,7 +951,7 @@ impl ClipboardCards {
                         .items_center()
                         .justify_center()
                         .text_color(muted)
-                        .child("Image missing")
+                        .child(t!("clipboard.entry.image_missing"))
                         .into_any_element()
                 };
                 let size = match card_content(entry, false) {
@@ -1006,7 +1018,7 @@ impl ClipboardCards {
             .model
             .read(cx)
             .deletes_in(entry, now)
-            .unwrap_or_else(|| click_hint(paste).into())
+            .unwrap_or_else(|| click_hint(paste))
             .into();
         let likely_bar = likely.then(|| {
             let reveal_id = id.clone();
@@ -1101,7 +1113,7 @@ impl ClipboardCards {
                     icon_button(
                         SharedString::from(format!("card-delete-{delete_id}")),
                         IconName::Close,
-                        DELETE_TOOLTIP,
+                        delete_tooltip(),
                     )
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();

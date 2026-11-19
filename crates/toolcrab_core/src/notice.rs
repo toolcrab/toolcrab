@@ -1,7 +1,8 @@
 //! Small items a feature shows on the closed island: a timed `Notice` ("Copied", the volume)
 //! and a persistent `Activity` (keep awake). Features post them to a `Notifier`; the app
 //! connects the island to it. Nothing connected (island off) → items are dropped silently.
-//! Pure and thread-safe: features post from their own threads.
+//! Pure and thread-safe: features post from their own threads. A text is a `Label`: a UI text
+//! key looked up in the user's language where the island draws it, or plain text.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -36,10 +37,75 @@ pub enum Priority {
     High,
 }
 
+/// A text the island shows. `Key` is the key of a UI text, with its `%{name}` values and, for
+/// a plural key, the count; the island looks it up when it draws it, so the text follows a
+/// language change. `Plain` is shown as it is (a device name, a colour, a timer's label).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Label {
+    Key {
+        key: &'static str,
+        count: Option<u64>,
+        args: Vec<(&'static str, String)>,
+    },
+    Plain(String),
+}
+
+impl Label {
+    /// The UI text `key`.
+    pub fn key(key: &'static str) -> Self {
+        Self::Key {
+            key,
+            count: None,
+            args: Vec::new(),
+        }
+    }
+
+    /// The form of the plural UI text `key` for `count`.
+    pub fn plural(key: &'static str, count: u64) -> Self {
+        Self::Key {
+            key,
+            count: Some(count),
+            args: Vec::new(),
+        }
+    }
+
+    /// Adds the value of `%{name}`; nothing for plain text.
+    pub fn arg(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        if let Self::Key { args, .. } = &mut self {
+            args.push((name, value.into()));
+        }
+        self
+    }
+
+    /// True for empty plain text; a key always has a text.
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Plain(text) if text.is_empty())
+    }
+}
+
+/// Plain text equal to `text`; a key never is.
+impl PartialEq<&str> for Label {
+    fn eq(&self, text: &&str) -> bool {
+        matches!(self, Self::Plain(plain) if plain == text)
+    }
+}
+
+impl From<String> for Label {
+    fn from(text: String) -> Self {
+        Self::Plain(text)
+    }
+}
+
+impl From<&str> for Label {
+    fn from(text: &str) -> Self {
+        Self::Plain(text.to_string())
+    }
+}
+
 /// What a notice shows right of the notch (or after its text in a capsule).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Detail {
-    Text(String),
+    Text(Label),
     /// A level from 0 to 1 (kept in that range by `Notice::meter`).
     Meter(f32),
 }
@@ -51,7 +117,7 @@ pub struct Notice {
     pub kind: &'static str,
     pub glyph: Glyph,
     /// Short; the island truncates it.
-    pub text: String,
+    pub text: Label,
     pub detail: Option<Detail>,
     pub priority: Priority,
     pub duration: Duration,
@@ -59,7 +125,7 @@ pub struct Notice {
 
 impl Notice {
     /// A notice with normal priority and the default duration.
-    pub fn new(kind: &'static str, glyph: Glyph, text: impl Into<String>) -> Self {
+    pub fn new(kind: &'static str, glyph: Glyph, text: impl Into<Label>) -> Self {
         Self {
             kind,
             glyph,
@@ -70,7 +136,7 @@ impl Notice {
         }
     }
 
-    pub fn detail(mut self, text: impl Into<String>) -> Self {
+    pub fn detail(mut self, text: impl Into<Label>) -> Self {
         self.detail = Some(Detail::Text(text.into()));
         self
     }
@@ -94,7 +160,7 @@ pub struct Activity {
     pub id: &'static str,
     pub glyph: Glyph,
     /// `None`: icon only.
-    pub text: Option<String>,
+    pub text: Option<Label>,
     pub priority: Priority,
 }
 
@@ -267,7 +333,7 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, ["a", "b"], "a replaced in place keeps its place");
-        assert_eq!(notifier.activities()[0].text.as_deref(), Some("again"));
+        assert_eq!(notifier.activities()[0].text, Some("again".into()));
         notifier.disconnect();
         notifier.notice(Notice::new("x", Glyph::Clipboard, "dropped"));
         notifier.set_activity(coffee("c"));
@@ -287,6 +353,35 @@ mod tests {
         assert_eq!(level(1.0001), 1.0);
         assert_eq!(level(-0.1), 0.0);
         assert_eq!(level(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn a_label_carries_its_key_count_and_values_and_plain_text_takes_no_values() {
+        assert_eq!(
+            Label::plural("clipboard.notice.files", 3).arg("app", "Mail"),
+            Label::Key {
+                key: "clipboard.notice.files",
+                count: Some(3),
+                args: vec![("app", "Mail".into())],
+            }
+        );
+        assert_eq!(
+            Label::key("a.b"),
+            Label::Key {
+                key: "a.b",
+                count: None,
+                args: vec![]
+            }
+        );
+        assert_eq!(
+            Label::from("Mail").arg("x", "y"),
+            Label::Plain("Mail".into())
+        );
+        assert!(Label::from("").is_empty());
+        assert!(!Label::from(" ").is_empty());
+        assert!(!Label::key("").is_empty(), "a key is never empty text");
+        assert_eq!(Label::from("Mail"), "Mail");
+        assert_ne!(Label::key("Mail"), "Mail");
     }
 
     #[test]

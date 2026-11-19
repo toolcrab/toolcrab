@@ -19,7 +19,7 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, icon_button, t, tn, tokens};
 
-use crate::service::duration::parse_start;
+use crate::service::duration::{DurationError, parse_start};
 use crate::service::timers::{State, Timer};
 use crate::{TimerHandle, TimerSettings};
 use logic::*;
@@ -130,7 +130,7 @@ pub fn section(
     let focus_view = view.clone();
     Section {
         id: crate::ID,
-        title: "Timer",
+        title_key: toolcrab_ui::key!("timer.section.title"),
         icon: Lucide::Timer.into(),
         view: AnyView::from(view),
         height: Rc::new(move |cx| {
@@ -155,7 +155,7 @@ pub struct TimerSection {
     /// The input's placeholder as last set; set again when the language changes.
     placeholder: String,
     /// Why the typed time was refused.
-    hint: Option<String>,
+    hint: Option<DurationError>,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -402,7 +402,7 @@ impl Render for TimerSection {
             .children(presets.into_iter().map(|minutes| {
                 let entity = entity.clone();
                 Button::new(SharedString::from(format!("timer-preset-{minutes}")))
-                    .label(t!("timer.section.preset_label", minutes = minutes))
+                    .label(toolcrab_ui::i18n::minutes(minutes))
                     .small()
                     .tab_stop(true)
                     .tooltip(tn!("timer.section.preset_tooltip", minutes))
@@ -429,7 +429,7 @@ impl Render for TimerSection {
                             }),
                     ),
             )
-            .children(self.hint.clone().map(|hint| {
+            .children(self.hint.as_ref().map(logic::hint_text).map(|hint| {
                 div()
                     .h(px(HINT_HEIGHT))
                     .text_size(px(tokens::TEXT_SMALL))
@@ -489,7 +489,7 @@ pub fn quick_item(
     });
     QuickItem {
         id: QUICK_ID,
-        title: "Timer",
+        title_key: toolcrab_ui::key!("timer.quick.title"),
         view: view.into(),
         shape: quick_item_shape(timers),
     }
@@ -582,11 +582,7 @@ impl Render for QuickTimer {
             .ghost()
             .small()
             .tab_stop(true)
-            .tooltip(t!(
-                "timer.quick.with_hint",
-                tooltip = tooltip,
-                hint = toolcrab_ui::sortable::DRAG_HINT
-            ))
+            .tooltip(toolcrab_ui::sortable::with_drag_hint(&tooltip))
             .when(!text.is_empty(), |this| this.label(text))
             .on_click(move |_, window, cx| {
                 if opens_tab && show_section(crate::ID, window, cx) {

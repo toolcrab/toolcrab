@@ -1,15 +1,9 @@
-//! What the colour section shows and how tall it is. Pure, no GPUI.
+//! What the colour section shows (in the UI language) and how tall it is. Pure, no GPUI.
 
-use toolcrab_ui::tokens;
+use toolcrab_ui::{t, tokens};
 
 use crate::service::color::{Levels, Rgb, contrast, levels};
-
-pub const PICK_LABEL: &str = "Pick colour";
-pub const PICK_TOOLTIP: &str = "Pick a colour anywhere on the screen (Esc cancels)";
-pub const INPUT_PLACEHOLDER: &str = "Type or paste a colour, e.g. #1e90ff";
-pub const COMPARE_PLACEHOLDER: &str = "Compare with… (white and black)";
-pub const SWATCH_TOOLTIP: &str = "Click: make current · ⌥-click: compare with it";
-pub const EMPTY_HISTORY: &str = "Picked colours appear here.";
+use crate::service::format::Format;
 
 /// Height of the header (pick button and swatch), of one format row, of a contrast line.
 pub const HEADER_HEIGHT: f32 = 32.0;
@@ -23,24 +17,45 @@ pub const HINT_HEIGHT: f32 = 16.0;
 pub fn compared_with(chosen: Option<Rgb>) -> Vec<(String, Rgb)> {
     match chosen {
         Some(color) => vec![(String::new(), color)],
-        None => vec![("White".into(), Rgb::WHITE), ("Black".into(), Rgb::BLACK)],
+        None => vec![
+            (t!("color.contrast.white"), Rgb::WHITE),
+            (t!("color.contrast.black"), Rgb::BLACK),
+        ],
+    }
+}
+
+/// A format's name in the section: the notation, with "alpha" as a word of the UI language.
+pub fn format_label(format: Format) -> String {
+    match format {
+        Format::HexAlpha => t!("color.format.hex_alpha"),
+        _ => format.label().to_string(),
     }
 }
 
 /// `4.48:1` and the passed levels, for one comparison.
 pub fn contrast_text(a: Rgb, b: Rgb) -> (String, Levels) {
     let ratio = contrast(a, b);
-    (format!("{:.2}:1", ratio), levels(ratio))
+    (toolcrab_ui::i18n::ratio(ratio), levels(ratio))
 }
 
-/// The badges of a contrast line, each with whether it passes.
-pub fn badges(levels: Levels) -> [(&'static str, bool); 4] {
+/// The badges of a contrast line, each with whether it passes: the WCAG level, and for large
+/// text the level with "large".
+pub fn badges(levels: Levels) -> [(String, bool); 4] {
     [
-        ("AA", levels.aa_normal),
-        ("AAA", levels.aaa_normal),
-        ("AA large", levels.aa_large),
-        ("AAA large", levels.aaa_large),
+        ("AA".into(), levels.aa_normal),
+        ("AAA".into(), levels.aaa_normal),
+        (t!("color.contrast.aa_large"), levels.aa_large),
+        (t!("color.contrast.aaa_large"), levels.aaa_large),
     ]
+}
+
+/// A badge's text: the name, marked when the level is not met.
+pub fn badge_text(name: &str, pass: bool) -> String {
+    if pass {
+        name.to_string()
+    } else {
+        t!("color.contrast.failed", badge = name)
+    }
 }
 
 /// How many swatches fit in one row of `width`.
@@ -78,9 +93,32 @@ mod tests {
     #[test]
     fn without_a_chosen_colour_both_white_and_black_are_compared() {
         let both = compared_with(None);
-        assert_eq!(both.len(), 2);
-        assert_eq!((both[0].1, both[1].1), (Rgb::WHITE, Rgb::BLACK));
-        assert_eq!(compared_with(Some(Rgb::new(1, 2, 3))).len(), 1);
+        assert_eq!(
+            both,
+            [
+                ("White".to_string(), Rgb::WHITE),
+                ("Black".to_string(), Rgb::BLACK)
+            ]
+        );
+        assert_eq!(
+            compared_with(Some(Rgb::new(1, 2, 3))),
+            [(String::new(), Rgb::new(1, 2, 3))],
+            "a chosen colour has no label"
+        );
+    }
+
+    #[test]
+    fn format_labels_keep_the_notation_and_translate_the_word() {
+        assert_eq!(format_label(Format::HexAlpha), "HEX + alpha");
+        for format in Format::ALL {
+            assert_eq!(format_label(format), format.label(), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_badge_is_marked() {
+        assert_eq!(badge_text("AA large", true), "AA large");
+        assert_eq!(badge_text("AA large", false), "AA large ✕");
     }
 
     #[test]
@@ -88,17 +126,12 @@ mod tests {
         let (text, levels) = contrast_text(Rgb::BLACK, Rgb::WHITE);
         assert_eq!(text, "21.00:1");
         assert!(badges(levels).iter().all(|(_, pass)| *pass));
+        let names: Vec<String> = badges(levels).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["AA", "AAA", "AA large", "AAA large"]);
         let (text, levels) = contrast_text(Rgb::new(119, 119, 119), Rgb::WHITE);
         assert_eq!(text, "4.48:1");
-        assert_eq!(
-            badges(levels),
-            [
-                ("AA", false),
-                ("AAA", false),
-                ("AA large", true),
-                ("AAA large", false)
-            ]
-        );
+        let passed: Vec<bool> = badges(levels).into_iter().map(|(_, pass)| pass).collect();
+        assert_eq!(passed, [false, false, true, false], "only AA large");
         assert_eq!(contrast_text(Rgb::WHITE, Rgb::WHITE).0, "1.00:1");
     }
 

@@ -21,12 +21,12 @@ use gpui_component::spinner::Spinner;
 use gpui_component::tag::Tag;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, IconName, Selectable, Sizable, h_flex, v_flex};
-use toolcrab_ui::{Lucide, Presentation, Section, icon_button, tokens};
+use toolcrab_ui::{Lucide, Presentation, Section, icon_button, t, tokens};
 
 use crate::HomebrewHandle;
-use crate::service::brew::{Action, Kind};
+use crate::service::brew::Action;
 use crate::service::parse::Package;
-use crate::service::{Brew, Operation, State};
+use crate::service::{Brew, Operation, Refusal, State};
 use logic::*;
 
 /// While an operation runs, the card's elapsed time is redrawn this often.
@@ -86,7 +86,7 @@ pub fn section(
     let focus_view = view.clone();
     Section {
         id: crate::ID,
-        title: "Homebrew",
+        title_key: toolcrab_ui::key!("homebrew.section.title"),
         icon: Lucide::Package.into(),
         view: AnyView::from(view),
         height: Rc::new(move |cx| height_view.read(cx).model.read(cx).wanted_height()),
@@ -109,13 +109,15 @@ pub struct HomebrewSection {
     /// The main window's layout.
     wide: bool,
     search: Entity<InputState>,
+    /// The search's placeholder as last set; set again when the language changes.
+    placeholder: String,
     filter: Filter,
     /// "Show dependencies" is on (the wide list only).
     dependencies: bool,
     /// The action waiting for its confirmation.
     confirm: Option<Action>,
     /// Why the last start was refused.
-    refusal: Option<String>,
+    refusal: Option<Refusal>,
     log_open: bool,
     focus: FocusHandle,
     _tick: Option<Task<()>>,
@@ -129,7 +131,8 @@ impl HomebrewSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_PLACEHOLDER));
+        let placeholder = t!("homebrew.filter.search_placeholder");
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
@@ -142,6 +145,7 @@ impl HomebrewSection {
             model,
             wide,
             search,
+            placeholder,
             filter: Filter::default(),
             dependencies: false,
             confirm: None,
@@ -165,12 +169,7 @@ impl HomebrewSection {
 
     fn run(&mut self, cx: &mut Context<Self>) {
         if let Some(action) = self.confirm.take() {
-            self.refusal = self
-                .handle(cx)
-                .shared()
-                .start(action)
-                .err()
-                .map(|refusal| refusal.to_string());
+            self.refusal = self.handle(cx).shared().start(action).err();
         }
         cx.notify();
     }
@@ -192,13 +191,13 @@ impl HomebrewSection {
             .justify_center()
             .text_size(px(tokens::TEXT_BODY))
             .text_color(cx.theme().muted_foreground)
-            .child(NOT_INSTALLED)
+            .child(t!("homebrew.missing.text"))
             .child(
                 h_flex()
                     .gap_1()
                     .child(
                         Button::new("homebrew-get")
-                            .label("Get Homebrew at brew.sh")
+                            .label(t!("homebrew.missing.get"))
                             .icon(IconName::ExternalLink)
                             .small()
                             .tab_stop(true)
@@ -210,7 +209,7 @@ impl HomebrewSection {
                     )
                     .child(
                         Button::new("homebrew-look-again")
-                            .label("Look again")
+                            .label(t!("homebrew.missing.look_again"))
                             .ghost()
                             .small()
                             .tab_stop(true)
@@ -226,14 +225,18 @@ impl HomebrewSection {
         let theme = cx.theme();
         let busy = state.busy();
         let count = state.upgradable_top_level();
-        let refresh = icon_button("homebrew-refresh", IconName::RefreshCw, "Check for updates")
-            .tab_stop(true)
-            .disabled(busy)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.handle(cx).shared().refresh();
-            }));
+        let refresh = icon_button(
+            "homebrew-refresh",
+            IconName::RefreshCw,
+            t!("homebrew.header.refresh_tooltip"),
+        )
+        .tab_stop(true)
+        .disabled(busy)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.handle(cx).shared().refresh();
+        }));
         let upgrade_all = Button::new("homebrew-upgrade-all")
-            .label("Upgrade all")
+            .label(t!("homebrew.header.upgrade_all"))
             .xsmall()
             .tab_stop(true)
             // brew upgrades outdated dependencies too, even when no top-level package is.
@@ -241,12 +244,12 @@ impl HomebrewSection {
             .on_click(cx.listener(|this, _, _, cx| this.ask(Action::UpgradeAll, cx)));
         let update = self.wide.then(|| {
             Button::new("homebrew-update")
-                .label("Update Homebrew")
+                .label(t!("homebrew.header.update"))
                 .ghost()
                 .xsmall()
                 .tab_stop(true)
                 .disabled(busy)
-                .tooltip("Fetch the newest package list (brew update)")
+                .tooltip(t!("homebrew.header.update_tooltip"))
                 .on_click(cx.listener(|this, _, _, cx| this.ask(Action::Update, cx)))
         });
         let checked = (self.wide && !state.checking)
@@ -306,7 +309,7 @@ impl HomebrewSection {
                     )
                     .child(
                         Button::new("homebrew-confirm-cancel")
-                            .label("Cancel")
+                            .label(t!("homebrew.action.cancel"))
                             .ghost()
                             .xsmall()
                             .tab_stop(true)
@@ -321,10 +324,10 @@ impl HomebrewSection {
         if let Some(refusal) = &self.refusal {
             return Some(
                 row()
-                    .child(self.text(refusal.clone(), theme.danger).flex_1())
+                    .child(self.text(refusal_text(refusal), theme.danger).flex_1())
                     .child(
                         Button::new("homebrew-refusal-ok")
-                            .label("OK")
+                            .label(t!("homebrew.action.ok"))
                             .ghost()
                             .xsmall()
                             .tab_stop(true)
@@ -340,7 +343,7 @@ impl HomebrewSection {
         let card = row()
             .child(self.status_icon(operation, cx))
             .child(
-                self.text(operation.action.title(), theme.foreground)
+                self.text(action_title(&operation.action), theme.foreground)
                     .flex_1(),
             )
             .child(
@@ -402,12 +405,12 @@ impl HomebrewSection {
         if operation.running() {
             buttons.push(
                 Button::new("homebrew-cancel")
-                    .label("Cancel")
+                    .label(t!("homebrew.action.cancel"))
                     .ghost()
                     .xsmall()
                     .tab_stop(true)
                     .disabled(operation.cancelling)
-                    .tooltip("Stops brew; a package may be left half upgraded")
+                    .tooltip(t!("homebrew.card.cancel_tooltip"))
                     .on_click(cx.listener(|this, _, _, cx| this.handle(cx).shared().cancel()))
                     .into_any_element(),
             );
@@ -416,13 +419,11 @@ impl HomebrewSection {
             let command = operation.action.terminal_command();
             buttons.push(
                 Button::new("homebrew-terminal")
-                    .label("Open Terminal")
+                    .label(t!("homebrew.card.terminal"))
                     .icon(IconName::SquareTerminal)
                     .xsmall()
                     .tab_stop(true)
-                    .tooltip(format!(
-                        "It needs your password. Copies “{command}” and opens Terminal: paste it there."
-                    ))
+                    .tooltip(t!("homebrew.card.terminal_tooltip", command = command))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
                         if let Err(error) =
@@ -437,7 +438,11 @@ impl HomebrewSection {
         if self.wide {
             buttons.push(
                 Button::new("homebrew-log")
-                    .label(if self.log_open { "Hide log" } else { "Log" })
+                    .label(if self.log_open {
+                        t!("homebrew.log.hide")
+                    } else {
+                        t!("homebrew.log.show")
+                    })
                     .icon(if self.log_open {
                         IconName::ChevronUp
                     } else {
@@ -456,7 +461,7 @@ impl HomebrewSection {
         if !operation.running() {
             buttons.push(
                 Button::new("homebrew-dismiss")
-                    .label("OK")
+                    .label(t!("homebrew.action.ok"))
                     .ghost()
                     .xsmall()
                     .tab_stop(true)
@@ -473,8 +478,7 @@ impl HomebrewSection {
     fn render_log(&self, operation: &Operation, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let text = operation.log.text();
-        let dropped = (operation.log.dropped > 0)
-            .then(|| format!("… {} earlier lines not kept", operation.log.dropped));
+        let dropped = (operation.log.dropped > 0).then(|| dropped_text(operation.log.dropped));
         let lines: Vec<AnyElement> = dropped
             .into_iter()
             .chain(operation.log.lines().map(str::to_string))
@@ -502,7 +506,7 @@ impl HomebrewSection {
                     .justify_end()
                     .child(
                         Button::new("homebrew-log-copy")
-                            .label("Copy")
+                            .label(t!("homebrew.log.copy"))
                             .icon(IconName::Copy)
                             .ghost()
                             .xsmall()
@@ -514,7 +518,7 @@ impl HomebrewSection {
                     )
                     .child(
                         Button::new("homebrew-log-clear")
-                            .label("Clear")
+                            .label(t!("homebrew.log.clear"))
                             .ghost()
                             .xsmall()
                             .tab_stop(true)
@@ -535,7 +539,7 @@ impl HomebrewSection {
                 .flex_none()
                 .text_size(px(tokens::TEXT_SMALL))
                 .text_color(theme.muted_foreground)
-                .child("pinned")
+                .child(t!("homebrew.row.pinned"))
                 .into_any_element()
         } else if package.outdated() {
             let wanted = Action::Upgrade {
@@ -543,7 +547,7 @@ impl HomebrewSection {
                 kind: package.kind,
             };
             Button::new(SharedString::from(format!("homebrew-upgrade-{key}")))
-                .label("Upgrade")
+                .label(t!("homebrew.action.upgrade"))
                 .xsmall()
                 .tab_stop(true)
                 .disabled(busy)
@@ -555,16 +559,13 @@ impl HomebrewSection {
         let kind = Tag::secondary()
             .outline()
             .xsmall()
-            .child(match package.kind {
-                Kind::Formula => "formula",
-                Kind::Cask => "cask",
-            });
+            .child(kind_label(package.kind));
         let dependency = package.dependency.then(|| {
             Tag::secondary()
                 .outline()
                 .xsmall()
                 .text_color(theme.muted_foreground)
-                .child("dependency")
+                .child(t!("homebrew.row.dependency"))
         });
         let tooltip = match &package.desc {
             Some(desc) => format!("{}\n{desc}", package.full_name),
@@ -604,19 +605,16 @@ impl HomebrewSection {
 
     fn render_filters(&self, state: &State, cx: &Context<Self>) -> AnyElement {
         let buttons = Filter::ALL.map(|filter| {
-            Button::new(SharedString::from(format!(
-                "homebrew-filter-{}",
-                filter.label()
-            )))
-            .label(filter.label())
-            .xsmall()
-            .ghost()
-            .selected(self.filter == filter)
-            .tab_stop(true)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.filter = filter;
-                cx.notify();
-            }))
+            Button::new(SharedString::from(format!("homebrew-filter-{filter:?}")))
+                .label(filter.label())
+                .xsmall()
+                .ghost()
+                .selected(self.filter == filter)
+                .tab_stop(true)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.filter = filter;
+                    cx.notify();
+                }))
         });
         h_flex()
             .flex_none()
@@ -635,7 +633,7 @@ impl HomebrewSection {
                     .ghost()
                     .selected(self.dependencies)
                     .tab_stop(true)
-                    .tooltip("Packages Homebrew installed only for other packages")
+                    .tooltip(t!("homebrew.filter.dependencies_tooltip"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.dependencies = !this.dependencies;
                         cx.notify();
@@ -646,7 +644,14 @@ impl HomebrewSection {
 }
 
 impl Render for HomebrewSection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let placeholder = t!("homebrew.filter.search_placeholder");
+        if placeholder != self.placeholder {
+            self.placeholder = placeholder.clone();
+            self.search.update(cx, |search, cx| {
+                search.set_placeholder(placeholder, window, cx)
+            });
+        }
         let handle = self.handle(cx);
         handle.shared().shown();
         let state = handle.shared().state();
@@ -669,12 +674,12 @@ impl Render for HomebrewSection {
         }
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let error = state.check_error.clone().map(|error| {
-            let tooltip = error.clone();
+        let error = state.check_error.as_ref().map(|error| {
+            let tooltip = check_error_text(error);
             div()
                 .id("homebrew-check-error")
                 .flex_none()
-                .child(self.text(error, theme.danger))
+                .child(self.text(tooltip.clone(), theme.danger))
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         });
         let busy = state.busy();
@@ -690,16 +695,16 @@ impl Render for HomebrewSection {
         };
         let empty_text = if state.checked_at.is_none() {
             if state.check_error.is_some() {
-                ""
+                String::new()
             } else {
-                WAITING_TEXT
+                t!("homebrew.list.waiting")
             }
         } else if self.wide
             && (self.filter != Filter::Outdated || !self.search.read(cx).value().trim().is_empty())
         {
-            NOTHING_MATCHES
+            t!("homebrew.list.nothing_matches")
         } else {
-            UP_TO_DATE
+            t!("homebrew.list.up_to_date")
         };
         let empty = (packages.is_empty() && !empty_text.is_empty()).then(|| {
             div()

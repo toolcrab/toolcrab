@@ -8,59 +8,46 @@ use crate::service::{
 };
 
 use super::apps_logic::{Banner, offers_never_save, shows_never_save_button};
+use toolcrab_ui::{t, tn};
 
 /// Stands for a likely password's text, whatever its length.
 pub const MASK: &str = crate::commands::MASK;
 
-/// Shown where a likely password's app chip sits.
-pub const LIKELY_LABEL: &str = "Looks like a password";
-
-pub const REVEAL_TOOLTIP: &str = "Show the text";
-pub const HIDE_TOOLTIP: &str = "Hide the text";
-pub const KEEP_TOOLTIP: &str = "Keep: not a password";
-pub const DELETE_LIKELY_TOOLTIP: &str = "Delete";
-
-/// The settings choices for `[clipboard] passwords`: mode, label, the line under the select.
-pub const PASSWORD_MODE_CHOICES: [(PasswordMode, &str, &str); 4] = [
-    (
-        PasswordMode::Skip,
-        "Don't save it",
-        "A copy that looks like a password or token is not kept. For 10 seconds the bar above \
-         the history can keep it.",
-    ),
-    (
-        PasswordMode::Expire,
-        "Save, delete after 5 minutes",
-        "It is saved, shown as dots, and deleted 5 minutes after the copy unless you keep or \
-         pin it.",
-    ),
-    (
-        PasswordMode::Mark,
-        "Save and mark it",
-        "It is saved, shown as dots, and stays until you delete it.",
-    ),
-    (
-        PasswordMode::Off,
-        "Save like any text",
-        "Nothing is detected: Toolcrab then saves passwords and tokens like any other text.",
-    ),
-];
+/// The settings choices for `[clipboard] passwords`, in order: mode, label, the line under the
+/// select.
+pub fn password_mode_choices() -> [(PasswordMode, String, String); 4] {
+    PasswordMode::ALL.map(|mode| {
+        let (label, description) = password_mode_texts(mode);
+        (mode, label, description)
+    })
+}
 
 /// The label and the description of `mode` in the settings.
-pub fn password_mode_texts(mode: PasswordMode) -> (&'static str, &'static str) {
-    PASSWORD_MODE_CHOICES
-        .iter()
-        .find(|(choice, ..)| *choice == mode)
-        .map_or(("", ""), |(_, label, description)| (label, description))
+pub fn password_mode_texts(mode: PasswordMode) -> (String, String) {
+    match mode {
+        PasswordMode::Skip => (
+            t!("clipboard.settings.mode_skip"),
+            t!("clipboard.settings.mode_skip_description"),
+        ),
+        PasswordMode::Expire => (
+            t!("clipboard.settings.mode_expire"),
+            t!("clipboard.settings.mode_expire_description"),
+        ),
+        PasswordMode::Mark => (
+            t!("clipboard.settings.mode_mark"),
+            t!("clipboard.settings.mode_mark_description"),
+        ),
+        PasswordMode::Off => (
+            t!("clipboard.settings.mode_off"),
+            t!("clipboard.settings.mode_off_description"),
+        ),
+    }
 }
 
 /// The likely password's "Always delete passwords from <App>" button.
 pub fn passwords_rule_label(name: &str) -> String {
-    format!("Always delete passwords from {name}")
+    t!("clipboard.password.always_delete", app = name)
 }
-
-pub const PRIVACY_ON_TOOLTIP: &str = "Privacy mode is on: point at an entry to read it";
-pub const PRIVACY_OFF_TOOLTIP: &str = "Privacy mode: hide the entries";
 
 /// How an entry's content (text, picture, file names, link) is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,9 +108,9 @@ pub fn deletes_in(entry: &Entry, now: u64, auto_delete: bool) -> Option<String> 
     }
     let left = (entry.created_at + LIKELY_SECRET_LIFETIME_SECS).saturating_sub(now);
     Some(if left < 60 {
-        "deleted soon".into()
+        t!("clipboard.password.deleted_soon")
     } else {
-        format!("deleted in {} m", left.div_ceil(60))
+        tn!("clipboard.password.deleted_in", left.div_ceil(60))
     })
 }
 
@@ -423,6 +410,26 @@ mod tests {
     }
 
     #[test]
+    fn the_remaining_minutes_read_as_one_text_for_any_count() {
+        for (count, want) in [
+            (0, "deleted in 0 m"),
+            (1, "deleted in 1 m"),
+            (2, "deleted in 2 m"),
+            (5, "deleted in 5 m"),
+            (120, "deleted in 120 m"),
+        ] {
+            assert_eq!(
+                toolcrab_ui::i18n::plural_in("en", "clipboard.password.deleted_in", count, &[]),
+                want
+            );
+        }
+        assert_eq!(
+            passwords_rule_label("Notes"),
+            "Always delete passwords from Notes"
+        );
+    }
+
+    #[test]
     fn no_remaining_time_without_auto_delete_or_for_pinned_kept_and_plain() {
         let likely = likely("l", NOTES, NOW);
         assert_eq!(deletes_in(&likely, NOW, false), None, "auto delete off");
@@ -605,16 +612,31 @@ mod tests {
 
     #[test]
     fn every_mode_has_its_own_label_and_description() {
-        let labels: std::collections::BTreeSet<&str> = PASSWORD_MODE_CHOICES
-            .iter()
-            .map(|(_, label, _)| *label)
-            .collect();
+        let choices = password_mode_choices();
+        let labels: std::collections::BTreeSet<&str> =
+            choices.iter().map(|(_, label, _)| label.as_str()).collect();
         assert_eq!(labels.len(), PasswordMode::ALL.len());
+        assert_eq!(choices.map(|(mode, ..)| mode), PasswordMode::ALL);
+        for (mode, label, description) in password_mode_choices() {
+            assert_eq!(password_mode_texts(mode), (label, description));
+        }
         for mode in PasswordMode::ALL {
             let (label, description) = password_mode_texts(mode);
             assert!(!label.is_empty() && !description.is_empty(), "{mode:?}");
         }
         assert_eq!(password_mode_texts(PasswordMode::Skip).0, "Don't save it");
+        assert_eq!(
+            password_mode_texts(PasswordMode::Expire).0,
+            "Save, delete after 5 minutes"
+        );
+        assert_eq!(
+            password_mode_texts(PasswordMode::Mark).0,
+            "Save and mark it"
+        );
+        assert_eq!(
+            password_mode_texts(PasswordMode::Off).0,
+            "Save like any text"
+        );
         assert!(
             password_mode_texts(PasswordMode::Off)
                 .1

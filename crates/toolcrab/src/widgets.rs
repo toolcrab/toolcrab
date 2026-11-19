@@ -587,7 +587,7 @@ pub fn add_quick_item(cx: &mut App) -> QuickItem {
     let addable = addable_now(Place::Island, cx);
     QuickItem {
         id: ADD_ID,
-        title: ADD_TOOLTIP,
+        title_key: toolcrab_ui::key!("widgets.quick.add.title"),
         view: cx.new(|_| AddWidget { addable }).into(),
         shape: QuickShape::TOGGLE,
     }

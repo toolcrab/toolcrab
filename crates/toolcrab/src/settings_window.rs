@@ -22,10 +22,10 @@ use toolcrab_audio::SortMode;
 use toolcrab_audio::service::NEVER_CONTROLLED;
 use toolcrab_clipboard::service::{AppRule, PasswordMode};
 use toolcrab_clipboard::ui::apps_logic::{
-    CONFIRM_BUTTONS, EMPTY_RULES_TEXT, NO_APPS_TEXT, RULE_CHOICES, add_choices, added_rule,
-    confirm_text, confirm_title, needs_confirm, rule_label,
+    add_choices, added_rule, confirm_buttons, confirm_text, confirm_title, empty_rules_text,
+    needs_confirm, no_apps_text, rule_choices, rule_label,
 };
-use toolcrab_clipboard::ui::secret_logic::{PASSWORD_MODE_CHOICES, password_mode_texts};
+use toolcrab_clipboard::ui::secret_logic::{password_mode_choices, password_mode_texts};
 use toolcrab_clipboard::{ClipboardHandle, ClipboardSettings};
 use toolcrab_ui::{Lucide, icon_button, t, tokens};
 
@@ -112,7 +112,9 @@ impl SettingsPage {
         }
     }
 
-    /// The page's title; also the `page` its settings name in the settings registry.
+    /// The page's English title: the `page` its settings name in the settings registry (the
+    /// sidebar shows `label`).
+    #[cfg(test)]
     pub fn title(self) -> &'static str {
         match self {
             SettingsPage::General => "General",
@@ -126,6 +128,23 @@ impl SettingsPage {
             SettingsPage::Timer => "Timer",
             SettingsPage::Processes => "Processes",
             SettingsPage::Homebrew => "Homebrew",
+        }
+    }
+
+    /// The page's name in the sidebar, in the user's language.
+    pub fn label(self) -> String {
+        match self {
+            SettingsPage::General => t!("settings.pages.general"),
+            SettingsPage::Modules => t!("settings.pages.modules"),
+            SettingsPage::Agents => t!("settings.pages.agents"),
+            SettingsPage::Clipboard => t!("settings.pages.clipboard"),
+            SettingsPage::Audio => t!("settings.pages.audio"),
+            SettingsPage::Island => t!("settings.pages.island"),
+            SettingsPage::Color => t!("settings.pages.color"),
+            SettingsPage::Monitor => t!("settings.pages.monitor"),
+            SettingsPage::Timer => t!("settings.pages.timer"),
+            SettingsPage::Processes => t!("settings.pages.processes"),
+            SettingsPage::Homebrew => t!("settings.pages.homebrew"),
         }
     }
 
@@ -249,7 +268,7 @@ fn general_page(layout: Axis) -> SettingPage {
         ),
         layout,
     );
-    SettingPage::new(SettingsPage::General.title())
+    SettingPage::new(SettingsPage::General.label())
         .group(quick_group(
             crate::quick::Place::Popover,
             "Quick strip in the menu-bar panel",
@@ -280,9 +299,10 @@ fn modules_page(cx: &App) -> SettingPage {
                 move |cx| cx.global::<Features>().0.is_running(id),
                 move |enabled, cx| crate::toggle_feature(id, enabled, cx),
             );
-            SettingItem::new(feature.name, field).description(feature.description)
+            SettingItem::new(t!(&format!("features.{}.name", feature.id)), field)
+                .description(t!(&format!("features.{}.description", feature.id)))
         });
-    SettingPage::new(SettingsPage::Modules.title()).group(SettingGroup::new().items(items))
+    SettingPage::new(SettingsPage::Modules.label()).group(SettingGroup::new().items(items))
 }
 
 const ACCESSIBILITY_WHY: &str =
@@ -348,12 +368,12 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
             .into_any_element()
     });
     let mode = crate::clipboard_settings(cx).password_mode();
-    let mode_options = PASSWORD_MODE_CHOICES
-        .iter()
+    let mode_options = password_mode_choices()
+        .into_iter()
         .map(|(mode, label, _)| {
             (
                 SharedString::from(mode.as_config()),
-                SharedString::from(*label),
+                SharedString::from(label),
             )
         })
         .collect();
@@ -411,7 +431,7 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
         |cx| crate::clipboard_settings(cx).privacy,
         crate::set_privacy,
     );
-    SettingPage::new(SettingsPage::Clipboard.title())
+    SettingPage::new(SettingsPage::Clipboard.label())
         .group(passwords)
         .group(
             SettingGroup::new()
@@ -489,17 +509,17 @@ fn rules_list(cx: &App) -> impl IntoElement + use<> {
                 .label(rule_label(rule))
                 .small()
                 .dropdown_menu(move |menu, _, _| {
-                    RULE_CHOICES.iter().fold(menu, |menu, (choice, label)| {
-                        let (handle, app, name, choice) = (
-                            choose.clone(),
-                            chosen_app.clone(),
-                            chosen_name.clone(),
-                            *choice,
-                        );
-                        menu.item(PopupMenuItem::new(*label).checked(choice == rule).on_click(
-                            move |_, window, cx| set_rule(&handle, &app, &name, choice, window, cx),
-                        ))
-                    })
+                    rule_choices()
+                        .into_iter()
+                        .fold(menu, |menu, (choice, label)| {
+                            let (handle, app, name) =
+                                (choose.clone(), chosen_app.clone(), chosen_name.clone());
+                            menu.item(PopupMenuItem::new(label).checked(choice == rule).on_click(
+                                move |_, window, cx| {
+                                    set_rule(&handle, &app, &name, choice, window, cx)
+                                },
+                            ))
+                        })
                 });
             h_flex()
                 .gap_2()
@@ -540,7 +560,7 @@ fn rules_list(cx: &App) -> impl IntoElement + use<> {
                 .collect();
             let choices = add_choices(running, &add.app_rules());
             if choices.is_empty() {
-                return menu.item(PopupMenuItem::new(NO_APPS_TEXT).disabled(true));
+                return menu.item(PopupMenuItem::new(no_apps_text()).disabled(true));
             }
             let menu = menu.max_h(px(320.0)).scrollable(true);
             choices.into_iter().fold(menu, |menu, (app, name)| {
@@ -556,7 +576,7 @@ fn rules_list(cx: &App) -> impl IntoElement + use<> {
         .w_full()
         .gap_2()
         .when(rows.is_empty(), |this| {
-            this.child(div().text_sm().text_color(muted).child(EMPTY_RULES_TEXT))
+            this.child(div().text_sm().text_color(muted).child(empty_rules_text()))
         })
         .children(rows)
         .child(h_flex().child(add_button))
@@ -575,7 +595,8 @@ fn set_rule(
         handle.set_app_rule(app, Some(rule));
         return;
     }
-    let answers = [CONFIRM_BUTTONS[1], CONFIRM_BUTTONS[0]];
+    let buttons = confirm_buttons();
+    let answers = [buttons[1].as_str(), buttons[0].as_str()];
     let answer = window.prompt(
         PromptLevel::Warning,
         &confirm_title(name),
@@ -642,7 +663,7 @@ fn audio_page() -> SettingPage {
                 window.refresh();
             })
     });
-    SettingPage::new(SettingsPage::Audio.title()).group(
+    SettingPage::new(SettingsPage::Audio.label()).group(
         SettingGroup::new()
             .item(
                 SettingItem::new("Playing apps first", sort_field).description(
@@ -813,7 +834,7 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
             )
             .description("Small icons that stay while something runs, like keep awake."),
         );
-    SettingPage::new(SettingsPage::Island.title())
+    SettingPage::new(SettingsPage::Island.label())
         .group(quick_group(
             crate::quick::Place::Island,
             "Quick strip in the island",
@@ -856,7 +877,7 @@ fn timer_page(layout: Axis) -> SettingPage {
         ),
         layout,
     );
-    SettingPage::new(SettingsPage::Timer.title()).group(
+    SettingPage::new(SettingsPage::Timer.label()).group(
         SettingGroup::new()
             .item(
                 SettingItem::new("Sound at the end", sound_field)
@@ -884,7 +905,7 @@ fn processes_page() -> SettingPage {
                 cx.defer(|cx| crate::main_window::show_settings(SettingsPage::Agents, cx));
             })
     });
-    SettingPage::new(SettingsPage::Processes.title()).group(SettingGroup::new().item(
+    SettingPage::new(SettingsPage::Processes.label()).group(SettingGroup::new().item(
         SettingItem::new("Agents and processes", open_field).description(
             "Whether MCP agents may stop processes is set on the Agents page. The CLI may \
              always stop.",
@@ -925,7 +946,7 @@ fn agents_page(cx: &App) -> SettingPage {
     });
     let recent = crate::agent_log::recent_lines(RECENT_ROWS, cx);
     let muted = cx.theme().muted_foreground;
-    SettingPage::new(SettingsPage::Agents.title())
+    SettingPage::new(SettingsPage::Agents.label())
         .description(AGENTS_INTRO)
         .group(
             SettingGroup::new()
@@ -1090,7 +1111,7 @@ fn homebrew_page(layout: Axis) -> SettingPage {
         |cx| crate::homebrew::homebrew_settings(cx).attention,
         crate::homebrew::set_attention,
     );
-    SettingPage::new(SettingsPage::Homebrew.title()).group(
+    SettingPage::new(SettingsPage::Homebrew.label()).group(
         SettingGroup::new()
             .item(SettingItem::new("Check for updates", check_field).description(
                 "Runs `brew outdated` in the background (read only, no `brew update`). The list \
@@ -1121,7 +1142,7 @@ fn monitor_page() -> SettingPage {
         |cx| crate::monitor::monitor_settings(cx).models,
         crate::monitor::set_models,
     );
-    SettingPage::new(SettingsPage::Monitor.title()).group(SettingGroup::new().item(
+    SettingPage::new(SettingsPage::Monitor.label()).group(SettingGroup::new().item(
         SettingItem::new("Show loaded local models (Ollama, LM Studio)", models_field).description(
             "Asks the runners on this Mac (127.0.0.1) which models are loaded, only while \
                      the monitor is on screen. Nothing is loaded or unloaded.",
@@ -1194,7 +1215,7 @@ fn color_page(layout: Axis) -> SettingPage {
         ),
         layout,
     );
-    SettingPage::new(SettingsPage::Color.title())
+    SettingPage::new(SettingsPage::Color.label())
         .group(formats)
         .group(
             SettingGroup::new()
@@ -1305,6 +1326,25 @@ mod tests {
         assert_eq!(reset_label(0), "Reset all volumes (0 saved)");
         assert_eq!(reset_label(1), "Reset all volumes (1 saved)");
         assert_eq!(reset_label(12), "Reset all volumes (12 saved)");
+    }
+
+    #[test]
+    fn every_page_label_is_the_english_title_and_every_feature_has_its_texts() {
+        for page in SettingsPage::ALL {
+            assert_eq!(page.label(), page.title(), "{page:?}");
+        }
+        for feature in crate::all_features().features {
+            let english = |what: &str| {
+                toolcrab_ui::i18n::text_in("en", &format!("features.{}.{what}", feature.id()), &[])
+            };
+            assert_eq!(english("name"), feature.name(), "{}", feature.id());
+            assert_eq!(
+                english("description"),
+                feature.description(),
+                "{}",
+                feature.id()
+            );
+        }
     }
 
     #[test]

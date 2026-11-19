@@ -105,15 +105,6 @@ impl Action {
         words.into_iter().map(str::to_string).collect()
     }
 
-    /// The status card's title.
-    pub fn title(&self) -> String {
-        match self {
-            Action::Upgrade { name, .. } => format!("Upgrading {name}"),
-            Action::UpgradeAll => "Upgrading all packages".into(),
-            Action::Update => "Updating Homebrew".into(),
-        }
-    }
-
     /// The same command for a Terminal window.
     pub fn terminal_command(&self) -> String {
         format!("brew {}", self.argv().join(" "))
@@ -388,8 +379,6 @@ mod tests {
         assert_eq!(Action::UpgradeAll.argv(), ["upgrade"]);
         assert_eq!(Action::Update.argv(), ["update"]);
         assert_eq!(Action::Update.terminal_command(), "brew update");
-        assert_eq!(cask.title(), "Upgrading viewer-app");
-        assert_eq!(Action::Update.title(), "Updating Homebrew");
         assert_eq!(OUTDATED_ARGS, ["outdated", "--json=v2"]);
         assert_eq!(INSTALLED_ARGS, ["info", "--json=v2", "--installed"]);
     }

@@ -20,8 +20,7 @@ pub(crate) use apps::tests as test_support;
 
 pub use apps::{AppRow, OwnerLookup, clean_name, group};
 pub use balance::{
-    BALANCE_SNAP, MAX_BALANCE, balance_from_platform, balance_label, balance_to_platform,
-    snap_balance,
+    BALANCE_SNAP, MAX_BALANCE, balance_from_platform, balance_to_platform, snap_balance,
 };
 pub use debounce::Debounce;
 pub use meters::{
@@ -31,8 +30,9 @@ pub use meters::{
 pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 pub use volume::{
-    Action, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget, active_routes, bundle_reason,
-    can_heal, not_controllable_reason, plan, resolve, resolve_device,
+    Action, Denial, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget, active_routes,
+    bundle_denial, bundle_reason, can_heal, denial, not_controllable_reason, plan, resolve,
+    resolve_device,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
