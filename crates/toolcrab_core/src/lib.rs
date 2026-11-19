@@ -14,7 +14,7 @@ mod settings;
 pub mod testing;
 
 pub use commands::{Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, validate_args};
-pub use files::{keep_copy, move_aside, write_atomically};
+pub use files::{keep_copy, move_aside, restrict_to_owner, write_atomically};
 pub use settings::{Settings, ThemeMode};
 
 use anyhow::Result;

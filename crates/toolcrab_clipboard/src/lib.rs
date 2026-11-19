@@ -22,8 +22,19 @@ use toolcrab_platform::Pasteboard;
 use service::{AppRule, AppRules, ClipboardService, Entry, PasswordMode, SecretSettings, Shared};
 
 pub use commands::{
-    APP_RULE, APPS, CLEAR, COPY, DELETE, GET, LIST, PIN, UNPIN, names_likely_password,
+    APP_RULE, APPS, CLEAR, COPY, DELETE, GET, LIST, PIN, UNPIN, lasting_name, names_likely_password,
 };
+pub use service::is_stored_image;
+
+/// Where the app stores the clipboard history.
+fn history_dir() -> Result<PathBuf> {
+    Ok(toolcrab_platform::app_data_dir()?.join("clipboard"))
+}
+
+/// Where the app stores the PNGs of image entries (what `is_stored_image` checks against).
+pub fn images_dir() -> Result<PathBuf> {
+    Ok(service::images_dir(&history_dir()?))
+}
 
 /// The `[clipboard]` section of the config, read at launch.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -348,7 +359,7 @@ impl Feature for ClipboardFeature {
             self.writer = Some(Box::new(pasteboard.clone()));
             return Ok(());
         }
-        let dir = toolcrab_platform::app_data_dir()?.join("clipboard");
+        let dir = history_dir()?;
         let reader = toolcrab_platform::system_pasteboard()?;
         self.writer = Some(toolcrab_platform::system_pasteboard()?);
         self.service = Some(ClipboardService::start(
@@ -1371,6 +1382,36 @@ mod tests {
     }
 
     #[test]
+    fn an_image_name_from_history_that_leaves_the_images_dir_is_never_read() {
+        let (mut registry, pasteboard, dir, handle) = setup("feat-image-escape", true);
+        registry.sync(&|_| false);
+        let secret = dir.join("secret.png");
+        std::fs::write(&secret, b"secret").unwrap();
+        let image = |id: &str, file: &str| {
+            json!({ "id": id, "kind": { "type": "image", "file": file, "sha256": id },
+                    "created_at": 1, "pinned": false, "source_app": null })
+        };
+        let history = json!({ "version": 1, "entries": [
+            image("up", "../secret.png"),
+            image("abs", secret.to_str().unwrap()),
+        ]});
+        std::fs::create_dir_all(dir.join("images")).unwrap();
+        std::fs::write(dir.join("history.json"), history.to_string()).unwrap();
+        let entries = restart(&mut registry, 2);
+        assert_eq!(entries.len(), 2);
+        for id in ["up", "abs"] {
+            let got = run(&mut registry, commands::GET, json!({ "entry": id })).unwrap();
+            assert_eq!(got["path"], Value::Null, "{id}");
+            assert!(run(&mut registry, commands::COPY, json!({ "entry": id })).is_err());
+        }
+        for entry in handle.entries() {
+            assert_eq!(handle.image_path(&entry), None, "{}", entry.id);
+        }
+        assert!(matches!(pasteboard.current(), PasteboardRead::Empty));
+        assert_eq!(std::fs::read(&secret).unwrap(), b"secret");
+    }
+
+    #[test]
     fn bad_get_arguments() {
         let (mut registry, pasteboard, _dir) = registry("feat-bad-get", true);
         copy_all(&mut registry, &pasteboard, &[text("only")]);
@@ -1948,18 +1989,34 @@ mod tests {
         );
         run(&mut registry, commands::COPY, json!({ "entry": "2" })).unwrap();
         assert_eq!(
-            pasteboard.current(),
-            content(text(password)),
-            "the real text"
+            pasteboard.writes(),
+            [(text(password), true)],
+            "the real text, marked concealed for other clipboard managers"
         );
+        assert_eq!(pasteboard.current(), PasteboardRead::Concealed);
         let items = wait_list(&mut registry, |items| items[0]["id"] == id.as_str());
+        assert_eq!(
+            previews(&items),
+            [commands::MASK, "other"],
+            "moved to the top although the write reads back concealed"
+        );
         assert_eq!(
             items[0]["secret"], "likely",
             "still marked after the copy back"
         );
+        run(&mut registry, commands::COPY, json!({ "entry": "2" })).unwrap();
+        assert_eq!(pasteboard.writes()[1], (text("other"), false), "not marked");
+        wait_list(&mut registry, |items| items[0]["preview"] == "other");
         assert!(handle.keep_secret(&id).unwrap());
-        let items = wait_list(&mut registry, |items| items[0]["secret"] == "kept");
-        assert_eq!(items[0]["preview"], password);
-        assert!(handle.entries()[0].secret == Some(service::SecretMark::Kept));
+        let items = wait_list(&mut registry, |items| items[1]["secret"] == "kept");
+        assert_eq!(items[1]["preview"], password);
+        run(&mut registry, commands::COPY, json!({ "entry": id })).unwrap();
+        assert_eq!(
+            pasteboard.writes()[2],
+            (text(password), false),
+            "a kept entry is a normal one"
+        );
+        let items = wait_list(&mut registry, |items| items[0]["id"] == id.as_str());
+        assert_eq!(items[0]["secret"], "kept");
     }
 }

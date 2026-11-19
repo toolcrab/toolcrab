@@ -230,7 +230,11 @@ impl Shared {
         let Some(writer) = writer.as_ref() else {
             anyhow::bail!("the colour picker is not running");
         };
-        writer.write(&PasteboardContent::Text(text.clone()), &RichText::default())?;
+        writer.write(
+            &PasteboardContent::Text(text.clone()),
+            &RichText::default(),
+            false,
+        )?;
         Ok(text)
     }
 
@@ -315,7 +319,7 @@ pub(crate) mod tests {
         fn read(&self) -> Result<PasteboardRead> {
             Ok(PasteboardRead::Empty)
         }
-        fn write(&self, content: &PasteboardContent, _: &RichText) -> Result<()> {
+        fn write(&self, content: &PasteboardContent, _: &RichText, _: bool) -> Result<()> {
             if let PasteboardContent::Text(text) = content {
                 self.0.lock().unwrap().push(text.clone());
             }

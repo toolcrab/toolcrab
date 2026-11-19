@@ -175,10 +175,10 @@ settings:
     agents:
       privacy_write:
         label: "エージェントによるプライバシー設定の変更を許可"
-        description: "MCPエージェントにプライバシー設定（パスワード、プライバシーモード、キャプチャ、アプリのルール）の変更を許可します。"
+        description: "MCPエージェントにプライバシー設定（パスワード、プライバシーモード、キャプチャ、アプリのルール、「アイランド」モジュール）の変更を許可します。"
       reveal_passwords:
         label: "エージェントによるパスワードの読み取りを許可"
-        description: "MCPエージェントに、クリップボード履歴内のパスワードと思われる項目を全文読み取ることを許可します。"
+        description: "MCPエージェントに、クリップボード履歴内のパスワードと思われる項目を全文読み取ることを許可します。「残す」で残したコピーは通常の項目となり、エージェントはいつでも読み取れます。"
   pages:
     general: "一般"
     modules: "モジュール"
@@ -281,7 +281,7 @@ settings:
     desktop: "Claude Desktopとそのほかのクライアントを接続"
     desktop_description: "これをclaude_desktop_config.json（またはクライアントのMCP設定）に追加してから、クライアントを再起動します。"
     switches: "エージェントに許可すること"
-    switches_description: "エージェントがこれらのスイッチを変更することはできません。CLIはすべて操作できます。"
+    switches_description: "エージェントはMCP経由でこれらのスイッチを変更できません。CLIはすべて操作でき、シェルコマンドを実行できるエージェントもCLIを使えます。"
     switch_description: "%{description}%{restart}"
     recent: "最近のエージェントによる変更"
     recent_description: "すべての変更：`toolcrab agents log`"
@@ -298,6 +298,7 @@ agent_log:
     title: "エージェント"
     changed: "変更"
     blocked: "ブロック"
+    revealed: "開示"
     changes:
       other: "%{count}件の変更"
     blocked_many:
@@ -544,7 +545,7 @@ clipboard:
     empty_rules: "Toolcrabはすべてのアプリからのコピーを保存します。"
     no_apps: "ほかに実行中のアプリはありません"
     mode_skip: "保存しない"
-    mode_skip_description: "パスワードやトークンらしきコピーは残しません。10秒間は、履歴の上のバーから残すことができます。"
+    mode_skip_description: "パスワードやトークンらしきコピーは残しません。10秒間は、履歴の上のバーから残すことができます。残したコピーは通常の項目となり、エージェントが読み取れます。"
     mode_expire: "保存して5分後に削除"
     mode_expire_description: "保存して伏せ字で表示し、残すかピン留めしない限り、コピーから5分後に削除します。"
     mode_mark: "保存して印を付ける"

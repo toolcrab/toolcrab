@@ -187,10 +187,10 @@ settings:
     agents:
       privacy_write:
         label: "Agents may change privacy settings"
-        description: "Let MCP agents change privacy settings (passwords, privacy mode, capture, app rules)."
+        description: "Let MCP agents change privacy settings (passwords, privacy mode, capture, app rules, the Island module)."
       reveal_passwords:
         label: "Agents may read passwords"
-        description: "Let MCP agents read likely passwords in the clipboard history in full."
+        description: "Let MCP agents read likely passwords in the clipboard history in full. A copy you keep with “Keep” is a normal entry, and agents can always read it."
   pages:
     general: General
     modules: Modules
@@ -297,7 +297,7 @@ settings:
     desktop: Connect Claude Desktop and other clients
     desktop_description: Add this to claude_desktop_config.json (or the client's MCP config), then restart the client.
     switches: What agents may do
-    switches_description: Agents can never change these switches; the CLI may do everything.
+    switches_description: Agents cannot change these switches through MCP. The CLI may do everything, and an agent that can run shell commands can run it too.
     # A switch's registry description, then when its change takes effect.
     switch_description: "%{description} %{restart}"
     recent: Recent agent changes
@@ -318,6 +318,8 @@ agent_log:
     title: Agent
     changed: changed
     blocked: blocked
+    # A password read in full (clipboard.get with reveal).
+    revealed: revealed
     changes:
       one: "%{count} change"
       other: "%{count} changes"
@@ -582,7 +584,7 @@ clipboard:
     mode_skip: "Don't save it"
     mode_skip_description: >-
       A copy that looks like a password or token is not kept. For 10 seconds the bar above
-      the history can keep it.
+      the history can keep it; a kept copy is a normal entry that agents can read.
     mode_expire: Save, delete after 5 minutes
     mode_expire_description: >-
       It is saved, shown as dots, and deleted 5 minutes after the copy unless you keep or

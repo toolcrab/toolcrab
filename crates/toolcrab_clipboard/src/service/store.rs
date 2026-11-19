@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,7 @@ impl Store {
     }
 
     fn images_dir(&self) -> PathBuf {
-        self.dir.join("images")
+        images_dir(&self.dir)
     }
 
     fn rich_dir(&self) -> PathBuf {
@@ -48,11 +48,7 @@ impl Store {
     /// Where an owned file lives: images (`.png`) in `images/`, formatting in `rich/`. `None`
     /// for a name that is not a plain file name (so a damaged history never reaches out).
     fn owned_path(&self, name: &str) -> Option<PathBuf> {
-        let plain = !name.is_empty()
-            && !name.starts_with('.')
-            && !name.contains(['/', '\\'])
-            && name != "..";
-        if !plain {
+        if !is_plain_name(name) {
             return None;
         }
         Some(if name.ends_with(".png") {
@@ -106,14 +102,27 @@ impl Store {
         write_atomically(&self.history_path(), &serde_json::to_vec_pretty(&file)?)
     }
 
-    /// Path of the stored PNG `images/<file>`.
-    pub fn image_path(&self, file: &str) -> PathBuf {
-        self.images_dir().join(file)
+    /// Path of the stored PNG `images/<file>`. `None` when `file` is not a plain `.png` name or
+    /// what it names resolves outside `images/`, so a damaged history is never read; a plain
+    /// name with no file keeps its path (the image is missing).
+    pub fn image_path(&self, file: &str) -> Option<PathBuf> {
+        let path = self.image_file(file)?;
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(path),
+            _ => is_stored_image(&self.images_dir(), &path).then_some(path),
+        }
+    }
+
+    fn image_file(&self, file: &str) -> Option<PathBuf> {
+        (is_plain_name(file) && file.ends_with(".png")).then(|| self.images_dir().join(file))
     }
 
     /// Writes one PNG as `images/<file>`.
     pub fn write_image(&self, file: &str, png: &[u8]) -> Result<()> {
-        write_atomically(&self.image_path(file), png)
+        let Some(path) = self.image_file(file) else {
+            bail!("not an image file name: {file}");
+        };
+        write_atomically(&path, png)
     }
 
     /// Path of the stored formatting flavour `rich/<name>`.
@@ -162,6 +171,31 @@ impl Store {
     pub(crate) fn dir(&self) -> &std::path::Path {
         &self.dir
     }
+}
+
+/// Where the PNGs of the history in `history_dir` are stored.
+pub fn images_dir(history_dir: &Path) -> PathBuf {
+    history_dir.join("images")
+}
+
+/// Whether `path` is a stored PNG of the images in `images_dir`: a plain `.png` name directly
+/// in it that resolves, through any link, to a regular file directly in it.
+pub fn is_stored_image(images_dir: &Path, path: &Path) -> bool {
+    let named = path.parent() == Some(images_dir)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| is_plain_name(name) && name.ends_with(".png"));
+    named
+        && match (fs::canonicalize(images_dir), fs::canonicalize(path)) {
+            (Ok(dir), Ok(file)) => file.parent() == Some(dir.as_path()) && file.is_file(),
+            _ => false,
+        }
+}
+
+/// A single file name that stays in its directory (no separator, not hidden, not `.`/`..`).
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\'])
 }
 
 fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
@@ -477,5 +511,113 @@ mod tests {
         store.write_image("a.png", b"1").unwrap();
         store.delete_files(&["a.png".into(), "never-existed.png".into()]);
         assert_eq!(names_in(&store.images_dir()), Vec::<String>::new());
+    }
+
+    mod image_names {
+        use super::*;
+
+        /// A store with `images/a.png` and a PNG outside the images dir (`<dir>/secret.png`).
+        fn store_with_outside_file(
+            name: &str,
+        ) -> (toolcrab_core::testing::TempDir, Store, PathBuf) {
+            let (dir, store) = store(name);
+            store.write_image("a.png", b"1").unwrap();
+            let outside = store.dir().join("secret.png");
+            fs::write(&outside, b"secret").unwrap();
+            (dir, store, outside)
+        }
+
+        #[test]
+        fn image_path_accepts_a_plain_png_name_stored_or_missing() {
+            let (_dir, store, _) = store_with_outside_file("store-image-path-plain");
+            assert_eq!(
+                store.image_path("a.png"),
+                Some(store.images_dir().join("a.png"))
+            );
+            assert_eq!(
+                store.image_path("gone.png"),
+                Some(store.images_dir().join("gone.png")),
+                "a missing file keeps its path: the row shows it as missing"
+            );
+        }
+
+        #[test]
+        fn image_path_refuses_names_that_leave_the_images_dir() {
+            let (_dir, store, outside) = store_with_outside_file("store-image-path-escape");
+            let absolute = outside.to_str().unwrap().to_string();
+            for name in [
+                "../secret.png",
+                "../../secret.png",
+                "..",
+                ".",
+                "",
+                &absolute,
+                "sub/a.png",
+                "sub\\a.png",
+                "/a.png",
+                "a.rtf",
+                ".hidden.png",
+            ] {
+                assert_eq!(store.image_path(name), None, "{name:?}");
+            }
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn image_path_refuses_a_symlink_that_resolves_outside() {
+            let (_dir, store, outside) = store_with_outside_file("store-image-path-link");
+            let images = store.images_dir();
+            std::os::unix::fs::symlink(&outside, images.join("evil.png")).unwrap();
+            std::os::unix::fs::symlink(images.join("nowhere.png"), images.join("dangling.png"))
+                .unwrap();
+            std::os::unix::fs::symlink(images.join("a.png"), images.join("alias.png")).unwrap();
+            assert_eq!(store.image_path("evil.png"), None);
+            assert_eq!(store.image_path("dangling.png"), None);
+            assert_eq!(
+                store.image_path("alias.png"),
+                Some(images.join("alias.png")),
+                "a link to a stored PNG stays inside"
+            );
+        }
+
+        #[test]
+        fn write_image_refuses_a_name_outside_the_images_dir() {
+            let (_dir, store) = store("store-write-image-escape");
+            assert!(store.write_image("../x.png", b"1").is_err());
+            assert!(!store.dir().join("x.png").exists());
+        }
+
+        #[test]
+        fn stored_image_is_a_file_directly_inside_the_images_dir() {
+            let (_dir, store, outside) = store_with_outside_file("store-is-stored-image");
+            let images = store.images_dir();
+            fs::create_dir(images.join("sub")).unwrap();
+            fs::write(images.join("sub").join("b.png"), b"1").unwrap();
+            fs::create_dir(images.join("dir.png")).unwrap();
+            assert!(is_stored_image(&images, &images.join("a.png")));
+            for path in [
+                images.join("gone.png"),
+                images.join("..").join("secret.png"),
+                outside.clone(),
+                images.join("sub").join("b.png"),
+                images.join("dir.png"),
+                images.clone(),
+                PathBuf::new(),
+                PathBuf::from("a.png"),
+            ] {
+                assert!(!is_stored_image(&images, &path), "{}", path.display());
+            }
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn stored_image_refuses_a_symlink_that_resolves_outside() {
+            let (_dir, store, outside) = store_with_outside_file("store-is-stored-image-link");
+            let images = store.images_dir();
+            std::os::unix::fs::symlink(&outside, images.join("evil.png")).unwrap();
+            std::os::unix::fs::symlink(images.join("a.png"), images.join("alias.png")).unwrap();
+            assert!(!is_stored_image(&images, &images.join("evil.png")));
+            assert!(is_stored_image(&images, &images.join("alias.png")));
+        }
     }
 }

@@ -20,9 +20,12 @@ build, and the app is not notarised.
   island says "Password not saved". `[clipboard] passwords` can instead save it marked: shown
   as dots (an eye shows it in that window), with Keep and Delete, highlighted in amber, hidden
   from search, the CLI and MCP, and with `"expire"` deleted 5 minutes after the copy unless you
-  keep or pin it; the attention indicator counts such copies. With `"off"` nothing is
-  detected and Toolcrab saves passwords and tokens like any other text. Copies a password
-  manager marks as concealed are never saved.
+  keep or pin it; the attention indicator counts such copies. A copy you keep (from the bar or
+  the entry) is a normal entry: shown in full, also to the CLI and agents. With `"off"`
+  nothing is detected and Toolcrab saves passwords and tokens like any other text. Copies a password
+  manager marks as concealed, and copies an app marks as transient or auto-generated
+  ([nspasteboard.org](http://nspasteboard.org)), are never saved; a likely password Toolcrab
+  copies back is marked concealed, so other clipboard managers skip it too.
 - **Audio mixer**: the apps that use audio, each with its own volume (0 to 200 %), mute and
   left/right balance, and a live level per app. A row's balance button lights up while the
   balance is off centre or its slider is open; it opens a slider under the row. In a narrow
@@ -120,7 +123,9 @@ prompt. Add it by hand: click "+" in that pane and choose `Toolcrab.app`.
 
 Settings live in `~/Library/Application Support/toolcrab/config.toml`. The settings pages
 write it; you can also edit it by hand while the app is stopped. A missing key takes its
-default, and keys the app does not know are kept.
+default, and keys the app does not know are kept. That folder and its files, the clipboard
+history among them, are readable by your user only; they are not encrypted, and backups
+such as Time Machine include them.
 
 ```toml
 theme = "system"               # "system", "light" or "dark"
@@ -145,8 +150,8 @@ passwords = "skip"             # a copy that looks like a password: "skip" (not 
 password_signal = true         # island notice and attention indicator for such copies
 privacy = false                # hide every entry's content until you point at it
 
-[clipboard.apps]               # per-app rules for text copies, by bundle id
-"com.example.PasswordApp" = "never"      # never save text copied there
+[clipboard.apps]               # per-app rules, by bundle id
+"com.example.PasswordApp" = "never"      # never save what is copied there (images too)
 "com.example.Browser" = "passwords"      # save it, except what looks like a password
                                          # (adds to "expire" and "mark"; nothing with "off")
 
@@ -171,9 +176,9 @@ wide = ["gpu"]
 [processes]
 agent_stop = false             # let MCP agents stop processes (processes.stop)
 
-[agents]                       # what MCP agents may do; agents can never change these
+[agents]                       # what MCP agents may do; agents cannot change these over MCP
 privacy_write = false          # let agents change privacy settings (passwords, privacy mode,
-                               # screen capture, app rules, the clipboard on / off)
+                               # screen capture, app rules, the clipboard or island on / off)
 reveal_passwords = false       # let agents read likely passwords in full (clipboard get --reveal)
                                # and copy them (clipboard copy)
 
@@ -265,29 +270,32 @@ example `clipboard_list` or `timer_start`. Each call goes through the same socke
   (toggles, start a timer, pin by index) or destructive (delete, clear, reset, cancel, stop a
   process). Only the two Homebrew reads are open-world: `brew` downloads its package index
   when it has no copy yet. They are hints for the agent's client, not a guard.
-- **What agents cannot do by default.** Change privacy settings or edit the clipboard's app
-  rules (allowed with `[agents] privacy_write = true`); read a likely password in full with
+- **What agents cannot do by default.** Change privacy settings, turn the island off (it shows
+  what agents do) or edit the clipboard's app rules (allowed with
+  `[agents] privacy_write = true`); read a likely password in full with
   `clipboard_get` and `reveal`, or put one on the clipboard with `clipboard_copy`, where any
   app can read it (both allowed with `[agents] reveal_passwords = true`; without it the entry
   stays masked in every answer); stop a process (`[processes] agent_stop = true`
   offers the tool, and the app checks the switch again on each call). The three switches are on
-  Settings → Agents. Agents can never change them; the CLI may do everything.
-- **What the user sees.** Each agent call that changes something, and each call the guard
-  refuses, shows a short notice on the closed island ("Agent changed", "Agent blocked"; calls
+  Settings → Agents. Agents cannot change them over MCP; the CLI may do everything.
+- **What the user sees.** Each agent call that changes something, each password an agent
+  reads in full, and each call the guard refuses, shows a short notice on the closed island
+  ("Agent changed", "Agent revealed", "Agent blocked"; calls
   less than 2 s apart share one notice, "Agent 3 changes") and goes into a log of the last 50
   calls, kept until the app quits: `toolcrab agents log` or the tool `agents_log`. A row has
   the time, the command, a summary and ok or refused; the summary never holds clipboard text
-  or the value of a privacy or agent setting. Read-only calls and the CLI's calls are not
-  logged.
+  or the value of a privacy or agent setting. Other read-only calls (an entry the user kept,
+  a masked password) and the CLI's calls are not logged.
 - **Errors.** A failed call is a tool result with `isError: true` and one text that says what
   failed and what to do next (for example, ask the user to start Toolcrab when it is not
   running; the server never starts it). Malformed requests and unknown tools are JSON-RPC
   errors.
 
 Homebrew is read only for the CLI and agents (`homebrew.outdated`, `homebrew.refresh`);
-upgrades run only from the app's buttons. This is a guard against mistakes, not a sandbox: an
-agent that can run shell commands can run the CLI or edit `config.toml` as well. Text the
-password check did not mark is plain for agents too.
+upgrades run only from the app's buttons. This is a guard against mistakes, not a sandbox: the
+app believes the caller kind a client declares, so any program of your user, and an agent that
+can run shell commands, can run the CLI, edit `config.toml` or read the history files as well.
+Text the password check did not mark, and a copy you kept, is plain for agents too.
 
 ## Adding a language
 

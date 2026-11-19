@@ -1,24 +1,46 @@
 //! Writing a file so that readers see either the old or the new content, never a mix, and
-//! keeping a copy of a file before it is replaced or moving a broken one aside.
+//! keeping a copy of a file before it is replaced or moving a broken one aside. Every file
+//! made here is the owner's only (0600) and every folder made here too (0700): the app's data
+//! holds clipboard history, which can include passwords.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+
+/// Mode bits for the group and others; the app's files and folders have none of them.
+const NOT_OWNER: u32 = 0o077;
+
+fn create_private_dirs(dir: &Path) -> std::io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+fn create_private_file(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
 
 /// Writes `bytes` to `path`, creating the parent directory. The data goes to `<path>.tmp` first,
 /// is flushed to the disk and is then renamed over `path`, so neither a crash nor a power loss
 /// leaves a half-written or empty file.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().context("path has no parent directory")?;
-    fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    create_private_dirs(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     // Same directory as the target: a rename is atomic only within one file system.
     let mut temp = path.as_os_str().to_owned();
     temp.push(".tmp");
     let temp = Path::new(&temp);
+    // A stale temp may be looser or a link; a new file never writes through one.
+    if fs::symlink_metadata(temp).is_ok_and(|meta| !meta.is_dir()) {
+        let _ = fs::remove_file(temp);
+    }
     // On macOS `sync_all` is F_FULLFSYNC, which also flushes the drive's cache.
-    let written = File::create(temp).and_then(|mut file| {
+    let written = create_private_file(temp).and_then(|mut file| {
         file.write_all(bytes)?;
         file.sync_all()
     });
@@ -48,7 +70,7 @@ pub fn keep_copy(path: &Path) -> Result<PathBuf> {
             name.push(format!(".{number}"));
         }
         let copy = PathBuf::from(name);
-        match OpenOptions::new().write(true).create_new(true).open(&copy) {
+        match create_private_file(&copy) {
             Ok(mut file) => {
                 let written = file.write_all(&bytes).and_then(|()| file.sync_all());
                 if let Err(error) = written {
@@ -90,6 +112,36 @@ pub fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
         }
     }
     unreachable!("every broken name is taken")
+}
+
+/// Makes `dir` the owner's only: creates it (0700) when missing, then takes the group's and
+/// others' bits off it and off every folder and file inside. Links are neither changed nor
+/// followed, so nothing outside `dir` is touched; a `dir` that is itself a link is left alone.
+/// Entries that cannot be read or changed are skipped. Returns how many were tightened.
+pub fn restrict_to_owner(dir: &Path) -> std::io::Result<usize> {
+    create_private_dirs(dir)?;
+    let mut tightened = 0;
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_symlink() {
+            continue;
+        }
+        let mode = meta.permissions().mode() & 0o7777;
+        if mode & NOT_OWNER != 0
+            && fs::set_permissions(&path, fs::Permissions::from_mode(mode & !NOT_OWNER)).is_ok()
+        {
+            tightened += 1;
+        }
+        if meta.is_dir()
+            && let Ok(entries) = fs::read_dir(&path)
+        {
+            pending.extend(entries.filter_map(|entry| entry.ok().map(|entry| entry.path())));
+        }
+    }
+    Ok(tightened)
 }
 
 #[cfg(test)]
@@ -322,5 +374,159 @@ mod tests {
         assert!(aside.join("inner").is_dir());
         assert!(move_aside(&dir.join("data.json")).is_err());
         assert_eq!(names(&dir), ["data.json.broken"]);
+    }
+
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn mode(path: &Path) -> u32 {
+        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_written_file_is_the_owners_only_and_so_are_the_folders_it_creates() {
+        let dir = test_dir("private-write");
+        set_mode(&dir, 0o755);
+        let path = dir.join("a").join("b").join("history.json");
+        write_atomically(&path, b"secret").unwrap();
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&dir.join("a")), 0o700);
+        assert_eq!(mode(&dir.join("a").join("b")), 0o700);
+        assert_eq!(mode(&dir), 0o755, "a folder that was there is left alone");
+    }
+
+    #[test]
+    fn writing_over_a_looser_file_or_a_looser_stale_temp_gives_an_owner_only_file() {
+        let dir = test_dir("private-replace");
+        let path = dir.join("history.json");
+        fs::write(&path, b"old").unwrap();
+        set_mode(&path, 0o644);
+        write_atomically(&path, b"new").unwrap();
+        assert_eq!(mode(&path), 0o600);
+        let temp = dir.join("history.json.tmp");
+        fs::write(&temp, b"left by a crash").unwrap();
+        set_mode(&temp, 0o666);
+        write_atomically(&path, b"newer").unwrap();
+        assert_eq!(
+            (fs::read(&path).unwrap(), mode(&path)),
+            (b"newer".to_vec(), 0o600)
+        );
+    }
+
+    #[test]
+    fn a_stale_temp_that_is_a_link_is_replaced_and_its_target_is_not_written() {
+        let dir = test_dir("private-temp-link");
+        let elsewhere = test_dir("private-temp-link-outside");
+        let outside = elsewhere.join("target");
+        fs::write(&outside, b"untouched").unwrap();
+        symlink(&outside, dir.join("history.json.tmp")).unwrap();
+        write_atomically(&dir.join("history.json"), b"new").unwrap();
+        assert_eq!(fs::read(&outside).unwrap(), b"untouched");
+        assert_eq!(fs::read(dir.join("history.json")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_kept_copy_is_the_owners_only_even_of_a_looser_file() {
+        let dir = test_dir("private-keep");
+        let path = dir.join("config.toml");
+        fs::write(&path, b"theme = 1").unwrap();
+        set_mode(&path, 0o644);
+        let copy = keep_copy(&path).unwrap();
+        assert_eq!(mode(&copy), 0o600);
+    }
+
+    #[test]
+    fn restrict_tightens_looser_folders_and_files_at_every_depth() {
+        let root = test_dir("private-sweep");
+        let dir = root.join("toolcrab");
+        fs::create_dir_all(dir.join("clipboard").join("rich")).unwrap();
+        for (path, loose) in [
+            (dir.clone(), 0o755),
+            (dir.join("clipboard"), 0o775),
+            (dir.join("clipboard").join("rich"), 0o777),
+        ] {
+            set_mode(&path, loose);
+        }
+        let files = [
+            (dir.join("config.toml"), 0o644, 0o600),
+            (dir.join("clipboard").join("history.json"), 0o666, 0o600),
+            (
+                dir.join("clipboard").join("rich").join("a.html"),
+                0o604,
+                0o600,
+            ),
+            (
+                dir.join("clipboard").join("history.json.broken"),
+                0o640,
+                0o600,
+            ),
+            (dir.join("tight"), 0o600, 0o600),
+            (dir.join("read-only"), 0o444, 0o400),
+        ];
+        for (path, loose, _) in &files {
+            fs::write(path, b"x").unwrap();
+            set_mode(path, *loose);
+        }
+        set_mode(&root, 0o755);
+        fs::write(root.join("sibling"), b"x").unwrap();
+        set_mode(&root.join("sibling"), 0o644);
+
+        assert_eq!(restrict_to_owner(&dir).unwrap(), 8);
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("clipboard")), 0o700);
+        assert_eq!(mode(&dir.join("clipboard").join("rich")), 0o700);
+        for (path, _, tight) in &files {
+            assert_eq!(mode(path), *tight, "{}", path.display());
+        }
+        assert_eq!(mode(&root), 0o755, "the parent is not the app's");
+        assert_eq!(mode(&root.join("sibling")), 0o644, "outside the folder");
+        assert_eq!(restrict_to_owner(&dir).unwrap(), 0, "nothing left to do");
+    }
+
+    #[test]
+    fn restrict_never_follows_a_link_out_of_the_folder() {
+        let root = test_dir("private-links");
+        let outside = root.join("outside");
+        fs::create_dir_all(outside.join("inner")).unwrap();
+        fs::write(outside.join("file"), b"x").unwrap();
+        for (path, loose) in [
+            (outside.clone(), 0o755),
+            (outside.join("inner"), 0o755),
+            (outside.join("file"), 0o644),
+        ] {
+            set_mode(&path, loose);
+        }
+        let dir = root.join("toolcrab");
+        fs::create_dir(&dir).unwrap();
+        symlink(&outside, dir.join("linked-folder")).unwrap();
+        symlink(outside.join("file"), dir.join("linked-file")).unwrap();
+        symlink(root.join("nowhere"), dir.join("dangling")).unwrap();
+        restrict_to_owner(&dir).unwrap();
+        assert_eq!(mode(&outside), 0o755);
+        assert_eq!(mode(&outside.join("inner")), 0o755);
+        assert_eq!(mode(&outside.join("file")), 0o644);
+
+        let linked_root = root.join("linked-root");
+        symlink(&outside, &linked_root).unwrap();
+        assert_eq!(restrict_to_owner(&linked_root).unwrap(), 0);
+        assert_eq!(
+            mode(&outside),
+            0o755,
+            "a linked data folder is not followed either"
+        );
+        assert_eq!(mode(&outside.join("file")), 0o644);
+    }
+
+    #[test]
+    fn restrict_creates_a_missing_folder_for_the_owner_only() {
+        let root = test_dir("private-missing");
+        let dir = root.join("toolcrab");
+        assert_eq!(restrict_to_owner(&dir).unwrap(), 0);
+        assert_eq!(mode(&dir), 0o700);
+        fs::write(root.join("file"), b"x").unwrap();
+        assert!(restrict_to_owner(&root.join("file").join("toolcrab")).is_err());
     }
 }

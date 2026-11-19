@@ -187,10 +187,10 @@ settings:
     agents:
       privacy_write:
         label: "Los agentes pueden cambiar los ajustes de privacidad"
-        description: "Permitir que los agentes MCP cambien los ajustes de privacidad (contraseñas, modo privado, captura, reglas por app)."
+        description: "Permitir que los agentes MCP cambien los ajustes de privacidad (contraseñas, modo privado, captura, reglas por app, el módulo “Isla”)."
       reveal_passwords:
         label: "Los agentes pueden leer contraseñas"
-        description: "Permitir que los agentes MCP lean completas las posibles contraseñas del historial del portapapeles."
+        description: "Permitir que los agentes MCP lean completas las posibles contraseñas del historial del portapapeles. Una copia conservada con “Conservar” es una entrada normal que los agentes siempre pueden leer."
   pages:
     general: "General"
     modules: "Módulos"
@@ -297,7 +297,7 @@ settings:
     desktop: "Conectar Claude Desktop y otros clientes"
     desktop_description: "Añadir esto a claude_desktop_config.json (o a la configuración MCP del cliente) y luego reiniciar el cliente."
     switches: "Qué pueden hacer los agentes"
-    switches_description: "Los agentes nunca pueden cambiar estos interruptores; la CLI puede hacerlo todo."
+    switches_description: "Los agentes no pueden cambiar estos interruptores mediante MCP. La CLI puede hacerlo todo, y un agente que puede ejecutar comandos de shell también puede usarla."
     switch_description: "%{description} %{restart}"
     recent: "Cambios recientes de agentes"
     recent_description: "Todos: `toolcrab agents log`."
@@ -314,6 +314,7 @@ agent_log:
     title: "Agente"
     changed: "cambió"
     blocked: "bloqueado"
+    revealed: "reveló"
     changes:
       one: "%{count} cambio"
       many: "%{count} cambios"
@@ -588,7 +589,7 @@ clipboard:
     empty_rules: "Toolcrab guarda lo copiado en todas las apps."
     no_apps: "No hay otras apps abiertas"
     mode_skip: "No guardarla"
-    mode_skip_description: "Una copia que parece una contraseña o un token no se conserva. Durante 10 segundos, la barra sobre el historial permite conservarla."
+    mode_skip_description: "Una copia que parece una contraseña o un token no se conserva. Durante 10 segundos, la barra sobre el historial permite conservarla; una copia conservada es una entrada normal que los agentes pueden leer."
     mode_expire: "Guardar y eliminar a los 5 minutos"
     mode_expire_description: "Se guarda, se muestra con puntos y se elimina 5 minutos después de copiarla, salvo que se conserve o se fije."
     mode_mark: "Guardar y marcarla"

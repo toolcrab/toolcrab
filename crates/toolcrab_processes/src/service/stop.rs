@@ -98,25 +98,27 @@ pub fn may_stop(target: &Target, me: &Me) -> Result<(), Reason> {
 }
 
 /// The process to stop for "the listener on `port`": the one process listening there, or
-/// `pid` when several do and it is one of them.
-pub fn listener_on(ports: &[Port], port: u16, pid: Option<i32>) -> Result<i32, String> {
-    let mut pids: Vec<i32> = ports
+/// `pid` when several do and it is one of them; with the start time `ports` has for it.
+pub fn listener_on(ports: &[Port], port: u16, pid: Option<i32>) -> Result<(i32, i64), String> {
+    let mut listeners: Vec<(i32, i64)> = ports
         .iter()
         .filter(|listening| listening.port == port)
-        .map(|listening| listening.pid)
+        .map(|listening| (listening.pid, listening.started_us))
         .collect();
-    pids.sort_unstable();
-    pids.dedup();
-    match (pids.as_slice(), pid) {
+    listeners.sort_unstable();
+    listeners.dedup();
+    let named = pid.and_then(|pid| listeners.iter().find(|(listener, _)| *listener == pid));
+    match (listeners.as_slice(), pid) {
         ([], _) => Err(format!("none of your processes listens on port {port}")),
-        (_, Some(pid)) if pids.contains(&pid) => Ok(pid),
-        (_, Some(pid)) => Err(format!("pid {pid} does not listen on port {port}")),
+        (_, Some(pid)) => named
+            .copied()
+            .ok_or_else(|| format!("pid {pid} does not listen on port {port}")),
         ([only], None) => Ok(*only),
         (several, None) => Err(format!(
             "several processes listen on port {port} (pids {}); name one with its pid",
             several
                 .iter()
-                .map(i32::to_string)
+                .map(|(pid, _)| pid.to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
@@ -335,7 +337,7 @@ mod tests {
             addresses: vec!["*".into()],
             pid,
             name: "node".into(),
-            started_us: 0,
+            started_us: 1_000 + i64::from(pid),
             cwd: None,
         }
     }
@@ -349,10 +351,10 @@ mod tests {
         ];
         assert_eq!(
             listener_on(&ports, 3000, None),
-            Ok(11),
+            Ok((11, 1_011)),
             "IPv4 and IPv6 of one process"
         );
-        assert_eq!(listener_on(&ports, 3000, Some(11)), Ok(11));
+        assert_eq!(listener_on(&ports, 3000, Some(11)), Ok((11, 1_011)));
         assert!(
             listener_on(&ports, 3000, Some(12))
                 .unwrap_err()
@@ -371,7 +373,7 @@ mod tests {
         assert!(listener_on(&[], 0, None).is_err());
         let several = listener_on(&ports, 8080, None).unwrap_err();
         assert!(several.contains("pids 20, 21"), "{several}");
-        assert_eq!(listener_on(&ports, 8080, Some(21)), Ok(21));
+        assert_eq!(listener_on(&ports, 8080, Some(21)), Ok((21, 1_021)));
     }
 
     /// Records signals; SIGKILL ends the process, SIGTERM only when `ends_on_term`.

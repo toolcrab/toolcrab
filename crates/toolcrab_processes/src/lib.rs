@@ -13,7 +13,7 @@ use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature};
 
 use service::list::{Filter, Sort, filter_ports, rows, top};
-use service::stop::{Stopper, listener_on};
+use service::stop::{Reason, Stopper, listener_on};
 use service::{Sampler, Shared, SystemSource};
 
 pub const ID: &str = "processes";
@@ -230,14 +230,33 @@ fn stop_value(shared: &Shared, args: &Value) -> Result<Value> {
     let pid = number(args, "pid")?
         .map(|pid| i32::try_from(pid).map_err(|_| anyhow!("`pid` must be 2 to {}", i32::MAX)))
         .transpose()?;
-    let pid = match number(args, "port")? {
+    let port = number(args, "port")?
+        .map(|port| u16::try_from(port).map_err(|_| anyhow!("a port is 0 to 65535")))
+        .transpose()?;
+    let (pid, started_us) = match port {
         Some(port) => {
-            let port = u16::try_from(port).map_err(|_| anyhow!("a port is 0 to 65535"))?;
-            listener_on(&shared.current(false).ports, port, pid).map_err(|error| anyhow!(error))?
+            let (pid, started_us) = listener_on(&shared.current(false).ports, port, pid)
+                .map_err(|error| anyhow!(error))?;
+            // The snapshot may be a sample old: the port and the run must still match now.
+            if !shared.listens(pid, port) {
+                bail!(
+                    "pid {pid} no longer listens on port {port}; nothing was stopped. Look \
+                     again: toolcrab processes ports {port}"
+                );
+            }
+            (pid, Some(started_us))
         }
-        None => pid.ok_or_else(|| anyhow!("name a pid or a port"))?,
+        None => (pid.ok_or_else(|| anyhow!("name a pid or a port"))?, None),
     };
-    let name = shared.stop(pid, None, force)?;
+    let name = shared
+        .stop(pid, started_us, force)
+        .map_err(|reason| match (reason, port) {
+            (Reason::Ended, Some(port)) => anyhow!(
+                "pid {pid} is no longer the process that listened on port {port}; nothing was \
+                 stopped. Look again: toolcrab processes ports {port}"
+            ),
+            (reason, _) => anyhow!(reason),
+        })?;
     let signal = if force { "SIGKILL" } else { "SIGTERM" };
     let hint = if force {
         String::new()
@@ -447,6 +466,79 @@ mod tests {
         .unwrap();
         assert_eq!(signals(&source), [(12, true)]);
         assert!(run(&mut registry, STOP, json!({ "port": 70000 })).is_err());
+    }
+
+    fn stale_port_stop(change: impl FnOnce(&FakeSource)) -> (Result<Value>, Vec<(i32, bool)>) {
+        let (shared, source) = service::tests::shared();
+        let before = service::tests::freeze(&shared);
+        assert!(before.ports.iter().any(|p| p.port == 3000 && p.pid == 11));
+        change(&source);
+        assert_eq!(shared.current(false), before, "the snapshot is stale");
+        let result = stop_value(&shared, &json!({ "port": 3000, "force": true }));
+        (result, signals(&source))
+    }
+
+    #[test]
+    fn stop_by_port_from_a_stale_snapshot_signals_the_listener_it_saw() {
+        let (stopped, sent) = stale_port_stop(|_| {});
+        assert_eq!(stopped.unwrap()["pid"], 11);
+        assert_eq!(sent, [(11, true)]);
+    }
+
+    #[test]
+    fn stop_by_port_refuses_a_pid_reused_by_another_process() {
+        let (refused, sent) = stale_port_stop(|source| {
+            let mut processes = source.processes.lock().unwrap();
+            let node = processes.iter_mut().find(|p| p.pid == 11).unwrap();
+            node.started_us += 1;
+        });
+        let message = format!("{:#}", refused.unwrap_err());
+        assert!(
+            message.contains("pid 11") && message.contains("port 3000"),
+            "{message}"
+        );
+        assert!(message.contains("toolcrab processes ports"), "{message}");
+        assert!(sent.is_empty(), "nothing signalled: {sent:?}");
+    }
+
+    #[test]
+    fn stop_by_port_refuses_when_the_port_moved_to_another_pid() {
+        let (refused, sent) = stale_port_stop(|source| {
+            for socket in source.sockets.lock().unwrap().iter_mut() {
+                if socket.port == 3000 {
+                    socket.pid = 12;
+                }
+            }
+        });
+        let message = format!("{:#}", refused.unwrap_err());
+        assert!(
+            message.contains("no longer listens on port 3000"),
+            "{message}"
+        );
+        assert!(sent.is_empty(), "nothing signalled: {sent:?}");
+    }
+
+    #[test]
+    fn stop_by_port_refuses_when_the_port_was_released() {
+        let (refused, sent) = stale_port_stop(|source| {
+            source.sockets.lock().unwrap().retain(|s| s.port != 3000);
+        });
+        let message = format!("{:#}", refused.unwrap_err());
+        assert!(
+            message.contains("no longer listens on port 3000"),
+            "{message}"
+        );
+        assert!(sent.is_empty(), "nothing signalled: {sent:?}");
+    }
+
+    #[test]
+    fn stop_by_port_refuses_a_listener_that_ended() {
+        let (refused, sent) = stale_port_stop(|source| {
+            source.processes.lock().unwrap().retain(|p| p.pid != 11);
+            source.sockets.lock().unwrap().retain(|s| s.pid != 11);
+        });
+        assert!(refused.is_err());
+        assert!(sent.is_empty(), "nothing signalled: {sent:?}");
     }
 
     #[test]

@@ -187,10 +187,10 @@ settings:
     agents:
       privacy_write:
         label: "Agentes podem alterar ajustes de privacidade"
-        description: "Permitir que agentes MCP alterem ajustes de privacidade (senhas, modo de privacidade, captura, regras por app)."
+        description: "Permitir que agentes MCP alterem ajustes de privacidade (senhas, modo de privacidade, captura, regras por app, o módulo “Ilha”)."
       reveal_passwords:
         label: "Agentes podem ler senhas"
-        description: "Permitir que agentes MCP leiam por completo as prováveis senhas no histórico da Área de Transferência."
+        description: "Permitir que agentes MCP leiam por completo as prováveis senhas no histórico da Área de Transferência. Uma cópia mantida com “Manter” é um item normal, e os agentes sempre podem lê-la."
   pages:
     general: "Geral"
     modules: "Módulos"
@@ -297,7 +297,7 @@ settings:
     desktop: "Conectar o Claude Desktop e outros clientes"
     desktop_description: "Adicione isto ao claude_desktop_config.json (ou à configuração MCP do cliente) e reinicie o cliente."
     switches: "O que os agentes podem fazer"
-    switches_description: "Os agentes nunca podem alterar estas opções; a CLI pode fazer tudo."
+    switches_description: "Os agentes não podem alterar estas opções pelo MCP. A CLI pode fazer tudo, e um agente que pode executar comandos de shell também pode usá-la."
     switch_description: "%{description} %{restart}"
     recent: "Alterações recentes de agentes"
     recent_description: "Todas: `toolcrab agents log`."
@@ -314,6 +314,7 @@ agent_log:
     title: "Agente"
     changed: "alterou"
     blocked: "bloqueado"
+    revealed: "revelou"
     changes:
       one: "%{count} alteração"
       many: "%{count} alterações"
@@ -588,7 +589,7 @@ clipboard:
     empty_rules: "O Toolcrab salva cópias de todos os apps."
     no_apps: "Nenhum outro app está em execução"
     mode_skip: "Não salvar"
-    mode_skip_description: "Uma cópia que parece uma senha ou um token não é mantida. Durante 10 segundos, a barra acima do histórico pode mantê-la."
+    mode_skip_description: "Uma cópia que parece uma senha ou um token não é mantida. Durante 10 segundos, a barra acima do histórico pode mantê-la; uma cópia mantida é um item normal, que os agentes podem ler."
     mode_expire: "Salvar e apagar após 5 minutos"
     mode_expire_description: "Ela é salva, mostrada como pontos e apagada 5 minutos após a cópia, a menos que você a mantenha ou a fixe."
     mode_mark: "Salvar e marcar"

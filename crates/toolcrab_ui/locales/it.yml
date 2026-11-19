@@ -187,10 +187,10 @@ settings:
     agents:
       privacy_write:
         label: "Gli agenti possono modificare le impostazioni privacy"
-        description: "Consenti agli agenti MCP di modificare le impostazioni privacy (password, modalità privacy, cattura, regole per app)."
+        description: "Consenti agli agenti MCP di modificare le impostazioni privacy (password, modalità privacy, cattura, regole per app, il modulo “Isola”)."
       reveal_passwords:
         label: "Gli agenti possono leggere le password"
-        description: "Consenti agli agenti MCP di leggere per intero le probabili password nella cronologia appunti."
+        description: "Consenti agli agenti MCP di leggere per intero le probabili password nella cronologia appunti. Una copia conservata con “Mantieni” è una voce normale, che gli agenti possono sempre leggere."
   pages:
     general: Generali
     modules: Moduli
@@ -297,7 +297,7 @@ settings:
     desktop: Collega Claude Desktop e altri client
     desktop_description: Aggiungi questo a claude_desktop_config.json (o alla configurazione MCP del client), poi riavvia il client.
     switches: Cosa possono fare gli agenti
-    switches_description: Gli agenti non possono mai modificare questi interruttori; la CLI può fare tutto.
+    switches_description: Gli agenti non possono modificare questi interruttori tramite MCP. La CLI può fare tutto, e anche un agente che può eseguire comandi della shell può usarla.
     switch_description: "%{description} %{restart}"
     recent: Modifiche recenti degli agenti
     recent_description: "Tutte: `toolcrab agents log`."
@@ -314,6 +314,7 @@ agent_log:
     title: Agente
     changed: modificato
     blocked: bloccato
+    revealed: rivelato
     changes:
       one: "%{count} modifica"
       many: "%{count} modifiche"
@@ -588,9 +589,7 @@ clipboard:
     empty_rules: Toolcrab salva le copie da tutte le app.
     no_apps: Nessun'altra app è in esecuzione
     mode_skip: Non salvarla
-    mode_skip_description: >-
-      Una copia che sembra una password o un token non viene conservata. Per 10 secondi la barra
-      sopra la cronologia può conservarla.
+    mode_skip_description: "Una copia che sembra una password o un token non viene conservata. Per 10 secondi la barra sopra la cronologia può conservarla; una copia conservata è una voce normale, che gli agenti possono leggere."
     mode_expire: Salva, elimina dopo 5 minuti
     mode_expire_description: >-
       Viene salvata, mostrata come puntini ed eliminata 5 minuti dopo la copia, a meno che tu non

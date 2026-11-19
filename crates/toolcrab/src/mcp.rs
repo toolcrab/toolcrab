@@ -16,7 +16,7 @@
 //! - stdout carries only protocol messages; diagnostics go to stderr.
 
 use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use serde_json::{Value, json};
@@ -50,6 +50,8 @@ pub trait Backend {
     /// Runs a command in the app. `Err` carries the message shown to the agent.
     fn run(&self, command: Command) -> Result<Value, String>;
     fn read_file(&self, path: &Path) -> io::Result<Vec<u8>>;
+    /// Where the clipboard stores its PNGs; `None` when the app data dir is unknown.
+    fn images_dir(&self) -> Option<PathBuf>;
 
     /// Waits between two asks of a pending command (see `poll`).
     fn wait(&self, every: std::time::Duration) {
@@ -79,6 +81,10 @@ impl Backend for SocketBackend {
 
     fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
         std::fs::read(path)
+    }
+
+    fn images_dir(&self) -> Option<PathBuf> {
+        toolcrab_clipboard::images_dir().ok()
     }
 }
 
@@ -194,7 +200,7 @@ pub fn instructions(modules: &[(&str, bool)]) -> String {
          allowed values, or toolcrab_capabilities for everything at once. By default agents \
          cannot change privacy settings, read likely passwords in full or stop processes; \
          only the user can allow these, in Toolcrab's Settings. The user can see what you \
-         change. Never ask the user for a password. If a tool says Toolcrab is not running, \
+         change and each password you read in full. Never ask the user for a password. If a tool says Toolcrab is not running, \
          ask the user to start it."
     )
 }
@@ -378,9 +384,10 @@ fn tools(specs: &[CommandSpec], version: &str) -> Vec<Value> {
         .map(|spec| {
             let mut schema = spec.params.clone();
             if let Some(schema) = schema.as_object_mut() {
-                // Hints for the CLI and the annotations; not part of the schema an agent needs.
+                // Hints for the CLI, the annotations and the agent log; not for the agent.
                 schema.remove("x-positional");
                 schema.remove("x-open-world");
+                schema.remove("x-private-flag");
             }
             let mut tool = json!({
                 "name": tool_name(&spec.name),
@@ -438,24 +445,33 @@ fn tool_error(message: String) -> Value {
 }
 
 /// The result as pretty JSON text. An image result also gets the PNG itself, because a
-/// desktop agent cannot open the path; when that is not possible a `note` says why.
+/// desktop agent cannot open the path; when that is not possible a `note` says why. Only a
+/// file inside the clipboard images dir is read, whatever else a result names.
 fn tool_result(mut result: Value, backend: &dyn Backend) -> Value {
     let image_path = (result["type"] == "image")
         .then(|| result["path"].as_str().map(str::to_string))
         .flatten();
     let mut image = None;
     if let Some(path) = image_path {
-        match backend.read_file(Path::new(&path)) {
-            Ok(png) if png.len() <= MAX_IMAGE_BYTES => {
+        let path = Path::new(&path);
+        let stored = backend
+            .images_dir()
+            .is_some_and(|dir| toolcrab_clipboard::is_stored_image(&dir, path));
+        match stored.then(|| backend.read_file(path)) {
+            None => {
+                result["note"] =
+                    json!("image not embedded: `path` is not a file in the clipboard images folder")
+            }
+            Some(Ok(png)) if png.len() <= MAX_IMAGE_BYTES => {
                 image = Some(base64::engine::general_purpose::STANDARD.encode(png));
             }
-            Ok(png) => {
+            Some(Ok(png)) => {
                 result["note"] = json!(format!(
                     "image not embedded: {} bytes is over the {MAX_IMAGE_BYTES}-byte limit; read it from `path`",
                     png.len()
                 ));
             }
-            Err(problem) => {
+            Some(Err(problem)) => {
                 result["note"] = json!(format!("image not embedded: cannot read it: {problem}"))
             }
         }
@@ -482,6 +498,8 @@ mod tests {
         results: HashMap<String, Result<Value, String>>,
         files: HashMap<PathBuf, Vec<u8>>,
         ran: RefCell<Vec<Command>>,
+        /// The clipboard images dir; `None`: the app data dir is unknown.
+        images: Option<PathBuf>,
     }
 
     impl FakeBackend {
@@ -508,6 +526,10 @@ mod tests {
                 .get(path)
                 .cloned()
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No such file"))
+        }
+
+        fn images_dir(&self) -> Option<PathBuf> {
+            self.images.clone()
         }
     }
 
@@ -991,7 +1013,8 @@ mod tests {
             tools
                 .iter()
                 .all(|tool| tool["inputSchema"].get("x-positional").is_none()
-                    && tool["inputSchema"].get("x-open-world").is_none())
+                    && tool["inputSchema"].get("x-open-world").is_none()
+                    && tool["inputSchema"].get("x-private-flag").is_none())
         );
         let get = &tools[1];
         assert_eq!(get["description"], specs()[1].description);
@@ -1140,18 +1163,89 @@ mod tests {
         }
     }
 
-    fn image_backend(size: usize) -> FakeBackend {
+    /// A temp clipboard images dir holding `a.png`, and a secret PNG outside it.
+    struct Images {
+        _dir: toolcrab_core::testing::TempDir,
+        images: PathBuf,
+        outside: PathBuf,
+    }
+
+    fn images(name: &str) -> Images {
+        let dir = toolcrab_core::testing::TempDir::new(name);
+        let images = dir.join("clipboard").join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        std::fs::write(images.join("a.png"), b"png").unwrap();
+        let outside = dir.join("secret.png");
+        std::fs::write(&outside, b"secret").unwrap();
+        Images {
+            _dir: dir,
+            images,
+            outside,
+        }
+    }
+
+    /// `clipboard.get` answering an image at `path`, whose bytes the backend reads as `png`.
+    fn image_at(images: &Images, path: &Path, png: Vec<u8>) -> FakeBackend {
         let mut backend = FakeBackend::answering(
             "clipboard.get",
-            Ok(json!({ "type": "image", "path": "/img/a.png", "width": 1, "height": 1 })),
+            Ok(json!({ "type": "image", "path": path, "width": 1, "height": 1 })),
         );
-        backend.files.insert("/img/a.png".into(), vec![7; size]);
+        backend.files.insert(path.into(), png);
+        backend.images = Some(images.images.clone());
         backend
+    }
+
+    fn image_backend(images: &Images, size: usize) -> FakeBackend {
+        image_at(images, &images.images.join("a.png"), vec![7; size])
+    }
+
+    #[test]
+    fn only_a_file_inside_the_clipboard_images_dir_is_embedded() {
+        let images = images("mcp-image-escape");
+        let dir = &images.images;
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("b.png"), b"png").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&images.outside, dir.join("evil.png")).unwrap();
+        for path in [
+            dir.join("..").join("..").join("secret.png"),
+            images.outside.clone(),
+            dir.join("evil.png"),
+            dir.join("sub").join("b.png"),
+            dir.join("gone.png"),
+            PathBuf::new(),
+        ] {
+            let backend = image_at(&images, &path, b"secret".to_vec());
+            let result = call_tool("clipboard_get", json!({ "entry": "1" }), &backend);
+            let content = result["content"].as_array().unwrap();
+            assert_eq!(content.len(), 1, "{}", path.display());
+            let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(text["path"], json!(path), "the text still names it");
+            assert_eq!(
+                text["note"],
+                "image not embedded: `path` is not a file in the clipboard images folder"
+            );
+            assert_eq!(result["isError"], false);
+        }
+    }
+
+    #[test]
+    fn no_image_is_embedded_when_the_images_dir_is_unknown() {
+        let images = images("mcp-image-no-dir");
+        let mut backend = image_backend(&images, 10);
+        backend.images = None;
+        let result = call_tool("clipboard_get", json!({ "entry": "1" }), &backend);
+        assert_eq!(result["content"].as_array().unwrap().len(), 1);
     }
 
     #[test]
     fn image_result_embeds_the_png() {
-        let result = call_tool("clipboard_get", json!({ "entry": "1" }), &image_backend(10));
+        let images = images("mcp-image-embed");
+        let result = call_tool(
+            "clipboard_get",
+            json!({ "entry": "1" }),
+            &image_backend(&images, 10),
+        );
         let content = result["content"].as_array().unwrap();
         assert_eq!(content.len(), 2);
         assert_eq!(content[1]["type"], "image");
@@ -1161,28 +1255,29 @@ mod tests {
             .unwrap();
         assert_eq!(data, vec![7; 10]);
         let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(text["path"], "/img/a.png");
+        assert_eq!(text["path"], json!(images.images.join("a.png")));
         assert!(text.get("note").is_none());
     }
 
     #[test]
     fn image_at_the_limit_is_embedded_one_byte_over_is_not() {
+        let images = images("mcp-image-limit");
         let at = call_tool(
             "clipboard_get",
             json!({ "entry": "1" }),
-            &image_backend(MAX_IMAGE_BYTES),
+            &image_backend(&images, MAX_IMAGE_BYTES),
         );
         assert_eq!(at["content"].as_array().unwrap().len(), 2);
 
         let over = call_tool(
             "clipboard_get",
             json!({ "entry": "1" }),
-            &image_backend(MAX_IMAGE_BYTES + 1),
+            &image_backend(&images, MAX_IMAGE_BYTES + 1),
         );
         let content = over["content"].as_array().unwrap();
         assert_eq!(content.len(), 1);
         let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(text["path"], "/img/a.png");
+        assert_eq!(text["path"], json!(images.images.join("a.png")));
         assert_eq!(
             text["note"],
             format!(
@@ -1194,16 +1289,15 @@ mod tests {
     }
 
     #[test]
-    fn missing_image_file_keeps_the_path_with_a_note() {
-        let backend = FakeBackend::answering(
-            "clipboard.get",
-            Ok(json!({ "type": "image", "path": "/gone.png", "width": null, "height": null })),
-        );
+    fn unreadable_image_file_keeps_the_path_with_a_note() {
+        let images = images("mcp-image-unreadable");
+        let mut backend = image_backend(&images, 10);
+        backend.files.clear();
         let result = call_tool("clipboard_get", json!({ "entry": "1" }), &backend);
         let content = result["content"].as_array().unwrap();
         assert_eq!(content.len(), 1);
         let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(text["path"], "/gone.png");
+        assert_eq!(text["path"], json!(images.images.join("a.png")));
         assert_eq!(
             text["note"],
             "image not embedded: cannot read it: No such file"

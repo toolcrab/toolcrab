@@ -187,10 +187,10 @@ settings:
     agents:
       privacy_write:
         label: "Les agents peuvent modifier les réglages de confidentialité"
-        description: "Permettre aux agents MCP de modifier les réglages de confidentialité (mots de passe, mode confidentialité, capture, règles par app)."
+        description: "Permettre aux agents MCP de modifier les réglages de confidentialité (mots de passe, mode confidentialité, capture, règles par app, le module « Îlot »)."
       reveal_passwords:
         label: "Les agents peuvent lire les mots de passe"
-        description: "Permettre aux agents MCP de lire en entier les mots de passe probables de l’historique du presse-papiers."
+        description: "Permettre aux agents MCP de lire en entier les mots de passe probables de l’historique du presse-papiers. Une copie conservée avec « Conserver » est une entrée normale, que les agents peuvent toujours lire."
   pages:
     general: "Général"
     modules: "Modules"
@@ -297,7 +297,7 @@ settings:
     desktop: "Connecter Claude Desktop et d’autres clients"
     desktop_description: "Ajoutez ceci à claude_desktop_config.json (ou à la configuration MCP du client), puis redémarrez le client."
     switches: "Ce que les agents peuvent faire"
-    switches_description: "Les agents ne peuvent jamais modifier ces réglages; la CLI peut tout faire."
+    switches_description: "Les agents ne peuvent pas modifier ces réglages par MCP. La CLI peut tout faire, et un agent qui peut lancer des commandes shell peut aussi l’utiliser."
     switch_description: "%{description} %{restart}"
     recent: "Modifications récentes des agents"
     recent_description: "Toutes les modifications : `toolcrab agents log`."
@@ -314,6 +314,7 @@ agent_log:
     title: "Agent"
     changed: "modifié"
     blocked: "bloqué"
+    revealed: "révélé"
     changes:
       one: "%{count} modification"
       many: "%{count} modifications"
@@ -588,7 +589,7 @@ clipboard:
     empty_rules: "Toolcrab enregistre les copies de toutes les apps."
     no_apps: "Aucune autre app n’est ouverte"
     mode_skip: "Ne pas l’enregistrer"
-    mode_skip_description: "Une copie qui ressemble à un mot de passe ou à un jeton n’est pas conservée. Pendant 10 secondes, la barre au-dessus de l’historique permet de la conserver."
+    mode_skip_description: "Une copie qui ressemble à un mot de passe ou à un jeton n’est pas conservée. Pendant 10 secondes, la barre au-dessus de l’historique permet de la conserver. Une copie conservée est une entrée normale, que les agents peuvent lire."
     mode_expire: "Enregistrer, supprimer après 5 minutes"
     mode_expire_description: "Elle est enregistrée, affichée sous forme de points, et supprimée 5 minutes après la copie, sauf si vous la conservez ou l’épinglez."
     mode_mark: "Enregistrer et signaler"

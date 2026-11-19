@@ -13,6 +13,7 @@ pub use history::{
     Entry, EntryKind, LIKELY_SECRET_LIFETIME_SECS, MAX_UNPINNED, RichFiles, SecretMark,
 };
 pub use search::{matches, matches_shown};
+pub use store::{images_dir, is_stored_image};
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +45,19 @@ struct Pending {
     taken: Taken,
     app: String,
     why: Why,
+    /// A held password's formatting: in memory only, written when it is kept or brought back.
+    rich: RichText,
+}
+
+impl Pending {
+    /// The entry to put back, with a held password's formatting now written to `store`.
+    fn into_taken(self, store: &Store) -> Taken {
+        let mut taken = self.taken;
+        if !self.rich.is_empty() {
+            taken.entry.rich = store_rich(store, &taken.entry.kind, &self.rich);
+        }
+        taken
+    }
 }
 
 enum Why {
@@ -237,10 +251,11 @@ impl Shared {
         lock(&self.history).entries()
     }
 
-    /// Where the PNG of an image entry is stored, while the service runs.
+    /// Where the PNG of an image entry is stored, while the service runs (see
+    /// `Store::image_path`).
     pub fn image_path(&self, file: &str) -> Option<PathBuf> {
         let dir = lock(&self.dir).clone()?;
-        Some(Store::new(dir).image_path(file))
+        Store::new(dir).image_path(file)
     }
 
     /// Where a formatting file (`RichFiles` name) is stored, while the service runs.
@@ -340,7 +355,6 @@ impl Shared {
     }
 
     fn take_with_rule(&self, id: &str, rule: AppRule) -> Result<Option<String>> {
-        self.finish_never_save();
         let store = self.store()?;
         let taken = {
             let mut history = lock(&self.history);
@@ -360,10 +374,11 @@ impl Shared {
                 taken,
                 app,
                 why: Why::Rule,
+                rich: RichText::default(),
             }
         };
         let app = taken.app.clone();
-        *lock(&self.pending) = Some(taken);
+        self.hold(taken);
         self.set_app_rule(&app, Some(rule));
         self.notify();
         Ok(Some(app))
@@ -373,10 +388,12 @@ impl Shared {
     /// returns to its place (unless the same content was copied again meanwhile; then only its
     /// files go), and the rule set with it is removed. False when there is nothing to undo.
     pub fn undo_never_save(&self) -> Result<bool> {
-        let Some(Pending { taken, app, why }) = lock(&self.pending).take() else {
+        let Some(pending) = lock(&self.pending).take() else {
             return Ok(false);
         };
         let store = self.store()?;
+        let (app, rule) = (pending.app.clone(), matches!(pending.why, Why::Rule));
+        let taken = pending.into_taken(&store);
         let restored = {
             let mut history = lock(&self.history);
             let restored = match history.put_back(taken) {
@@ -392,7 +409,7 @@ impl Shared {
             save(self, &store, &history)?;
             restored
         };
-        if matches!(why, Why::Rule) {
+        if rule {
             self.set_app_rule(&app, None);
         }
         self.notify();
@@ -423,12 +440,13 @@ impl Shared {
     /// with its app and formatting; when the same content came back meanwhile, that entry is
     /// marked `Kept` instead. False when nothing is held.
     pub fn keep_held(&self) -> Result<bool> {
-        let Some(Pending { mut taken, .. }) =
+        let Some(pending) =
             lock(&self.pending).take_if(|pending| matches!(pending.why, Why::Password { .. }))
         else {
             return Ok(false);
         };
         let store = self.store()?;
+        let mut taken = pending.into_taken(&store);
         {
             let mut history = lock(&self.history);
             taken.entry.secret = Some(SecretMark::Kept);
@@ -504,10 +522,20 @@ impl Shared {
 
     /// Ends the undo of the last `never_save` or held password: its entry's files are deleted.
     pub fn finish_never_save(&self) {
-        let Some(Pending { taken, .. }) = lock(&self.pending).take() else {
-            return;
-        };
-        if let Ok(store) = self.store() {
+        let pending = lock(&self.pending).take();
+        self.finish(pending);
+    }
+
+    /// Makes `pending` the undo; the one it replaces is finished.
+    fn hold(&self, pending: Pending) {
+        let before = lock(&self.pending).replace(pending);
+        self.finish(before);
+    }
+
+    fn finish(&self, pending: Option<Pending>) {
+        if let Some(Pending { taken, .. }) = pending
+            && let Ok(store) = self.store()
+        {
             store.delete_files(&taken.entry.owned_files());
         }
     }
@@ -557,8 +585,9 @@ impl ClipboardService {
         self.shared.entries()
     }
 
-    /// Where the PNG of an image entry (`EntryKind::Image::file`) is stored.
-    pub fn image_path(&self, file: &str) -> PathBuf {
+    /// Where the PNG of an image entry (`EntryKind::Image::file`) is stored; `None` for a name
+    /// that is not a stored image (see `Store::image_path`).
+    pub fn image_path(&self, file: &str) -> Option<PathBuf> {
         self.store.image_path(file)
     }
 
@@ -606,6 +635,19 @@ impl ClipboardService {
     pub fn clear(&self, all: bool) -> Result<usize> {
         let removed = self.change(|history| Some(history.clear(all)).filter(|(n, _)| *n > 0))?;
         Ok(removed.unwrap_or(0))
+    }
+
+    /// Records Toolcrab's own write of `entry` marked concealed, which the watcher cannot read
+    /// back: it moves up like any own write (`History::add_own`).
+    pub fn wrote_concealed(&self, entry: &Entry) -> Result<()> {
+        let own = Entry {
+            created_at: unix_now(),
+            source_app: None,
+            rich: None,
+            ..entry.clone()
+        };
+        self.change(|history| Some(((), history.add_own(own))))?;
+        Ok(())
     }
 
     /// Applies `apply`; when it changed something (`Some((result, orphans))`), deletes the
@@ -748,16 +790,14 @@ impl Worker {
         let Some(kind) = content::kind_for(&content, &id) else {
             return Ok(None);
         };
-        // Toolcrab's own write names no source: the frontmost app did not copy it. Neither
-        // does an image or files copy, so no app rule applies to those.
-        let source_app = if own || !kind.is_text() {
-            None
-        } else {
-            source_app
-        };
+        // Toolcrab's own write names no source: the frontmost app did not copy it.
+        let source_app = source_app.filter(|_| !own);
         if !self.shared.saves_from(source_app.as_deref()) {
             return Ok(None);
         }
+        // An image or files copy is stored without its app: the frontmost app is no reliable
+        // author of those (a screenshot over Slack is not Slack's).
+        let source_app = source_app.filter(|_| kind.is_text());
         if let (Some(file), PasteboardContent::Image(png)) = (kind.image_file(), &content) {
             self.store.write_image(file, png)?;
         }
@@ -766,18 +806,13 @@ impl Worker {
         let skipped = likely && settings.mode == PasswordMode::Skip;
         let holds = skipped
             || (likely && apps::holds_passwords(&lock(&self.shared.rules), source_app.as_deref()));
-        let rich = if own {
-            None
-        } else {
-            self.store_rich(&kind, &rich)
-        };
-        let entry = Entry {
+        let mut entry = Entry {
             id,
             kind: kind.clone(),
             created_at: unix_now(),
             pinned: false,
             source_app,
-            rich,
+            rich: None,
             secret: likely.then_some(SecretMark::Likely),
         };
         let mut history = lock(&self.shared.history);
@@ -785,14 +820,14 @@ impl Worker {
             let app = entry.source_app.clone().unwrap_or_default();
             let taken = history.taken_new(entry);
             drop(history);
-            self.shared.finish_never_save();
-            *lock(&self.shared.pending) = Some(Pending {
+            self.shared.hold(Pending {
                 taken,
                 app,
                 why: Why::Password {
                     until: Instant::now() + PASSWORD_UNDO_WINDOW,
                     skipped,
                 },
+                rich: if own { RichText::default() } else { rich },
             });
             self.shared.notify();
             if settings.signal {
@@ -804,6 +839,9 @@ impl Worker {
                 lock(&self.shared.notifier).notice(notice);
             }
             return Ok(None);
+        }
+        if !own {
+            entry.rich = store_rich(&self.store, &kind, &rich);
         }
         let new_secret = likely && !own && history.mark_of(&kind).is_none();
         let orphans = if own {
@@ -817,31 +855,29 @@ impl Worker {
     }
 }
 
-impl Worker {
-    /// Writes the formatting of a text or link copy to `rich/`; a flavour that cannot be
-    /// written is dropped (the entry stays plain rather than being lost).
-    fn store_rich(&self, kind: &EntryKind, rich: &RichText) -> Option<RichFiles> {
-        if !matches!(kind, EntryKind::Text { .. } | EntryKind::Link { .. }) || rich.is_empty() {
-            return None;
-        }
-        let stem = uuid::Uuid::new_v4().to_string();
-        let write = |bytes: &Option<Vec<u8>>, extension: &str| {
-            let bytes = bytes.as_ref()?;
-            let name = format!("{stem}.{extension}");
-            match self.store.write_rich(&name, bytes) {
-                Ok(()) => Some(name),
-                Err(error) => {
-                    eprintln!("toolcrab: clipboard formatting not kept: {error:#}");
-                    None
-                }
-            }
-        };
-        let files = RichFiles {
-            rtf: write(&rich.rtf, "rtf"),
-            html: write(&rich.html, "html"),
-        };
-        (files != RichFiles::default()).then_some(files)
+/// Writes the formatting of a text or link copy to `rich/`; a flavour that cannot be
+/// written is dropped (the entry stays plain rather than being lost).
+fn store_rich(store: &Store, kind: &EntryKind, rich: &RichText) -> Option<RichFiles> {
+    if !matches!(kind, EntryKind::Text { .. } | EntryKind::Link { .. }) || rich.is_empty() {
+        return None;
     }
+    let stem = uuid::Uuid::new_v4().to_string();
+    let write = |bytes: &Option<Vec<u8>>, extension: &str| {
+        let bytes = bytes.as_ref()?;
+        let name = format!("{stem}.{extension}");
+        match store.write_rich(&name, bytes) {
+            Ok(()) => Some(name),
+            Err(error) => {
+                eprintln!("toolcrab: clipboard formatting not kept: {error:#}");
+                None
+            }
+        }
+    };
+    let files = RichFiles {
+        rtf: write(&rich.rtf, "rtf"),
+        html: write(&rich.html, "html"),
+    };
+    (files != RichFiles::default()).then_some(files)
 }
 
 /// Whether a text or link copy looks like a password, token or key.
@@ -1096,15 +1132,21 @@ mod tests {
     }
 
     #[test]
-    fn concealed_copy_is_skipped() {
-        let dir = test_dir("svc-concealed");
-        let pasteboard = FakePasteboard::new();
-        let service = start(&pasteboard, &dir);
-        pasteboard.copy(PasteboardRead::Concealed);
-        pasteboard.copy_text("after");
-        let entries = wait_for(&service, |e| !e.is_empty());
-        settle();
-        assert_eq!(texts(&service.entries()), ["after"], "{entries:?}");
+    fn concealed_and_transient_copies_are_skipped_in_every_mode() {
+        for mode in PasswordMode::ALL {
+            let dir = test_dir("svc-concealed");
+            let pasteboard = FakePasteboard::new();
+            let shared = Arc::new(Shared::default());
+            shared.set_secret_settings(super::tests::mode(mode));
+            let service = start_with(&pasteboard, &dir, &shared);
+            for read in [PasteboardRead::Concealed, PasteboardRead::Transient] {
+                pasteboard.copy(read);
+                assert!(pasteboard.wait_read(), "{mode:?}");
+            }
+            copy_from(&service, &pasteboard, "after", None);
+            assert_eq!(texts(&service.entries()), ["after"], "{mode:?}");
+            assert_eq!(shared.held_password(), None, "{mode:?}: nothing held");
+        }
     }
 
     /// What the old secrets filter dropped, now stored and marked like any likely password.
@@ -1326,45 +1368,64 @@ mod tests {
         assert_eq!(texts(&service.entries()), ["unknown", "allowed"]);
     }
 
-    #[test]
-    fn images_and_files_from_a_ruled_app_are_stored_without_the_app() {
-        for rule in [AppRule::Never, AppRule::Passwords] {
-            let dir = test_dir("svc-rule-media");
-            let pasteboard = FakePasteboard::new();
-            let shared = expiring();
-            shared.set_app_rules([("com.banned".to_string(), rule)].into_iter().collect());
-            let service = start_with(&pasteboard, &dir, &shared);
-            pasteboard.copy(PasteboardRead::Content {
-                content: PasteboardContent::Image(content::tests::png_header(2, 2)),
-                source_app: Some("com.banned".into()),
-                rich: Default::default(),
-            });
-            wait_for(&service, |e| e.len() == 1);
-            let paths = vec![PathBuf::from("/tmp/a.txt")];
-            pasteboard.copy(PasteboardRead::Content {
-                content: PasteboardContent::Files(paths.clone()),
-                source_app: Some("com.banned".into()),
-                rich: Default::default(),
-            });
-            let entries = wait_for(&service, |e| e.len() == 2);
-            assert_eq!(entries.len(), 2, "{rule:?}: both stored");
-            assert_eq!(entries[0].kind, EntryKind::Files { paths });
-            assert!(matches!(entries[1].kind, EntryKind::Image { .. }));
-            assert!(
-                entries
-                    .iter()
-                    .all(|e| e.source_app.is_none() && e.secret.is_none())
-            );
-            assert_eq!(files_in(&dir, "images"), 1);
-            if rule == AppRule::Never {
-                pasteboard.copy(text_from("still skipped", "com.banned"));
-                settle();
-                assert_eq!(service.entries().len(), 2, "text from it is still skipped");
-            }
-            drop(service);
-            let saved = fs::read_to_string(dir.join("history.json")).unwrap();
-            assert!(!saved.contains("com.banned"), "{saved}");
+    fn media_from(app: Option<&str>, files: bool) -> PasteboardRead {
+        PasteboardRead::Content {
+            content: if files {
+                PasteboardContent::Files(vec![PathBuf::from("/tmp/a.txt")])
+            } else {
+                PasteboardContent::Image(content::tests::png_header(2, 2))
+            },
+            source_app: app.map(str::to_string),
+            rich: Default::default(),
         }
+    }
+
+    #[test]
+    fn images_and_files_from_a_never_app_are_not_saved_and_touch_no_disk() {
+        let dir = test_dir("svc-rule-media-never");
+        let pasteboard = FakePasteboard::new();
+        let shared = expiring();
+        shared.set_app_rules(never("com.banned"));
+        let service = start_with(&pasteboard, &dir, &shared);
+        pasteboard.copy(media_from(Some("com.banned"), false));
+        assert!(pasteboard.wait_read());
+        pasteboard.copy(media_from(Some("com.banned"), true));
+        assert!(pasteboard.wait_read());
+        copy_from(&service, &pasteboard, "marker", Some("com.other"));
+        assert_eq!(texts(&service.entries()), ["marker"], "only the marker");
+        assert_eq!(files_in(&dir, "images"), 0, "no PNG written");
+        pasteboard.copy(media_from(Some("com.other"), false));
+        wait_for(&service, |e| e.len() == 2);
+        pasteboard.copy(media_from(None, true));
+        let entries = wait_for(&service, |e| e.len() == 3);
+        assert_eq!(entries.len(), 3, "other and unknown apps are saved");
+        assert_eq!(files_in(&dir, "images"), 1);
+    }
+
+    #[test]
+    fn images_and_files_from_a_passwords_app_are_stored_without_the_app() {
+        let dir = test_dir("svc-rule-media-passwords");
+        let pasteboard = FakePasteboard::new();
+        let shared = expiring();
+        shared.set_app_rules(passwords_rule("com.vault"));
+        let service = start_with(&pasteboard, &dir, &shared);
+        pasteboard.copy(media_from(Some("com.vault"), false));
+        wait_for(&service, |e| e.len() == 1);
+        pasteboard.copy(media_from(Some("com.vault"), true));
+        let entries = wait_for(&service, |e| e.len() == 2);
+        assert_eq!(entries.len(), 2, "both stored");
+        assert!(matches!(entries[0].kind, EntryKind::Files { .. }));
+        assert!(matches!(entries[1].kind, EntryKind::Image { .. }));
+        assert!(
+            entries
+                .iter()
+                .all(|e| e.source_app.is_none() && e.app().is_none() && e.secret.is_none()),
+            "the frontmost app is no reliable author of an image or files"
+        );
+        assert_eq!(shared.held_password(), None);
+        drop(service);
+        let saved = fs::read_to_string(dir.join("history.json")).unwrap();
+        assert!(!saved.contains("com.vault"), "{saved}");
     }
 
     #[test]
@@ -1789,8 +1850,8 @@ mod tests {
         );
         assert_eq!(
             files_in(&dir, "rich"),
-            1,
-            "its formatting waits for the undo"
+            0,
+            "its formatting waits in memory for the undo"
         );
         let saved = fs::read_to_string(dir.join("history.json")).unwrap();
         assert!(!saved.contains(PASSWORD), "never saved: {saved}");
@@ -1801,6 +1862,11 @@ mod tests {
         assert_eq!(entries[0].secret, Some(SecretMark::Likely));
         assert_eq!(entries[0].app(), Some("com.vault"));
         assert!(entries[0].has_rich());
+        assert_eq!(files_in(&dir, "rich"), 1, "written once brought back");
+        assert_eq!(
+            service.rich_text(&entries[0]).rtf.as_deref(),
+            Some(b"{\\rtf1 pw}".as_slice())
+        );
         assert_eq!(
             shared.app_rules(),
             passwords_rule("com.vault"),
@@ -2022,8 +2088,13 @@ mod tests {
             self.pasteboard.read()
         }
 
-        fn write(&self, content: &PasteboardContent, rich: &RichText) -> anyhow::Result<()> {
-            self.pasteboard.write(content, rich)
+        fn write(
+            &self,
+            content: &PasteboardContent,
+            rich: &RichText,
+            concealed: bool,
+        ) -> anyhow::Result<()> {
+            self.pasteboard.write(content, rich, concealed)
         }
     }
 
@@ -2046,7 +2117,11 @@ mod tests {
         *lock(&during_read) = Some(with_rtf("the user's words", "com.example.Notes"));
         shared.own_write(&pasteboard, || {
             pasteboard
-                .write(&PasteboardContent::Text("own".into()), &RichText::default())
+                .write(
+                    &PasteboardContent::Text("own".into()),
+                    &RichText::default(),
+                    false,
+                )
                 .unwrap()
         });
         wait_for(&service, |entries| {
@@ -2086,7 +2161,11 @@ mod tests {
         *lock(&during_read) = Some(text_from("vault secret words", "com.example.Vault"));
         shared.own_write(&pasteboard, || {
             pasteboard
-                .write(&PasteboardContent::Text("own".into()), &RichText::default())
+                .write(
+                    &PasteboardContent::Text("own".into()),
+                    &RichText::default(),
+                    false,
+                )
                 .unwrap()
         });
         settle();
@@ -2358,6 +2437,7 @@ mod tests {
         assert_eq!(held.app.as_deref(), Some("com.site"));
         assert!(held.skipped);
         settle();
+        assert_eq!(files_in(&dir, "rich"), 0, "nothing on disk while held");
         let posted: Vec<Notice> = notices.try_iter().collect();
         assert_eq!(posted.len(), 2);
         assert_eq!(english(&posted[0].text), "Copied");
@@ -2397,7 +2477,7 @@ mod tests {
         let service = start_with(&pasteboard, &dir, &shared);
         pasteboard.copy(with_rtf(PASSWORD, "com.site"));
         wait_held(&shared).unwrap();
-        assert_eq!(files_in(&dir, "rich"), 1);
+        assert_eq!(files_in(&dir, "rich"), 0, "nothing on disk while held");
         let at = Instant::now();
         shared.finish_expired_hold(at + PASSWORD_UNDO_WINDOW - Duration::from_secs(1));
         assert!(shared.held_password().is_some(), "window - 1 s");
@@ -2432,9 +2512,10 @@ mod tests {
         let second = shared.held_password().unwrap();
         assert_ne!(second.id, first.id);
         assert_eq!(second.app.as_deref(), Some("com.b"));
-        assert_eq!(files_in(&dir, "rich"), 1, "the first one's files went");
+        assert_eq!(files_in(&dir, "rich"), 0, "nothing on disk while held");
         assert!(shared.keep_held().unwrap());
         assert_eq!(texts(&service.entries()), ["Xk9#mP2$vL5@nQ8&"]);
+        assert_eq!(files_in(&dir, "rich"), 1, "the kept one's formatting");
     }
 
     #[test]

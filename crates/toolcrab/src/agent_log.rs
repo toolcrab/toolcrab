@@ -1,5 +1,6 @@
-//! What agents did in the app: each call an agent (`Caller::Mcp`) makes that changes something,
-//! and each call the agent guard refuses, goes into a short in-memory log (`agents.log`) and
+//! What agents did in the app: each call an agent (`Caller::Mcp`) makes that changes something
+//! or reads something private (`CommandSpec::reads_private`, such as a password reveal), and
+//! each call the agent guard refuses, goes into a short in-memory log (`agents.log`) and
 //! onto the closed island as a notice; calls in quick succession share one notice. The CLI's
 //! calls are the user's own and stay out. A summary carries only safe arguments: no clipboard
 //! text, and no value of a setting that is not `Protection::Open`. The command answers in
@@ -71,13 +72,15 @@ impl Outcome {
     }
 }
 
-/// Whether a call is logged and shown on the island. `effect` is `None` for a command that
-/// has no spec now (unknown, or its feature is off).
-fn seen(caller: Caller, effect: Option<Effect>, outcome: Outcome) -> bool {
+/// Whether a call with `args` is logged and shown on the island. `spec` is `None` for a
+/// command that has no spec now (unknown, or its feature is off).
+fn seen(caller: Caller, spec: Option<&CommandSpec>, args: &Value, outcome: Outcome) -> bool {
     match (caller, outcome) {
         (Caller::Cli, _) => false,
         (Caller::Mcp, Outcome::Refused) => true,
-        (Caller::Mcp, Outcome::Ok) => effect.is_some_and(|effect| effect != Effect::ReadOnly),
+        (Caller::Mcp, Outcome::Ok) => {
+            spec.is_some_and(|spec| spec.effect != Effect::ReadOnly || spec.reads_private(args))
+        }
         (Caller::Mcp, Outcome::Failed) => false,
     }
 }
@@ -91,6 +94,26 @@ struct Row {
     outcome: Outcome,
 }
 
+/// What a seen call counts as in its notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Changed,
+    /// A successful read of something private (`CommandSpec::reads_private`).
+    Read,
+    Refused,
+}
+
+impl Act {
+    /// The act of a seen call of `spec` that came to `outcome`.
+    fn of(spec: Option<&CommandSpec>, outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Refused => Act::Refused,
+            _ if spec.is_some_and(|spec| spec.effect == Effect::ReadOnly) => Act::Read,
+            _ => Act::Changed,
+        }
+    }
+}
+
 /// Calls that share one notice.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Run {
@@ -98,6 +121,7 @@ struct Run {
     last: Instant,
     changed: usize,
     refused: usize,
+    read: usize,
 }
 
 #[derive(Default)]
@@ -111,8 +135,8 @@ impl Global for AgentLog {}
 
 impl AgentLog {
     /// Adds `row` (the oldest row goes past `CAPACITY`) and returns the run it joins at `now`.
-    fn add(&mut self, row: Row, now: Instant) -> Run {
-        let run = next_run(self.run, now, row.outcome == Outcome::Refused);
+    fn add(&mut self, row: Row, act: Act, now: Instant) -> Run {
+        let run = next_run(self.run, now, act);
         self.run = Some(run);
         self.rows.push_front(row);
         self.rows.truncate(CAPACITY);
@@ -124,9 +148,10 @@ impl AgentLog {
 pub fn spec() -> CommandSpec {
     CommandSpec::without_params(
         LOG,
-        "What agents changed in Toolcrab since it started, and the calls it refused, newest \
-         first (at most 50): when, the command, a short summary and ok or refused. Summaries \
-         never contain clipboard text or the value of a protected setting.",
+        "What agents changed in Toolcrab since it started, the passwords they read in full and \
+         the calls it refused, newest first (at most 50): when, the command, a short summary \
+         and ok or refused. Summaries never contain clipboard text or the value of a protected \
+         setting.",
         Effect::ReadOnly,
     )
 }
@@ -141,14 +166,14 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
     let spec = command_spec(&name, cx);
     let result = settings_commands::dispatch(command, caller, cx);
     let outcome = Outcome::of(&result);
-    if seen(caller, spec.as_ref().map(|spec| spec.effect), outcome) {
+    if seen(caller, spec.as_ref(), &args, outcome) {
         let row = Row {
             at: unix_now(),
             summary: summary(&name, &args, spec.as_ref(), &settings_commands::all_now(cx)),
             command: name,
             outcome,
         };
-        record(row, Instant::now(), cx);
+        record(row, Act::of(spec.as_ref(), outcome), Instant::now(), cx);
     }
     result
 }
@@ -181,8 +206,8 @@ fn command_spec(name: &str, cx: &App) -> Option<CommandSpec> {
     specs.into_iter().find(|spec| spec.name == name)
 }
 
-fn record(row: Row, now: Instant, cx: &mut App) {
-    let run = cx.default_global::<AgentLog>().add(row, now);
+fn record(row: Row, act: Act, now: Instant, cx: &mut App) {
+    let run = cx.default_global::<AgentLog>().add(row, act, now);
     // With the island off nothing is connected and the notifier drops the notice.
     if let Some(notices) = cx.try_global::<island::Notices>() {
         notices.0.notice(notice(&run));
@@ -191,18 +216,24 @@ fn record(row: Row, now: Instant, cx: &mut App) {
 
 /// The run a call at `now` belongs to: the current one while its newest call was less than
 /// `RUN_WINDOW` before `now`, else a new run of this call alone.
-fn next_run(run: Option<Run>, now: Instant, refused: bool) -> Run {
-    let (changed, refused) = (usize::from(!refused), usize::from(refused));
+fn next_run(run: Option<Run>, now: Instant, act: Act) -> Run {
+    let (changed, refused, read) = (
+        usize::from(act == Act::Changed),
+        usize::from(act == Act::Refused),
+        usize::from(act == Act::Read),
+    );
     match run {
         Some(run) if now.saturating_duration_since(run.last) < RUN_WINDOW => Run {
             last: now,
             changed: run.changed + changed,
             refused: run.refused + refused,
+            read: run.read + read,
         },
         _ => Run {
             last: now,
             changed,
             refused,
+            read,
         },
     }
 }
@@ -210,15 +241,16 @@ fn next_run(run: Option<Run>, now: Instant, refused: bool) -> Run {
 /// The island notice for `run`: "Agent" left of the notch, what happened right of it (short
 /// enough for one ear).
 fn notice(run: &Run) -> Notice {
-    let total = run.changed + run.refused;
+    let total = run.changed + run.refused + run.read;
     let over = total > NOTICE_CAP;
     let shown = total.min(NOTICE_CAP) as u64;
-    let all_refused = run.refused == total;
-    let detail = match (total, run.refused) {
-        (1, 0) => Label::key("agent_log.notice.changed"),
-        (1, _) => Label::key("agent_log.notice.blocked"),
-        (_, 0) if over => Label::plural("agent_log.notice.changes_over", shown),
-        (_, 0) => Label::plural("agent_log.notice.changes", shown),
+    let (all_changed, all_refused) = (run.changed == total, run.refused == total);
+    let detail = match total {
+        1 if run.changed == 1 => Label::key("agent_log.notice.changed"),
+        1 if run.refused == 1 => Label::key("agent_log.notice.blocked"),
+        1 => Label::key("agent_log.notice.revealed"),
+        _ if all_changed && over => Label::plural("agent_log.notice.changes_over", shown),
+        _ if all_changed => Label::plural("agent_log.notice.changes", shown),
         _ if all_refused && over => Label::plural("agent_log.notice.blocked_over", shown),
         _ if all_refused => Label::plural("agent_log.notice.blocked_many", shown),
         _ if over => Label::plural("agent_log.notice.actions_over", shown),
@@ -420,17 +452,70 @@ mod tests {
                     Outcome::Refused => true,
                     Outcome::Failed => false,
                 };
+                let spec = effect.map(|effect| CommandSpec::without_params("demo.run", "", effect));
+                let args = json!({});
                 assert_eq!(
-                    seen(Caller::Mcp, effect, outcome),
+                    seen(Caller::Mcp, spec.as_ref(), &args, outcome),
                     want,
                     "{effect:?} {outcome:?}"
                 );
                 assert!(
-                    !seen(Caller::Cli, effect, outcome),
+                    !seen(Caller::Cli, spec.as_ref(), &args, outcome),
                     "the CLI: {effect:?} {outcome:?}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_password_reveal_is_seen_and_an_ordinary_read_is_not() {
+        let specs = every_spec();
+        let spec = |name: &str| specs.iter().find(|spec| spec.name == name);
+        let get = spec(toolcrab_clipboard::GET);
+        assert_eq!(get.unwrap().effect, Effect::ReadOnly, "still a read");
+        let reveal = json!({ "entry": "id-1", "reveal": true });
+        assert!(seen(Caller::Mcp, get, &reveal, Outcome::Ok));
+        assert!(
+            !seen(Caller::Cli, get, &reveal, Outcome::Ok),
+            "the user's own"
+        );
+        assert!(
+            !seen(Caller::Mcp, get, &reveal, Outcome::Failed),
+            "a reveal by index fails and shows nothing"
+        );
+        assert!(
+            !seen(Caller::Mcp, None, &reveal, Outcome::Ok),
+            "the feature is off"
+        );
+        for masked in [
+            json!({ "entry": "id-1" }),
+            json!({ "entry": "id-1", "reveal": false }),
+        ] {
+            assert!(!seen(Caller::Mcp, get, &masked, Outcome::Ok), "{masked}");
+        }
+        for name in [toolcrab_clipboard::LIST, toolcrab_clipboard::APPS, LOG] {
+            assert!(
+                !seen(
+                    Caller::Mcp,
+                    spec(name),
+                    &json!({ "reveal": true }),
+                    Outcome::Ok
+                ),
+                "{name}"
+            );
+        }
+        let private: Vec<&str> = specs
+            .iter()
+            .filter(|spec| spec.params.get("x-private-flag").is_some())
+            .map(|spec| spec.name.as_str())
+            .collect();
+        assert_eq!(
+            private,
+            [toolcrab_clipboard::GET],
+            "the only private read today"
+        );
+        let row = sum(toolcrab_clipboard::GET, reveal);
+        assert_eq!(row, "clipboard.get reveal=true", "no entry, no text");
     }
 
     #[test]
@@ -473,29 +558,33 @@ mod tests {
     #[test]
     fn calls_within_the_window_share_one_run() {
         let start = Instant::now();
-        let first = next_run(None, start, false);
+        let first = next_run(None, start, Act::Changed);
         assert_eq!((first.changed, first.refused), (1, 0));
         let at = |after: Duration| start + after;
-        let near = next_run(Some(first), at(RUN_WINDOW - Duration::from_millis(1)), true);
+        let near = next_run(
+            Some(first),
+            at(RUN_WINDOW - Duration::from_millis(1)),
+            Act::Refused,
+        );
         assert_eq!((near.changed, near.refused), (1, 1), "just inside");
-        let exact = next_run(Some(first), at(RUN_WINDOW), false);
+        let exact = next_run(Some(first), at(RUN_WINDOW), Act::Changed);
         assert_eq!(
             (exact.changed, exact.refused),
             (1, 0),
             "the window's end starts anew"
         );
-        let late = next_run(Some(first), at(RUN_WINDOW * 5), true);
+        let late = next_run(Some(first), at(RUN_WINDOW * 5), Act::Refused);
         assert_eq!((late.changed, late.refused), (0, 1));
-        let same = next_run(Some(first), start, false);
+        let same = next_run(Some(first), start, Act::Changed);
         assert_eq!(same.changed, 2, "at the same instant");
         // The window slides: each call keeps the run open for another window.
         let mut run = first;
         for step in 1..=5u32 {
-            run = next_run(Some(run), at(RUN_WINDOW / 2 * step), false);
+            run = next_run(Some(run), at(RUN_WINDOW / 2 * step), Act::Changed);
         }
         assert_eq!(run.changed, 6);
         assert_eq!(run.last, at(RUN_WINDOW / 2 * 5));
-        let earlier = next_run(Some(run), start, false);
+        let earlier = next_run(Some(run), start, Act::Changed);
         assert_eq!(
             earlier.changed, 7,
             "a clock that goes back counts as no time"
@@ -509,6 +598,7 @@ mod tests {
                 last: Instant::now(),
                 changed,
                 refused,
+                read: 0,
             });
             assert_eq!((notice.kind, notice.glyph), (NOTICE, Glyph::Agent));
             assert_eq!(notice.text, Label::key("agent_log.notice.title"));
@@ -541,6 +631,49 @@ mod tests {
         assert_eq!(detail(99, 1), "99+ actions");
         assert_eq!(detail(0, 250), "99+ blocked");
         assert_eq!(detail(60, 60), "99+ actions");
+    }
+
+    #[test]
+    fn a_password_reveal_reads_as_revealed_and_never_as_a_change() {
+        let detail = |changed, refused, read| {
+            let notice = notice(&Run {
+                last: Instant::now(),
+                changed,
+                refused,
+                read,
+            });
+            match notice.detail {
+                Some(toolcrab_core::notice::Detail::Text(text)) => {
+                    toolcrab_island::ui::label_text(&text)
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(detail(0, 0, 1), "revealed");
+        assert_eq!(detail(0, 0, 2), "2 actions", "never \"changes\"");
+        assert_eq!(detail(1, 0, 1), "2 actions");
+        assert_eq!(detail(0, 1, 1), "2 actions", "not all blocked");
+        assert_eq!(detail(0, 0, 100), "99+ actions");
+        assert_eq!(detail(98, 0, 1), "99 actions");
+        let specs = every_spec();
+        let get = specs
+            .iter()
+            .find(|spec| spec.name == toolcrab_clipboard::GET);
+        let set = specs
+            .iter()
+            .find(|spec| spec.name == settings_commands::SET);
+        assert_eq!(Act::of(get, Outcome::Ok), Act::Read);
+        assert_eq!(Act::of(get, Outcome::Refused), Act::Refused);
+        assert_eq!(Act::of(set, Outcome::Ok), Act::Changed);
+        assert_eq!(Act::of(set, Outcome::Refused), Act::Refused);
+        assert_eq!(Act::of(None, Outcome::Refused), Act::Refused);
+        let start = Instant::now();
+        let run = next_run(None, start, Act::Read);
+        assert_eq!((run.changed, run.refused, run.read), (0, 0, 1));
+        let run = next_run(Some(run), start, Act::Changed);
+        assert_eq!((run.changed, run.refused, run.read), (1, 0, 1));
+        let run = next_run(Some(run), start + RUN_WINDOW, Act::Read);
+        assert_eq!((run.changed, run.refused, run.read), (0, 0, 1), "a new run");
     }
 
     #[test]
@@ -598,6 +731,7 @@ mod tests {
                 last: Instant::now(),
                 changed,
                 refused,
+                read: 0,
             });
             let Some(toolcrab_core::notice::Detail::Text(detail)) = &notice.detail else {
                 panic!("a text detail");
@@ -919,20 +1053,24 @@ mod tests {
             outcome,
         };
         let mut log = AgentLog::default();
-        let first = log.add(row(0, Outcome::Ok), start);
+        let first = log.add(row(0, Outcome::Ok), Act::Changed, start);
         assert_eq!((first.changed, first.refused), (1, 0));
-        let second = log.add(row(1, Outcome::Refused), start + Duration::from_millis(10));
+        let second = log.add(
+            row(1, Outcome::Refused),
+            Act::Refused,
+            start + Duration::from_millis(10),
+        );
         assert_eq!((second.changed, second.refused), (1, 1));
         assert_eq!(log.run, Some(second));
         for at in 2..(CAPACITY as u64 - 1) {
-            log.add(row(at, Outcome::Ok), start);
+            log.add(row(at, Outcome::Ok), Act::Changed, start);
         }
         assert_eq!(log.rows.len(), CAPACITY - 1, "one below the capacity");
-        log.add(row(CAPACITY as u64 - 1, Outcome::Ok), start);
+        log.add(row(CAPACITY as u64 - 1, Outcome::Ok), Act::Changed, start);
         assert_eq!(log.rows.len(), CAPACITY, "full");
         assert_eq!(log.rows.back().unwrap().at, 0);
         for at in CAPACITY as u64..(CAPACITY as u64 + 7) {
-            log.add(row(at, Outcome::Ok), start);
+            log.add(row(at, Outcome::Ok), Act::Changed, start);
         }
         assert_eq!(log.rows.len(), CAPACITY);
         assert_eq!(
@@ -941,7 +1079,11 @@ mod tests {
             "newest first"
         );
         assert_eq!(log.rows.back().unwrap().at, 7, "the oldest went");
-        let fresh = log.add(row(99, Outcome::Refused), start + RUN_WINDOW * 3);
+        let fresh = log.add(
+            row(99, Outcome::Refused),
+            Act::Refused,
+            start + RUN_WINDOW * 3,
+        );
         assert_eq!(
             (fresh.changed, fresh.refused),
             (0, 1),

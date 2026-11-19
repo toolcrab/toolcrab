@@ -273,6 +273,14 @@ impl Shared {
         .err()
     }
 
+    /// Whether `pid` listens on TCP `port` now (read from the system, not the snapshot).
+    pub fn listens(&self, pid: i32, port: u16) -> bool {
+        self.source
+            .sockets(pid)
+            .iter()
+            .any(|socket| socket.port == port)
+    }
+
     /// The sampler loop: sleeps without a lease; with one, reads every `EVERY`.
     fn run(&self) {
         loop {
@@ -482,6 +490,14 @@ pub(crate) mod tests {
         fn me(&self) -> (i32, u32) {
             (ME, UID)
         }
+    }
+
+    /// Reads once and keeps that snapshot as the sampler's for an hour, with no sampler thread:
+    /// later changes to the source leave it stale.
+    pub(crate) fn freeze(shared: &Shared) -> Snapshot {
+        let snapshot = shared.read();
+        lock(&shared.state).lease_until = Some(Instant::now() + Duration::from_secs(3600));
+        snapshot
     }
 
     pub(crate) fn shared() -> (Arc<Shared>, Arc<FakeSource>) {

@@ -182,7 +182,8 @@ pub fn agent_settings() -> Vec<SettingSpec> {
             "Agents may change privacy settings",
             Kind::Bool,
             json!(false),
-            "Let MCP agents change privacy settings (passwords, privacy mode, capture, app rules).",
+            "Let MCP agents change privacy settings (passwords, privacy mode, capture, app rules, \
+             the Island module).",
         )
         .page(AGENTS_PAGE)
         .agent_switch(),
@@ -192,7 +193,8 @@ pub fn agent_settings() -> Vec<SettingSpec> {
             "Agents may read passwords",
             Kind::Bool,
             json!(false),
-            "Let MCP agents read likely passwords in the clipboard history in full.",
+            "Let MCP agents read likely passwords in the clipboard history in full. A copy you \
+             keep with “Keep” is a normal entry, and agents can always read it.",
         )
         .page(AGENTS_PAGE)
         .agent_switch(),

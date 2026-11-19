@@ -60,12 +60,18 @@ fn start(path: &Path) -> Startup {
 
 impl Global for AppSettings {}
 
-/// Loads the config file, stores the settings as a global and applies the theme and the
-/// language.
+/// Makes the app data folder the owner's only (`toolcrab_core::restrict_to_owner`), loads the
+/// config file, stores the settings as a global and applies the theme and the language.
 /// Must run before the first window opens.
 pub fn init(cx: &mut App) {
     let path = match toolcrab_platform::app_data_dir() {
-        Ok(dir) => Some(dir.join("config.toml")),
+        Ok(dir) => {
+            // Before the socket and the features make anything in it.
+            if let Err(error) = toolcrab_core::restrict_to_owner(&dir) {
+                eprintln!("toolcrab: cannot restrict {}: {error}", dir.display());
+            }
+            Some(dir.join("config.toml"))
+        }
         Err(error) => {
             eprintln!("toolcrab: settings will not be saved: {error:#}");
             None

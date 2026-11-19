@@ -181,10 +181,10 @@ settings:
     agents:
       privacy_write:
         label: "Ajanlar gizlilik ayarlarını değiştirebilir"
-        description: "MCP ajanları gizlilik ayarlarını değiştirebilir (parolalar, gizlilik modu, yakalama, uygulama kuralları)."
+        description: "MCP ajanları gizlilik ayarlarını değiştirebilir (parolalar, gizlilik modu, yakalama, uygulama kuralları, “Ada” modülü)."
       reveal_passwords:
         label: "Ajanlar parolaları okuyabilir"
-        description: "MCP ajanları pano geçmişindeki olası parolaları tam olarak okuyabilir."
+        description: "MCP ajanları pano geçmişindeki olası parolaları tam olarak okuyabilir. “Tut” ile tutulan bir kopya normal bir kayıttır ve ajanlar onu her zaman okuyabilir."
   pages:
     general: "Genel"
     modules: "Modüller"
@@ -289,7 +289,7 @@ settings:
     desktop: "Claude Desktop'ı ve diğer istemcileri bağla"
     desktop_description: "Bunu claude_desktop_config.json dosyasına (veya istemcinin MCP yapılandırmasına) ekleyin, sonra istemciyi yeniden başlatın."
     switches: "Ajanların yapabilecekleri"
-    switches_description: "Ajanlar bu anahtarları asla değiştiremez; CLI her şeyi yapabilir."
+    switches_description: "Ajanlar bu anahtarları MCP üzerinden değiştiremez. CLI her şeyi yapabilir ve kabuk komutları çalıştırabilen bir ajan da CLI'ı kullanabilir."
     switch_description: "%{description} %{restart}"
     recent: "Son ajan değişiklikleri"
     recent_description: "Tümü: `toolcrab agents log`."
@@ -306,6 +306,7 @@ agent_log:
     title: "Ajan"
     changed: "değiştirdi"
     blocked: "engellendi"
+    revealed: "gösterdi"
     changes:
       one: "%{count} değişiklik"
       other: "%{count} değişiklik"
@@ -566,7 +567,7 @@ clipboard:
     empty_rules: "Toolcrab her uygulamadan kopyaları kaydeder."
     no_apps: "Çalışan başka uygulama yok"
     mode_skip: "Kaydetme"
-    mode_skip_description: "Parolaya veya belirtece benzeyen bir kopya tutulmaz. Geçmişin üstündeki çubuk onu 10 saniye boyunca tutabilir."
+    mode_skip_description: "Parolaya veya belirtece benzeyen bir kopya tutulmaz. Geçmişin üstündeki çubuk onu 10 saniye boyunca tutabilir; tutulan kopya normal bir kayıttır ve ajanlar onu okuyabilir."
     mode_expire: "Kaydet, 5 dakika sonra sil"
     mode_expire_description: "Kaydedilir, nokta olarak gösterilir ve siz tutmaz veya sabitlemezseniz kopyalamadan 5 dakika sonra silinir."
     mode_mark: "Kaydet ve işaretle"

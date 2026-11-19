@@ -119,7 +119,10 @@ without `type` takes any JSON value, only `settings.set`'s `value`), and an `eff
 MCP derives its tool annotations. The extra key
 `x-positional` lists the parameters the CLI takes as plain words; `"x-open-world": true`
 (`CommandSpec::reaching_out`) marks a command that may reach outside this Mac, MCP's
-`openWorldHint` (only Homebrew's two reads: `brew` downloads its index when it has none). A `Command` is a name plus a
+`openWorldHint` (only Homebrew's two reads: `brew` downloads its index when it has none);
+`"x-private-flag": "<param>"` (`CommandSpec::private_when`) marks a read that is private
+when that boolean argument is true, for the agent log. MCP strips the `x-` keys from the
+tool schema. A `Command` is a name plus a
 JSON object of arguments. A `CommandError` has a stable `ErrorCode` (`unknown_feature`,
 `feature_not_running`, `unknown_command`, `invalid_args`, `failed`, `unavailable`) and a
 message.
@@ -153,9 +156,10 @@ of keys read by hand must equal the registry's keys; every default validates and
 the struct default; every enum word round-trips through the module's parser.
 
 **Protection.** `Open` settings may be written by agents; `Privacy` ones (the password mode
-and signal, privacy mode, hiding from capture, the app rules, the clipboard feature switch)
-only while `[agents] privacy_write` is on; `AgentSwitch` ones (`[agents]`,
-`[processes] agent_stop`) never. Reading is always allowed. The three agent switches name
+and signal, privacy mode, hiding from capture, the app rules, the clipboard feature switch,
+and the island's, since the island shows the user what agents do) only while
+`[agents] privacy_write` is on; `AgentSwitch` ones (`[agents]`, `[processes] agent_stop`)
+never. Reading is always allowed. The three agent switches name
 the Settings page "Agents" as their place; that page lists every registry setting placed on
 it and reads each switch the way the guard does (a broken section reads as off there too).
 
@@ -201,8 +205,11 @@ sequenceDiagram
   result is unknown, so a client must not resend a command that changes something blindly.
 - **Caller kind.** `caller` is `"cli"` or `"mcp"`; `toolcrab mcp` sends `"mcp"`, and a request
   without the field counts as the CLI, so older clients keep working with protocol version 1
-  (an older app ignores the field). It is declared by the client: an agent with a shell can
-  run the CLI or edit `config.toml`, so the guard below stops mistakes, not a determined agent.
+  (an older app ignores the field). It is declared by the client and not checked: the socket
+  is the user's only (0600), but any process of that user may send `"cli"`. So the guard
+  below holds only for an agent that reaches the app through `toolcrab mcp` alone; an agent
+  with a shell can run the CLI, edit `config.toml` or read the history files, and the guard
+  stops mistakes, not a determined agent.
 - **Settings commands** (`crates/toolcrab/src/settings_commands.rs`). `settings.list
   [section]`, `settings.get <key>`, `settings.set <key> <value>` and `settings.reset <key>`
   work on the registry. `set` and `reset` parse and validate the value, pass
@@ -219,10 +226,13 @@ sequenceDiagram
   `clipboard.copy` of an entry still marked as a likely password (the text would reach the
   pasteboard, where a shell agent reads it; `may_copy` decides, the clipboard's
   `names_likely_password` says whether the entry is marked, so the feature never sees the
-  caller); `processes.stop` needs `[processes] agent_stop`. Every other clipboard answer masks
-  a likely password for every caller (`list`, a query, `get` without `reveal`) or carries no
-  text (`pin`, `unpin`, `delete`, `clear`). A refusal says what, why and where the user
-  allows it.
+  caller; `copy_by_id` first rewrites an index to the entry's id from one snapshot, so the
+  guard and the handler mean the same entry while the history moves); `processes.stop` needs
+  `[processes] agent_stop`. Every other clipboard answer masks a likely password for every
+  caller (`list`, a query, `get` without `reveal`) or carries no text (`pin`, `unpin`,
+  `delete`, `clear`). An entry the user kept (`SecretMark::Kept`, from "Keep" on the bar or
+  "Keep: not a password") is a normal entry: never masked, and agents read it without any
+  switch. A refusal says what, why and where the user allows it.
 - **Window commands** (`crates/toolcrab/src/ui_commands.rs`), run in the app like the settings
   commands: `island.open [section]`, `island.close`, `island.status`, `popover.open
   [section]`, `popover.close`, `window.open [tool | --page]`, `window.close [main]`,
@@ -244,14 +254,18 @@ sequenceDiagram
   config key is in it. `toolcrab capabilities` prints it as text.
 - **Agent log** (`crates/toolcrab/src/agent_log.rs`). `ipc.rs` runs every command through
   `agent_log::dispatch`, which calls `settings_commands::dispatch` and, for `Caller::Mcp`
-  only, records the call when it changed something (its spec's `Effect` is not `ReadOnly`
-  and it succeeded) or the guard refused it (a `failed` error starting with `Refused:`); the
+  only, records the call when it succeeded and changed something (its spec's `Effect` is not
+  `ReadOnly`) or read something private (`CommandSpec::reads_private`: the spec's
+  `x-private-flag` names a boolean argument that is true, today only `clipboard.get` with
+  `reveal`; it stays `readOnlyHint`, since it changes nothing), or the guard refused it (a
+  `failed` error starting with `Refused:`); the
   pure `seen` decides. A row (time, command, summary, ok / refused) goes into an in-memory
   ring of 50, read with `agents.log`; the summary shows only safe arguments (for
   `settings.set` the value only of an `Open` setting, for clipboard commands only flags,
   numbers and schema words). Each row also posts the `agents.changed` notice to the island's
-  notifier (dropped while the island is off); calls less than 2 s apart form one run, and the
-  notice counts the run.
+  notifier (dropped while the island is off, which an agent needs `privacy_write` for); calls
+  less than 2 s apart form one run, and the notice counts the run ("revealed" for a lone
+  private read, never "changed").
 - The socket also keeps a second instance out: the app starts the server before any feature,
   and exits if another instance answers on the socket.
 - The CLI (`cli.rs`) first asks for `commands`, then builds the `Command` from argv using the
@@ -484,6 +498,11 @@ Everything lives under `~/Library/Application Support/toolcrab/`
 | `audio/volumes.json` | Remembered app volumes and balances by bundle id (apps at 100 %, not muted and centred are left out) |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
+
+The folder and everything in it are the owner's only: `toolcrab_core::write_atomically` and
+`keep_copy` make files 0600 and folders 0700, and at start `settings::init` takes the group's
+and others' bits off the folder and every entry inside (`restrict_to_owner`; links are never
+followed). The files are not encrypted and are included in backups.
 
 A config file that fails to load is first copied to `config.toml.broken` (then `.broken.1`,
 `.2`, …; an existing copy is never replaced, the same content is kept once) and the app uses

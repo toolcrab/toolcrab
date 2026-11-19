@@ -7,7 +7,9 @@ use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSURL, ns_string};
 
-use crate::pasteboard_kind::{HTML, RTF, ReadAs, TEXT, keeps_rich, read_as};
+use crate::pasteboard_kind::{
+    CONCEALED, HTML, Marker, RTF, ReadAs, SOURCE, TEXT, keeps_rich, marker, read_as,
+};
 use crate::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
 /// Stateless handle: every call asks for the general pasteboard again, so no Objective-C
@@ -24,15 +26,15 @@ impl Pasteboard for MacPasteboard {
         autoreleasepool(|_| read_general())
     }
 
-    fn write(&self, content: &PasteboardContent, rich: &RichText) -> Result<()> {
-        autoreleasepool(|_| write_general(content, rich))
+    fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
+        autoreleasepool(|_| write_general(content, rich, concealed))
     }
 }
 
-fn write_general(content: &PasteboardContent, rich: &RichText) -> Result<()> {
+fn write_general(content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
     let pasteboard = NSPasteboard::generalPasteboard();
     pasteboard.clearContents();
-    let written = match content {
+    let mut written = match content {
         PasteboardContent::Text(text) => {
             let mut written =
                 pasteboard.setString_forType(&NSString::from_str(text), &NSString::from_str(TEXT));
@@ -61,20 +63,14 @@ fn write_general(content: &PasteboardContent, rich: &RichText) -> Result<()> {
             pasteboard.writeObjects(&NSArray::from_slice(&objects))
         }
     };
+    if concealed {
+        // The spec leaves the marker's data open; empty data is what its examples write.
+        written &= pasteboard.setData_forType(Some(&NSData::new()), &NSString::from_str(CONCEALED));
+    }
     if !written {
         bail!("the pasteboard refused the content");
     }
     Ok(())
-}
-
-// Uniform type identifiers, written out instead of AppKit's `NSPasteboardType*` statics,
-// which need `unsafe` to read.
-fn concealed_type() -> &'static NSString {
-    ns_string!("org.nspasteboard.ConcealedType")
-}
-
-fn source_type() -> &'static NSString {
-    ns_string!("org.nspasteboard.source")
 }
 
 fn read_general() -> Result<PasteboardRead> {
@@ -82,16 +78,17 @@ fn read_general() -> Result<PasteboardRead> {
     let Some(types) = pasteboard.types() else {
         return Ok(PasteboardRead::Empty);
     };
-    if types.containsObject(concealed_type()) {
-        return Ok(PasteboardRead::Concealed);
-    }
-
     // Every type of every item: a file URL may sit on any item, the icon on another.
     let mut all: Vec<String> = types.iter().map(|kind| kind.to_string()).collect();
     if let Some(items) = pasteboard.pasteboardItems() {
         for item in items.iter() {
             all.extend(item.types().iter().map(|kind| kind.to_string()));
         }
+    }
+    match marker(all.iter().map(String::as_str)) {
+        Some(Marker::Concealed) => return Ok(PasteboardRead::Concealed),
+        Some(Marker::Transient) => return Ok(PasteboardRead::Transient),
+        None => {}
     }
     let content = match read_as(all.iter().map(String::as_str)) {
         ReadAs::Files => match read_files(&pasteboard) {
@@ -111,7 +108,7 @@ fn read_general() -> Result<PasteboardRead> {
     };
     // Few apps name themselves as the source; the active app is the one that copied.
     let source_app = pasteboard
-        .stringForType(source_type())
+        .stringForType(&NSString::from_str(SOURCE))
         .map(|bundle_id| bundle_id.to_string())
         .or_else(super::frontmost_bundle_id);
     let rich = match content {
@@ -244,11 +241,13 @@ mod tests {
                 assert_eq!(content, PasteboardContent::Text("bold plain".into()));
                 assert_eq!(rich.rtf.as_deref(), Some(rtf.as_slice()));
                 assert_eq!(rich.html.as_deref(), Some(html.as_slice()));
-                MacPasteboard.write(&content, &rich).unwrap();
+                MacPasteboard.write(&content, &rich, false).unwrap();
                 assert_eq!(raw(TEXT).as_deref(), Some(b"bold plain".as_slice()));
                 assert_eq!(raw(RTF), Some(rtf.clone()));
                 assert_eq!(raw(HTML), Some(html.clone()));
-                MacPasteboard.write(&content, &RichText::default()).unwrap();
+                MacPasteboard
+                    .write(&content, &RichText::default(), false)
+                    .unwrap();
                 assert_eq!(raw(TEXT).as_deref(), Some(b"bold plain".as_slice()));
                 assert_eq!((raw(RTF), raw(HTML)), (None, None), "plain only");
             });

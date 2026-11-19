@@ -63,7 +63,10 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
             name: LIST.into(),
-            description: "List clipboard history entries: pinned first, then newest first.".into(),
+            description: "List clipboard history entries: pinned first, then newest first. A \
+                          likely password shows as dots; one the user kept (`secret: kept`) is a \
+                          normal entry and shows in full."
+                .into(),
             params: json!({
                 "type": "object",
                 "properties": {
@@ -89,7 +92,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: GET.into(),
             description: "Get one entry's content: text, image file path or file paths. A likely \
-                          password is masked unless named by id with --reveal."
+                          password is masked unless named by id with --reveal; one the user kept \
+                          (`secret: kept`) is a normal entry and is never masked."
                 .into(),
             params: {
                 let mut params = entry_params();
@@ -101,7 +105,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 params
             },
             effect: Effect::ReadOnly,
-        },
+        }
+        .private_when("reveal"),
         CommandSpec {
             name: COPY.into(),
             description: "Put an entry back on the clipboard, with its formatting (with --plain: \
@@ -151,7 +156,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: APP_RULE.into(),
-            description: "Never save text copied in an app (never), skip only what looks like a \
+            description: "Never save what is copied in an app (never), skip only what looks like a \
                           password (passwords), or save everything again (save)."
                 .into(),
             params: json!({
@@ -164,7 +169,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     "rule": {
                         "type": "string",
                         "enum": [AppRule::Never.as_config(), AppRule::Passwords.as_config(), SAVE],
-                        "description": "never: skip its text copies; passwords: skip its likely \
+                        "description": "never: skip all its copies; passwords: skip its likely \
                                         passwords; save: save them as usual.",
                     },
                 },
@@ -192,7 +197,12 @@ pub fn handle(
             let entry = find(&entries, wanted)?;
             let plain = command.args["plain"].as_bool().unwrap_or(false);
             let rich = written_rich(plain, || service.rich_text(entry));
-            pasteboard.write(&content_of(entry, &image_path)?, &rich)?;
+            // Marked, so other clipboard managers and Universal Clipboard skip it too.
+            let concealed = entry.is_likely_secret();
+            pasteboard.write(&content_of(entry, &image_path)?, &rich, concealed)?;
+            if concealed {
+                service.wrote_concealed(entry)?;
+            }
             Ok(json!({ "id": entry.id, "type": type_name(&entry.kind) }))
         }
         PIN | UNPIN => {
@@ -245,10 +255,11 @@ fn app_rule(args: &Value) -> Result<(String, Option<AppRule>)> {
     Ok((app.to_string(), rule))
 }
 
-/// `list` and `get` over a snapshot (pure). `image_path` maps an image file name to its path.
+/// `list` and `get` over a snapshot (pure). `image_path` maps an image file name to its path,
+/// `None` when the name is not a stored image.
 fn read(
     entries: &[Entry],
-    image_path: &dyn Fn(&str) -> PathBuf,
+    image_path: &dyn Fn(&str) -> Option<PathBuf>,
     command: &Command,
 ) -> Result<Value> {
     match command.name.as_str() {
@@ -274,13 +285,18 @@ fn written_rich(plain: bool, stored: impl FnOnce() -> RichText) -> RichText {
     if plain { RichText::default() } else { stored() }
 }
 
-fn content_of(entry: &Entry, image_path: &dyn Fn(&str) -> PathBuf) -> Result<PasteboardContent> {
+fn content_of(
+    entry: &Entry,
+    image_path: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Result<PasteboardContent> {
     Ok(match &entry.kind {
         EntryKind::Text { text } | EntryKind::Link { url: text } => {
             PasteboardContent::Text(text.clone())
         }
         EntryKind::Image { file, .. } => {
-            let path = image_path(file);
+            let Some(path) = image_path(file) else {
+                bail!("the image of this entry is missing");
+            };
             let png =
                 std::fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
             PasteboardContent::Image(png)
@@ -327,7 +343,7 @@ fn with_secret(item: &mut Value, entry: &Entry) {
 /// at another entry once the history changed.
 fn get(
     entries: &[Entry],
-    image_path: &dyn Fn(&str) -> PathBuf,
+    image_path: &dyn Fn(&str) -> Option<PathBuf>,
     wanted: &str,
     reveal: bool,
 ) -> Result<Value> {
@@ -367,6 +383,15 @@ fn get(
 /// password now (not a kept one); false when it names no entry.
 pub fn names_likely_password(entries: &[Entry], wanted: &str) -> bool {
     find(entries, wanted).is_ok_and(Entry::is_likely_secret)
+}
+
+/// How to name the entry `wanted` names now so that it names the same entry however the
+/// history moves: its id, or `wanted` when that id would read as an index. Fails as the
+/// commands do when `wanted` names no entry.
+pub fn lasting_name(entries: &[Entry], wanted: &str) -> Result<String> {
+    let id = &find(entries, wanted)?.id;
+    let reads_as_index = !id.is_empty() && id.chars().all(|c| c.is_ascii_digit());
+    Ok(if reads_as_index { wanted } else { id }.to_string())
 }
 
 /// An entry by 1-based index (all digits) or by id (anything else).
@@ -494,7 +519,7 @@ mod tests {
     fn run(entries: &[Entry], name: &str, args: Value) -> Result<Value> {
         read(
             entries,
-            &|file| PathBuf::from("/data/images").join(file),
+            &|file| Some(PathBuf::from("/data/images").join(file)),
             &Command::new(name, args),
         )
     }
@@ -1031,6 +1056,21 @@ mod tests {
             );
         }
         assert!(!names_likely_password(&[], "1"), "empty history");
+    }
+
+    #[test]
+    fn a_lasting_name_is_the_id_unless_the_id_reads_as_an_index() {
+        let mut entries = with_secrets();
+        for (wanted, name) in [("1", "pw"), ("pw", "pw"), ("3", "plain"), ("4", "link")] {
+            assert_eq!(lasting_name(&entries, wanted).unwrap(), name, "{wanted}");
+        }
+        for missing in ["0", "5", "nope", ""] {
+            assert!(lasting_name(&entries, missing).is_err(), "{missing:?}");
+        }
+        assert!(lasting_name(&[], "1").is_err(), "empty history");
+        entries[2].id = "42".into();
+        assert_eq!(lasting_name(&entries, "3").unwrap(), "3", "an id of digits");
+        assert_eq!(find(&entries, "3").unwrap().id, "42");
     }
 
     #[test]

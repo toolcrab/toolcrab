@@ -181,10 +181,10 @@ settings:
     agents:
       privacy_write:
         label: "Agenten dürfen Datenschutzeinstellungen ändern"
-        description: "MCP-Agenten dürfen Datenschutzeinstellungen ändern (Passwörter, Privatmodus, Aufnahme, App-Regeln)."
+        description: "MCP-Agenten dürfen Datenschutzeinstellungen ändern (Passwörter, Privatmodus, Aufnahme, App-Regeln, das Modul „Island“)."
       reveal_passwords:
         label: "Agenten dürfen Passwörter lesen"
-        description: "MCP-Agenten dürfen wahrscheinliche Passwörter im Zwischenablage-Verlauf vollständig lesen."
+        description: "MCP-Agenten dürfen wahrscheinliche Passwörter im Zwischenablage-Verlauf vollständig lesen. Eine mit „Behalten“ behaltene Kopie ist ein normaler Eintrag, den Agenten immer lesen können."
   pages:
     general: "Allgemein"
     modules: "Module"
@@ -289,7 +289,7 @@ settings:
     desktop: "Claude Desktop und andere Clients verbinden"
     desktop_description: "Dies zu claude_desktop_config.json (oder zur MCP-Konfiguration des Clients) hinzufügen, dann den Client neu starten."
     switches: "Was Agenten dürfen"
-    switches_description: "Agenten können diese Schalter nie ändern; die CLI darf alles."
+    switches_description: "Agenten können diese Schalter über MCP nicht ändern. Die CLI darf alles, und ein Agent, der Shell-Befehle ausführen kann, kann sie ebenfalls ausführen."
     switch_description: "%{description} %{restart}"
     recent: "Letzte Änderungen durch Agenten"
     recent_description: "Alle: `toolcrab agents log`."
@@ -306,6 +306,7 @@ agent_log:
     title: "Agent"
     changed: "geändert"
     blocked: "blockiert"
+    revealed: "aufgedeckt"
     changes:
       one: "%{count} Änderung"
       other: "%{count} Änderungen"
@@ -566,7 +567,7 @@ clipboard:
     empty_rules: "Toolcrab speichert Kopien aus jeder App."
     no_apps: "Keine anderen Apps aktiv"
     mode_skip: "Nicht speichern"
-    mode_skip_description: "Eine Kopie, die wie ein Passwort oder Token aussieht, wird nicht behalten. 10 Sekunden lang kann die Leiste über dem Verlauf sie behalten."
+    mode_skip_description: "Eine Kopie, die wie ein Passwort oder Token aussieht, wird nicht behalten. 10 Sekunden lang kann die Leiste über dem Verlauf sie behalten; eine behaltene Kopie ist ein normaler Eintrag, den Agenten lesen können."
     mode_expire: "Speichern, nach 5 Minuten löschen"
     mode_expire_description: "Sie wird gespeichert, als Punkte angezeigt und 5 Minuten nach dem Kopieren gelöscht, sofern sie nicht behalten oder angeheftet wird."
     mode_mark: "Speichern und markieren"

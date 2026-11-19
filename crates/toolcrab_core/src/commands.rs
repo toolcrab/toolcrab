@@ -22,7 +22,9 @@
 //! value; its description says which shapes, and the command checks them (the CLI sends it
 //! as text). `x-positional` lists the properties the CLI takes as positional words, in
 //! order; other tools ignore it. `"x-open-world": true` on the top level says the command
-//! may reach outside this Mac (MCP's `openWorldHint`). Any other keyword is ignored.
+//! may reach outside this Mac (MCP's `openWorldHint`). `"x-private-flag": "<property>"` on
+//! the top level says a successful call with that boolean property `true` reads something
+//! private (the app logs an agent's such read). Any other keyword is ignored.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -119,6 +121,23 @@ impl CommandSpec {
     pub fn reaching_out(mut self) -> Self {
         if let Some(params) = self.params.as_object_mut() {
             params.insert("x-open-world".into(), json!(true));
+        }
+        self
+    }
+
+    /// Whether a successful call with `args` reads something private, such as a password in
+    /// full: its `x-private-flag` property is `true` in `args`.
+    pub fn reads_private(&self, args: &Value) -> bool {
+        self.params["x-private-flag"]
+            .as_str()
+            .is_some_and(|flag| args[flag] == json!(true))
+    }
+
+    /// The same spec, declared to read something private when its boolean property `flag` is
+    /// true.
+    pub fn private_when(mut self, flag: &str) -> Self {
+        if let Some(params) = self.params.as_object_mut() {
+            params.insert("x-private-flag".into(), json!(flag));
         }
         self
     }
@@ -458,6 +477,29 @@ mod tests {
             odd.params["x-open-world"] = value.clone();
             assert!(!odd.open_world(), "{value}");
         }
+    }
+
+    #[test]
+    fn a_private_read_is_declared_by_a_flag_and_needs_it_true() {
+        let plain = spec();
+        let private = spec().private_when("all");
+        assert_eq!(validate_args(&private, &json!({ "entry": "1" })), Ok(()));
+        assert!(private.reads_private(&json!({ "entry": "1", "all": true })));
+        for args in [
+            json!({ "entry": "1" }),
+            json!({ "entry": "1", "all": false }),
+            json!({ "entry": "1", "all": "true" }),
+            json!({ "entry": "1", "all": 1 }),
+            json!({ "entry": "1", "all": null }),
+            json!({ "entry": "1", "limit": true }),
+            Value::Null,
+        ] {
+            assert!(!private.reads_private(&args), "{args}");
+        }
+        assert!(!plain.reads_private(&json!({ "entry": "1", "all": true })));
+        let mut odd = spec();
+        odd.params["x-private-flag"] = json!(true);
+        assert!(!odd.reads_private(&json!({ "true": true })), "not a name");
     }
 
     #[test]

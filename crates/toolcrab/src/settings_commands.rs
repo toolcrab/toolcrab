@@ -39,8 +39,9 @@ pub fn all(features: &[FeatureInfo], has_notch: bool) -> Vec<SettingSpec> {
             feature.description,
         )
         .page("Modules");
-        // Turning the clipboard history on or off decides whether copies are kept at all.
-        specs.push(if feature.id == "clipboard" {
+        // The clipboard switch decides whether copies are kept at all; the island shows the
+        // user what agents do, so an agent must not hide it.
+        specs.push(if matches!(feature.id, "clipboard" | toolcrab_island::ID) {
             spec.privacy()
         } else {
             spec
@@ -182,6 +183,12 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
     let clipboard = cx
         .try_global::<crate::ClipboardUi>()
         .map(|ui| ui.0.read(cx).handle().clone());
+    let command = match &clipboard {
+        Some(clipboard) if command.name == toolcrab_clipboard::COPY => {
+            copy_by_id(command, &clipboard.entries())?
+        }
+        _ => command,
+    };
     let likely_password = |wanted: &str| {
         clipboard
             .as_ref()
@@ -196,6 +203,23 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
     )
     .map_err(failed)?;
     cx.global_mut::<Features>().0.dispatch(command)
+}
+
+/// `command` with the entry a `clipboard.copy` names in `entries` given by its lasting name,
+/// so the guard and the handler, each with its own look at the history, mean the same entry.
+fn copy_by_id(
+    command: Command,
+    entries: &[toolcrab_clipboard::service::Entry],
+) -> Result<Command, CommandError> {
+    let mut command = command;
+    if command.name == toolcrab_clipboard::COPY
+        && let Some(wanted) = command.args["entry"].as_str()
+    {
+        let name = toolcrab_clipboard::lasting_name(entries, wanted)
+            .map_err(|error| failed(format!("{error:#}")))?;
+        command.args["entry"] = json!(name);
+    }
+    Ok(command)
 }
 
 /// Whether `caller` may put an entry on the pasteboard: an agent puts a likely password there
@@ -996,6 +1020,7 @@ pub(crate) mod tests {
         };
         let privacy = [
             "features.clipboard",
+            "features.island",
             "general.hide_from_capture",
             "clipboard.passwords",
             "clipboard.password_signal",
@@ -1012,6 +1037,35 @@ pub(crate) mod tests {
             of(Protection::AgentSwitch),
             switches.map(String::from).into()
         );
+    }
+
+    #[test]
+    fn an_agent_cannot_turn_off_the_island_that_shows_its_changes() {
+        let island = named("features.island");
+        let error = setting::check_write(&island, Caller::Mcp, false).unwrap_err();
+        assert!(error.starts_with("Refused:"), "{error}");
+        assert_eq!(setting::check_write(&island, Caller::Mcp, true), Ok(()));
+        assert_eq!(setting::check_write(&island, Caller::Cli, false), Ok(()));
+        for open in [
+            "features.timer",
+            "island.notify_copy",
+            "island.show_activities",
+        ] {
+            assert_eq!(
+                setting::check_write(&named(open), Caller::Mcp, false),
+                Ok(()),
+                "{open}: the agent notice shows whatever it says"
+            );
+        }
+        let notice = |island: toolcrab_island::IslandSettings| {
+            island::allows_notice(crate::agent_log::NOTICE, &island)
+        };
+        assert!(notice(toolcrab_island::IslandSettings {
+            notify_copy: false,
+            notify_volume: false,
+            show_activities: false,
+            ..Default::default()
+        }));
     }
 
     #[test]
@@ -1457,6 +1511,73 @@ pub(crate) mod tests {
             entry("kept", Some(SecretMark::Kept)),
             entry("plain", None),
         ]
+    }
+
+    #[test]
+    fn the_copy_guard_and_the_handler_decide_about_the_same_entry() {
+        let copy = toolcrab_clipboard::COPY;
+        let history = history();
+        let (marked, rest) = history.split_first().unwrap();
+        let at_guard = rest.to_vec();
+        let at_handler = history.clone();
+        assert_eq!(at_handler[0].id, marked.id, "a password copied in between");
+        let named = |command: &Command| command.args["entry"].as_str().unwrap().to_string();
+        for (wanted, means) in [("1", "kept"), ("2", "plain"), ("plain", "plain")] {
+            let command = copy_by_id(
+                Command::new(copy, json!({ "entry": wanted, "plain": true })),
+                &at_guard,
+            )
+            .unwrap();
+            assert_eq!(command.args["plain"], json!(true), "other arguments stay");
+            let entry = named(&command);
+            assert_eq!(
+                guard_over(&at_guard, copy, command.args.clone(), Caller::Mcp, ""),
+                Ok(())
+            );
+            assert_eq!(
+                toolcrab_clipboard::lasting_name(&at_handler, &entry).unwrap(),
+                means,
+                "{wanted}: the handler acts on the entry the guard allowed"
+            );
+            assert!(
+                !toolcrab_clipboard::names_likely_password(&at_handler, &entry),
+                "{wanted}: never the new password"
+            );
+        }
+        let password = copy_by_id(Command::new(copy, json!({ "entry": "1" })), &history).unwrap();
+        assert_eq!(named(&password), "marked");
+        assert!(
+            guard_over(&rest[..1], copy, password.args.clone(), Caller::Mcp, "").is_ok(),
+            "gone from the history: the handler then finds no entry"
+        );
+        assert!(guard_over(&at_handler, copy, password.args, Caller::Mcp, "").is_err());
+        for missing in ["0", "4", "nope"] {
+            let error =
+                copy_by_id(Command::new(copy, json!({ "entry": missing })), &history).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Failed, "{missing}");
+            assert!(
+                error.message.contains("entr"),
+                "{missing}: {}",
+                error.message
+            );
+        }
+        let empty = copy_by_id(Command::new(copy, json!({ "entry": "1" })), &[]).unwrap_err();
+        assert!(
+            empty.message.contains("the history has 0 entries"),
+            "an index that names nothing now never names a later copy: {}",
+            empty.message
+        );
+        for other in [
+            Command::new(toolcrab_clipboard::PIN, json!({ "entry": "1" })),
+            Command::new(copy, json!({ "entry": 1 })),
+            Command::new(copy, json!({})),
+        ] {
+            assert_eq!(
+                copy_by_id(other.clone(), &history).unwrap(),
+                other,
+                "{other:?}"
+            );
+        }
     }
 
     #[test]
