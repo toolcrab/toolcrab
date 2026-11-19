@@ -5,6 +5,7 @@
 
 pub mod i18n;
 pub mod sortable;
+pub mod tooltip;
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -147,7 +148,7 @@ pub fn icon_button(
         .ghost()
         .xsmall()
         .size(gpui::px(tokens::ICON_BUTTON))
-        .tooltip(tooltip)
+        .tooltip(crate::tooltip::text(tooltip.into()))
 }
 
 /// How tall a section's content wants to be now.
@@ -409,7 +410,9 @@ pub fn quick_toggle(
         .size(px(tokens::QUICK_TOGGLE_WIDTH))
         .selected(active)
         .tab_stop(true)
-        .tooltip(sortable::with_drag_hint(&tooltip.into()));
+        .tooltip(crate::tooltip::text(sortable::with_drag_hint(
+            &tooltip.into(),
+        )));
     if danger { button.danger() } else { button }
 }
 
@@ -452,7 +455,10 @@ pub fn tab_strip(
                 .size(px(tokens::TAB_BUTTON))
                 .tab_stop(true)
                 .selected(index == active)
-                .tooltip(crate::t!("ui.tabs.tooltip", title = title))
+                .tooltip(crate::tooltip::text(crate::t!(
+                    "ui.tabs.tooltip",
+                    title = title
+                )))
                 .on_click(move |_, window, cx| on_select(index, window, cx));
             sortable.item(section.id, title, None, tab, cx)
         }))

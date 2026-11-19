@@ -373,7 +373,9 @@ impl ProcessesSection {
                     .text_size(px(tokens::TEXT_SMALL))
                     .text_color(theme.muted_foreground)
                     .child("—")
-                    .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(toolcrab_ui::tooltip::text(reason.clone())).build(window, cx)
+                    })
                     .into_any_element()
             }
             (false, None) => icon_button(
@@ -429,7 +431,9 @@ impl ProcessesSection {
                     .child(values)
             }))
             .child(stop)
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(move |window, cx| {
+                Tooltip::new(toolcrab_ui::tooltip::text(tooltip.clone())).build(window, cx)
+            })
             .into_any_element()
     }
 }
@@ -485,7 +489,7 @@ impl Render for ProcessesSection {
                 .xsmall()
                 .ghost()
                 .tab_stop(true)
-                .tooltip(sort_tooltip(next))
+                .tooltip(toolcrab_ui::tooltip::text(sort_tooltip(next)))
                 .on_click(move |_, _, cx| {
                     entity.update(cx, |this, cx| this.choose(View::Processes, next, cx))
                 })

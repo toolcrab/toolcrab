@@ -586,7 +586,9 @@ fn add_button(
         .size(px(size))
         .tab_stop(true)
         .text_color(cx.theme().muted_foreground)
-        .tooltip(toolcrab_ui::t!("widgets.panel.add_tooltip"))
+        .tooltip(toolcrab_ui::tooltip::text(toolcrab_ui::t!(
+            "widgets.panel.add_tooltip"
+        )))
         .dropdown_menu(move |menu, _, _| {
             addable.iter().fold(menu, |menu, widget| {
                 let widget = *widget;
@@ -722,7 +724,7 @@ impl PanelView {
         .xsmall()
         .size(px(tokens::WIDGET_CONTROL))
         .tab_stop(true)
-        .tooltip(remove_tooltip(widget))
+        .tooltip(toolcrab_ui::tooltip::text(remove_tooltip(widget)))
         .on_click(move |_, _, cx| remove(place, widget, cx));
         let wide_button = Button::new(SharedString::from(format!("widget-wide-{}", widget.name())))
             .icon(if full {
@@ -735,7 +737,7 @@ impl PanelView {
             .size(px(tokens::WIDGET_CONTROL))
             .tab_stop(true)
             .disabled(!toggles)
-            .tooltip(width_tooltip(full, toggles))
+            .tooltip(toolcrab_ui::tooltip::text(width_tooltip(full, toggles)))
             .on_click(move |_, _, cx| set_wide(place, widget, !full, cx));
         let controls = v_flex()
             .flex_none()

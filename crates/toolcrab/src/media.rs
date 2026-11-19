@@ -416,7 +416,7 @@ impl Render for MediaButtons {
                 };
                 let view = view.clone();
                 toolcrab_ui::quick_toggle(id, icon, false, false, "")
-                    .tooltip(tooltip(&action, allowed))
+                    .tooltip(toolcrab_ui::tooltip::text(tooltip(&action, allowed)))
                     .on_click(move |_, _, cx| {
                         if allowed {
                             if crate::dispatch(Command::new(command, json!({})), cx)

@@ -239,7 +239,7 @@ pub fn button(
         .when_some(width, |button, width| button.w(px(width)))
         .text_color(color)
         .tab_stop(true)
-        .tooltip(tooltip(count))
+        .tooltip(toolcrab_ui::tooltip::text(tooltip(count)))
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             items.iter().fold(menu, |menu, item| {
                 let target = item.target;

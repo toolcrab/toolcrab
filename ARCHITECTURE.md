@@ -544,6 +544,14 @@ section's defaults with a one-line message on stderr.
   macOS adds itself (the Dock's menu, Services, dictation, Enter Full Screen) and the usage
   descriptions follow the macOS language list among the app's lproj folders, not this
   setting; Toolcrab does not override `AppleLanguages`.
+- **Tooltips.** Every tooltip text goes through `toolcrab_ui::tooltip::text`, which breaks a
+  long one into lines of at most 300 pt (the popover is 332 pt wide; the tooltip has a 12 pt
+  margin) at spaces and between Chinese / Japanese characters, from estimated glyph widths:
+  gpui-component's tooltip has no width limit and its `Button::tooltip` takes only a string.
+  A short trailing key hint such as `(⌘P)` stays with the word before it. After every theme
+  change `tooltip::apply_theme` sets the toolkit's tooltip surface (`tokens.popover`, which
+  menus do not use) to the window background lifted by 0.18 lightness in a dark theme and
+  shaded by 0.035 in a light one; the tooltip keeps the theme's border, shadow and text colour.
 - **Formats.** Each kind shown in the UI has one function in `toolcrab_ui::i18n`: `bytes`,
   `percent` / `percent_fine`, `ratio`, `clock`, `minutes`, `ago` (relative), `age`
   (compact), `count`, `pixels`; each fills a `format.*` key, so units and number formatting

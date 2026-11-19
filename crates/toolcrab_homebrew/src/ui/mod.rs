@@ -249,7 +249,9 @@ impl HomebrewSection {
                 .xsmall()
                 .tab_stop(true)
                 .disabled(busy)
-                .tooltip(t!("homebrew.header.update_tooltip"))
+                .tooltip(toolcrab_ui::tooltip::text(t!(
+                    "homebrew.header.update_tooltip"
+                )))
                 .on_click(cx.listener(|this, _, _, cx| this.ask(Action::Update, cx)))
         });
         let checked = (self.wide && !state.checking)
@@ -410,7 +412,9 @@ impl HomebrewSection {
                     .xsmall()
                     .tab_stop(true)
                     .disabled(operation.cancelling)
-                    .tooltip(t!("homebrew.card.cancel_tooltip"))
+                    .tooltip(toolcrab_ui::tooltip::text(t!(
+                        "homebrew.card.cancel_tooltip"
+                    )))
                     .on_click(cx.listener(|this, _, _, cx| this.handle(cx).shared().cancel()))
                     .into_any_element(),
             );
@@ -423,7 +427,10 @@ impl HomebrewSection {
                     .icon(IconName::SquareTerminal)
                     .xsmall()
                     .tab_stop(true)
-                    .tooltip(t!("homebrew.card.terminal_tooltip", command = command))
+                    .tooltip(toolcrab_ui::tooltip::text(t!(
+                        "homebrew.card.terminal_tooltip",
+                        command = command
+                    )))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
                         if let Err(error) =
@@ -600,7 +607,9 @@ impl HomebrewSection {
                     .child(version_text(package)),
             )
             .child(action)
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(move |window, cx| {
+                Tooltip::new(toolcrab_ui::tooltip::text(tooltip.clone())).build(window, cx)
+            })
             .into_any_element()
     }
 
@@ -634,7 +643,9 @@ impl HomebrewSection {
                     .ghost()
                     .selected(self.dependencies)
                     .tab_stop(true)
-                    .tooltip(t!("homebrew.filter.dependencies_tooltip"))
+                    .tooltip(toolcrab_ui::tooltip::text(t!(
+                        "homebrew.filter.dependencies_tooltip"
+                    )))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.dependencies = !this.dependencies;
                         cx.notify();
@@ -681,7 +692,9 @@ impl Render for HomebrewSection {
                 .id("homebrew-check-error")
                 .flex_none()
                 .child(self.text(tooltip.clone(), theme.danger))
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .tooltip(move |window, cx| {
+                    Tooltip::new(toolcrab_ui::tooltip::text(tooltip.clone())).build(window, cx)
+                })
         });
         let busy = state.busy();
         let packages: Vec<&Package> = if self.wide {

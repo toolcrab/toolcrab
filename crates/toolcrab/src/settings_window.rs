@@ -380,7 +380,9 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
                 capped(Button::new("allow-accessibility"), options.layout())
                     .label(t!("settings.clipboard.allow_accessibility"))
                     .small()
-                    .tooltip(t!("settings.clipboard.allow_accessibility_tooltip"))
+                    .tooltip(toolcrab_ui::tooltip::text(t!(
+                        "settings.clipboard.allow_accessibility_tooltip"
+                    )))
                     .on_click(|_, _, _| {
                         toolcrab_platform::request_accessibility();
                     }),
@@ -648,7 +650,9 @@ fn audio_page() -> SettingPage {
             .label(reset_label(saved))
             .small()
             .disabled(!running || saved == 0)
-            .tooltip(t!("settings.audio.reset_volumes_tooltip"))
+            .tooltip(toolcrab_ui::tooltip::text(t!(
+                "settings.audio.reset_volumes_tooltip"
+            )))
             .on_click(|_, window, cx| {
                 let handle = cx.global::<AudioUi>().0.read(cx).handle().clone();
                 if let Err(error) = handle.reset(None) {
@@ -1019,7 +1023,7 @@ fn copy_block(id: &'static str, text: SharedString, cx: &App) -> impl IntoElemen
             div().flex_none().child(
                 Clipboard::new(id)
                     .value(text)
-                    .tooltip(t!("settings.agents.copy")),
+                    .tooltip(toolcrab_ui::tooltip::text(t!("settings.agents.copy"))),
             ),
         )
 }

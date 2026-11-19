@@ -275,7 +275,7 @@ impl Render for ColorSection {
                     .primary()
                     .small()
                     .tab_stop(true)
-                    .tooltip(t!("color.section.pick_tooltip"))
+                    .tooltip(toolcrab_ui::tooltip::text(t!("color.section.pick_tooltip")))
                     .on_click(move |_, window, cx| {
                         close(window, cx);
                         pick_after_closing(dispatch.clone(), cx);
@@ -318,7 +318,8 @@ impl Render for ColorSection {
                     .cursor_pointer()
                     .hover(|style| style.bg(gpui::black().opacity(0.06)))
                     .tooltip(|window, cx| {
-                        Tooltip::new(t!("color.format.copy_tooltip")).build(window, cx)
+                        Tooltip::new(toolcrab_ui::tooltip::text(t!("color.format.copy_tooltip")))
+                            .build(window, cx)
                     })
                     .on_click(move |_, _, cx| {
                         row_entity.update(cx, |this, cx| this.copy(format, cx));
@@ -435,8 +436,11 @@ impl Render for ColorSection {
                         .relative()
                         .cursor_pointer()
                         .tooltip(move |window, cx| {
-                            Tooltip::new(t!("color.history.swatch_tooltip", color = hex))
-                                .build(window, cx)
+                            Tooltip::new(toolcrab_ui::tooltip::text(t!(
+                                "color.history.swatch_tooltip",
+                                color = hex
+                            )))
+                            .build(window, cx)
                         })
                         .on_click(move |event, window, cx| {
                             if event.modifiers().alt {

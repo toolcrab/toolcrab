@@ -1021,7 +1021,9 @@ fn balance_row(
                 .xsmall()
                 .flex_none()
                 .disabled(balance == 0)
-                .tooltip(t!("audio.balance.reset_tooltip"))
+                .tooltip(toolcrab_ui::tooltip::text(t!(
+                    "audio.balance.reset_tooltip"
+                )))
                 .on_click(move |_, _, cx| on_reset(cx)),
         )
 }
@@ -1065,7 +1067,7 @@ fn output_picker(
         .ghost()
         .small()
         .tab_stop(true)
-        .tooltip(tooltip)
+        .tooltip(toolcrab_ui::tooltip::text(tooltip))
         .when(with_name, |this| this.label(name));
     button.dropdown_menu(move |menu, _, _| {
         let handle = handle.clone();
@@ -1153,7 +1155,7 @@ impl Render for OutputWidget {
                 .ghost()
                 .small()
                 .tab_stop(true)
-                .tooltip(tooltip)
+                .tooltip(toolcrab_ui::tooltip::text(tooltip))
                 .on_click(move |_, window, cx| {
                     show_section("audio", window, cx);
                 }),
@@ -1311,7 +1313,9 @@ fn render_notice(cx: &App) -> impl IntoElement + use<> {
                 .icon(Lucide::ExternalLink)
                 .label(t!("audio.permission.open"))
                 .xsmall()
-                .tooltip(t!("audio.permission.open_tooltip"))
+                .tooltip(toolcrab_ui::tooltip::text(t!(
+                    "audio.permission.open_tooltip"
+                )))
                 .on_click(|_, _, _| {
                     let url = toolcrab_platform::AUDIO_CAPTURE_SETTINGS_URL;
                     if let Err(error) = toolcrab_platform::open_url(url) {
@@ -1375,7 +1379,9 @@ impl MixerSection {
                 |this, bars| this.child(level_indicator(bars, theme.success)),
             )
             .when_some(reason.clone(), |this, reason| {
-                this.tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                this.tooltip(move |window, cx| {
+                    Tooltip::new(toolcrab_ui::tooltip::text(reason.clone())).build(window, cx)
+                })
             });
 
         let slider_tip = match reason.clone().filter(|_| !controllable) {
@@ -1403,7 +1409,9 @@ impl MixerSection {
                         .when(boosted, |this| this.bg(theme.warning)),
                 )
             })
-            .tooltip(move |window, cx| Tooltip::new(slider_tip.clone()).build(window, cx));
+            .tooltip(move |window, cx| {
+                Tooltip::new(toolcrab_ui::tooltip::text(slider_tip.clone())).build(window, cx)
+            });
 
         let percent = div()
             .w(px(PERCENT_WIDTH))

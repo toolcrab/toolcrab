@@ -405,7 +405,10 @@ impl Render for TimerSection {
                     .label(toolcrab_ui::i18n::minutes(minutes))
                     .small()
                     .tab_stop(true)
-                    .tooltip(tn!("timer.section.preset_tooltip", minutes))
+                    .tooltip(toolcrab_ui::tooltip::text(tn!(
+                        "timer.section.preset_tooltip",
+                        minutes
+                    )))
                     .on_click(move |_, _, cx| {
                         entity.update(cx, |this, cx| {
                             this.start(Duration::from_secs(minutes * 60), None, cx)
@@ -564,7 +567,7 @@ impl Render for QuickTimer {
                 .small()
                 .tab_stop(true)
                 .text_color(cx.theme().muted_foreground)
-                .tooltip(t!("timer.widget.none_tooltip"))
+                .tooltip(toolcrab_ui::tooltip::text(t!("timer.widget.none_tooltip")))
                 .on_click(move |_, window, cx| {
                     show_section(crate::ID, window, cx);
                 })
@@ -582,7 +585,9 @@ impl Render for QuickTimer {
             .ghost()
             .small()
             .tab_stop(true)
-            .tooltip(toolcrab_ui::sortable::with_drag_hint(&tooltip))
+            .tooltip(toolcrab_ui::tooltip::text(
+                toolcrab_ui::sortable::with_drag_hint(&tooltip),
+            ))
             .when(!text.is_empty(), |this| this.label(text))
             .on_click(move |_, window, cx| {
                 if opens_tab && show_section(crate::ID, window, cx) {

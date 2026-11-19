@@ -529,7 +529,7 @@ fn likely_buttons(
             .primary()
             .xsmall()
             .size(px(tokens::ICON_BUTTON))
-            .tooltip(t!("clipboard.password.delete"))
+            .tooltip(toolcrab_ui::tooltip::text(t!("clipboard.password.delete")))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 dispatch(command(crate::DELETE, &delete_id), cx);
@@ -607,7 +607,9 @@ fn app_badge(
                 this.child(div().max_w(px(96.0)).truncate().child(look.name))
             })
             .when(!show_name, |this| {
-                this.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                this.tooltip(move |window, cx| {
+                    Tooltip::new(toolcrab_ui::tooltip::text(name.clone())).build(window, cx)
+                })
             })
             .into_any_element(),
     )
@@ -630,7 +632,9 @@ fn clear_button(dispatch: Dispatch, enabled: bool) -> Button {
         .label(t!("clipboard.section.clear"))
         .ghost()
         .xsmall()
-        .tooltip(t!("clipboard.section.clear_tooltip"))
+        .tooltip(toolcrab_ui::tooltip::text(t!(
+            "clipboard.section.clear_tooltip"
+        )))
         .disabled(!enabled)
         .on_click(move |_, _, cx| {
             dispatch(Command::new(crate::CLEAR, json!({})), cx);
@@ -1331,7 +1335,9 @@ impl ClipboardSection {
                     cx.notify();
                 }
             }))
-            .tooltip(move |window, cx| Tooltip::new(row_tooltip(paste)).build(window, cx))
+            .tooltip(move |window, cx| {
+                Tooltip::new(toolcrab_ui::tooltip::text(row_tooltip(paste))).build(window, cx)
+            })
             .on_click(move |event, window, cx| {
                 let choice = Choice::new(&id, event.modifiers().shift);
                 choose(&model, &copy, &close, choice, window, cx);

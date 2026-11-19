@@ -800,7 +800,9 @@ impl Render for Popover {
                                 .small()
                                 .w_full()
                                 .h(px(tokens::FOOTER_BUTTON_HEIGHT))
-                                .tooltip(toolcrab_ui::t!("popover.footer.settings_tooltip"))
+                                .tooltip(toolcrab_ui::tooltip::text(toolcrab_ui::t!(
+                                    "popover.footer.settings_tooltip"
+                                )))
                                 .on_click(move |_, window, cx| {
                                     main_window::show_settings(settings_page, cx);
                                     // Do not rely on deactivation alone: a non-key popover would stay open.
@@ -817,7 +819,9 @@ impl Render for Popover {
                                 .small()
                                 .w_full()
                                 .h(px(tokens::FOOTER_BUTTON_HEIGHT))
-                                .tooltip(toolcrab_ui::t!("popover.footer.quit_tooltip"))
+                                .tooltip(toolcrab_ui::tooltip::text(toolcrab_ui::t!(
+                                    "popover.footer.quit_tooltip"
+                                )))
                                 .on_click(|_, _, cx| cx.quit()),
                         ),
                     )

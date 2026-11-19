@@ -1,0 +1,299 @@
+//! The one tooltip shape: every tooltip text goes through [`text`], which breaks a long text
+//! into lines no wider than [`MAX_WIDTH`] and leaves a short one as it is. gpui-component's
+//! tooltip draws its string without a width limit, and its components (`Button::tooltip`)
+//! take only a string, so the lines are made here, from an estimate of the system font's
+//! glyph widths; GPUI then draws each `\n` as a line break. [`apply_theme`] gives tooltips a
+//! surface of their own, so they stand out from the window under them.
+
+use gpui::{App, Hsla, SharedString};
+
+/// The widest a tooltip gets, in points, padding and border included.
+pub const MAX_WIDTH: f32 = 300.0;
+/// The tooltip's `text_sm` at gpui-component's default rem.
+const FONT_SIZE: f32 = 14.0;
+/// `px_2` on both sides and the 1 pt border.
+const CHROME: f32 = 2.0 * 8.0 + 2.0;
+/// Joins a key hint to the word before it while lines are made; a space in the result.
+const GLUE: char = '\u{e000}';
+const _: () = assert!(
+    MAX_WIDTH + 2.0 * 12.0 <= crate::tokens::PANEL_WIDTH,
+    "a tooltip fits the popover with its margin"
+);
+
+/// A key hint in parentheses (`(⌘P)`) up to this many characters stays with the word before.
+const HINT_CHARS: usize = 8;
+
+/// How far the tooltip surface moves from the window background in lightness: lighter in a
+/// dark theme, a shade darker in a light one (like macOS, where a light tooltip is a little
+/// grey and a dark one clearly lighter than the window).
+const DARK_LIFT: f32 = 0.18;
+const LIGHT_SHADE: f32 = 0.035;
+
+/// The tooltip surface for a theme whose window background is `background`.
+pub fn surface(background: Hsla, dark: bool) -> Hsla {
+    let l = if dark {
+        (background.l + DARK_LIFT).min(1.0)
+    } else {
+        (background.l - LIGHT_SHADE).max(0.0)
+    };
+    Hsla { l, ..background }
+}
+
+/// Sets gpui-component's tooltip surface (`tokens.popover`, which only tooltips,
+/// notifications and the code-search panel paint; menus use `popover`) from the theme's
+/// background. Call after every theme change; the tooltip keeps the theme's border, shadow and
+/// `popover_foreground` text.
+pub fn apply_theme(cx: &mut App) {
+    let theme = gpui_component::Theme::global_mut(cx);
+    theme.tokens.popover = surface(theme.background, theme.is_dark()).into();
+}
+
+/// `tooltip` broken into lines that fit [`MAX_WIDTH`]: at spaces, and between Chinese or
+/// Japanese characters. A short trailing key hint such as `(⌘P)` is never split from the
+/// word before it; existing line breaks stay.
+pub fn text(tooltip: impl AsRef<str>) -> SharedString {
+    let limit = (MAX_WIDTH - CHROME) / FONT_SIZE;
+    tooltip
+        .as_ref()
+        .split('\n')
+        .flat_map(|paragraph| lines(paragraph, limit))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace(GLUE, " ")
+        .into()
+}
+
+/// `paragraph` broken greedily into lines of at most `limit` em.
+fn lines(paragraph: &str, limit: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut width = 0.0;
+    for (atom, spaced) in atoms(paragraph) {
+        let gap = if spaced && !line.is_empty() {
+            em(' ')
+        } else {
+            0.0
+        };
+        let atom_width: f32 = atom.chars().map(em).sum();
+        if !line.is_empty() && width + gap + atom_width > limit {
+            lines.push(std::mem::take(&mut line));
+            width = 0.0;
+        } else if gap > 0.0 {
+            line.push(' ');
+            width += gap;
+        }
+        line.push_str(&atom);
+        width += atom_width;
+    }
+    lines.push(line);
+    lines
+}
+
+/// The pieces a line may break between, each with whether a space comes before it. Words are
+/// split at spaces; a short `(…)` word joins the word before it; Chinese and Japanese text
+/// breaks between characters, except before closing and after opening punctuation.
+fn atoms(paragraph: &str) -> Vec<(String, bool)> {
+    let mut words: Vec<String> = Vec::new();
+    for word in paragraph.split(' ').filter(|word| !word.is_empty()) {
+        let hint =
+            word.starts_with('(') && word.ends_with(')') && word.chars().count() <= HINT_CHARS;
+        match words.last_mut() {
+            Some(last) if hint => {
+                last.push(GLUE);
+                last.push_str(word);
+            }
+            _ => words.push(word.to_string()),
+        }
+    }
+    let mut atoms = Vec::new();
+    for word in words {
+        let mut piece = String::new();
+        let mut previous: Option<char> = None;
+        for c in word.chars() {
+            if let Some(before) = previous
+                && (wide(before) || wide(c))
+                && !NO_LINE_START.contains(c)
+                && !NO_LINE_END.contains(before)
+                && c != GLUE
+                && before != GLUE
+            {
+                let first = atoms
+                    .last()
+                    .is_none_or(|(_, _, ends): &(String, bool, bool)| *ends);
+                atoms.push((std::mem::take(&mut piece), first, false));
+            }
+            piece.push(c);
+            previous = Some(c);
+        }
+        let first = atoms.last().is_none_or(|(_, _, ends)| *ends);
+        atoms.push((piece, first, true));
+    }
+    atoms
+        .into_iter()
+        .map(|(piece, spaced, _)| (piece, spaced))
+        .collect()
+}
+
+const NO_LINE_START: &str =
+    "、。，．・：；！？）」』〕】ーぁぃぅぇぉっゃゅょァィゥェォッャュョ…%,.:;!?)（(";
+const NO_LINE_END: &str = "（「『〔【(";
+
+/// Whether `c` is a Chinese or Japanese character (or full-width punctuation), one em wide.
+fn wide(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6)
+}
+
+/// The estimated advance of `c` in em: wide characters 1, capitals, digits and key symbols
+/// 0.68, narrow letters and punctuation 0.3, everything else (Latin, Cyrillic, Greek lower
+/// case) 0.56. Slightly wide on purpose, so a line never runs past the limit.
+fn em(c: char) -> f32 {
+    if wide(c) {
+        1.0
+    } else if c == GLUE || " .,;:'!|ijlftr()[]\u{a0}".contains(c) {
+        0.3
+    } else if c.is_uppercase() || c.is_ascii_digit() || "⌘⌥⌃⇧↩⌫⇥←→↑↓".contains(c)
+    {
+        0.68
+    } else {
+        0.56
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn widest_line(text: &str) -> f32 {
+        text.split('\n')
+            .map(|line| line.chars().map(em).sum::<f32>())
+            .fold(0.0, f32::max)
+    }
+
+    fn limit() -> f32 {
+        (MAX_WIDTH - CHROME) / FONT_SIZE
+    }
+
+    #[test]
+    fn a_short_tooltip_stays_one_line_and_unchanged() {
+        for short in [
+            "",
+            "Pause",
+            "Pin (⌘P)",
+            "Click to copy (↩)",
+            "Open in default app",
+        ] {
+            assert_eq!(text(short), short, "{short:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_tooltip_breaks_at_spaces_into_lines_that_fit() {
+        let long = "Bundle ids starting with these are left alone, with the reason, and the \
+                    mixer never changes their volume or balance.";
+        let wrapped = text(long);
+        assert!(wrapped.contains('\n'), "{wrapped}");
+        assert!(widest_line(&wrapped) <= limit(), "{wrapped}");
+        assert_eq!(wrapped.replace('\n', " "), long, "no word lost or cut");
+        let mut lines = wrapped.lines();
+        let first = lines.next().unwrap();
+        let next_word = lines.next().unwrap().split(' ').next().unwrap();
+        let joined: f32 = format!("{first} {next_word}").chars().map(em).sum();
+        assert!(joined > limit(), "each line is filled before it breaks");
+    }
+
+    #[test]
+    fn a_key_hint_stays_with_the_word_before_it() {
+        let long = "Paste without formatting into the app that was active before, then close \
+                    the panel (⇧↩)";
+        let wrapped = text(long);
+        assert!(
+            wrapped.lines().last().unwrap().ends_with("panel (⇧↩)"),
+            "{wrapped:?}"
+        );
+        assert!(!wrapped.contains("\n("), "a hint never starts a line");
+        let words = "a ".repeat(60) + "(Halbe Breite)";
+        assert!(
+            text(&words).contains(" (Halbe") || text(&words).contains("\n(Halbe"),
+            "a longer group in parentheses is ordinary words"
+        );
+        assert_eq!(text("(⌘P)"), "(⌘P)", "a hint alone");
+    }
+
+    #[test]
+    fn japanese_breaks_between_characters_but_not_before_closing_punctuation() {
+        let long = "クリップボードの履歴に保存されたすべての項目を削除します。ピン留めした項目は残ります。";
+        let wrapped = text(long);
+        assert!(wrapped.contains('\n'), "{wrapped}");
+        assert!(widest_line(&wrapped) <= limit(), "{wrapped}");
+        assert_eq!(wrapped.replace('\n', ""), long, "nothing added or lost");
+        for line in wrapped.lines().skip(1) {
+            let first = line.chars().next().unwrap();
+            assert!(!NO_LINE_START.contains(first), "{line} starts with {first}");
+        }
+        assert_eq!(text("ピン留め（⌘P）"), "ピン留め（⌘P）", "short stays");
+        let hinted = "クリップボードの履歴に保存されたすべての項目をピン留めを解除（⌘P）";
+        let wrapped = text(hinted);
+        assert!(
+            wrapped.contains('\n') && !wrapped.contains("\n（"),
+            "{wrapped}"
+        );
+        assert!(wrapped.ends_with("（⌘P）"));
+    }
+
+    #[test]
+    fn existing_breaks_stay_and_a_word_wider_than_a_line_gets_its_own_line() {
+        assert_eq!(text("one\ntwo"), "one\ntwo");
+        let path = "/".to_string() + &"verylongfoldername".repeat(4);
+        assert_eq!(text(format!("Open {path}")), format!("Open\n{path}"));
+        assert_eq!(text("a  b"), "a b", "double spaces collapse");
+    }
+
+    #[test]
+    fn every_translated_tooltip_fits_and_keeps_its_key_hint_on_the_last_line() {
+        for language in crate::i18n::LANGUAGES {
+            for (key, value) in crate::i18n::messages(language.code) {
+                let wrapped = text(&value);
+                let squeezed = |text: &str| -> String {
+                    text.chars().filter(|c| !c.is_whitespace()).collect()
+                };
+                assert_eq!(
+                    squeezed(&wrapped),
+                    squeezed(&value),
+                    "{}: {key}",
+                    language.code
+                );
+                for line in wrapped.lines() {
+                    let single_word = !line.contains(' ') && !line.chars().any(wide);
+                    assert!(
+                        single_word || line.chars().map(em).sum::<f32>() <= limit(),
+                        "{}: {key}: {line}",
+                        language.code
+                    );
+                }
+                let hint = value
+                    .rsplit_once(' ')
+                    .map(|(_, last)| last)
+                    .filter(|last| last.starts_with('(') && last.ends_with(')'))
+                    .filter(|last| last.chars().count() <= HINT_CHARS);
+                if let Some(hint) = hint {
+                    let last = wrapped.lines().last().unwrap();
+                    assert!(
+                        last.ends_with(hint) && last != hint,
+                        "{}: {key}: {wrapped:?}",
+                        language.code
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_widths_rank_wide_capital_lower_and_narrow_characters() {
+        assert!(em('の') > em('W') && em('W') > em('a') && em('a') > em('i'));
+        assert_eq!(em('⌘'), em('A'));
+        assert!(wide('漢') && wide('カ') && wide('。') && !wide('a') && !wide('ж'));
+    }
+}
