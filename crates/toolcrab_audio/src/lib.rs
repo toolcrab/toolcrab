@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
+use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
 
 use service::{
@@ -58,6 +59,46 @@ impl AudioSettings {
     pub fn sort_mode(&self) -> SortMode {
         SortMode::from_config(&self.sort)
     }
+}
+
+/// The `[audio]` settings for the settings registry, plus the saved volumes, which live in
+/// `audio/volumes.json` and change only with their commands.
+pub fn settings() -> Vec<SettingSpec> {
+    vec![
+        SettingSpec::new(
+            "audio",
+            "sort",
+            "Playing apps first",
+            Kind::Enum(
+                [SortMode::Fixed, SortMode::ActiveFirst]
+                    .map(SortMode::as_config)
+                    .to_vec(),
+            ),
+            json!(SortMode::default().as_config()),
+            "Mixer order: fixed (kept while it is open) or active_first (playing apps move up).",
+        )
+        .page("Audio"),
+        SettingSpec::new(
+            "audio",
+            "order",
+            "Row order",
+            Kind::List { members: None },
+            json!([]),
+            "The mixer rows by bundle id in your order; empty: the automatic order.",
+        )
+        .page("Audio"),
+        SettingSpec::new(
+            "audio",
+            "volumes",
+            "Saved volumes",
+            Kind::Table { command: SET },
+            // Not in config.toml, so there is no value to show here.
+            Value::Null,
+            "Remembered app volumes and balances (in audio/volumes.json); see audio.list, \
+             change them with audio.set, audio.balance and audio.reset.",
+        )
+        .page("Audio"),
+    ]
 }
 
 pub const LIST: &str = "audio.list";

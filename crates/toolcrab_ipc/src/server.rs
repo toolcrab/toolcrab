@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde_json::Value;
-use toolcrab_core::{Command, CommandError};
+use toolcrab_core::{Caller, Command, CommandError};
 
 use crate::lines::{Line, read_line, skip_rest_of_line};
 use crate::protocol::{MAX_REQUEST_BYTES, Response, answer, codes};
@@ -22,7 +22,7 @@ use crate::protocol::{MAX_REQUEST_BYTES, Response, answer, codes};
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runs one command. Called on a connection thread, so it must be thread-safe.
-pub type Handler = Arc<dyn Fn(Command) -> Result<Value, CommandError> + Send + Sync>;
+pub type Handler = Arc<dyn Fn(Command, Caller) -> Result<Value, CommandError> + Send + Sync>;
 
 /// Another instance answers on the socket.
 #[derive(Debug)]
@@ -144,7 +144,7 @@ mod tests {
     use toolcrab_core::ErrorCode;
 
     fn echo_handler() -> Handler {
-        Arc::new(|command: Command| {
+        Arc::new(|command: Command, _: Caller| {
             match command.name.as_str() {
                 "fail" => return Err(CommandError::new(ErrorCode::Failed, "it failed")),
                 "panic" => panic!("handler panicked on purpose"),

@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use serde_json::Value;
+use serde_json::{Value, json};
+use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::Pasteboard;
 
@@ -112,6 +113,72 @@ impl ClipboardSettings {
             signal: self.password_signal,
         }
     }
+}
+
+/// The `[clipboard]` settings for the settings registry. The earlier dev build's keys
+/// (`detect_passwords`, `password_auto_delete`) are only read, so they are not offered.
+pub fn settings() -> Vec<SettingSpec> {
+    let defaults = ClipboardSettings::default();
+    let spec = |key, label, kind, default, description| {
+        SettingSpec::new("clipboard", key, label, kind, default, description).page("Clipboard")
+    };
+    vec![
+        spec(
+            "hotkey",
+            "Global hotkey",
+            Kind::Text {
+                check: Some(check_hotkey),
+            },
+            json!(defaults.hotkey),
+            "Opens the clipboard from any app, such as \"ctrl+opt+cmd+v\"; empty for none.",
+        )
+        .restart("after Toolcrab restarts"),
+        spec(
+            "paste_on_select",
+            "Paste into the active app after choosing an entry",
+            Kind::Bool,
+            json!(defaults.paste_on_select),
+            "Choosing an entry also pastes it (needs Accessibility; without it, it only copies).",
+        ),
+        spec(
+            "passwords",
+            "When a password is copied",
+            Kind::Enum(PasswordMode::ALL.map(PasswordMode::as_config).to_vec()),
+            json!(defaults.password_mode().as_config()),
+            "What happens to a copy that looks like a password: skip (not saved), expire (deleted \
+             after 5 minutes), mark (saved, masked) or off (no detection).",
+        )
+        .privacy(),
+        spec(
+            "password_signal",
+            "Show a signal when a password is detected",
+            Kind::Bool,
+            json!(defaults.password_signal),
+            "A notice on the closed island and the attention indicator for likely passwords.",
+        )
+        .privacy(),
+        spec(
+            "privacy",
+            "Privacy mode",
+            Kind::Bool,
+            json!(defaults.privacy),
+            "Every history view hides the entries' content until you point at one.",
+        )
+        .privacy(),
+        spec(
+            "apps",
+            "App rules",
+            Kind::Table { command: APP_RULE },
+            json!({}),
+            "Per-app rules for text copies, by bundle id: never (save nothing) or passwords \
+             (never save what looks like a password).",
+        )
+        .privacy(),
+    ]
+}
+
+fn check_hotkey(text: &str) -> Result<(), String> {
+    toolcrab_platform::Hotkey::parse(text).map(|_| ())
 }
 
 /// Writes one app's rule (`None`: removes it) to `[clipboard.apps]`, keeping the others.

@@ -3,13 +3,30 @@
 //! content now and keeps its platform flag in step (`Flag`).
 
 use gpui::{App, Window};
+use serde_json::json;
 use toolcrab_core::Settings;
+use toolcrab_core::setting::{Kind, SettingSpec};
 
 use crate::popover::CLIPBOARD_SECTION;
 use crate::settings;
 
-const SECTION: &str = "general";
-const KEY: &str = "hide_from_capture";
+pub(crate) const SECTION: &str = "general";
+pub(crate) const KEY: &str = "hide_from_capture";
+
+/// `[general] hide_from_capture` for the settings registry; every window applies it when drawn.
+pub fn setting() -> SettingSpec {
+    SettingSpec::new(
+        SECTION,
+        KEY,
+        "Hide from screen capture",
+        Kind::Enum(CaptureMode::ALL.map(CaptureMode::as_config).to_vec()),
+        json!(CaptureMode::default().as_config()),
+        "Keep Toolcrab's windows out of screenshots, recordings and screen sharing: clipboard \
+         (while they show clipboard history), always or never.",
+    )
+    .page("Clipboard")
+    .privacy()
+}
 
 /// When a window is hidden from screen capture.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

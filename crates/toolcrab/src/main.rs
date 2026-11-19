@@ -20,6 +20,7 @@ mod popover;
 mod processes;
 mod quick;
 mod settings;
+mod settings_commands;
 mod settings_window;
 mod tabs;
 mod theme;
@@ -315,9 +316,10 @@ fn dispatch(command: Command, cx: &mut App) -> bool {
     }
 }
 
-/// Turns a feature on or off from the Modules page: saves `[features]`, re-syncs the
-/// registry and redraws. A feature that fails to start is shown in an alert and saved as off.
-fn set_feature_enabled(id: &'static str, enabled: bool, cx: &mut App) {
+/// Turns a feature on or off (the Modules page, `settings.set features.<id>`): saves
+/// `[features]`, re-syncs the registry and redraws. A feature that fails to start is saved as
+/// off, and the error says why.
+fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), String> {
     settings::update(cx, |settings| {
         settings.features.insert(id.to_string(), enabled);
     });
@@ -327,17 +329,27 @@ fn set_feature_enabled(id: &'static str, enabled: bool, cx: &mut App) {
         .global_mut::<Features>()
         .0
         .sync(&|feature| island::feature_enabled(&settings, feature, notch));
-    if let Some(error) = errors.into_iter().next() {
-        settings::update(cx, |settings| {
-            settings.features.insert(id.to_string(), false);
-        });
-        let detail = format!("{error:#}");
+    let result = match errors.into_iter().next() {
+        Some(error) => {
+            settings::update(cx, |settings| {
+                settings.features.insert(id.to_string(), false);
+            });
+            Err(format!("{error:#}"))
+        }
+        None => Ok(()),
+    };
+    island::sync(cx);
+    cx.refresh_windows();
+    result
+}
+
+/// The Modules page's switch: `set_feature_enabled`, with an alert when the feature fails.
+fn toggle_feature(id: &'static str, enabled: bool, cx: &mut App) {
+    if let Err(detail) = set_feature_enabled(id, enabled, cx) {
         // The switch is changed inside the main window's own event handling; the alert
         // needs that window, so it waits until the handling is over.
         cx.defer(move |cx| main_window::show_error("Could not start the feature", &detail, cx));
     }
-    island::sync(cx);
-    cx.refresh_windows();
 }
 
 /// What happened on the tray icon or the hotkey.
@@ -422,20 +434,33 @@ fn start_tray(cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Saves `[clipboard] paste_on_select` (keeping the section's other keys) and tells the popover.
+/// Saves `[clipboard] paste_on_select` (keeping the section's other keys) and applies it.
 fn set_paste_on_select(on: bool, cx: &mut App) {
     settings::update(cx, |settings| {
         settings.set_key("clipboard", "paste_on_select", on)
     });
+    apply_paste_on_select(cx);
+}
+
+/// Tells the popover the saved `[clipboard] paste_on_select`.
+fn apply_paste_on_select(cx: &mut App) {
+    let on = clipboard_settings(cx).paste_on_select;
     let model = cx.global::<ClipboardUi>().0.clone();
     model.update(cx, |model, _| model.set_paste_on_select(on));
 }
 
 /// Saves `[clipboard] privacy` and applies it to every history view.
 fn set_privacy(on: bool, cx: &mut App) {
+    settings::update(cx, |settings| settings.set_key("clipboard", "privacy", on));
+    apply_privacy(cx);
+}
+
+/// Gives every history view the saved `[clipboard] privacy`.
+fn apply_privacy(cx: &mut App) {
+    let on = clipboard_settings(cx).privacy;
     let model = cx.global::<ClipboardUi>().0.clone();
     model.update(cx, |model, cx| model.set_privacy(on, cx));
-    save_privacy(on, cx);
+    cx.refresh_windows();
 }
 
 /// Saves `[clipboard] privacy` after the model has it; redraws the settings page's switch.
@@ -460,6 +485,7 @@ fn set_password_signal(on: bool, cx: &mut App) {
     apply_secret_settings(cx);
 }
 
+/// Gives the clipboard the saved password mode and signal.
 fn apply_secret_settings(cx: &mut App) {
     let secret = clipboard_settings(cx).secret_settings();
     let model = cx.global::<ClipboardUi>().0.clone();
@@ -521,13 +547,25 @@ fn save_mixer_order(order: Vec<String>, cx: &mut App) {
 /// Goes back to the automatic mixer order: clears `[audio] order` and re-sorts at once.
 fn reset_mixer_order(cx: &mut App) {
     save_mixer_order(Vec::new(), cx);
+    apply_mixer_order(cx);
+}
+
+/// Gives the mixer the saved `[audio] order`.
+fn apply_mixer_order(cx: &mut App) {
+    let order = audio_settings(cx).order;
     let model = cx.global::<AudioUi>().0.clone();
-    model.update(cx, |model, cx| model.set_manual_order(Vec::new(), cx));
+    model.update(cx, |model, cx| model.set_manual_order(order, cx));
 }
 
 /// Sets the sort mode from the Audio settings page: saves it and re-sorts an open mixer.
 fn set_sort_mode(mode: SortMode, cx: &mut App) {
     save_sort_mode(mode, cx);
+    apply_sort_mode(cx);
+}
+
+/// Gives the mixer the saved `[audio] sort`.
+fn apply_sort_mode(cx: &mut App) {
+    let mode = audio_settings(cx).sort_mode();
     let model = cx.global::<AudioUi>().0.clone();
     model.update(cx, |model, cx| model.set_sort_mode(mode, cx));
 }

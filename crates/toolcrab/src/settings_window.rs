@@ -218,7 +218,7 @@ fn modules_page(cx: &App) -> SettingPage {
             let id = feature.id;
             let field = SettingField::switch(
                 move |cx| cx.global::<Features>().0.is_running(id),
-                move |enabled, cx| crate::set_feature_enabled(id, enabled, cx),
+                move |enabled, cx| crate::toggle_feature(id, enabled, cx),
             );
             SettingItem::new(feature.name, field).description(feature.description)
         });

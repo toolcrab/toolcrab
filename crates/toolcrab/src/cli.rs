@@ -370,7 +370,7 @@ fn write_out(result: &Value, out: &Path) -> Result<(), String> {
 }
 
 /// Human-readable result: a `text` field as is, lists one line per item (well-known fields
-/// `index`, `type`, `pinned`, `playing`, `name`, `preview`), other objects as `key: value` lines in the app's field order
+/// `index`, `type`, `pinned`, `playing`, `name`, `value`, `preview`), other objects as `key: value` lines in the app's field order
 /// (serde_json keeps insertion order in this build: gpui enables `preserve_order`).
 pub fn render(result: &Value) -> String {
     match result {
@@ -421,6 +421,9 @@ fn summary(item: &Value) -> String {
     }
     if let Some(name) = object.get("name") {
         parts.push(scalar(name));
+    }
+    if let Some(value) = object.get("value") {
+        parts.push(format!("= {}", scalar(value)));
     }
     if let Some(volume) = object.get("volume").and_then(Value::as_u64)
         && volume != 100

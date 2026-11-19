@@ -8,7 +8,8 @@ pub mod ui;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use serde_json::Value;
+use serde_json::{Value, json};
+use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
 
 use service::{Sampler, Shared, SystemSource};
@@ -36,6 +37,45 @@ impl Default for MonitorSettings {
             wide: None,
         }
     }
+}
+
+/// The `[monitor]` settings for the settings registry.
+pub fn settings() -> Vec<SettingSpec> {
+    use service::layout::{CardId, card_order, wide_cards};
+    let names =
+        |cards: Vec<CardId>| -> Vec<&'static str> { cards.into_iter().map(CardId::name).collect() };
+    let cards = || Kind::List {
+        members: Some(names(CardId::ALL.to_vec())),
+    };
+    vec![
+        SettingSpec::new(
+            ID,
+            "models",
+            "Show loaded local models (Ollama, LM Studio)",
+            Kind::Bool,
+            json!(MonitorSettings::default().models),
+            "Ask the model runners on this Mac (127.0.0.1) which models are loaded.",
+        )
+        .page("Monitor"),
+        SettingSpec::new(
+            ID,
+            "cards",
+            "Card order",
+            cards(),
+            json!(names(card_order(None))),
+            "The monitor cards in order; missing ones follow.",
+        )
+        .elsewhere("drag a card in the system monitor"),
+        SettingSpec::new(
+            ID,
+            "wide",
+            "Full-width cards",
+            cards(),
+            json!(names(wide_cards(None))),
+            "The cards shown full width in two columns.",
+        )
+        .elsewhere("the width button on a card in the system monitor"),
+    ]
 }
 
 pub struct MonitorFeature {

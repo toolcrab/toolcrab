@@ -259,7 +259,8 @@ pub fn set_close_delay(ms: i64, cx: &mut App) {
     apply_close_on_leave(cx);
 }
 
-fn apply_close_on_leave(cx: &mut App) {
+/// Gives an open island the saved `close_on_leave` and `close_delay_ms`.
+pub fn apply_close_on_leave(cx: &mut App) {
     let settings = island_settings(cx);
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();
@@ -271,9 +272,15 @@ fn apply_close_on_leave(cx: &mut App) {
 /// `show_activities`). The notice switches apply at the next notice; activities at once.
 pub fn set_closed_island_key(key: &'static str, on: bool, cx: &mut App) {
     settings::update(cx, |settings| settings.set_key(ID, key, on));
-    if key == "show_activities"
-        && let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref())
-    {
+    if key == "show_activities" {
+        apply_show_activities(cx);
+    }
+}
+
+/// Gives an open island the saved `show_activities`.
+pub fn apply_show_activities(cx: &mut App) {
+    let on = island_settings(cx).show_activities;
+    if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();
         island.set_show_activities(on, cx);
     }
@@ -291,7 +298,8 @@ pub fn set_open_delay(ms: i64, cx: &mut App) {
     apply_open_on_hover(cx);
 }
 
-fn apply_open_on_hover(cx: &mut App) {
+/// Gives an open island the saved `open_on_hover` and `open_delay_ms`.
+pub fn apply_open_on_hover(cx: &mut App) {
     let settings = island_settings(cx);
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();
@@ -302,6 +310,11 @@ fn apply_open_on_hover(cx: &mut App) {
 /// Saves `[island] hover_modifier` (a value of `HOVER_MODIFIER_CHOICES`) and applies it.
 pub fn set_hover_modifier(value: &str, cx: &mut App) {
     settings::update(cx, |settings| settings.set_key(ID, "hover_modifier", value));
+    apply_hover_modifier(cx);
+}
+
+/// Gives an open island the saved `hover_modifier`.
+pub fn apply_hover_modifier(cx: &mut App) {
     let key = island_settings(cx).hover_modifier();
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();

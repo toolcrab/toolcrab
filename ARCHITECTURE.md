@@ -69,8 +69,8 @@ SIGTERM to the `brew` child it started.
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point; app wiring, popover, island glue, widget panels, quick strip, main window with its Home (`home.rs`) and settings pages, attention indicator (`attention.rs`), CLI client, MCP server, and the media-controls feature (`media.rs`) |
-| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError`, `Settings`, atomic file writes, the `notice` channel; knows nothing about UI or the OS |
+| `toolcrab` | Entry point; app wiring, popover, island glue, widget panels, quick strip, main window with its Home (`home.rs`) and settings pages, attention indicator (`attention.rs`), the settings commands (`settings_commands.rs`), CLI client, MCP server, and the media-controls feature (`media.rs`) |
+| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting`), atomic file writes, the `notice` channel; knows nothing about UI or the OS |
 | `toolcrab_platform` | Portable access to OS services; the macOS backend in `src/macos/` |
 | `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
 | `toolcrab_ui` | Size tokens, `Section`, `QuickItem`, `ShowSection`, the quick-strip layout, drag to reorder (`sortable`), extra icons |
@@ -130,6 +130,28 @@ section with `section::<T>(id)`; the core does not know its keys. `set_key` chan
 keeps the others, also keys this version does not know. Saving goes through
 `write_atomically`, so a reader never sees a half-written file.
 
+**The settings registry** (`src/setting.rs`). Every user-facing setting is declared once as a
+`SettingSpec`: section and key, `Kind` (bool, integer with a range, enum words, text with an
+optional check, a list of words from a known set, a list of numbers, or a table that only its
+own command changes), the default, a one-line description, its label and place (a Settings
+page, somewhere else in the app, or only the config file), a `Protection` and, when a change
+does not apply at once, when it does. Each feature crate declares its settings next to its
+settings struct (`toolcrab_clipboard::settings()` …); the binary collects them with its own
+(`theme`, one `[features]` switch per feature, `[general]`, the quick strips, the widget
+panels) in `settings_commands::all`, and the core adds the `[agents]` switches. Pure
+functions do the rest: `find` (a `section.key` name, with errors that list what exists),
+`parse_text` (CLI text to the JSON type), `validate` (the one check every writer uses),
+`read`, `write`, `describe` and the agent guard `check_write`. Tests in the binary compare
+the registry with the code mechanically: the keys of every settings struct
+(`testing::field_names`, which reads a derived `Deserialize`'s field list) plus a short list
+of keys read by hand must equal the registry's keys; every default validates and reads like
+the struct default; every enum word round-trips through the module's parser.
+
+**Protection.** `Open` settings may be written by agents; `Privacy` ones (the password mode
+and signal, privacy mode, hiding from capture, the app rules, the clipboard feature switch)
+only while `[agents] privacy_write` is on; `AgentSwitch` ones (`[agents]`,
+`[processes] agent_stop`) never. Reading is always allowed.
+
 **Enabling and disabling.** At start the binary calls `registry.sync` with
 `island::feature_enabled`, which is `[features]` plus one special case: the island defaults to
 on only on a screen with a notch. The Modules page calls `set_feature_enabled`, which saves
@@ -140,7 +162,7 @@ on only on a screen with a notch. The Modules page calls `set_feature_enabled`, 
 The CLI and the MCP server are the same `toolcrab` binary started with arguments; they never
 start GPUI. They talk to the running app over `~/Library/Application Support/toolcrab/toolcrab.sock`
 (mode 0600). The wire format is one JSON object per line:
-`{"version": 1, "command": "clipboard.list", "args": {…}}`, answered with
+`{"version": 1, "command": "clipboard.list", "args": {…}, "caller": "cli"}`, answered with
 `{"version": 1, "ok": true, "result": …}` or `{"version": 1, "ok": false, "error": {"code": …, "message": …}}`.
 
 ```mermaid
@@ -164,8 +186,23 @@ sequenceDiagram
 
 - `toolcrab_ipc::Server` has one accept thread and one short-lived thread per connection.
   Features may only be touched on the main thread, so `crates/toolcrab/src/ipc.rs` sends each
-  command through a channel to a GPUI task, which calls `Registry::dispatch`. If the main thread
-  does not answer within 10 s, the error is `unavailable`.
+  command with its caller through a channel to a GPUI task, which calls
+  `settings_commands::dispatch`: the `settings.*` commands run there, everything else goes to
+  `Registry::dispatch` (and `commands` lists both). If the main thread does not answer within
+  10 s, the error is `unavailable`.
+- **Caller kind.** `caller` is `"cli"` or `"mcp"`; `toolcrab mcp` sends `"mcp"`, and a request
+  without the field counts as the CLI, so older clients keep working with protocol version 1
+  (an older app ignores the field). It is declared by the client: an agent with a shell can
+  run the CLI or edit `config.toml`, so the guard below stops mistakes, not a determined agent.
+- **Settings commands** (`crates/toolcrab/src/settings_commands.rs`). `settings.list
+  [section]`, `settings.get <key>`, `settings.set <key> <value>` and `settings.reset <key>`
+  work on the registry. `set` and `reset` parse and validate the value, pass
+  `check_write` for the caller, store it with `setting::write` inside `settings::update` and
+  then call the same apply function the Settings window calls after storing that key
+  (`live`: `island::apply_open_on_hover`, `timer::apply`, `apply_secret_settings`, …;
+  `[features]` goes through `set_feature_enabled`), and redraw every window. The answer says
+  when a setting needs a restart. A table setting refuses `set` and names its command; an
+  agent's call of that command (`clipboard.app_rule`) passes the same guard.
 - The socket also keeps a second instance out: the app starts the server before any feature,
   and exits if another instance answers on the socket.
 - The CLI (`cli.rs`) first asks for `commands`, then builds the `Command` from argv using the
@@ -177,10 +214,12 @@ sequenceDiagram
   its command with `_` for `.`, and runs every call through the same socket.
   `processes.stop` is offered only with `[processes] agent_stop = true`. Homebrew offers
   only its two read commands; upgrades have no command and run from the section's buttons.
+  The four settings commands are tools too.
 
 The UI uses the same path without the socket: views get `crate::dispatch` as a callback, which
-calls `Registry::dispatch` directly. Some fast paths (a volume slider, a mute button) call the
-feature's handle, using the same method the matching command uses.
+calls `Registry::dispatch` directly (the agent guard is for socket callers only). Some fast
+paths (a volume slider, a mute button) call the feature's handle, using the same method the
+matching command uses.
 
 ## 6. UI surfaces
 

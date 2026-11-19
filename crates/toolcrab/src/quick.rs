@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::App;
+use serde_json::json;
 use toolcrab_core::choice::{chosen, toggled};
+use toolcrab_core::setting::{Kind, SettingSpec};
 
 use toolcrab_ui::{QuickItem, QuickShape, ShowSection};
 
@@ -41,12 +43,35 @@ pub enum Place {
 }
 
 impl Place {
-    fn section(self) -> &'static str {
+    pub(crate) fn section(self) -> &'static str {
         match self {
             Place::Popover => "popover",
             Place::Island => "island",
         }
     }
+}
+
+/// The key of the chosen items in the section of a `Place`.
+pub(crate) const KEY: &str = "quick";
+
+/// `[<place>] quick` for the settings registry.
+pub fn setting(place: Place) -> SettingSpec {
+    let (label, page) = match place {
+        Place::Popover => ("Quick strip in the menu-bar panel", "General"),
+        Place::Island => ("Quick strip in the island", "Island"),
+    };
+    SettingSpec::new(
+        place.section(),
+        KEY,
+        label,
+        Kind::List {
+            members: Some(ITEMS.map(|(id, _)| id).to_vec()),
+        },
+        json!(DEFAULT),
+        "The quick-strip buttons, in order (the timer and the media controls also show by \
+         themselves).",
+    )
+    .page(page)
 }
 
 /// The feature an item belongs to.
@@ -67,7 +92,7 @@ fn available(cx: &App) -> Vec<&'static str> {
 /// `[<place>] quick`, `None` when absent (a list that is not a list counts as absent).
 fn configured(place: Place, cx: &App) -> Option<Vec<String>> {
     let section = settings::get(cx).other.get(place.section())?;
-    let list = section.get("quick")?.as_array()?;
+    let list = section.get(KEY)?.as_array()?;
     Some(
         list.iter()
             .filter_map(|id| id.as_str().map(str::to_string))
@@ -180,9 +205,7 @@ pub fn is_chosen(place: Place, id: &str, cx: &App) -> bool {
 /// once; the popover at its next opening, as opening Settings closes it).
 pub fn set_chosen(place: Place, id: &str, on: bool, cx: &mut App) {
     let list = toggled(configured(place, cx).as_deref(), &DEFAULT, id, on);
-    settings::update(cx, |settings| {
-        settings.set_key(place.section(), "quick", list)
-    });
+    settings::update(cx, |settings| settings.set_key(place.section(), KEY, list));
     if place == Place::Island {
         crate::island::reload(cx);
     }
@@ -195,9 +218,7 @@ pub fn set_order(place: Place, shown: &[gpui::SharedString], cx: &mut App) {
         configured(place, cx).unwrap_or_else(|| DEFAULT.iter().map(|id| id.to_string()).collect());
     let list = saved_order(&current, shown);
     if list != current {
-        settings::update(cx, |settings| {
-            settings.set_key(place.section(), "quick", list)
-        });
+        settings::update(cx, |settings| settings.set_key(place.section(), KEY, list));
     }
 }
 

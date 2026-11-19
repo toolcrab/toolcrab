@@ -28,21 +28,21 @@ pub enum Place {
 }
 
 impl Place {
-    fn section(self) -> &'static str {
+    pub(crate) fn section(self) -> &'static str {
         match self {
             Place::Island => toolcrab_island::ID,
             Place::Home => "window",
         }
     }
 
-    fn list_key(self) -> &'static str {
+    pub(crate) fn list_key(self) -> &'static str {
         match self {
             Place::Island => "widgets",
             Place::Home => "home_widgets",
         }
     }
 
-    fn wide_key(self) -> &'static str {
+    pub(crate) fn wide_key(self) -> &'static str {
         match self {
             Place::Island => "wide_widgets",
             Place::Home => "home_wide_widgets",
@@ -72,6 +72,41 @@ impl Place {
             Place::Home => "home-widgets",
         }
     }
+}
+
+/// The widget lists of `place` for the settings registry.
+pub fn settings(place: Place) -> Vec<toolcrab_core::setting::SettingSpec> {
+    use toolcrab_core::setting::{Kind, SettingSpec};
+    let members = || Kind::List {
+        members: Some(Widget::ALL.map(Widget::name).to_vec()),
+    };
+    let place_text = match place {
+        Place::Island => "the island's widget panel: + and each widget's menu",
+        Place::Home => "the widget panel on Home: + and each widget's menu",
+    };
+    vec![
+        SettingSpec::new(
+            place.section(),
+            place.list_key(),
+            "Widgets",
+            members(),
+            serde_json::json!(names(&place.list(None))),
+            match place {
+                Place::Island => "The widgets of the island's panel, in order (at most two rows).",
+                Place::Home => "The widgets on the main window's Home, in order.",
+            },
+        )
+        .elsewhere(place_text),
+        SettingSpec::new(
+            place.section(),
+            place.wide_key(),
+            "Full-width widgets",
+            members(),
+            serde_json::json!([]),
+            "The widgets of that panel shown full width; the others take half.",
+        )
+        .elsewhere(place_text),
+    ]
 }
 
 /// The quick-strip id of the "+" that adds the first widget.
@@ -312,13 +347,18 @@ pub fn strip_adds(cx: &App) -> bool {
     shown_now(Place::Island, cx).is_empty() && !addable_now(Place::Island, cx).is_empty()
 }
 
-/// Saves the list and the wide list of `place` and, once the current event is handled (it
-/// may come from inside the panel), rebuilds the island's strip and panel or redraws Home.
+/// Saves the list and the wide list of `place` and shows them.
 fn save(place: Place, list: &[Widget], wide: &[Widget], cx: &mut App) {
     settings::update(cx, |settings| {
         settings.set_key(place.section(), place.list_key(), names(list));
         settings.set_key(place.section(), place.wide_key(), names(wide));
     });
+    apply(place, cx);
+}
+
+/// Shows the saved widgets of `place`: once the current event is handled (it may come from
+/// inside the panel), rebuilds the island's strip and panel or redraws Home.
+pub fn apply(place: Place, cx: &mut App) {
     match place {
         Place::Island => cx.defer(crate::island::reload_quick),
         Place::Home => cx.defer(crate::main_window::refresh),

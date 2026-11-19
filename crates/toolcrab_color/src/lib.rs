@@ -18,7 +18,7 @@ use service::format::{Format, parse};
 use service::history::Store;
 use service::{PickState, Picker, Shared, SystemPicker};
 
-pub use service::settings::ColorSettings;
+pub use service::settings::{ColorSettings, specs as settings};
 
 pub const ID: &str = "color";
 pub const PICK: &str = "color.pick";

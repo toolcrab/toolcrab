@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
+use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
 
 use service::list::{Filter, Sort, filter_ports, rows, top};
@@ -32,6 +33,42 @@ pub struct ProcessesSettings {
     pub view: Option<String>,
     /// The process list's sort shown last: `cpu` or `memory`.
     pub sort: Option<String>,
+}
+
+/// The `[processes]` settings for the settings registry.
+pub fn settings() -> Vec<SettingSpec> {
+    use ui::logic::View;
+    vec![
+        SettingSpec::new(
+            ID,
+            "agent_stop",
+            "Let agents stop processes (MCP)",
+            Kind::Bool,
+            json!(false),
+            "Offer processes.stop to MCP agents; the CLI may always stop.",
+        )
+        .page("Processes")
+        .agent_switch()
+        .restart("when the agent's MCP server starts again"),
+        SettingSpec::new(
+            ID,
+            "view",
+            "Shown list",
+            Kind::Enum([View::Ports, View::Processes].map(View::name).to_vec()),
+            json!(View::parse(None).name()),
+            "The list the section shows: ports or processes (kept from the last visit).",
+        )
+        .elsewhere("the switch at the top of the processes section"),
+        SettingSpec::new(
+            ID,
+            "sort",
+            "Sort",
+            Kind::Enum([Sort::Cpu, Sort::Memory].map(Sort::name).to_vec()),
+            json!(Sort::default().name()),
+            "How the process list is sorted: cpu or memory (kept from the last visit).",
+        )
+        .elsewhere("the sort buttons of the process list"),
+    ]
 }
 
 pub struct ProcessesFeature {

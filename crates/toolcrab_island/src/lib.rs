@@ -8,8 +8,9 @@ pub mod service;
 pub mod ui;
 
 use anyhow::Result;
-use serde_json::Value;
+use serde_json::{Value, json};
 use toolcrab_core::notice::Notifier;
+use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::ModifierKey;
 
@@ -82,6 +83,99 @@ impl IslandSettings {
     pub fn close_delay(&self) -> std::time::Duration {
         service::tuning::clamp_close_delay(self.close_delay_ms)
     }
+}
+
+/// The `[island]` settings of this crate for the settings registry; the app adds the island's
+/// quick strip and widget panel. `section_ids` are the sections the app can show.
+pub fn settings(section_ids: &[&'static str]) -> Vec<SettingSpec> {
+    use service::tuning::*;
+    let defaults = IslandSettings::default();
+    let spec = |key, label, kind, default, description| {
+        SettingSpec::new(ID, key, label, kind, default, description).page("Island")
+    };
+    vec![
+        spec(
+            "open_on_hover",
+            "Open on hover",
+            Kind::Bool,
+            json!(defaults.open_on_hover),
+            "Hovering the island opens it; off: only a click or the hotkey opens it.",
+        ),
+        spec(
+            "open_delay_ms",
+            "Open delay",
+            Kind::Integer {
+                min: MIN_OPEN_DELAY_MS,
+                max: MAX_OPEN_DELAY_MS,
+            },
+            json!(defaults.open_delay_ms),
+            "Milliseconds the pointer rests on the island before it opens.",
+        ),
+        spec(
+            "hover_modifier",
+            "Hover needs key",
+            Kind::Enum(HOVER_MODIFIER_CHOICES.map(|(word, _)| word).to_vec()),
+            json!(defaults.hover_modifier),
+            "A key that must be held for hover to open the island; none for no key.",
+        ),
+        spec(
+            "hotkey",
+            "Hotkey",
+            Kind::Text {
+                check: Some(|text| toolcrab_platform::Hotkey::parse(text).map(|_| ())),
+            },
+            json!(defaults.hotkey),
+            "Opens the island from any app, such as \"ctrl+opt+cmd+i\"; empty for none.",
+        )
+        .restart("after Toolcrab restarts"),
+        spec(
+            "close_on_leave",
+            "Close when the pointer leaves the island",
+            Kind::Bool,
+            json!(defaults.close_on_leave),
+            "The open island closes when the pointer stays away from it.",
+        ),
+        spec(
+            "close_delay_ms",
+            "After",
+            Kind::Integer {
+                min: MIN_CLOSE_DELAY_MS,
+                max: MAX_CLOSE_DELAY_MS,
+            },
+            json!(defaults.close_delay_ms),
+            "Milliseconds the pointer may be away before the open island closes.",
+        ),
+        spec(
+            "sections",
+            "Show in the island",
+            Kind::List {
+                members: Some(section_ids.to_vec()),
+            },
+            json!(DEFAULT_SECTIONS),
+            "The sections the island shows as tabs (in the shared tab order).",
+        ),
+        spec(
+            "notify_copy",
+            "Copied",
+            Kind::Bool,
+            json!(defaults.notify_copy),
+            "The closed island shows \"Copied\" and the kind when another app copies.",
+        ),
+        spec(
+            "notify_volume",
+            "Volume",
+            Kind::Bool,
+            json!(defaults.notify_volume),
+            "The closed island shows the system volume when it or the mute changes.",
+        ),
+        spec(
+            "show_activities",
+            "Activities",
+            Kind::Bool,
+            json!(defaults.show_activities),
+            "The closed island shows small icons while something runs, like keep awake.",
+        ),
+    ]
 }
 
 /// The `[island] hover_modifier` values with their labels on the settings page.

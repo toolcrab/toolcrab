@@ -3,14 +3,32 @@
 //! same order.
 
 use gpui::{App, SharedString};
+use serde_json::json;
 use toolcrab_core::choice::ordered;
+use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_ui::sortable::merge_subset;
 
 use crate::popover::SECTION_IDS;
 use crate::settings;
 
-const SECTION: &str = "general";
-const KEY: &str = "tab_order";
+pub(crate) const SECTION: &str = "general";
+pub(crate) const KEY: &str = "tab_order";
+
+/// `[general] tab_order` for the settings registry; read whenever tabs are drawn or built.
+pub fn setting() -> SettingSpec {
+    SettingSpec::new(
+        SECTION,
+        KEY,
+        "Tab order",
+        Kind::List {
+            members: Some(SECTION_IDS.to_vec()),
+        },
+        json!(SECTION_IDS),
+        "The order of the tabs in the menu-bar panel and the island, and of the tools in the \
+         main window; missing ones follow.",
+    )
+    .elsewhere("drag the tabs in the menu-bar panel or the island")
+}
 
 fn configured(cx: &App) -> Option<Vec<String>> {
     let list = settings::get(cx)

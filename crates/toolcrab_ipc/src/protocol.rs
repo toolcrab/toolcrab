@@ -1,12 +1,14 @@
 //! The wire format: one JSON object per line, UTF-8.
 //!
-//! Request: `{ "version": 1, "command": "clipboard.list", "args": { ... } }` (`args` may be
-//! left out). Response: `{ "version": 1, "ok": true, "result": ... }` or
+//! Request: `{ "version": 1, "command": "clipboard.list", "args": { ... }, "caller": "cli" }`
+//! (`args` and `caller` may be left out; `caller` is `"cli"` or `"mcp"`, absent means `"cli"`,
+//! so clients older than the field count as the CLI). Response:
+//! `{ "version": 1, "ok": true, "result": ... }` or
 //! `{ "version": 1, "ok": false, "error": { "code": "...", "message": "..." } }`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use toolcrab_core::{Command, CommandError};
+use toolcrab_core::{Caller, Command, CommandError};
 
 /// Protocol version spoken by this build. A request with another version is refused.
 pub const VERSION: u32 = 1;
@@ -30,6 +32,9 @@ pub struct Request {
     pub command: String,
     #[serde(default = "empty_object")]
     pub args: Value,
+    /// Who sends it; `toolcrab mcp` sets `Caller::Mcp`. Self-declared, see `Caller`.
+    #[serde(default)]
+    pub caller: Caller,
 }
 
 fn empty_object() -> Value {
@@ -37,12 +42,13 @@ fn empty_object() -> Value {
 }
 
 impl Request {
-    /// A request of the current version.
+    /// A request of the current version from the CLI.
     pub fn new(command: &str, args: Value) -> Self {
         Self {
             version: VERSION,
             command: command.to_string(),
             args,
+            caller: Caller::Cli,
         }
     }
 }
@@ -87,7 +93,10 @@ impl Response {
 }
 
 /// Turns one request line into a response, calling `handler` for a valid request.
-pub fn answer(line: &[u8], handler: &dyn Fn(Command) -> Result<Value, CommandError>) -> Response {
+pub fn answer(
+    line: &[u8],
+    handler: &dyn Fn(Command, Caller) -> Result<Value, CommandError>,
+) -> Response {
     let value: Value = match serde_json::from_slice(line) {
         Ok(value) => value,
         Err(error) => {
@@ -120,10 +129,11 @@ pub fn answer(line: &[u8], handler: &dyn Fn(Command) -> Result<Value, CommandErr
             return Response::failure(codes::BAD_REQUEST, format!("invalid request: {error}"));
         }
     };
-    match handler(Command {
+    let command = Command {
         name: request.command,
         args: request.args,
-    }) {
+    };
+    match handler(command, request.caller) {
         Ok(result) => Response::success(result),
         Err(error) => Response::failure(error.code.as_str(), error.message),
     }
@@ -134,9 +144,12 @@ mod tests {
     use super::*;
     use toolcrab_core::ErrorCode;
 
-    fn echo(command: Command) -> Result<Value, CommandError> {
+    fn echo(command: Command, caller: Caller) -> Result<Value, CommandError> {
         if command.name == "fail" {
             return Err(CommandError::new(ErrorCode::Failed, "it failed"));
+        }
+        if command.name == "caller" {
+            return Ok(json!(caller));
         }
         Ok(json!({ "name": command.name, "args": command.args }))
     }
@@ -162,6 +175,46 @@ mod tests {
     fn missing_args_become_an_empty_object() {
         let response = answer_text(r#"{"version":1,"command":"a.b"}"#);
         assert_eq!(response.result.unwrap()["args"], json!({}));
+    }
+
+    #[test]
+    fn the_caller_is_passed_on_and_an_absent_one_is_the_cli() {
+        let caller = |line: &str| answer_text(line).result;
+        assert_eq!(
+            caller(r#"{"version":1,"command":"caller"}"#),
+            Some(json!("cli"))
+        );
+        assert_eq!(
+            caller(r#"{"version":1,"command":"caller","caller":"cli"}"#),
+            Some(json!("cli"))
+        );
+        assert_eq!(
+            caller(r#"{"version":1,"command":"caller","caller":"mcp"}"#),
+            Some(json!("mcp"))
+        );
+    }
+
+    #[test]
+    fn an_unknown_or_mistyped_caller_is_a_bad_request() {
+        for caller in [r#""MCP""#, r#""agent""#, r#""""#, "1", "null", "true"] {
+            let line = format!(r#"{{"version":1,"command":"caller","caller":{caller}}}"#);
+            assert_eq!(
+                error_code(&answer_text(&line)),
+                codes::BAD_REQUEST,
+                "{caller}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_serializes_with_its_caller_and_new_requests_come_from_the_cli() {
+        let mut request = Request::new("a.b", json!({}));
+        assert_eq!(request.caller, Caller::Cli);
+        request.caller = Caller::Mcp;
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({ "version": 1, "command": "a.b", "args": {}, "caller": "mcp" })
+        );
     }
 
     #[test]

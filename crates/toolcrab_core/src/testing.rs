@@ -41,9 +41,58 @@ impl Drop for TempDir {
     }
 }
 
+/// The field names a derived `Deserialize` of the struct `T` reads (its config keys),
+/// whether or not they are ever written. Panics when `T` does not deserialize as a struct.
+pub fn field_names<T: serde::de::DeserializeOwned>() -> &'static [&'static str] {
+    use serde::de::{Error, Visitor, value};
+
+    struct Probe<'a>(&'a mut Option<&'static [&'static str]>);
+
+    impl<'de> serde::Deserializer<'de> for Probe<'_> {
+        type Error = value::Error;
+
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, value::Error> {
+            Err(value::Error::custom("not a struct"))
+        }
+
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            fields: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, value::Error> {
+            *self.0 = Some(fields);
+            Err(value::Error::custom("only the field names were wanted"))
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
+            byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map enum
+            identifier ignored_any
+        }
+    }
+
+    let mut fields = None;
+    let _ = T::deserialize(Probe(&mut fields));
+    fields.expect("a struct with named fields")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Probed {
+        one: bool,
+        #[serde(rename = "renamed")]
+        two: u8,
+    }
+
+    #[test]
+    fn field_names_are_the_config_keys_of_a_struct() {
+        assert_eq!(field_names::<Probed>(), ["one", "renamed"]);
+    }
 
     #[test]
     fn directory_exists_while_held_and_is_gone_after_drop() {

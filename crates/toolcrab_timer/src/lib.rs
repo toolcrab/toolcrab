@@ -12,6 +12,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use toolcrab_core::notice::Notifier;
+use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
 
 use service::duration::{clean_label, parse_duration};
@@ -78,6 +79,41 @@ impl TimerSettings {
     pub fn default_duration(&self) -> Duration {
         Duration::from_secs(self.default_minutes.clamp(1, 1440) as u64 * 60)
     }
+}
+
+/// The `[timer]` settings for the settings registry.
+pub fn settings() -> Vec<SettingSpec> {
+    let defaults = TimerSettings::default();
+    let spec = |key, label, kind, default, description| {
+        SettingSpec::new(ID, key, label, kind, default, description).page("Timer")
+    };
+    vec![
+        spec(
+            "sound",
+            "Sound at the end",
+            Kind::Bool,
+            json!(defaults.sound),
+            "Play the system sound \"Glass\" when a timer ends.",
+        ),
+        spec(
+            "default_minutes",
+            "Quick button starts",
+            Kind::Integer { min: 1, max: 1440 },
+            json!(defaults.default_minutes),
+            "Minutes the quick-strip button starts when no timer runs.",
+        ),
+        spec(
+            "presets",
+            "Presets",
+            Kind::Numbers {
+                min: 1,
+                max: 1440,
+                max_items: MAX_PRESETS,
+            },
+            json!(defaults.presets),
+            "Minutes for the preset buttons.",
+        ),
+    ]
 }
 
 pub struct TimerFeature {

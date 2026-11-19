@@ -90,6 +90,18 @@ impl Command {
     }
 }
 
+/// Who sent a request over the socket: the user's CLI or an agent through `toolcrab mcp`.
+/// Self-declared by the client: an agent with a shell can still run the CLI or edit the config.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Caller {
+    /// The user at a terminal; also what a request without the field means.
+    #[default]
+    Cli,
+    /// An agent, through the MCP server.
+    Mcp,
+}
+
 /// Why a command did not run or failed. Stable codes, shared by the CLI and agents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

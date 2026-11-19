@@ -1,6 +1,7 @@
 //! `toolcrab mcp`: a minimal MCP server over stdin / stdout (JSON-RPC 2.0, one message per
-//! line) for desktop agents without a shell. It offers one tool per feature command and runs
-//! each call through the same socket as the CLI, so schemas, validation and errors match.
+//! line) for desktop agents without a shell. It offers one tool per feature command and per
+//! settings command and runs each call through the same socket as the CLI, marked as coming
+//! from an agent (`Caller::Mcp`), so schemas, validation and errors match.
 //!
 //! Choices:
 //! - Requests are served before `initialize` too (lenient: some clients probe `tools/list`).
@@ -47,9 +48,8 @@ struct SocketBackend;
 impl Backend for SocketBackend {
     fn run(&self, command: Command) -> Result<Value, String> {
         let socket = crate::ipc::socket_path().map_err(|error| format!("{error:#}"))?;
-        let request = toolcrab_ipc::Request::new(&command.name, command.args);
-        let response =
-            toolcrab_ipc::send(&socket, &request).map_err(|error| format!("{error:#}"))?;
+        let response = toolcrab_ipc::send(&socket, &agent_request(command))
+            .map_err(|error| format!("{error:#}"))?;
         if response.ok {
             return Ok(response.result.unwrap_or(Value::Null));
         }
@@ -62,6 +62,13 @@ impl Backend for SocketBackend {
     fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
         std::fs::read(path)
     }
+}
+
+/// The socket request for `command`, marked as coming from an agent.
+fn agent_request(command: Command) -> toolcrab_ipc::Request {
+    let mut request = toolcrab_ipc::Request::new(&command.name, command.args);
+    request.caller = toolcrab_core::Caller::Mcp;
+    request
 }
 
 /// Runs the server until stdin ends. Returns the exit code.
@@ -85,13 +92,15 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// Command specs of every feature, whether or not the app runs: tools are known up front.
-/// `processes.stop` is among them only when `agent_stop` (`[processes] agent_stop`).
+/// Command specs of every feature and the settings commands, whether or not the app runs:
+/// tools are known up front. `processes.stop` is among them only when `agent_stop`
+/// (`[processes] agent_stop`).
 fn tool_specs(agent_stop: bool) -> Vec<CommandSpec> {
     crate::all_features()
         .features
         .iter()
         .flat_map(|feature| feature.commands())
+        .chain(crate::settings_commands::specs())
         .filter(|spec| agent_stop || spec.name != toolcrab_processes::STOP)
         .collect()
 }
@@ -499,7 +508,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (48, 49));
+        assert_eq!((off.len(), on.len()), (52, 53));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -529,6 +538,30 @@ mod tests {
     }
 
     #[test]
+    fn requests_to_the_app_say_they_come_from_an_agent() {
+        let request = agent_request(Command::new("settings.set", json!({ "key": "theme" })));
+        assert_eq!(request.caller, toolcrab_core::Caller::Mcp);
+        assert_eq!(request.command, "settings.set");
+        assert_eq!(request.args, json!({ "key": "theme" }));
+    }
+
+    #[test]
+    fn the_settings_tools_take_text_values() {
+        let response = ask(
+            request(json!(1), "tools/list", json!({})),
+            &FakeBackend::default(),
+        )
+        .unwrap();
+        let tools = response["result"]["tools"].as_array().unwrap();
+        let set = tools
+            .iter()
+            .find(|tool| tool["name"] == "settings_set")
+            .unwrap();
+        assert_eq!(set["inputSchema"]["required"], json!(["key", "value"]));
+        assert_eq!(set["inputSchema"]["properties"]["value"]["type"], "string");
+    }
+
+    #[test]
     fn requests_before_initialize_are_served() {
         let response = ask(
             request(json!(1), "tools/list", json!({})),
@@ -539,7 +572,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            48
+            52
         );
     }
 
@@ -756,6 +789,10 @@ mod tests {
                 "media_play_pause",
                 "media_next",
                 "media_previous",
+                "settings_list",
+                "settings_get",
+                "settings_set",
+                "settings_reset",
             ]
         );
         assert!(

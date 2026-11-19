@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
+use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
 
 use service::brew::SystemRunner;
@@ -38,6 +39,38 @@ impl Default for HomebrewSettings {
             attention: true,
         }
     }
+}
+
+/// The longest `check_every_hours` a command may set: a week.
+pub const MAX_CHECK_HOURS: i64 = 24 * 7;
+
+/// The `[homebrew]` settings for the settings registry.
+pub fn settings() -> Vec<SettingSpec> {
+    let defaults = HomebrewSettings::default();
+    vec![
+        SettingSpec::new(
+            ID,
+            "check_every_hours",
+            "Check for updates",
+            Kind::Integer {
+                min: 0,
+                max: MAX_CHECK_HOURS,
+            },
+            json!(defaults.check_every_hours),
+            "Hours between background checks (brew outdated, read only); 0: only on open and \
+             Refresh.",
+        )
+        .page("Homebrew"),
+        SettingSpec::new(
+            ID,
+            "attention",
+            "Show updates in the attention indicator",
+            Kind::Bool,
+            json!(defaults.attention),
+            "Count the updates in the warning icon of the menu-bar panel.",
+        )
+        .page("Homebrew"),
+    ]
 }
 
 pub struct HomebrewFeature {

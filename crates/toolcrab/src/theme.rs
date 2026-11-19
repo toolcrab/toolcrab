@@ -2,9 +2,24 @@
 
 use gpui::{App, Subscription, Window, WindowAppearance};
 use gpui_component::Theme;
+use serde_json::json;
 use toolcrab_core::ThemeMode;
+use toolcrab_core::setting::{Kind, SettingSpec};
 
 use crate::settings;
+
+/// The top-level `theme` for the settings registry; `settings::update` applies a change.
+pub fn setting() -> SettingSpec {
+    SettingSpec::new(
+        "",
+        "theme",
+        "Theme",
+        Kind::Enum(vec!["system", "light", "dark"]),
+        json!(ThemeMode::default()),
+        "Light, dark, or follow the macOS appearance.",
+    )
+    .page("General")
+}
 
 /// Switches every open window to `mode`. For `System`, uses the current macOS appearance.
 pub fn apply(mode: ThemeMode, cx: &mut App) {

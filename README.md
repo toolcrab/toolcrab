@@ -168,6 +168,11 @@ wide = ["gpu"]
 [processes]
 agent_stop = false             # offer processes.stop to MCP agents
 
+[agents]                       # what MCP agents may do; agents can never change these
+privacy_write = false          # let agents change privacy settings (passwords, privacy mode,
+                               # screen capture, app rules, the clipboard on / off)
+reveal_passwords = false       # let agents read likely passwords in full (not used yet)
+
 [homebrew]
 check_every_hours = 6          # background check; 0 = only on open and Refresh
 attention = true               # count the updates in the attention indicator
@@ -197,7 +202,18 @@ toolcrab awake on                   # keep the Mac awake
 toolcrab processes ports 3000       # what listens on ports matching 3000
 toolcrab homebrew outdated          # the outdated Homebrew packages (checks first if needed)
 toolcrab homebrew refresh           # read the Homebrew lists again, then list the outdated ones
+toolcrab settings list clipboard    # the clipboard settings: type, default, value, access
+toolcrab settings get island.open_delay_ms        # one setting
+toolcrab settings set island.open_delay_ms 800    # change it; it applies at once
+toolcrab settings reset island.open_delay_ms      # back to the default
 ```
+
+`settings set` takes the value as text: `true` / `false`, a whole number, a word, or a list
+as comma-separated words (`toolcrab settings set monitor.cards gpu,cpu,memory`). A setting
+without a section is named alone (`theme`); features are `features.<id>`. A change goes
+through the same code as the Settings window, so it shows at once and is saved; the result
+says when a setting needs a restart (the hotkeys). Tables such as `[clipboard.apps]` keep
+their own commands (`clipboard app-rule`).
 
 Add `--json` for the raw result. Exit codes: 0 ok, 1 command error, 2 usage error, 3 the app
 is not running.
@@ -207,7 +223,11 @@ binary with the single argument `mcp`. Tool names are the command names with `_`
 example `clipboard_list` or `timer_start`. Each call goes through the same socket as the CLI.
 Stopping processes is not offered to agents unless `[processes] agent_stop = true`. Homebrew
 is read only for the CLI and agents (`homebrew.outdated`, `homebrew.refresh`); upgrades run
-only from the app's buttons.
+only from the app's buttons. Agents may read every setting, but may change privacy settings
+(and edit the clipboard's app rules) only with `[agents] privacy_write = true`, and never the
+switches about agents (`[agents]`, `[processes] agent_stop`); the CLI may change everything.
+This is a guard against mistakes, not a sandbox: an agent that can run shell commands can
+run the CLI or edit `config.toml` as well.
 
 ## Not yet
 

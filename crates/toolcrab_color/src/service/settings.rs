@@ -1,6 +1,8 @@
 //! The `[color]` section of the config and what it means. Pure.
 
 use serde::Deserialize;
+use serde_json::json;
+use toolcrab_core::setting::{Kind, SettingSpec};
 
 use super::format::{Format, Style};
 
@@ -35,6 +37,57 @@ impl Default for ColorSettings {
             history_limit: DEFAULT_HISTORY_LIMIT,
         }
     }
+}
+
+/// The `[color]` settings for the settings registry.
+pub fn specs() -> Vec<SettingSpec> {
+    let defaults = ColorSettings::default();
+    let names: Vec<&'static str> = Format::ALL.map(Format::name).to_vec();
+    let spec = |key, label, kind, default, description| {
+        SettingSpec::new("color", key, label, kind, default, description).page("Colour")
+    };
+    vec![
+        spec(
+            "formats",
+            "Formats in the list",
+            Kind::List {
+                members: Some(names.clone()),
+            },
+            json!(DEFAULT_FORMATS.map(Format::name)),
+            "The formats the colour section lists, in order; empty: the default ones.",
+        ),
+        spec(
+            "copy_format",
+            "Copy after a pick",
+            Kind::Enum(names),
+            json!(defaults.copy_format),
+            "The format a picked colour is copied in.",
+        ),
+        spec(
+            "uppercase_hex",
+            "Upper-case HEX",
+            Kind::Bool,
+            json!(defaults.uppercase_hex),
+            "#1E90FF instead of #1e90ff.",
+        ),
+        spec(
+            "legacy_commas",
+            "Comma syntax",
+            Kind::Bool,
+            json!(defaults.legacy_commas),
+            "rgb(30, 144, 255) instead of rgb(30 144 255); also RGBA and HSL.",
+        ),
+        spec(
+            "history_limit",
+            "History keeps",
+            Kind::Integer {
+                min: MIN_HISTORY_LIMIT,
+                max: MAX_HISTORY_LIMIT,
+            },
+            json!(defaults.history_limit),
+            "Colours the history keeps; older ones are dropped.",
+        ),
+    ]
 }
 
 impl ColorSettings {

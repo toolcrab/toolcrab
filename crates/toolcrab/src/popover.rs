@@ -81,12 +81,26 @@ fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// `[popover]` in `config.toml`.
+/// `[popover]` in `config.toml` (the quick strip's `quick` is read by `quick`).
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct PopoverSettings {
+pub(crate) struct PopoverSettings {
     /// The id of the section shown last; the tray icon opens it again.
     section: Option<String>,
+}
+
+/// `[popover] section` for the settings registry; read when the popover opens.
+pub fn setting() -> toolcrab_core::setting::SettingSpec {
+    use toolcrab_core::setting::{Kind, SettingSpec};
+    SettingSpec::new(
+        "popover",
+        "section",
+        "Tab shown last",
+        Kind::Enum(SECTION_IDS.to_vec()),
+        serde_json::json!(SECTION_IDS[0]),
+        "The tab the menu-bar panel opens on; absent: the first running one.",
+    )
+    .elsewhere("the menu-bar panel remembers the tab shown last")
 }
 
 /// The open popover, kept so a second request can close it or switch its section.
