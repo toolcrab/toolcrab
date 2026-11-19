@@ -65,6 +65,13 @@ cp bundle/icon/Toolcrab.icns "$app/Contents/Resources/Toolcrab.icns"
 sed -e "s/__BUNDLE_ID__/$bundle_id/" -e "s/__VERSION__/$version/" bundle/Info.plist \
     > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
+# One <lang>.lproj per language: macOS then treats the app as localised and shows the usage
+# descriptions (bundle/lproj/*/InfoPlist.strings) in the user's macOS language.
+for lproj in bundle/lproj/*.lproj; do
+    mkdir -p "$app/Contents/Resources/$(basename "$lproj")"
+    cp "$lproj/InfoPlist.strings" "$app/Contents/Resources/$(basename "$lproj")/InfoPlist.strings"
+    plutil -lint -s "$app/Contents/Resources/$(basename "$lproj")/InfoPlist.strings"
+done
 
 identity="Toolcrab Dev"
 if security find-identity -v -p codesigning | grep -q "\"$identity\""; then

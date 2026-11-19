@@ -743,6 +743,9 @@ homebrew:
     busy: "Дочекайтеся завершення поточного завдання Homebrew."
     bad_name: "«%{name}» — не назва пакета Homebrew."
     pinned: "%{name} закріплено. Спершу відкріпіть його в Терміналі."
+  failure:
+    not_found: "brew не знайдено."
+    spawn: "Не вдалося запустити brew: %{error}"
   check_error:
     run: "Не вдалося запустити brew: %{error}"
     timed_out:
@@ -883,3 +886,19 @@ timer:
   widget:
     none: "Немає таймера"
     none_tooltip: "Відкрити вкладку «Таймер»"
+
+# gpui-component's own texts that Toolcrab's windows show (looked up by the toolkit through
+# `i18n::init`); the menu words are this file's `menus.edit` ones.
+gpui_component:
+  Input:
+    Cut: "Вирізати"
+    Copy: "Скопіювати"
+    Paste: "Вставити"
+    Select All: "Вибрати все"
+    Increment: "Збільшити"
+    Decrement: "Зменшити"
+  Settings:
+    search_placeholder: "Пошук…"
+    no_results: "Немає відповідних налаштувань"
+    no_results_description: "Спробуйте інше ключове слово."
+    Reset All: "Скинути все"

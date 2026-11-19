@@ -1,0 +1,2 @@
+/* The usage descriptions of Info.plist in this language. */
+"NSAudioCaptureUsageDescription" = "Toolcrab diğer uygulamaların sesini yalnızca ses düzeylerini değiştirmek için okur. Hiçbir sesi kaydetmez veya saklamaz.";

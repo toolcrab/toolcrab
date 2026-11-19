@@ -668,6 +668,9 @@ homebrew:
     busy: "実行中のHomebrewのタスクが終わるまでお待ちください。"
     bad_name: "「%{name}」はHomebrewのパッケージ名ではありません。"
     pinned: "%{name}はピン留めされています。先にターミナルでピン留めを解除してください。"
+  failure:
+    not_found: "brewが見つかりません。"
+    spawn: "brewを実行できませんでした：%{error}"
   check_error:
     run: "brewを実行できませんでした：%{error}"
     timed_out:
@@ -799,3 +802,19 @@ timer:
   widget:
     none: "タイマーなし"
     none_tooltip: "「タイマー」タブを開く"
+
+# gpui-component's own texts that Toolcrab's windows show (looked up by the toolkit through
+# `i18n::init`); the menu words are this file's `menus.edit` ones.
+gpui_component:
+  Input:
+    Cut: "カット"
+    Copy: "コピー"
+    Paste: "ペースト"
+    Select All: "すべてを選択"
+    Increment: "増やす"
+    Decrement: "減らす"
+  Settings:
+    search_placeholder: "検索"
+    no_results: "一致する設定はありません"
+    no_results_description: "別のキーワードをお試しください。"
+    Reset All: "すべてリセット"

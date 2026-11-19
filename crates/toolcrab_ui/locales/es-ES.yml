@@ -718,6 +718,9 @@ homebrew:
     busy: "Esperar a que termine la tarea de Homebrew en curso."
     bad_name: "“%{name}” no es un nombre de paquete de Homebrew."
     pinned: "%{name} está fijado. Primero hay que liberarlo en Terminal."
+  failure:
+    not_found: "No se ha encontrado brew."
+    spawn: "No se ha podido ejecutar brew: %{error}"
   check_error:
     run: "No se ha podido ejecutar brew: %{error}"
     timed_out:
@@ -855,3 +858,19 @@ timer:
   widget:
     none: "Sin temporizador"
     none_tooltip: "Abrir la pestaña Temporizador"
+
+# gpui-component's own texts that Toolcrab's windows show (looked up by the toolkit through
+# `i18n::init`); the menu words are this file's `menus.edit` ones.
+gpui_component:
+  Input:
+    Cut: "Cortar"
+    Copy: "Copiar"
+    Paste: "Pegar"
+    Select All: "Seleccionar todo"
+    Increment: "Aumentar"
+    Decrement: "Reducir"
+  Settings:
+    search_placeholder: "Buscar"
+    no_results: "No hay ajustes que coincidan"
+    no_results_description: "Prueba con otra palabra clave."
+    Reset All: "Restablecer todo"

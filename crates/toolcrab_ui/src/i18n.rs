@@ -28,6 +28,8 @@ pub struct Language {
     pub code: &'static str,
     /// Its name in that language; never translated.
     pub name: &'static str,
+    /// The `<lproj>.lproj` folder macOS expects for it in the app bundle.
+    pub lproj: &'static str,
 }
 
 /// Every language Toolcrab knows, in the order the language choice lists them.
@@ -35,52 +37,90 @@ pub const LANGUAGES: [Language; 12] = [
     Language {
         code: "en",
         name: "English",
+        lproj: "en",
     },
     Language {
         code: "uk",
         name: "Українська",
+        lproj: "uk",
     },
     Language {
         code: "ru",
         name: "Русский",
+        lproj: "ru",
     },
     Language {
         code: "de",
         name: "Deutsch",
+        lproj: "de",
     },
     Language {
         code: "es-419",
         name: "Español (Latinoamérica)",
+        lproj: "es-419",
     },
     Language {
         code: "es-ES",
         name: "Español (España)",
+        lproj: "es",
     },
     Language {
         code: "fr-CA",
         name: "Français (Canada)",
+        lproj: "fr-CA",
     },
     Language {
         code: "fr-FR",
         name: "Français (France)",
+        lproj: "fr",
     },
     Language {
         code: "it",
         name: "Italiano",
+        lproj: "it",
     },
     Language {
         code: "ja",
         name: "日本語",
+        lproj: "ja",
     },
     Language {
         code: "pt-BR",
         name: "Português (Brasil)",
+        lproj: "pt-BR",
     },
     Language {
         code: "tr",
         name: "Türkçe",
+        lproj: "tr",
     },
 ];
+
+/// The gpui-component texts Toolcrab's windows can show, as the toolkit names them: the text
+/// fields' context menu, the number field's buttons (for VoiceOver) and the Settings window's
+/// search. Their translations are the `gpui_component.*` keys of the locale files.
+pub const TOOLKIT_KEYS: [&str; 10] = [
+    "Input.Cut",
+    "Input.Copy",
+    "Input.Paste",
+    "Input.Select All",
+    "Input.Increment",
+    "Input.Decrement",
+    "Settings.search_placeholder",
+    "Settings.no_results",
+    "Settings.no_results_description",
+    "Settings.Reset All",
+];
+
+/// Lets gpui-component find its texts in Toolcrab's locale files first (the `gpui_component`
+/// keys), so they follow Toolcrab's languages and words. Call once at start; later calls do
+/// nothing (the toolkit accepts its extension only once).
+pub fn init() {
+    static EXTEND: std::sync::Once = std::sync::Once::new();
+    // What `rust_i18n::extend!(gpui_component)` expands to; the macro needs the backend at the
+    // crate root, ours is in this module.
+    EXTEND.call_once(|| gpui_component::_rust_i18n_extend(_rust_i18n_backend(), "gpui_component"));
+}
 
 /// The codes of the languages that have a file, in [`LANGUAGES`] order; English is always one.
 pub fn available() -> Vec<&'static str> {
@@ -520,6 +560,80 @@ mod tests {
         let available = available();
         assert_eq!(available[0], SOURCE);
         assert!(available.iter().all(|code| name(code).is_some()));
+    }
+
+    #[test]
+    fn the_toolkit_keys_are_the_toolkits_own_and_each_language_supplies_them() {
+        let toolkit = gpui_component::_rust_i18n_backend();
+        let ours: Vec<String> = messages(SOURCE)
+            .into_keys()
+            .filter_map(|key| key.strip_prefix("gpui_component.").map(String::from))
+            .collect();
+        let mut listed: Vec<String> = TOOLKIT_KEYS.map(String::from).to_vec();
+        listed.sort();
+        assert_eq!(ours, listed, "en.yml has exactly the listed toolkit keys");
+        for key in TOOLKIT_KEYS {
+            assert!(
+                toolkit.translate("en", key).is_some(),
+                "{key} is no gpui-component key"
+            );
+        }
+    }
+
+    #[test]
+    fn the_toolkit_reads_our_texts_for_every_language_and_falls_back_to_our_english() {
+        init();
+        init();
+        for language in LANGUAGES {
+            let own = messages(language.code);
+            for key in TOOLKIT_KEYS {
+                let ours = own
+                    .get(&format!("gpui_component.{key}"))
+                    .unwrap_or_else(|| panic!("{}: {key}", language.code));
+                let shown = gpui_component::_rust_i18n_try_translate(language.code, key);
+                assert_eq!(
+                    shown.as_deref(),
+                    Some(ours.as_str()),
+                    "{}: {key}",
+                    language.code
+                );
+            }
+        }
+        let english = messages(SOURCE);
+        for (locale, key) in [("lt", "Input.Copy"), ("de-AT", "Settings.no_results")] {
+            let want = match locale {
+                "de-AT" => messages("de")[&format!("gpui_component.{key}")].clone(),
+                _ => english[&format!("gpui_component.{key}")].clone(),
+            };
+            let shown = gpui_component::_rust_i18n_try_translate(locale, key);
+            assert_eq!(shown.as_deref(), Some(want.as_str()), "{locale}");
+        }
+        let zh = gpui_component::_rust_i18n_try_translate("zh-CN", "Input.Copy");
+        assert_eq!(
+            zh.as_deref(),
+            Some("复制"),
+            "a language only the toolkit has keeps its text"
+        );
+    }
+
+    #[test]
+    fn the_toolkit_menu_words_are_the_files_own_menu_words() {
+        for language in LANGUAGES {
+            let own = messages(language.code);
+            for (toolkit, menu) in [
+                ("Input.Cut", "cut"),
+                ("Input.Copy", "copy"),
+                ("Input.Paste", "paste"),
+                ("Input.Select All", "select_all"),
+            ] {
+                assert_eq!(
+                    own[&format!("gpui_component.{toolkit}")],
+                    own[&format!("menus.edit.{menu}")],
+                    "{}: {toolkit}",
+                    language.code
+                );
+            }
+        }
     }
 
     #[test]
@@ -1085,7 +1199,7 @@ mod tests {
             .collect();
         let missing: Vec<_> = used.difference(&defined).collect();
         // Looked up by a key made from an id; the app's tests check those.
-        let made_from_ids = ["features.", "settings.specs."];
+        let made_from_ids = ["features.", "settings.specs.", "gpui_component."];
         let unused: Vec<_> = defined
             .difference(&used)
             .filter(|key| !made_from_ids.iter().any(|prefix| key.starts_with(prefix)))

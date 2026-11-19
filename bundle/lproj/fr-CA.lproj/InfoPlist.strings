@@ -1,0 +1,2 @@
+/* The usage descriptions of Info.plist in this language. */
+"NSAudioCaptureUsageDescription" = "Toolcrab lit l’audio des autres apps uniquement pour modifier leur volume. Il n’enregistre ni ne conserve aucun audio.";

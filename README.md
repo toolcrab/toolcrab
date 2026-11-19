@@ -287,6 +287,17 @@ upgrades run only from the app's buttons. This is a guard against mistakes, not 
 agent that can run shell commands can run the CLI or edit `config.toml` as well. Text the
 password check did not mark is plain for agents too.
 
+## Adding a language
+
+1. `crates/toolcrab_ui/locales/<code>.yml`: every key of `en.yml` (including the
+   `gpui_component` block), the same `%{placeholders}`, and the plural forms CLDR wants for
+   the language; `cargo test -p toolcrab_ui i18n` lists what is missing.
+2. `crates/toolcrab_ui/src/i18n.rs`: an entry in `LANGUAGES` (code, native name, lproj
+   folder) and, if the OS tags need it, a line in `system_language`.
+3. `bundle/lproj/<lproj>.lproj/InfoPlist.strings`: every usage description of
+   `bundle/Info.plist` in the language.
+4. `README.md`: the code in the `language =` comment above.
+
 ## Not yet
 
 - No track title or artwork for the media controls: macOS gives apps no track information.

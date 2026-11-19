@@ -8,7 +8,7 @@ use toolcrab_ui::{i18n, t, tn};
 
 use crate::service::brew::{Action, Kind};
 use crate::service::parse::Package;
-use crate::service::{CheckError, Operation, Phase, Refusal};
+use crate::service::{CheckError, Operation, Phase, Refusal, RunFailure};
 
 /// Which packages the wide list shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -177,6 +177,15 @@ pub fn refusal_text(refusal: &Refusal) -> String {
         Refusal::Busy => t!("homebrew.refusal.busy"),
         Refusal::BadName(name) => t!("homebrew.refusal.bad_name", name = name),
         Refusal::Pinned(name) => t!("homebrew.refusal.pinned", name = name),
+    }
+}
+
+/// The line after the log when brew could not run, as the section says it; the log's Copy
+/// carries the English `Display` instead.
+pub fn failure_text(failure: &RunFailure) -> String {
+    match failure {
+        RunFailure::NotFound => t!("homebrew.failure.not_found"),
+        RunFailure::Spawn(error) => t!("homebrew.failure.spawn", error = error),
     }
 }
 
@@ -585,6 +594,51 @@ mod tests {
     }
 
     #[test]
+    fn a_run_failure_reads_in_the_ui_and_copies_as_the_english_transcript() {
+        let mut operation = Operation {
+            action: Action::Update,
+            started: Instant::now(),
+            ended: None,
+            phase: Phase::Failed { code: None },
+            log: crate::service::Log::new(5),
+            failure: None,
+            cancelling: false,
+            needs_terminal: false,
+        };
+        assert_eq!(operation.transcript(), "", "nothing yet");
+        operation.failure = Some(RunFailure::NotFound);
+        assert_eq!(operation.transcript(), "brew was not found.");
+        assert_eq!(failure_text(&RunFailure::NotFound), "brew was not found.");
+        operation.log.push("==> Updating".into());
+        operation.failure = Some(RunFailure::Spawn("No such file".into()));
+        assert_eq!(
+            operation.transcript(),
+            "==> Updating\nCould not run brew: No such file",
+            "the failure goes after the lines"
+        );
+        for error in ["", "No such file", &"x".repeat(300), "%{error}"] {
+            let failure = RunFailure::Spawn(error.into());
+            assert_eq!(
+                failure_text(&failure),
+                format!("Could not run brew: {error}")
+            );
+            assert_eq!(failure.to_string(), format!("Could not run brew: {error}"));
+        }
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            let text = toolcrab_ui::i18n::text_in(
+                language.code,
+                "homebrew.failure.spawn",
+                &[("error", &"E")],
+            );
+            assert!(
+                text.contains("brew") && text.contains('E'),
+                "{}: {text}",
+                language.code
+            );
+        }
+    }
+
+    #[test]
     fn the_card_says_where_the_operation_is() {
         let mut operation = Operation {
             action: Action::Update,
@@ -592,6 +646,7 @@ mod tests {
             ended: None,
             phase: Phase::Running,
             log: crate::service::Log::new(5),
+            failure: None,
             cancelling: false,
             needs_terminal: false,
         };

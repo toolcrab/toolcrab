@@ -693,6 +693,9 @@ homebrew:
     busy: "Çalışan Homebrew görevi bitene kadar bekleyin."
     bad_name: "“%{name}” bir Homebrew paket adı değil."
     pinned: "%{name} sabitlenmiş. Önce Terminal'de sabitlemesini kaldırın."
+  failure:
+    not_found: "brew bulunamadı."
+    spawn: "brew çalıştırılamadı: %{error}"
   check_error:
     run: "brew çalıştırılamadı: %{error}"
     timed_out:
@@ -827,3 +830,19 @@ timer:
   widget:
     none: "Zamanlayıcı yok"
     none_tooltip: "Zamanlayıcı sekmesini aç"
+
+# gpui-component's own texts that Toolcrab's windows show (looked up by the toolkit through
+# `i18n::init`); the menu words are this file's `menus.edit` ones.
+gpui_component:
+  Input:
+    Cut: "Kes"
+    Copy: "Kopyala"
+    Paste: "Yapıştır"
+    Select All: "Tümünü Seç"
+    Increment: "Artır"
+    Decrement: "Azalt"
+  Settings:
+    search_placeholder: "Ara"
+    no_results: "Eşleşen ayar yok"
+    no_results_description: "Başka bir anahtar sözcük deneyin."
+    Reset All: "Tümünü Sıfırla"

@@ -3,6 +3,8 @@
 <!-- Template for Toolcrab.app; scripts/bundle.sh fills in __BUNDLE_ID__ and __VERSION__. -->
 <plist version="1.0">
 <dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
 	<key>CFBundleIdentifier</key>
 	<string>__BUNDLE_ID__</string>
 	<key>CFBundleName</key>

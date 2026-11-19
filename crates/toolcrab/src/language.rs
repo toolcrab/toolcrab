@@ -133,6 +133,90 @@ mod tests {
         assert_eq!(chosen_of(&broken), SYSTEM, "[general] broken");
     }
 
+    /// The usage-description keys of `bundle/Info.plist`.
+    fn usage_keys(plist: &str) -> Vec<String> {
+        plist
+            .split("<key>")
+            .skip(1)
+            .filter_map(|rest| rest.split_once("</key>").map(|(key, _)| key))
+            .filter(|key| key.starts_with("NS") && key.ends_with("UsageDescription"))
+            .map(String::from)
+            .collect()
+    }
+
+    /// The `"key" = "value";` pairs of a `.strings` file.
+    fn strings_pairs(text: &str) -> Vec<(String, String)> {
+        text.lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.split_once("\" = \""))
+            .filter_map(|(key, rest)| {
+                Some((key.to_string(), rest.strip_suffix("\";")?.to_string()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_language_has_an_lproj_with_every_usage_description_and_no_other_folder_exists() {
+        let bundle = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bundle");
+        let plist = std::fs::read_to_string(bundle.join("Info.plist")).unwrap();
+        let keys = usage_keys(&plist);
+        assert!(!keys.is_empty(), "Info.plist has a usage description");
+        assert!(plist.contains("<key>CFBundleDevelopmentRegion</key>\n\t<string>en</string>"));
+        let mut folders: Vec<String> = std::fs::read_dir(bundle.join("lproj"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        folders.sort();
+        let mut wanted: Vec<String> = i18n::LANGUAGES
+            .iter()
+            .map(|language| format!("{}.lproj", language.lproj))
+            .collect();
+        wanted.sort();
+        assert_eq!(folders, wanted);
+        let english =
+            std::fs::read_to_string(bundle.join("lproj/en.lproj/InfoPlist.strings")).unwrap();
+        for language in i18n::LANGUAGES {
+            let path = bundle.join(format!("lproj/{}.lproj/InfoPlist.strings", language.lproj));
+            let pairs = strings_pairs(&std::fs::read_to_string(&path).unwrap());
+            let names: Vec<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
+            assert_eq!(names, keys, "{}", language.code);
+            for (key, value) in &pairs {
+                assert!(!value.trim().is_empty(), "{}: {key}", language.code);
+                let source = plist.split(&format!("<key>{key}</key>")).nth(1).unwrap();
+                let source = source
+                    .split("<string>")
+                    .nth(1)
+                    .unwrap()
+                    .split("</string>")
+                    .next()
+                    .unwrap();
+                if language.code == i18n::SOURCE {
+                    assert_eq!(value, source, "en.lproj repeats Info.plist");
+                } else {
+                    assert_ne!(
+                        Some(value.as_str()),
+                        strings_pairs(&english).first().map(|(_, v)| v.as_str()),
+                        "{}: {key} is not translated",
+                        language.code
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_strings_reader_takes_only_complete_pairs() {
+        let text = "/* note */\n\"A\" = \"one\";\n\"B\" = \"two\"\n\"C\" = \"\";\nD = \"x\";";
+        assert_eq!(
+            strings_pairs(text),
+            [("A".into(), "one".into()), ("C".into(), String::new())]
+        );
+        let plist = "<key>NSAudioCaptureUsageDescription</key><key>CFBundleName</key><key>NSCameraUsageDescription</key>";
+        assert_eq!(
+            usage_keys(plist),
+            ["NSAudioCaptureUsageDescription", "NSCameraUsageDescription"]
+        );
+    }
+
     #[test]
     fn a_fixed_english_choice_resolves_to_english_whatever_the_mac_says() {
         let mut settings = Settings::default();

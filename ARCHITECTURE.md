@@ -511,6 +511,20 @@ section's defaults with a one-line message on stderr.
   registry's. `Widget::title` (the `widgets.list` JSON) and the agent log's command lines stay
   English beside UI functions (`Widget::label`, `agent_log::recent_labels`). `rust-i18n` also holds the current locale, which gpui-component's
   own texts follow, so one `set_locale` switches both.
+- **Toolkit texts.** gpui-component ships only en, ru, pt-BR and zh-*. `i18n::init` (called
+  once in `main`, guarded by a `Once`; the toolkit panics on a second extension) does what
+  `rust_i18n::extend!(gpui_component)` does: the toolkit looks a text up in our backend
+  first, under `gpui_component.<its key>`. The locale files carry the ten keys our windows can
+  show (`i18n::TOOLKIT_KEYS`: a text field's Cut / Copy / Paste / Select All, the number
+  field's Increment / Decrement for VoiceOver, the Settings search placeholder, its two
+  no-result texts and Reset All); the menu words equal the file's `menus.edit` ones. Tests
+  check that each is a real toolkit key, that every language has it and that the toolkit
+  reads ours for every locale code (also `es-419`, `fr-CA`, …), falling back to our English.
+- **Bundle.** `bundle/lproj/<lproj>.lproj/InfoPlist.strings` (`i18n::Language::lproj`: `es`
+  for Spain, `fr` for France) holds the usage descriptions of `bundle/Info.plist` per
+  language; `scripts/bundle.sh` copies them into `Contents/Resources` and lints them, and
+  `CFBundleDevelopmentRegion` is `en`. A test in `language.rs` checks that every language has
+  its folder with every `NS…UsageDescription`.
 - **Files.** `en.yml` is the source and the fallback. Keys are `area.screen.name`, texts are
   whole sentences with named placeholders (`%{label}`). A plural key has one form per CLDR
   category (`one`, `few`, `many`, `other`, …) and gets `%{count}`; `tn!` picks the form by
@@ -526,9 +540,10 @@ section's defaults with a one-line message on stderr.
   `fr-CA` alone, other French as `fr-FR`, every Portuguese as `pt-BR`; else English. A change
   sets the locale, sets the menu bar again (`cx.set_menus`), gives the tray menu new titles
   (`Tray::retitle`, same items) and redraws every window; views look texts up when drawn (an
-  input sets its placeholder again when it differs). There is no custom Dock menu; the
-  items macOS adds itself (the Dock's, Services, dictation, full screen) follow the system's
-  language, not this setting.
+  input sets its placeholder again when it differs). There is no custom Dock menu. The items
+  macOS adds itself (the Dock's menu, Services, dictation, Enter Full Screen) and the usage
+  descriptions follow the macOS language list among the app's lproj folders, not this
+  setting; Toolcrab does not override `AppleLanguages`.
 - **Formats.** Each kind shown in the UI has one function in `toolcrab_ui::i18n`: `bytes`,
   `percent` / `percent_fine`, `ratio`, `clock`, `minutes`, `ago` (relative), `age`
   (compact), `count`, `pixels`; each fills a `format.*` key, so units and number formatting

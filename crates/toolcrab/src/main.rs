@@ -59,6 +59,7 @@ fn main() {
         // Closing the main window leaves the app running with its tray icon and island.
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx: &mut App| {
+            toolcrab_ui::i18n::init();
             gpui_component::init(cx);
             // After gpui-component, so the clipboard's key bindings win over the search field's.
             toolcrab_clipboard::ui::init(cx);

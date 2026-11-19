@@ -718,6 +718,9 @@ homebrew:
     busy: "Attendez la fin de la tâche Homebrew en cours."
     bad_name: "« %{name} » n’est pas un nom de paquet Homebrew."
     pinned: "%{name} est épinglé. Désépinglez-le d’abord dans Terminal."
+  failure:
+    not_found: "brew est introuvable."
+    spawn: "Impossible d’exécuter brew : %{error}"
   check_error:
     run: "Impossible d’exécuter brew : %{error}"
     timed_out:
@@ -855,3 +858,19 @@ timer:
   widget:
     none: "Aucune minuterie"
     none_tooltip: "Ouvrir l’onglet Minuterie"
+
+# gpui-component's own texts that Toolcrab's windows show (looked up by the toolkit through
+# `i18n::init`); the menu words are this file's `menus.edit` ones.
+gpui_component:
+  Input:
+    Cut: "Couper"
+    Copy: "Copier"
+    Paste: "Coller"
+    Select All: "Tout sélectionner"
+    Increment: "Augmenter"
+    Decrement: "Diminuer"
+  Settings:
+    search_placeholder: "Rechercher"
+    no_results: "Aucun réglage correspondant"
+    no_results_description: "Essayez un autre mot-clé."
+    Reset All: "Tout réinitialiser"

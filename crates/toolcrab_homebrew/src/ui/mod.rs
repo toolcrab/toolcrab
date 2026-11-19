@@ -477,11 +477,12 @@ impl HomebrewSection {
 
     fn render_log(&self, operation: &Operation, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let text = operation.log.text();
+        let text = operation.transcript();
         let dropped = (operation.log.dropped > 0).then(|| dropped_text(operation.log.dropped));
         let lines: Vec<AnyElement> = dropped
             .into_iter()
             .chain(operation.log.lines().map(str::to_string))
+            .chain(operation.failure.as_ref().map(failure_text))
             .map(|line| div().child(line).into_any_element())
             .collect();
         v_flex()
@@ -511,7 +512,7 @@ impl HomebrewSection {
                             .ghost()
                             .xsmall()
                             .tab_stop(true)
-                            .disabled(operation.log.is_empty())
+                            .disabled(operation.log.is_empty() && operation.failure.is_none())
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
                             }),
@@ -522,7 +523,7 @@ impl HomebrewSection {
                             .ghost()
                             .xsmall()
                             .tab_stop(true)
-                            .disabled(operation.log.is_empty())
+                            .disabled(operation.log.is_empty() && operation.failure.is_none())
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.handle(cx).shared().clear_log()),
                             ),

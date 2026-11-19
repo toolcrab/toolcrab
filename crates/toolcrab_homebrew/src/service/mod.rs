@@ -103,13 +103,39 @@ pub struct Operation {
     pub ended: Option<Instant>,
     pub phase: Phase,
     pub log: Log,
+    /// Why brew could not run at all; shown after the log.
+    pub failure: Option<RunFailure>,
     /// Cancel was pressed; the child is being ended.
     pub cancelling: bool,
     /// The output shows `sudo` asking for a password, which only a terminal can answer.
     pub needs_terminal: bool,
 }
 
+/// Why an operation could not run brew. `Display` is the English line the log's Copy carries;
+/// the UI shows its own sentence (`ui::logic::failure_text`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunFailure {
+    NotFound,
+    Spawn(String),
+}
+
+impl std::fmt::Display for RunFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => write!(f, "brew was not found."),
+            Self::Spawn(error) => write!(f, "Could not run brew: {error}"),
+        }
+    }
+}
+
 impl Operation {
+    /// The log as Copy exports it: the kept lines, then the failure (in English).
+    pub fn transcript(&self) -> String {
+        let mut lines: Vec<String> = self.log.lines().map(String::from).collect();
+        lines.extend(self.failure.as_ref().map(ToString::to_string));
+        lines.join("\n")
+    }
+
     pub fn running(&self) -> bool {
         self.phase == Phase::Running
     }
@@ -434,6 +460,7 @@ impl Shared {
                 ended: None,
                 phase: Phase::Running,
                 log: Log::new(LOG_LINES),
+                failure: None,
                 cancelling: false,
                 needs_terminal: false,
             });
@@ -477,6 +504,7 @@ impl Shared {
     pub fn clear_log(&self) {
         if let Some(operation) = lock(&self.inner).state.operation.as_mut() {
             operation.log.clear();
+            operation.failure = None;
         }
         self.notify();
     }
@@ -531,12 +559,10 @@ impl Shared {
             };
             (operation.action.clone(), self.runner.locate())
         };
-        let finish = |phase: Phase, line: Option<String>| {
+        let finish = |phase: Phase, failure: Option<RunFailure>| {
             let mut inner = lock(&self.inner);
             if let Some(operation) = inner.state.operation.as_mut() {
-                if let Some(line) = line {
-                    operation.log.push(line);
-                }
+                operation.failure = failure;
                 operation.phase = if operation.cancelling {
                     Phase::Cancelled
                 } else {
@@ -549,10 +575,7 @@ impl Shared {
         match brew {
             None => {
                 lock(&self.inner).state.brew = Brew::Missing;
-                finish(
-                    Phase::Failed { code: None },
-                    Some("brew was not found.".into()),
-                );
+                finish(Phase::Failed { code: None }, Some(RunFailure::NotFound));
             }
             Some(brew) => {
                 let mut on_line = |line: String| {
@@ -573,7 +596,7 @@ impl Shared {
                     Ok(code) => finish(Phase::Failed { code }, None),
                     Err(error) => finish(
                         Phase::Failed { code: None },
-                        Some(format!("Could not run brew: {error}")),
+                        Some(RunFailure::Spawn(error.to_string())),
                     ),
                 }
             }
