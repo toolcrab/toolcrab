@@ -355,7 +355,10 @@ checked against brew's characters).
   and refreshes the model, which redraws the views.
 - **Real-time audio.** A tap's IO block runs on the audio server's real-time thread. It reads
   the gain and the balance and writes levels through atomics only, and never allocates or
-  locks.
+  locks. While a narrow mixer is drawn (its spectrum meters), it also copies the mono mix of
+  each buffer into a fixed ring of atomics in `TapMeter`; the mixer asks again with each level
+  read (600 ms lease), and the FFT (`toolcrab_audio::service::spectrum`) runs on the UI
+  thread. Otherwise the IO block only checks that lease.
 
 ## 9. Configuration and data
 

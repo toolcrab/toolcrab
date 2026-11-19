@@ -302,7 +302,11 @@ fn remember_section(id: &str, cx: &mut App) {
 /// The section's height before its view exists (a new popover starts with an empty search).
 fn first_section_height(id: &str, cx: &App) -> f32 {
     match id {
-        "audio" => cx.global::<AudioUi>().0.read(cx).wanted_height(),
+        "audio" => cx
+            .global::<AudioUi>()
+            .0
+            .read(cx)
+            .wanted_height(CONTENT_WIDTH),
         "color" => cx
             .global::<crate::color::ColorUi>()
             .0
@@ -345,7 +349,14 @@ pub(crate) fn build_sections(
         .map(|id| match *id {
             "audio" => {
                 let model = cx.global::<AudioUi>().0.clone();
-                toolcrab_audio::ui::section(model, window, cx)
+                let expected = match presentation {
+                    Presentation::Popover => CONTENT_WIDTH,
+                    Presentation::Island => toolcrab_island::ui::island_inner_width(
+                        toolcrab_island::service::tuning::EXPANDED_WIDTH,
+                    ),
+                    Presentation::Window => main_window::TOOL_WIDTH,
+                };
+                toolcrab_audio::ui::section(model, expected, window, cx)
             }
             "timer" => {
                 let model = cx.global::<crate::timer::TimerUi>().0.clone();
@@ -1014,16 +1025,37 @@ mod tests {
         assert_eq!(body_height(&[120.0, 120.0]), 120.0 + strip);
     }
 
+    /// The mixer's height in the popover for `rows` rows, without the notice.
+    fn popover_mixer_height(rows: usize) -> f32 {
+        use toolcrab_audio::ui::logic::{mixer_height, row_layout};
+        mixer_height(rows, false, row_layout(CONTENT_WIDTH))
+    }
+
+    #[test]
+    fn the_popover_mixer_uses_two_line_rows() {
+        use toolcrab_audio::ui::logic::{RowLayout, mixer_height, row_layout};
+        assert_eq!(row_layout(CONTENT_WIDTH), RowLayout::Narrow);
+        for rows in [0, 1, 8] {
+            assert_eq!(
+                popover_mixer_height(rows),
+                mixer_height(rows, false, RowLayout::Narrow)
+            );
+        }
+        assert!(popover_mixer_height(1) > mixer_height(1, false, RowLayout::Wide));
+    }
+
     #[test]
     fn switching_tabs_needs_no_resize() {
         // The height depends on all sections, not on which one is shown.
         let clipboard = section_height(2);
-        let mixer = toolcrab_audio::ui::logic::mixer_height(12, false);
+        let mixer = popover_mixer_height(12);
+        // Tall enough that eight two-line rows stay under half of it.
+        let screen = 1440.0;
         let both = [clipboard, mixer];
-        let height = popover_height(body_height(&both), SCREEN);
+        let height = popover_height(body_height(&both), screen);
         assert_eq!(
             height,
-            popover_height(body_height(&[clipboard, mixer]), SCREEN)
+            popover_height(body_height(&[clipboard, mixer]), screen)
         );
         assert_eq!(
             height,
@@ -1035,7 +1067,7 @@ mod tests {
     #[test]
     fn the_common_height_still_stops_at_the_screen() {
         let tall_clipboard = section_height(60);
-        let mixer = toolcrab_audio::ui::logic::mixer_height(3, false);
+        let mixer = popover_mixer_height(3);
         assert_eq!(
             popover_height(body_height(&[tall_clipboard, mixer]), 900.0),
             450.0,

@@ -197,8 +197,13 @@ impl std::error::Error for TapError {}
 /// Output louder than this (about -60 dB) counts as audible.
 pub const AUDIBLE_THRESHOLD: f32 = 0.001;
 
-/// Gain, balance and levels shared between a tap's realtime audio thread and readers. Only
-/// atomics, so the audio thread never waits or allocates.
+/// How many recent mono samples a tap keeps for the spectrum (twice what one read takes, so
+/// the next buffer the audio thread writes never lands in the part being read).
+pub const SAMPLE_RING: usize = 4096;
+
+/// Gain, balance, levels and, while asked for, the latest mono samples, shared between a
+/// tap's realtime audio thread and readers. Only atomics, so the audio thread never waits or
+/// allocates.
 #[derive(Debug)]
 pub struct TapMeter {
     gain: AtomicU32,
@@ -211,6 +216,16 @@ pub struct TapMeter {
     /// Microseconds after `started` of the last audible buffer, plus one (0 = never).
     last_audible: AtomicU64,
     started: Instant,
+    /// The tap device's sample rate in Hz, as f32 bits (0: unknown).
+    sample_rate: AtomicU32,
+    /// Microseconds after `started` until which samples are kept, plus one (0 = never).
+    samples_until: AtomicU64,
+    /// Microseconds after `started` of the last kept buffer, plus one (0 = never).
+    last_samples: AtomicU64,
+    /// Mono samples (f32 bits), written round at `written % SAMPLE_RING`.
+    ring: Box<[AtomicU32]>,
+    /// How many samples were ever written to `ring`.
+    written: AtomicU64,
 }
 
 /// Peak levels (0.0–1.0 and up) since the previous read.
@@ -230,7 +245,84 @@ impl TapMeter {
             peak_display: AtomicU32::new(0),
             last_audible: AtomicU64::new(0),
             started: Instant::now(),
+            sample_rate: AtomicU32::new(0),
+            samples_until: AtomicU64::new(0),
+            last_samples: AtomicU64::new(0),
+            ring: (0..SAMPLE_RING).map(|_| AtomicU32::new(0)).collect(),
+            written: AtomicU64::new(0),
         }
+    }
+
+    fn micros(&self, now: Instant) -> u64 {
+        now.saturating_duration_since(self.started).as_micros() as u64
+    }
+
+    /// The tap device's sample rate in Hz (`None`: unknown).
+    pub fn sample_rate(&self) -> Option<f32> {
+        let rate = f32::from_bits(self.sample_rate.load(Ordering::Relaxed));
+        (rate.is_finite() && rate > 0.0).then_some(rate)
+    }
+
+    /// Sets the sample rate (when the tap starts).
+    pub fn set_sample_rate(&self, rate: f32) {
+        self.sample_rate.store(rate.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Asks the audio thread to keep the latest samples until `until`; it keeps none after.
+    pub fn want_samples(&self, until: Instant) {
+        self.samples_until
+            .store(self.micros(until) + 1, Ordering::Relaxed);
+    }
+
+    /// Keeps one buffer's samples (called on the audio thread): `interleaved` holds
+    /// `channels` channels per frame; each frame's mean × `gain` goes to the ring. Does
+    /// nothing unless `want_samples` asked for samples until after `now`. No allocation, no
+    /// lock: one relaxed store per frame and two counters.
+    pub fn keep_samples(&self, interleaved: &[f32], channels: usize, gain: f32, now: Instant) {
+        let now = self.micros(now);
+        let until = self.samples_until.load(Ordering::Relaxed);
+        if until == 0 || now >= until - 1 {
+            return;
+        }
+        let channels = channels.max(1);
+        let scale = gain / channels as f32;
+        let start = self.written.load(Ordering::Relaxed);
+        let mut count = 0u64;
+        for frame in interleaved.chunks_exact(channels) {
+            let mono = frame.iter().sum::<f32>() * scale;
+            let slot = ((start + count) % SAMPLE_RING as u64) as usize;
+            self.ring[slot].store(mono.to_bits(), Ordering::Relaxed);
+            count += 1;
+        }
+        // Release: a reader that sees the new count sees the samples before it.
+        self.written.store(start + count, Ordering::Release);
+        self.last_samples.store(now + 1, Ordering::Relaxed);
+    }
+
+    /// Copies the latest `out.len()` (at most `SAMPLE_RING / 2`) kept samples into `out`,
+    /// oldest first, zeros where fewer were kept (and past `SAMPLE_RING / 2`). False (and `out` untouched) when nothing was
+    /// kept within `max_age` before `now`: the samples would be stale.
+    pub fn latest_samples(&self, out: &mut [f32], now: Instant, max_age: Duration) -> bool {
+        let last = self.last_samples.load(Ordering::Relaxed);
+        if last == 0
+            || !audible_within(
+                Duration::from_micros(last - 1),
+                Duration::from_micros(self.micros(now)),
+                max_age,
+            )
+        {
+            return false;
+        }
+        let wanted = out.len().min(SAMPLE_RING / 2);
+        let end = self.written.load(Ordering::Acquire);
+        let missing = (wanted as u64).saturating_sub(end) as usize;
+        out.fill(0.0);
+        for (index, target) in out[missing..wanted].iter_mut().enumerate() {
+            let position = end - (wanted - missing) as u64 + index as u64;
+            let slot = (position % SAMPLE_RING as u64) as usize;
+            *target = f32::from_bits(self.ring[slot].load(Ordering::Relaxed));
+        }
+        true
     }
 
     pub fn gain(&self) -> f32 {
@@ -420,6 +512,91 @@ pub fn merge_burst(notifications: &Receiver<()>, window: Duration, max: Duration
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FRESH: Duration = Duration::from_millis(200);
+
+    #[test]
+    fn samples_are_kept_only_while_asked_for() {
+        let meter = TapMeter::new(1.0);
+        let now = Instant::now();
+        let mut out = [9.0f32; 4];
+        meter.keep_samples(&[0.5, 0.5], 1, 1.0, now);
+        assert!(!meter.latest_samples(&mut out, now, FRESH), "never asked");
+        assert_eq!(out, [9.0; 4], "untouched");
+        meter.want_samples(now + Duration::from_millis(600));
+        meter.keep_samples(&[0.25, 0.5], 1, 1.0, now);
+        assert!(meter.latest_samples(&mut out, now, FRESH));
+        assert_eq!(out, [0.0, 0.0, 0.25, 0.5], "padded at the front");
+        let later = now + Duration::from_millis(700);
+        meter.keep_samples(&[1.0], 1, 1.0, later);
+        assert!(meter.latest_samples(&mut out, now, FRESH));
+        assert_eq!(
+            out,
+            [0.0, 0.0, 0.25, 0.5],
+            "the lease ran out: nothing new kept"
+        );
+        assert!(
+            !meter.latest_samples(&mut out, now + Duration::from_secs(1), FRESH),
+            "stale"
+        );
+    }
+
+    #[test]
+    fn kept_samples_are_the_mean_of_the_channels_times_the_gain() {
+        let meter = TapMeter::new(1.0);
+        let now = Instant::now();
+        meter.want_samples(now + Duration::from_secs(1));
+        meter.keep_samples(&[1.0, 0.0, 0.5, 0.5, -1.0, -1.0, 0.3], 2, 0.5, now);
+        let mut out = [0.0f32; 3];
+        assert!(meter.latest_samples(&mut out, now, FRESH));
+        assert_eq!(
+            out,
+            [0.25, 0.25, -0.5],
+            "an incomplete last frame is dropped"
+        );
+        meter.keep_samples(&[], 2, 1.0, now);
+        meter.keep_samples(&[0.75], 0, 1.0, now);
+        let mut out = [0.0f32; 2];
+        assert!(meter.latest_samples(&mut out, now, FRESH));
+        assert_eq!(out, [-0.5, 0.75], "no channels counts as one");
+    }
+
+    #[test]
+    fn the_ring_keeps_the_newest_samples_across_its_end() {
+        let meter = TapMeter::new(1.0);
+        let now = Instant::now();
+        meter.want_samples(now + Duration::from_secs(1));
+        let block: Vec<f32> = (0..1000).map(|i| i as f32).collect();
+        for _ in 0..5 {
+            meter.keep_samples(&block, 1, 1.0, now);
+        }
+        let mut out = vec![0.0f32; SAMPLE_RING / 2];
+        assert!(meter.latest_samples(&mut out, now, FRESH));
+        let expected: Vec<f32> = (0..SAMPLE_RING / 2)
+            .map(|i| ((5000 - SAMPLE_RING / 2 + i) % 1000) as f32)
+            .collect();
+        assert_eq!(out, expected);
+        let mut too_many = vec![7.0f32; SAMPLE_RING];
+        assert!(meter.latest_samples(&mut too_many, now, FRESH));
+        assert_eq!(
+            too_many[..SAMPLE_RING / 2],
+            expected[..],
+            "at most half the ring"
+        );
+        assert!(too_many[SAMPLE_RING / 2..].iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn the_sample_rate_is_unknown_until_set() {
+        let meter = TapMeter::new(1.0);
+        assert_eq!(meter.sample_rate(), None);
+        meter.set_sample_rate(48_000.0);
+        assert_eq!(meter.sample_rate(), Some(48_000.0));
+        meter.set_sample_rate(f32::NAN);
+        assert_eq!(meter.sample_rate(), None);
+        meter.set_sample_rate(0.0);
+        assert_eq!(meter.sample_rate(), None);
+    }
 
     /// The same gain on every channel.
     fn plain(gain: f32) -> ChannelGains {

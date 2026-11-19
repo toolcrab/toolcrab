@@ -9,7 +9,8 @@
 //!    the peak and writes silence.
 //!
 //! The IO block runs on the audio server's realtime thread: it reads the gain and the balance
-//! and writes the levels through atomics only (`TapMeter`), and never allocates or locks.
+//! and writes the levels, and while the UI asks for them the latest mono samples, through
+//! atomics only (`TapMeter`), and never allocates or locks.
 //! Teardown runs in `Drop` on the caller's thread, in order: stop the device, destroy the IO
 //! proc, the aggregate device, then the tap. If Toolcrab crashes, the audio server drops the private tap and
 //! device with the process, and the app is heard normally again.
@@ -29,14 +30,14 @@ use objc2_core_audio::{
     kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceMainSubDeviceKey,
     kAudioAggregateDeviceNameKey, kAudioAggregateDeviceSubDeviceListKey,
     kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
-    kAudioAggregateDeviceUIDKey, kAudioSubDeviceUIDKey, kAudioSubTapDriftCompensationKey,
-    kAudioSubTapUIDKey,
+    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyNominalSampleRate, kAudioSubDeviceUIDKey,
+    kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
 };
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp};
 use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString};
 
-use super::audio::{default_output, process_object};
+use super::audio::{default_output, process_object, read_value};
 use crate::audio::{ChannelGains, TapError, TapMeter, VolumeTap, peak_of, process_buffer};
 
 /// The Core Audio objects of one tap. `Drop` releases whatever was created, in reverse order.
@@ -147,6 +148,10 @@ pub(crate) fn start(
         if status != 0 {
             return Err(refused("create the aggregate device", status));
         }
+        if let Ok(rate) = read_value::<f64>(parts.aggregate, kAudioDevicePropertyNominalSampleRate)
+        {
+            parts.meter.set_sample_rate(rate as f32);
+        }
 
         let meter = parts.meter.clone();
         let block = RcBlock::new(
@@ -256,6 +261,12 @@ unsafe fn copy_with_gain(
     let channels_of = |buffer: &AudioBuffer| (buffer.mNumberChannels as usize).max(1);
     let device_channels = outputs.iter().map(channels_of).sum();
     let gains = ChannelGains::new(meter.gain(), meter.balance(), device_channels);
+    let now = Instant::now();
+    if let Some(buffer) = inputs.first() {
+        // SAFETY: as below.
+        let source = unsafe { samples(buffer) };
+        meter.keep_samples(source, channels_of(buffer), meter.gain(), now);
+    }
     let mut first = 0;
     for (index, target) in outputs.iter().enumerate() {
         // SAFETY: each buffer's data holds `mDataByteSize` bytes of f32 samples.
@@ -270,7 +281,7 @@ unsafe fn copy_with_gain(
         peak_in = peak_in.max(buffer_in);
         peak_out = peak_out.max(buffer_out);
     }
-    meter.record(peak_in, peak_out, Instant::now());
+    meter.record(peak_in, peak_out, now);
 }
 
 /// Measures the input peak and writes silence to the output (a meter tap plays nothing; the
@@ -285,16 +296,21 @@ unsafe fn measure(
 ) {
     // SAFETY: the caller guarantees valid lists; `buffers` reads exactly `mNumberBuffers` entries.
     let (inputs, outputs) = unsafe { (buffers(input), buffers(output)) };
+    let now = Instant::now();
     let mut peak = 0.0f32;
-    for buffer in inputs {
+    for (index, buffer) in inputs.iter().enumerate() {
         // SAFETY: each buffer's data holds `mDataByteSize` bytes of f32 samples.
-        peak = peak.max(peak_of(unsafe { samples(buffer) }));
+        let source = unsafe { samples(buffer) };
+        peak = peak.max(peak_of(source));
+        if index == 0 {
+            meter.keep_samples(source, (buffer.mNumberChannels as usize).max(1), 1.0, now);
+        }
     }
     for buffer in outputs {
         // SAFETY: as above, writable.
         unsafe { samples_mut(buffer) }.fill(0.0);
     }
-    meter.record(peak, peak, Instant::now());
+    meter.record(peak, peak, now);
 }
 
 /// The buffers of a list (the list stores them inline after its count).

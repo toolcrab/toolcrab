@@ -1,10 +1,12 @@
 //! The mixer section of the menu-bar popover (gpui + gpui-component): one row per app with a
-//! volume slider, a mute toggle and a reset button. Every change goes through `AudioHandle`
+//! volume slider, a mute toggle and a reset button, on two lines when the section is narrow
+//! (`logic::row_layout` on the measured width). Every change goes through `AudioHandle`
 //! (the same service calls the commands use), which returns at once; the new state comes back
 //! through the handle's change notification.
 
 pub mod logic;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,8 +16,8 @@ use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
     AnyView, App, Context, Entity, FocusHandle, Image, ImageFormat, KeyBinding, MouseButton,
-    ObjectFit, ScrollHandle, SharedString, Subscription, Task, Window, actions, div, img, px,
-    relative,
+    ObjectFit, ScrollHandle, SharedString, Subscription, Task, Window, actions, canvas, div, img,
+    px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
@@ -30,23 +32,21 @@ use toolcrab_ui::{
 use crate::service::{AudioApp, MAX_BALANCE, MAX_VOLUME, balance_label};
 use crate::{AudioHandle, SortMode};
 use logic::{
-    ANIMATION_FRAME, BALANCE_RESET_TOOLTIP, BALANCE_ROW_HEIGHT, BALANCE_TOOLTIP, EMPTY_TEXT,
-    FINE_STEP, LEVEL_REFRESH, LEVEL_SHOWN, MixerOrder, PERMISSION_TEXT, RESET_TOOLTIP,
-    SHOWN_WITHIN, SLIDER_TOOLTIP, STEP, bar_heights, bar_time, is_boosted, is_listed, mixer_height,
-    move_selection, mute_tooltip, on_screen, percent_text, permission_refused, row_key,
-    shows_reset, snap, sort_tooltip, step,
+    ANIMATION_FRAME, BALANCE_RESET_TOOLTIP, BALANCE_ROW_HEIGHT, BALANCE_TOOLTIP,
+    BUTTON_LINE_HEIGHT, EMPTY_TEXT, FINE_STEP, LEVEL_REFRESH, LEVEL_SHOWN, METER_BAR_GAP,
+    METER_BAR_WIDTH, METER_BARS, METER_BUTTONS_GAP, METER_HEIGHT, METER_WIDTH, MixerOrder,
+    NAME_WIDTH, NARROW_LINE_HEIGHT, NARROW_NAME_WIDTH, PERCENT_WIDTH, PERMISSION_TEXT,
+    RESET_TOOLTIP, RowLayout, SHOWN_WITHIN, SLIDER_TOOLTIP, STEP, bar_heights, bar_time,
+    is_boosted, is_listed, meter_bars, mixer_height, move_selection, mute_tooltip, on_screen,
+    percent_text, permission_refused, row_gap, row_height, row_key, row_layout, shows_reset, snap,
+    sort_tooltip, step,
 };
 
 const CONTEXT: &str = "MixerSection";
 /// Icons are fetched at twice their size for Retina screens.
 const ICON_PIXELS: u32 = (tokens::APP_ICON * 2.0) as u32;
-const NAME_WIDTH: f32 = 84.0;
-/// Wide enough for "200%" in the monospaced font.
-const PERCENT_WIDTH: f32 = 32.0;
 /// Wide enough for "Centre" and "L 100".
 const BALANCE_LABEL_WIDTH: f32 = 40.0;
-/// The hover group of a mixer row, for the controls shown only on hover.
-const ROW_GROUP: &str = "mixer-row";
 
 actions!(
     audio,
@@ -216,13 +216,14 @@ impl AudioModel {
         self.on_sort_change = Some(save);
     }
 
-    /// How tall the mixer wants to be now (its rows, the permission notice and the balance
-    /// rows).
-    pub fn wanted_height(&self) -> f32 {
+    /// How tall the mixer wants to be now when it is `width` points wide (its rows, the
+    /// permission notice and the balance rows).
+    pub fn wanted_height(&self, width: f32) -> f32 {
         let rows = self.apps.iter().filter(|app| is_listed(app)).count();
-        mixer_height(rows, permission_refused(&self.apps))
+        let layout = row_layout(width);
+        mixer_height(rows, permission_refused(&self.apps), layout)
             + logic::balance_row_space(self.balance_shown())
-            + logic::app_balance_row_space(self.app_balance_shown().is_some())
+            + logic::app_balance_row_space(self.app_balance_shown().is_some(), layout)
     }
 
     /// The app whose balance row is on screen: opened, listed and controllable.
@@ -291,9 +292,16 @@ impl AudioModel {
     }
 }
 
-/// The mixer's section for the popover or the island. `model` is the app's one `AudioModel`.
-pub fn section(model: Entity<AudioModel>, window: &mut Window, cx: &mut App) -> Section {
-    let view = cx.new(|cx| MixerSection::new(model, window, cx));
+/// The mixer's section for the popover, the island or the main window. `model` is the app's
+/// one `AudioModel`; `expected_width` is the section's width before it is first drawn (it is
+/// measured after).
+pub fn section(
+    model: Entity<AudioModel>,
+    expected_width: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Section {
+    let view = cx.new(|cx| MixerSection::new(model, expected_width, window, cx));
     let height_view = view.clone();
     let focus_view = view.clone();
     Section {
@@ -309,6 +317,13 @@ pub fn section(model: Entity<AudioModel>, window: &mut Window, cx: &mut App) -> 
         }),
         preferred_width: None,
     }
+}
+
+/// A narrow row's spectrum meter (see `MixerSection::spectrum`).
+#[derive(Default)]
+struct Bands {
+    target: [f32; METER_BARS],
+    shown: [f32; METER_BARS],
 }
 
 struct RowSlider {
@@ -338,10 +353,17 @@ pub struct MixerSection {
     selected: Option<String>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// The section's width at the last paint; it picks the row layout.
+    width: Rc<Cell<f32>>,
     /// When the section was last drawn; it is not drawn while another section is shown.
     drawn_at: Instant,
     /// The smoothed level of each metered app, read on the timer.
     levels: BTreeMap<String, f32>,
+    /// The spectrum of each narrow row's meter: the latest reading and the bands shown,
+    /// which fall towards it between reads (empty while the rows are wide).
+    spectrum: BTreeMap<String, Bands>,
+    /// When the shown bands were last moved.
+    spectrum_at: Instant,
     levels_read_at: Instant,
     /// The start of the level indicators' animation clock.
     epoch: Instant,
@@ -352,7 +374,12 @@ pub struct MixerSection {
 }
 
 impl MixerSection {
-    pub fn new(model: Entity<AudioModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<AudioModel>,
+        expected_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let balance = model.read(cx).output_balance.unwrap_or(0);
         let new_slider = |balance: i32, cx: &mut Context<Self>| {
             cx.new(|_| {
@@ -383,11 +410,14 @@ impl MixerSection {
             selected: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            width: Rc::new(Cell::new(expected_width)),
             // Not drawn yet: a section created behind another tab must not count as shown.
             drawn_at: Instant::now()
                 .checked_sub(SHOWN_WITHIN)
                 .unwrap_or_else(Instant::now),
             levels: BTreeMap::new(),
+            spectrum: BTreeMap::new(),
+            spectrum_at: Instant::now(),
             levels_read_at: Instant::now(),
             epoch: Instant::now(),
             _model: cx.observe(&model, |_, _, cx| cx.notify()),
@@ -418,7 +448,11 @@ impl MixerSection {
                     } else {
                         cx.notify();
                     }
-                    let animating = this.levels.values().any(|&level| level >= LEVEL_SHOWN);
+                    let animating = this.levels.values().any(|&level| level >= LEVEL_SHOWN)
+                        || this
+                            .spectrum
+                            .values()
+                            .any(|bands| bands.shown.iter().any(|&band| band > 0.0));
                     Some(if animating {
                         ANIMATION_FRAME
                     } else {
@@ -433,9 +467,21 @@ impl MixerSection {
         }));
     }
 
-    /// Reads the levels and the app list (for `audible`).
+    /// Reads the levels, the spectra while the rows are narrow (only then do the taps keep
+    /// samples), and the app list (for `audible`).
     fn read_levels(&mut self, cx: &mut Context<Self>) {
-        self.levels = self.model.read(cx).handle.levels();
+        let handle = self.model.read(cx).handle.clone();
+        self.levels = handle.levels();
+        if row_layout(self.width.get()) == RowLayout::Narrow {
+            let spectra = handle.spectra();
+            self.spectrum.retain(|key, _| self.order.contains(key));
+            for key in &self.order {
+                self.spectrum.entry(key.clone()).or_default().target =
+                    spectra.get(key).copied().unwrap_or_default();
+            }
+        } else {
+            self.spectrum.clear();
+        }
         self.levels_read_at = Instant::now();
         self.model.update(cx, |model, cx| model.refresh(cx));
         cx.notify();
@@ -443,7 +489,7 @@ impl MixerSection {
 
     /// How tall the section wants to be now.
     pub fn height(&self, cx: &App) -> f32 {
-        self.model.read(cx).wanted_height()
+        self.model.read(cx).wanted_height(self.width.get())
     }
 
     fn app(&self, key: &str, cx: &App) -> Option<AudioApp> {
@@ -620,10 +666,12 @@ impl MixerSection {
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         self.selected = move_selection(&self.order, self.selected.as_deref(), delta);
+        let model = self.model.read(cx);
+        let balance_open = model.app_balance_shown().map(row_key);
         if let Some(index) = self
             .selected
-            .as_ref()
-            .and_then(|key| self.order.iter().position(|k| k == key))
+            .as_deref()
+            .and_then(|key| logic::list_index(&self.order, key, balance_open.as_deref()))
         {
             self.scroll.scroll_to_item(index);
         }
@@ -733,8 +781,15 @@ impl Render for MixerSection {
         // The balance is not watched: read it again each time the mixer comes on screen.
         if !on_screen(self.drawn_at.elapsed()) {
             self.model.read(cx).handle.refresh_balance();
+            // Reads stopped while hidden; old bands would show a stale past.
+            self.spectrum.clear();
         }
         self.drawn_at = Instant::now();
+        let elapsed = self.spectrum_at.elapsed();
+        self.spectrum_at = Instant::now();
+        for bands in self.spectrum.values_mut() {
+            bands.shown = logic::smooth_bands(&bands.shown, &bands.target, elapsed);
+        }
         self.read_levels_while_shown(cx);
         // Renews the meters' lease while shown; returns at once (the controller starts them).
         self.model.read(cx).handle.keep_metering();
@@ -771,6 +826,21 @@ impl Render for MixerSection {
             )
         });
         let app_balance_key = self.model.read(cx).app_balance_shown().map(row_key);
+        // The real width, measured at paint; a change draws the layout again next frame.
+        let width = self.width.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                let measured = f32::from(bounds.size.width);
+                if (measured - width.get()).abs() > 0.5 {
+                    width.set(measured);
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let layout = row_layout(self.width.get());
 
         let notice = permission_refused(&apps).then(|| render_notice(cx));
         let body = if self.order.is_empty() {
@@ -804,7 +874,7 @@ impl Render for MixerSection {
                 .flat_map(|app| {
                     let open = app_balance_key.as_deref() == Some(row_key(app).as_str());
                     let row = self
-                        .render_row(app, open, &rows_order, cx)
+                        .render_row(app, open, layout, &rows_order, cx)
                         .into_any_element();
                     let balance = open.then(|| {
                         let entity = cx.entity();
@@ -826,7 +896,7 @@ impl Render for MixerSection {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .gap(px(tokens::ROW_GAP))
+                .gap(px(row_gap(layout)))
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
                 .children(rows)
@@ -846,8 +916,10 @@ impl Render for MixerSection {
             .on_action(cx.listener(Self::reset_selected))
             .on_action(cx.listener(Self::move_row_up))
             .on_action(cx.listener(Self::move_row_down))
+            .relative()
             .size_full()
             .gap(px(tokens::GAP))
+            .child(measure)
             .child(self.render_header(cx))
             .children(device_balance)
             .children(notice)
@@ -1171,6 +1243,28 @@ impl Render for QuickMuteButton {
     }
 }
 
+/// A narrow row's spectrum meter, `METER_WIDTH` wide: bottom-aligned bars, low bands at the
+/// left, `lit` ones in `lit`, the others in `dim`. Squeezed below its width, it loses its
+/// lowest bands.
+fn level_meter(bars: &[logic::MeterBar], lit: gpui::Hsla, dim: gpui::Hsla) -> impl IntoElement {
+    h_flex()
+        .w(px(METER_WIDTH))
+        .min_w_0()
+        .overflow_hidden()
+        .h(px(METER_HEIGHT))
+        .items_end()
+        .justify_end()
+        .gap(px(METER_BAR_GAP))
+        .children(bars.iter().map(|bar| {
+            div()
+                .flex_none()
+                .w(px(METER_BAR_WIDTH))
+                .h(px(METER_HEIGHT * bar.height))
+                .rounded(px(1.0))
+                .bg(if bar.lit { lit } else { dim })
+        }))
+}
+
 /// Full height of the level indicator; its bars are 2 pt wide with 1 pt between them.
 const INDICATOR_HEIGHT: f32 = 10.0;
 
@@ -1223,6 +1317,7 @@ impl MixerSection {
         &self,
         app: &AudioApp,
         balance_open: bool,
+        layout: RowLayout,
         order: &Sortable,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1253,14 +1348,21 @@ impl MixerSection {
         };
         let name = h_flex()
             .id(SharedString::from(format!("name-{key}")))
-            .w(px(NAME_WIDTH))
+            .w(px(match layout {
+                RowLayout::Narrow => NARROW_NAME_WIDTH,
+                RowLayout::Wide => NAME_WIDTH,
+            }))
             .flex_none()
             .gap_1()
             .items_center()
-            .text_size(px(tokens::TEXT_BODY))
+            .text_size(px(match layout {
+                RowLayout::Narrow => tokens::TEXT_SMALL,
+                RowLayout::Wide => tokens::TEXT_BODY,
+            }))
             .child(div().min_w_0().truncate().child(app.name.clone()))
             .when_some(
-                bar_heights(level, bar_time(self.epoch.elapsed())),
+                bar_heights(level, bar_time(self.epoch.elapsed()))
+                    .filter(|_| layout == RowLayout::Wide),
                 |this, bars| this.child(level_indicator(bars, theme.success)),
             )
             .when_some(reason.clone(), |this, reason| {
@@ -1320,22 +1422,23 @@ impl MixerSection {
             })
             .into_any_element()
         } else {
-            // Keeps the mute buttons in one column.
+            // Keeps the other buttons in their columns.
             div()
                 .size(px(tokens::ICON_BUTTON))
                 .flex_none()
                 .into_any_element()
         };
 
-        let balance = logic::row_balance_button(app, balance_open).map(|button| {
+        let balance = logic::row_balance_button(app, balance_open).map(|highlighted| {
             let model = self.model.clone();
             let open_key = key.clone();
-            let toggle = icon_button(
+            icon_button(
                 SharedString::from(format!("balance-{key}")),
                 balance_icon(),
                 logic::row_balance_tooltip(app.balance),
             )
-            .selected(button.active)
+            .flex_none()
+            .selected(highlighted)
             .on_click(move |_, _, cx| {
                 model.update(cx, |model, cx| {
                     model.app_balance_open = match model.app_balance_open.take() {
@@ -1344,15 +1447,8 @@ impl MixerSection {
                     };
                     cx.notify();
                 });
-            });
-            div()
-                .flex_none()
-                .when(!button.always, |this| {
-                    this.invisible()
-                        .group_hover(ROW_GROUP, |style| style.visible())
-                })
-                .child(toggle)
-                .into_any_element()
+            })
+            .into_any_element()
         });
         let balance = balance.unwrap_or_else(|| {
             div()
@@ -1436,21 +1532,32 @@ impl MixerSection {
                 }
             });
         };
-        h_flex()
+        let handle = order.handle(
+            &SharedString::from(key.clone()),
+            app.name.clone(),
+            h_flex()
+                .id(SharedString::from(format!("handle-{key}")))
+                .flex_none()
+                .gap_1()
+                .items_center()
+                .cursor(gpui::CursorStyle::OpenHand)
+                .child(order.grip(&SharedString::from(key.clone()), cx))
+                .child(icon)
+                .child(name),
+        );
+        let row = div()
             .id(SharedString::from(format!("row-{key}")))
-            .group(ROW_GROUP)
             // Seen before the row's controls handle the press (they stop it from bubbling).
             .capture_any_mouse_down(move |_, _, cx| set_pressed(press.clone(), true, cx))
             .capture_any_mouse_up(move |_, _, cx| set_pressed(release.clone(), false, cx))
             .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
                 set_pressed(release_out.clone(), false, cx)
             })
-            .h(px(tokens::MIXER_ROW_HEIGHT))
+            .flex()
+            .h(px(row_height(layout)))
             .flex_none()
-            .gap_1()
             .px_1()
             .rounded(px(tokens::RADIUS_CONTROL))
-            .items_center()
             .when(selected, |this| this.bg(theme.accent))
             .when(!controllable, |this| this.opacity(0.5))
             .on_click(move |_, window, cx| {
@@ -1460,29 +1567,55 @@ impl MixerSection {
                     cx.notify();
                 });
             })
-            .relative()
-            .child(
-                order.handle(
-                    &SharedString::from(key.clone()),
-                    app.name.clone(),
-                    h_flex()
-                        .id(SharedString::from(format!("handle-{key}")))
-                        .flex_none()
-                        .gap_1()
-                        .items_center()
-                        .cursor(gpui::CursorStyle::OpenHand)
-                        .child(order.grip(&SharedString::from(key.clone()), cx))
-                        .child(icon)
-                        .child(name),
-                ),
-            )
-            .child(slider)
-            .child(percent)
+            .relative();
+        let buttons = h_flex()
+            .flex_none()
+            .gap_1()
             .child(reset)
             .child(balance)
             .child(device)
-            .child(mute)
-            .children(order.drop_zones(&SharedString::from(key.clone()), cx))
+            .child(mute);
+        let row = match layout {
+            RowLayout::Wide => row
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(handle)
+                .child(slider)
+                .child(percent)
+                .child(buttons),
+            RowLayout::Narrow => row
+                .flex_col()
+                .child(
+                    h_flex()
+                        .h(px(NARROW_LINE_HEIGHT))
+                        .flex_none()
+                        .gap_1()
+                        .child(handle)
+                        .child(slider)
+                        .child(percent),
+                )
+                .child(
+                    h_flex()
+                        .h(px(BUTTON_LINE_HEIGHT))
+                        .flex_none()
+                        .justify_between()
+                        .gap(px(METER_BUTTONS_GAP))
+                        .child(level_meter(
+                            &meter_bars(
+                                &self
+                                    .spectrum
+                                    .get(&key)
+                                    .map(|bands| bands.shown)
+                                    .unwrap_or_default(),
+                            ),
+                            theme.success,
+                            theme.muted_foreground.opacity(0.35),
+                        ))
+                        .child(buttons),
+                ),
+        };
+        row.children(order.drop_zones(&SharedString::from(key.clone()), cx))
     }
 }
 

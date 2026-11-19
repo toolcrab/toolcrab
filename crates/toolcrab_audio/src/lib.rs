@@ -192,6 +192,12 @@ impl AudioHandle {
         self.shared.levels()
     }
 
+    /// The spectrum bands (0..=1, low first) of every playing metered app; keeps the taps
+    /// collecting samples while it is called. One reader only: the narrow mixer.
+    pub fn spectra(&self) -> std::collections::BTreeMap<String, [f32; service::spectrum::BANDS]> {
+        self.shared.spectra()
+    }
+
     /// The system output mute (`None`: the device has no mute control, or not running).
     pub fn output_muted(&self) -> Option<bool> {
         self.shared.output_muted()
@@ -1061,6 +1067,31 @@ pub(crate) mod tests {
             .find(|a| a.name == "Browser")
             .unwrap();
         assert_eq!(browser.audible, Some(false));
+    }
+
+    #[test]
+    fn spectra_ask_the_taps_for_samples_and_show_only_fresh_ones() {
+        let mut setup = setup("au-meter-spectrum");
+        metered(&mut setup);
+        let meter = setup.source.meter_on(&[200]);
+        let now = Instant::now();
+        let tone: Vec<f32> = (0..service::spectrum::FFT_SIZE)
+            .map(|n| (std::f32::consts::TAU * 1000.0 * n as f32 / 48_000.0).sin())
+            .collect();
+        meter.keep_samples(&tone, 1, 1.0, now);
+        assert!(
+            setup.handle.spectra().is_empty(),
+            "not kept before the first request"
+        );
+        meter.keep_samples(&tone, 1, 1.0, Instant::now());
+        let spectra = setup.handle.spectra();
+        let music = spectra["com.apple.Music"];
+        assert!(music.iter().any(|&band| band > 0.7), "{music:?}");
+        assert!(
+            !spectra.contains_key("com.example.Browser"),
+            "a meter that kept nothing shows nothing"
+        );
+        assert!(!spectra.contains_key("us.zoom.xos"), "not metered");
     }
 
     #[test]

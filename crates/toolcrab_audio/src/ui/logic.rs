@@ -415,6 +415,16 @@ pub fn move_selection(order: &[String], selected: Option<&str>, delta: isize) ->
     Some(order[index].clone())
 }
 
+/// The position of row `key` among the list's children, where the balance row of the row
+/// `balance_open` follows it (`None`: not in `order`).
+pub fn list_index(order: &[String], key: &str, balance_open: Option<&str>) -> Option<usize> {
+    let index = order.iter().position(|k| k == key)?;
+    let above = balance_open
+        .and_then(|open| order.iter().position(|k| k == open))
+        .is_some_and(|open| open < index);
+    Some(index + usize::from(above))
+}
+
 /// True while the section is on screen: it was drawn within `SHOWN_WITHIN`.
 pub fn on_screen(since_drawn: Duration) -> bool {
     since_drawn < SHOWN_WITHIN
@@ -458,15 +468,151 @@ pub fn bar_heights(level: f32, time: f32) -> Option<[f32; 3]> {
     }))
 }
 
+/// The spectrum meter of a narrow row: one bar per band of `spectrum::BANDS`, low
+/// frequencies at the left.
+pub const METER_BARS: usize = crate::service::spectrum::BANDS;
+/// A meter bar's width and the space between two bars.
+pub const METER_BAR_WIDTH: f32 = 3.0;
+pub const METER_BAR_GAP: f32 = 1.0;
+/// The meter's fixed width: 22 × 3 + 21 × 1 = 87.
+pub const METER_WIDTH: f32 =
+    METER_BARS as f32 * METER_BAR_WIDTH + (METER_BARS - 1) as f32 * METER_BAR_GAP;
+/// The meter's full height (it sits on the 22-point button line).
+pub const METER_HEIGHT: f32 = 12.0;
+/// The least space between the meter and the buttons on the narrow button line.
+pub const METER_BUTTONS_GAP: f32 = 8.0;
+/// The four button slots and the three gaps between them: 4 × 22 + 3 × 4 = 100.
+pub const BUTTONS_WIDTH: f32 =
+    ROW_BUTTONS as f32 * tokens::ICON_BUTTON + (ROW_BUTTONS - 1) as f32 * ROW_PART_GAP;
+/// The narrowest mixer whose button line holds the whole meter and the buttons:
+/// 8 + 87 + 8 + 100 = 203. Narrower, the meter is cut from the left (its lowest bands).
+pub const MIN_NARROW_WIDTH: f32 =
+    2.0 * ROW_PADDING + METER_WIDTH + METER_BUTTONS_GAP + BUTTONS_WIDTH;
+/// How fast a shown band falls towards a lower reading, per second (0–1 scale): from full to
+/// nothing in half a second. A higher reading shows at once.
+pub const BAND_FALL_PER_SECOND: f32 = 2.0;
+
+/// The shown bands after `elapsed` since they were last moved towards `target` (the latest
+/// reading): each one rises to its target at once and falls by at most
+/// `BAND_FALL_PER_SECOND`; all stay in 0..=1, and a target that is not a number counts as 0.
+pub fn smooth_bands(
+    shown: &[f32; METER_BARS],
+    target: &[f32; METER_BARS],
+    elapsed: Duration,
+) -> [f32; METER_BARS] {
+    let fall = BAND_FALL_PER_SECOND * elapsed.as_secs_f32();
+    std::array::from_fn(|band| {
+        let target = if target[band].is_nan() {
+            0.0
+        } else {
+            target[band].clamp(0.0, 1.0)
+        };
+        let shown = if shown[band].is_nan() {
+            0.0
+        } else {
+            shown[band]
+        };
+        (shown - fall).max(target).clamp(0.0, 1.0)
+    })
+}
+
+/// One meter bar: its height as a share of `METER_HEIGHT` (at least `MIN_BAR`, so silence is
+/// a flat line) and whether it is lit (its band is at least `LEVEL_SHOWN`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeterBar {
+    pub height: f32,
+    pub lit: bool,
+}
+
+/// The meter's bars for the shown `bands` (0..=1, clamped; not a number is 0).
+pub fn meter_bars(bands: &[f32; METER_BARS]) -> [MeterBar; METER_BARS] {
+    bands.map(|band| {
+        let band = if band.is_nan() {
+            0.0
+        } else {
+            band.clamp(0.0, 1.0)
+        };
+        MeterBar {
+            height: MIN_BAR + (1.0 - MIN_BAR) * band,
+            lit: band >= LEVEL_SHOWN,
+        }
+    })
+}
+
 /// Height of the mixer's header row (the sort button) and the gap under it.
 pub const HEADER_HEIGHT: f32 = tokens::ICON_BUTTON + tokens::GAP;
 
-/// Height of the mixer for `rows` rows (at most `MAX_VISIBLE_ROWS`, more scroll), with or
-/// without the permission notice, below the header.
-pub fn mixer_height(rows: usize, notice: bool) -> f32 {
+/// How an app's row is laid out, chosen by the mixer's width (`row_layout`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowLayout {
+    /// Two lines: grip, icon, name, slider and percent; under them the buttons, at the right.
+    Narrow,
+    /// One line with the buttons at the right.
+    Wide,
+}
+
+/// Width of an app's name in a wide row (with its level indicator) and in a narrow one;
+/// longer names end in "…".
+pub const NAME_WIDTH: f32 = 110.0;
+pub const NARROW_NAME_WIDTH: f32 = 80.0;
+/// Wide enough for "200%" in the monospaced font.
+pub const PERCENT_WIDTH: f32 = 32.0;
+/// The space at each side of a row (`px_1`) and between its parts (`gap_1`).
+pub const ROW_PADDING: f32 = 4.0;
+pub const ROW_PART_GAP: f32 = 4.0;
+/// A row's buttons: reset, balance, output device, mute (each takes its place when hidden).
+pub const ROW_BUTTONS: usize = 4;
+/// The slider is never narrower than this in the wide layout.
+pub const MIN_WIDE_SLIDER: f32 = 120.0;
+/// The narrowest mixer whose rows are one line: the padding, the grip, icon and name, the
+/// slider at `MIN_WIDE_SLIDER`, the percent, the buttons and the six gaps between the seven
+/// parts (8 + 150 + 120 + 32 + 88 + 24 = 422).
+pub const WIDE_ROW_MIN_WIDTH: f32 = 2.0 * ROW_PADDING
+    + toolcrab_ui::sortable::GRIP_SIZE
+    + tokens::APP_ICON
+    + NAME_WIDTH
+    + 2.0 * ROW_PART_GAP
+    + MIN_WIDE_SLIDER
+    + PERCENT_WIDTH
+    + ROW_BUTTONS as f32 * tokens::ICON_BUTTON
+    + 6.0 * ROW_PART_GAP;
+/// The narrow layout's first line (the slider is 24 high) and its button line.
+pub const NARROW_LINE_HEIGHT: f32 = 28.0;
+pub const BUTTON_LINE_HEIGHT: f32 = tokens::ICON_BUTTON;
+/// The space between two narrow rows, so each two-line row reads as one item.
+pub const NARROW_ROW_GAP: f32 = 6.0;
+
+/// The row layout for a mixer `width` points wide (zero or not a number: narrow).
+pub fn row_layout(width: f32) -> RowLayout {
+    if width >= WIDE_ROW_MIN_WIDTH {
+        RowLayout::Wide
+    } else {
+        RowLayout::Narrow
+    }
+}
+
+/// Height of one app row.
+pub fn row_height(layout: RowLayout) -> f32 {
+    match layout {
+        RowLayout::Narrow => NARROW_LINE_HEIGHT + BUTTON_LINE_HEIGHT,
+        RowLayout::Wide => tokens::MIXER_ROW_HEIGHT,
+    }
+}
+
+/// The space between two rows of the list (also above an open balance row).
+pub fn row_gap(layout: RowLayout) -> f32 {
+    match layout {
+        RowLayout::Narrow => NARROW_ROW_GAP,
+        RowLayout::Wide => tokens::ROW_GAP,
+    }
+}
+
+/// Height of the mixer for `rows` rows (at most `MAX_VISIBLE_ROWS`, more scroll) in `layout`,
+/// with or without the permission notice, below the header.
+pub fn mixer_height(rows: usize, notice: bool, layout: RowLayout) -> f32 {
     let list = match rows.min(MAX_VISIBLE_ROWS) {
         0 => tokens::EMPTY_STATE_HEIGHT,
-        rows => rows as f32 * tokens::MIXER_ROW_HEIGHT + (rows - 1) as f32 * tokens::ROW_GAP,
+        rows => rows as f32 * row_height(layout) + (rows - 1) as f32 * row_gap(layout),
     };
     let notice = if notice {
         tokens::NOTICE_HEIGHT + tokens::GAP
@@ -494,33 +640,21 @@ pub fn balance_button(balance: Option<i32>) -> Option<bool> {
     balance.map(|balance| balance != 0)
 }
 
-/// The height an app's balance row adds to the list of rows (with the gap above it) while it
-/// is shown.
-pub fn app_balance_row_space(shown: bool) -> f32 {
+/// The height an app's balance row adds to the list of rows in `layout` (with the gap above
+/// it) while it is shown.
+pub fn app_balance_row_space(shown: bool, layout: RowLayout) -> f32 {
     if shown {
-        BALANCE_ROW_HEIGHT + tokens::ROW_GAP
+        BALANCE_ROW_HEIGHT + row_gap(layout)
     } else {
         0.0
     }
 }
 
-/// How a row's balance button shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RowBalanceButton {
-    /// Shown even while the pointer is not over the row (else only on hover, to keep rows calm).
-    pub always: bool,
-    /// Highlighted: the balance is off centre.
-    pub active: bool,
-}
-
 /// The balance button of `app`'s row, `open` when its balance row is shown: `None` when the
-/// app cannot be controlled (like its device button).
-pub fn row_balance_button(app: &AudioApp, open: bool) -> Option<RowBalanceButton> {
-    let active = app.balance != 0;
-    app.controllable.then_some(RowBalanceButton {
-        always: active || open,
-        active,
-    })
+/// app cannot be controlled (like its device button), `Some(true)` highlighted (off centre or
+/// open).
+pub fn row_balance_button(app: &AudioApp, open: bool) -> Option<bool> {
+    app.controllable.then_some(app.balance != 0 || open)
 }
 
 /// The tooltip of a row's balance button: "Balance: Centre", "Balance: L 30".
@@ -1256,30 +1390,225 @@ mod tests {
     }
 
     #[test]
+    fn the_wide_threshold_is_the_sum_of_the_row_parts_with_a_usable_slider() {
+        // Padding, grip, icon, name and their two gaps, slider, percent, four buttons, six gaps.
+        assert_eq!(
+            WIDE_ROW_MIN_WIDTH,
+            8.0 + (12.0 + 20.0 + 110.0 + 8.0) + 120.0 + 32.0 + 4.0 * 22.0 + 6.0 * 4.0
+        );
+        assert_eq!(WIDE_ROW_MIN_WIDTH, 422.0);
+    }
+
+    #[test]
+    fn the_narrow_slider_gets_the_room_the_shorter_name_leaves() {
+        // Line 1: padding, grip, icon, name and their gaps, gap, slider, gap, percent.
+        let slider = |width: f32| {
+            width - 2.0 * ROW_PADDING - (12.0 + 20.0 + NARROW_NAME_WIDTH + 8.0) - 8.0 - 32.0
+        };
+        let popover = tokens::PANEL_WIDTH - 2.0 * tokens::PANEL_PADDING;
+        assert_eq!(slider(popover), 140.0);
+        assert_eq!(
+            slider(MIN_NARROW_WIDTH),
+            35.0,
+            "the narrowest supported width"
+        );
+        const { assert!(NARROW_NAME_WIDTH < NAME_WIDTH) };
+    }
+
+    #[test]
+    fn the_row_layout_turns_wide_exactly_at_the_threshold() {
+        assert_eq!(row_layout(0.0), RowLayout::Narrow);
+        assert_eq!(row_layout(-10.0), RowLayout::Narrow);
+        assert_eq!(row_layout(f32::NAN), RowLayout::Narrow);
+        assert_eq!(row_layout(WIDE_ROW_MIN_WIDTH - 0.5), RowLayout::Narrow);
+        assert_eq!(row_layout(WIDE_ROW_MIN_WIDTH), RowLayout::Wide);
+        assert_eq!(row_layout(WIDE_ROW_MIN_WIDTH + 0.5), RowLayout::Wide);
+        assert_eq!(row_layout(f32::INFINITY), RowLayout::Wide);
+    }
+
+    #[test]
+    fn the_usual_widths_get_their_layout() {
+        let popover = tokens::PANEL_WIDTH - 2.0 * tokens::PANEL_PADDING;
+        assert_eq!(row_layout(popover), RowLayout::Narrow);
+        let window = tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
+        assert_eq!(row_layout(window), RowLayout::Wide);
+    }
+
+    #[test]
+    fn the_meter_and_the_buttons_fit_the_narrow_button_line() {
+        assert_eq!(METER_BARS, 22);
+        assert_eq!(METER_WIDTH, 22.0 * 3.0 + 21.0 * 1.0);
+        assert_eq!(BUTTONS_WIDTH, 4.0 * 22.0 + 3.0 * 4.0);
+        assert_eq!(MIN_NARROW_WIDTH, 8.0 + 87.0 + 8.0 + 100.0);
+        let line = |width: f32| width - 2.0 * ROW_PADDING;
+        let popover = tokens::PANEL_WIDTH - 2.0 * tokens::PANEL_PADDING;
+        assert_eq!(
+            line(popover) - METER_WIDTH - BUTTONS_WIDTH,
+            113.0,
+            "space between them in the popover"
+        );
+        assert_eq!(
+            line(MIN_NARROW_WIDTH) - METER_WIDTH - BUTTONS_WIDTH,
+            METER_BUTTONS_GAP,
+            "just fits at the narrowest supported width"
+        );
+        assert!(line(MIN_NARROW_WIDTH - 1.0) - METER_WIDTH - BUTTONS_WIDTH < METER_BUTTONS_GAP);
+        assert_eq!(row_layout(MIN_NARROW_WIDTH), RowLayout::Narrow);
+        const { assert!(METER_HEIGHT <= BUTTON_LINE_HEIGHT) };
+    }
+
+    #[test]
+    fn shown_bands_rise_at_once_and_fall_slowly_to_the_floor() {
+        let zero = [0.0; METER_BARS];
+        let full = [1.0; METER_BARS];
+        let step = Duration::from_millis(100);
+        assert_eq!(smooth_bands(&zero, &full, step), full, "attack is instant");
+        assert_eq!(smooth_bands(&zero, &full, Duration::ZERO), full);
+        let fallen = smooth_bands(&full, &zero, step);
+        assert!(
+            fallen.iter().all(|&band| (band - 0.8).abs() < 1e-5),
+            "{fallen:?}"
+        );
+        let mut shown = full;
+        for _ in 0..5 {
+            shown = smooth_bands(&shown, &zero, step);
+        }
+        assert!(
+            shown.iter().all(|&band| band.abs() < 1e-5),
+            "gone after 0.5 s"
+        );
+        assert_eq!(
+            smooth_bands(&zero, &zero, Duration::from_secs(10)),
+            zero,
+            "never negative"
+        );
+        let half = [0.5; METER_BARS];
+        assert_eq!(
+            smooth_bands(&full, &half, Duration::from_secs(10)),
+            half,
+            "falls no lower than the reading"
+        );
+        assert_eq!(
+            smooth_bands(&half, &half, step),
+            half,
+            "a steady reading stays"
+        );
+        let mut odd = zero;
+        odd[0] = 3.0;
+        odd[1] = -1.0;
+        odd[2] = f32::NAN;
+        let clamped = smooth_bands(&odd, &odd, step);
+        assert_eq!(
+            clamped[..3],
+            [1.0, 0.0, 0.0],
+            "never above 1, below 0 or NaN"
+        );
+    }
+
+    #[test]
+    fn meter_bars_follow_the_bands_from_a_flat_floor() {
+        let flat = MeterBar {
+            height: MIN_BAR,
+            lit: false,
+        };
+        assert_eq!(
+            meter_bars(&[0.0; METER_BARS]),
+            [flat; METER_BARS],
+            "silence"
+        );
+        let full = meter_bars(&[1.0; METER_BARS]);
+        assert!(full.iter().all(|bar| bar.height == 1.0 && bar.lit));
+        let mut bands = [0.0; METER_BARS];
+        bands[0] = LEVEL_SHOWN / 2.0;
+        bands[1] = LEVEL_SHOWN;
+        bands[2] = 2.0;
+        bands[3] = -1.0;
+        bands[4] = f32::NAN;
+        bands[5] = 0.5;
+        let bars = meter_bars(&bands);
+        assert!(!bars[0].lit, "below the shown level");
+        assert!(bars[1].lit, "at the shown level");
+        assert_eq!(bars[2].height, 1.0, "clamped");
+        assert_eq!(bars[3], flat);
+        assert_eq!(bars[4], flat);
+        assert!((bars[5].height - (MIN_BAR + (1.0 - MIN_BAR) * 0.5)).abs() < 1e-6);
+        assert!(bars.iter().all(|bar| (MIN_BAR..=1.0).contains(&bar.height)));
+    }
+
+    #[test]
+    fn a_narrow_row_is_two_lines_and_a_wide_row_one() {
+        assert_eq!(row_height(RowLayout::Wide), tokens::MIXER_ROW_HEIGHT);
+        assert_eq!(
+            row_height(RowLayout::Narrow),
+            NARROW_LINE_HEIGHT + tokens::ICON_BUTTON
+        );
+        assert!(row_height(RowLayout::Narrow) > row_height(RowLayout::Wide));
+        assert_eq!(row_gap(RowLayout::Wide), tokens::ROW_GAP);
+        assert!(
+            row_gap(RowLayout::Narrow) > row_gap(RowLayout::Wide),
+            "two-line rows are kept apart more"
+        );
+    }
+
+    #[test]
     fn mixer_height_for_zero_one_and_many_rows_with_and_without_notice() {
+        for layout in [RowLayout::Narrow, RowLayout::Wide] {
+            let (row, gap) = (row_height(layout), row_gap(layout));
+            assert_eq!(
+                mixer_height(0, false, layout),
+                HEADER_HEIGHT + tokens::EMPTY_STATE_HEIGHT,
+                "{layout:?}"
+            );
+            assert_eq!(mixer_height(1, false, layout), HEADER_HEIGHT + row);
+            assert_eq!(
+                mixer_height(3, false, layout),
+                HEADER_HEIGHT + 3.0 * row + 2.0 * gap
+            );
+            assert_eq!(
+                mixer_height(1, true, layout) - mixer_height(1, false, layout),
+                tokens::NOTICE_HEIGHT + tokens::GAP
+            );
+            assert_eq!(
+                mixer_height(MAX_VISIBLE_ROWS + 1, false, layout),
+                mixer_height(MAX_VISIBLE_ROWS, false, layout),
+                "capped"
+            );
+            assert!(
+                mixer_height(MAX_VISIBLE_ROWS, false, layout)
+                    > mixer_height(MAX_VISIBLE_ROWS - 1, false, layout)
+            );
+            assert_eq!(
+                mixer_height(40, true, layout),
+                mixer_height(MAX_VISIBLE_ROWS, true, layout)
+            );
+        }
         assert_eq!(
-            mixer_height(0, false),
-            HEADER_HEIGHT + tokens::EMPTY_STATE_HEIGHT
+            mixer_height(0, false, RowLayout::Narrow),
+            mixer_height(0, false, RowLayout::Wide),
+            "the empty state does not depend on the layout"
         );
         assert_eq!(
-            mixer_height(1, false),
-            HEADER_HEIGHT + tokens::MIXER_ROW_HEIGHT
+            mixer_height(3, false, RowLayout::Narrow),
+            HEADER_HEIGHT + 3.0 * 50.0 + 2.0 * NARROW_ROW_GAP
         );
         assert_eq!(
-            mixer_height(3, false),
-            HEADER_HEIGHT + 3.0 * tokens::MIXER_ROW_HEIGHT + 2.0 * tokens::ROW_GAP
+            mixer_height(3, false, RowLayout::Wide),
+            HEADER_HEIGHT + 3.0 * 32.0 + 2.0 * 2.0
         );
-        assert_eq!(
-            mixer_height(1, true) - mixer_height(1, false),
-            tokens::NOTICE_HEIGHT + tokens::GAP
-        );
-        assert_eq!(
-            mixer_height(MAX_VISIBLE_ROWS + 1, false),
-            mixer_height(MAX_VISIBLE_ROWS, false),
-            "capped"
-        );
-        assert!(mixer_height(MAX_VISIBLE_ROWS, false) > mixer_height(MAX_VISIBLE_ROWS - 1, false));
-        assert_eq!(mixer_height(40, true), mixer_height(MAX_VISIBLE_ROWS, true));
+    }
+
+    #[test]
+    fn the_list_index_counts_an_open_balance_row_above() {
+        let order = list(&["a", "b", "c"]);
+        assert_eq!(list_index(&order, "a", None), Some(0));
+        assert_eq!(list_index(&order, "c", None), Some(2));
+        assert_eq!(list_index(&order, "a", Some("a")), Some(0), "below it");
+        assert_eq!(list_index(&order, "b", Some("a")), Some(2));
+        assert_eq!(list_index(&order, "c", Some("a")), Some(3));
+        assert_eq!(list_index(&order, "b", Some("c")), Some(1), "after it");
+        assert_eq!(list_index(&order, "b", Some("gone")), Some(1));
+        assert_eq!(list_index(&order, "x", None), None);
+        assert_eq!(list_index(&[], "a", None), None);
     }
 
     #[test]
@@ -1300,39 +1629,33 @@ mod tests {
 
     #[test]
     fn an_app_balance_row_adds_one_control_and_a_row_gap() {
-        assert_eq!(app_balance_row_space(false), 0.0);
-        assert_eq!(
-            app_balance_row_space(true),
-            tokens::ICON_BUTTON + tokens::ROW_GAP
-        );
-        assert!(app_balance_row_space(true) < tokens::MIXER_ROW_HEIGHT + tokens::ROW_GAP);
+        for layout in [RowLayout::Narrow, RowLayout::Wide] {
+            assert_eq!(app_balance_row_space(false, layout), 0.0);
+            assert_eq!(
+                app_balance_row_space(true, layout),
+                tokens::ICON_BUTTON + row_gap(layout)
+            );
+            assert!(
+                app_balance_row_space(true, layout) < row_height(layout) + row_gap(layout),
+                "shorter than an app row"
+            );
+        }
     }
 
     #[test]
-    fn the_row_balance_button_shows_on_hover_unless_off_centre_or_open() {
+    fn the_row_balance_button_is_highlighted_off_centre_or_open() {
         let plain = app("A", Some("a"));
-        let calm = RowBalanceButton {
-            always: false,
-            active: false,
-        };
-        assert_eq!(row_balance_button(&plain, false), Some(calm));
+        assert_eq!(row_balance_button(&plain, false), Some(false), "centred");
         assert_eq!(
             row_balance_button(&plain, true),
-            Some(RowBalanceButton {
-                always: true,
-                active: false
-            }),
+            Some(true),
             "open at the centre"
         );
-        for balance in [-100, -5, 5, 100] {
+        for balance in [-100, -1, 1, 100] {
             let mut off = plain.clone();
             off.balance = balance;
-            let shown = RowBalanceButton {
-                always: true,
-                active: true,
-            };
-            assert_eq!(row_balance_button(&off, false), Some(shown), "{balance}");
-            assert_eq!(row_balance_button(&off, true), Some(shown), "{balance}");
+            assert_eq!(row_balance_button(&off, false), Some(true), "{balance}");
+            assert_eq!(row_balance_button(&off, true), Some(true), "{balance}");
         }
         let mut denied = plain;
         denied.controllable = false;

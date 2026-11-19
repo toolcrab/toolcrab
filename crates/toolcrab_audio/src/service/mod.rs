@@ -10,6 +10,7 @@ mod apps;
 mod balance;
 mod debounce;
 mod meters;
+pub mod spectrum;
 mod store;
 mod system;
 mod volume;
@@ -46,6 +47,9 @@ use toolcrab_platform::{
     AudioSnapshot, AudioSource, AudioWatch, OutputDevice, TapError, TapLevels, TapMeter, Transport,
     VolumeTap,
 };
+
+/// Samples older than this are not shown: the app stopped or its tap went away.
+pub const SAMPLES_MAX_AGE: Duration = Duration::from_millis(200);
 
 /// Called after the app list or a volume changed, on whichever thread changed it.
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;
@@ -165,6 +169,8 @@ pub struct Shared {
     output_balance: Mutex<Option<i32>>,
     /// The last shown level of each metered app and when it was computed.
     levels: Mutex<BTreeMap<String, (f32, Instant)>>,
+    /// Made on the first `spectra` call.
+    analyzer: Mutex<Option<spectrum::Analyzer>>,
     errors: Mutex<BTreeMap<String, TapError>>,
     /// The setting before a change whose tap is still starting; restored if it fails.
     previous: Mutex<BTreeMap<String, Setting>>,
@@ -489,6 +495,30 @@ impl Shared {
                 let level = smooth(previous, peak, now.saturating_duration_since(at));
                 levels.insert(app.clone(), (level, now));
                 (app, level)
+            })
+            .collect()
+    }
+
+    /// The spectrum bands (0..=1, low first) of every metered app whose tap kept samples
+    /// within `SAMPLES_MAX_AGE`, and asks every tap to keep samples for `METER_LEASE` more.
+    /// Taps keep none unless this is called, so the first call after a pause finds none.
+    pub fn spectra(&self) -> BTreeMap<String, [f32; spectrum::BANDS]> {
+        let now = Instant::now();
+        let mut meters = lock(&self.passive).clone();
+        meters.extend(lock(&self.meters).clone());
+        let mut analyzer = lock(&self.analyzer);
+        let analyzer = analyzer.get_or_insert_with(spectrum::Analyzer::new);
+        let mut samples = [0.0f32; spectrum::FFT_SIZE];
+        meters
+            .into_iter()
+            .filter_map(|(app, meter)| {
+                meter.want_samples(now + METER_LEASE);
+                meter
+                    .latest_samples(&mut samples, now, SAMPLES_MAX_AGE)
+                    .then(|| {
+                        let rate = meter.sample_rate().unwrap_or(spectrum::FALLBACK_RATE);
+                        (app, analyzer.bands(&samples, rate))
+                    })
             })
             .collect()
     }
