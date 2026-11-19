@@ -1413,6 +1413,7 @@ fn glyph_icon(glyph: Glyph) -> Option<Lucide> {
         Glyph::Bluetooth => Some(Lucide::Bluetooth),
         Glyph::Display => Some(Lucide::Monitor),
         Glyph::Lock => Some(Lucide::Lock),
+        Glyph::Agent => Some(Lucide::Bot),
         Glyph::Swatch(_) => None,
     }
 }

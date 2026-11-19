@@ -528,7 +528,8 @@ gpui_kit_assets::icon_assets!(
         PanelsTopLeft,
         Package,
         House,
-        Lock
+        Lock,
+        Bot
     ]
 );
 

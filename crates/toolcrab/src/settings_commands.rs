@@ -141,10 +141,11 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 /// The commands the app itself runs, next to the features': the settings commands,
-/// `toolcrab.capabilities` and the commands for its windows (`ui_commands`).
+/// `toolcrab.capabilities`, the commands for its windows (`ui_commands`) and `agents.log`.
 pub fn app_specs() -> Vec<CommandSpec> {
     let mut all = specs();
     all.extend(crate::ui_commands::specs());
+    all.push(crate::agent_log::spec());
     all
 }
 
@@ -170,6 +171,9 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
     }
     if command.name.starts_with("settings.") {
         return run(command, caller, cx);
+    }
+    if command.name == crate::agent_log::LOG {
+        return crate::agent_log::run(&command, cx);
     }
     if crate::ui_commands::handles(&command.name) {
         return crate::ui_commands::run(command, caller, cx);

@@ -1,0 +1,812 @@
+//! What agents did in the app: each call an agent (`Caller::Mcp`) makes that changes something,
+//! and each call the agent guard refuses, goes into a short in-memory log (`agents.log`) and
+//! onto the closed island as a notice; calls in quick succession share one notice. The CLI's
+//! calls are the user's own and stay out. A summary carries only safe arguments: no clipboard
+//! text, and no value of a setting that is not `Protection::Open`.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use gpui::{App, Global};
+use serde_json::{Value, json};
+use toolcrab_core::notice::{Glyph, Notice};
+use toolcrab_core::setting::{self, Protection, SettingSpec};
+use toolcrab_core::{Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, validate_args};
+
+use crate::{island, settings_commands};
+
+pub const LOG: &str = "agents.log";
+/// The kind of the island notice; a later one replaces the shown one in place.
+pub const NOTICE: &str = "agents.changed";
+/// Rows kept; the oldest goes first.
+const CAPACITY: usize = 50;
+/// Calls less than this apart share one notice.
+const RUN_WINDOW: Duration = Duration::from_secs(2);
+const NOTICE_DURATION: Duration = Duration::from_secs(3);
+/// Longest argument value a summary shows, in characters.
+const MAX_VALUE_CHARS: usize = 32;
+/// Every agent guard refusal starts so (`check_agent_command`, `setting::check_write`).
+const REFUSED_PREFIX: &str = "Refused:";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Ok,
+    /// The agent guard said no.
+    Refused,
+    /// Any other error (bad arguments, a feature that is off, …): nothing changed.
+    Failed,
+}
+
+impl Outcome {
+    fn of(result: &Result<Value, CommandError>) -> Self {
+        match result {
+            Ok(_) => Outcome::Ok,
+            Err(error)
+                if error.code == ErrorCode::Failed && error.message.starts_with(REFUSED_PREFIX) =>
+            {
+                Outcome::Refused
+            }
+            Err(_) => Outcome::Failed,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Outcome::Ok => "ok",
+            Outcome::Refused => "refused",
+            Outcome::Failed => "failed",
+        }
+    }
+}
+
+/// Whether a call is logged and shown on the island. `effect` is `None` for a command that
+/// has no spec now (unknown, or its feature is off).
+fn seen(caller: Caller, effect: Option<Effect>, outcome: Outcome) -> bool {
+    match (caller, outcome) {
+        (Caller::Cli, _) => false,
+        (Caller::Mcp, Outcome::Refused) => true,
+        (Caller::Mcp, Outcome::Ok) => effect.is_some_and(|effect| effect != Effect::ReadOnly),
+        (Caller::Mcp, Outcome::Failed) => false,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
+    /// Seconds since the Unix epoch.
+    at: u64,
+    command: String,
+    summary: String,
+    outcome: Outcome,
+}
+
+/// Calls that share one notice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Run {
+    /// When the newest call of the run came.
+    last: Instant,
+    changed: usize,
+    refused: usize,
+}
+
+#[derive(Default)]
+struct AgentLog {
+    /// Newest first, at most `CAPACITY`.
+    rows: VecDeque<Row>,
+    run: Option<Run>,
+}
+
+impl Global for AgentLog {}
+
+impl AgentLog {
+    /// Adds `row` (the oldest row goes past `CAPACITY`) and returns the run it joins at `now`.
+    fn add(&mut self, row: Row, now: Instant) -> Run {
+        let run = next_run(self.run, now, row.outcome == Outcome::Refused);
+        self.run = Some(run);
+        self.rows.push_front(row);
+        self.rows.truncate(CAPACITY);
+        run
+    }
+}
+
+/// The spec of `agents.log`, for the command list and the MCP tools.
+pub fn spec() -> CommandSpec {
+    CommandSpec::without_params(
+        LOG,
+        "What agents changed in Toolcrab since it started, and the calls it refused, newest \
+         first (at most 50): when, the command, a short summary and ok or refused. Summaries \
+         never contain clipboard text or the value of a protected setting.",
+        Effect::ReadOnly,
+    )
+}
+
+/// Runs a command that came over the socket (`settings_commands::dispatch`) and, when `seen`
+/// says so, logs it and shows the island notice.
+pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandError> {
+    if caller == Caller::Cli {
+        return settings_commands::dispatch(command, caller, cx);
+    }
+    let (name, args) = (command.name.clone(), command.args.clone());
+    let spec = command_spec(&name, cx);
+    let result = settings_commands::dispatch(command, caller, cx);
+    let outcome = Outcome::of(&result);
+    if seen(caller, spec.as_ref().map(|spec| spec.effect), outcome) {
+        let row = Row {
+            at: unix_now(),
+            summary: summary(&name, &args, spec.as_ref(), &settings_commands::all_now(cx)),
+            command: name,
+            outcome,
+        };
+        record(row, Instant::now(), cx);
+    }
+    result
+}
+
+/// `agents.log`.
+pub fn run(command: &Command, cx: &mut App) -> Result<Value, CommandError> {
+    validate_args(&spec(), &command.args)
+        .map_err(|message| CommandError::new(ErrorCode::InvalidArgs, message))?;
+    let now = unix_now();
+    let rows: Vec<Row> = cx
+        .default_global::<AgentLog>()
+        .rows
+        .iter()
+        .cloned()
+        .collect();
+    Ok(listing(&rows, now))
+}
+
+/// Seconds since the Unix epoch; 0 for a clock before it.
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// The spec of `name` among the running features' and the app's commands.
+fn command_spec(name: &str, cx: &App) -> Option<CommandSpec> {
+    let mut specs = cx.global::<crate::Features>().0.commands();
+    specs.extend(settings_commands::app_specs());
+    specs.into_iter().find(|spec| spec.name == name)
+}
+
+fn record(row: Row, now: Instant, cx: &mut App) {
+    let run = cx.default_global::<AgentLog>().add(row, now);
+    // With the island off nothing is connected and the notifier drops the notice.
+    if let Some(notices) = cx.try_global::<island::Notices>() {
+        notices.0.notice(notice(&run));
+    }
+}
+
+/// The run a call at `now` belongs to: the current one while its newest call was less than
+/// `RUN_WINDOW` before `now`, else a new run of this call alone.
+fn next_run(run: Option<Run>, now: Instant, refused: bool) -> Run {
+    let (changed, refused) = (usize::from(!refused), usize::from(refused));
+    match run {
+        Some(run) if now.saturating_duration_since(run.last) < RUN_WINDOW => Run {
+            last: now,
+            changed: run.changed + changed,
+            refused: run.refused + refused,
+        },
+        _ => Run {
+            last: now,
+            changed,
+            refused,
+        },
+    }
+}
+
+/// The island notice for `run`: "Agent" left of the notch, what happened right of it (short
+/// enough for one ear).
+fn notice(run: &Run) -> Notice {
+    let count = |n: usize| {
+        if n > 99 {
+            "99+".to_string()
+        } else {
+            n.to_string()
+        }
+    };
+    let total = run.changed + run.refused;
+    let detail = match (total, run.refused) {
+        (1, 0) => "changed".to_string(),
+        (1, _) => "blocked".to_string(),
+        (_, 0) => format!("{} changes", count(total)),
+        (_, refused) if refused == total => format!("{} blocked", count(total)),
+        _ => format!("{} actions", count(total)),
+    };
+    Notice {
+        duration: NOTICE_DURATION,
+        ..Notice::new(NOTICE, Glyph::Agent, "Agent").detail(detail)
+    }
+}
+
+/// One line about a call: the command and its safe arguments. `settings.set` shows the key, and
+/// the value only for an `Open` setting; `settings.reset` the key. A clipboard command shows
+/// only flags, numbers and words of its schema, never an entry or a query.
+fn summary(
+    name: &str,
+    args: &Value,
+    spec: Option<&CommandSpec>,
+    settings: &[SettingSpec],
+) -> String {
+    if name == settings_commands::SET || name == settings_commands::RESET {
+        let found = args["key"]
+            .as_str()
+            .and_then(|key| setting::find(settings, key).ok());
+        return match found {
+            Some(found)
+                if name == settings_commands::SET && found.protection == Protection::Open =>
+            {
+                format!("{name} {} = {}", found.name(), shown(&args["value"]))
+            }
+            Some(found) => format!("{name} {}", found.name()),
+            None => name.to_string(),
+        };
+    }
+    let clipboard = name.starts_with("clipboard.");
+    let listed = |key: &str, word: &str| {
+        spec.and_then(|spec| spec.params["properties"][key]["enum"].as_array())
+            .is_some_and(|words| words.iter().any(|known| known == word))
+    };
+    let mut parts = vec![name.to_string()];
+    for (key, value) in args.as_object().into_iter().flatten() {
+        let safe = match value {
+            Value::Null => false,
+            Value::Bool(_) | Value::Number(_) => true,
+            Value::String(word) => !clipboard || listed(key, word),
+            Value::Array(_) | Value::Object(_) => !clipboard,
+        };
+        if safe {
+            parts.push(format!("{key}={}", shown(value)));
+        }
+    }
+    parts.join(" ")
+}
+
+/// `value` on one line, cut to `MAX_VALUE_CHARS`.
+fn shown(value: &Value) -> String {
+    let text = match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    let flat: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if flat.chars().count() <= MAX_VALUE_CHARS {
+        return flat;
+    }
+    let cut: String = flat.chars().take(MAX_VALUE_CHARS - 1).collect();
+    format!("{cut}…")
+}
+
+/// `agents.log`'s answer: the rows (newest first) and the same as text lines for the CLI.
+fn listing(rows: &[Row], now: u64) -> Value {
+    let entries: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "at": row.at,
+                "command": row.command,
+                "summary": row.summary,
+                "outcome": row.outcome.word(),
+            })
+        })
+        .collect();
+    let text = if rows.is_empty() {
+        "No agent changes since Toolcrab started.".to_string()
+    } else {
+        rows.iter()
+            .map(|row| {
+                format!(
+                    "{:<11} {:<8} {}",
+                    ago(now.saturating_sub(row.at)),
+                    row.outcome.word(),
+                    row.summary
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    json!({ "entries": entries, "text": text })
+}
+
+/// `seconds` as "now", "12 s ago", "5 min ago", "3 h ago" or "2 d ago".
+fn ago(seconds: u64) -> String {
+    match seconds {
+        0 => "now".into(),
+        1..60 => format!("{seconds} s ago"),
+        60..3600 => format!("{} min ago", seconds / 60),
+        3600..86_400 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} d ago", seconds / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use toolcrab_core::FeatureInfo;
+
+    fn registry() -> Vec<SettingSpec> {
+        let features: Vec<FeatureInfo> = crate::all_features()
+            .features
+            .iter()
+            .map(|feature| FeatureInfo {
+                id: feature.id(),
+                name: feature.name(),
+                description: feature.description(),
+                running: false,
+            })
+            .collect();
+        settings_commands::all(&features, false)
+    }
+
+    fn every_spec() -> Vec<CommandSpec> {
+        let mut specs: Vec<CommandSpec> = crate::all_features()
+            .features
+            .iter()
+            .flat_map(|feature| feature.commands())
+            .collect();
+        specs.extend(settings_commands::app_specs());
+        specs
+    }
+
+    fn sum(name: &str, args: Value) -> String {
+        let specs = every_spec();
+        let spec = specs.iter().find(|spec| spec.name == name);
+        summary(name, &args, spec, &registry())
+    }
+
+    #[test]
+    fn the_decision_covers_every_caller_effect_and_outcome() {
+        use Effect::{Changes, Destructive, Idempotent, ReadOnly};
+        let effects = [
+            None,
+            Some(ReadOnly),
+            Some(Idempotent),
+            Some(Changes),
+            Some(Destructive),
+        ];
+        for effect in effects {
+            for outcome in [Outcome::Ok, Outcome::Refused, Outcome::Failed] {
+                let want = match outcome {
+                    Outcome::Ok => effect.is_some() && effect != Some(ReadOnly),
+                    Outcome::Refused => true,
+                    Outcome::Failed => false,
+                };
+                assert_eq!(
+                    seen(Caller::Mcp, effect, outcome),
+                    want,
+                    "{effect:?} {outcome:?}"
+                );
+                assert!(
+                    !seen(Caller::Cli, effect, outcome),
+                    "the CLI: {effect:?} {outcome:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_guard_refusal_counts_as_refused() {
+        let error = |code, message: &str| Err(CommandError::new(code, message));
+        assert_eq!(Outcome::of(&Ok(json!({}))), Outcome::Ok);
+        assert_eq!(
+            Outcome::of(&error(
+                ErrorCode::Failed,
+                "Refused: agents may not stop processes"
+            )),
+            Outcome::Refused
+        );
+        assert_eq!(
+            Outcome::of(&error(ErrorCode::Failed, "no entry 6")),
+            Outcome::Failed
+        );
+        assert_eq!(
+            Outcome::of(&error(ErrorCode::InvalidArgs, "Refused: looks alike")),
+            Outcome::Failed,
+            "only the guard's code"
+        );
+        assert_eq!(
+            Outcome::of(&error(ErrorCode::Failed, "refused: lower case")),
+            Outcome::Failed
+        );
+        let real = setting::check_write(
+            setting::find(&registry(), "clipboard.privacy").unwrap(),
+            Caller::Mcp,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            Outcome::of(&error(ErrorCode::Failed, &real)),
+            Outcome::Refused,
+            "the real guard's text"
+        );
+    }
+
+    #[test]
+    fn calls_within_the_window_share_one_run() {
+        let start = Instant::now();
+        let first = next_run(None, start, false);
+        assert_eq!((first.changed, first.refused), (1, 0));
+        let at = |after: Duration| start + after;
+        let near = next_run(Some(first), at(RUN_WINDOW - Duration::from_millis(1)), true);
+        assert_eq!((near.changed, near.refused), (1, 1), "just inside");
+        let exact = next_run(Some(first), at(RUN_WINDOW), false);
+        assert_eq!(
+            (exact.changed, exact.refused),
+            (1, 0),
+            "the window's end starts anew"
+        );
+        let late = next_run(Some(first), at(RUN_WINDOW * 5), true);
+        assert_eq!((late.changed, late.refused), (0, 1));
+        let same = next_run(Some(first), start, false);
+        assert_eq!(same.changed, 2, "at the same instant");
+        // The window slides: each call keeps the run open for another window.
+        let mut run = first;
+        for step in 1..=5u32 {
+            run = next_run(Some(run), at(RUN_WINDOW / 2 * step), false);
+        }
+        assert_eq!(run.changed, 6);
+        assert_eq!(run.last, at(RUN_WINDOW / 2 * 5));
+        let earlier = next_run(Some(run), start, false);
+        assert_eq!(
+            earlier.changed, 7,
+            "a clock that goes back counts as no time"
+        );
+    }
+
+    #[test]
+    fn the_notice_says_what_happened_and_collapses_a_run() {
+        let detail = |changed, refused| {
+            let notice = notice(&Run {
+                last: Instant::now(),
+                changed,
+                refused,
+            });
+            assert_eq!(
+                (notice.kind, notice.glyph, notice.text.as_str()),
+                (NOTICE, Glyph::Agent, "Agent")
+            );
+            assert_eq!(notice.duration, NOTICE_DURATION);
+            match notice.detail {
+                Some(toolcrab_core::notice::Detail::Text(text)) => text,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(detail(1, 0), "changed");
+        assert_eq!(detail(0, 1), "blocked");
+        assert_eq!(detail(2, 0), "2 changes");
+        assert_eq!(detail(3, 0), "3 changes");
+        assert_eq!(detail(0, 3), "3 blocked");
+        assert_eq!(detail(2, 1), "3 actions");
+        assert_eq!(detail(1, 1), "2 actions");
+        assert_eq!(detail(99, 0), "99 changes");
+        assert_eq!(detail(100, 0), "99+ changes");
+        assert_eq!(detail(0, 250), "99+ blocked");
+        assert_eq!(detail(60, 60), "99+ actions");
+    }
+
+    #[test]
+    fn every_agent_notice_fits_its_ears_untruncated() {
+        use toolcrab_island::service::geometry::{EarContent, Rect, Screen, ear_side};
+        use toolcrab_island::service::tuning::*;
+        // As the island's password-notice test: 0.75 em per character is above the font's
+        // average advance.
+        let wide = |text: &str| text.chars().count() as f32 * 0.75 * NOTICE_TEXT_SIZE;
+        let screen = |notch| Screen {
+            frame: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1512.0,
+                height: 982.0,
+            },
+            menu_bar_height: 37.0,
+            notch,
+        };
+        for (changed, refused) in [
+            (1, 0),
+            (0, 1),
+            (99, 0),
+            (0, 99),
+            (98, 1),
+            (500, 0),
+            (0, 500),
+            (300, 300),
+        ] {
+            let notice = notice(&Run {
+                last: Instant::now(),
+                changed,
+                refused,
+            });
+            let Some(toolcrab_core::notice::Detail::Text(detail)) = &notice.detail else {
+                panic!("a text detail");
+            };
+            let content = EarContent {
+                left: GLYPH_SIZE + GLYPH_GAP + wide(&notice.text),
+                right: wide(detail),
+            };
+            assert!(
+                ear_side(&screen(Some((185.0, 32.0))), content) < MAX_EAR_WIDTH,
+                "{detail} is cut on a notch"
+            );
+            assert!(
+                ear_side(&screen(None), content) < (MAX_CAPSULE_WIDTH - CAPSULE_WIDTH) / 2.0,
+                "{detail} is cut in a capsule"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_set_shows_the_value_only_of_an_open_setting() {
+        let secret = "Xk9mP2vL5qWzR7tB";
+        let registry = registry();
+        let protection = |name: &str| setting::find(&registry, name).unwrap().protection;
+        assert_eq!(protection("island.open_delay_ms"), Protection::Open);
+        assert_eq!(
+            sum(
+                "settings.set",
+                json!({ "key": "island.open_delay_ms", "value": 800 })
+            ),
+            "settings.set island.open_delay_ms = 800"
+        );
+        assert_eq!(
+            sum(
+                "settings.set",
+                json!({ "key": "monitor.cards", "value": ["gpu", "cpu"] })
+            ),
+            "settings.set monitor.cards = [\"gpu\",\"cpu\"]"
+        );
+        assert_eq!(protection("theme"), Protection::Open);
+        assert_eq!(
+            sum("settings.set", json!({ "key": "theme", "value": "dark" })),
+            "settings.set theme = dark",
+            "a key without a section"
+        );
+        assert_eq!(protection("clipboard.privacy"), Protection::Privacy);
+        assert_eq!(
+            sum(
+                "settings.set",
+                json!({ "key": "clipboard.privacy", "value": secret })
+            ),
+            "settings.set clipboard.privacy"
+        );
+        assert_eq!(
+            protection("agents.reveal_passwords"),
+            Protection::AgentSwitch
+        );
+        assert_eq!(
+            sum(
+                "settings.set",
+                json!({ "key": "agents.reveal_passwords", "value": true })
+            ),
+            "settings.set agents.reveal_passwords"
+        );
+        for spec in &registry {
+            let text = sum(
+                "settings.set",
+                json!({ "key": spec.name(), "value": secret }),
+            );
+            assert_eq!(
+                text.contains(secret),
+                spec.protection == Protection::Open,
+                "{}: {text}",
+                spec.name()
+            );
+            assert!(text.starts_with(&format!("settings.set {}", spec.name())));
+        }
+        assert_eq!(
+            sum("settings.set", json!({ "key": secret, "value": secret })),
+            "settings.set",
+            "a key outside the registry is the agent's text"
+        );
+        assert_eq!(sum("settings.set", json!({})), "settings.set");
+        assert_eq!(
+            sum("settings.reset", json!({ "key": "clipboard.privacy" })),
+            "settings.reset clipboard.privacy"
+        );
+        assert_eq!(
+            sum(
+                "settings.reset",
+                json!({ "key": "island.open_delay_ms", "value": secret })
+            ),
+            "settings.reset island.open_delay_ms",
+            "reset never shows a value"
+        );
+    }
+
+    #[test]
+    fn a_clipboard_summary_never_shows_an_entry_or_a_query() {
+        let password = "hunter2-Xk9mP2vL5q";
+        for name in [
+            "clipboard.copy",
+            "clipboard.get",
+            "clipboard.pin",
+            "clipboard.unpin",
+            "clipboard.delete",
+            "clipboard.list",
+        ] {
+            let text = sum(
+                name,
+                json!({ "entry": password, "query": password, "reveal": true }),
+            );
+            assert!(!text.contains(password), "{name}: {text}");
+            assert!(text.starts_with(name), "{text}");
+        }
+        assert_eq!(
+            sum(
+                "clipboard.get",
+                json!({ "entry": password, "reveal": true })
+            ),
+            "clipboard.get reveal=true"
+        );
+        assert_eq!(
+            sum("clipboard.delete", json!({ "entry": "3", "all": true })),
+            "clipboard.delete all=true"
+        );
+        assert_eq!(
+            sum("clipboard.list", json!({ "type": "link", "limit": 5 })),
+            "clipboard.list type=link limit=5",
+            "a word of the schema and a number"
+        );
+        assert_eq!(
+            sum("clipboard.copy", json!({ "entry": ["a", password] })),
+            "clipboard.copy"
+        );
+        assert_eq!(
+            sum(
+                "clipboard.app_rule",
+                json!({ "app": "com.example.Vault", "rule": "never" })
+            ),
+            "clipboard.app_rule rule=never"
+        );
+        assert_eq!(
+            sum("clipboard.list", json!({ "type": password })),
+            "clipboard.list",
+            "a word outside the schema"
+        );
+    }
+
+    #[test]
+    fn other_commands_show_their_arguments_on_one_short_line() {
+        assert_eq!(
+            sum("audio.set", json!({ "app": "Music", "volume": 50 })),
+            "audio.set app=Music volume=50"
+        );
+        assert_eq!(sum("island.close", json!({})), "island.close");
+        assert_eq!(sum("island.close", Value::Null), "island.close");
+        assert_eq!(
+            sum(
+                "timer.start",
+                json!({ "label": "Tea\nand\tcake", "skip": null })
+            ),
+            "timer.start label=Tea and cake"
+        );
+        let exact = "x".repeat(MAX_VALUE_CHARS);
+        assert_eq!(
+            sum("timer.start", json!({ "label": exact })),
+            format!("timer.start label={exact}"),
+            "the longest value that is kept whole"
+        );
+        let long = format!("{exact}y");
+        let cut = sum("timer.start", json!({ "label": long }));
+        assert_eq!(
+            cut,
+            format!("timer.start label={}…", "x".repeat(MAX_VALUE_CHARS - 1))
+        );
+        assert_eq!(
+            shown(&json!("ж".repeat(MAX_VALUE_CHARS + 5)))
+                .chars()
+                .count(),
+            MAX_VALUE_CHARS,
+            "cut by characters, not bytes"
+        );
+    }
+
+    #[test]
+    fn the_log_lists_rows_newest_first_with_their_age() {
+        let row = |at, outcome| Row {
+            at,
+            command: "settings.set".into(),
+            summary: "settings.set theme = dark".into(),
+            outcome,
+        };
+        let empty = listing(&[], 100);
+        assert_eq!(empty["entries"], json!([]));
+        assert_eq!(empty["text"], "No agent changes since Toolcrab started.");
+        let shown = listing(&[row(100, Outcome::Ok), row(40, Outcome::Refused)], 100);
+        assert_eq!(
+            shown["entries"][1],
+            json!({
+                "at": 40,
+                "command": "settings.set",
+                "summary": "settings.set theme = dark",
+                "outcome": "refused",
+            })
+        );
+        assert_eq!(
+            shown["text"],
+            "now         ok       settings.set theme = dark\n\
+             1 min ago   refused  settings.set theme = dark"
+        );
+        assert_eq!(
+            listing(&[row(200, Outcome::Ok)], 100)["text"]
+                .as_str()
+                .unwrap()
+                .split_whitespace()
+                .next(),
+            Some("now"),
+            "a row from a clock that went back"
+        );
+    }
+
+    #[test]
+    fn ages_change_unit_at_their_boundaries() {
+        for (seconds, want) in [
+            (0, "now"),
+            (1, "1 s ago"),
+            (59, "59 s ago"),
+            (60, "1 min ago"),
+            (3599, "59 min ago"),
+            (3600, "1 h ago"),
+            (86_399, "23 h ago"),
+            (86_400, "1 d ago"),
+            (u64::MAX, &format!("{} d ago", u64::MAX / 86_400)),
+        ] {
+            assert_eq!(ago(seconds), want, "{seconds}");
+        }
+    }
+
+    #[test]
+    fn the_log_keeps_the_newest_rows_up_to_its_capacity_and_counts_the_run() {
+        let start = Instant::now();
+        let row = |at, outcome| Row {
+            at,
+            command: "island.close".into(),
+            summary: "island.close".into(),
+            outcome,
+        };
+        let mut log = AgentLog::default();
+        let first = log.add(row(0, Outcome::Ok), start);
+        assert_eq!((first.changed, first.refused), (1, 0));
+        let second = log.add(row(1, Outcome::Refused), start + Duration::from_millis(10));
+        assert_eq!((second.changed, second.refused), (1, 1));
+        assert_eq!(log.run, Some(second));
+        for at in 2..(CAPACITY as u64 - 1) {
+            log.add(row(at, Outcome::Ok), start);
+        }
+        assert_eq!(log.rows.len(), CAPACITY - 1, "one below the capacity");
+        log.add(row(CAPACITY as u64 - 1, Outcome::Ok), start);
+        assert_eq!(log.rows.len(), CAPACITY, "full");
+        assert_eq!(log.rows.back().unwrap().at, 0);
+        for at in CAPACITY as u64..(CAPACITY as u64 + 7) {
+            log.add(row(at, Outcome::Ok), start);
+        }
+        assert_eq!(log.rows.len(), CAPACITY);
+        assert_eq!(
+            log.rows.front().unwrap().at,
+            CAPACITY as u64 + 6,
+            "newest first"
+        );
+        assert_eq!(log.rows.back().unwrap().at, 7, "the oldest went");
+        let fresh = log.add(row(99, Outcome::Refused), start + RUN_WINDOW * 3);
+        assert_eq!(
+            (fresh.changed, fresh.refused),
+            (0, 1),
+            "a pause starts a new run"
+        );
+    }
+
+    #[test]
+    fn the_log_command_is_read_only_and_takes_no_arguments() {
+        let spec = spec();
+        assert_eq!(spec.effect, Effect::ReadOnly);
+        assert_eq!(validate_args(&spec, &json!({})), Ok(()));
+        assert!(validate_args(&spec, &json!({ "limit": 5 })).is_err());
+        assert!(
+            settings_commands::app_specs()
+                .iter()
+                .any(|spec| spec.name == LOG),
+            "listed with the app's commands"
+        );
+    }
+}

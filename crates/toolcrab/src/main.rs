@@ -3,6 +3,7 @@
 //! under the tray icon on left click. With arguments: a CLI client of the running app (no
 //! GPUI, no tray icon).
 
+mod agent_log;
 mod attention;
 mod capture;
 mod cli;

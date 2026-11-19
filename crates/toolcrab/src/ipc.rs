@@ -29,7 +29,7 @@ impl Global for IpcServer {}
 type Reply = std_mpsc::Sender<Result<Value, CommandError>>;
 
 /// Starts the socket server. Commands are queued, with their caller, to a main-thread task
-/// that runs them with `settings_commands::dispatch`. Fails with
+/// that runs them with `settings_commands::dispatch` through `agent_log::dispatch`. Fails with
 /// `toolcrab_ipc::AlreadyRunning` if another instance is listening.
 pub fn start(cx: &mut App) -> anyhow::Result<()> {
     // Features may only be touched on the main thread, so socket threads send each command
@@ -55,7 +55,7 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
                     .timer(toolcrab_color::PANEL_CLOSE_DELAY)
                     .await;
             }
-            let result = cx.update(|cx| crate::settings_commands::dispatch(command, caller, cx));
+            let result = cx.update(|cx| crate::agent_log::dispatch(command, caller, cx));
             let _ = reply.send(result);
         }
     })

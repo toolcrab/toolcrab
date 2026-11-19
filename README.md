@@ -221,6 +221,7 @@ toolcrab widgets add home media     # add the media controls to Home, at half wi
 toolcrab widgets remove island timer
 toolcrab widgets move home gpu 1    # put the GPU card first on Home
 toolcrab widgets wide island media on   # full width (off: half)
+toolcrab agents log                 # what agents changed since the app started, and what was refused
 ```
 
 The widget commands store `[island] widgets` / `wide_widgets` or `[window] home_widgets` /
@@ -263,6 +264,13 @@ example `clipboard_list` or `timer_start`. Each call goes through the same socke
   stays masked in every answer); stop a process (`[processes] agent_stop = true`
   offers the tool, and the app checks the switch again on each call). Agents can never change
   these switches; the CLI may do everything.
+- **What the user sees.** Each agent call that changes something, and each call the guard
+  refuses, shows a short notice on the closed island ("Agent changed", "Agent blocked"; calls
+  less than 2 s apart share one notice, "Agent 3 changes") and goes into a log of the last 50
+  calls, kept until the app quits: `toolcrab agents log` or the tool `agents_log`. A row has
+  the time, the command, a summary and ok or refused; the summary never holds clipboard text
+  or the value of a privacy or agent setting. Read-only calls and the CLI's calls are not
+  logged.
 - **Errors.** A failed call is a tool result with `isError: true` and one text that says what
   failed and what to do next (for example, ask the user to start Toolcrab when it is not
   running; the server never starts it). Malformed requests and unknown tools are JSON-RPC

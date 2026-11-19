@@ -665,7 +665,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (65, 66));
+        assert_eq!((off.len(), on.len()), (66, 67));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -740,7 +740,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            65
+            66
         );
     }
 
@@ -982,6 +982,7 @@ mod tests {
                 "widgets_remove",
                 "widgets_move",
                 "widgets_wide",
+                "agents_log",
             ]
         );
         assert!(
@@ -1315,7 +1316,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 66] = {
+    const EFFECTS: [(&str, Effect); 67] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -1384,6 +1385,7 @@ mod tests {
             ("widgets_remove", Idempotent),
             ("widgets_move", Idempotent),
             ("widgets_wide", Idempotent),
+            ("agents_log", ReadOnly),
         ]
     };
 

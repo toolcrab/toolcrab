@@ -236,6 +236,16 @@ sequenceDiagram
   features (on / off), the running commands and the settings commands with their annotations,
   and `settings.list`; only registry keys are read, so no clipboard content and no unknown
   config key is in it. `toolcrab capabilities` prints it as text.
+- **Agent log** (`crates/toolcrab/src/agent_log.rs`). `ipc.rs` runs every command through
+  `agent_log::dispatch`, which calls `settings_commands::dispatch` and, for `Caller::Mcp`
+  only, records the call when it changed something (its spec's `Effect` is not `ReadOnly`
+  and it succeeded) or the guard refused it (a `failed` error starting with `Refused:`); the
+  pure `seen` decides. A row (time, command, summary, ok / refused) goes into an in-memory
+  ring of 50, read with `agents.log`; the summary shows only safe arguments (for
+  `settings.set` the value only of an `Open` setting, for clipboard commands only flags,
+  numbers and schema words). Each row also posts the `agents.changed` notice to the island's
+  notifier (dropped while the island is off); calls less than 2 s apart form one run, and the
+  notice counts the run.
 - The socket also keeps a second instance out: the app starts the server before any feature,
   and exits if another instance answers on the socket.
 - The CLI (`cli.rs`) first asks for `commands`, then builds the `Command` from argv using the
