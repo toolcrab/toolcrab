@@ -1,0 +1,885 @@
+format:
+  bytes:
+    b: "%{value} Б"
+    kb: "%{value} КБ"
+    mb: "%{value} МБ"
+    gb: "%{value} ГБ"
+    tb: "%{value} ТБ"
+  percent: "%{value}%"
+  ratio: "%{value}:1"
+  minutes: "%{count} хв"
+  ago:
+    just_now: "щойно"
+    minutes:
+      one: "%{count} хв тому"
+      few: "%{count} хв тому"
+      many: "%{count} хв тому"
+      other: "%{count} хв тому"
+    hours:
+      one: "%{count} год тому"
+      few: "%{count} год тому"
+      many: "%{count} год тому"
+      other: "%{count} год тому"
+    days:
+      one: "%{count} дн. тому"
+      few: "%{count} дн. тому"
+      many: "%{count} дн. тому"
+      other: "%{count} дн. тому"
+  age:
+    now: "зараз"
+    minutes:
+      one: "%{count} хв"
+      few: "%{count} хв"
+      many: "%{count} хв"
+      other: "%{count} хв"
+    hours:
+      one: "%{count} год"
+      few: "%{count} год"
+      many: "%{count} год"
+      other: "%{count} год"
+    days:
+      one: "%{count} д"
+      few: "%{count} д"
+      many: "%{count} д"
+      other: "%{count} д"
+  pixels: "%{width} × %{height}"
+
+ui:
+  sortable:
+    with_drag_hint: "%{tooltip} (перетягніть, щоб змінити порядок)"
+  tabs:
+    tooltip: "%{title} (⌃⇥ — наступна; перетягніть, щоб змінити порядок, або ⌥⇧← / ⌥⇧→)"
+
+features:
+  audio:
+    name: "Звук окремих програм"
+    description: "Показує, які програми відтворюють звук, і змінює їхню гучність."
+  awake:
+    name: "Не засинати"
+    description: "Кнопка, яка не дає Mac і його дисплею заснути, поки її ввімкнено."
+  clipboard:
+    name: "Історія буфера обміну"
+    description: "Запам’ятовує скопійований текст, посилання, зображення й файли."
+  color:
+    name: "Вибір кольору"
+    description: "Взяти колір з екрана, скопіювати його в кількох форматах і перевірити контраст."
+  homebrew:
+    name: "Homebrew"
+    description: "Застарілі формули й cask Homebrew, з кнопками «Оновити» та «Оновити Homebrew»."
+  island:
+    name: "Острів"
+    description: "Відкриває буфер обміну й мікшер з вирізу екрана (або з капсули в смузі меню)."
+  media:
+    name: "Керування медіа"
+    description: "macOS не дає програмам читати дані про трек. Toolcrab може надсилати «Відтворити / Пауза», «Далі» й «Назад», як медіаклавіші."
+  monitor:
+    name: "Монітор системи"
+    description: "Навантаження ГП, ЦП, пам’яті й підкачки та моделі, завантажені в Ollama чи LM Studio."
+  processes:
+    name: "Процеси"
+    description: "Що слухає порт і що використовує ЦП чи пам’ять, з безпечною зупинкою."
+  timer:
+    name: "Таймер"
+    description: "Таймери зворотного відліку на острові, зі сповіщенням і звуком наприкінці."
+
+menus:
+  app:
+    settings: "Налаштування…"
+    hide: "Сховати Toolcrab"
+    hide_others: "Сховати інші"
+    show_all: "Показати всі"
+    quit: "Вийти з Toolcrab"
+  edit:
+    title: "Редагувати"
+    undo: "Відмінити"
+    redo: "Повторити"
+    cut: "Вирізати"
+    copy: "Скопіювати"
+    paste: "Вставити"
+    select_all: "Вибрати все"
+  window:
+    title: "Вікно"
+    minimize: "Згорнути"
+    close: "Закрити"
+
+
+settings:
+  specs:
+    theme:
+      label: "Тема"
+      description: "Світла, темна або як в оформленні macOS."
+    general:
+      hide_from_capture:
+        label: "Ховати від запису екрана"
+      language:
+        label: "Мова"
+    popover:
+      quick:
+        label: "Швидкі дії на панелі в смузі меню"
+    island:
+      open_on_hover:
+        label: "Відкривати при наведенні"
+      open_delay_ms:
+        label: "Затримка відкриття"
+      hover_modifier:
+        label: "Клавіша для наведення"
+      hotkey:
+        label: "Гаряча клавіша"
+      close_on_leave:
+        label: "Закривати, коли курсор залишає острів"
+      close_delay_ms:
+        label: "Через"
+      sections:
+        label: "Показувати на острові"
+      notify_copy:
+        label: "Скопійовано"
+      notify_volume:
+        label: "Гучність"
+      show_activities:
+        label: "Активності"
+      quick:
+        label: "Швидкі дії на острові"
+    clipboard:
+      hotkey:
+        label: "Глобальна гаряча клавіша"
+      paste_on_select:
+        label: "Вставляти в активну програму після вибору запису"
+      passwords:
+        label: "Коли скопійовано пароль"
+      password_signal:
+        label: "Показувати сигнал, коли виявлено пароль"
+      privacy:
+        label: "Режим приватності"
+      apps:
+        label: "Правила для програм"
+    audio:
+      sort:
+        label: "Спершу програми, що грають"
+      order:
+        label: "Порядок рядків"
+      volumes:
+        label: "Збережена гучність"
+    color:
+      formats:
+        label: "Формати у списку"
+      copy_format:
+        label: "Копіювати після вибору"
+      uppercase_hex:
+        label: "HEX великими літерами"
+      legacy_commas:
+        label: "Синтаксис із комами"
+      history_limit:
+        label: "Обсяг історії"
+    monitor:
+      models:
+        label: "Показувати завантажені локальні моделі (Ollama, LM Studio)"
+    timer:
+      sound:
+        label: "Звук наприкінці"
+      default_minutes:
+        label: "Швидка кнопка запускає"
+      presets:
+        label: "Шаблони"
+    processes:
+      agent_stop:
+        label: "Дозволити агентам зупиняти процеси (MCP)"
+        description: "Дозволити агентам MCP зупиняти процеси (processes.stop); CLI може зупиняти завжди."
+        restart: "Для викликів діє одразу; агент побачить інструмент, коли його сервер MCP перезапуститься."
+    homebrew:
+      check_every_hours:
+        label: "Перевіряти оновлення"
+      attention:
+        label: "Показувати оновлення в індикаторі уваги"
+    agents:
+      privacy_write:
+        label: "Агенти можуть змінювати налаштування приватності"
+        description: "Дозволити агентам MCP змінювати налаштування приватності (паролі, режим приватності, запис екрана, правила для програм)."
+      reveal_passwords:
+        label: "Агенти можуть читати паролі"
+        description: "Дозволити агентам MCP повністю читати ймовірні паролі в історії буфера обміну."
+  pages:
+    general: "Загальні"
+    modules: "Модулі"
+    agents: "Агенти"
+    clipboard: "Буфер обміну"
+    audio: "Звук"
+    island: "Острів"
+    color: "Колір"
+    monitor: "Монітор"
+    timer: "Таймер"
+    processes: "Процеси"
+    homebrew: "Homebrew"
+  general:
+    theme:
+      system: "Системна"
+      light: "Світла"
+      dark: "Темна"
+    language:
+      description: "Мова вікон Toolcrab. «Системна» — перша мова зі списку macOS, яка є в Toolcrab."
+      system: "Системна"
+  clipboard:
+    passwords_group: "Паролі"
+    password_signal_description: "Коротке сповіщення на закритому острові, ніколи не сам текст. Поки лишаються збережені паролі, їх також показує індикатор уваги."
+    capture_description: "Приховані вікна не потрапляють на знімки й записи екрана та під час спільного доступу до екрана."
+    privacy_description: "Записи історії приховано, доки не навести на один із них."
+    apps_description: "«Ніколи не зберігати»: нічого скопійованого в програмі не зберігається. «Видаляти паролі»: те, що схоже на пароль, не зберігається, навіть коли налаштування вище зберігає паролі. Вилучіть рядок, щоб знову зберігати все."
+    remove_rule: "Знову зберігати скопійоване з %{app}"
+    add_app: "Додати програму…"
+    paste_description: "Без дозволу нижче вибір запису лише копіює його."
+    permission: "Дозвіл"
+    accessibility_allowed: "Доступність: дозволено"
+    accessibility_why: "Для вставлення потрібна Доступність: так Toolcrab може натиснути ⌘V в активній програмі."
+    allow_accessibility: "Дозволити в Системних параметрах…"
+    allow_accessibility_tooltip: "Показує системний запит Доступності для Toolcrab"
+    hotkey_none: "Немає"
+    hotkey_invalid: "Неправильний розділ [clipboard]"
+    hotkey_description: "Відкриває буфер обміну з будь-якої програми. Змініть її як `[clipboard] hotkey` у файлі конфігурації, потім перезапустіть Toolcrab."
+    config_file: "Файл конфігурації"
+    config_file_description: "Налаштування, для яких тут ще немає елементів керування, зберігаються в цьому файлі."
+    config_unknown: "Невідомо (HOME не задано)"
+    reveal_config: "Показати у Finder"
+  audio:
+    sort_description: "Вимкнено: мікшер зберігає порядок, поки відкритий. Увімкнено: програми, що грають, переходять угору, за ними — програми зі зміненою гучністю."
+    order_description: "Перетягніть програму за значок чи назву (або натисніть ⌥⇧↑ / ⌥⇧↓), щоб задати власний порядок; нерозміщені програми йдуть після них в автоматичному порядку."
+    reset_order: "Скинути до автоматичного порядку"
+    volumes_description: "Змінена гучність запам’ятовується для кожної програми. Щоб скинути її, увімкніть «Звук окремих програм» у Модулях."
+    reset_volumes:
+      one: "Скинути всю гучність (збережено: %{count})"
+      few: "Скинути всю гучність (збережено: %{count})"
+      many: "Скинути всю гучність (збережено: %{count})"
+      other: "Скинути всю гучність (збережено: %{count})"
+    reset_volumes_tooltip: "Повернути всім програмам 100 % і ввімкнути звук, а збережену гучність забути"
+    never: "Без керування"
+    never_description: "Програми, чий bundle id починається так, лишаються без змін; поруч указано причину."
+    never_line: "%{bundle_id}: %{reason}"
+  island:
+    open_on_hover_description: "Вимкнено: острів відкривається лише клацанням або гарячою клавішею. Сам острів вмикається й вимикається в Модулях."
+    open_delay_description: "Скільки курсор має пробути на острові, перш ніж той відкриється."
+    hover_modifier_description: "Наведення показує й відкриває острів, лише поки утримується ця клавіша, тож рух до смуги меню його не відкриває. Клацання відкриває завжди."
+    hover_modifier:
+      none: "Немає"
+      option: "Option ⌥"
+      control: "Control ⌃"
+      command: "Command ⌘"
+      shift: "Shift ⇧"
+      fn: "Fn"
+    sections_description: "Меню в смузі меню показує всі розділи; острів — лише ввімкнені тут, у порядку ввімкнення."
+    close_on_leave_description: "Також коли його відкрито клацанням або гарячою клавішею. Клацання поза ним або Esc закриває його завжди."
+    close_delay_description: "Скільки курсор може бути поза островом, перш ніж той закриється."
+    closed: "На закритому острові"
+    notify_copy_description: "Показує «Скопійовано» і тип (текст, зображення, файли), коли інша програма щось копіює; вміст — ніколи."
+    notify_volume_description: "Показує системну гучність, коли змінюється вона або вимкнення звуку. Індикатор гучності macOS теж з’являється."
+    show_activities_description: "Маленькі значки, що лишаються, поки щось працює, як-от «Не засинати»."
+    hotkey_none: "Немає"
+    hotkey_description: "Відкриває острів з будь-якої програми. Задайте її як `[island] hotkey` у файлі конфігурації (наприклад, \"ctrl+opt+cmd+i\"), потім перезапустіть Toolcrab."
+    delay: "%{seconds} с"
+  color:
+    copy_format_description: "Формат, у якому копіюється вибраний колір."
+    uppercase_hex_description: "#1E90FF замість #1e90ff."
+    legacy_commas_description: "rgb(30, 144, 255) замість rgb(30 144 255); також RGBA і HSL."
+    history_limit_description: "Старіші кольори відкидаються; менший ліміт діє одразу."
+  monitor:
+    models_description: "Питає локальні сервери моделей на цьому Mac (127.0.0.1), які моделі завантажено, лише поки монітор на екрані. Нічого не завантажується й не вивантажується."
+  timer:
+    sound_description: "Один раз відтворює системний звук «Glass» із системною гучністю."
+    default_minutes_description: "Хвилини; кнопка швидких дій запускає стільки, коли жоден таймер не працює."
+    presets_description: "Хвилини для кнопок шаблонів, як-от 5, 10, 15, 25, 45 (1–1440, щонайбільше 8)."
+  processes:
+    agents: "Агенти й процеси"
+    agents_description: "Чи можуть агенти MCP зупиняти процеси, задається на сторінці «Агенти». CLI може зупиняти завжди."
+    open_agents: "Відкрити налаштування агентів"
+  homebrew:
+    check_description: "Запускає `brew outdated` у фоні (лише читання, без `brew update`). Список також читається, коли його відкрито, і кнопкою перевірки."
+    attention_description: "Їх рахує значок попередження вгорі панелі в смузі меню. Невдала перевірка показується там у будь-якому разі."
+    check_off: "Вимкнено"
+    check_hourly: "Щогодини"
+    check_every:
+      one: "Кожну %{count} годину"
+      few: "Кожні %{count} години"
+      many: "Кожні %{count} годин"
+      other: "Кожні %{count} години"
+  agents:
+    intro: "ШІ-агенти (Claude Code, Claude Desktop, інші клієнти MCP) можуть отримувати дані з Toolcrab і керувати ним через його сервер MCP. Усе, що змінює агент, видно на острові та в `toolcrab agents log`."
+    claude_code: "Під’єднати Claude Code"
+    claude_code_description: "Виконайте це один раз у терміналі."
+    desktop: "Під’єднати Claude Desktop та інші клієнти"
+    desktop_description: "Додайте це в claude_desktop_config.json (або в конфігурацію MCP клієнта), потім перезапустіть клієнт."
+    switches: "Що дозволено агентам"
+    switches_description: "Агенти ніколи не можуть змінювати ці перемикачі; CLI може все."
+    switch_description: "%{description} %{restart}"
+    recent: "Останні зміни агентів"
+    recent_description: "Усі зміни: `toolcrab agents log`."
+    copy: "Скопіювати"
+
+agent_log:
+  empty: "Від запуску Toolcrab агенти нічого не змінювали."
+  row: "%{when} · %{outcome} · %{summary}"
+  outcome:
+    ok: "виконано"
+    refused: "відхилено"
+    failed: "помилка"
+  notice:
+    title: "Агент"
+    changed: "змінено"
+    blocked: "заблоковано"
+    changes:
+      one: "%{count} зміна"
+      few: "%{count} зміни"
+      many: "%{count} змін"
+      other: "%{count} зміни"
+    blocked_many:
+      one: "%{count} заблоковано"
+      few: "%{count} заблоковано"
+      many: "%{count} заблоковано"
+      other: "%{count} заблоковано"
+    actions:
+      one: "%{count} дія"
+      few: "%{count} дії"
+      many: "%{count} дій"
+      other: "%{count} дії"
+    changes_over:
+      one: "%{count}+ змін"
+      few: "%{count}+ змін"
+      many: "%{count}+ змін"
+      other: "%{count}+ змін"
+    blocked_over:
+      one: "%{count}+ заблоковано"
+      few: "%{count}+ заблоковано"
+      many: "%{count}+ заблоковано"
+      other: "%{count}+ заблоковано"
+    actions_over:
+      one: "%{count}+ дій"
+      few: "%{count}+ дій"
+      many: "%{count}+ дій"
+      other: "%{count}+ дій"
+
+capture:
+  mode:
+    clipboard: "Поки показано історію буфера обміну"
+    always: "Завжди"
+    never: "Ніколи"
+
+main_window:
+  settings_title: "Налаштування Toolcrab"
+  version: "Версія %{version}"
+  sidebar:
+    tools: "Інструменти"
+    settings: "Налаштування"
+  tool:
+    settings_tooltip: "Налаштування: %{title}"
+  paused:
+    title: "Призупинено"
+    text: "Живі показники зупиняються, поки цього вікна не видно."
+  error:
+    ok: "OK"
+    feature_start: "Не вдалося запустити функцію"
+
+home:
+  title: "Головна"
+  version: "Toolcrab %{version}"
+  facts:
+    macos: "macOS"
+    chip: "Чип"
+    model: "Модель"
+    memory: "Пам’ять"
+    uptime: "Час роботи"
+  uptime:
+    under_a_minute: "менше хвилини"
+    minutes:
+      one: "%{count} хв"
+      few: "%{count} хв"
+      many: "%{count} хв"
+      other: "%{count} хв"
+    hours:
+      one: "%{count} год"
+      few: "%{count} год"
+      many: "%{count} год"
+      other: "%{count} год"
+    days:
+      one: "%{count} день"
+      few: "%{count} дні"
+      many: "%{count} днів"
+      other: "%{count} дня"
+    hours_minutes: "%{hours} %{minutes}"
+    days_hours: "%{days} %{hours}"
+
+popover:
+  footer:
+    settings: "Налаштування"
+    settings_tooltip: "Відкрити налаштування цього розділу"
+    quit: "Вийти"
+    quit_tooltip: "Вийти з Toolcrab"
+    open_in_window: "Відкрити у вікні"
+
+attention:
+  quick:
+    title: "Потребує уваги"
+  button:
+    tooltip:
+      one: "%{count} пункт потребує уваги"
+      few: "%{count} пункти потребують уваги"
+      many: "%{count} пунктів потребують уваги"
+      other: "%{count} пункту потребують уваги"
+  homebrew:
+    check_failed: "Перевірка Homebrew не вдалася"
+    updates:
+      one: "%{count} оновлення Homebrew"
+      few: "%{count} оновлення Homebrew"
+      many: "%{count} оновлень Homebrew"
+      other: "%{count} оновлення Homebrew"
+  clipboard:
+    likely_passwords:
+      one: "%{count} запис схожий на пароль"
+      few: "%{count} записи схожі на паролі"
+      many: "%{count} записів схожі на паролі"
+      other: "%{count} запису схожі на паролі"
+  accessibility:
+    missing: "Немає дозволу Доступності (вставлення й медіаклавіші)"
+
+media:
+  quick:
+    title: "Керування медіа"
+  button:
+    previous: "Назад"
+    play_pause: "Відтворити / Пауза"
+    next: "Далі"
+  play:
+    play: "Відтворити"
+    pause: "Пауза"
+    play_apps: "Відтворити — %{apps}"
+    pause_apps: "Пауза — %{apps}"
+    toggle_apps: "Відтворити / Пауза — %{apps}"
+  needs_access: "Дозвольте Доступність, щоб користуватися медіакнопками"
+  widget:
+    nothing_plays: "Нічого не грає"
+
+widgets:
+  quick:
+    add:
+      title: "Додати віджет"
+  title:
+    cpu: "Навантаження ЦП"
+    gpu: "Навантаження ГП"
+    memory: "Використання пам’яті"
+    media: "Керування медіа"
+    timer: "Таймер"
+    output: "Пристрій виводу"
+  panel:
+    add_tooltip: "Додати віджет"
+    remove: "Вилучити %{title}"
+    half_width: "Половина ширини"
+    full_width: "Уся ширина"
+    full_width_no_room: "Уся ширина (на панелі немає місця)"
+
+audio:
+  section:
+    title: "Мікшер гучності"
+  mixer:
+    empty: "Жодна програма не використовує звук"
+    sort_on: "Спершу програми, що грають: увімк."
+    sort_off: "Спершу програми, що грають: вимк."
+  row:
+    mute: "Вимкнути звук (M)"
+    unmute: "Увімкнути звук (M)"
+    reset: "Скинути до 100 % (R)"
+    slider: "Гучність (← → на 5, ⇧ на 1; ↑ ↓ вибір)"
+    balance: "Баланс: %{balance}"
+  balance:
+    tooltip: "Баланс"
+    centre: "Центр"
+    left: "Л %{amount}"
+    right: "П %{amount}"
+    left_side: "Л"
+    right_side: "П"
+    reset: "Скинути"
+    reset_tooltip: "Вирівняти баланс по центру"
+  device:
+    system_default: "Типовий системний"
+    not_connected: "%{name} (не під’єднано)"
+    plays_on_default: "Грає через типовий системний — клацніть, щоб вибрати пристрій"
+    plays_on: "Грає через %{name}"
+    gone: "%{name} не під’єднано; грає через типовий системний"
+  output:
+    none: "Немає виводу"
+    tooltip: "Вивід: %{name} — клацніть, щоб змінити"
+    none_tooltip: "Вивід: немає — клацніть, щоб змінити"
+    widget_tooltip: "Вивід: %{name} — відкрийте мікшер, щоб змінити"
+    widget_none_tooltip: "Вивід: немає — відкрийте мікшер, щоб змінити"
+  reason:
+    no_bundle: "Програма не має bundle id, тож її гучність не вдалося запам’ятати."
+    toolcrab: "Це сам Toolcrab."
+    call_app: "Це програма для дзвінків; зміна її звуку може порушити дзвінки."
+    pro_audio: "Це програма для створення музики, яка сама керує своїм звуком."
+    processes_gone: "Аудіопроцесів програми більше немає."
+    no_output_device: "Немає пристрою виводу звуку."
+    refused: "macOS відхилила перехоплення звуку (%{step}, помилка %{status}); імовірно, бракує дозволу на запис звуку: дозвольте Toolcrab у Системних параметрах → Приватність і безпека → Запис екрана й системного аудіо."
+  permission:
+    text: "Toolcrab не може змінювати гучність програм. Дозвольте це в Системних параметрах → Приватність і безпека → Запис екрана й системного аудіо."
+    open: "Відкрити Системні параметри"
+    open_tooltip: "Відкрити Приватність і безпека → Запис екрана й системного аудіо"
+  quick:
+    output:
+      title: "Пристрій виводу"
+    output_mute:
+      title: "Вимкнути весь звук"
+    mic_mute:
+      title: "Вимкнути мікрофон"
+    mute_all: "Вимкнути весь звук"
+    unmute_all: "Увімкнути весь звук"
+    no_mute_control: "Цей пристрій виводу не дає вимкнути звук"
+    mic_mute_tooltip: "Вимкнути мікрофон"
+    mic_unmute: "Увімкнути мікрофон"
+    no_mic_control: "Цей пристрій введення не дає вимкнути звук"
+
+awake:
+  quick:
+    title: "Не давати Mac заснути"
+    "on": "Не засинати: увімк."
+    "off": "Не засинати: вимк."
+
+clipboard:
+  section:
+    title: "Історія буфера обміну"
+    search: "Пошук в історії"
+    empty: "Ще нічого не скопійовано"
+    no_matches: "Нічого не знайдено"
+    clear: "Очистити"
+    clear_tooltip: "Очистити незакріплені записи"
+    privacy_on: "Режим приватності ввімкнено: наведіть на запис, щоб прочитати"
+    privacy_off: "Режим приватності: приховати записи"
+  quick:
+    privacy:
+      title: "Режим приватності"
+      enabled: "Режим приватності: увімк."
+      disabled: "Режим приватності: вимк."
+  kind:
+    file: "Файл"
+    image: "Зображення"
+    files:
+      one: "%{count} файл"
+      few: "%{count} файли"
+      many: "%{count} файлів"
+      other: "%{count} файла"
+  entry:
+    click_copy: "Клацніть, щоб скопіювати (↩)"
+    click_paste: "Клацніть, щоб вставити (↩)"
+    copy_plain: "Скопіювати без форматування (⇧↩)"
+    paste_plain: "Вставити без форматування (⇧↩)"
+    pin: "Закріпити (⌘P)"
+    unpin: "Відкріпити (⌘P)"
+    delete: "Видалити (⌘⌫)"
+    open: "Відкрити в типовій програмі"
+    open_missing: "Файлу більше немає"
+    never_save: "Ніколи не зберігати з %{app}"
+    image: "зображення"
+    image_missing: "Зображення немає"
+    file_missing: "Файлу немає"
+  card:
+    click_copy: "Клацніть, щоб скопіювати"
+    click_paste: "Клацніть, щоб вставити"
+    more_files: "+%{extra}"
+  password:
+    likely: "Схоже на пароль"
+    reveal: "Показати текст"
+    hide: "Сховати текст"
+    keep: "Залишити: не пароль"
+    delete: "Видалити"
+    always_delete: "Завжди видаляти паролі з %{app}"
+    deleted_soon: "скоро буде видалено"
+    deleted_in:
+      one: "видалення через %{count} хв"
+      few: "видалення через %{count} хв"
+      many: "видалення через %{count} хв"
+      other: "видалення через %{count} хв"
+  banner:
+    undo: "Відмінити"
+    keep: "Залишити"
+    never_saved: "Скопійоване з %{app} більше не зберігається."
+    passwords_rule: "Паролі з %{app} видалятимуться."
+    skipped: "Пароль не збережено"
+    held: "Пароль з %{app} видалено"
+  settings:
+    confirm_title: "Ніколи не зберігати з %{app}?"
+    confirm_text: "Toolcrab перестане зберігати все, що копіюється в %{app}."
+    confirm_cancel: "Скасувати"
+    confirm_never_save: "Ніколи не зберігати"
+    rule_never: "Ніколи не зберігати"
+    rule_passwords: "Видаляти паролі"
+    empty_rules: "Toolcrab зберігає скопійоване з усіх програм."
+    no_apps: "Інших запущених програм немає"
+    mode_skip: "Не зберігати"
+    mode_skip_description: "Скопійоване, що схоже на пароль чи токен, не зберігається. Протягом 10 секунд його можна залишити на смузі над історією."
+    mode_expire: "Зберігати, видаляти через 5 хв"
+    mode_expire_description: "Зберігається, показується крапками й видаляється через 5 хвилин після копіювання, якщо його не залишити чи не закріпити."
+    mode_mark: "Зберігати й позначати"
+    mode_mark_description: "Зберігається, показується крапками й лишається, доки його не видалити."
+    mode_off: "Зберігати як звичайний текст"
+    mode_off_description: "Нічого не виявляється: Toolcrab тоді зберігає паролі й токени як будь-який інший текст."
+  notice:
+    copied: "Скопійовано"
+    text: "Текст"
+    link: "Посилання"
+    image: "Зображення"
+    files:
+      one: "%{count} файл"
+      few: "%{count} файли"
+      many: "%{count} файлів"
+      other: "%{count} файла"
+    password_maybe: "Пароль?"
+    password: "Пароль"
+    deleted: "видалено"
+    not_saved: "не збережено"
+
+color:
+  hint:
+    empty: "Введіть колір, як-от #1e90ff або rgb(30 144 255)."
+    too_long: "Задовго: щонайбільше символів — %{max}."
+    missing_paren: "Бракує «)»."
+    unknown: "«%{text}» не розпізнано як колір."
+    not_hex_digit: "«#%{hex}» містить символ, що не є шістнадцятковою цифрою."
+    hex_length: "«#%{hex}» має містити 3, 4, 6 або 8 шістнадцяткових цифр."
+    one_alpha: "Після «/» дозволено лише одне значення альфа."
+    needs_three: "«%{name}()» потребує трьох значень."
+    negative_chroma: "Хрома не може бути від’ємною."
+    outside_srgb: "Цей колір поза sRGB — колірним простором вебу."
+    unknown_function: "«%{name}()» не розпізнано як колірну функцію."
+    not_a_number: "«%{text}» — не число."
+    out_of_range: "«%{text}» поза межами %{min}–%{max}."
+  section:
+    title: "Вибір кольору"
+    pick: "Взяти колір"
+    pick_tooltip: "Взяти колір будь-де на екрані (Esc — скасувати)"
+    no_colour: "Кольору ще немає"
+    input_placeholder: "Введіть або вставте колір, напр. #1e90ff"
+  format:
+    hex_alpha: "HEX + альфа"
+    copy: "Скопіювати"
+    copy_tooltip: "Клацніть, щоб скопіювати"
+  contrast:
+    placeholder: "Порівняти з… (білим і чорним)"
+    white: "Білий"
+    black: "Чорний"
+    aa_large: "AA великий"
+    aaa_large: "AAA великий"
+    failed: "%{badge} ✕"
+  history:
+    title: "Історія"
+    clear: "Очистити"
+    empty: "Тут з’являться вибрані кольори."
+    swatch_tooltip: "%{color} — клацання: зробити поточним · ⌥-клацання: порівняти з ним"
+  quick:
+    pick:
+      title: "Взяти колір"
+
+homebrew:
+  section:
+    title: "Homebrew"
+  missing:
+    text: "Homebrew не встановлено."
+    get: "Отримати Homebrew на brew.sh"
+    look_again: "Перевірити знову"
+  header:
+    updates: "Оновлення: %{count}"
+    checked: "Перевірено %{ago}"
+    refresh_tooltip: "Перевірити оновлення"
+    upgrade_all: "Оновити всі"
+    update: "Оновити Homebrew"
+    update_tooltip: "Завантажити найновіший список пакетів (brew update)"
+  filter:
+    all: "Усі"
+    outdated: "Застарілі"
+    formulae: "Формули"
+    casks: "Cask"
+    search_placeholder: "Пошук серед установлених пакетів"
+    dependencies: "Показати залежності (%{count})"
+    dependencies_tooltip: "Пакети, які Homebrew установив лише для інших пакетів"
+  list:
+    waiting: "Читання Homebrew…"
+    nothing_matches: "Жоден пакет не відповідає."
+    up_to_date: "Усе оновлено."
+  row:
+    formula: "формула"
+    cask: "cask"
+    dependency: "залежність"
+    pinned: "закріплено"
+  action:
+    upgrade: "Оновити"
+    update: "Оновити"
+    cancel: "Скасувати"
+    ok: "OK"
+  confirm:
+    upgrade: "Оновити %{name}?"
+    upgrade_all:
+      one: "Оновити %{count} пакет?"
+      few: "Оновити всі %{count} пакети?"
+      many: "Оновити всі %{count} пакетів?"
+      other: "Оновити всі %{count} пакета?"
+    update: "Оновити список пакетів Homebrew?"
+  card:
+    upgrading: "Оновлення %{name}"
+    upgrading_all: "Оновлення всіх пакетів"
+    updating: "Оновлення Homebrew"
+    running: "Виконується…"
+    cancelling: "Скасування…"
+    done: "Готово"
+    cancelled: "Скасовано"
+    failed: "Помилка"
+    failed_exit: "Помилка (код %{code})"
+    cancel_tooltip: "Зупиняє brew; пакет може лишитися оновленим наполовину"
+    terminal: "Відкрити Термінал"
+    terminal_tooltip: "Потрібен пароль. Копіює «%{command}» і відкриває Термінал: вставте команду там."
+  log:
+    show: "Журнал"
+    hide: "Сховати журнал"
+    copy: "Скопіювати"
+    clear: "Очистити"
+    dropped:
+      one: "… %{count} попередній рядок не збережено"
+      few: "… %{count} попередні рядки не збережено"
+      many: "… %{count} попередніх рядків не збережено"
+      other: "… %{count} попереднього рядка не збережено"
+  refusal:
+    not_installed: "Homebrew не встановлено. Отримайте його на brew.sh."
+    busy: "Дочекайтеся завершення поточного завдання Homebrew."
+    bad_name: "«%{name}» — не назва пакета Homebrew."
+    pinned: "%{name} закріплено. Спершу відкріпіть його в Терміналі."
+  check_error:
+    run: "Не вдалося запустити brew: %{error}"
+    timed_out:
+      one: "Команда «brew %{command}» виконувалася довше за %{count} секунду."
+      few: "Команда «brew %{command}» виконувалася довше за %{count} секунди."
+      many: "Команда «brew %{command}» виконувалася довше за %{count} секунд."
+      other: "Команда «brew %{command}» виконувалася довше за %{count} секунди."
+    failed_exit: "Команда «brew %{command}» завершилася з кодом помилки %{code}."
+    failed_exit_detail: "Команда «brew %{command}» завершилася з кодом помилки %{code}: %{detail}"
+    failed_signal: "Команду «brew %{command}» зупинено сигналом."
+    failed_signal_detail: "Команду «brew %{command}» зупинено сигналом: %{detail}"
+    unreadable: "Не вдалося прочитати відповідь Homebrew: %{detail}"
+
+island:
+  panel:
+    empty: "Для острова ще нічого не вибрано."
+    choose: "Вибрати, що показує острів…"
+    open_in_window: "Відкрити у вікні"
+
+monitor:
+  section:
+    title: "Монітор системи"
+    waiting: "Читання навантаження системи…"
+  card:
+    gpu: "ГП"
+    cpu: "ЦП"
+    memory: "Пам’ять"
+    no_value: "—"
+    memory_value: "%{used} з %{total}"
+    swap: "Підкачка %{used} з %{total}"
+    half_width: "Половина ширини"
+    full_width: "Уся ширина"
+  quick:
+    gpu:
+      title: "Навантаження ГП"
+      text: "ГП %{value}"
+      none: "ГП —"
+    memory:
+      title: "Використання пам’яті"
+      text: "ОЗП %{value}"
+      none: "ОЗП —"
+
+processes:
+  section:
+    title: "Процеси"
+    waiting: "Читання процесів…"
+  view:
+    ports: "Порти"
+    processes: "Процеси"
+  sort:
+    cpu: "За ЦП"
+    memory: "За пам’яттю"
+    to_cpu: "Сортувати за ЦП"
+    to_memory: "Сортувати за пам’яттю"
+  filter:
+    ports: "Фільтр: порт або назва"
+    processes: "Фільтр: назва або pid"
+  empty:
+    ports: "Жоден процес користувача не слухає TCP-порт."
+    processes: "Жоден процес не відповідає."
+  port:
+    tooltip: "%{name} на %{addresses} (pid %{pid})"
+    tooltip_folder: "%{name} на %{addresses} (pid %{pid})\n%{folder}"
+  row:
+    tooltip: "pid %{pid}"
+    tooltip_path: "pid %{pid}\n%{path}"
+  stop:
+    tooltip: "Зупинити %{name} (pid %{pid})"
+    confirm: "Зупинити %{name} (pid %{pid})?"
+    confirm_force: "Примусово зупинити %{name} (pid %{pid})?"
+    stop: "Зупинити"
+    force: "Примусово зупинити"
+    cancel: "Скасувати"
+    ok: "OK"
+    stopping: "Зупинка %{name}…"
+    still_running: "%{name} досі працює."
+    stopped: "%{name} зупинено"
+  reason:
+    system: "Pid %{pid} належить системі й ніколи не зупиняється."
+    ourselves: "Це сам Toolcrab; вийдіть із нього через його меню."
+    our_parent: "Цей процес запустив Toolcrab, тому звідси не зупиняється."
+    not_yours: "Цей процес належить іншому користувачеві."
+    protected: "%{name} потрібен macOS; звідси він ніколи не зупиняється."
+    ended: "Цей процес завершився."
+    failed: "Процес не зупинено: %{error}"
+    survived_force: "Він досі працює після примусової зупинки."
+
+timer:
+  action:
+    pause: "Пауза"
+    resume: "Продовжити"
+    add_minute: "Додати 1 хв"
+    restart: "Перезапустити"
+    cancel: "Скасувати"
+    dismiss: "Закрити"
+  section:
+    title: "Таймер"
+    input_placeholder: "Свій: 1h20m, 90s, 1:30… потім назва"
+    empty: "Таймерів немає. Виберіть шаблон або введіть час."
+    start: "Запустити"
+    preset_tooltip:
+      one: "Запустити таймер на %{count} хвилину"
+      few: "Запустити таймер на %{count} хвилини"
+      many: "Запустити таймер на %{count} хвилин"
+      other: "Запустити таймер на %{count} хвилини"
+  hint:
+    empty: "Введіть тривалість, як-от 25, 10m, 1h20m або 1:30."
+    too_short: "Таймер має тривати щонайменше 1 секунду."
+    too_long: "Таймер може тривати щонайбільше 24 години."
+    missing_number: "Бракує числа. Спробуйте 25, 10m або 1:30."
+    not_a_number: "«%{text}» — не ціле число."
+    clock_part_too_big: "«%{text}»: хвилини й секунди — до 59."
+    not_a_clock: "«%{text}» не у форматі m:ss чи h:mm:ss."
+    not_a_unit: "«%{unit}» — не одиниця. Використовуйте h, m або s."
+    unit_order: "«%{text}»: кожну одиницю пишіть один раз, години перед хвилинами."
+    no_unit_at_end: "«%{text}» закінчується без одиниці."
+  row:
+    untitled: "Таймер"
+    done: "Готово"
+    paused: "Призупинено"
+    done_ago: "Завершено %{ago}"
+  quick:
+    title: "Таймер"
+    start: "Запустити таймер на %{duration}"
+    pause: "Призупинити «%{title}» (лишилося %{remaining})"
+    resume: "Продовжити «%{title}» (лишилося %{remaining})"
+    done: "Таймер завершено"
+    done_named: "«%{label}» завершено"
+    left: "лишилося %{remaining}"
+    left_named: "«%{label}», лишилося %{remaining}"
+    with_others:
+      one: "%{tooltip}; ще %{count} таймер працює"
+      few: "%{tooltip}; ще %{count} таймери працюють"
+      many: "%{tooltip}; ще %{count} таймерів працюють"
+      other: "%{tooltip}; ще %{count} таймера працюють"
+  notice:
+    done: "Час вийшов"
+  widget:
+    none: "Немає таймера"
+    none_tooltip: "Відкрити вкладку «Таймер»"

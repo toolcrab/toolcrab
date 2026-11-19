@@ -518,7 +518,7 @@ section's defaults with a one-line message on stderr.
   fallback uses the English rule.
 - **Languages.** `i18n::LANGUAGES` lists the twelve Toolcrab knows (`en`, `uk`, `ru`, `de`,
   `es-419`, `es-ES`, `fr-CA`, `fr-FR`, `it`, `ja`, `pt-BR`, `tr`) with their native names;
-  `available()` keeps those with a file. `[general] language` (`crates/toolcrab/src/language.rs`)
+  `available()` keeps those with a file (all twelve have one; a test checks it). `[general] language` (`crates/toolcrab/src/language.rs`)
   is `"system"` or one of those codes; its enum words, and the select on the General page,
   list only languages with a file. `i18n::resolve` maps the choice and the OS languages
   (`toolcrab_platform::preferred_languages`, in order) to a locale: the first OS language

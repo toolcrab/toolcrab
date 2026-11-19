@@ -505,16 +505,85 @@ mod tests {
         let english = messages(SOURCE);
         assert!(!english.is_empty());
         assert_eq!(check(&english, SOURCE, &english), [], "English itself");
+        let mut problems = BTreeMap::new();
         for locale in _rust_i18n_backend().available_locales() {
             assert!(
                 name(&locale).is_some(),
                 "locales/{locale}.yml is no known language"
             );
-            assert_eq!(check(&english, &locale, &messages(&locale)), [], "{locale}");
+            let found = check(&english, &locale, &messages(&locale));
+            if !found.is_empty() {
+                problems.insert(locale.to_string(), found);
+            }
         }
+        assert!(problems.is_empty(), "{problems:#?}");
         let available = available();
         assert_eq!(available[0], SOURCE);
         assert!(available.iter().all(|code| name(code).is_some()));
+    }
+
+    #[test]
+    fn every_language_has_a_file_so_the_choice_lists_all_twelve() {
+        let codes: Vec<&str> = LANGUAGES.iter().map(|language| language.code).collect();
+        assert_eq!(available(), codes);
+    }
+
+    #[test]
+    fn plural_forms_come_from_the_language_itself_for_every_count() {
+        let keys = [
+            "format.ago.minutes",
+            "format.age.days",
+            "clipboard.notice.files",
+            "timer.quick.with_others",
+            "homebrew.confirm.upgrade_all",
+        ];
+        for language in &LANGUAGES[1..] {
+            let own = messages(language.code);
+            for key in keys {
+                for count in [0, 1, 2, 5, 11, 21, 101] {
+                    let form = format!("{key}.{}", category(language.code, count));
+                    let text = own.get(&form).unwrap_or_else(|| {
+                        panic!(
+                            "{}: {form} is missing, so {count} falls back",
+                            language.code
+                        )
+                    });
+                    assert!(text.contains("%{count}"), "{}: {form}", language.code);
+                    let filled = plural_in(language.code, key, count, &[("tooltip", &"x")]);
+                    assert!(
+                        filled.contains(&count.to_string()),
+                        "{}: {filled}",
+                        language.code
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_translation_is_empty_and_plain_words_are_translated() {
+        let english = messages(SOURCE);
+        let words = [
+            "menus.app.settings",
+            "menus.edit.paste",
+            "timer.action.restart",
+            "timer.section.empty",
+            "clipboard.notice.copied",
+            "clipboard.section.title",
+            "audio.section.title",
+            "menus.window.minimize",
+            "popover.footer.quit",
+            "format.ago.just_now",
+        ];
+        for language in &LANGUAGES[1..] {
+            let own = messages(language.code);
+            for (key, text) in &own {
+                assert!(!text.trim().is_empty(), "{}: {key} is empty", language.code);
+            }
+            for key in words {
+                assert_ne!(own.get(key), english.get(key), "{}: {key}", language.code);
+            }
+        }
     }
 
     #[test]
@@ -697,14 +766,25 @@ mod tests {
         );
         assert_eq!(text_in("en", "no.such.key", &[]), "no.such.key");
         assert_eq!(
-            text_in("uk", "timer.row.done", &[]),
+            text_in("lt", "timer.row.done", &[]),
             "Done",
             "a language without a file"
         );
         assert_eq!(
-            text_in("es-419", "timer.row.paused", &[]),
+            text_in("lt-LT", "timer.row.paused", &[]),
             "Paused",
-            "through es"
+            "through lt"
+        );
+        assert_ne!(text_in("uk", "timer.row.done", &[]), "Done", "a file wins");
+        assert_eq!(
+            text_in("de-AT", "timer.row.paused", &[]),
+            text_in("de", "timer.row.paused", &[]),
+            "a region without a file falls back to its language"
+        );
+        assert_eq!(
+            text_in("tr", "format.percent", &[("value", &50)]),
+            "%50",
+            "a literal % before a placeholder"
         );
     }
 
@@ -800,14 +880,15 @@ mod tests {
             plural_in("en", key, 2, &tooltip),
             "1:00 left; 2 other timers running"
         );
-        // Without a Ukrainian file the English text is used with the English rule: 21 is
-        // "one" in Ukrainian but not in English.
+        // Without a Lithuanian file the English text is used with the English rule: 21 is
+        // "one" in Lithuanian but not in English.
+        assert_eq!(category("lt", 21), "one");
         assert_eq!(
-            plural_in("uk", key, 21, &tooltip),
+            plural_in("lt", key, 21, &tooltip),
             "1:00 left; 21 other timers running"
         );
         assert_eq!(
-            plural_in("uk", key, 1, &tooltip),
+            plural_in("lt", key, 1, &tooltip),
             "1:00 left; 1 other timer running"
         );
         assert_eq!(plural_in("en", "no.such.plural", 3, &[]), "no.such.plural");

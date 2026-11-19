@@ -1,0 +1,857 @@
+format:
+  bytes:
+    b: "%{value} B"
+    kb: "%{value} KB"
+    mb: "%{value} MB"
+    gb: "%{value} GB"
+    tb: "%{value} TB"
+  percent: "%{value}%"
+  ratio: "%{value}:1"
+  minutes: "%{count} min"
+  ago:
+    just_now: "ahora mismo"
+    minutes:
+      one: "hace %{count} min"
+      many: "hace %{count} min"
+      other: "hace %{count} min"
+    hours:
+      one: "hace %{count} h"
+      many: "hace %{count} h"
+      other: "hace %{count} h"
+    days:
+      one: "hace %{count} d"
+      many: "hace %{count} d"
+      other: "hace %{count} d"
+  age:
+    now: "ahora"
+    minutes:
+      one: "%{count} min"
+      many: "%{count} min"
+      other: "%{count} min"
+    hours:
+      one: "%{count} h"
+      many: "%{count} h"
+      other: "%{count} h"
+    days:
+      one: "%{count} d"
+      many: "%{count} d"
+      other: "%{count} d"
+  pixels: "%{width} × %{height}"
+
+ui:
+  sortable:
+    with_drag_hint: "%{tooltip} (arrastrar para reordenar)"
+  tabs:
+    tooltip: "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)"
+
+features:
+  audio:
+    name: "Audio por app"
+    description: "Muestra qué apps reproducen sonido y cambia su volumen."
+  awake:
+    name: "Mantener activa"
+    description: "Un botón que mantiene activas la Mac y su pantalla mientras está encendido."
+  clipboard:
+    name: "Historial del portapapeles"
+    description: "Recuerda el texto, los enlaces, las imágenes y los archivos copiados."
+  color:
+    name: "Selector de color"
+    description: "Toma un color de la pantalla, lo copia en varios formatos y revisa su contraste."
+  homebrew:
+    name: "Homebrew"
+    description: "Fórmulas y casks de Homebrew desactualizados, con Actualizar y Actualizar Homebrew."
+  island:
+    name: "Isla"
+    description: "Abre el portapapeles y el mezclador desde la muesca (o una cápsula en la barra de menús)."
+  media:
+    name: "Controles multimedia"
+    description: "macOS no permite que las apps lean los datos de la pista. Toolcrab puede enviar reproducir / pausa, siguiente y anterior como las teclas multimedia."
+  monitor:
+    name: "Monitor del sistema"
+    description: "Carga de GPU, CPU, memoria y swap, y los modelos que Ollama o LM Studio tienen cargados."
+  processes:
+    name: "Procesos"
+    description: "Qué escucha en un puerto y qué usa CPU o memoria, con una opción Detener segura."
+  timer:
+    name: "Temporizador"
+    description: "Temporizadores de cuenta regresiva en la isla, con un aviso y un sonido al terminar."
+
+menus:
+  app:
+    settings: "Configuración…"
+    hide: "Ocultar Toolcrab"
+    hide_others: "Ocultar otros"
+    show_all: "Mostrar todo"
+    quit: "Salir de Toolcrab"
+  edit:
+    title: "Edición"
+    undo: "Deshacer"
+    redo: "Rehacer"
+    cut: "Cortar"
+    copy: "Copiar"
+    paste: "Pegar"
+    select_all: "Seleccionar todo"
+  window:
+    title: "Ventana"
+    minimize: "Minimizar"
+    close: "Cerrar"
+
+
+settings:
+  specs:
+    theme:
+      label: "Tema"
+      description: "Claro, oscuro o según la apariencia de macOS."
+    general:
+      hide_from_capture:
+        label: "Ocultar en las capturas de pantalla"
+      language:
+        label: "Idioma"
+    popover:
+      quick:
+        label: "Barra rápida en el panel de la barra de menús"
+    island:
+      open_on_hover:
+        label: "Abrir al pasar el puntero"
+      open_delay_ms:
+        label: "Retraso de apertura"
+      hover_modifier:
+        label: "Tecla para pasar el puntero"
+      hotkey:
+        label: "Atajo de teclado"
+      close_on_leave:
+        label: "Cerrar cuando el puntero sale de la isla"
+      close_delay_ms:
+        label: "Después de"
+      sections:
+        label: "Mostrar en la isla"
+      notify_copy:
+        label: "Copiado"
+      notify_volume:
+        label: "Volumen"
+      show_activities:
+        label: "Actividades"
+      quick:
+        label: "Barra rápida en la isla"
+    clipboard:
+      hotkey:
+        label: "Atajo de teclado global"
+      paste_on_select:
+        label: "Pegar en la app activa al elegir una entrada"
+      passwords:
+        label: "Al copiar una contraseña"
+      password_signal:
+        label: "Mostrar un aviso al detectar una contraseña"
+      privacy:
+        label: "Modo privado"
+      apps:
+        label: "Reglas por app"
+    audio:
+      sort:
+        label: "Primero las apps que reproducen"
+      order:
+        label: "Orden de las filas"
+      volumes:
+        label: "Volúmenes guardados"
+    color:
+      formats:
+        label: "Formatos en la lista"
+      copy_format:
+        label: "Copiar al tomar un color"
+      uppercase_hex:
+        label: "HEX en mayúsculas"
+      legacy_commas:
+        label: "Sintaxis con comas"
+      history_limit:
+        label: "El historial guarda"
+    monitor:
+      models:
+        label: "Mostrar los modelos locales cargados (Ollama, LM Studio)"
+    timer:
+      sound:
+        label: "Sonido al terminar"
+      default_minutes:
+        label: "El botón rápido inicia"
+      presets:
+        label: "Valores predefinidos"
+    processes:
+      agent_stop:
+        label: "Permitir que los agentes detengan procesos (MCP)"
+        description: "Permitir que los agentes MCP detengan procesos (processes.stop); la CLI siempre puede detenerlos."
+        restart: "Se aplica de inmediato a las llamadas; un agente muestra la herramienta cuando su servidor MCP vuelve a iniciarse."
+    homebrew:
+      check_every_hours:
+        label: "Buscar actualizaciones"
+      attention:
+        label: "Mostrar las actualizaciones en el indicador de atención"
+    agents:
+      privacy_write:
+        label: "Los agentes pueden cambiar la configuración de privacidad"
+        description: "Permitir que los agentes MCP cambien la configuración de privacidad (contraseñas, modo privado, captura, reglas por app)."
+      reveal_passwords:
+        label: "Los agentes pueden leer contraseñas"
+        description: "Permitir que los agentes MCP lean completas las posibles contraseñas del historial del portapapeles."
+  pages:
+    general: "General"
+    modules: "Módulos"
+    agents: "Agentes"
+    clipboard: "Portapapeles"
+    audio: "Audio"
+    island: "Isla"
+    color: "Color"
+    monitor: "Monitor"
+    timer: "Temporizador"
+    processes: "Procesos"
+    homebrew: "Homebrew"
+  general:
+    theme:
+      system: "Sistema"
+      light: "Claro"
+      dark: "Oscuro"
+    language:
+      description: "El idioma de las ventanas de Toolcrab. Sistema toma el primer idioma de la lista de macOS que Toolcrab tenga."
+      system: "Sistema"
+  clipboard:
+    passwords_group: "Contraseñas"
+    password_signal_description: "Un aviso breve en la isla cerrada, nunca el texto. Mientras queden contraseñas guardadas, el indicador de atención también las muestra."
+    capture_description: "Las ventanas ocultas no aparecen en capturas de pantalla, grabaciones ni al compartir pantalla."
+    privacy_description: "Las entradas del historial están ocultas hasta que el puntero pasa sobre una."
+    apps_description: "Nunca guardar: no se conserva nada de lo que se copia en la app. Eliminar contraseñas: no se conserva lo que parece una contraseña, aunque el ajuste de arriba guarde contraseñas. Quita una fila para volver a guardar todo."
+    remove_rule: "Volver a guardar lo copiado en %{app}"
+    add_app: "Agregar app…"
+    paste_description: "Sin el permiso de abajo, elegir una entrada solo la copia."
+    permission: "Permiso"
+    accessibility_allowed: "Accesibilidad: permitida"
+    accessibility_why: "Pegar requiere Accesibilidad, para que Toolcrab pueda presionar ⌘V en la app activa."
+    allow_accessibility: "Permitir en Configuración del Sistema…"
+    allow_accessibility_tooltip: "Muestra la solicitud de Accesibilidad del sistema para Toolcrab"
+    hotkey_none: "Ninguno"
+    hotkey_invalid: "Sección [clipboard] no válida"
+    hotkey_description: "Abre el portapapeles desde cualquier app. Se cambia como `[clipboard] hotkey` en el archivo de configuración; luego hay que reiniciar Toolcrab."
+    config_file: "Archivo de configuración"
+    config_file_description: "Los ajustes que aún no tienen control aquí están en este archivo."
+    config_unknown: "Desconocido (HOME no está definido)"
+    reveal_config: "Mostrar en Finder"
+  audio:
+    sort_description: "Desactivado: el mezclador mantiene su orden mientras está abierto. Activado: las apps que reproducen suben arriba y luego las que tienen el volumen cambiado."
+    order_description: "Arrastrar una app por su ícono o su nombre (o presionar ⌥⇧↑ / ⌥⇧↓) para definir un orden propio; las apps sin ubicar siguen en orden automático."
+    reset_order: "Restablecer el orden automático"
+    volumes_description: "Los volúmenes cambiados se recuerdan por app. Para restablecerlos, activa Audio por app en Módulos."
+    reset_volumes:
+      one: "Restablecer todos los volúmenes (%{count} guardado)"
+      many: "Restablecer todos los volúmenes (%{count} guardados)"
+      other: "Restablecer todos los volúmenes (%{count} guardados)"
+    reset_volumes_tooltip: "Devolver todas las apps al 100% sin silenciar y olvidar los volúmenes guardados"
+    never: "Nunca controladas"
+    never_description: "Los ID de paquete que empiezan así no se tocan, con el motivo."
+    never_line: "%{bundle_id}: %{reason}"
+  island:
+    open_on_hover_description: "Desactivado: la isla solo se abre con un clic o con el atajo. La isla en sí se activa o desactiva en Módulos."
+    open_delay_description: "Cuánto tiempo descansa el puntero sobre la isla antes de que se abra."
+    hover_modifier_description: "Al pasar el puntero, la isla se asoma y se abre solo mientras se mantiene esta tecla, así apuntar a la barra de menús no la abre. Un clic siempre la abre."
+    hover_modifier:
+      none: "Ninguna"
+      option: "Opción ⌥"
+      control: "Control ⌃"
+      command: "Comando ⌘"
+      shift: "Mayúsculas ⇧"
+      fn: "Fn"
+    sections_description: "El menú de la barra de menús muestra todas las secciones; la isla, solo las activadas aquí, en el orden en que se activaron."
+    close_on_leave_description: "También si se abrió con un clic o con el atajo. Un clic fuera o Esc siempre la cierra."
+    close_delay_description: "Cuánto tiempo puede estar fuera el puntero antes de que la isla se cierre."
+    closed: "En la isla cerrada"
+    notify_copy_description: "Muestra “Copiado” y el tipo (Texto, Imagen, archivos) cuando otra app copia algo, nunca el contenido."
+    notify_volume_description: "Muestra el volumen del sistema cuando cambia o se silencia. El indicador de volumen de macOS sigue apareciendo."
+    show_activities_description: "Íconos pequeños que permanecen mientras algo está en curso, como Mantener activa."
+    hotkey_none: "Ninguno"
+    hotkey_description: "Abre la isla desde cualquier app. Se define como `[island] hotkey` en el archivo de configuración (por ejemplo, “ctrl+opt+cmd+i”); luego hay que reiniciar Toolcrab."
+    delay: "%{seconds} s"
+  color:
+    copy_format_description: "El formato en el que se copia un color tomado."
+    uppercase_hex_description: "#1E90FF en lugar de #1e90ff."
+    legacy_commas_description: "rgb(30, 144, 255) en lugar de rgb(30 144 255); también RGBA y HSL."
+    history_limit_description: "Los colores más antiguos se descartan; un límite menor se aplica de inmediato."
+  monitor:
+    models_description: "Consulta a los ejecutores de esta Mac (127.0.0.1) qué modelos están cargados, solo mientras el monitor está en pantalla. No se carga ni se descarga nada."
+  timer:
+    sound_description: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
+    default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."
+    presets_description: "Minutos de los botones predefinidos, como 5, 10, 15, 25, 45 (1–1440, 8 como máximo)."
+  processes:
+    agents: "Agentes y procesos"
+    agents_description: "Si los agentes MCP pueden detener procesos se define en la página Agentes. La CLI siempre puede detenerlos."
+    open_agents: "Abrir la configuración de Agentes"
+  homebrew:
+    check_description: "Ejecuta `brew outdated` en segundo plano (solo lectura, sin `brew update`). La lista también se lee al abrirla y con el botón de actualizar."
+    attention_description: "El ícono de advertencia en la parte superior del panel de la barra de menús las cuenta. Una comprobación fallida se muestra ahí de todos modos."
+    check_off: "Desactivado"
+    check_hourly: "Cada hora"
+    check_every:
+      one: "Cada %{count} hora"
+      many: "Cada %{count} horas"
+      other: "Cada %{count} horas"
+  agents:
+    intro: "Los agentes de IA (Claude Code, Claude Desktop, otros clientes MCP) pueden leer y controlar Toolcrab a través de su servidor MCP. Todo lo que cambia un agente se muestra en la isla y en `toolcrab agents log`."
+    claude_code: "Conectar Claude Code"
+    claude_code_description: "Ejecutar esto una vez en una terminal."
+    desktop: "Conectar Claude Desktop y otros clientes"
+    desktop_description: "Agregar esto a claude_desktop_config.json (o a la configuración MCP del cliente) y luego reiniciar el cliente."
+    switches: "Qué pueden hacer los agentes"
+    switches_description: "Los agentes nunca pueden cambiar estos interruptores; la CLI puede hacerlo todo."
+    switch_description: "%{description} %{restart}"
+    recent: "Cambios recientes de agentes"
+    recent_description: "Todos: `toolcrab agents log`."
+    copy: "Copiar"
+
+agent_log:
+  empty: "Ningún agente hizo cambios desde que se inició Toolcrab."
+  row: "%{when} · %{outcome} · %{summary}"
+  outcome:
+    ok: "OK"
+    refused: "rechazado"
+    failed: "fallido"
+  notice:
+    title: "Agente"
+    changed: "cambió"
+    blocked: "bloqueado"
+    changes:
+      one: "%{count} cambio"
+      many: "%{count} cambios"
+      other: "%{count} cambios"
+    blocked_many:
+      one: "%{count} bloqueado"
+      many: "%{count} bloqueados"
+      other: "%{count} bloqueados"
+    actions:
+      one: "%{count} acción"
+      many: "%{count} acciones"
+      other: "%{count} acciones"
+    changes_over:
+      one: "%{count}+ cambios"
+      many: "%{count}+ cambios"
+      other: "%{count}+ cambios"
+    blocked_over:
+      one: "%{count}+ bloqueados"
+      many: "%{count}+ bloqueados"
+      other: "%{count}+ bloqueados"
+    actions_over:
+      one: "%{count}+ acciones"
+      many: "%{count}+ acciones"
+      other: "%{count}+ acciones"
+
+capture:
+  mode:
+    clipboard: "Mientras se muestra el historial del portapapeles"
+    always: "Siempre"
+    never: "Nunca"
+
+main_window:
+  settings_title: "Configuración de Toolcrab"
+  version: "Versión %{version}"
+  sidebar:
+    tools: "Herramientas"
+    settings: "Configuración"
+  tool:
+    settings_tooltip: "Configuración de %{title}"
+  paused:
+    title: "En pausa"
+    text: "Las cifras en vivo se detienen mientras esta ventana no está visible."
+  error:
+    ok: "Aceptar"
+    feature_start: "No se pudo iniciar la función"
+
+home:
+  title: "Inicio"
+  version: "Toolcrab %{version}"
+  facts:
+    macos: "macOS"
+    chip: "Chip"
+    model: "Modelo"
+    memory: "Memoria"
+    uptime: "Tiempo activo"
+  uptime:
+    under_a_minute: "menos de un minuto"
+    minutes:
+      one: "%{count} min"
+      many: "%{count} min"
+      other: "%{count} min"
+    hours:
+      one: "%{count} h"
+      many: "%{count} h"
+      other: "%{count} h"
+    days:
+      one: "%{count} día"
+      many: "%{count} días"
+      other: "%{count} días"
+    hours_minutes: "%{hours} %{minutes}"
+    days_hours: "%{days} %{hours}"
+
+popover:
+  footer:
+    settings: "Configuración"
+    settings_tooltip: "Abrir la configuración de esta sección"
+    quit: "Salir"
+    quit_tooltip: "Salir de Toolcrab"
+    open_in_window: "Abrir en ventana"
+
+attention:
+  quick:
+    title: "Requiere atención"
+  button:
+    tooltip:
+      one: "%{count} elemento requiere tu atención"
+      many: "%{count} elementos requieren tu atención"
+      other: "%{count} elementos requieren tu atención"
+  homebrew:
+    check_failed: "Falló la comprobación de Homebrew"
+    updates:
+      one: "%{count} actualización de Homebrew"
+      many: "%{count} actualizaciones de Homebrew"
+      other: "%{count} actualizaciones de Homebrew"
+  clipboard:
+    likely_passwords:
+      one: "%{count} copia parece una contraseña"
+      many: "%{count} copias parecen contraseñas"
+      other: "%{count} copias parecen contraseñas"
+  accessibility:
+    missing: "Falta el permiso de Accesibilidad (pegar y teclas multimedia)"
+
+media:
+  quick:
+    title: "Controles multimedia"
+  button:
+    previous: "Anterior"
+    play_pause: "Reproducir / Pausa"
+    next: "Siguiente"
+  play:
+    play: "Reproducir"
+    pause: "Pausa"
+    play_apps: "Reproducir — %{apps}"
+    pause_apps: "Pausa — %{apps}"
+    toggle_apps: "Reproducir / Pausa — %{apps}"
+  needs_access: "Permitir Accesibilidad para usar los botones multimedia"
+  widget:
+    nothing_plays: "No se reproduce nada"
+
+widgets:
+  quick:
+    add:
+      title: "Agregar un widget"
+  title:
+    cpu: "Carga de CPU"
+    gpu: "Carga de GPU"
+    memory: "Uso de memoria"
+    media: "Controles multimedia"
+    timer: "Temporizador"
+    output: "Dispositivo de salida"
+  panel:
+    add_tooltip: "Agregar un widget"
+    remove: "Eliminar %{title}"
+    half_width: "Medio ancho"
+    full_width: "Ancho completo"
+    full_width_no_room: "Ancho completo (no queda espacio en el panel)"
+
+audio:
+  section:
+    title: "Mezclador de volumen"
+  mixer:
+    empty: "Ninguna app está usando audio"
+    sort_on: "Primero las apps que reproducen: activado"
+    sort_off: "Primero las apps que reproducen: desactivado"
+  row:
+    mute: "Silenciar (M)"
+    unmute: "Activar sonido (M)"
+    reset: "Restablecer al 100% (R)"
+    slider: "Volumen (← → de 5 en 5, ⇧ de 1 en 1; ↑ ↓ seleccionar)"
+    balance: "Balance: %{balance}"
+  balance:
+    tooltip: "Balance"
+    centre: "Centro"
+    left: "I %{amount}"
+    right: "D %{amount}"
+    left_side: "I"
+    right_side: "D"
+    reset: "Restablecer"
+    reset_tooltip: "Centrar el balance"
+  device:
+    system_default: "Predeterminado del sistema"
+    not_connected: "%{name} (no conectado)"
+    plays_on_default: "Se reproduce en el predeterminado del sistema; clic para elegir un dispositivo"
+    plays_on: "Se reproduce en %{name}"
+    gone: "%{name} no está conectado; se reproduce en el predeterminado del sistema"
+  output:
+    none: "Sin salida"
+    tooltip: "Salida: %{name}; clic para cambiar"
+    none_tooltip: "Salida: sin salida; clic para cambiar"
+    widget_tooltip: "Salida: %{name}; abrir el mezclador para cambiar"
+    widget_none_tooltip: "Salida: sin salida; abrir el mezclador para cambiar"
+  reason:
+    no_bundle: "No tiene ID de paquete, así que no se pudo recordar su volumen."
+    toolcrab: "Es el propio Toolcrab."
+    call_app: "Es una app de llamadas; cambiar su audio puede interrumpir las llamadas."
+    pro_audio: "Es una app de producción musical que administra su propio audio."
+    processes_gone: "Los procesos de audio de la app ya no existen."
+    no_output_device: "No hay ningún dispositivo de salida de audio."
+    refused: "macOS rechazó la captura de audio (%{step}, error %{status}); probablemente falta el permiso de captura de audio: permite Toolcrab en Configuración del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema."
+  permission:
+    text: "Toolcrab no puede cambiar el volumen de las apps. Permítelo en Configuración del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema."
+    open: "Abrir Configuración del Sistema"
+    open_tooltip: "Abrir Privacidad y seguridad → Grabación de pantalla y audio del sistema"
+  quick:
+    output:
+      title: "Dispositivo de salida"
+    output_mute:
+      title: "Silenciar todo el sonido"
+    mic_mute:
+      title: "Silenciar el micrófono"
+    mute_all: "Silenciar todo el sonido"
+    unmute_all: "Activar todo el sonido"
+    no_mute_control: "Este dispositivo de salida no tiene control de silencio"
+    mic_mute_tooltip: "Silenciar el micrófono"
+    mic_unmute: "Activar el micrófono"
+    no_mic_control: "Este dispositivo de entrada no tiene control de silencio"
+
+awake:
+  quick:
+    title: "Mantener activa la Mac"
+    "on": "Mantener activa: sí"
+    "off": "Mantener activa: no"
+
+clipboard:
+  section:
+    title: "Historial del portapapeles"
+    search: "Buscar en el historial"
+    empty: "Aún no se copió nada"
+    no_matches: "Sin coincidencias"
+    clear: "Borrar"
+    clear_tooltip: "Borrar las entradas no fijadas"
+    privacy_on: "Modo privado activado: pasa el puntero sobre una entrada para leerla"
+    privacy_off: "Modo privado: ocultar las entradas"
+  quick:
+    privacy:
+      title: "Modo privado"
+      enabled: "Modo privado: sí"
+      disabled: "Modo privado: no"
+  kind:
+    file: "Archivo"
+    image: "Imagen"
+    files:
+      one: "%{count} archivo"
+      many: "%{count} archivos"
+      other: "%{count} archivos"
+  entry:
+    click_copy: "Clic para copiar (↩)"
+    click_paste: "Clic para pegar (↩)"
+    copy_plain: "Copiar sin formato (⇧↩)"
+    paste_plain: "Pegar sin formato (⇧↩)"
+    pin: "Fijar (⌘P)"
+    unpin: "No fijar (⌘P)"
+    delete: "Eliminar (⌘⌫)"
+    open: "Abrir en la app predeterminada"
+    open_missing: "El archivo ya no está"
+    never_save: "Nunca guardar de %{app}"
+    image: "imagen"
+    image_missing: "Falta la imagen"
+    file_missing: "Falta el archivo"
+  card:
+    click_copy: "Clic para copiar"
+    click_paste: "Clic para pegar"
+    more_files: "+%{extra}"
+  password:
+    likely: "Parece una contraseña"
+    reveal: "Mostrar el texto"
+    hide: "Ocultar el texto"
+    keep: "Conservar: no es contraseña"
+    delete: "Eliminar"
+    always_delete: "Eliminar siempre las contraseñas de %{app}"
+    deleted_soon: "se eliminará pronto"
+    deleted_in:
+      one: "se elimina en %{count} min"
+      many: "se elimina en %{count} min"
+      other: "se elimina en %{count} min"
+  banner:
+    undo: "Deshacer"
+    keep: "Conservar"
+    never_saved: "Ya no se guarda lo copiado en %{app}."
+    passwords_rule: "Las contraseñas de %{app} se eliminarán."
+    skipped: "Contraseña no guardada"
+    held: "Contraseña de %{app} eliminada"
+  settings:
+    confirm_title: "¿Nunca guardar de %{app}?"
+    confirm_text: "Toolcrab dejará de guardar todo lo que se copie en %{app}."
+    confirm_cancel: "Cancelar"
+    confirm_never_save: "Nunca guardar"
+    rule_never: "Nunca guardar"
+    rule_passwords: "Eliminar contraseñas"
+    empty_rules: "Toolcrab guarda lo copiado en todas las apps."
+    no_apps: "No hay otras apps abiertas"
+    mode_skip: "No guardarla"
+    mode_skip_description: "Una copia que parece una contraseña o un token no se conserva. Durante 10 segundos, la barra sobre el historial permite conservarla."
+    mode_expire: "Guardar y eliminar a los 5 minutos"
+    mode_expire_description: "Se guarda, se muestra con puntos y se elimina 5 minutos después de copiarla, salvo que se conserve o se fije."
+    mode_mark: "Guardar y marcarla"
+    mode_mark_description: "Se guarda, se muestra con puntos y permanece hasta que se elimine."
+    mode_off: "Guardar como cualquier texto"
+    mode_off_description: "No se detecta nada: Toolcrab guarda las contraseñas y los tokens como cualquier otro texto."
+  notice:
+    copied: "Copiado"
+    text: "Texto"
+    link: "Enlace"
+    image: "Imagen"
+    files:
+      one: "%{count} archivo"
+      many: "%{count} archivos"
+      other: "%{count} archivos"
+    password_maybe: "¿Contraseña?"
+    password: "Contraseña"
+    deleted: "eliminada"
+    not_saved: "no guardada"
+
+color:
+  hint:
+    empty: "Ingresar un color, como #1e90ff o rgb(30 144 255)."
+    too_long: "Demasiado largo: %{max} caracteres como máximo."
+    missing_paren: "Falta un “)”."
+    unknown: "“%{text}” no es un color que este selector pueda leer."
+    not_hex_digit: "“#%{hex}” tiene un carácter que no es un dígito hexadecimal."
+    hex_length: "“#%{hex}” necesita 3, 4, 6 u 8 dígitos hexadecimales."
+    one_alpha: "Solo se permite un valor alfa después de “/”."
+    needs_three: "“%{name}()” necesita tres valores."
+    negative_chroma: "El croma no puede ser negativo."
+    outside_srgb: "Este color está fuera de sRGB, el espacio de color de la web."
+    unknown_function: "“%{name}()” no es una función de color que este selector pueda leer."
+    not_a_number: "“%{text}” no es un número."
+    out_of_range: "“%{text}” está fuera de %{min}–%{max}."
+  section:
+    title: "Selector de color"
+    pick: "Tomar color"
+    pick_tooltip: "Tomar un color de cualquier parte de la pantalla (Esc cancela)"
+    no_colour: "Aún no hay color"
+    input_placeholder: "Ingresar o pegar un color, p. ej., #1e90ff"
+  format:
+    hex_alpha: "HEX + alfa"
+    copy: "Copiar"
+    copy_tooltip: "Clic para copiar"
+  contrast:
+    placeholder: "Comparar con… (blanco y negro)"
+    white: "Blanco"
+    black: "Negro"
+    aa_large: "AA grande"
+    aaa_large: "AAA grande"
+    failed: "%{badge} ✕"
+  history:
+    title: "Historial"
+    clear: "Borrar"
+    empty: "Los colores tomados aparecen aquí."
+    swatch_tooltip: "%{color} — Clic: usar como actual · ⌥-clic: comparar con él"
+  quick:
+    pick:
+      title: "Tomar un color"
+
+homebrew:
+  section:
+    title: "Homebrew"
+  missing:
+    text: "Homebrew no está instalado."
+    get: "Obtener Homebrew en brew.sh"
+    look_again: "Buscar de nuevo"
+  header:
+    updates: "Actualizaciones: %{count}"
+    checked: "Comprobado %{ago}"
+    refresh_tooltip: "Buscar actualizaciones"
+    upgrade_all: "Actualizar todo"
+    update: "Actualizar Homebrew"
+    update_tooltip: "Obtener la lista de paquetes más reciente (brew update)"
+  filter:
+    all: "Todos"
+    outdated: "Desactualizados"
+    formulae: "Fórmulas"
+    casks: "Casks"
+    search_placeholder: "Buscar paquetes instalados"
+    dependencies: "Mostrar dependencias (%{count})"
+    dependencies_tooltip: "Paquetes que Homebrew instaló solo para otros paquetes"
+  list:
+    waiting: "Leyendo Homebrew…"
+    nothing_matches: "Ningún paquete coincide."
+    up_to_date: "Todo está actualizado."
+  row:
+    formula: "fórmula"
+    cask: "cask"
+    dependency: "dependencia"
+    pinned: "fijado"
+  action:
+    upgrade: "Actualizar"
+    update: "Actualizar"
+    cancel: "Cancelar"
+    ok: "Aceptar"
+  confirm:
+    upgrade: "¿Actualizar %{name}?"
+    upgrade_all:
+      one: "¿Actualizar %{count} paquete?"
+      many: "¿Actualizar los %{count} paquetes?"
+      other: "¿Actualizar los %{count} paquetes?"
+    update: "¿Actualizar la lista de paquetes de Homebrew?"
+  card:
+    upgrading: "Actualizando %{name}"
+    upgrading_all: "Actualizando todos los paquetes"
+    updating: "Actualizando Homebrew"
+    running: "En curso…"
+    cancelling: "Cancelando…"
+    done: "Listo"
+    cancelled: "Cancelado"
+    failed: "Error"
+    failed_exit: "Error (salida %{code})"
+    cancel_tooltip: "Detiene brew; un paquete puede quedar actualizado a medias"
+    terminal: "Abrir Terminal"
+    terminal_tooltip: "Requiere tu contraseña. Copia “%{command}” y abre Terminal: pégalo ahí."
+  log:
+    show: "Registro"
+    hide: "Ocultar registro"
+    copy: "Copiar"
+    clear: "Borrar"
+    dropped:
+      one: "… %{count} línea anterior no conservada"
+      many: "… %{count} líneas anteriores no conservadas"
+      other: "… %{count} líneas anteriores no conservadas"
+  refusal:
+    not_installed: "Homebrew no está instalado. Puedes obtenerlo en brew.sh."
+    busy: "Esperar a que termine la tarea de Homebrew en curso."
+    bad_name: "“%{name}” no es un nombre de paquete de Homebrew."
+    pinned: "%{name} está fijado. Primero hay que liberarlo en Terminal."
+  check_error:
+    run: "No se pudo ejecutar brew: %{error}"
+    timed_out:
+      one: "“brew %{command}” tardó más de %{count} segundo."
+      many: "“brew %{command}” tardó más de %{count} segundos."
+      other: "“brew %{command}” tardó más de %{count} segundos."
+    failed_exit: "“brew %{command}” falló con el código de salida %{code}."
+    failed_exit_detail: "“brew %{command}” falló con el código de salida %{code}: %{detail}"
+    failed_signal: "“brew %{command}” se detuvo por una señal."
+    failed_signal_detail: "“brew %{command}” se detuvo por una señal: %{detail}"
+    unreadable: "No se pudo leer la respuesta de Homebrew: %{detail}"
+
+island:
+  panel:
+    empty: "Aún no se eligió nada para la isla."
+    choose: "Elegir qué muestra la isla…"
+    open_in_window: "Abrir en ventana"
+
+monitor:
+  section:
+    title: "Monitor del sistema"
+    waiting: "Leyendo la carga del sistema…"
+  card:
+    gpu: "GPU"
+    cpu: "CPU"
+    memory: "Memoria"
+    no_value: "—"
+    memory_value: "%{used} de %{total}"
+    swap: "Swap %{used} de %{total}"
+    half_width: "Medio ancho"
+    full_width: "Ancho completo"
+  quick:
+    gpu:
+      title: "Carga de GPU"
+      text: "GPU %{value}"
+      none: "GPU —"
+    memory:
+      title: "Uso de memoria"
+      text: "RAM %{value}"
+      none: "RAM —"
+
+processes:
+  section:
+    title: "Procesos"
+    waiting: "Leyendo los procesos…"
+  view:
+    ports: "Puertos"
+    processes: "Procesos"
+  sort:
+    cpu: "Por CPU"
+    memory: "Por memoria"
+    to_cpu: "Ordenar por CPU"
+    to_memory: "Ordenar por memoria"
+  filter:
+    ports: "Filtrar: puerto o nombre"
+    processes: "Filtrar: nombre o PID"
+  empty:
+    ports: "Ninguno de tus procesos escucha en un puerto TCP."
+    processes: "Ningún proceso coincide."
+  port:
+    tooltip: "%{name} en %{addresses} (PID %{pid})"
+    tooltip_folder: "%{name} en %{addresses} (PID %{pid})\n%{folder}"
+  row:
+    tooltip: "PID %{pid}"
+    tooltip_path: "PID %{pid}\n%{path}"
+  stop:
+    tooltip: "Detener %{name} (PID %{pid})"
+    confirm: "¿Detener %{name} (PID %{pid})?"
+    confirm_force: "¿Forzar la detención de %{name} (PID %{pid})?"
+    stop: "Detener"
+    force: "Forzar detención"
+    cancel: "Cancelar"
+    ok: "Aceptar"
+    stopping: "Deteniendo %{name}…"
+    still_running: "%{name} sigue en ejecución."
+    stopped: "%{name} se detuvo"
+  reason:
+    system: "El PID %{pid} pertenece al sistema y nunca se detiene."
+    ourselves: "Es el propio Toolcrab; sal de él desde su menú."
+    our_parent: "Ese proceso inició Toolcrab y no se detiene desde aquí."
+    not_yours: "Ese proceso pertenece a otro usuario."
+    protected: "macOS necesita %{name}; nunca se detiene desde aquí."
+    ended: "Este proceso terminó."
+    failed: "No se detuvo el proceso: %{error}"
+    survived_force: "Sigue en ejecución después de forzar la detención."
+
+timer:
+  action:
+    pause: "Pausar"
+    resume: "Reanudar"
+    add_minute: "Agregar 1 minuto"
+    restart: "Reiniciar"
+    cancel: "Cancelar"
+    dismiss: "Descartar"
+  section:
+    title: "Temporizador"
+    input_placeholder: "Personalizado: 1h20m, 90s, 1:30… y luego una etiqueta"
+    empty: "No hay temporizadores. Elige un valor predefinido o ingresa un tiempo."
+    start: "Iniciar"
+    preset_tooltip:
+      one: "Iniciar un temporizador de %{count} minuto"
+      many: "Iniciar un temporizador de %{count} minutos"
+      other: "Iniciar un temporizador de %{count} minutos"
+  hint:
+    empty: "Ingresar una duración, como 25, 10m, 1h20m o 1:30."
+    too_short: "Un temporizador necesita al menos 1 segundo."
+    too_long: "Un temporizador puede durar 24 horas como máximo."
+    missing_number: "Falta un número. Prueba con 25, 10m o 1:30."
+    not_a_number: "“%{text}” no es un número entero."
+    clock_part_too_big: "“%{text}”: los minutos y los segundos llegan hasta 59."
+    not_a_clock: "“%{text}” no tiene el formato m:ss ni h:mm:ss."
+    not_a_unit: "“%{unit}” no es una unidad. Usa h, m o s."
+    unit_order: "“%{text}”: escribe cada unidad una sola vez, las horas antes que los minutos."
+    no_unit_at_end: "“%{text}” termina sin unidad."
+  row:
+    untitled: "Temporizador"
+    done: "Terminado"
+    paused: "En pausa"
+    done_ago: "Terminado %{ago}"
+  quick:
+    title: "Temporizador"
+    start: "Iniciar un temporizador de %{duration}"
+    pause: "Pausar “%{title}” (quedan %{remaining})"
+    resume: "Reanudar “%{title}” (quedan %{remaining})"
+    done: "Temporizador terminado"
+    done_named: "“%{label}” terminó"
+    left: "Quedan %{remaining}"
+    left_named: "“%{label}”, quedan %{remaining}"
+    with_others:
+      one: "%{tooltip}; %{count} temporizador más en curso"
+      many: "%{tooltip}; %{count} temporizadores más en curso"
+      other: "%{tooltip}; %{count} temporizadores más en curso"
+  notice:
+    done: "Temporizador terminado"
+  widget:
+    none: "Sin temporizador"
+    none_tooltip: "Abrir la pestaña Temporizador"

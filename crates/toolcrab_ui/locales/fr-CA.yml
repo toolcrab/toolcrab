@@ -1,0 +1,857 @@
+format:
+  bytes:
+    b: "%{value} o"
+    kb: "%{value} Ko"
+    mb: "%{value} Mo"
+    gb: "%{value} Go"
+    tb: "%{value} To"
+  percent: "%{value} %"
+  ratio: "%{value}:1"
+  minutes: "%{count} min"
+  ago:
+    just_now: "à l’instant"
+    minutes:
+      one: "il y a %{count} min"
+      many: "il y a %{count} min"
+      other: "il y a %{count} min"
+    hours:
+      one: "il y a %{count} h"
+      many: "il y a %{count} h"
+      other: "il y a %{count} h"
+    days:
+      one: "il y a %{count} j"
+      many: "il y a %{count} j"
+      other: "il y a %{count} j"
+  age:
+    now: "maintenant"
+    minutes:
+      one: "%{count} min"
+      many: "%{count} min"
+      other: "%{count} min"
+    hours:
+      one: "%{count} h"
+      many: "%{count} h"
+      other: "%{count} h"
+    days:
+      one: "%{count} j"
+      many: "%{count} j"
+      other: "%{count} j"
+  pixels: "%{width} × %{height}"
+
+ui:
+  sortable:
+    with_drag_hint: "%{tooltip} (glisser pour réordonner)"
+  tabs:
+    tooltip: "%{title} (⌃⇥ suivant; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)"
+
+features:
+  audio:
+    name: "Audio par app"
+    description: "Affiche les apps qui émettent du son et modifie leur volume."
+  awake:
+    name: "Garder éveillé"
+    description: "Un bouton qui garde le Mac et son écran éveillés tant qu’il est activé."
+  clipboard:
+    name: "Historique du presse-papiers"
+    description: "Mémorise le texte, les liens, les images et les fichiers copiés."
+  color:
+    name: "Sélecteur de couleurs"
+    description: "Prélève une couleur à l’écran, la copie dans plusieurs formats et vérifie son contraste."
+  homebrew:
+    name: "Homebrew"
+    description: "Formules et casks Homebrew obsolètes, avec Mettre à niveau et Mettre à jour Homebrew."
+  island:
+    name: "Îlot"
+    description: "Ouvre le presse-papiers et le mélangeur depuis l’encoche (ou une capsule dans la barre des menus)."
+  media:
+    name: "Commandes multimédias"
+    description: "macOS ne permet pas aux apps de lire les détails des morceaux. Toolcrab peut envoyer lecture / pause, suivant et précédent comme les touches multimédias."
+  monitor:
+    name: "Moniteur système"
+    description: "Charge du GPU, du processeur, de la mémoire et du swap, et les modèles chargés par Ollama ou LM Studio."
+  processes:
+    name: "Processus"
+    description: "Ce qui écoute sur un port et ce qui utilise le processeur ou la mémoire, avec un arrêt sans risque."
+  timer:
+    name: "Minuterie"
+    description: "Minuteries sur l’îlot, avec une alerte et un son à la fin."
+
+menus:
+  app:
+    settings: "Réglages…"
+    hide: "Masquer Toolcrab"
+    hide_others: "Masquer les autres"
+    show_all: "Tout afficher"
+    quit: "Quitter Toolcrab"
+  edit:
+    title: "Édition"
+    undo: "Annuler"
+    redo: "Rétablir"
+    cut: "Couper"
+    copy: "Copier"
+    paste: "Coller"
+    select_all: "Tout sélectionner"
+  window:
+    title: "Fenêtre"
+    minimize: "Placer dans le Dock"
+    close: "Fermer"
+
+
+settings:
+  specs:
+    theme:
+      label: "Thème"
+      description: "Clair, sombre ou selon l’apparence de macOS."
+    general:
+      hide_from_capture:
+        label: "Masquer des captures d’écran"
+      language:
+        label: "Langue"
+    popover:
+      quick:
+        label: "Barre rapide dans le panneau de la barre des menus"
+    island:
+      open_on_hover:
+        label: "Ouvrir au survol"
+      open_delay_ms:
+        label: "Délai d’ouverture"
+      hover_modifier:
+        label: "Touche requise pour le survol"
+      hotkey:
+        label: "Raccourci clavier"
+      close_on_leave:
+        label: "Fermer quand le pointeur quitte l’îlot"
+      close_delay_ms:
+        label: "Après"
+      sections:
+        label: "Afficher dans l’îlot"
+      notify_copy:
+        label: "Copié"
+      notify_volume:
+        label: "Volume"
+      show_activities:
+        label: "Activités"
+      quick:
+        label: "Barre rapide dans l’îlot"
+    clipboard:
+      hotkey:
+        label: "Raccourci clavier global"
+      paste_on_select:
+        label: "Coller dans l’app active après le choix d’une entrée"
+      passwords:
+        label: "Quand un mot de passe est copié"
+      password_signal:
+        label: "Signaler un mot de passe détecté"
+      privacy:
+        label: "Mode confidentialité"
+      apps:
+        label: "Règles par app"
+    audio:
+      sort:
+        label: "Apps en lecture en premier"
+      order:
+        label: "Ordre des lignes"
+      volumes:
+        label: "Volumes enregistrés"
+    color:
+      formats:
+        label: "Formats dans la liste"
+      copy_format:
+        label: "Copier après un prélèvement"
+      uppercase_hex:
+        label: "HEX en majuscules"
+      legacy_commas:
+        label: "Syntaxe avec virgules"
+      history_limit:
+        label: "L’historique conserve"
+    monitor:
+      models:
+        label: "Afficher les modèles locaux chargés (Ollama, LM Studio)"
+    timer:
+      sound:
+        label: "Son à la fin"
+      default_minutes:
+        label: "Le bouton rapide démarre"
+      presets:
+        label: "Préréglages"
+    processes:
+      agent_stop:
+        label: "Permettre aux agents d’arrêter des processus (MCP)"
+        description: "Permettre aux agents MCP d’arrêter des processus (processes.stop); la CLI peut toujours arrêter."
+        restart: "Prend effet immédiatement pour les appels; un agent voit l’outil après le redémarrage de son serveur MCP."
+    homebrew:
+      check_every_hours:
+        label: "Rechercher des mises à jour"
+      attention:
+        label: "Afficher les mises à jour dans l’indicateur d’attention"
+    agents:
+      privacy_write:
+        label: "Les agents peuvent modifier les réglages de confidentialité"
+        description: "Permettre aux agents MCP de modifier les réglages de confidentialité (mots de passe, mode confidentialité, capture, règles par app)."
+      reveal_passwords:
+        label: "Les agents peuvent lire les mots de passe"
+        description: "Permettre aux agents MCP de lire en entier les mots de passe probables de l’historique du presse-papiers."
+  pages:
+    general: "Général"
+    modules: "Modules"
+    agents: "Agents"
+    clipboard: "Presse-papiers"
+    audio: "Audio"
+    island: "Îlot"
+    color: "Couleur"
+    monitor: "Moniteur"
+    timer: "Minuterie"
+    processes: "Processus"
+    homebrew: "Homebrew"
+  general:
+    theme:
+      system: "Système"
+      light: "Clair"
+      dark: "Sombre"
+    language:
+      description: "La langue des fenêtres de Toolcrab. Système prend la première langue de la liste de macOS que Toolcrab propose."
+      system: "Système"
+  clipboard:
+    passwords_group: "Mots de passe"
+    password_signal_description: "Une courte alerte sur l’îlot fermé, jamais le texte. Tant qu’il reste des mots de passe enregistrés, l’indicateur d’attention les signale aussi."
+    capture_description: "Les fenêtres masquées n’apparaissent pas dans les captures d’écran, les enregistrements ni le partage d’écran."
+    privacy_description: "Les entrées de l’historique sont masquées jusqu’à ce que vous pointiez l’une d’elles."
+    apps_description: "Ne jamais enregistrer : rien de ce que vous copiez dans l’app n’est conservé. Supprimer les mots de passe : ce qui ressemble à un mot de passe n’est pas conservé, même si le réglage ci-dessus enregistre les mots de passe. Supprimez une ligne pour tout enregistrer à nouveau."
+    remove_rule: "Enregistrer à nouveau les copies de %{app}"
+    add_app: "Ajouter une app…"
+    paste_description: "Sans l’autorisation ci-dessous, choisir une entrée ne fait que la copier."
+    permission: "Autorisation"
+    accessibility_allowed: "Accessibilité : autorisée"
+    accessibility_why: "Le collage nécessite l’Accessibilité, afin que Toolcrab puisse appuyer sur ⌘V pour vous dans l’app active."
+    allow_accessibility: "Autoriser dans Réglages Système…"
+    allow_accessibility_tooltip: "Affiche la demande d’Accessibilité du système pour Toolcrab"
+    hotkey_none: "Aucun"
+    hotkey_invalid: "Section [clipboard] non valide"
+    hotkey_description: "Ouvre le presse-papiers depuis n’importe quelle app. Modifiez-le avec `[clipboard] hotkey` dans le fichier de configuration, puis redémarrez Toolcrab."
+    config_file: "Fichier de configuration"
+    config_file_description: "Les réglages qui n’ont pas encore de commande ici se trouvent dans ce fichier."
+    config_unknown: "Inconnu (HOME n’est pas défini)"
+    reveal_config: "Afficher dans le Finder"
+  audio:
+    sort_description: "Désactivé : le mélangeur garde son ordre tant qu’il est ouvert. Activé : les apps en lecture passent en haut, puis les apps dont le volume a été modifié."
+    order_description: "Faites glisser une app par son icône ou son nom (ou appuyez sur ⌥⇧↑ / ⌥⇧↓) pour définir votre propre ordre; les apps que vous n’avez pas placées suivent dans l’ordre automatique."
+    reset_order: "Rétablir l’ordre automatique"
+    volumes_description: "Les volumes que vous avez modifiés sont mémorisés par app. Activez Audio par app dans Modules pour les réinitialiser."
+    reset_volumes:
+      one: "Réinitialiser tous les volumes (%{count} enregistré)"
+      many: "Réinitialiser tous les volumes (%{count} enregistrés)"
+      other: "Réinitialiser tous les volumes (%{count} enregistrés)"
+    reset_volumes_tooltip: "Remettre chaque app à 100 % avec le son activé, et oublier les volumes enregistrés"
+    never: "Jamais contrôlées"
+    never_description: "Les identifiants de bundle qui commencent ainsi ne sont pas touchés, avec la raison."
+    never_line: "%{bundle_id} : %{reason}"
+  island:
+    open_on_hover_description: "Désactivé : l’îlot s’ouvre seulement par un clic ou le raccourci clavier. Activez ou désactivez l’îlot lui-même dans Modules."
+    open_delay_description: "Durée pendant laquelle le pointeur reste sur l’îlot avant son ouverture."
+    hover_modifier_description: "Le survol entrouvre et ouvre l’îlot seulement si cette touche est maintenue, pour que viser la barre des menus ne l’ouvre pas. Un clic l’ouvre toujours."
+    hover_modifier:
+      none: "Aucune"
+      option: "Option ⌥"
+      control: "Contrôle ⌃"
+      command: "Commande ⌘"
+      shift: "Maj ⇧"
+      fn: "Fn"
+    sections_description: "Le menu de la barre des menus affiche toutes les sections; l’îlot seulement celles activées ici, dans l’ordre où vous les avez activées."
+    close_on_leave_description: "Aussi quand il a été ouvert par un clic ou le raccourci clavier. Un clic à l’extérieur ou Échap le ferme toujours."
+    close_delay_description: "Durée pendant laquelle le pointeur peut s’éloigner avant que l’îlot se ferme."
+    closed: "Sur l’îlot fermé"
+    notify_copy_description: "Affiche « Copié » et le type (Texte, Image, fichiers) quand une autre app copie, jamais le contenu."
+    notify_volume_description: "Affiche le volume du système quand il change ou que le son est coupé ou rétabli. L’affichage du volume de macOS apparaît quand même."
+    show_activities_description: "De petites icônes qui restent tant qu’une activité est en cours, comme Garder éveillé."
+    hotkey_none: "Aucun"
+    hotkey_description: "Ouvre l’îlot depuis n’importe quelle app. Définissez-le avec `[island] hotkey` dans le fichier de configuration (par exemple « ctrl+opt+cmd+i »), puis redémarrez Toolcrab."
+    delay: "%{seconds} s"
+  color:
+    copy_format_description: "Le format dans lequel une couleur prélevée est copiée."
+    uppercase_hex_description: "#1E90FF au lieu de #1e90ff."
+    legacy_commas_description: "rgb(30, 144, 255) au lieu de rgb(30 144 255); aussi RGBA et HSL."
+    history_limit_description: "Les couleurs les plus anciennes sont supprimées; une limite plus basse s’applique immédiatement."
+  monitor:
+    models_description: "Demande aux moteurs de ce Mac (127.0.0.1) quels modèles sont chargés, seulement quand le moniteur est à l’écran. Rien n’est chargé ni déchargé."
+  timer:
+    sound_description: "Joue une fois le son système « Verre », au volume du système."
+    default_minutes_description: "En minutes; le bouton de la barre rapide démarre cette durée quand aucune minuterie n’est en cours."
+    presets_description: "Minutes des boutons de préréglage, par exemple 5, 10, 15, 25, 45 (1–1440, 8 au plus)."
+  processes:
+    agents: "Agents et processus"
+    agents_description: "La page Agents détermine si les agents MCP peuvent arrêter des processus. La CLI peut toujours arrêter."
+    open_agents: "Ouvrir les réglages Agents"
+  homebrew:
+    check_description: "Exécute `brew outdated` en arrière-plan (lecture seule, sans `brew update`). La liste est aussi lue quand vous l’ouvrez et avec Actualiser."
+    attention_description: "L’icône d’avertissement en haut du panneau de la barre des menus les compte. Une vérification échouée s’y affiche dans tous les cas."
+    check_off: "Désactivé"
+    check_hourly: "Toutes les heures"
+    check_every:
+      one: "Toutes les %{count} h"
+      many: "Toutes les %{count} heures"
+      other: "Toutes les %{count} heures"
+  agents:
+    intro: "Les agents IA (Claude Code, Claude Desktop, d’autres clients MCP) peuvent lire et contrôler Toolcrab par son serveur MCP. Tout ce qu’un agent modifie s’affiche sur l’îlot et dans `toolcrab agents log`."
+    claude_code: "Connecter Claude Code"
+    claude_code_description: "Exécutez ceci une fois dans un terminal."
+    desktop: "Connecter Claude Desktop et d’autres clients"
+    desktop_description: "Ajoutez ceci à claude_desktop_config.json (ou à la configuration MCP du client), puis redémarrez le client."
+    switches: "Ce que les agents peuvent faire"
+    switches_description: "Les agents ne peuvent jamais modifier ces réglages; la CLI peut tout faire."
+    switch_description: "%{description} %{restart}"
+    recent: "Modifications récentes des agents"
+    recent_description: "Toutes les modifications : `toolcrab agents log`."
+    copy: "Copier"
+
+agent_log:
+  empty: "Aucune modification par un agent depuis le démarrage de Toolcrab."
+  row: "%{when} · %{outcome} · %{summary}"
+  outcome:
+    ok: "réussi"
+    refused: "refusé"
+    failed: "échoué"
+  notice:
+    title: "Agent"
+    changed: "modifié"
+    blocked: "bloqué"
+    changes:
+      one: "%{count} modification"
+      many: "%{count} modifications"
+      other: "%{count} modifications"
+    blocked_many:
+      one: "%{count} bloqué"
+      many: "%{count} bloqués"
+      other: "%{count} bloqués"
+    actions:
+      one: "%{count} action"
+      many: "%{count} actions"
+      other: "%{count} actions"
+    changes_over:
+      one: "%{count}+ modifications"
+      many: "%{count}+ modifications"
+      other: "%{count}+ modifications"
+    blocked_over:
+      one: "%{count}+ bloqués"
+      many: "%{count}+ bloqués"
+      other: "%{count}+ bloqués"
+    actions_over:
+      one: "%{count}+ actions"
+      many: "%{count}+ actions"
+      other: "%{count}+ actions"
+
+capture:
+  mode:
+    clipboard: "Quand l’historique du presse-papiers est affiché"
+    always: "Toujours"
+    never: "Jamais"
+
+main_window:
+  settings_title: "Réglages de Toolcrab"
+  version: "Version %{version}"
+  sidebar:
+    tools: "Outils"
+    settings: "Réglages"
+  tool:
+    settings_tooltip: "Réglages de %{title}"
+  paused:
+    title: "En pause"
+    text: "Les valeurs en direct s’arrêtent tant que cette fenêtre n’est pas visible."
+  error:
+    ok: "OK"
+    feature_start: "Impossible de démarrer la fonction"
+
+home:
+  title: "Accueil"
+  version: "Toolcrab %{version}"
+  facts:
+    macos: "macOS"
+    chip: "Puce"
+    model: "Modèle"
+    memory: "Mémoire"
+    uptime: "Durée d’activité"
+  uptime:
+    under_a_minute: "moins d’une minute"
+    minutes:
+      one: "%{count} min"
+      many: "%{count} min"
+      other: "%{count} min"
+    hours:
+      one: "%{count} h"
+      many: "%{count} h"
+      other: "%{count} h"
+    days:
+      one: "%{count} jour"
+      many: "%{count} jours"
+      other: "%{count} jours"
+    hours_minutes: "%{hours} %{minutes}"
+    days_hours: "%{days} %{hours}"
+
+popover:
+  footer:
+    settings: "Réglages"
+    settings_tooltip: "Ouvrir les réglages de cette section"
+    quit: "Quitter"
+    quit_tooltip: "Quitter Toolcrab"
+    open_in_window: "Ouvrir dans une fenêtre"
+
+attention:
+  quick:
+    title: "Attention requise"
+  button:
+    tooltip:
+      one: "%{count} élément requiert votre attention"
+      many: "%{count} éléments requièrent votre attention"
+      other: "%{count} éléments requièrent votre attention"
+  homebrew:
+    check_failed: "La vérification de Homebrew a échoué"
+    updates:
+      one: "%{count} mise à jour Homebrew"
+      many: "%{count} mises à jour Homebrew"
+      other: "%{count} mises à jour Homebrew"
+  clipboard:
+    likely_passwords:
+      one: "%{count} copie ressemble à un mot de passe"
+      many: "%{count} copies ressemblent à des mots de passe"
+      other: "%{count} copies ressemblent à des mots de passe"
+  accessibility:
+    missing: "L’autorisation d’Accessibilité manque (collage et touches multimédias)"
+
+media:
+  quick:
+    title: "Commandes multimédias"
+  button:
+    previous: "Précédent"
+    play_pause: "Lecture / Pause"
+    next: "Suivant"
+  play:
+    play: "Lecture"
+    pause: "Pause"
+    play_apps: "Lecture — %{apps}"
+    pause_apps: "Pause — %{apps}"
+    toggle_apps: "Lecture / Pause — %{apps}"
+  needs_access: "Autorisez l’Accessibilité pour utiliser les boutons multimédias"
+  widget:
+    nothing_plays: "Aucune lecture en cours"
+
+widgets:
+  quick:
+    add:
+      title: "Ajouter un widget"
+  title:
+    cpu: "Charge du processeur"
+    gpu: "Charge du GPU"
+    memory: "Mémoire utilisée"
+    media: "Commandes multimédias"
+    timer: "Minuterie"
+    output: "Appareil de sortie"
+  panel:
+    add_tooltip: "Ajouter un widget"
+    remove: "Supprimer %{title}"
+    half_width: "Demi-largeur"
+    full_width: "Pleine largeur"
+    full_width_no_room: "Pleine largeur (plus de place dans le panneau)"
+
+audio:
+  section:
+    title: "Mélangeur de volume"
+  mixer:
+    empty: "Aucune app n’utilise l’audio"
+    sort_on: "Apps en lecture en premier : oui"
+    sort_off: "Apps en lecture en premier : non"
+  row:
+    mute: "Couper le son (M)"
+    unmute: "Rétablir le son (M)"
+    reset: "Remettre à 100 % (R)"
+    slider: "Volume (← → par 5, ⇧ par 1; ↑ ↓ pour sélectionner)"
+    balance: "Balance : %{balance}"
+  balance:
+    tooltip: "Balance"
+    centre: "Centre"
+    left: "G %{amount}"
+    right: "D %{amount}"
+    left_side: "G"
+    right_side: "D"
+    reset: "Réinitialiser"
+    reset_tooltip: "Centrer la balance"
+  device:
+    system_default: "Sortie par défaut du système"
+    not_connected: "%{name} (non connecté)"
+    plays_on_default: "Lecture sur la sortie par défaut du système — cliquez pour choisir un appareil"
+    plays_on: "Lecture sur %{name}"
+    gone: "%{name} n’est pas connecté; lecture sur la sortie par défaut du système"
+  output:
+    none: "Aucune sortie"
+    tooltip: "Sortie : %{name} — cliquez pour changer"
+    none_tooltip: "Sortie : aucune — cliquez pour changer"
+    widget_tooltip: "Sortie : %{name} — ouvrez le mélangeur pour changer"
+    widget_none_tooltip: "Sortie : aucune — ouvrez le mélangeur pour changer"
+  reason:
+    no_bundle: "Elle n’a pas d’identifiant de bundle, son volume n’a donc pas pu être mémorisé."
+    toolcrab: "C’est Toolcrab lui-même."
+    call_app: "C’est une app d’appels; modifier son audio peut interrompre les appels."
+    pro_audio: "C’est une app de production musicale qui gère son propre audio."
+    processes_gone: "Les processus audio de l’app ont disparu."
+    no_output_device: "Il n’y a aucun appareil de sortie audio."
+    refused: "macOS a refusé la capture audio (%{step}, erreur %{status}); l’autorisation de capture audio manque probablement : autorisez Toolcrab dans Réglages Système → Confidentialité et sécurité → Enregistrement de l’écran et de l’audio du système."
+  permission:
+    text: "Toolcrab ne peut pas modifier le volume des apps. Autorisez-le dans Réglages Système → Confidentialité et sécurité → Enregistrement de l’écran et de l’audio du système."
+    open: "Ouvrir Réglages Système"
+    open_tooltip: "Ouvrir Confidentialité et sécurité → Enregistrement de l’écran et de l’audio du système"
+  quick:
+    output:
+      title: "Appareil de sortie"
+    output_mute:
+      title: "Couper tout le son"
+    mic_mute:
+      title: "Couper le micro"
+    mute_all: "Couper tout le son"
+    unmute_all: "Rétablir tout le son"
+    no_mute_control: "Ce appareil de sortie n’a pas de commande de sourdine"
+    mic_mute_tooltip: "Couper le micro"
+    mic_unmute: "Rétablir le micro"
+    no_mic_control: "Ce appareil d’entrée n’a pas de commande de sourdine"
+
+awake:
+  quick:
+    title: "Garder le Mac éveillé"
+    "on": "Garder éveillé : oui"
+    "off": "Garder éveillé : non"
+
+clipboard:
+  section:
+    title: "Historique du presse-papiers"
+    search: "Rechercher dans l’historique"
+    empty: "Rien n’a encore été copié"
+    no_matches: "Aucun résultat"
+    clear: "Effacer"
+    clear_tooltip: "Effacer les entrées non épinglées"
+    privacy_on: "Le mode confidentialité est activé : pointez une entrée pour la lire"
+    privacy_off: "Mode confidentialité : masquer les entrées"
+  quick:
+    privacy:
+      title: "Mode confidentialité"
+      enabled: "Mode confidentialité : activé"
+      disabled: "Mode confidentialité : désactivé"
+  kind:
+    file: "Fichier"
+    image: "Image"
+    files:
+      one: "%{count} fichier"
+      many: "%{count} fichiers"
+      other: "%{count} fichiers"
+  entry:
+    click_copy: "Cliquez pour copier (↩)"
+    click_paste: "Cliquez pour coller (↩)"
+    copy_plain: "Copier sans mise en forme (⇧↩)"
+    paste_plain: "Coller sans mise en forme (⇧↩)"
+    pin: "Épingler (⌘P)"
+    unpin: "Désépingler (⌘P)"
+    delete: "Supprimer (⌘⌫)"
+    open: "Ouvrir dans l’app par défaut"
+    open_missing: "Le fichier n’est plus là"
+    never_save: "Ne jamais enregistrer depuis %{app}"
+    image: "image"
+    image_missing: "Image manquante"
+    file_missing: "Fichier manquant"
+  card:
+    click_copy: "Cliquez pour copier"
+    click_paste: "Cliquez pour coller"
+    more_files: "+%{extra}"
+  password:
+    likely: "Ressemble à un mot de passe"
+    reveal: "Afficher le texte"
+    hide: "Masquer le texte"
+    keep: "Conserver : pas un mot de passe"
+    delete: "Supprimer"
+    always_delete: "Toujours supprimer les mots de passe de %{app}"
+    deleted_soon: "bientôt supprimé"
+    deleted_in:
+      one: "supprimé dans %{count} min"
+      many: "supprimé dans %{count} min"
+      other: "supprimé dans %{count} min"
+  banner:
+    undo: "Annuler"
+    keep: "Conserver"
+    never_saved: "Les copies de %{app} ne sont plus enregistrées."
+    passwords_rule: "Les mots de passe de %{app} seront supprimés."
+    skipped: "Mot de passe non enregistré"
+    held: "Mot de passe de %{app} supprimé"
+  settings:
+    confirm_title: "Ne jamais enregistrer depuis %{app}?"
+    confirm_text: "Toolcrab cessera d’enregistrer tout ce que vous copiez dans %{app}."
+    confirm_cancel: "Annuler"
+    confirm_never_save: "Ne jamais enregistrer"
+    rule_never: "Ne jamais enregistrer"
+    rule_passwords: "Supprimer les mots de passe"
+    empty_rules: "Toolcrab enregistre les copies de toutes les apps."
+    no_apps: "Aucune autre app n’est ouverte"
+    mode_skip: "Ne pas l’enregistrer"
+    mode_skip_description: "Une copie qui ressemble à un mot de passe ou à un jeton n’est pas conservée. Pendant 10 secondes, la barre au-dessus de l’historique permet de la conserver."
+    mode_expire: "Enregistrer, supprimer après 5 minutes"
+    mode_expire_description: "Elle est enregistrée, affichée sous forme de points, et supprimée 5 minutes après la copie, sauf si vous la conservez ou l’épinglez."
+    mode_mark: "Enregistrer et signaler"
+    mode_mark_description: "Elle est enregistrée, affichée sous forme de points, et reste jusqu’à ce que vous la supprimiez."
+    mode_off: "Enregistrer comme tout texte"
+    mode_off_description: "Rien n’est détecté : Toolcrab enregistre alors les mots de passe et les jetons comme tout autre texte."
+  notice:
+    copied: "Copié"
+    text: "Texte"
+    link: "Lien"
+    image: "Image"
+    files:
+      one: "%{count} fichier"
+      many: "%{count} fichiers"
+      other: "%{count} fichiers"
+    password_maybe: "Mot de passe?"
+    password: "Mot de passe"
+    deleted: "supprimé"
+    not_saved: "non enregistré"
+
+color:
+  hint:
+    empty: "Saisissez une couleur, par exemple #1e90ff ou rgb(30 144 255)."
+    too_long: "Trop long : %{max} caractères au plus."
+    missing_paren: "Il manque une « ) »."
+    unknown: "« %{text} » n’est pas une couleur que ce sélecteur reconnaît."
+    not_hex_digit: "« #%{hex} » contient un caractère qui n’est pas un chiffre hexadécimal."
+    hex_length: "« #%{hex} » nécessite 3, 4, 6 ou 8 chiffres hexadécimaux."
+    one_alpha: "Une seule valeur alpha est permise après « / »."
+    needs_three: "« %{name}() » nécessite trois valeurs."
+    negative_chroma: "La chroma ne peut pas être négative."
+    outside_srgb: "Cette couleur est hors de sRGB, l’espace colorimétrique du Web."
+    unknown_function: "« %{name}() » n’est pas une fonction de couleur que ce sélecteur reconnaît."
+    not_a_number: "« %{text} » n’est pas un nombre."
+    out_of_range: "« %{text} » est hors de l’intervalle %{min}–%{max}."
+  section:
+    title: "Sélecteur de couleurs"
+    pick: "Prélever"
+    pick_tooltip: "Prélever une couleur n’importe où à l’écran (Échap pour annuler)"
+    no_colour: "Aucune couleur pour l’instant"
+    input_placeholder: "Saisissez ou collez une couleur, p. ex. #1e90ff"
+  format:
+    hex_alpha: "HEX + alpha"
+    copy: "Copier"
+    copy_tooltip: "Cliquez pour copier"
+  contrast:
+    placeholder: "Comparer avec… (blanc et noir)"
+    white: "Blanc"
+    black: "Noir"
+    aa_large: "AA grand texte"
+    aaa_large: "AAA grand texte"
+    failed: "%{badge} ✕"
+  history:
+    title: "Historique"
+    clear: "Effacer"
+    empty: "Les couleurs prélevées apparaissent ici."
+    swatch_tooltip: "%{color} — Clic : rendre actuelle · ⌥-clic : comparer avec elle"
+  quick:
+    pick:
+      title: "Prélever une couleur"
+
+homebrew:
+  section:
+    title: "Homebrew"
+  missing:
+    text: "Homebrew n’est pas installé."
+    get: "Obtenir Homebrew sur brew.sh"
+    look_again: "Vérifier à nouveau"
+  header:
+    updates: "Mises à jour %{count}"
+    checked: "Vérifié %{ago}"
+    refresh_tooltip: "Rechercher des mises à jour"
+    upgrade_all: "Tout mettre à niveau"
+    update: "Mettre à jour Homebrew"
+    update_tooltip: "Récupérer la liste de paquets la plus récente (brew update)"
+  filter:
+    all: "Tout"
+    outdated: "Obsolètes"
+    formulae: "Formules"
+    casks: "Casks"
+    search_placeholder: "Rechercher dans les paquets installés"
+    dependencies: "Afficher les dépendances (%{count})"
+    dependencies_tooltip: "Paquets installés par Homebrew uniquement pour d’autres paquets"
+  list:
+    waiting: "Lecture de Homebrew…"
+    nothing_matches: "Aucun paquet ne correspond."
+    up_to_date: "Tout est à jour."
+  row:
+    formula: "formule"
+    cask: "cask"
+    dependency: "dépendance"
+    pinned: "épinglé"
+  action:
+    upgrade: "Mettre à niveau"
+    update: "Mettre à jour"
+    cancel: "Annuler"
+    ok: "OK"
+  confirm:
+    upgrade: "Mettre à niveau %{name}?"
+    upgrade_all:
+      one: "Mettre à niveau %{count} paquet?"
+      many: "Mettre à niveau les %{count} paquets?"
+      other: "Mettre à niveau les %{count} paquets?"
+    update: "Mettre à jour la liste de paquets de Homebrew?"
+  card:
+    upgrading: "Mise à niveau de %{name}"
+    upgrading_all: "Mise à niveau de tous les paquets"
+    updating: "Mise à jour de Homebrew"
+    running: "En cours…"
+    cancelling: "Annulation…"
+    done: "Terminé"
+    cancelled: "Annulé"
+    failed: "Échec"
+    failed_exit: "Échec (code %{code})"
+    cancel_tooltip: "Arrête brew; un paquet peut rester à moitié mis à niveau"
+    terminal: "Ouvrir Terminal"
+    terminal_tooltip: "Votre mot de passe est requis. Copie « %{command} » et ouvre Terminal : collez-la à cet endroit."
+  log:
+    show: "Journal"
+    hide: "Masquer le journal"
+    copy: "Copier"
+    clear: "Effacer"
+    dropped:
+      one: "… %{count} ligne antérieure non conservée"
+      many: "… %{count} lignes antérieures non conservées"
+      other: "… %{count} lignes antérieures non conservées"
+  refusal:
+    not_installed: "Homebrew n’est pas installé. Obtenez-le sur brew.sh."
+    busy: "Attendez la fin de la tâche Homebrew en cours."
+    bad_name: "« %{name} » n’est pas un nom de paquet Homebrew."
+    pinned: "%{name} est épinglé. Désépinglez-le d’abord dans Terminal."
+  check_error:
+    run: "Impossible d’exécuter brew : %{error}"
+    timed_out:
+      one: "« brew %{command} » a pris plus de %{count} seconde."
+      many: "« brew %{command} » a pris plus de %{count} secondes."
+      other: "« brew %{command} » a pris plus de %{count} secondes."
+    failed_exit: "« brew %{command} » a échoué avec le code de sortie %{code}."
+    failed_exit_detail: "« brew %{command} » a échoué avec le code de sortie %{code} : %{detail}"
+    failed_signal: "« brew %{command} » a été arrêté par un signal."
+    failed_signal_detail: "« brew %{command} » a été arrêté par un signal : %{detail}"
+    unreadable: "Impossible de lire la réponse de Homebrew : %{detail}"
+
+island:
+  panel:
+    empty: "Rien n’est encore choisi pour l’îlot."
+    choose: "Choisir ce qu’affiche l’îlot…"
+    open_in_window: "Ouvrir dans une fenêtre"
+
+monitor:
+  section:
+    title: "Moniteur système"
+    waiting: "Lecture de la charge du système…"
+  card:
+    gpu: "GPU"
+    cpu: "CPU"
+    memory: "Mémoire"
+    no_value: "—"
+    memory_value: "%{used} sur %{total}"
+    swap: "Swap %{used} sur %{total}"
+    half_width: "Demi-largeur"
+    full_width: "Pleine largeur"
+  quick:
+    gpu:
+      title: "Charge du GPU"
+      text: "GPU %{value}"
+      none: "GPU —"
+    memory:
+      title: "Mémoire utilisée"
+      text: "Mém. %{value}"
+      none: "Mém. —"
+
+processes:
+  section:
+    title: "Processus"
+    waiting: "Lecture des processus…"
+  view:
+    ports: "Ports"
+    processes: "Processus"
+  sort:
+    cpu: "Par CPU"
+    memory: "Par mémoire"
+    to_cpu: "Trier par CPU"
+    to_memory: "Trier par mémoire"
+  filter:
+    ports: "Filtrer : port ou nom"
+    processes: "Filtrer : nom ou PID"
+  empty:
+    ports: "Aucun de vos processus n’écoute sur un port TCP."
+    processes: "Aucun processus ne correspond."
+  port:
+    tooltip: "%{name} sur %{addresses} (PID %{pid})"
+    tooltip_folder: "%{name} sur %{addresses} (PID %{pid})\n%{folder}"
+  row:
+    tooltip: "PID %{pid}"
+    tooltip_path: "PID %{pid}\n%{path}"
+  stop:
+    tooltip: "Arrêter %{name} (PID %{pid})"
+    confirm: "Arrêter %{name} (PID %{pid})?"
+    confirm_force: "Forcer l’arrêt de %{name} (PID %{pid})?"
+    stop: "Arrêter"
+    force: "Forcer l’arrêt"
+    cancel: "Annuler"
+    ok: "OK"
+    stopping: "Arrêt de %{name}…"
+    still_running: "%{name} est toujours en cours d’exécution."
+    stopped: "%{name} arrêté"
+  reason:
+    system: "Le PID %{pid} appartient au système et n’est jamais arrêté."
+    ourselves: "C’est Toolcrab lui-même; quittez-le depuis son menu."
+    our_parent: "Ce processus a lancé Toolcrab et ne peut pas être arrêté d’ici."
+    not_yours: "Ce processus appartient à un autre utilisateur."
+    protected: "macOS a besoin de %{name}; il n’est jamais arrêté d’ici."
+    ended: "Ce processus est terminé."
+    failed: "Le processus n’a pas été arrêté : %{error}"
+    survived_force: "Il est toujours en cours d’exécution après un arrêt forcé."
+
+timer:
+  action:
+    pause: "Pause"
+    resume: "Reprendre"
+    add_minute: "Ajouter 1 min"
+    restart: "Relancer"
+    cancel: "Annuler"
+    dismiss: "Fermer"
+  section:
+    title: "Minuterie"
+    input_placeholder: "Personnalisé : 1h20m, 90s, 1:30… puis un libellé"
+    empty: "Aucune minuterie. Choisissez un préréglage ou saisissez une durée."
+    start: "Démarrer"
+    preset_tooltip:
+      one: "Démarrer une minuterie de %{count} minute"
+      many: "Démarrer une minuterie de %{count} minutes"
+      other: "Démarrer une minuterie de %{count} minutes"
+  hint:
+    empty: "Saisissez une durée, par exemple 25, 10m, 1h20m ou 1:30."
+    too_short: "Une minuterie doit durer au moins 1 seconde."
+    too_long: "Une minuterie peut durer au plus 24 heures."
+    missing_number: "Il manque un nombre. Essayez 25, 10m ou 1:30."
+    not_a_number: "« %{text} » n’est pas un nombre entier."
+    clock_part_too_big: "« %{text} » : les minutes et les secondes vont jusqu’à 59."
+    not_a_clock: "« %{text} » n’est pas au format m:ss ou h:mm:ss."
+    not_a_unit: "« %{unit} » n’est pas une unité. Utilisez h, m ou s."
+    unit_order: "« %{text} » : écrivez chaque unité une seule fois, les heures avant les minutes."
+    no_unit_at_end: "« %{text} » se termine sans unité."
+  row:
+    untitled: "Minuterie"
+    done: "Terminée"
+    paused: "En pause"
+    done_ago: "Terminée %{ago}"
+  quick:
+    title: "Minuterie"
+    start: "Démarrer une minuterie de %{duration}"
+    pause: "Mettre en pause « %{title} » (reste %{remaining})"
+    resume: "Reprendre « %{title} » (reste %{remaining})"
+    done: "Minuterie terminée"
+    done_named: "« %{label} » est terminée"
+    left: "Reste %{remaining}"
+    left_named: "« %{label} », reste %{remaining}"
+    with_others:
+      one: "%{tooltip}; %{count} autre minuterie en cours"
+      many: "%{tooltip}; %{count} autres minuteries en cours"
+      other: "%{tooltip}; %{count} autres minuteries en cours"
+  notice:
+    done: "Minuterie terminée"
+  widget:
+    none: "Aucune minuterie"
+    none_tooltip: "Ouvrir l’onglet Minuterie"

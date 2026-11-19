@@ -1,0 +1,829 @@
+format:
+  bytes:
+    b: "%{value} B"
+    kb: "%{value} KB"
+    mb: "%{value} MB"
+    gb: "%{value} GB"
+    tb: "%{value} TB"
+  percent: "%%{value}"
+  ratio: "%{value}:1"
+  minutes: "%{count} dk"
+  ago:
+    just_now: "az önce"
+    minutes:
+      one: "%{count} dk önce"
+      other: "%{count} dk önce"
+    hours:
+      one: "%{count} sa önce"
+      other: "%{count} sa önce"
+    days:
+      one: "%{count} gün önce"
+      other: "%{count} gün önce"
+  age:
+    now: "şimdi"
+    minutes:
+      one: "%{count} dk"
+      other: "%{count} dk"
+    hours:
+      one: "%{count} sa"
+      other: "%{count} sa"
+    days:
+      one: "%{count} g"
+      other: "%{count} g"
+  pixels: "%{width} × %{height}"
+
+ui:
+  sortable:
+    with_drag_hint: "%{tooltip} (yeniden sıralamak için sürükleyin)"
+  tabs:
+    tooltip: "%{title} (⌃⇥ sonraki; yeniden sıralamak için sürükleyin veya ⌥⇧← / ⌥⇧→)"
+
+features:
+  audio:
+    name: "Uygulama başına ses"
+    description: "Hangi uygulamaların ses çaldığını gösterir ve ses düzeylerini değiştirir."
+  awake:
+    name: "Uyanık tut"
+    description: "Açıkken Mac'i ve ekranını uyanık tutan bir düğme."
+  clipboard:
+    name: "Pano geçmişi"
+    description: "Kopyalanan metinleri, bağlantıları, görüntüleri ve dosyaları hatırlar."
+  color:
+    name: "Renk seçici"
+    description: "Ekrandan bir renk seçin, birkaç biçimde kopyalayın ve kontrastını denetleyin."
+  homebrew:
+    name: "Homebrew"
+    description: "Eski Homebrew formülleri ve cask'ları; Yükselt ve Homebrew'u Güncelle komutlarıyla."
+  island:
+    name: "Ada"
+    description: "Panoyu ve mikseri çentikten (veya menü çubuğundaki bir kapsülden) açar."
+  media:
+    name: "Medya denetimleri"
+    description: "macOS, uygulamaların parça bilgilerini okumasına izin vermez. Toolcrab, medya tuşları gibi oynat / duraklat, sonraki ve önceki komutlarını gönderebilir."
+  monitor:
+    name: "Sistem monitörü"
+    description: "GPU, CPU, bellek ve takas yükü ile Ollama veya LM Studio'nun yüklediği modeller."
+  processes:
+    name: "İşlemler"
+    description: "Bir portu neyin dinlediği, CPU'yu veya belleği neyin kullandığı; güvenli bir Durdur ile."
+  timer:
+    name: "Zamanlayıcı"
+    description: "Adada geri sayım zamanlayıcıları; sonunda bir bildirim ve bir ses ile."
+
+menus:
+  app:
+    settings: "Ayarlar…"
+    hide: "Toolcrab'ı Gizle"
+    hide_others: "Diğerlerini Gizle"
+    show_all: "Tümünü Göster"
+    quit: "Toolcrab'dan Çık"
+  edit:
+    title: "Düzen"
+    undo: "Geri Al"
+    redo: "Yinele"
+    cut: "Kes"
+    copy: "Kopyala"
+    paste: "Yapıştır"
+    select_all: "Tümünü Seç"
+  window:
+    title: "Pencere"
+    minimize: "Küçült"
+    close: "Kapat"
+
+
+settings:
+  specs:
+    theme:
+      label: "Tema"
+      description: "Açık, koyu veya macOS görünümüne uyan."
+    general:
+      hide_from_capture:
+        label: "Ekran yakalamada gizle"
+      language:
+        label: "Dil"
+    popover:
+      quick:
+        label: "Menü çubuğu panelinde hızlı şerit"
+    island:
+      open_on_hover:
+        label: "Üzerine gelince aç"
+      open_delay_ms:
+        label: "Açılma gecikmesi"
+      hover_modifier:
+        label: "Üzerine gelme için tuş"
+      hotkey:
+        label: "Kısayol tuşu"
+      close_on_leave:
+        label: "İmleç adadan çıkınca kapat"
+      close_delay_ms:
+        label: "Gecikme"
+      sections:
+        label: "Adada göster"
+      notify_copy:
+        label: "Kopyalandı"
+      notify_volume:
+        label: "Ses düzeyi"
+      show_activities:
+        label: "Etkinlikler"
+      quick:
+        label: "Adada hızlı şerit"
+    clipboard:
+      hotkey:
+        label: "Genel kısayol tuşu"
+      paste_on_select:
+        label: "Bir öğe seçildikten sonra etkin uygulamaya yapıştır"
+      passwords:
+        label: "Bir parola kopyalandığında"
+      password_signal:
+        label: "Parola algılanınca bir işaret göster"
+      privacy:
+        label: "Gizlilik modu"
+      apps:
+        label: "Uygulama kuralları"
+    audio:
+      sort:
+        label: "Önce çalan uygulamalar"
+      order:
+        label: "Satır sırası"
+      volumes:
+        label: "Kaydedilen ses düzeyleri"
+    color:
+      formats:
+        label: "Listedeki biçimler"
+      copy_format:
+        label: "Seçimden sonra kopyala"
+      uppercase_hex:
+        label: "Büyük harfli HEX"
+      legacy_commas:
+        label: "Virgüllü sözdizimi"
+      history_limit:
+        label: "Geçmişte tutulan"
+    monitor:
+      models:
+        label: "Yüklü yerel modelleri göster (Ollama, LM Studio)"
+    timer:
+      sound:
+        label: "Sonunda ses çal"
+      default_minutes:
+        label: "Hızlı düğmenin süresi"
+      presets:
+        label: "Hazır süreler"
+    processes:
+      agent_stop:
+        label: "Ajanlar işlemleri durdurabilir (MCP)"
+        description: "MCP ajanları işlemleri durdurabilir (processes.stop); CLI her zaman durdurabilir."
+        restart: "Çağrılar için hemen geçerli olur; bir ajan, MCP sunucusu yeniden başladıktan sonra aracı listeler."
+    homebrew:
+      check_every_hours:
+        label: "Güncellemeleri denetle"
+      attention:
+        label: "Güncellemeleri dikkat göstergesinde göster"
+    agents:
+      privacy_write:
+        label: "Ajanlar gizlilik ayarlarını değiştirebilir"
+        description: "MCP ajanları gizlilik ayarlarını değiştirebilir (parolalar, gizlilik modu, yakalama, uygulama kuralları)."
+      reveal_passwords:
+        label: "Ajanlar parolaları okuyabilir"
+        description: "MCP ajanları pano geçmişindeki olası parolaları tam olarak okuyabilir."
+  pages:
+    general: "Genel"
+    modules: "Modüller"
+    agents: "Ajanlar"
+    clipboard: "Pano"
+    audio: "Ses"
+    island: "Ada"
+    color: "Renk"
+    monitor: "Monitör"
+    timer: "Zamanlayıcı"
+    processes: "İşlemler"
+    homebrew: "Homebrew"
+  general:
+    theme:
+      system: "Sistem"
+      light: "Açık"
+      dark: "Koyu"
+    language:
+      description: "Toolcrab pencerelerinin dili. Sistem, macOS listesinde Toolcrab'ın sunduğu ilk dili kullanır."
+      system: "Sistem"
+  clipboard:
+    passwords_group: "Parolalar"
+    password_signal_description: "Kapalı adada kısa bir bildirim; metin asla gösterilmez. Kaydedilmiş parolalar kaldıkça dikkat göstergesi de bunları gösterir."
+    capture_description: "Gizlenen pencereler ekran görüntülerinde, kayıtlarda ve ekran paylaşımında görünmez."
+    privacy_description: "Geçmiş öğeleri, üzerine gelene kadar gizlidir."
+    apps_description: "Asla kaydetme: uygulamada kopyaladığınız hiçbir şey tutulmaz. Parolaları sil: parolaya benzeyen her şey, yukarıdaki ayar parolaları kaydetse bile tutulmaz. Her şeyi yeniden kaydetmek için satırı kaldırın."
+    remove_rule: "%{app} uygulamasından kopyaları yeniden kaydet"
+    add_app: "Uygulama ekle…"
+    paste_description: "Aşağıdaki izin olmadan bir öğeyi seçmek onu yalnızca kopyalar."
+    permission: "İzin"
+    accessibility_allowed: "Erişilebilirlik: izin verildi"
+    accessibility_why: "Yapıştırma için Erişilebilirlik gerekir; böylece Toolcrab etkin uygulamada sizin için ⌘V'ye basabilir."
+    allow_accessibility: "Sistem Ayarları'nda izin ver…"
+    allow_accessibility_tooltip: "Toolcrab için sistemin Erişilebilirlik istemini gösterir"
+    hotkey_none: "Yok"
+    hotkey_invalid: "Geçersiz [clipboard] bölümü"
+    hotkey_description: "Panoyu herhangi bir uygulamadan açar. Yapılandırma dosyasında `[clipboard] hotkey` olarak değiştirin, sonra Toolcrab'ı yeniden başlatın."
+    config_file: "Yapılandırma dosyası"
+    config_file_description: "Burada henüz denetimi olmayan ayarlar bu dosyadadır."
+    config_unknown: "Bilinmiyor (HOME ayarlanmamış)"
+    reveal_config: "Finder'da Göster"
+  audio:
+    sort_description: "Kapalı: mikser açıkken sırasını korur. Açık: ses çalan uygulamalar en üste çıkar, ardından ses düzeyi değiştirilmiş uygulamalar gelir."
+    order_description: "Kendi sıranızı belirlemek için bir uygulamayı simgesinden veya adından sürükleyin (ya da ⌥⇧↑ / ⌥⇧↓ tuşlarına basın); yerleştirmediğiniz uygulamalar ardından otomatik sırayla gelir."
+    reset_order: "Otomatik sıraya sıfırla"
+    volumes_description: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır. Bunları sıfırlamak için Modüller'de “Uygulama başına ses” modülünü açın."
+    reset_volumes:
+      one: "Tüm ses düzeylerini sıfırla (%{count} kayıtlı)"
+      other: "Tüm ses düzeylerini sıfırla (%{count} kayıtlı)"
+    reset_volumes_tooltip: "Her uygulamayı %100'e ve sesi açık duruma getir, kaydedilen ses düzeylerini unut"
+    never: "Hiç denetlenmeyenler"
+    never_description: "Bundle kimliği bunlarla başlayan uygulamalara dokunulmaz; nedeni yanında yazılıdır."
+    never_line: "%{bundle_id}: %{reason}"
+  island:
+    open_on_hover_description: "Kapalı: ada yalnızca tıklamayla veya kısayol tuşuyla açılır. Adanın kendisini Modüller'de açın veya kapatın."
+    open_delay_description: "Ada açılmadan önce imlecin adanın üzerinde ne kadar duracağı."
+    hover_modifier_description: "Üzerine gelme yalnızca bu tuş basılıyken önizler ve açar; böylece menü çubuğuna nişan almak adayı açmaz. Tıklama her zaman açar."
+    hover_modifier:
+      none: "Yok"
+      option: "Option ⌥"
+      control: "Control ⌃"
+      command: "Command ⌘"
+      shift: "Shift ⇧"
+      fn: "Fn"
+    sections_description: "Menü çubuğu menüsü her bölümü gösterir; ada yalnızca burada açılanları, açtığınız sırayla gösterir."
+    close_on_leave_description: "Tıklamayla veya kısayol tuşuyla açıldığında da. Dışarı tıklamak veya Esc her zaman kapatır."
+    close_delay_description: "Ada kapanmadan önce imlecin ne kadar uzakta kalabileceği."
+    closed: "Kapalı adada"
+    notify_copy_description: "Başka bir uygulama kopyaladığında “Kopyalandı” yazısını ve türünü (Metin, Görüntü, dosyalar) gösterir; içeriği asla göstermez."
+    notify_volume_description: "Sistem ses düzeyi veya sessiz durumu değiştiğinde ses düzeyini gösterir. macOS ses göstergesi yine görünür."
+    show_activities_description: "Bir şey çalışırken duran küçük simgeler; örneğin uyanık tutma."
+    hotkey_none: "Yok"
+    hotkey_description: "Adayı herhangi bir uygulamadan açar. Yapılandırma dosyasında `[island] hotkey` olarak ayarlayın (örneğin “ctrl+opt+cmd+i”), sonra Toolcrab'ı yeniden başlatın."
+    delay: "%{seconds} sn"
+  color:
+    copy_format_description: "Seçilen bir rengin kopyalanacağı biçim."
+    uppercase_hex_description: "#1e90ff yerine #1E90FF."
+    legacy_commas_description: "rgb(30 144 255) yerine rgb(30, 144, 255); RGBA ve HSL için de."
+    history_limit_description: "Eski renkler atılır; daha düşük bir sınır hemen uygulanır."
+  monitor:
+    models_description: "Yalnızca monitör ekrandayken bu Mac'teki (127.0.0.1) çalıştırıcılara hangi modellerin yüklü olduğunu sorar. Hiçbir şey yüklenmez veya kaldırılmaz."
+  timer:
+    sound_description: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
+    default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."
+    presets_description: "Hazır süre düğmeleri için dakikalar; örneğin 5, 10, 15, 25, 45 (1–1440, en çok 8)."
+  processes:
+    agents: "Ajanlar ve işlemler"
+    agents_description: "MCP ajanlarının işlemleri durdurup durduramayacağı Ajanlar sayfasında ayarlanır. CLI her zaman durdurabilir."
+    open_agents: "Ajanlar ayarlarını aç"
+  homebrew:
+    check_description: "Arka planda `brew outdated` çalıştırır (yalnızca okuma, `brew update` yok). Liste, açtığınızda ve Yenile ile de okunur."
+    attention_description: "Menü çubuğu panelinin üstündeki uyarı simgesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
+    check_off: "Kapalı"
+    check_hourly: "Her saat"
+    check_every:
+      one: "%{count} saatte bir"
+      other: "%{count} saatte bir"
+  agents:
+    intro: "Yapay zekâ ajanları (Claude Code, Claude Desktop, diğer MCP istemcileri) Toolcrab'ı MCP sunucusu aracılığıyla okuyabilir ve denetleyebilir. Bir ajanın değiştirdiği her şey adada ve `toolcrab agents log` içinde görünür."
+    claude_code: "Claude Code'u bağla"
+    claude_code_description: "Bunu bir terminalde bir kez çalıştırın."
+    desktop: "Claude Desktop'ı ve diğer istemcileri bağla"
+    desktop_description: "Bunu claude_desktop_config.json dosyasına (veya istemcinin MCP yapılandırmasına) ekleyin, sonra istemciyi yeniden başlatın."
+    switches: "Ajanların yapabilecekleri"
+    switches_description: "Ajanlar bu anahtarları asla değiştiremez; CLI her şeyi yapabilir."
+    switch_description: "%{description} %{restart}"
+    recent: "Son ajan değişiklikleri"
+    recent_description: "Tümü: `toolcrab agents log`."
+    copy: "Kopyala"
+
+agent_log:
+  empty: "Toolcrab başladığından beri ajan değişikliği yok."
+  row: "%{when} · %{outcome} · %{summary}"
+  outcome:
+    ok: "tamam"
+    refused: "reddedildi"
+    failed: "başarısız"
+  notice:
+    title: "Ajan"
+    changed: "değiştirdi"
+    blocked: "engellendi"
+    changes:
+      one: "%{count} değişiklik"
+      other: "%{count} değişiklik"
+    blocked_many:
+      one: "%{count} engellendi"
+      other: "%{count} engellendi"
+    actions:
+      one: "%{count} eylem"
+      other: "%{count} eylem"
+    changes_over:
+      one: "%{count}+ değişiklik"
+      other: "%{count}+ değişiklik"
+    blocked_over:
+      one: "%{count}+ engellendi"
+      other: "%{count}+ engellendi"
+    actions_over:
+      one: "%{count}+ eylem"
+      other: "%{count}+ eylem"
+
+capture:
+  mode:
+    clipboard: "Pano geçmişi gösterilirken"
+    always: "Her zaman"
+    never: "Asla"
+
+main_window:
+  settings_title: "Toolcrab Ayarları"
+  version: "Sürüm %{version}"
+  sidebar:
+    tools: "Araçlar"
+    settings: "Ayarlar"
+  tool:
+    settings_tooltip: "%{title} ayarları"
+  paused:
+    title: "Duraklatıldı"
+    text: "Bu pencere görünmezken canlı değerler durur."
+  error:
+    ok: "Tamam"
+    feature_start: "Özellik başlatılamadı"
+
+home:
+  title: "Ana Sayfa"
+  version: "Toolcrab %{version}"
+  facts:
+    macos: "macOS"
+    chip: "Çip"
+    model: "Model"
+    memory: "Bellek"
+    uptime: "Çalışma süresi"
+  uptime:
+    under_a_minute: "bir dakikadan az"
+    minutes:
+      one: "%{count} dk"
+      other: "%{count} dk"
+    hours:
+      one: "%{count} sa"
+      other: "%{count} sa"
+    days:
+      one: "%{count} gün"
+      other: "%{count} gün"
+    hours_minutes: "%{hours} %{minutes}"
+    days_hours: "%{days} %{hours}"
+
+popover:
+  footer:
+    settings: "Ayarlar"
+    settings_tooltip: "Bu bölümün ayarlarını aç"
+    quit: "Çık"
+    quit_tooltip: "Toolcrab'dan Çık"
+    open_in_window: "Pencerede aç"
+
+attention:
+  quick:
+    title: "Dikkat gerekiyor"
+  button:
+    tooltip:
+      one: "%{count} öğe dikkatinizi gerektiriyor"
+      other: "%{count} öğe dikkatinizi gerektiriyor"
+  homebrew:
+    check_failed: "Homebrew denetimi başarısız oldu"
+    updates:
+      one: "%{count} Homebrew güncellemesi"
+      other: "%{count} Homebrew güncellemesi"
+  clipboard:
+    likely_passwords:
+      one: "%{count} kopya parolaya benziyor"
+      other: "%{count} kopya parolaya benziyor"
+  accessibility:
+    missing: "Erişilebilirlik izni eksik (yapıştırma ve medya tuşları)"
+
+media:
+  quick:
+    title: "Medya denetimleri"
+  button:
+    previous: "Önceki"
+    play_pause: "Oynat / Duraklat"
+    next: "Sonraki"
+  play:
+    play: "Oynat"
+    pause: "Duraklat"
+    play_apps: "Oynat — %{apps}"
+    pause_apps: "Duraklat — %{apps}"
+    toggle_apps: "Oynat / Duraklat — %{apps}"
+  needs_access: "Medya düğmelerini kullanmak için Erişilebilirlik izni verin"
+  widget:
+    nothing_plays: "Hiçbir şey çalmıyor"
+
+widgets:
+  quick:
+    add:
+      title: "Widget ekle"
+  title:
+    cpu: "CPU yükü"
+    gpu: "GPU yükü"
+    memory: "Bellek kullanımı"
+    media: "Medya denetimleri"
+    timer: "Zamanlayıcı"
+    output: "Çıkış aygıtı"
+  panel:
+    add_tooltip: "Widget ekle"
+    remove: "Kaldır: %{title}"
+    half_width: "Yarım genişlik"
+    full_width: "Tam genişlik"
+    full_width_no_room: "Tam genişlik (panelde yer kalmadı)"
+
+audio:
+  section:
+    title: "Ses mikseri"
+  mixer:
+    empty: "Ses kullanan uygulama yok"
+    sort_on: "Önce çalan uygulamalar: açık"
+    sort_off: "Önce çalan uygulamalar: kapalı"
+  row:
+    mute: "Sesi kapat (M)"
+    unmute: "Sesi aç (M)"
+    reset: "%100'e sıfırla (R)"
+    slider: "Ses düzeyi (← → 5'er, ⇧ ile 1'er; ↑ ↓ seç)"
+    balance: "Denge: %{balance}"
+  balance:
+    tooltip: "Denge"
+    centre: "Orta"
+    left: "Sol %{amount}"
+    right: "Sağ %{amount}"
+    left_side: "Sol"
+    right_side: "Sağ"
+    reset: "Sıfırla"
+    reset_tooltip: "Dengeyi ortala"
+  device:
+    system_default: "Sistem varsayılanı"
+    not_connected: "%{name} (bağlı değil)"
+    plays_on_default: "Sistem varsayılanında çalıyor — aygıt seçmek için tıklayın"
+    plays_on: "Çalınan aygıt: %{name}"
+    gone: "%{name} bağlı değil; sistem varsayılanında çalıyor"
+  output:
+    none: "Çıkış yok"
+    tooltip: "Çıkış: %{name} — değiştirmek için tıklayın"
+    none_tooltip: "Çıkış: Çıkış yok — değiştirmek için tıklayın"
+    widget_tooltip: "Çıkış: %{name} — değiştirmek için mikseri açın"
+    widget_none_tooltip: "Çıkış: Çıkış yok — değiştirmek için mikseri açın"
+  reason:
+    no_bundle: "Bundle kimliği yok, bu yüzden ses düzeyi hatırlanamadı."
+    toolcrab: "Bu, Toolcrab'ın kendisi."
+    call_app: "Bir arama uygulaması; sesini değiştirmek aramaları bozabilir."
+    pro_audio: "Kendi sesini yöneten bir müzik prodüksiyon uygulaması."
+    processes_gone: "Uygulamanın ses işlemleri sona erdi."
+    no_output_device: "Ses çıkış aygıtı yok."
+    refused: "macOS ses yakalamayı (audio tap) reddetti (%{step}, hata %{status}); ses yakalama izni büyük olasılıkla eksik: Sistem Ayarları → Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünde Toolcrab'a izin verin."
+  permission:
+    text: "Toolcrab uygulamaların ses düzeylerini değiştiremiyor. Sistem Ayarları → Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünde izin verin."
+    open: "Sistem Ayarları'nı Aç"
+    open_tooltip: "Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünü aç"
+  quick:
+    output:
+      title: "Çıkış aygıtı"
+    output_mute:
+      title: "Tüm sesi kapat"
+    mic_mute:
+      title: "Mikrofonu kapat"
+    mute_all: "Tüm sesi kapat"
+    unmute_all: "Tüm sesi aç"
+    no_mute_control: "Bu çıkış aygıtında sessize alma denetimi yok"
+    mic_mute_tooltip: "Mikrofonu kapat"
+    mic_unmute: "Mikrofonu aç"
+    no_mic_control: "Bu giriş aygıtında sessize alma denetimi yok"
+
+awake:
+  quick:
+    title: "Mac'i uyanık tut"
+    "on": "Uyanık tut: açık"
+    "off": "Uyanık tut: kapalı"
+
+clipboard:
+  section:
+    title: "Pano geçmişi"
+    search: "Geçmişte ara"
+    empty: "Henüz bir şey kopyalanmadı"
+    no_matches: "Eşleşme yok"
+    clear: "Temizle"
+    clear_tooltip: "Sabitlenmemiş öğeleri temizle"
+    privacy_on: "Gizlilik modu açık: okumak için bir öğenin üzerine gelin"
+    privacy_off: "Gizlilik modu: öğeleri gizle"
+  quick:
+    privacy:
+      title: "Gizlilik modu"
+      enabled: "Gizlilik modu: açık"
+      disabled: "Gizlilik modu: kapalı"
+  kind:
+    file: "Dosya"
+    image: "Görüntü"
+    files:
+      one: "%{count} dosya"
+      other: "%{count} dosya"
+  entry:
+    click_copy: "Kopyalamak için tıklayın (↩)"
+    click_paste: "Yapıştırmak için tıklayın (↩)"
+    copy_plain: "Biçimlendirmeden kopyala (⇧↩)"
+    paste_plain: "Biçimlendirmeden yapıştır (⇧↩)"
+    pin: "Sabitle (⌘P)"
+    unpin: "Sabitlemeyi kaldır (⌘P)"
+    delete: "Sil (⌘⌫)"
+    open: "Varsayılan uygulamada aç"
+    open_missing: "Dosya artık orada değil"
+    never_save: "%{app} uygulamasından asla kaydetme"
+    image: "görüntü"
+    image_missing: "Görüntü eksik"
+    file_missing: "Dosya eksik"
+  card:
+    click_copy: "Kopyalamak için tıklayın"
+    click_paste: "Yapıştırmak için tıklayın"
+    more_files: "+%{extra}"
+  password:
+    likely: "Parolaya benziyor"
+    reveal: "Metni göster"
+    hide: "Metni gizle"
+    keep: "Tut: parola değil"
+    delete: "Sil"
+    always_delete: "%{app} uygulamasından parolaları her zaman sil"
+    deleted_soon: "yakında silinecek"
+    deleted_in:
+      one: "%{count} dk içinde silinecek"
+      other: "%{count} dk içinde silinecek"
+  banner:
+    undo: "Geri Al"
+    keep: "Tut"
+    never_saved: "%{app} uygulamasından kopyalar artık kaydedilmiyor."
+    passwords_rule: "%{app} uygulamasından parolalar silinecek."
+    skipped: "Parola kaydedilmedi"
+    held: "%{app} uygulamasından parola silindi"
+  settings:
+    confirm_title: "%{app} uygulamasından hiçbir şey kaydedilmesin mi?"
+    confirm_text: "Toolcrab, %{app} uygulamasında kopyaladığınız her şeyi kaydetmeyi bırakacak."
+    confirm_cancel: "Vazgeç"
+    confirm_never_save: "Asla kaydetme"
+    rule_never: "Asla kaydetme"
+    rule_passwords: "Parolaları sil"
+    empty_rules: "Toolcrab her uygulamadan kopyaları kaydeder."
+    no_apps: "Çalışan başka uygulama yok"
+    mode_skip: "Kaydetme"
+    mode_skip_description: "Parolaya veya belirtece benzeyen bir kopya tutulmaz. Geçmişin üstündeki çubuk onu 10 saniye boyunca tutabilir."
+    mode_expire: "Kaydet, 5 dakika sonra sil"
+    mode_expire_description: "Kaydedilir, nokta olarak gösterilir ve siz tutmaz veya sabitlemezseniz kopyalamadan 5 dakika sonra silinir."
+    mode_mark: "Kaydet ve işaretle"
+    mode_mark_description: "Kaydedilir, nokta olarak gösterilir ve siz silene kadar kalır."
+    mode_off: "Her metin gibi kaydet"
+    mode_off_description: "Hiçbir şey algılanmaz: Toolcrab parolaları ve belirteçleri diğer metinler gibi kaydeder."
+  notice:
+    copied: "Kopyalandı"
+    text: "Metin"
+    link: "Bağlantı"
+    image: "Görüntü"
+    files:
+      one: "%{count} dosya"
+      other: "%{count} dosya"
+    password_maybe: "Parola?"
+    password: "Parola"
+    deleted: "silindi"
+    not_saved: "kaydedilmedi"
+
+color:
+  hint:
+    empty: "Bir renk yazın; örneğin #1e90ff veya rgb(30 144 255)."
+    too_long: "Çok uzun: en çok %{max} karakter."
+    missing_paren: "Bir “)” eksik."
+    unknown: "“%{text}” bu seçicinin okuyabildiği bir renk değil."
+    not_hex_digit: "“#%{hex}” onaltılık basamak olmayan bir karakter içeriyor."
+    hex_length: "“#%{hex}” için 3, 4, 6 veya 8 onaltılık basamak gerekir."
+    one_alpha: "“/” işaretinden sonra yalnızca bir alfa değeri olabilir."
+    needs_three: "“%{name}()” için üç değer gerekir."
+    negative_chroma: "Kroma negatif olamaz."
+    outside_srgb: "Bu renk, web'in renk uzayı olan sRGB'nin dışında."
+    unknown_function: "“%{name}()” bu seçicinin okuyabildiği bir renk işlevi değil."
+    not_a_number: "“%{text}” bir sayı değil."
+    out_of_range: "“%{text}”, %{min}–%{max} aralığının dışında."
+  section:
+    title: "Renk seçici"
+    pick: "Renk seç"
+    pick_tooltip: "Ekranın herhangi bir yerinden renk seçin (Esc iptal eder)"
+    no_colour: "Henüz renk yok"
+    input_placeholder: "Bir renk yazın veya yapıştırın, örn. #1e90ff"
+  format:
+    hex_alpha: "HEX + alfa"
+    copy: "Kopyala"
+    copy_tooltip: "Kopyalamak için tıklayın"
+  contrast:
+    placeholder: "Karşılaştır… (beyaz ve siyah)"
+    white: "Beyaz"
+    black: "Siyah"
+    aa_large: "AA büyük"
+    aaa_large: "AAA büyük"
+    failed: "%{badge} ✕"
+  history:
+    title: "Geçmiş"
+    clear: "Temizle"
+    empty: "Seçilen renkler burada görünür."
+    swatch_tooltip: "%{color} — Tıklama: geçerli yap · ⌥-tıklama: bununla karşılaştır"
+  quick:
+    pick:
+      title: "Renk seç"
+
+homebrew:
+  section:
+    title: "Homebrew"
+  missing:
+    text: "Homebrew yüklü değil."
+    get: "Homebrew'u brew.sh adresinden edinin"
+    look_again: "Yeniden bak"
+  header:
+    updates: "Güncellemeler %{count}"
+    checked: "Son denetim %{ago}"
+    refresh_tooltip: "Güncellemeleri denetle"
+    upgrade_all: "Tümünü yükselt"
+    update: "Homebrew'u güncelle"
+    update_tooltip: "En yeni paket listesini al (brew update)"
+  filter:
+    all: "Tümü"
+    outdated: "Eski"
+    formulae: "Formüller"
+    casks: "Cask'lar"
+    search_placeholder: "Yüklü paketlerde ara"
+    dependencies: "Bağımlılıkları göster (%{count})"
+    dependencies_tooltip: "Homebrew'un yalnızca başka paketler için yüklediği paketler"
+  list:
+    waiting: "Homebrew okunuyor…"
+    nothing_matches: "Eşleşen paket yok."
+    up_to_date: "Her şey güncel."
+  row:
+    formula: "formül"
+    cask: "cask"
+    dependency: "bağımlılık"
+    pinned: "sabitlenmiş"
+  action:
+    upgrade: "Yükselt"
+    update: "Güncelle"
+    cancel: "Vazgeç"
+    ok: "Tamam"
+  confirm:
+    upgrade: "%{name} yükseltilsin mi?"
+    upgrade_all:
+      one: "%{count} paket yükseltilsin mi?"
+      other: "%{count} paketin tümü yükseltilsin mi?"
+    update: "Homebrew'un paket listesi güncellensin mi?"
+  card:
+    upgrading: "%{name} yükseltiliyor"
+    upgrading_all: "Tüm paketler yükseltiliyor"
+    updating: "Homebrew güncelleniyor"
+    running: "Çalışıyor…"
+    cancelling: "İptal ediliyor…"
+    done: "Bitti"
+    cancelled: "İptal edildi"
+    failed: "Başarısız"
+    failed_exit: "Başarısız (çıkış %{code})"
+    cancel_tooltip: "brew'u durdurur; bir paket yarı yükseltilmiş kalabilir"
+    terminal: "Terminal'i Aç"
+    terminal_tooltip: "Parolanız gerekiyor. “%{command}” komutunu kopyalar ve Terminal'i açar: oraya yapıştırın."
+  log:
+    show: "Günlük"
+    hide: "Günlüğü gizle"
+    copy: "Kopyala"
+    clear: "Temizle"
+    dropped:
+      one: "… %{count} önceki satır tutulmadı"
+      other: "… %{count} önceki satır tutulmadı"
+  refusal:
+    not_installed: "Homebrew yüklü değil. brew.sh adresinden edinin."
+    busy: "Çalışan Homebrew görevi bitene kadar bekleyin."
+    bad_name: "“%{name}” bir Homebrew paket adı değil."
+    pinned: "%{name} sabitlenmiş. Önce Terminal'de sabitlemesini kaldırın."
+  check_error:
+    run: "brew çalıştırılamadı: %{error}"
+    timed_out:
+      one: "“brew %{command}” %{count} saniyeden uzun sürdü."
+      other: "“brew %{command}” %{count} saniyeden uzun sürdü."
+    failed_exit: "“brew %{command}” %{code} çıkış koduyla başarısız oldu."
+    failed_exit_detail: "“brew %{command}” %{code} çıkış koduyla başarısız oldu: %{detail}"
+    failed_signal: "“brew %{command}” bir sinyalle durduruldu."
+    failed_signal_detail: "“brew %{command}” bir sinyalle durduruldu: %{detail}"
+    unreadable: "Homebrew'un yanıtı okunamadı: %{detail}"
+
+island:
+  panel:
+    empty: "Ada için henüz bir şey seçilmedi."
+    choose: "Adanın ne göstereceğini seçin…"
+    open_in_window: "Pencerede aç"
+
+monitor:
+  section:
+    title: "Sistem monitörü"
+    waiting: "Sistem yükü okunuyor…"
+  card:
+    gpu: "GPU"
+    cpu: "CPU"
+    memory: "Bellek"
+    no_value: "—"
+    memory_value: "%{used} / %{total}"
+    swap: "Takas %{used} / %{total}"
+    half_width: "Yarım genişlik"
+    full_width: "Tam genişlik"
+  quick:
+    gpu:
+      title: "GPU yükü"
+      text: "GPU %{value}"
+      none: "GPU —"
+    memory:
+      title: "Bellek kullanımı"
+      text: "RAM %{value}"
+      none: "RAM —"
+
+processes:
+  section:
+    title: "İşlemler"
+    waiting: "İşlemler okunuyor…"
+  view:
+    ports: "Portlar"
+    processes: "İşlemler"
+  sort:
+    cpu: "CPU'ya göre"
+    memory: "Belleğe göre"
+    to_cpu: "CPU'ya göre sırala"
+    to_memory: "Belleğe göre sırala"
+  filter:
+    ports: "Filtre: port veya ad"
+    processes: "Filtre: ad veya pid"
+  empty:
+    ports: "İşlemlerinizden hiçbiri bir TCP portunu dinlemiyor."
+    processes: "Eşleşen işlem yok."
+  port:
+    tooltip: "%{name}, %{addresses} üzerinde (pid %{pid})"
+    tooltip_folder: "%{name}, %{addresses} üzerinde (pid %{pid})\n%{folder}"
+  row:
+    tooltip: "pid %{pid}"
+    tooltip_path: "pid %{pid}\n%{path}"
+  stop:
+    tooltip: "Durdur: %{name} (pid %{pid})"
+    confirm: "%{name} (pid %{pid}) durdurulsun mu?"
+    confirm_force: "%{name} (pid %{pid}) zorla durdurulsun mu?"
+    stop: "Durdur"
+    force: "Zorla durdur"
+    cancel: "Vazgeç"
+    ok: "Tamam"
+    stopping: "%{name} durduruluyor…"
+    still_running: "%{name} hâlâ çalışıyor."
+    stopped: "%{name} durduruldu"
+  reason:
+    system: "Pid %{pid} sisteme ait ve asla durdurulmaz."
+    ourselves: "Bu, Toolcrab'ın kendisi; menüsünden çıkın."
+    our_parent: "Bu işlem Toolcrab'ı başlattı ve buradan durdurulmaz."
+    not_yours: "Bu işlem başka bir kullanıcıya ait."
+    protected: "macOS için %{name} gerekli; buradan asla durdurulmaz."
+    ended: "Bu işlem sona erdi."
+    failed: "İşlem durdurulmadı: %{error}"
+    survived_force: "Zorla durdurulduktan sonra hâlâ çalışıyor."
+
+timer:
+  action:
+    pause: "Duraklat"
+    resume: "Sürdür"
+    add_minute: "1 dakika ekle"
+    restart: "Yeniden başlat"
+    cancel: "İptal et"
+    dismiss: "Kapat"
+  section:
+    title: "Zamanlayıcı"
+    input_placeholder: "Özel: 1h20m, 90s, 1:30… ardından bir etiket"
+    empty: "Zamanlayıcı yok. Hazır bir süre seçin veya bir süre yazın."
+    start: "Başlat"
+    preset_tooltip:
+      one: "%{count} dakikalık zamanlayıcı başlat"
+      other: "%{count} dakikalık zamanlayıcı başlat"
+  hint:
+    empty: "Bir süre yazın; örneğin 25, 10m, 1h20m veya 1:30."
+    too_short: "Zamanlayıcı en az 1 saniye olmalıdır."
+    too_long: "Zamanlayıcı en çok 24 saat çalışabilir."
+    missing_number: "Bir sayı eksik. 25, 10m veya 1:30 deneyin."
+    not_a_number: "“%{text}” bir tam sayı değil."
+    clock_part_too_big: "“%{text}”: dakika ve saniye en çok 59 olabilir."
+    not_a_clock: "“%{text}” m:ss veya h:mm:ss biçiminde değil."
+    not_a_unit: "“%{unit}” bir birim değil. h, m veya s kullanın."
+    unit_order: "“%{text}”: her birimi bir kez yazın, saati dakikadan önce."
+    no_unit_at_end: "“%{text}” birim olmadan bitiyor."
+  row:
+    untitled: "Zamanlayıcı"
+    done: "Bitti"
+    paused: "Duraklatıldı"
+    done_ago: "%{ago} bitti"
+  quick:
+    title: "Zamanlayıcı"
+    start: "Zamanlayıcı başlat: %{duration}"
+    pause: "Duraklat: “%{title}” (%{remaining} kaldı)"
+    resume: "Sürdür: “%{title}” (%{remaining} kaldı)"
+    done: "Zamanlayıcı bitti"
+    done_named: "“%{label}” bitti"
+    left: "%{remaining} kaldı"
+    left_named: "“%{label}”, %{remaining} kaldı"
+    with_others:
+      one: "%{tooltip}; %{count} başka zamanlayıcı çalışıyor"
+      other: "%{tooltip}; %{count} başka zamanlayıcı çalışıyor"
+  notice:
+    done: "Süre doldu"
+  widget:
+    none: "Zamanlayıcı yok"
+    none_tooltip: "Zamanlayıcı sekmesini aç"

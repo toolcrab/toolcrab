@@ -133,7 +133,8 @@ hide_from_capture = "clipboard"  # keep windows out of screenshots, recordings a
                                  # sharing: "clipboard" (while they show clipboard history),
                                  # "always" or "never"
 language = "system"              # "system" (the first macOS language Toolcrab has) or a
-                                 # language code; only "en" for now
+                                 # language code: en, uk, ru, de, es-419, es-ES, fr-CA,
+                                 # fr-FR, it, ja, pt-BR, tr
 
 [clipboard]
 hotkey = "ctrl+opt+cmd+v"      # opens the popover on the clipboard tab; "" for none

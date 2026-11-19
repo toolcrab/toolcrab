@@ -1,0 +1,801 @@
+format:
+  bytes:
+    b: "%{value} バイト"
+    kb: "%{value} KB"
+    mb: "%{value} MB"
+    gb: "%{value} GB"
+    tb: "%{value} TB"
+  percent: "%{value}%"
+  ratio: "%{value}:1"
+  minutes: "%{count}分"
+  ago:
+    just_now: "たった今"
+    minutes:
+      other: "%{count}分前"
+    hours:
+      other: "%{count}時間前"
+    days:
+      other: "%{count}日前"
+  age:
+    now: "今"
+    minutes:
+      other: "%{count}分"
+    hours:
+      other: "%{count}時間"
+    days:
+      other: "%{count}日"
+  pixels: "%{width} × %{height}"
+
+ui:
+  sortable:
+    with_drag_hint: "%{tooltip}（ドラッグで並べ替え）"
+  tabs:
+    tooltip: "%{title}（⌃⇥で次へ。ドラッグ、または⌥⇧← / ⌥⇧→で並べ替え）"
+
+features:
+  audio:
+    name: "アプリ別の音量"
+    description: "サウンドを再生しているアプリを表示し、その音量を変更します。"
+  awake:
+    name: "スリープさせない"
+    description: "オンの間、Macとディスプレイをスリープさせないボタンです。"
+  clipboard:
+    name: "クリップボード履歴"
+    description: "コピーしたテキスト、リンク、画像、ファイルを記憶します。"
+  color:
+    name: "カラーピッカー"
+    description: "画面上から色を取得し、複数の形式でコピーして、コントラストを確認します。"
+  homebrew:
+    name: "Homebrew"
+    description: "古くなったHomebrewのフォーミュラとカスク。アップグレードとHomebrewのアップデートも行えます。"
+  island:
+    name: "アイランド"
+    description: "ノッチ（またはメニューバーのカプセル）からクリップボードとミキサーを開きます。"
+  media:
+    name: "メディアコントロール"
+    description: "macOSではアプリが曲の詳細を読み取れません。Toolcrabはメディアキーと同様に、再生／一時停止、次へ、前へを送信できます。"
+  monitor:
+    name: "システムモニタ"
+    description: "GPU、CPU、メモリ、スワップの負荷と、OllamaやLM Studioが読み込んでいるモデル。"
+  processes:
+    name: "プロセス"
+    description: "ポートで待ち受けているもの、CPUやメモリを使っているものを表示し、安全に停止できます。"
+  timer:
+    name: "タイマー"
+    description: "アイランド上のカウントダウンタイマー。終了時に通知とサウンドでお知らせします。"
+
+menus:
+  app:
+    settings: "設定…"
+    hide: "Toolcrabを隠す"
+    hide_others: "ほかを隠す"
+    show_all: "すべてを表示"
+    quit: "Toolcrabを終了"
+  edit:
+    title: "編集"
+    undo: "取り消す"
+    redo: "やり直す"
+    cut: "カット"
+    copy: "コピー"
+    paste: "ペースト"
+    select_all: "すべてを選択"
+  window:
+    title: "ウインドウ"
+    minimize: "しまう"
+    close: "閉じる"
+
+
+settings:
+  specs:
+    theme:
+      label: "テーマ"
+      description: "ライト、ダーク、またはmacOSの外観に合わせます。"
+    general:
+      hide_from_capture:
+        label: "画面のキャプチャから隠す"
+      language:
+        label: "言語"
+    popover:
+      quick:
+        label: "メニューバーパネルのクイックバー"
+    island:
+      open_on_hover:
+        label: "ポインタを重ねて開く"
+      open_delay_ms:
+        label: "開くまでの時間"
+      hover_modifier:
+        label: "ポイント時に必要なキー"
+      hotkey:
+        label: "ホットキー"
+      close_on_leave:
+        label: "ポインタがアイランドから離れたら閉じる"
+      close_delay_ms:
+        label: "閉じるまで"
+      sections:
+        label: "アイランドに表示"
+      notify_copy:
+        label: "コピー時"
+      notify_volume:
+        label: "音量"
+      show_activities:
+        label: "アクティビティ"
+      quick:
+        label: "アイランドのクイックバー"
+    clipboard:
+      hotkey:
+        label: "グローバルホットキー"
+      paste_on_select:
+        label: "項目を選んだら作業中のアプリにペースト"
+      passwords:
+        label: "パスワードがコピーされたとき"
+      password_signal:
+        label: "パスワードを検出したら合図を表示"
+      privacy:
+        label: "プライバシーモード"
+      apps:
+        label: "アプリのルール"
+    audio:
+      sort:
+        label: "再生中のアプリを先頭に"
+      order:
+        label: "行の順序"
+      volumes:
+        label: "保存された音量"
+    color:
+      formats:
+        label: "リストに表示する形式"
+      copy_format:
+        label: "取得後にコピー"
+      uppercase_hex:
+        label: "HEXを大文字にする"
+      legacy_commas:
+        label: "カンマ区切りの構文"
+      history_limit:
+        label: "履歴の保持数"
+    monitor:
+      models:
+        label: "読み込まれたローカルモデルを表示（Ollama、LM Studio）"
+    timer:
+      sound:
+        label: "終了時のサウンド"
+      default_minutes:
+        label: "クイックボタンの時間"
+      presets:
+        label: "プリセット"
+    processes:
+      agent_stop:
+        label: "エージェントにプロセスの停止を許可（MCP）"
+        description: "MCPエージェントにプロセスの停止（processes.stop）を許可します。CLIは常に停止できます。"
+        restart: "呼び出しにはすぐに反映されます。エージェントがこのツールを一覧に表示するのは、MCPサーバの再起動後です。"
+    homebrew:
+      check_every_hours:
+        label: "アップデートを確認"
+      attention:
+        label: "注意インジケータにアップデートを表示"
+    agents:
+      privacy_write:
+        label: "エージェントによるプライバシー設定の変更を許可"
+        description: "MCPエージェントにプライバシー設定（パスワード、プライバシーモード、キャプチャ、アプリのルール）の変更を許可します。"
+      reveal_passwords:
+        label: "エージェントによるパスワードの読み取りを許可"
+        description: "MCPエージェントに、クリップボード履歴内のパスワードと思われる項目を全文読み取ることを許可します。"
+  pages:
+    general: "一般"
+    modules: "モジュール"
+    agents: "エージェント"
+    clipboard: "クリップボード"
+    audio: "オーディオ"
+    island: "アイランド"
+    color: "カラー"
+    monitor: "モニタ"
+    timer: "タイマー"
+    processes: "プロセス"
+    homebrew: "Homebrew"
+  general:
+    theme:
+      system: "システム"
+      light: "ライト"
+      dark: "ダーク"
+    language:
+      description: "Toolcrabのウインドウの言語です。「システム」を選ぶと、macOSの言語リストのうちToolcrabが対応している最初の言語を使います。"
+      system: "システム"
+  clipboard:
+    passwords_group: "パスワード"
+    password_signal_description: "閉じたアイランドに短い通知を表示します（テキストは表示しません）。保存されたパスワードが残っている間は、注意インジケータにも表示されます。"
+    capture_description: "隠したウインドウは、スクリーンショット、画面収録、画面共有に写りません。"
+    privacy_description: "履歴の項目は、ポインタを重ねるまで隠されます。"
+    apps_description: "保存しない：そのアプリでコピーしたものは何も残しません。パスワードを削除：上の設定でパスワードを保存する場合でも、パスワードらしきものは残しません。行を削除すると、再びすべてを保存します。"
+    remove_rule: "%{app}からのコピーを再び保存"
+    add_app: "アプリを追加…"
+    paste_description: "下の許可がない場合、項目を選んでもコピーするだけです。"
+    permission: "許可"
+    accessibility_allowed: "アクセシビリティ：許可済み"
+    accessibility_why: "ペーストにはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリで代わりに⌘Vを押せるようになります。"
+    allow_accessibility: "システム設定で許可…"
+    allow_accessibility_tooltip: "Toolcrabに対するシステムのアクセシビリティの確認画面を表示します"
+    hotkey_none: "なし"
+    hotkey_invalid: "[clipboard]セクションが無効です"
+    hotkey_description: "どのアプリからでもクリップボードを開きます。設定ファイルの`[clipboard] hotkey`で変更してから、Toolcrabを再起動してください。"
+    config_file: "設定ファイル"
+    config_file_description: "ここにまだ項目がない設定は、このファイルにあります。"
+    config_unknown: "不明（HOMEが設定されていません）"
+    reveal_config: "Finderに表示"
+  audio:
+    sort_description: "オフ：ミキサーを開いている間は順序を保ちます。オン：再生中のアプリが先頭に移動し、その次に音量を変更したアプリが並びます。"
+    order_description: "アプリのアイコンまたは名前をドラッグして（または⌥⇧↑ / ⌥⇧↓を押して）独自の順序を設定します。配置していないアプリは、その後に自動の順序で並びます。"
+    reset_order: "自動の順序に戻す"
+    volumes_description: "変更した音量はアプリごとに記憶されます。リセットするには、「モジュール」で「アプリ別の音量」をオンにしてください。"
+    reset_volumes:
+      other: "すべての音量をリセット（%{count}件保存済み）"
+    reset_volumes_tooltip: "すべてのアプリを100 %、消音なしに戻し、保存された音量を消去します"
+    never: "制御しないアプリ"
+    never_description: "これらで始まるバンドルIDは、理由とともに対象外になります。"
+    never_line: "%{bundle_id}：%{reason}"
+  island:
+    open_on_hover_description: "オフ：アイランドはクリックかホットキーでのみ開きます。アイランド自体のオン／オフは「モジュール」で切り替えます。"
+    open_delay_description: "ポインタがアイランド上に留まってから開くまでの時間です。"
+    hover_modifier_description: "このキーを押している間だけ、ポインタを重ねるとプレビューして開きます。メニューバーを狙ったときに開かないようにするためです。クリックすれば常に開きます。"
+    hover_modifier:
+      none: "なし"
+      option: "Option ⌥"
+      control: "Control ⌃"
+      command: "Command ⌘"
+      shift: "Shift ⇧"
+      fn: "Fn"
+    sections_description: "メニューバーのメニューにはすべてのセクションが表示されます。アイランドには、ここでオンにしたものだけが、オンにした順に表示されます。"
+    close_on_leave_description: "クリックやホットキーで開いた場合も閉じます。外側をクリックするかEscを押せば、常に閉じます。"
+    close_delay_description: "ポインタが離れてからアイランドが閉じるまでの時間です。"
+    closed: "閉じたアイランドに表示"
+    notify_copy_description: "ほかのアプリがコピーしたときに、「コピー済み」と種類（テキスト、画像、ファイル）を表示します。内容は表示しません。"
+    notify_volume_description: "システムの音量や消音が変わったときに、その音量を表示します。macOSの音量表示も引き続き表示されます。"
+    show_activities_description: "何かが動作している間表示される小さなアイコンです（「スリープさせない」など）。"
+    hotkey_none: "なし"
+    hotkey_description: "どのアプリからでもアイランドを開きます。設定ファイルの`[island] hotkey`で設定してから（例：「ctrl+opt+cmd+i」）、Toolcrabを再起動してください。"
+    delay: "%{seconds}秒"
+  color:
+    copy_format_description: "取得した色をコピーするときの形式です。"
+    uppercase_hex_description: "#1e90ffではなく#1E90FF。"
+    legacy_commas_description: "rgb(30 144 255)ではなくrgb(30, 144, 255)。RGBAとHSLも同様です。"
+    history_limit_description: "古い色から削除されます。上限を下げるとすぐに反映されます。"
+  monitor:
+    models_description: "モニタが画面に表示されている間だけ、このMac（127.0.0.1）上のランナーにどのモデルが読み込まれているかを問い合わせます。モデルの読み込みや解放は行いません。"
+  timer:
+    sound_description: "システムサウンド「Glass」を、システムの音量で1回再生します。"
+    default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"
+    presets_description: "プリセットボタンの分数です（例：5、10、15、25、45。1〜1440、最大8個）。"
+  processes:
+    agents: "エージェントとプロセス"
+    agents_description: "MCPエージェントがプロセスを停止できるかどうかは、「エージェント」ページで設定します。CLIは常に停止できます。"
+    open_agents: "エージェントの設定を開く"
+  homebrew:
+    check_description: "バックグラウンドで`brew outdated`を実行します（読み取りのみで、`brew update`は実行しません）。リストを開いたときと再読み込みしたときにも読み込みます。"
+    attention_description: "メニューバーパネル上部の警告アイコンにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
+    check_off: "オフ"
+    check_hourly: "1時間ごと"
+    check_every:
+      other: "%{count}時間ごと"
+  agents:
+    intro: "AIエージェント（Claude Code、Claude Desktop、そのほかのMCPクライアント）は、MCPサーバを通じてToolcrabの情報を読み取り、操作できます。エージェントが変更した内容はすべて、アイランドと`toolcrab agents log`に表示されます。"
+    claude_code: "Claude Codeを接続"
+    claude_code_description: "ターミナルでこれを一度実行します。"
+    desktop: "Claude Desktopとそのほかのクライアントを接続"
+    desktop_description: "これをclaude_desktop_config.json（またはクライアントのMCP設定）に追加してから、クライアントを再起動します。"
+    switches: "エージェントに許可すること"
+    switches_description: "エージェントがこれらのスイッチを変更することはできません。CLIはすべて操作できます。"
+    switch_description: "%{description}%{restart}"
+    recent: "最近のエージェントによる変更"
+    recent_description: "すべての変更：`toolcrab agents log`"
+    copy: "コピー"
+
+agent_log:
+  empty: "Toolcrabの起動後、エージェントによる変更はありません。"
+  row: "%{when} · %{outcome} · %{summary}"
+  outcome:
+    ok: "成功"
+    refused: "拒否"
+    failed: "失敗"
+  notice:
+    title: "エージェント"
+    changed: "変更"
+    blocked: "ブロック"
+    changes:
+      other: "%{count}件の変更"
+    blocked_many:
+      other: "%{count}件ブロック"
+    actions:
+      other: "%{count}件の操作"
+    changes_over:
+      other: "%{count}+件の変更"
+    blocked_over:
+      other: "%{count}+件ブロック"
+    actions_over:
+      other: "%{count}+件の操作"
+
+capture:
+  mode:
+    clipboard: "クリップボード履歴の表示中"
+    always: "常に"
+    never: "しない"
+
+main_window:
+  settings_title: "Toolcrabの設定"
+  version: "バージョン %{version}"
+  sidebar:
+    tools: "ツール"
+    settings: "設定"
+  tool:
+    settings_tooltip: "%{title}の設定"
+  paused:
+    title: "一時停止中"
+    text: "このウインドウが見えない間は、リアルタイムの数値の更新を停止します。"
+  error:
+    ok: "OK"
+    feature_start: "機能を開始できませんでした"
+
+home:
+  title: "ホーム"
+  version: "Toolcrab %{version}"
+  facts:
+    macos: "macOS"
+    chip: "チップ"
+    model: "モデル"
+    memory: "メモリ"
+    uptime: "稼働時間"
+  uptime:
+    under_a_minute: "1分未満"
+    minutes:
+      other: "%{count}分"
+    hours:
+      other: "%{count}時間"
+    days:
+      other: "%{count}日"
+    hours_minutes: "%{hours}%{minutes}"
+    days_hours: "%{days}%{hours}"
+
+popover:
+  footer:
+    settings: "設定"
+    settings_tooltip: "このセクションの設定を開く"
+    quit: "終了"
+    quit_tooltip: "Toolcrabを終了"
+    open_in_window: "ウインドウで開く"
+
+attention:
+  quick:
+    title: "要確認"
+  button:
+    tooltip:
+      other: "確認が必要な項目が%{count}件あります"
+  homebrew:
+    check_failed: "Homebrewの確認に失敗しました"
+    updates:
+      other: "Homebrewのアップデート%{count}件"
+  clipboard:
+    likely_passwords:
+      other: "パスワードと思われるコピーが%{count}件あります"
+  accessibility:
+    missing: "アクセシビリティの許可がありません（ペーストとメディアキー）"
+
+media:
+  quick:
+    title: "メディアコントロール"
+  button:
+    previous: "前へ"
+    play_pause: "再生／一時停止"
+    next: "次へ"
+  play:
+    play: "再生"
+    pause: "一時停止"
+    play_apps: "再生 — %{apps}"
+    pause_apps: "一時停止 — %{apps}"
+    toggle_apps: "再生／一時停止 — %{apps}"
+  needs_access: "メディアボタンを使うにはアクセシビリティを許可してください"
+  widget:
+    nothing_plays: "再生中の項目はありません"
+
+widgets:
+  quick:
+    add:
+      title: "ウィジェットを追加"
+  title:
+    cpu: "CPU負荷"
+    gpu: "GPU負荷"
+    memory: "メモリ使用量"
+    media: "メディアコントロール"
+    timer: "タイマー"
+    output: "出力装置"
+  panel:
+    add_tooltip: "ウィジェットを追加"
+    remove: "%{title}を削除"
+    half_width: "半分の幅"
+    full_width: "全幅"
+    full_width_no_room: "全幅（パネルに空きがありません）"
+
+audio:
+  section:
+    title: "音量ミキサー"
+  mixer:
+    empty: "オーディオを使用しているアプリはありません"
+    sort_on: "再生中のアプリを先頭に：オン"
+    sort_off: "再生中のアプリを先頭に：オフ"
+  row:
+    mute: "消音（M）"
+    unmute: "消音解除（M）"
+    reset: "100 %に戻す（R）"
+    slider: "音量（← →で5ずつ、⇧で1ずつ。↑ ↓で選択）"
+    balance: "バランス：%{balance}"
+  balance:
+    tooltip: "バランス"
+    centre: "中央"
+    left: "左 %{amount}"
+    right: "右 %{amount}"
+    left_side: "左"
+    right_side: "右"
+    reset: "リセット"
+    reset_tooltip: "バランスを中央に戻す"
+  device:
+    system_default: "システムのデフォルト"
+    not_connected: "%{name}（未接続）"
+    plays_on_default: "システムのデフォルトで再生中 — クリックして装置を選択"
+    plays_on: "%{name}で再生中"
+    gone: "%{name}は接続されていません。システムのデフォルトで再生しています"
+  output:
+    none: "出力なし"
+    tooltip: "出力：%{name} — クリックして切り替え"
+    none_tooltip: "出力：出力なし — クリックして切り替え"
+    widget_tooltip: "出力：%{name} — ミキサーを開いて切り替え"
+    widget_none_tooltip: "出力：出力なし — ミキサーを開いて切り替え"
+  reason:
+    no_bundle: "バンドルIDがないため、音量を記憶できませんでした。"
+    toolcrab: "Toolcrab自体です。"
+    call_app: "通話アプリです。オーディオを変更すると通話に支障が出るおそれがあります。"
+    pro_audio: "独自にオーディオを管理する音楽制作アプリです。"
+    processes_gone: "アプリのオーディオプロセスが終了しました。"
+    no_output_device: "オーディオ出力装置がありません。"
+    refused: "macOSがオーディオタップを拒否しました（%{step}、エラー %{status}）。オーディオ収録の許可がない可能性があります。「システム設定」→「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」でToolcrabを許可してください。"
+  permission:
+    text: "Toolcrabはアプリの音量を変更できません。「システム設定」→「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」で許可してください。"
+    open: "システム設定を開く"
+    open_tooltip: "「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」を開く"
+  quick:
+    output:
+      title: "出力装置"
+    output_mute:
+      title: "すべてのサウンドを消音"
+    mic_mute:
+      title: "マイクを消音"
+    mute_all: "すべてのサウンドを消音"
+    unmute_all: "すべてのサウンドの消音を解除"
+    no_mute_control: "この出力装置には消音機能がありません"
+    mic_mute_tooltip: "マイクを消音"
+    mic_unmute: "マイクの消音を解除"
+    no_mic_control: "この入力装置には消音機能がありません"
+
+awake:
+  quick:
+    title: "Macをスリープさせない"
+    "on": "スリープさせない：オン"
+    "off": "スリープさせない：オフ"
+
+clipboard:
+  section:
+    title: "クリップボード履歴"
+    search: "履歴を検索"
+    empty: "まだ何もコピーされていません"
+    no_matches: "一致する項目はありません"
+    clear: "消去"
+    clear_tooltip: "ピン留めされていない項目を消去"
+    privacy_on: "プライバシーモードがオン：ポインタを重ねると項目を表示"
+    privacy_off: "プライバシーモード：項目を隠す"
+  quick:
+    privacy:
+      title: "プライバシーモード"
+      enabled: "プライバシーモード：オン"
+      disabled: "プライバシーモード：オフ"
+  kind:
+    file: "ファイル"
+    image: "画像"
+    files:
+      other: "%{count}個のファイル"
+  entry:
+    click_copy: "クリックしてコピー（↩）"
+    click_paste: "クリックしてペースト（↩）"
+    copy_plain: "フォーマットなしでコピー（⇧↩）"
+    paste_plain: "フォーマットなしでペースト（⇧↩）"
+    pin: "ピン留め（⌘P）"
+    unpin: "ピン留めを解除（⌘P）"
+    delete: "削除（⌘⌫）"
+    open: "デフォルトのアプリで開く"
+    open_missing: "ファイルがもう存在しません"
+    never_save: "%{app}からは保存しない"
+    image: "画像"
+    image_missing: "画像がありません"
+    file_missing: "ファイルがありません"
+  card:
+    click_copy: "クリックしてコピー"
+    click_paste: "クリックしてペースト"
+    more_files: "+%{extra}"
+  password:
+    likely: "パスワードと思われます"
+    reveal: "テキストを表示"
+    hide: "テキストを隠す"
+    keep: "残す：パスワードではない"
+    delete: "削除"
+    always_delete: "%{app}のパスワードを常に削除"
+    deleted_soon: "まもなく削除"
+    deleted_in:
+      other: "%{count}分後に削除"
+  banner:
+    undo: "取り消す"
+    keep: "残す"
+    never_saved: "%{app}からのコピーは保存されなくなりました。"
+    passwords_rule: "%{app}のパスワードは削除されます。"
+    skipped: "パスワードは保存されませんでした"
+    held: "%{app}のパスワードを削除しました"
+  settings:
+    confirm_title: "%{app}からのコピーを保存しないようにしますか？"
+    confirm_text: "Toolcrabは、%{app}でコピーしたものをすべて保存しなくなります。"
+    confirm_cancel: "キャンセル"
+    confirm_never_save: "保存しない"
+    rule_never: "保存しない"
+    rule_passwords: "パスワードを削除"
+    empty_rules: "Toolcrabはすべてのアプリからのコピーを保存します。"
+    no_apps: "ほかに実行中のアプリはありません"
+    mode_skip: "保存しない"
+    mode_skip_description: "パスワードやトークンらしきコピーは残しません。10秒間は、履歴の上のバーから残すことができます。"
+    mode_expire: "保存して5分後に削除"
+    mode_expire_description: "保存して伏せ字で表示し、残すかピン留めしない限り、コピーから5分後に削除します。"
+    mode_mark: "保存して印を付ける"
+    mode_mark_description: "保存して伏せ字で表示し、削除するまで残します。"
+    mode_off: "通常のテキストとして保存"
+    mode_off_description: "何も検出しません。Toolcrabはパスワードやトークンもほかのテキストと同様に保存します。"
+  notice:
+    copied: "コピー済み"
+    text: "テキスト"
+    link: "リンク"
+    image: "画像"
+    files:
+      other: "%{count}個のファイル"
+    password_maybe: "パスワード？"
+    password: "パスワード"
+    deleted: "削除済み"
+    not_saved: "未保存"
+
+color:
+  hint:
+    empty: "色を入力してください（例：#1e90ff、rgb(30 144 255)）。"
+    too_long: "長すぎます。最大%{max}文字です。"
+    missing_paren: "「)」がありません。"
+    unknown: "「%{text}」は、このピッカーで読み取れる色ではありません。"
+    not_hex_digit: "「#%{hex}」に16進数ではない文字が含まれています。"
+    hex_length: "「#%{hex}」には3、4、6、または8桁の16進数が必要です。"
+    one_alpha: "「/」の後に指定できるアルファ値は1つだけです。"
+    needs_three: "「%{name}()」には3つの値が必要です。"
+    negative_chroma: "クロマを負の値にすることはできません。"
+    outside_srgb: "この色は、Webの色空間であるsRGBの範囲外です。"
+    unknown_function: "「%{name}()」は、このピッカーで読み取れる色関数ではありません。"
+    not_a_number: "「%{text}」は数値ではありません。"
+    out_of_range: "「%{text}」は%{min}〜%{max}の範囲外です。"
+  section:
+    title: "カラーピッカー"
+    pick: "色を取得"
+    pick_tooltip: "画面上の任意の場所から色を取得（Escでキャンセル）"
+    no_colour: "まだ色がありません"
+    input_placeholder: "色を入力またはペースト（例：#1e90ff）"
+  format:
+    hex_alpha: "HEX + アルファ"
+    copy: "コピー"
+    copy_tooltip: "クリックしてコピー"
+  contrast:
+    placeholder: "比較する色…（白と黒）"
+    white: "白"
+    black: "黒"
+    aa_large: "AA 大きい文字"
+    aaa_large: "AAA 大きい文字"
+    failed: "%{badge} ✕"
+  history:
+    title: "履歴"
+    clear: "消去"
+    empty: "取得した色がここに表示されます。"
+    swatch_tooltip: "%{color} — クリック：現在の色にする · ⌥クリック：この色と比較"
+  quick:
+    pick:
+      title: "色を取得"
+
+homebrew:
+  section:
+    title: "Homebrew"
+  missing:
+    text: "Homebrewがインストールされていません。"
+    get: "brew.shでHomebrewを入手"
+    look_again: "再確認"
+  header:
+    updates: "アップデート %{count}"
+    checked: "確認：%{ago}"
+    refresh_tooltip: "アップデートを確認"
+    upgrade_all: "すべてアップグレード"
+    update: "Homebrewをアップデート"
+    update_tooltip: "最新のパッケージリストを取得（brew update）"
+  filter:
+    all: "すべて"
+    outdated: "古いもの"
+    formulae: "フォーミュラ"
+    casks: "カスク"
+    search_placeholder: "インストール済みパッケージを検索"
+    dependencies: "依存関係を表示（%{count}）"
+    dependencies_tooltip: "Homebrewがほかのパッケージのためだけにインストールしたパッケージ"
+  list:
+    waiting: "Homebrewを読み込み中…"
+    nothing_matches: "一致するパッケージはありません。"
+    up_to_date: "すべて最新です。"
+  row:
+    formula: "フォーミュラ"
+    cask: "カスク"
+    dependency: "依存関係"
+    pinned: "ピン留め"
+  action:
+    upgrade: "アップグレード"
+    update: "アップデート"
+    cancel: "キャンセル"
+    ok: "OK"
+  confirm:
+    upgrade: "%{name}をアップグレードしますか？"
+    upgrade_all:
+      other: "%{count}個のパッケージをアップグレードしますか？"
+    update: "Homebrewのパッケージリストをアップデートしますか？"
+  card:
+    upgrading: "%{name}をアップグレード中"
+    upgrading_all: "すべてのパッケージをアップグレード中"
+    updating: "Homebrewをアップデート中"
+    running: "実行中…"
+    cancelling: "キャンセル中…"
+    done: "完了"
+    cancelled: "キャンセルしました"
+    failed: "失敗"
+    failed_exit: "失敗（終了コード %{code}）"
+    cancel_tooltip: "brewを停止します。パッケージがアップグレード途中のまま残ることがあります"
+    terminal: "ターミナルを開く"
+    terminal_tooltip: "パスワードが必要です。「%{command}」をコピーしてターミナルを開きます。そこにペーストしてください。"
+  log:
+    show: "ログ"
+    hide: "ログを隠す"
+    copy: "コピー"
+    clear: "消去"
+    dropped:
+      other: "… それ以前の%{count}行は保持されていません"
+  refusal:
+    not_installed: "Homebrewがインストールされていません。brew.shで入手してください。"
+    busy: "実行中のHomebrewのタスクが終わるまでお待ちください。"
+    bad_name: "「%{name}」はHomebrewのパッケージ名ではありません。"
+    pinned: "%{name}はピン留めされています。先にターミナルでピン留めを解除してください。"
+  check_error:
+    run: "brewを実行できませんでした：%{error}"
+    timed_out:
+      other: "「brew %{command}」が%{count}秒以内に終わりませんでした。"
+    failed_exit: "「brew %{command}」が終了コード%{code}で失敗しました。"
+    failed_exit_detail: "「brew %{command}」が終了コード%{code}で失敗しました：%{detail}"
+    failed_signal: "「brew %{command}」がシグナルで停止されました。"
+    failed_signal_detail: "「brew %{command}」がシグナルで停止されました：%{detail}"
+    unreadable: "Homebrewの応答を読み取れませんでした：%{detail}"
+
+island:
+  panel:
+    empty: "アイランドに表示する項目がまだ選ばれていません。"
+    choose: "アイランドに表示する項目を選択…"
+    open_in_window: "ウインドウで開く"
+
+monitor:
+  section:
+    title: "システムモニタ"
+    waiting: "システムの負荷を読み込み中…"
+  card:
+    gpu: "GPU"
+    cpu: "CPU"
+    memory: "メモリ"
+    no_value: "—"
+    memory_value: "%{used} / %{total}"
+    swap: "スワップ %{used} / %{total}"
+    half_width: "半分の幅"
+    full_width: "全幅"
+  quick:
+    gpu:
+      title: "GPU負荷"
+      text: "GPU %{value}"
+      none: "GPU —"
+    memory:
+      title: "メモリ使用量"
+      text: "RAM %{value}"
+      none: "RAM —"
+
+processes:
+  section:
+    title: "プロセス"
+    waiting: "プロセスを読み込み中…"
+  view:
+    ports: "ポート"
+    processes: "プロセス"
+  sort:
+    cpu: "CPU順"
+    memory: "メモリ順"
+    to_cpu: "CPUで並べ替え"
+    to_memory: "メモリで並べ替え"
+  filter:
+    ports: "フィルタ：ポートまたは名前"
+    processes: "フィルタ：名前またはPID"
+  empty:
+    ports: "TCPポートで待ち受けているプロセスはありません。"
+    processes: "一致するプロセスはありません。"
+  port:
+    tooltip: "%{name}（%{addresses}、PID %{pid}）"
+    tooltip_folder: "%{name}（%{addresses}、PID %{pid}）\n%{folder}"
+  row:
+    tooltip: "PID %{pid}"
+    tooltip_path: "PID %{pid}\n%{path}"
+  stop:
+    tooltip: "%{name}を停止（PID %{pid}）"
+    confirm: "%{name}（PID %{pid}）を停止しますか？"
+    confirm_force: "%{name}（PID %{pid}）を強制停止しますか？"
+    stop: "停止"
+    force: "強制停止"
+    cancel: "キャンセル"
+    ok: "OK"
+    stopping: "%{name}を停止中…"
+    still_running: "%{name}はまだ実行中です。"
+    stopped: "%{name}を停止しました"
+  reason:
+    system: "PID %{pid}はシステムのプロセスのため、停止されません。"
+    ourselves: "これはToolcrab自体です。Toolcrabのメニューから終了してください。"
+    our_parent: "このプロセスはToolcrabを起動したプロセスのため、ここからは停止しません。"
+    not_yours: "このプロセスはほかのユーザのものです。"
+    protected: "%{name}はmacOSに必要なため、ここから停止することはありません。"
+    ended: "このプロセスは終了しました。"
+    failed: "プロセスを停止できませんでした：%{error}"
+    survived_force: "強制停止後もまだ実行中です。"
+
+timer:
+  action:
+    pause: "一時停止"
+    resume: "再開"
+    add_minute: "1分追加"
+    restart: "再スタート"
+    cancel: "キャンセル"
+    dismiss: "閉じる"
+  section:
+    title: "タイマー"
+    input_placeholder: "カスタム：1h20m、90s、1:30… の後にラベル"
+    empty: "タイマーはありません。プリセットを選ぶか、時間を入力してください。"
+    start: "開始"
+    preset_tooltip:
+      other: "%{count}分のタイマーを開始"
+  hint:
+    empty: "時間を入力してください（例：25、10m、1h20m、1:30）。"
+    too_short: "タイマーは1秒以上にしてください。"
+    too_long: "タイマーは最長24時間です。"
+    missing_number: "数値がありません。25、10m、1:30のように入力してください。"
+    not_a_number: "「%{text}」は整数ではありません。"
+    clock_part_too_big: "「%{text}」：分と秒は59までです。"
+    not_a_clock: "「%{text}」はm:ssまたはh:mm:ssの形式ではありません。"
+    not_a_unit: "「%{unit}」は単位ではありません。h、m、sを使用してください。"
+    unit_order: "「%{text}」：各単位は1回ずつ、時間を分より前に書いてください。"
+    no_unit_at_end: "「%{text}」の末尾に単位がありません。"
+  row:
+    untitled: "タイマー"
+    done: "完了"
+    paused: "一時停止中"
+    done_ago: "完了（%{ago}）"
+  quick:
+    title: "タイマー"
+    start: "%{duration}のタイマーを開始"
+    pause: "「%{title}」を一時停止（残り%{remaining}）"
+    resume: "「%{title}」を再開（残り%{remaining}）"
+    done: "タイマー終了"
+    done_named: "「%{label}」が終了しました"
+    left: "残り%{remaining}"
+    left_named: "「%{label}」、残り%{remaining}"
+    with_others:
+      other: "%{tooltip}。ほかに%{count}個のタイマーが実行中"
+  notice:
+    done: "タイマー終了"
+  widget:
+    none: "タイマーなし"
+    none_tooltip: "「タイマー」タブを開く"
