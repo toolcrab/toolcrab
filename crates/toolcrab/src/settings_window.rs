@@ -3,16 +3,20 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use gpui::prelude::*;
 use gpui::{App, Axis, ObjectFit, Pixels, PromptLevel, SharedString, Window, div, img, px};
 use gpui_component::button::Button;
+use gpui_component::clipboard::Clipboard;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::setting::{
     SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use serde_json::json;
 use toolcrab_core::ThemeMode;
+use toolcrab_core::setting::{self, Place, SettingSpec};
 
 use toolcrab_audio::SortMode;
 use toolcrab_audio::service::NEVER_CONTROLLED;
@@ -58,6 +62,7 @@ fn capped<E: Styled>(element: E, layout: Axis) -> E {
 pub enum SettingsPage {
     General,
     Modules,
+    Agents,
     Clipboard,
     Audio,
     Island,
@@ -70,9 +75,10 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Every page, in sidebar order.
-    pub const ALL: [SettingsPage; 10] = [
+    pub const ALL: [SettingsPage; 11] = [
         SettingsPage::General,
         SettingsPage::Modules,
+        SettingsPage::Agents,
         SettingsPage::Clipboard,
         SettingsPage::Audio,
         SettingsPage::Island,
@@ -94,6 +100,7 @@ impl SettingsPage {
         match self {
             SettingsPage::General => "general",
             SettingsPage::Modules => "modules",
+            SettingsPage::Agents => "agents",
             SettingsPage::Clipboard => "clipboard",
             SettingsPage::Audio => "audio",
             SettingsPage::Island => "island",
@@ -110,6 +117,7 @@ impl SettingsPage {
         match self {
             SettingsPage::General => "General",
             SettingsPage::Modules => "Modules",
+            SettingsPage::Agents => setting::AGENTS_PAGE,
             SettingsPage::Clipboard => "Clipboard",
             SettingsPage::Audio => "Audio",
             SettingsPage::Island => "Island",
@@ -125,6 +133,7 @@ impl SettingsPage {
         match self {
             SettingsPage::General => Lucide::Settings2,
             SettingsPage::Modules => Lucide::LayoutDashboard,
+            SettingsPage::Agents => Lucide::Bot,
             SettingsPage::Clipboard => Lucide::Clipboard,
             SettingsPage::Audio => Lucide::Volume2,
             SettingsPage::Island => Lucide::PanelsTopLeft,
@@ -141,6 +150,7 @@ impl SettingsPage {
         match self {
             SettingsPage::General => general_page(layout),
             SettingsPage::Modules => modules_page(cx),
+            SettingsPage::Agents => agents_page(cx),
             SettingsPage::Clipboard => clipboard_page(layout, cx),
             SettingsPage::Audio => audio_page(),
             SettingsPage::Island => island_page(layout, cx),
@@ -845,18 +855,193 @@ fn timer_page(layout: Axis) -> SettingPage {
     )
 }
 
-/// The `[processes]` settings: whether MCP agents get the stop tool.
+/// The Processes page: the one setting about it, whether agents may stop processes, lives on
+/// the Agents page with the other agent switches; this row leads there.
 fn processes_page() -> SettingPage {
-    let agent_field = SettingField::switch(
-        |cx| crate::processes::processes_settings(cx).agent_stop,
-        crate::processes::set_agent_stop,
-    );
+    let open_field = SettingField::render(|options, _, _| {
+        capped(Button::new("open-agents-page"), options.layout())
+            .label("Open Agents settings")
+            .small()
+            .on_click(|_, _, cx| {
+                // The click comes from the window that is about to change page.
+                cx.defer(|cx| crate::main_window::show_settings(SettingsPage::Agents, cx));
+            })
+    });
     SettingPage::new(SettingsPage::Processes.title()).group(SettingGroup::new().item(
-        SettingItem::new("Let agents stop processes (MCP)", agent_field).description(
-            "An agent could end a process with unsaved work in it. Takes effect when the \
-             agent's MCP server starts again; the CLI may always stop.",
+        SettingItem::new("Agents and processes", open_field).description(
+            "Whether MCP agents may stop processes is set on the Agents page. The CLI may \
+             always stop.",
         ),
     ))
+}
+
+const AGENTS_INTRO: &str = "AI agents (Claude Code, Claude Desktop, other MCP clients) can read \
+    and control Toolcrab through its MCP server. Everything an agent changes shows on the island \
+    and in `toolcrab agents log`.";
+
+/// Rows of the agent log the Agents page shows.
+const RECENT_ROWS: usize = 5;
+
+/// The Agents page: how to connect an MCP client, the switches about agents and the newest
+/// rows of the agent log.
+fn agents_page(cx: &App) -> SettingPage {
+    let cli = cli_path();
+    let command = SharedString::from(claude_code_command(cli));
+    let config = SharedString::from(desktop_config(cli));
+    let switches = agent_switches().into_iter().map(|spec| {
+        let description = match spec.restart {
+            Some(when) => format!("{} Takes effect {when}.", spec.description),
+            None => spec.description.to_string(),
+        };
+        let (read, write) = (spec.clone(), spec.clone());
+        let field = SettingField::switch(
+            move |cx| agent_switch_on(&read, settings::get(cx)),
+            move |on, cx| {
+                settings::update(cx, |settings| {
+                    if let Err(error) = setting::write(settings, &write, &json!(on)) {
+                        eprintln!("toolcrab: {error}");
+                    }
+                })
+            },
+        );
+        SettingItem::new(spec.label, field).description(description)
+    });
+    let recent = crate::agent_log::recent_lines(RECENT_ROWS, cx);
+    let muted = cx.theme().muted_foreground;
+    SettingPage::new(SettingsPage::Agents.title())
+        .description(AGENTS_INTRO)
+        .group(
+            SettingGroup::new()
+                .title("Connect Claude Code")
+                .description("Run this once in a terminal.")
+                .item(SettingItem::render(move |_, _, cx| {
+                    copy_block("copy-claude-code", command.clone(), cx)
+                })),
+        )
+        .group(
+            SettingGroup::new()
+                .title("Connect Claude Desktop and other clients")
+                .description(
+                    "Add this to claude_desktop_config.json (or the client's MCP config), then \
+                     restart the client.",
+                )
+                .item(SettingItem::render(move |_, _, cx| {
+                    copy_block("copy-desktop-config", config.clone(), cx)
+                })),
+        )
+        .group(
+            SettingGroup::new()
+                .title("What agents may do")
+                .description("Agents can never change these switches; the CLI may do everything.")
+                .items(switches),
+        )
+        .group(
+            SettingGroup::new()
+                .title("Recent agent changes")
+                .description("All of them: `toolcrab agents log`.")
+                .item(SettingItem::render(move |_, _, cx| {
+                    let mono = cx.theme().mono_font_family.clone();
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .text_xs()
+                        .font_family(mono)
+                        .when(recent.is_empty(), |this| {
+                            this.text_color(muted).child(crate::agent_log::EMPTY_TEXT)
+                        })
+                        .children(recent.iter().map(|line| div().child(line.clone())))
+                })),
+        )
+}
+
+/// Read-only monospace `text` that wraps inside the page, and a copy button.
+fn copy_block(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap_2()
+        .p_2()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.muted)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .font_family(theme.mono_font_family.clone())
+                .child(text.clone()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .child(Clipboard::new(id).value(text).tooltip("Copy")),
+        )
+}
+
+/// The settings registry's switches on the Agents page, `[agents]` first.
+fn agent_switches() -> Vec<SettingSpec> {
+    let mut specs: Vec<SettingSpec> = crate::settings_commands::all(&[], false)
+        .into_iter()
+        .filter(
+            |spec| matches!(spec.place, Place::Settings { page } if page == setting::AGENTS_PAGE),
+        )
+        .collect();
+    specs.sort_by_key(|spec| spec.section != setting::AGENTS);
+    specs
+}
+
+/// Whether the agent switch `spec` is on as the agent guard reads it: a broken `[agents]` or
+/// `[processes]` section turns all its switches off there, so the switch shows off too.
+fn agent_switch_on(spec: &SettingSpec, settings: &toolcrab_core::Settings) -> bool {
+    match (spec.section, spec.key) {
+        (setting::AGENTS, setting::PRIVACY_WRITE) => setting::privacy_write(settings),
+        (setting::AGENTS, setting::REVEAL_PASSWORDS) => setting::reveal_passwords(settings),
+        ("processes", "agent_stop") => toolcrab_processes::agent_stop(settings),
+        _ => setting::read(settings, spec) == json!(true),
+    }
+}
+
+/// The running `toolcrab` binary, which is also the CLI and the MCP server (in a bundle
+/// `Toolcrab.app/Contents/MacOS/toolcrab`); `toolcrab` (found through `PATH`) when unknown.
+fn cli_path() -> &'static str {
+    static PATH: OnceLock<String> = OnceLock::new();
+    PATH.get_or_init(|| {
+        std::env::current_exe()
+            .map(|path| path.canonicalize().unwrap_or(path))
+            .map_or_else(
+                |_| "toolcrab".into(),
+                |path| path.to_string_lossy().into_owned(),
+            )
+    })
+}
+
+/// `text` as one POSIX shell word: as it is when it holds only characters no shell treats
+/// specially, else in single quotes.
+fn shell_quoted(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+,:@%=".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.to_string();
+    }
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The command that adds Toolcrab's MCP server to Claude Code for every project.
+fn claude_code_command(cli: &str) -> String {
+    format!(
+        "claude mcp add --scope user toolcrab -- {} mcp",
+        shell_quoted(cli)
+    )
+}
+
+/// The `mcpServers` entry for `claude_desktop_config.json` and clients that read the same shape.
+fn desktop_config(cli: &str) -> String {
+    let config = json!({ "mcpServers": { "toolcrab": { "command": cli, "args": ["mcp"] } } });
+    serde_json::to_string_pretty(&config).unwrap_or_default()
 }
 
 /// The `[homebrew]` settings: how often to check in the background, and whether updates show
@@ -1065,6 +1250,7 @@ mod tests {
         }
         assert_eq!(page_for_feature(SettingsPage::General.id()), None);
         assert_eq!(page_for_feature(SettingsPage::Modules.id()), None);
+        assert_eq!(page_for_feature(SettingsPage::Agents.id()), None);
     }
 
     #[test]
@@ -1107,11 +1293,12 @@ mod tests {
     #[test]
     fn every_page_has_its_own_sidebar_position_in_order() {
         let positions = SettingsPage::ALL.map(SettingsPage::index);
-        assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         assert_eq!(SettingsPage::General.index(), 0, "the first page");
         assert_eq!(SettingsPage::Modules.index(), 1);
-        assert_eq!(SettingsPage::Processes.index(), 8);
-        assert_eq!(SettingsPage::Homebrew.index(), 9, "the last page");
+        assert_eq!(SettingsPage::Agents.index(), 2, "with the app-wide pages");
+        assert_eq!(SettingsPage::Processes.index(), 9);
+        assert_eq!(SettingsPage::Homebrew.index(), 10, "the last page");
     }
 
     #[test]
@@ -1136,7 +1323,11 @@ mod tests {
             .collect();
         assert_eq!(
             unreached,
-            [SettingsPage::General, SettingsPage::Modules],
+            [
+                SettingsPage::General,
+                SettingsPage::Modules,
+                SettingsPage::Agents
+            ],
             "only the app-wide pages belong to no feature"
         );
     }
@@ -1160,8 +1351,209 @@ mod tests {
             "clipboard ",
             "Homebrew",
             "brew",
+            "agents",
         ] {
             assert_eq!(page_for_feature(id), None, "{id:?}");
+        }
+    }
+
+    const BUNDLE: &str = "/Applications/Toolcrab.app/Contents/MacOS/toolcrab";
+
+    #[test]
+    fn a_plain_path_stays_bare_and_anything_else_is_single_quoted() {
+        assert_eq!(shell_quoted(BUNDLE), BUNDLE);
+        assert_eq!(shell_quoted("toolcrab"), "toolcrab");
+        assert_eq!(
+            shell_quoted("/opt/tc-1.2/bin/tool_crab+x"),
+            "/opt/tc-1.2/bin/tool_crab+x"
+        );
+        assert_eq!(
+            shell_quoted("/Volumes/My Disk/Toolcrab.app/Contents/MacOS/toolcrab"),
+            "'/Volumes/My Disk/Toolcrab.app/Contents/MacOS/toolcrab'"
+        );
+        assert_eq!(
+            shell_quoted("/Apps/Bob's/toolcrab"),
+            r"'/Apps/Bob'\''s/toolcrab'"
+        );
+        assert_eq!(shell_quoted("'"), r"''\'''");
+        assert_eq!(shell_quoted(""), "''", "an empty word still counts");
+        for special in [
+            "/a\"b", "/a$HOME", "/a`id`", "/a\\b", "/a;b", "/a*b", "/a~", "/é",
+        ] {
+            let quoted = shell_quoted(special);
+            assert!(
+                quoted.starts_with('\'') && quoted.ends_with('\''),
+                "{special}: {quoted}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_quoted_path_reaches_the_program_unchanged_through_a_shell() {
+        let paths = [
+            BUNDLE,
+            "/Volumes/My Disk/Toolcrab.app/Contents/MacOS/toolcrab",
+            "/Apps/Bob's \"tools\"/toolcrab",
+            "/a $HOME `id` \\ ; * ~ ''/toolcrab",
+            "",
+        ];
+        for path in paths {
+            let output = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("printf %s {}", shell_quoted(path)))
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), path, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn the_claude_code_command_names_the_binary_and_its_mcp_argument() {
+        assert_eq!(
+            claude_code_command(BUNDLE),
+            "claude mcp add --scope user toolcrab -- \
+             /Applications/Toolcrab.app/Contents/MacOS/toolcrab mcp"
+        );
+        assert_eq!(
+            claude_code_command("/Volumes/My Disk/toolcrab"),
+            "claude mcp add --scope user toolcrab -- '/Volumes/My Disk/toolcrab' mcp"
+        );
+        assert_eq!(
+            claude_code_command("toolcrab"),
+            "claude mcp add --scope user toolcrab -- toolcrab mcp",
+            "the fallback"
+        );
+    }
+
+    #[test]
+    fn the_desktop_config_is_pretty_json_that_gives_the_path_back() {
+        assert_eq!(
+            desktop_config(BUNDLE),
+            r#"{
+  "mcpServers": {
+    "toolcrab": {
+      "command": "/Applications/Toolcrab.app/Contents/MacOS/toolcrab",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}"#
+        );
+        assert!(
+            desktop_config(r#"/Apps/a"b\c"#).contains(r#""/Apps/a\"b\\c""#),
+            "a quote and a backslash are escaped"
+        );
+        for path in [
+            BUNDLE,
+            "/Volumes/My Disk/toolcrab",
+            "/Apps/Bob's \"tools\"/tool\\crab",
+            "/tab\there/é/toolcrab",
+            "",
+        ] {
+            let parsed: serde_json::Value = serde_json::from_str(&desktop_config(path)).unwrap();
+            assert_eq!(
+                parsed,
+                json!({ "mcpServers": { "toolcrab": { "command": path, "args": ["mcp"] } } }),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_agents_page_shows_the_three_agent_switches_agents_section_first() {
+        let switches = agent_switches();
+        let names: Vec<String> = switches.iter().map(SettingSpec::name).collect();
+        assert_eq!(
+            names,
+            [
+                "agents.privacy_write",
+                "agents.reveal_passwords",
+                "processes.agent_stop"
+            ]
+        );
+        for spec in &switches {
+            assert!(matches!(spec.kind, setting::Kind::Bool), "{}", spec.name());
+            assert_eq!(
+                spec.default,
+                json!(false),
+                "{}: off by default",
+                spec.name()
+            );
+            assert_eq!(
+                spec.place_text(),
+                format!(
+                    "Settings → {} → {}",
+                    SettingsPage::Agents.title(),
+                    spec.label
+                ),
+                "the refusal texts name this page"
+            );
+        }
+    }
+
+    fn parsed(config: &str) -> toolcrab_core::Settings {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!("agents-page-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let dir = toolcrab_core::testing::TempDir::new(&name);
+        let path = dir.join("config.toml");
+        std::fs::write(&path, config).unwrap();
+        toolcrab_core::Settings::load(&path).unwrap()
+    }
+
+    #[test]
+    fn an_agent_switch_shows_what_the_agent_guard_reads() {
+        let switches = agent_switches();
+        let on = |config: &str| -> Vec<bool> {
+            let settings = parsed(config);
+            switches
+                .iter()
+                .map(|spec| agent_switch_on(spec, &settings))
+                .collect()
+        };
+        assert_eq!(on(""), [false, false, false], "the defaults");
+        assert_eq!(on("[agents]\nprivacy_write = true\n"), [true, false, false]);
+        assert_eq!(
+            on("[agents]\nreveal_passwords = true\n"),
+            [false, true, false]
+        );
+        assert_eq!(on("[processes]\nagent_stop = true\n"), [false, false, true]);
+        assert_eq!(
+            on("[agents]\nprivacy_write = true\nreveal_passwords = true\n\
+                [processes]\nagent_stop = true\n"),
+            [true, true, true]
+        );
+        assert_eq!(
+            on("[agents]\nprivacy_write = \"yes\"\nreveal_passwords = true\n"),
+            [false, false, false],
+            "a broken key turns its section's switches off for the guard, so here too"
+        );
+        assert_eq!(on("[processes]\nagent_stop = 1\n"), [false, false, false]);
+        assert_eq!(
+            on("[agents]\nprivacy_write = false\n"),
+            [false, false, false]
+        );
+    }
+
+    #[test]
+    fn a_switch_written_like_the_page_does_is_read_back_by_the_guard() {
+        for spec in agent_switches() {
+            let mut settings = parsed("[processes]\nview = \"ports\"\n");
+            setting::write(&mut settings, &spec, &json!(true)).unwrap();
+            assert!(agent_switch_on(&spec, &settings), "{}", spec.name());
+            let others_on = agent_switches()
+                .iter()
+                .filter(|other| other.name() != spec.name())
+                .any(|other| agent_switch_on(other, &settings));
+            assert!(!others_on, "{} turns on nothing else", spec.name());
+            setting::write(&mut settings, &spec, &json!(false)).unwrap();
+            assert!(!agent_switch_on(&spec, &settings), "{}", spec.name());
+            assert_eq!(
+                settings.other["processes"]["view"].as_str(),
+                Some("ports"),
+                "other keys stay"
+            );
         }
     }
 

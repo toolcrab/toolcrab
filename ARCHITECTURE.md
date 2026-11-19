@@ -156,8 +156,8 @@ the struct default; every enum word round-trips through the module's parser.
 and signal, privacy mode, hiding from capture, the app rules, the clipboard feature switch)
 only while `[agents] privacy_write` is on; `AgentSwitch` ones (`[agents]`,
 `[processes] agent_stop`) never. Reading is always allowed. The three agent switches name
-the Settings page "Agents" as their place; that page does not exist yet and must be built
-before a release.
+the Settings page "Agents" as their place; that page lists every registry setting placed on
+it and reads each switch the way the guard does (a broken section reads as off there too).
 
 **Enabling and disabling.** At start the binary calls `registry.sync` with
 `island::feature_enabled`, which is `[features]` plus one special case: the island defaults to
@@ -320,7 +320,11 @@ flowchart LR
   version, chip, model identifier, memory, read once when Home is made; the uptime is worked
   out from the boot time at each draw), the attention items as buttons, a divider and the Home
   widget panel. Settings mode shows the settings pages from
-  `settings_window.rs` (General, Modules, then one page per feature). A row pinned at the
+  `settings_window.rs` (General, Modules, Agents, then one page per feature). Agents shows
+  how to connect an MCP client, built from the running binary's own path
+  (`std::env::current_exe`, the bundle's `Contents/MacOS/toolcrab`): the `claude mcp add`
+  command (shell-quoted) and the `claude_desktop_config.json` entry (serde_json), each with
+  gpui-component's copy button; then the agent switches and the newest agent log rows. A row pinned at the
   bottom of the sidebar switches the mode. Toolcrab is a regular Dock app: launching it,
   clicking its Dock icon or opening it again from Finder (`toolcrab_platform::on_reopen`, an
   Apple event handler, since the island is always on screen) opens the window in Tools mode;

@@ -447,10 +447,8 @@ mod tests {
         assert_eq!(check(WINDOW_OPEN, json!({})), Ok(()));
         assert_eq!(check(WINDOW_OPEN, json!({ "tool": "home" })), Ok(()));
         assert_eq!(check(WINDOW_OPEN, json!({ "page": "modules" })), Ok(()));
-        assert!(
-            check(WINDOW_OPEN, json!({ "page": "agents" })).is_err(),
-            "no such page yet"
-        );
+        assert_eq!(check(WINDOW_OPEN, json!({ "page": "agents" })), Ok(()));
+        assert!(check(WINDOW_OPEN, json!({ "page": "Agents" })).is_err());
         assert!(check(WINDOW_OPEN, json!({ "tool": "settings" })).is_err());
         assert!(
             check(WIDGETS_LIST, json!({})).is_err(),

@@ -550,10 +550,8 @@ mod tests {
     const NOT_IN_CONFIG: [&str; 1] = ["audio.volumes"];
 
     /// Settings without a control in the Settings window (changed where they are used, or
-    /// only in config.toml). The three agent switches name the coming Agents page, which
-    /// must exist before a release (`processes.agent_stop` still has its old control on the
-    /// Processes page until then).
-    const NO_SETTINGS_CONTROL: [&str; 13] = [
+    /// only in config.toml).
+    const NO_SETTINGS_CONTROL: [&str; 10] = [
         "general.tab_order",
         "popover.section",
         "island.widgets",
@@ -564,9 +562,6 @@ mod tests {
         "monitor.wide",
         "processes.view",
         "processes.sort",
-        "agents.privacy_write",
-        "agents.reveal_passwords",
-        "processes.agent_stop",
     ];
 
     /// Every key a settings struct of a section reads.
@@ -950,29 +945,25 @@ mod tests {
     }
 
     #[test]
-    fn every_settings_page_in_the_registry_exists_except_the_coming_agents_page() {
+    fn every_settings_page_in_the_registry_exists_and_the_agents_page_holds_the_agent_switches() {
         let pages = window_pages();
         let mut agents_page = BTreeSet::new();
         for spec in registry() {
             let Place::Settings { page } = spec.place else {
                 continue;
             };
+            assert!(pages.contains(&page), "{}: no page `{page}`", spec.name());
             if page == setting::AGENTS_PAGE {
                 agents_page.insert(spec.name());
-                continue;
             }
-            assert!(pages.contains(&page), "{}: no page `{page}`", spec.name());
         }
-        assert!(
-            !pages.contains(&setting::AGENTS_PAGE),
-            "the Agents page exists now: drop its keys from NO_SETTINGS_CONTROL"
-        );
-        let switches = [
-            "agents.privacy_write",
-            "agents.reveal_passwords",
-            "processes.agent_stop",
-        ];
-        assert_eq!(agents_page, switches.map(String::from).into());
+        let switches: BTreeSet<String> = registry()
+            .into_iter()
+            .filter(|spec| spec.protection == Protection::AgentSwitch)
+            .map(|spec| spec.name())
+            .collect();
+        assert_eq!(agents_page, switches, "every agent switch, and only those");
+        assert_eq!(agents_page.len(), 3);
     }
 
     #[test]

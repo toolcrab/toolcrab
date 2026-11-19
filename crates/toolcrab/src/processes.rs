@@ -45,8 +45,3 @@ pub fn save_choice(view: View, sort: Sort, cx: &mut App) {
         settings.set_key(ID, "sort", sort.name());
     });
 }
-
-/// Saves `[processes] agent_stop`.
-pub fn set_agent_stop(on: bool, cx: &mut App) {
-    settings::update(cx, |settings| settings.set_key(ID, "agent_stop", on));
-}

@@ -243,7 +243,10 @@ Add `--json` for the raw result. Exit codes: 0 ok, 1 command error, 2 usage erro
 is not running.
 
 `toolcrab mcp` is an MCP server over stdin / stdout. Point a desktop agent at the `toolcrab`
-binary with the single argument `mcp`. Tool names are the command names with `_` for `.`, for
+binary with the single argument `mcp`. Settings → Agents shows both ways with the path of the
+running binary, each with a Copy button: the command for Claude Code
+(`claude mcp add --scope user toolcrab -- /Applications/Toolcrab.app/Contents/MacOS/toolcrab mcp`)
+and the `mcpServers` entry for `claude_desktop_config.json` and other clients. Tool names are the command names with `_` for `.`, for
 example `clipboard_list` or `timer_start`. Each call goes through the same socket as the CLI.
 
 - **Discovery.** `initialize` returns short `instructions` for the agent: what Toolcrab is,
@@ -262,8 +265,8 @@ example `clipboard_list` or `timer_start`. Each call goes through the same socke
   `clipboard_get` and `reveal`, or put one on the clipboard with `clipboard_copy`, where any
   app can read it (both allowed with `[agents] reveal_passwords = true`; without it the entry
   stays masked in every answer); stop a process (`[processes] agent_stop = true`
-  offers the tool, and the app checks the switch again on each call). Agents can never change
-  these switches; the CLI may do everything.
+  offers the tool, and the app checks the switch again on each call). The three switches are on
+  Settings → Agents. Agents can never change them; the CLI may do everything.
 - **What the user sees.** Each agent call that changes something, and each call the guard
   refuses, shows a short notice on the closed island ("Agent changed", "Agent blocked"; calls
   less than 2 s apart share one notice, "Agent 3 changes") and goes into a log of the last 50

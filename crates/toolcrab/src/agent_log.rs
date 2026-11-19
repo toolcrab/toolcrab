@@ -293,21 +293,35 @@ fn listing(rows: &[Row], now: u64) -> Value {
         })
         .collect();
     let text = if rows.is_empty() {
-        "No agent changes since Toolcrab started.".to_string()
+        EMPTY_TEXT.to_string()
     } else {
-        rows.iter()
-            .map(|row| {
-                format!(
-                    "{:<11} {:<8} {}",
-                    ago(now.saturating_sub(row.at)),
-                    row.outcome.word(),
-                    row.summary
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        lines(rows, rows.len(), now).join("\n")
     };
     json!({ "entries": entries, "text": text })
+}
+
+/// What `agents.log` says while no row is kept.
+pub const EMPTY_TEXT: &str = "No agent changes since Toolcrab started.";
+
+/// The newest `limit` rows as `agents.log` text lines (age, outcome, summary), newest first.
+pub fn recent_lines(limit: usize, cx: &App) -> Vec<String> {
+    cx.try_global::<AgentLog>()
+        .map_or_else(Vec::new, |log| lines(&log.rows, limit, unix_now()))
+}
+
+/// The first `limit` of `rows` (newest first) as text lines at `now`.
+fn lines<'a>(rows: impl IntoIterator<Item = &'a Row>, limit: usize, now: u64) -> Vec<String> {
+    rows.into_iter()
+        .take(limit)
+        .map(|row| {
+            format!(
+                "{:<11} {:<8} {}",
+                ago(now.saturating_sub(row.at)),
+                row.outcome.word(),
+                row.summary
+            )
+        })
+        .collect()
 }
 
 /// `seconds` as "now", "12 s ago", "5 min ago", "3 h ago" or "2 d ago".
@@ -712,7 +726,7 @@ mod tests {
         };
         let empty = listing(&[], 100);
         assert_eq!(empty["entries"], json!([]));
-        assert_eq!(empty["text"], "No agent changes since Toolcrab started.");
+        assert_eq!(empty["text"], EMPTY_TEXT);
         let shown = listing(&[row(100, Outcome::Ok), row(40, Outcome::Refused)], 100);
         assert_eq!(
             shown["entries"][1],
@@ -737,6 +751,36 @@ mod tests {
             Some("now"),
             "a row from a clock that went back"
         );
+    }
+
+    #[test]
+    fn recent_lines_keep_the_newest_rows_up_to_the_limit() {
+        let rows: Vec<Row> = (0..7)
+            .map(|n| Row {
+                at: 100 - n,
+                command: "timer.start".into(),
+                summary: format!("timer.start #{n}"),
+                outcome: Outcome::Ok,
+            })
+            .collect();
+        let summaries = |limit| -> Vec<String> {
+            lines(&rows, limit, 100)
+                .iter()
+                .map(|line| line.rsplit("  ").next().unwrap().trim().to_string())
+                .collect()
+        };
+        assert!(lines(&rows, 0, 100).is_empty(), "a limit of 0");
+        assert_eq!(summaries(1), ["timer.start #0"], "the newest only");
+        assert_eq!(
+            summaries(5),
+            (0..5)
+                .map(|n| format!("timer.start #{n}"))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(summaries(7).len(), 7, "exactly all");
+        assert_eq!(summaries(50).len(), 7, "a limit past the rows");
+        assert!(lines(&[], 5, 100).is_empty(), "no rows");
+        assert!(lines(&rows, 1, 100)[0].starts_with("now "));
     }
 
     #[test]
