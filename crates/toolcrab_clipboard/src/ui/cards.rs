@@ -24,17 +24,18 @@ use super::cards_logic::{
     CardContent, FilePreview, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer, THUMBNAIL_CAP,
     THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, card_content, card_picture_box,
     card_picture_size, card_under, click_hint, edge_fades, file_preview, island_height,
-    open_target, open_tooltip, pinned_first, pixel_size, png_size, preview_size, scroll_to_show,
-    target_missing, thumbnail_file,
+    open_target, open_tooltip, pinned_first, pixel_size, placeholder_bars, png_size, preview_size,
+    scroll_to_show, target_missing, thumbnail_file,
 };
 use super::paste::{plain_tooltip, shows_plain_button};
 use super::row::relative_time;
+use super::secret_logic::{ContentLook, content_look};
 use super::selection::{self, Selection};
 use super::{
     Choice, ClipboardModel, CopyNth, CopySelected, CopySelectedPlain, DeleteSelected, Dismiss,
     Dispatch, SelectNext, SelectPrevious, TogglePinSelected, app_badge, banner_bar, choose,
-    command, entry_look, ids, likely_buttons, likely_label, pin_tooltip, reveal_button,
-    rule_button, unix_now,
+    command, entry_look, ids, likely_buttons, likely_label, pin_tooltip, placeholder_bar,
+    privacy_button, reveal_button, rule_button, unix_now,
 };
 use crate::service::formatting::{Span, Style, spans_from_html};
 use crate::service::{AppRule, Entry, EntryKind, matches_shown};
@@ -457,7 +458,14 @@ impl ClipboardCards {
         let bounds = self.scroll.bounds();
         let x = (event.position.x - bounds.origin.x).as_f32();
         let y = (event.position.y - bounds.origin.y).as_f32();
+        let offset = -self.scroll.offset().x.as_f32();
+        let count = self.visible(cx).len();
+        let before = card_under(self.pointer, offset, count);
         self.pointer = Some((x, y));
+        // Privacy mode shows the card under the pointer, whatever its kind.
+        if card_under(self.pointer, offset, count) != before {
+            cx.notify();
+        }
         let card = self.card_under_pointer(cx);
         self.card_under = card.clone();
         self.hover_card(card, cx);
@@ -509,6 +517,11 @@ impl Render for ClipboardCards {
         // A scroll or a change of the cards moves another card under a still pointer.
         self.follow_still_pointer(cx);
         let selected = self.selection.sync(&ids(&visible));
+        let hovered = card_under(
+            self.pointer,
+            -self.scroll.offset().x.as_f32(),
+            visible.len(),
+        );
         let now = unix_now();
         let model = self.model.read(cx);
         let history_is_empty = model.entries.is_empty();
@@ -525,6 +538,7 @@ impl Render for ClipboardCards {
             .gap(px(tokens::GAP))
             .items_center()
             .child(div().flex_1().child(Input::new(&self.search).small()))
+            .child(privacy_button(&self.model, "clipboard-cards-privacy", cx))
             .child(super::clear_button(
                 self.dispatch.clone(),
                 super::can_clear(&self.model.read(cx).entries),
@@ -582,6 +596,7 @@ impl Render for ClipboardCards {
                             path,
                             index,
                             selected == Some(index),
+                            hovered == Some(index),
                             paste,
                             now,
                             cx,
@@ -618,6 +633,7 @@ impl Render for ClipboardCards {
                             this.pointer = None;
                             this.card_under = None;
                             this.hover_card(None, cx);
+                            cx.notify();
                         }
                     }))
                     .child(
@@ -677,6 +693,25 @@ fn picture(source: ImageSource, size: Option<(f32, f32)>, background: gpui::Hsla
         .justify_center()
         .bg(background)
         .child(image)
+}
+
+/// A flat tile in place of a picture, laid out like `picture`: `size` when known, else the
+/// whole area.
+fn tile(size: Option<(f32, f32)>, background: gpui::Hsla, color: gpui::Hsla) -> gpui::Div {
+    let block = div().rounded(px(4.0)).bg(color);
+    let block = match size {
+        Some((width, height)) => block.w(px(width)).h(px(height)),
+        None => block.size_full(),
+    };
+    div()
+        .size_full()
+        .p(px(PREVIEW_INSET))
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(background)
+        .child(block)
 }
 
 /// A file preview of this opening.
@@ -751,6 +786,43 @@ impl ClipboardCards {
         }
     }
 
+    /// Privacy mode's stand-in for a card's preview: a flat tile where a picture would be, at
+    /// its size, else muted bars for the lines.
+    fn render_hidden(&self, entry: &Entry, cx: &Context<Self>) -> gpui::AnyElement {
+        let theme = cx.theme();
+        let tile = |size| tile(size, theme.muted, theme.muted_foreground.opacity(0.2));
+        match card_content(entry, false) {
+            CardContent::Image { size } => tile(card_picture_size(size)).into_any_element(),
+            CardContent::Files { .. } if self.file_ready(entry).is_some() => {
+                let size = match self.thumbnail_of(entry) {
+                    Some(Thumbnail::Ready(_, size)) => card_picture_size(Some(*size)),
+                    _ => None,
+                };
+                tile(size).into_any_element()
+            }
+            _ => {
+                let color = theme.muted_foreground.opacity(0.35);
+                let line = px(tokens::CARD_TEXT * 1.25);
+                div()
+                    .size_full()
+                    .p_2()
+                    .overflow_hidden()
+                    .children(
+                        placeholder_bars(&entry.kind, tokens::CARD_TEXT_LINES)
+                            .into_iter()
+                            .map(|width| {
+                                div()
+                                    .h(line)
+                                    .flex()
+                                    .items_center()
+                                    .child(placeholder_bar(width, color))
+                            }),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_card(
         &self,
@@ -758,13 +830,16 @@ impl ClipboardCards {
         image_path: Option<PathBuf>,
         index: usize,
         selected: bool,
+        hovered: bool,
         paste: bool,
         now: u64,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let masked = self.masked(entry);
         let likely = entry.is_likely_secret();
+        let privacy = self.model.read(cx).privacy();
+        let look = content_look(privacy, hovered, likely, !self.masked(entry));
+        let masked = look == ContentLook::Masked;
         let content = card_content(entry, !masked);
         let ring = theme.ring;
         let warning = theme.warning;
@@ -785,6 +860,7 @@ impl ClipboardCards {
         let open = open_target(entry, image_path.clone());
 
         let preview = match content {
+            _ if look == ContentLook::Hidden => self.render_hidden(entry, cx),
             CardContent::Files { .. }
                 if self.file_ready(entry).is_some() || self.file_missing(entry) =>
             {

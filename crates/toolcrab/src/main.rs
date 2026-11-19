@@ -271,8 +271,10 @@ fn start_features(cx: &mut App) {
     watch_app_rules(&clipboard, cx);
     // Created before the first sync so the models also hear about the initial load.
     let model = ClipboardModel::new(clipboard, cx);
-    model.update(cx, |model, _| {
-        model.set_paste_on_select(clipboard_config.paste_on_select)
+    model.update(cx, |model, cx| {
+        model.set_paste_on_select(clipboard_config.paste_on_select);
+        model.set_privacy(clipboard_config.privacy, cx);
+        model.set_on_privacy_change(std::rc::Rc::new(save_privacy));
     });
     cx.set_global(ClipboardUi(model));
     let model = AudioModel::new(audio, cx);
@@ -427,6 +429,19 @@ fn set_paste_on_select(on: bool, cx: &mut App) {
     });
     let model = cx.global::<ClipboardUi>().0.clone();
     model.update(cx, |model, _| model.set_paste_on_select(on));
+}
+
+/// Saves `[clipboard] privacy` and applies it to every history view.
+fn set_privacy(on: bool, cx: &mut App) {
+    let model = cx.global::<ClipboardUi>().0.clone();
+    model.update(cx, |model, cx| model.set_privacy(on, cx));
+    save_privacy(on, cx);
+}
+
+/// Saves `[clipboard] privacy` after the model has it; redraws the settings page's switch.
+fn save_privacy(on: bool, cx: &mut App) {
+    settings::update(cx, |settings| settings.set_key("clipboard", "privacy", on));
+    cx.refresh_windows();
 }
 
 /// Saves `[clipboard] passwords` and applies it to the next copy.

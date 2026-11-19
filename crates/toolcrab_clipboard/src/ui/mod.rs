@@ -26,23 +26,29 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, h_flex, v_flex,
+};
 use serde_json::json;
 use toolcrab_core::Command;
 
-use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, icon_button, tokens};
+use toolcrab_ui::{
+    CloseSection, Lucide, Presentation, QuickItem, QuickShape, Section, icon_button, tokens,
+};
 
 use crate::ClipboardHandle;
 use crate::service::{AppRule, Entry, PASSWORD_UNDO_WINDOW, PasswordMode, matches_shown};
 use apps_logic::{Banner, UNDO_BAR_HEIGHT, UNDO_WINDOW, action_label, app_name, kind_label};
+use cards_logic::placeholder_bars;
 use cards_logic::{OpenTarget, open_target, open_tooltip, target_missing};
 use paste::{
     PASTE_DELAY, effective_paste, plain_tooltip, row_tooltip, should_paste, shows_plain_button,
 };
 use row::{Row, RowContent};
 use secret_logic::{
-    DELETE_LIKELY_TOOLTIP, EntryActions, HIDE_TOOLTIP, HeldBar, KEEP_TOOLTIP, LIKELY_LABEL,
-    REVEAL_TOOLTIP, deletes_in, entry_actions, held_bar, passwords_rule_label,
+    ContentLook, DELETE_LIKELY_TOOLTIP, EntryActions, HIDE_TOOLTIP, HeldBar, KEEP_TOOLTIP,
+    LIKELY_LABEL, PRIVACY_OFF_TOOLTIP, PRIVACY_ON_TOOLTIP, REVEAL_TOOLTIP, content_look,
+    deletes_in, entry_actions, held_bar, hover_change, passwords_rule_label,
 };
 use selection::Selection;
 
@@ -165,7 +171,14 @@ pub struct ClipboardModel {
     banner: Option<Banner>,
     /// Ends the undo window; dropping it cancels the timer.
     banner_timer: Option<Task<()>>,
+    /// `[clipboard] privacy`, kept here by the app; every history view reads it.
+    privacy: bool,
+    /// Saves privacy mode after the history's own toggle changed it.
+    on_privacy_change: Option<OnPrivacyChange>,
 }
+
+/// Saves privacy mode (`true`: on); runs on the main thread after the model changed.
+pub type OnPrivacyChange = Rc<dyn Fn(bool, &mut App)>;
 
 impl ClipboardModel {
     /// Creates the model and starts listening for history changes. Create it once per app.
@@ -183,6 +196,8 @@ impl ClipboardModel {
                 looks: HashMap::new(),
                 banner: None,
                 banner_timer: None,
+                privacy: false,
+                on_privacy_change: None,
             };
             model.load_looks(cx);
             model
@@ -232,6 +247,22 @@ impl ClipboardModel {
 
     pub fn handle(&self) -> &ClipboardHandle {
         &self.handle
+    }
+
+    /// Whether privacy mode hides the entries' content.
+    pub fn privacy(&self) -> bool {
+        self.privacy
+    }
+
+    /// Applies privacy mode (the setting) to every view; does not save it.
+    pub fn set_privacy(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.privacy = on;
+        cx.notify();
+    }
+
+    /// Called with the new value when the history's toggle changes privacy mode.
+    pub fn set_on_privacy_change(&mut self, save: OnPrivacyChange) {
+        self.on_privacy_change = Some(save);
     }
 
     /// How `app` is shown: its name and icon once fetched, else the end of its bundle id.
@@ -603,6 +634,99 @@ fn clear_button(dispatch: Dispatch, enabled: bool) -> Button {
         })
 }
 
+/// The "Privacy mode" toggle in the header of every history view: flips the mode in the
+/// model (so every view follows at once) and hands the new value to `OnPrivacyChange`.
+fn privacy_button(model: &Entity<ClipboardModel>, id: &'static str, cx: &App) -> Button {
+    let on = model.read(cx).privacy();
+    let (icon, tooltip) = if on {
+        (IconName::EyeOff, PRIVACY_ON_TOOLTIP)
+    } else {
+        (IconName::Eye, PRIVACY_OFF_TOOLTIP)
+    };
+    let model = model.clone();
+    icon_button(id, icon, tooltip)
+        .selected(on)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            toggle_privacy(&model, cx);
+        })
+}
+
+/// Flips privacy mode in the model and hands the new value to `OnPrivacyChange`.
+fn toggle_privacy(model: &Entity<ClipboardModel>, cx: &mut App) {
+    let (on, save) = model.update(cx, |model, cx| {
+        let on = !model.privacy;
+        model.set_privacy(on, cx);
+        (on, model.on_privacy_change.clone())
+    });
+    if let Some(save) = save {
+        save(on, cx);
+    }
+}
+
+/// The id of the privacy mode quick item in `[popover] quick` and `[island] quick`.
+pub const PRIVACY_QUICK_ID: &str = "clipboard.privacy";
+
+/// The privacy mode quick item's tooltip for a state.
+pub fn privacy_quick_tooltip(on: bool) -> &'static str {
+    if on {
+        "Privacy mode: on"
+    } else {
+        "Privacy mode: off"
+    }
+}
+
+/// The privacy mode quick item: the same toggle as the history header's, in the quick strip.
+pub fn privacy_quick_item(model: Entity<ClipboardModel>, cx: &mut App) -> QuickItem {
+    let view = cx.new(|cx| PrivacyQuickButton::new(model, cx));
+    QuickItem {
+        id: PRIVACY_QUICK_ID,
+        title: "Privacy mode",
+        view: view.into(),
+        shape: QuickShape::TOGGLE,
+    }
+}
+
+struct PrivacyQuickButton {
+    model: Entity<ClipboardModel>,
+    _subscription: Subscription,
+}
+
+impl PrivacyQuickButton {
+    fn new(model: Entity<ClipboardModel>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&model, |_, _, cx| cx.notify());
+        Self {
+            model,
+            _subscription: subscription,
+        }
+    }
+}
+
+impl Render for PrivacyQuickButton {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = self.model.read(cx).privacy();
+        let icon = if on { IconName::EyeOff } else { IconName::Eye };
+        let model = self.model.clone();
+        toolcrab_ui::quick_toggle(
+            "quick-clipboard-privacy",
+            icon,
+            on,
+            false,
+            privacy_quick_tooltip(on),
+        )
+        .on_click(move |_, _, cx| toggle_privacy(&model, cx))
+    }
+}
+
+/// One muted bar standing for a hidden line, `width` a fraction of the line.
+fn placeholder_bar(width: f32, color: gpui::Hsla) -> gpui::Div {
+    div()
+        .h(px(6.0))
+        .w(gpui::relative(width))
+        .rounded_full()
+        .bg(color)
+}
+
 /// Tooltip of a row's pin button.
 pub fn pin_tooltip(pinned: bool) -> &'static str {
     if pinned { "Unpin (⌘P)" } else { "Pin (⌘P)" }
@@ -666,6 +790,8 @@ pub struct ClipboardSection {
     scroll: ScrollHandle,
     /// Likely passwords whose text this window shows (in memory, until it closes).
     revealed: BTreeSet<String>,
+    /// The row under the pointer, which privacy mode shows.
+    hovered: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -701,6 +827,7 @@ impl ClipboardSection {
             selection: Selection::default(),
             scroll: ScrollHandle::new(),
             revealed: BTreeSet::new(),
+            hovered: None,
             _subscriptions: subscriptions,
         }
     }
@@ -895,6 +1022,12 @@ impl Render for ClipboardSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = self.visible(cx);
         let selected = self.selection.sync(&ids(&visible));
+        // A row that went away sends no leave; it must not come back shown.
+        if let Some(hovered) = &self.hovered
+            && !visible.iter().any(|entry| &entry.id == hovered)
+        {
+            self.hovered = None;
+        }
         let model = self.model.read(cx);
         let history_is_empty = model.entries.is_empty();
         let all_pinned = !can_clear(&model.entries);
@@ -918,6 +1051,7 @@ impl Render for ClipboardSection {
             .gap(px(tokens::GAP))
             .items_center()
             .child(div().flex_1().child(Input::new(&self.search).small()))
+            .child(privacy_button(&self.model, "clipboard-privacy", cx))
             .child(clear_button(dispatch, !all_pinned));
 
         let empty_text = if history_is_empty {
@@ -1001,8 +1135,43 @@ impl ClipboardSection {
 
         let warning = theme.warning;
         let likely = entry.is_likely_secret();
-        let masked = row.masked;
+        let privacy = self.model.read(cx).privacy();
+        let hovered = self.hovered.as_deref() == Some(row.id.as_str());
+        let look = content_look(privacy, hovered, likely, !row.masked);
+        let masked = look == ContentLook::Masked;
+        let bar_color = theme.muted_foreground.opacity(0.35);
         let content = match row.content {
+            RowContent::Image { size, .. } if look == ContentLook::Hidden => h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .size(px(tokens::ICON_BUTTON))
+                        .flex_none()
+                        .rounded_sm()
+                        .bg(bar_color),
+                )
+                .child(
+                    div()
+                        .text_color(muted)
+                        .child(size.unwrap_or_else(|| "image".into())),
+                )
+                .into_any_element(),
+            content if look == ContentLook::Hidden => h_flex()
+                .w_full()
+                .gap_1()
+                .items_center()
+                .when(matches!(content, RowContent::Files(_)), |this| {
+                    this.child("📄")
+                })
+                .child(
+                    div().flex_1().children(
+                        placeholder_bars(&entry.kind, 1)
+                            .into_iter()
+                            .map(|width| placeholder_bar(width, bar_color)),
+                    ),
+                )
+                .into_any_element(),
             RowContent::Text(text) | RowContent::Link(text) if masked => h_flex()
                 .gap_1()
                 .items_center()
@@ -1054,6 +1223,7 @@ impl ClipboardSection {
         let pin_id = id.clone();
         let delete_id = id.clone();
         let open_id = id.clone();
+        let hover_id = id.clone();
         let open_close = self.close.clone();
         let group = SharedString::from(format!("row-{id}"));
         let look = entry_look(&self.model, entry, cx);
@@ -1081,7 +1251,7 @@ impl ClipboardSection {
         let label = (likely && self.wide).then(|| likely_label(warning));
         let likely_buttons = likely.then(|| {
             let reveal_id = row.id.clone();
-            let revealed = !masked;
+            let revealed = !row.masked;
             let reveal = reveal_button(
                 SharedString::from(format!("reveal-{id}")),
                 revealed,
@@ -1125,6 +1295,13 @@ impl ClipboardSection {
             .when(likely, |this| this.border_l_2().border_color(warning))
             .when(selected, |this| this.bg(selected_bg))
             .hover(move |style| style.bg(hover))
+            .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
+                let next = hover_change(this.hovered.clone(), &hover_id, *entered);
+                if next != this.hovered {
+                    this.hovered = next;
+                    cx.notify();
+                }
+            }))
             .tooltip(move |window, cx| Tooltip::new(row_tooltip(paste)).build(window, cx))
             .on_click(move |event, window, cx| {
                 let choice = Choice::new(&id, event.modifiers().shift);
@@ -1400,6 +1577,13 @@ mod tests {
         );
         assert!(can_clear(&[entry("a", true), entry("b", false)]));
         assert!(can_clear(&[entry("a", false)]));
+    }
+
+    #[test]
+    fn the_privacy_quick_item_names_its_state_and_belongs_to_the_clipboard() {
+        assert_eq!(privacy_quick_tooltip(true), "Privacy mode: on");
+        assert_eq!(privacy_quick_tooltip(false), "Privacy mode: off");
+        assert_eq!(PRIVACY_QUICK_ID.split('.').next(), Some("clipboard"));
     }
 
     #[test]

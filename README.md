@@ -138,6 +138,7 @@ passwords = "skip"             # a copy that looks like a password: "skip" (not 
                                # "expire" (saved, deleted after 5 minutes), "mark" (saved),
                                # "off" (no detection: saved like any text)
 password_signal = true         # island notice and attention indicator for such copies
+privacy = false                # hide every entry's content until you point at it
 
 [clipboard.apps]               # per-app rules for text copies, by bundle id
 "com.example.PasswordApp" = "never"      # never save text copied there
@@ -174,7 +175,7 @@ Widget ids (for `[island] widgets` and `[window] home_widgets`): `cpu`, `gpu`, `
 `media`, `timer`, `output`; a widget shows only while its feature runs.
 
 Quick-strip ids: `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`,
-`monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`. The timer and the media
+`monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`. The timer and the media
 controls also show by themselves while a timer exists or something plays. Feature ids for
 `[features]`: `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`,
 `homebrew`, `timer`, `media`. The island is on by default only on a screen with a notch.

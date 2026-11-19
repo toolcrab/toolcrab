@@ -430,10 +430,80 @@ pub fn pinned_first(mut entries: Vec<Entry>) -> Vec<Entry> {
     entries
 }
 
+const BAR_WIDTHS: [f32; 4] = [0.92, 0.7, 0.84, 0.56];
+
+/// The bars privacy mode draws in place of a hidden text, link or file names, as fractions
+/// of the line's width: `lines` bars (one for a link), none for an image, whatever the
+/// content, so neither its length nor its line or file count shows.
+pub fn placeholder_bars(kind: &EntryKind, lines: usize) -> Vec<f32> {
+    let count = match kind {
+        EntryKind::Image { .. } => 0,
+        EntryKind::Link { .. } => lines.min(1),
+        EntryKind::Text { .. } | EntryKind::Files { .. } => lines,
+    };
+    BAR_WIDTHS.iter().copied().cycle().take(count).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn placeholder_bars_depend_on_the_kind_and_the_room_never_on_the_content() {
+        let texts = [
+            "",
+            "a",
+            "one\ntwo\nthree",
+            &"long ".repeat(500),
+            &"x\n".repeat(40),
+        ];
+        let card = placeholder_bars(
+            &EntryKind::Text {
+                text: String::new(),
+            },
+            tokens::CARD_TEXT_LINES,
+        );
+        assert_eq!(card.len(), tokens::CARD_TEXT_LINES);
+        for text in texts {
+            let kind = EntryKind::Text { text: text.into() };
+            assert_eq!(
+                placeholder_bars(&kind, tokens::CARD_TEXT_LINES),
+                card,
+                "{text:?}"
+            );
+            assert_eq!(placeholder_bars(&kind, 1), [BAR_WIDTHS[0]], "a row");
+            let link = EntryKind::Link { url: text.into() };
+            assert_eq!(
+                placeholder_bars(&link, tokens::CARD_TEXT_LINES),
+                [BAR_WIDTHS[0]]
+            );
+        }
+        for count in [0, 1, 7, 30] {
+            let files = EntryKind::Files {
+                paths: (0..count)
+                    .map(|i| PathBuf::from(format!("/f{i}")))
+                    .collect(),
+            };
+            assert_eq!(
+                placeholder_bars(&files, tokens::CARD_TEXT_LINES),
+                card,
+                "{count}"
+            );
+        }
+        let image = EntryKind::Image {
+            file: "a.png".into(),
+            sha256: String::new(),
+            width: Some(10),
+            height: Some(10),
+        };
+        assert!(placeholder_bars(&image, tokens::CARD_TEXT_LINES).is_empty());
+        let text = EntryKind::Text { text: "x".into() };
+        assert!(placeholder_bars(&text, 0).is_empty(), "no room");
+        assert!(placeholder_bars(&EntryKind::Link { url: "x".into() }, 0).is_empty());
+        assert!(card.iter().all(|width| *width > 0.0 && *width <= 1.0));
+        assert_eq!(card[4], card[0], "the widths repeat past four lines");
+    }
 
     fn entry(id: &str, kind: EntryKind, pinned: bool) -> Entry {
         Entry {

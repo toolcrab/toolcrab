@@ -1,5 +1,6 @@
-//! Likely passwords in the history views: the text an entry shows, its remaining time, the
-//! actions it offers, and the bar of a held password. Pure functions, no GPUI.
+//! Likely passwords and privacy mode in the history views: how an entry's content is drawn,
+//! the text it shows, its remaining time, the actions it offers, and the bar of a held
+//! password. Pure functions, no GPUI.
 
 use crate::service::apps::is_protected;
 use crate::service::{
@@ -56,6 +57,45 @@ pub fn password_mode_texts(mode: PasswordMode) -> (&'static str, &'static str) {
 /// The likely password's "Always delete passwords from <App>" button.
 pub fn passwords_rule_label(name: &str) -> String {
     format!("Always delete passwords from {name}")
+}
+
+pub const PRIVACY_ON_TOOLTIP: &str = "Privacy mode is on: point at an entry to read it";
+pub const PRIVACY_OFF_TOOLTIP: &str = "Privacy mode: hide the entries";
+
+/// How an entry's content (text, picture, file names, link) is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentLook {
+    Shown,
+    /// A likely password's dots (`MASK`).
+    Masked,
+    /// Privacy mode's neutral placeholder of the same size.
+    Hidden,
+}
+
+/// The one decision of how an entry's content is drawn: with `privacy` mode on, whether the
+/// pointer is on the entry (`hovered`), whether it is a likely password (`likely`) and whether
+/// its eye button shows it (`revealed`, ignored unless `likely`). A likely password keeps its
+/// dots until its eye shows it, whatever the pointer does; privacy mode then also needs the
+/// pointer on it.
+pub fn content_look(privacy: bool, hovered: bool, likely: bool, revealed: bool) -> ContentLook {
+    if likely && !revealed {
+        ContentLook::Masked
+    } else if privacy && !hovered {
+        ContentLook::Hidden
+    } else {
+        ContentLook::Shown
+    }
+}
+
+/// The entry under the pointer after entry `id` reports the pointer entering (`entered`) or
+/// leaving it, from `current`. A leave of another entry changes nothing, as the next entry's
+/// enter can come before the previous one's leave.
+pub fn hover_change(current: Option<String>, id: &str, entered: bool) -> Option<String> {
+    match (entered, current) {
+        (true, _) => Some(id.to_string()),
+        (false, Some(current)) if current != id => Some(current),
+        (false, _) => None,
+    }
 }
 
 /// The text of a text or link entry as every view shows it (card, row, search): `MASK` for a
@@ -247,6 +287,78 @@ mod tests {
             created_at,
             ..entry(id, text(id), Some(app), None)
         }
+    }
+
+    #[test]
+    fn content_look_over_every_combination() {
+        use ContentLook::{Hidden, Masked, Shown};
+        // (privacy, hovered, likely, revealed) → look
+        let table = [
+            ((false, false, false, false), Shown),
+            ((false, false, false, true), Shown),
+            ((false, true, false, false), Shown),
+            ((false, true, false, true), Shown),
+            ((false, false, true, false), Masked),
+            ((false, false, true, true), Shown),
+            ((false, true, true, false), Masked),
+            ((false, true, true, true), Shown),
+            ((true, false, false, false), Hidden),
+            ((true, false, false, true), Hidden),
+            ((true, true, false, false), Shown),
+            ((true, true, false, true), Shown),
+            ((true, false, true, false), Masked),
+            ((true, false, true, true), Hidden),
+            ((true, true, true, false), Masked),
+            ((true, true, true, true), Shown),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for ((privacy, hovered, likely, revealed), want) in table {
+            assert!(seen.insert((privacy, hovered, likely, revealed)));
+            assert_eq!(
+                content_look(privacy, hovered, likely, revealed),
+                want,
+                "privacy {privacy} hovered {hovered} likely {likely} revealed {revealed}"
+            );
+        }
+        assert_eq!(seen.len(), 16, "every combination once");
+    }
+
+    #[test]
+    fn hover_never_shows_a_password_and_privacy_never_shows_an_unpointed_entry() {
+        for (privacy, likely, revealed) in [false, true]
+            .into_iter()
+            .flat_map(|a| [false, true].map(|b| (a, b)))
+            .flat_map(|(a, b)| [false, true].map(|c| (a, b, c)))
+        {
+            let still = content_look(privacy, false, likely, revealed);
+            let pointed = content_look(privacy, true, likely, revealed);
+            if likely && !revealed {
+                assert_eq!((still, pointed), (ContentLook::Masked, ContentLook::Masked));
+            }
+            if privacy {
+                assert_ne!(still, ContentLook::Shown, "{likely} {revealed}");
+            }
+        }
+    }
+
+    #[test]
+    fn hover_follows_enter_and_leave_in_either_order() {
+        let some = |id: &str| Some(id.to_string());
+        assert_eq!(hover_change(None, "a", true), some("a"));
+        assert_eq!(hover_change(some("a"), "a", false), None);
+        assert_eq!(hover_change(None, "a", false), None, "a stray leave");
+        assert_eq!(
+            hover_change(some("a"), "b", true),
+            some("b"),
+            "enter b first"
+        );
+        assert_eq!(
+            hover_change(some("b"), "a", false),
+            some("b"),
+            "then a's late leave"
+        );
+        assert_eq!(hover_change(some("a"), "a", true), some("a"), "enter twice");
+        assert_eq!(hover_change(some("b"), "b", false), None);
     }
 
     #[test]

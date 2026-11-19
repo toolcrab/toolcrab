@@ -253,7 +253,7 @@ window's width. The tab order is one list for both,
 indicator or a group of buttons, with a `QuickShape` (kind and width) known before it is drawn.
 Consecutive items of one kind share a container. `quick::decide` picks the ids to show: the
 user's choice from `[popover] quick` or `[island] quick` (default: output mute, mic mute, keep
-awake), only for running features, then two automatic items that are not chosen: the timer
+awake, privacy mode; a saved list is kept as saved), only for running features, then two automatic items that are not chosen: the timer
 while a timer exists, and the media controls while something plays or played in the last ten
 minutes. In the island, neither is added while the widget panel already shows it.
 

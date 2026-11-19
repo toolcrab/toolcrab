@@ -347,14 +347,24 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
         ),
         layout,
     );
+    let privacy_field = SettingField::switch(
+        |cx| crate::clipboard_settings(cx).privacy,
+        crate::set_privacy,
+    );
     SettingPage::new("Clipboard")
         .group(passwords)
         .group(
-            SettingGroup::new().item(
-                SettingItem::new("Hide from screen capture", capture_field).description(
-                    "Hidden windows are missing from screenshots, recordings and screen sharing.",
+            SettingGroup::new()
+                .item(
+                    SettingItem::new("Hide from screen capture", capture_field).description(
+                        "Hidden windows are missing from screenshots, recordings and screen \
+                         sharing.",
+                    ),
+                )
+                .item(
+                    SettingItem::new("Privacy mode", privacy_field)
+                        .description("History entries are hidden until you point at one."),
                 ),
-            ),
         )
         .group(
             SettingGroup::new().item(

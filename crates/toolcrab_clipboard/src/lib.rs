@@ -46,6 +46,9 @@ pub struct ClipboardSettings {
     /// Island notices and the attention indicator for likely passwords
     /// (`SecretSettings::signal`); the entries are highlighted either way.
     pub password_signal: bool,
+    /// Privacy mode: every history view hides the entries' content until the pointer is on
+    /// one. Default off.
+    pub privacy: bool,
     /// `[clipboard.apps]`: bundle id → rule word (`"never"`, `"passwords"`). A word this
     /// version does not know is kept here and ignored (see `app_rules`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -61,6 +64,7 @@ impl Default for ClipboardSettings {
             detect_passwords: None,
             password_auto_delete: None,
             password_signal: true,
+            privacy: false,
             apps: BTreeMap::new(),
         }
     }
@@ -1354,9 +1358,53 @@ mod tests {
                 detect_passwords: None,
                 password_auto_delete: None,
                 password_signal: true,
+                privacy: false,
                 apps: BTreeMap::new(),
             }
         );
+    }
+
+    #[test]
+    fn privacy_defaults_off_reads_an_explicit_value_and_rejects_another_type() {
+        let section = |text: &str| {
+            settings_from(text)
+                .section::<ClipboardSettings>("clipboard")
+                .map(|section| section.privacy)
+        };
+        assert!(!section("").unwrap(), "no section");
+        assert!(
+            !section("[clipboard]\nhotkey = \"\"\n").unwrap(),
+            "missing key"
+        );
+        assert!(section("[clipboard]\nprivacy = true\n").unwrap());
+        assert!(!section("[clipboard]\nprivacy = false\n").unwrap());
+        for wrong in ["\"true\"", "1", "[true]"] {
+            assert!(
+                section(&format!("[clipboard]\nprivacy = {wrong}\n")).is_err(),
+                "{wrong}: the section falls back to its defaults, privacy off"
+            );
+        }
+    }
+
+    #[test]
+    fn privacy_round_trips_through_the_file_and_keeps_the_other_keys() {
+        let tmp = test_dir("rt-privacy");
+        let path = tmp.join("config.toml");
+        std::fs::write(&path, "[clipboard]\nhotkey = \"cmd+shift+v\"\nfuture = 1\n").unwrap();
+        for on in [true, false, true] {
+            let mut settings = toolcrab_core::Settings::load(&path).unwrap();
+            settings.set_key("clipboard", "privacy", on);
+            settings.save(&path).unwrap();
+            let section = toolcrab_core::Settings::load(&path)
+                .unwrap()
+                .section::<ClipboardSettings>("clipboard")
+                .unwrap();
+            assert_eq!(section.privacy, on);
+            assert_eq!(section.hotkey, "cmd+shift+v");
+        }
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("future = 1"), "{saved}");
+        assert_eq!(saved.matches("privacy").count(), 1, "{saved}");
     }
 
     #[test]

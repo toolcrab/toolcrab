@@ -15,10 +15,11 @@ use toolcrab_ui::{QuickItem, QuickShape, ShowSection};
 use crate::{AudioUi, AwakeUi, Features, settings};
 
 /// Every quick item with its title, in the order Settings lists them.
-pub const ITEMS: [(&str, &str); 9] = [
+pub const ITEMS: [(&str, &str); 10] = [
     (toolcrab_audio::ui::OUTPUT_MUTE_ID, "Mute all sound"),
     (toolcrab_audio::ui::MIC_MUTE_ID, "Mute the microphone"),
     (toolcrab_awake::ui::QUICK_ID, "Keep the Mac awake"),
+    (toolcrab_clipboard::ui::PRIVACY_QUICK_ID, "Privacy mode"),
     (toolcrab_color::ui::QUICK_ID, "Pick a colour"),
     (toolcrab_monitor::ui::GPU_QUICK_ID, "GPU load"),
     (toolcrab_monitor::ui::MEMORY_QUICK_ID, "Memory use"),
@@ -27,9 +28,10 @@ pub const ITEMS: [(&str, &str); 9] = [
     (toolcrab_audio::ui::OUTPUT_ID, "Output device"),
 ];
 
-/// Shown when the config does not say: the first three, in this order (the colour picker and
-/// the monitor indicators are added by choice).
-pub const DEFAULT: [&str; 3] = [ITEMS[0].0, ITEMS[1].0, ITEMS[2].0];
+/// Shown when the config does not say: the first four, in this order (the colour picker, the
+/// monitor indicators and the output device are added by choice). A saved list is kept as it
+/// is: an item added to this list later is ticked by hand there.
+pub const DEFAULT: [&str; 4] = [ITEMS[0].0, ITEMS[1].0, ITEMS[2].0, ITEMS[3].0];
 
 /// Where a strip is shown; the config section that holds its `quick` list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,6 +266,10 @@ pub fn build(ids: &[&str], show_section: ShowSection, cx: &mut App) -> Vec<Quick
     if ids.contains(&crate::attention::QUICK_ID) {
         items.push(crate::attention::quick_item(cx));
     }
+    if ids.contains(&toolcrab_clipboard::ui::PRIVACY_QUICK_ID) {
+        let model = cx.global::<crate::ClipboardUi>().0.clone();
+        items.push(toolcrab_clipboard::ui::privacy_quick_item(model, cx));
+    }
     if ids.contains(&toolcrab_color::ui::QUICK_ID) {
         items.push(toolcrab_color::ui::quick_item(
             Rc::new(crate::dispatch),
@@ -290,7 +296,12 @@ mod tests {
         assert_eq!(feature_of("awake.keep"), "awake");
         assert_eq!(
             DEFAULT,
-            ["audio.output_mute", "audio.mic_mute", "awake.keep"]
+            [
+                "audio.output_mute",
+                "audio.mic_mute",
+                "awake.keep",
+                "clipboard.privacy"
+            ]
         );
         for id in DEFAULT {
             assert_eq!(shape(id, true), QuickShape::TOGGLE, "{id}");
@@ -310,6 +321,50 @@ mod tests {
     const TIMER: &str = toolcrab_timer::ui::QUICK_ID;
     const MEDIA: &str = crate::media::QUICK_ID;
     const MUTE: &str = toolcrab_audio::ui::OUTPUT_MUTE_ID;
+    const PRIVACY: &str = toolcrab_clipboard::ui::PRIVACY_QUICK_ID;
+
+    #[test]
+    fn privacy_mode_is_a_default_next_to_keep_awake_and_needs_the_clipboard() {
+        let now = Instant::now();
+        let idle = Activity::default();
+        assert_eq!(feature_of(PRIVACY), "clipboard");
+        assert_eq!(DEFAULT[2..], ["awake.keep", PRIVACY], "next to keep awake");
+        assert_eq!(decide(None, &all(), idle, now), DEFAULT, "no saved list");
+        assert_eq!(
+            decide(Some(&list(&[MUTE, "awake.keep"])), &all(), idle, now),
+            [MUTE, "awake.keep"],
+            "a saved list stays as saved: no migration"
+        );
+        assert_eq!(
+            decide(Some(&list(&[PRIVACY, MUTE])), &all(), idle, now),
+            [PRIVACY, MUTE],
+            "chosen: shown at its saved place"
+        );
+        let without_clipboard: Vec<&str> = all()
+            .into_iter()
+            .filter(|id| feature_of(id) != "clipboard")
+            .collect();
+        assert_eq!(
+            decide(None, &without_clipboard, idle, now),
+            DEFAULT[..3],
+            "the clipboard feature is off: the default lacks it"
+        );
+        assert_eq!(
+            decide(Some(&list(&[PRIVACY, MUTE])), &without_clipboard, idle, now),
+            [MUTE],
+            "the clipboard feature is off: a chosen one is hidden"
+        );
+        assert_eq!(
+            toggled(None, &DEFAULT, PRIVACY, false),
+            list(&DEFAULT[..3]),
+            "unticking it from the defaults writes the rest"
+        );
+        assert_eq!(
+            toggled(Some(&list(&[MUTE])), &DEFAULT, PRIVACY, true),
+            list(&[MUTE, PRIVACY]),
+            "ticking it in a saved list adds it last"
+        );
+    }
 
     fn all() -> Vec<&'static str> {
         ITEMS.iter().map(|(id, _)| *id).collect()
@@ -611,6 +666,7 @@ mod tests {
             toolcrab_awake::ui::QUICK_ID,
             toolcrab_color::ui::QUICK_ID,
             toolcrab_audio::ui::OUTPUT_ID,
+            PRIVACY,
         ] {
             assert_eq!(shape(id, true), QuickShape::TOGGLE, "{id}");
         }
@@ -628,15 +684,21 @@ mod tests {
 
     #[test]
     #[allow(clippy::single_range_in_vec_init)]
-    fn every_item_at_once_takes_two_rows_in_the_popover() {
+    fn every_item_at_once_takes_three_rows_in_the_popover() {
         use toolcrab_ui::quick_layout;
         let ids: Vec<&str> = all();
         let shapes: Vec<QuickShape> = ids.iter().map(|id| shape(id, true)).collect();
         let width = crate::popover::CONTENT_WIDTH;
         assert_eq!(
             quick_layout(&shapes, width),
-            [vec![0..4, 4..6], vec![6..7, 7..8, 8..9]],
-            "four toggles and the two indicators; then the timer, media and the output toggle"
+            [vec![0..5], vec![5..7], vec![7..8, 8..9, 9..10]],
+            "five toggles; the two indicators; the timer, media and the output toggle"
+        );
+        let defaults: Vec<QuickShape> = DEFAULT.iter().map(|id| shape(id, true)).collect();
+        assert_eq!(
+            quick_layout(&defaults, width),
+            [vec![0..4]],
+            "the default strip is one row"
         );
     }
 }
