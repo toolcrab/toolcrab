@@ -3,8 +3,8 @@
 //! `toolcrab.capabilities` for the CLI and agents. A change is stored like the Settings window
 //! stores it and then goes through the same apply function, so it shows at once. Writes from
 //! an agent pass the guard of `toolcrab_core::setting::check_write`, also for the commands
-//! that edit a protected table; an agent's password reveal and process stop need their own
-//! switches (`check_agent_command`).
+//! that edit a protected table; an agent's password reveal (also onto the pasteboard) and
+//! process stop need their own switches (`check_agent_command`).
 
 use gpui::App;
 use serde_json::{Value, json};
@@ -140,14 +140,22 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// Runs a command that arrived over the socket: the settings commands here, every other one
-/// through the feature registry. `commands` lists both. An agent's call of a command that
-/// edits a protected table (`clipboard.app_rule`) passes the guard first.
+/// The commands the app itself runs, next to the features': the settings commands,
+/// `toolcrab.capabilities` and the commands for its windows (`ui_commands`).
+pub fn app_specs() -> Vec<CommandSpec> {
+    let mut all = specs();
+    all.extend(crate::ui_commands::specs());
+    all
+}
+
+/// Runs a command that arrived over the socket: the settings and window commands here, every
+/// other one through the feature registry. `commands` lists both. An agent's call of a command
+/// that edits a protected table (`clipboard.app_rule`) passes the guard first.
 pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandError> {
     if command.name == COMMANDS_COMMAND {
         let mut list = cx.global_mut::<Features>().0.dispatch(command)?;
         if let Value::Array(items) = &mut list {
-            items.extend(specs().iter().map(|spec| json!(spec)));
+            items.extend(app_specs().iter().map(|spec| json!(spec)));
         }
         return Ok(list);
     }
@@ -156,26 +164,53 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
         validate_args(&spec.expect("declared above"), &command.args).map_err(invalid)?;
         let registry = &cx.global::<Features>().0;
         let mut commands = registry.commands();
-        commands.extend(specs());
+        commands.extend(app_specs());
         let settings = list(&all_now(cx), None, settings::get(cx)).map_err(invalid)?;
         return Ok(capabilities(&registry.features(), &commands, settings));
     }
     if command.name.starts_with("settings.") {
         return run(command, caller, cx);
     }
-    check_agent_command(&all_now(cx), &command, caller, settings::get(cx)).map_err(failed)?;
+    if crate::ui_commands::handles(&command.name) {
+        return crate::ui_commands::run(command, caller, cx);
+    }
+    let clipboard = cx
+        .try_global::<crate::ClipboardUi>()
+        .map(|ui| ui.0.read(cx).handle().clone());
+    let likely_password = |wanted: &str| {
+        clipboard
+            .as_ref()
+            .is_some_and(|c| c.names_likely_password(wanted))
+    };
+    check_agent_command(
+        &all_now(cx),
+        &command,
+        caller,
+        settings::get(cx),
+        &likely_password,
+    )
+    .map_err(failed)?;
     cx.global_mut::<Features>().0.dispatch(command)
 }
 
-/// The guard for an agent's call of a feature command (the CLI passes): reading a likely password in full
-/// (`clipboard.get` with `reveal`) needs `[agents] reveal_passwords`, `processes.stop` needs
-/// `[processes] agent_stop`, and a command that edits a protected table passes `check_write`.
-/// A refusal says what, why and where the user allows it.
+/// Whether `caller` may put an entry on the pasteboard: an agent puts a likely password there
+/// only with `[agents] reveal_passwords`, since any app or shell can read it there; the CLI
+/// always may.
+fn may_copy(caller: Caller, reveal_passwords: bool, likely_password: bool) -> bool {
+    caller == Caller::Cli || !likely_password || reveal_passwords
+}
+
+/// The guard for an agent's call of a feature command (the CLI passes): reading a likely
+/// password in full (`clipboard.get` with `reveal`) or putting one on the pasteboard
+/// (`clipboard.copy` of an entry `likely_password` names) needs `[agents] reveal_passwords`,
+/// `processes.stop` needs `[processes] agent_stop`, and a command that edits a protected table
+/// passes `check_write`. A refusal says what, why and where the user allows it.
 fn check_agent_command(
     specs: &[SettingSpec],
     command: &Command,
     caller: Caller,
     settings: &Settings,
+    likely_password: &dyn Fn(&str) -> bool,
 ) -> Result<(), String> {
     if caller == Caller::Cli {
         return Ok(());
@@ -191,6 +226,23 @@ fn check_agent_command(
              allows it. Call it again without `reveal` to get the entry masked. Only if the \
              user wants an agent to read passwords, they turn on “{}” ({}). Never ask the user \
              for a password.",
+            spec.label,
+            spec.place_text()
+        ));
+    }
+    if command.name == toolcrab_clipboard::COPY
+        && !may_copy(
+            caller,
+            setting::reveal_passwords(settings),
+            likely_password(command.args["entry"].as_str().unwrap_or_default()),
+        )
+    {
+        let spec = switch("agents.reveal_passwords");
+        return Err(format!(
+            "Refused: agents may not put a likely password on the clipboard unless the user \
+             allows it, because any app or shell can read it there. Copy another entry, or tell \
+             the user which entry to copy so they do it themselves. Only if the user wants an \
+             agent to use passwords, they turn on “{}” ({}). Never ask the user for a password.",
             spec.label,
             spec.place_text()
         ));
@@ -264,7 +316,7 @@ fn check_table_command(
 }
 
 /// Every setting with the defaults of this Mac.
-fn all_now(cx: &App) -> Vec<SettingSpec> {
+pub(crate) fn all_now(cx: &App) -> Vec<SettingSpec> {
     all(&cx.global::<Features>().0.features(), island::has_notch())
 }
 
@@ -343,7 +395,7 @@ fn list(
 }
 
 /// Checks, guards, stores and applies one value, then redraws every window.
-fn change(
+pub(crate) fn change(
     spec: &SettingSpec,
     value: Value,
     caller: Caller,
@@ -1352,12 +1404,123 @@ mod tests {
     }
 
     fn guard(command: &str, args: Value, caller: Caller, config: &str) -> Result<(), String> {
+        guard_over(&[], command, args, caller, config)
+    }
+
+    /// `guard` with the clipboard history `entries`.
+    fn guard_over(
+        entries: &[toolcrab_clipboard::service::Entry],
+        command: &str,
+        args: Value,
+        caller: Caller,
+        config: &str,
+    ) -> Result<(), String> {
         check_agent_command(
             &registry(),
             &Command::new(command, args),
             caller,
             &settings_with(config),
+            &|wanted| toolcrab_clipboard::names_likely_password(entries, wanted),
         )
+    }
+
+    /// A likely password, a kept one and a plain text, newest first.
+    fn history() -> Vec<toolcrab_clipboard::service::Entry> {
+        use toolcrab_clipboard::service::{Entry, EntryKind, SecretMark};
+        let entry = |id: &str, secret| Entry {
+            id: id.into(),
+            kind: EntryKind::Text {
+                text: "Xk9mP2vL5qWzR7tB".into(),
+            },
+            created_at: 1_700_000_000,
+            pinned: false,
+            source_app: None,
+            rich: None,
+            secret,
+        };
+        vec![
+            entry("marked", Some(SecretMark::Likely)),
+            entry("kept", Some(SecretMark::Kept)),
+            entry("plain", None),
+        ]
+    }
+
+    #[test]
+    fn may_copy_decides_by_caller_switch_and_mark() {
+        for (caller, switch, likely, allowed) in [
+            (Caller::Mcp, false, true, false),
+            (Caller::Mcp, true, true, true),
+            (Caller::Mcp, false, false, true),
+            (Caller::Mcp, true, false, true),
+            (Caller::Cli, false, true, true),
+            (Caller::Cli, true, true, true),
+            (Caller::Cli, false, false, true),
+        ] {
+            assert_eq!(
+                may_copy(caller, switch, likely),
+                allowed,
+                "{caller:?} switch {switch} likely {likely}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_agent_copies_a_likely_password_only_with_the_switch_on() {
+        let copy = toolcrab_clipboard::COPY;
+        let history = history();
+        let ask = |entry: &str, caller, config| {
+            guard_over(&history, copy, json!({ "entry": entry }), caller, config)
+        };
+        for marked in ["1", "marked"] {
+            let error = ask(marked, Caller::Mcp, "").unwrap_err();
+            assert!(
+                error.starts_with("Refused: agents may not put a likely password on the clipboard"),
+                "{error}"
+            );
+            assert!(error.contains("any app or shell can read it"), "{error}");
+            assert!(
+                error.contains(
+                    "“Agents may read passwords” (Settings → Agents → Agents may read passwords)"
+                ),
+                "{error}"
+            );
+            assert!(
+                error.contains("Never ask the user for a password"),
+                "{error}"
+            );
+            assert!(!error.contains("Xk9mP2"), "never the text: {error}");
+            assert!(
+                ask(marked, Caller::Mcp, "[agents]\nprivacy_write = true\n").is_err(),
+                "another switch"
+            );
+            assert_eq!(ask(marked, Caller::Mcp, REVEAL_ON), Ok(()), "{marked}");
+            for config in ["", REVEAL_ON] {
+                assert_eq!(ask(marked, Caller::Cli, config), Ok(()), "the CLI copies");
+            }
+        }
+        for open in ["2", "kept", "3", "plain"] {
+            for config in ["", REVEAL_ON] {
+                assert_eq!(ask(open, Caller::Mcp, config), Ok(()), "{open}");
+            }
+        }
+        for missing in ["0", "4", "nope"] {
+            assert_eq!(
+                ask(missing, Caller::Mcp, ""),
+                Ok(()),
+                "{missing}: the command says there is no such entry"
+            );
+        }
+        assert_eq!(
+            guard_over(
+                &history,
+                toolcrab_clipboard::PIN,
+                json!({ "entry": "marked" }),
+                Caller::Mcp,
+                ""
+            ),
+            Ok(()),
+            "pinning shows no text"
+        );
     }
 
     const REVEAL_ON: &str = "[agents]\nreveal_passwords = true\n";
@@ -1415,7 +1578,7 @@ mod tests {
     }
 
     #[test]
-    fn the_other_clipboard_commands_pass_for_an_agent_since_none_returns_a_password() {
+    fn the_other_clipboard_commands_pass_for_an_agent_since_none_shows_a_password() {
         use toolcrab_clipboard::{APPS, CLEAR, COPY, DELETE, LIST, PIN, UNPIN};
         for (command, args) in [
             (LIST, json!({})),
@@ -1517,8 +1680,104 @@ mod tests {
                 .iter()
                 .flat_map(|feature| feature.commands()),
         );
-        commands.extend(specs());
+        commands.extend(app_specs());
         commands
+    }
+
+    /// What an agent uses for each quick-strip item's action: commands or `settings.*` keys.
+    /// The attention item only leads to other places (`window.open`) and Accessibility,
+    /// which only the user can grant.
+    const QUICK_ACTIONS: [(&str, &[&str]); 12] = [
+        ("audio.output_mute", &["audio.mute_all", "audio.status"]),
+        ("audio.mic_mute", &["audio.mic_mute", "audio.status"]),
+        ("awake.keep", &["awake.set", "awake.status"]),
+        ("clipboard.privacy", &["clipboard.privacy"]),
+        ("color.pick", &["color.pick", "color.pick_status"]),
+        ("monitor.gpu", &["monitor.status"]),
+        ("monitor.memory", &["monitor.status"]),
+        (
+            "timer",
+            &[
+                "timer.start",
+                "timer.pause",
+                "timer.resume",
+                "timer.cancel",
+                "timer.dismiss",
+            ],
+        ),
+        (
+            "media",
+            &["media.play_pause", "media.next", "media.previous"],
+        ),
+        ("audio.output", &["audio.outputs", "audio.set_output"]),
+        ("widgets.add", &["widgets.add"]),
+        (
+            "attention",
+            &["window.open", "homebrew.outdated", "clipboard.list"],
+        ),
+    ];
+
+    #[test]
+    fn every_ui_action_in_a_central_list_has_a_command_or_a_setting() {
+        let commands = every_command();
+        let settings = names(&registry());
+        let known =
+            |name: &str| commands.iter().any(|spec| spec.name == name) || settings.contains(name);
+        let mut quick: Vec<&str> = crate::quick::ITEMS.iter().map(|(id, _)| *id).collect();
+        quick.extend([crate::widgets::ADD_ID, crate::attention::QUICK_ID]);
+        let listed: Vec<&str> = QUICK_ACTIONS.iter().map(|(id, _)| *id).collect();
+        assert_eq!(listed, quick, "a new quick item needs its command here");
+        for (id, actions) in QUICK_ACTIONS {
+            for action in actions {
+                assert!(known(action), "{id}: `{action}` is no command or setting");
+            }
+        }
+        let spec = |name: &str| commands.iter().find(|spec| spec.name == name).unwrap();
+        let words = |name: &str, key: &str| -> Vec<String> {
+            serde_json::from_value(spec(name).params["properties"][key]["enum"].clone()).unwrap()
+        };
+        for section in crate::popover::SECTION_IDS {
+            for (command, key) in [
+                (crate::ui_commands::ISLAND_OPEN, "section"),
+                (crate::ui_commands::POPOVER_OPEN, "section"),
+                (crate::ui_commands::WINDOW_OPEN, "tool"),
+            ] {
+                assert!(
+                    words(command, key).contains(&section.to_string()),
+                    "{command} {section}"
+                );
+            }
+            assert!(
+                commands
+                    .iter()
+                    .any(|spec| spec.name.starts_with(&format!("{section}."))),
+                "the {section} tab's feature has commands"
+            );
+        }
+        assert!(words(crate::ui_commands::WINDOW_OPEN, "tool").contains(&crate::home::ID.into()));
+        for page in crate::settings_window::SettingsPage::ALL {
+            assert!(
+                words(crate::ui_commands::WINDOW_OPEN, "page").contains(&page.id().into()),
+                "{}",
+                page.id()
+            );
+        }
+        for widget in crate::widgets::Widget::ALL {
+            for command in [
+                crate::ui_commands::WIDGETS_ADD,
+                crate::ui_commands::WIDGETS_REMOVE,
+                crate::ui_commands::WIDGETS_MOVE,
+                crate::ui_commands::WIDGETS_WIDE,
+            ] {
+                assert!(
+                    words(command, "widget").contains(&widget.name().into()),
+                    "{command}"
+                );
+            }
+        }
+        for feature in feature_infos() {
+            assert!(known(&key_name(FEATURES, feature.id)), "{}", feature.id);
+        }
     }
 
     #[test]

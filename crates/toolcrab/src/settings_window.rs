@@ -88,6 +88,23 @@ impl SettingsPage {
         Self::ALL.iter().position(|page| *page == self).unwrap_or(0)
     }
 
+    /// The page's word for commands (`window.open --page island`): the feature id of a
+    /// feature's page.
+    pub fn id(self) -> &'static str {
+        match self {
+            SettingsPage::General => "general",
+            SettingsPage::Modules => "modules",
+            SettingsPage::Clipboard => "clipboard",
+            SettingsPage::Audio => "audio",
+            SettingsPage::Island => "island",
+            SettingsPage::Color => "color",
+            SettingsPage::Monitor => "monitor",
+            SettingsPage::Timer => "timer",
+            SettingsPage::Processes => "processes",
+            SettingsPage::Homebrew => "homebrew",
+        }
+    }
+
     /// The page's title; also the `page` its settings name in the settings registry.
     pub fn title(self) -> &'static str {
         match self {
@@ -1035,6 +1052,20 @@ fn theme_from_value(value: &str) -> ThemeMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_page_id_is_distinct_and_a_feature_page_uses_the_feature_id() {
+        let ids: std::collections::BTreeSet<&str> =
+            SettingsPage::ALL.iter().map(|page| page.id()).collect();
+        assert_eq!(ids.len(), SettingsPage::ALL.len());
+        for page in SettingsPage::ALL {
+            if let Some(feature_page) = page_for_feature(page.id()) {
+                assert_eq!(feature_page, page, "{}", page.id());
+            }
+        }
+        assert_eq!(page_for_feature(SettingsPage::General.id()), None);
+        assert_eq!(page_for_feature(SettingsPage::Modules.id()), None);
+    }
 
     #[test]
     fn every_theme_mode_round_trips_through_its_dropdown_value() {

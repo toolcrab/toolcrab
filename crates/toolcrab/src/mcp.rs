@@ -140,7 +140,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// Command specs of every feature, the settings commands and `toolcrab.capabilities`,
+/// Command specs of every feature and of the app (`settings_commands::app_specs`),
 /// whether or not the app runs: tools are known up front. `processes.stop` is among them only
 /// when `agent_stop` (`[processes] agent_stop`); the app checks the switch again on each call.
 fn tool_specs(agent_stop: bool) -> Vec<CommandSpec> {
@@ -148,7 +148,7 @@ fn tool_specs(agent_stop: bool) -> Vec<CommandSpec> {
         .features
         .iter()
         .flat_map(|feature| feature.commands())
-        .chain(crate::settings_commands::specs())
+        .chain(crate::settings_commands::app_specs())
         .filter(|spec| agent_stop || spec.name != toolcrab_processes::STOP)
         .collect()
 }
@@ -358,8 +358,8 @@ fn title(command: &str) -> String {
     format!("{feature}: {}", action.replace('_', " "))
 }
 
-/// The MCP tool annotations of `spec`, from its `Effect`. Toolcrab acts on this Mac only, so
-/// no tool is open-world.
+/// The MCP tool annotations of `spec`, from its `Effect`; open-world only when the spec says
+/// it may reach outside this Mac (`x-open-world`).
 pub fn annotations(spec: &CommandSpec) -> Value {
     let (read_only, destructive, idempotent) = spec.effect.hints();
     json!({
@@ -367,7 +367,7 @@ pub fn annotations(spec: &CommandSpec) -> Value {
         "readOnlyHint": read_only,
         "destructiveHint": destructive,
         "idempotentHint": idempotent,
-        "openWorldHint": false,
+        "openWorldHint": spec.open_world(),
     })
 }
 
@@ -378,8 +378,9 @@ fn tools(specs: &[CommandSpec], version: &str) -> Vec<Value> {
         .map(|spec| {
             let mut schema = spec.params.clone();
             if let Some(schema) = schema.as_object_mut() {
-                // CLI-only hint; not part of the schema an agent needs.
+                // Hints for the CLI and the annotations; not part of the schema an agent needs.
                 schema.remove("x-positional");
+                schema.remove("x-open-world");
             }
             let mut tool = json!({
                 "name": tool_name(&spec.name),
@@ -664,7 +665,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (53, 54));
+        assert_eq!((off.len(), on.len()), (65, 66));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -739,7 +740,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            53
+            65
         );
     }
 
@@ -931,6 +932,7 @@ mod tests {
                 "audio_mute",
                 "audio_mute_all",
                 "audio_mic_mute",
+                "audio_device_balance",
                 "audio_status",
                 "audio_outputs",
                 "audio_set_output",
@@ -969,12 +971,24 @@ mod tests {
                 "settings_set",
                 "settings_reset",
                 "toolcrab_capabilities",
+                "island_open",
+                "island_close",
+                "island_status",
+                "popover_open",
+                "popover_close",
+                "window_open",
+                "widgets_list",
+                "widgets_add",
+                "widgets_remove",
+                "widgets_move",
+                "widgets_wide",
             ]
         );
         assert!(
             tools
                 .iter()
-                .all(|tool| tool["inputSchema"].get("x-positional").is_none())
+                .all(|tool| tool["inputSchema"].get("x-positional").is_none()
+                    && tool["inputSchema"].get("x-open-world").is_none())
         );
         let get = &tools[1];
         assert_eq!(get["description"], specs()[1].description);
@@ -1301,7 +1315,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 54] = {
+    const EFFECTS: [(&str, Effect); 66] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -1319,6 +1333,7 @@ mod tests {
             ("audio_mute", Idempotent),
             ("audio_mute_all", Changes),
             ("audio_mic_mute", Changes),
+            ("audio_device_balance", Idempotent),
             ("audio_status", ReadOnly),
             ("audio_outputs", ReadOnly),
             ("audio_set_output", Idempotent),
@@ -1358,8 +1373,22 @@ mod tests {
             ("settings_set", Idempotent),
             ("settings_reset", Destructive),
             ("toolcrab_capabilities", ReadOnly),
+            ("island_open", Idempotent),
+            ("island_close", Idempotent),
+            ("island_status", ReadOnly),
+            ("popover_open", Idempotent),
+            ("popover_close", Idempotent),
+            ("window_open", Idempotent),
+            ("widgets_list", ReadOnly),
+            ("widgets_add", Idempotent),
+            ("widgets_remove", Idempotent),
+            ("widgets_move", Idempotent),
+            ("widgets_wide", Idempotent),
         ]
     };
+
+    /// The tools that may reach outside this Mac: Homebrew's reads may download its index.
+    const OPEN_WORLD: [&str; 2] = ["homebrew_outdated", "homebrew_refresh"];
 
     #[test]
     fn every_tool_is_annotated_as_reviewed() {
@@ -1376,7 +1405,11 @@ mod tests {
             assert_eq!(annotations["readOnlyHint"], read_only, "{name}");
             assert_eq!(annotations["destructiveHint"], destructive, "{name}");
             assert_eq!(annotations["idempotentHint"], idempotent, "{name}");
-            assert_eq!(annotations["openWorldHint"], false, "{name}");
+            assert_eq!(
+                annotations["openWorldHint"],
+                OPEN_WORLD.contains(&name),
+                "{name}"
+            );
             assert_eq!(annotations.as_object().unwrap().len(), 5, "{name}");
             let title = annotations["title"].as_str().unwrap();
             assert_eq!(tool["title"], title, "{name}");

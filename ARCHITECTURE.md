@@ -69,7 +69,7 @@ SIGTERM to the `brew` child it started.
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point; app wiring, popover, island glue, widget panels, quick strip, main window with its Home (`home.rs`) and settings pages, attention indicator (`attention.rs`), the settings commands (`settings_commands.rs`), CLI client, MCP server, and the media-controls feature (`media.rs`) |
+| `toolcrab` | Entry point; app wiring, popover, island glue, widget panels, quick strip, main window with its Home (`home.rs`) and settings pages, attention indicator (`attention.rs`), the settings commands (`settings_commands.rs`), the window and widget commands (`ui_commands.rs`), CLI client, MCP server, and the media-controls feature (`media.rs`) |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting`), atomic file writes, the `notice` channel; knows nothing about UI or the OS |
 | `toolcrab_platform` | Portable access to OS services; the macOS backend in `src/macos/` |
 | `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
@@ -118,7 +118,9 @@ All of this is in `toolcrab_core` (`src/lib.rs`, `src/commands.rs`, `src/setting
 without `type` takes any JSON value, only `settings.set`'s `value`), and an `effect`
 (`ReadOnly`, `Idempotent`, `Changes`, `Destructive`) declared next to the command, from which
 MCP derives its tool annotations. The extra key
-`x-positional` lists the parameters the CLI takes as plain words. A `Command` is a name plus a
+`x-positional` lists the parameters the CLI takes as plain words; `"x-open-world": true`
+(`CommandSpec::reaching_out`) marks a command that may reach outside this Mac, MCP's
+`openWorldHint` (only Homebrew's two reads: `brew` downloads its index when it has none). A `Command` is a name plus a
 JSON object of arguments. A `CommandError` has a stable `ErrorCode` (`unknown_feature`,
 `feature_not_running`, `unknown_command`, `invalid_args`, `failed`, `unavailable`) and a
 message.
@@ -211,10 +213,25 @@ sequenceDiagram
   setting refuses `set` and names its command.
 - **Agent guard for feature commands** (`check_agent_command`, for `Caller::Mcp` only): a
   call of a command that edits a protected table (`clipboard.app_rule`) passes `check_write`;
-  `clipboard.get` with `reveal` needs `[agents] reveal_passwords`; `processes.stop` needs
-  `[processes] agent_stop`. Every other clipboard answer masks a likely password for every
-  caller (`list`, a query, `get` without `reveal`) or carries no text (`copy`, `pin`,
-  `unpin`, `delete`, `clear`). A refusal says what, why and where the user allows it.
+  `clipboard.get` with `reveal` needs `[agents] reveal_passwords`, and so does
+  `clipboard.copy` of an entry still marked as a likely password (the text would reach the
+  pasteboard, where a shell agent reads it; `may_copy` decides, the clipboard's
+  `names_likely_password` says whether the entry is marked, so the feature never sees the
+  caller); `processes.stop` needs `[processes] agent_stop`. Every other clipboard answer masks
+  a likely password for every caller (`list`, a query, `get` without `reveal`) or carries no
+  text (`pin`, `unpin`, `delete`, `clear`). A refusal says what, why and where the user
+  allows it.
+- **Window commands** (`crates/toolcrab/src/ui_commands.rs`), run in the app like the settings
+  commands: `island.open [section]`, `island.close`, `island.status`, `popover.open
+  [section]`, `popover.close`, `window.open [tool | --page]`, `widgets.list|add|remove|move|wide`.
+  Each reuses what the UI runs: the island hotkey's `Event::Hotkey` (only while not open) and
+  `collapse`, the tray click's `toggle_app` (only when it opens or switches the tab), the main
+  window's `show_tool` / `show_settings` / `raise_or_open`, and for widgets the pure
+  `widgets::edited` (the panel's rules) stored through `settings_commands::change`, so the
+  check, the guard and the live apply are those of `settings.set`. A test
+  (`every_ui_action_in_a_central_list_has_a_command_or_a_setting`) maps every quick-strip
+  item to its commands or setting and checks that every section, settings page, widget and
+  feature can be reached by a command.
 - `toolcrab.capabilities` (also in `settings_commands.rs`) answers with the version, the
   features (on / off), the running commands and the settings commands with their annotations,
   and `settings.list`; only registry keys are read, so no clipboard content and no unknown
@@ -231,7 +248,7 @@ sequenceDiagram
   `processes.stop` is offered only with `[processes] agent_stop = true` (read at the start;
   the app checks it again per call). Homebrew offers
   only its two read commands; upgrades have no command and run from the section's buttons.
-  The four settings commands and `toolcrab.capabilities` are tools too. Each tool gets a
+  The four settings commands, `toolcrab.capabilities` and the window commands are tools too. Each tool gets a
   `title` and `annotations` from its `effect`, only for the protocol versions that define them
   (annotations since 2025-03-26, the tool `title` since 2025-06-18; the version agreed in
   `initialize` is kept per session). `initialize` also returns `instructions`, built from the

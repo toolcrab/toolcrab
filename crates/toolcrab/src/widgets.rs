@@ -66,6 +66,28 @@ impl Place {
         }
     }
 
+    /// Its word for commands (`widgets.list island`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Place::Island => "island",
+            Place::Home => "home",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Place> {
+        [Place::Island, Place::Home]
+            .into_iter()
+            .find(|place| place.name() == name)
+    }
+
+    /// The panel as a message names it.
+    fn panel_text(self) -> &'static str {
+        match self {
+            Place::Island => "the island's widget panel",
+            Place::Home => "the widget panel on Home",
+        }
+    }
+
     fn sortable_id(self) -> &'static str {
         match self {
             Place::Island => "island-widgets",
@@ -295,6 +317,138 @@ pub fn toggled_wide(wide: &[Widget], widget: Widget, full: bool) -> Vec<Widget> 
         .collect()
 }
 
+/// A change of one panel's widgets asked for by a command; the panel's buttons make the
+/// same ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    /// Add at the end, at half width (the "+").
+    Add(Widget),
+    /// Take it off the panel (its remove button).
+    Remove(Widget),
+    /// Put it at this 0-based position of the list (a drag).
+    Move(Widget, usize),
+    /// Full width (`true`) or half (its width button).
+    Wide(Widget, bool),
+}
+
+/// The list and the wide list of `place` after `edit`, refused where the panel refuses it:
+/// a widget twice, one that is not there, a position past the end, and a change that pushes a
+/// shown widget out of the panel or leaves an added one (whose feature runs) without room.
+/// `available`: the widgets whose feature runs.
+pub fn edited(
+    place: Place,
+    list: &[Widget],
+    wide: &[Widget],
+    available: &[Widget],
+    edit: Edit,
+) -> Result<(Vec<Widget>, Vec<Widget>), String> {
+    let panel = place.panel_text();
+    let has = |widget: Widget| -> Result<usize, String> {
+        list.iter()
+            .position(|shown| *shown == widget)
+            .ok_or_else(|| {
+                let names = names(list);
+                let holds = if names.is_empty() {
+                    "it has none".to_string()
+                } else {
+                    format!("it has {}", names.join(", "))
+                };
+                format!("`{}` is not on {panel}; {holds}", widget.name())
+            })
+    };
+    let (mut new_list, mut new_wide) = (list.to_vec(), wide.to_vec());
+    let target = match edit {
+        Edit::Add(widget) => {
+            if list.contains(&widget) {
+                return Err(format!(
+                    "`{}` is already on {panel}; move it with `widgets.move`",
+                    widget.name()
+                ));
+            }
+            new_list.push(widget);
+            new_wide = toggled_wide(wide, widget, false);
+            widget
+        }
+        Edit::Remove(widget) => {
+            has(widget)?;
+            new_list.retain(|shown| *shown != widget);
+            new_wide = toggled_wide(wide, widget, false);
+            widget
+        }
+        Edit::Move(widget, position) => {
+            let from = has(widget)?;
+            if position >= list.len() {
+                return Err(format!(
+                    "position {} is past the end: {panel} has {} widgets (positions 1 to {})",
+                    position + 1,
+                    list.len(),
+                    list.len()
+                ));
+            }
+            new_list.remove(from);
+            new_list.insert(position, widget);
+            widget
+        }
+        Edit::Wide(widget, full) => {
+            has(widget)?;
+            new_wide = toggled_wide(wide, widget, full);
+            widget
+        }
+    };
+    let before = shown(place, list, wide, available);
+    let after = shown(place, &new_list, &new_wide, available);
+    let pushed_out = before
+        .iter()
+        .any(|(widget, _)| *widget != target && !after.iter().any(|(shown, _)| shown == widget));
+    let unplaced = matches!(edit, Edit::Add(_) | Edit::Wide(_, true))
+        && available.contains(&target)
+        && !after.iter().any(|(shown, _)| *shown == target);
+    if pushed_out || unplaced {
+        return Err(format!(
+            "no room: {panel} holds at most {} rows; remove a widget or make one half width first",
+            place.max_rows().unwrap_or(usize::MAX)
+        ));
+    }
+    Ok((new_list, new_wide))
+}
+
+/// What `widgets.list` answers for `place`: each widget of its list with its position (1 =
+/// first), width and whether it shows (and why not), and what "+" offers.
+pub fn listing(
+    place: Place,
+    list: &[Widget],
+    wide: &[Widget],
+    available: &[Widget],
+) -> serde_json::Value {
+    let drawn = shown(place, list, wide, available);
+    let widgets: Vec<serde_json::Value> = list
+        .iter()
+        .enumerate()
+        .map(|(index, widget)| {
+            let mut item = serde_json::json!({
+                "position": index + 1,
+                "widget": widget.name(),
+                "title": widget.title(),
+                "wide": wide.contains(widget),
+                "shown": drawn.iter().any(|(shown, _)| shown == widget),
+            });
+            if !available.contains(widget) {
+                item["why"] = format!("its feature `{}` is off", widget.feature()).into();
+            } else if item["shown"] == false {
+                item["why"] = "no room left in the panel".into();
+            }
+            item
+        })
+        .collect();
+    serde_json::json!({
+        "place": place.name(),
+        "widgets": widgets,
+        "max_rows": place.max_rows(),
+        "room": has_room(place, &drawn),
+        "addable": names(&addable(list, available)),
+    })
+}
+
 /// The names under `key` in the section of `place`; `None` when absent or not a list.
 fn configured(place: Place, key: &str, cx: &App) -> Option<Vec<String>> {
     settings::get(cx)
@@ -309,16 +463,16 @@ fn configured(place: Place, key: &str, cx: &App) -> Option<Vec<String>> {
         })
 }
 
-fn list_now(place: Place, cx: &App) -> Vec<Widget> {
+pub(crate) fn list_now(place: Place, cx: &App) -> Vec<Widget> {
     place.list(configured(place, place.list_key(), cx).as_deref())
 }
 
-fn wide_now(place: Place, cx: &App) -> Vec<Widget> {
+pub(crate) fn wide_now(place: Place, cx: &App) -> Vec<Widget> {
     parse(configured(place, place.wide_key(), cx).as_deref())
 }
 
 /// The widgets whose feature runs now.
-fn available(cx: &App) -> Vec<Widget> {
+pub(crate) fn available(cx: &App) -> Vec<Widget> {
     let features = &cx.global::<Features>().0;
     Widget::ALL
         .into_iter()
@@ -931,5 +1085,183 @@ mod tests {
         assert_eq!(toggled_wide(&[Media], Media, true), [Media], "twice: once");
         assert!(toggled_wide(&[Media], Media, false).is_empty());
         assert_eq!(toggled_wide(&[Cpu], Media, false), [Cpu]);
+    }
+
+    fn edit(
+        place: Place,
+        list: &[Widget],
+        wide: &[Widget],
+        edit: Edit,
+    ) -> Result<(Vec<Widget>, Vec<Widget>), String> {
+        edited(place, list, wide, &ALL, edit)
+    }
+
+    #[test]
+    fn a_command_adds_at_the_end_once_and_only_with_room_in_the_island() {
+        assert_eq!(
+            edit(Place::Home, &[], &[], Edit::Add(Gpu)),
+            Ok((vec![Gpu], vec![])),
+            "empty list"
+        );
+        assert_eq!(
+            edit(Place::Home, &[Cpu], &[Cpu], Edit::Add(Media)),
+            Ok((vec![Cpu, Media], vec![Cpu]))
+        );
+        let error = edit(Place::Home, &[Cpu, Gpu], &[], Edit::Add(Gpu)).unwrap_err();
+        assert!(
+            error.starts_with("`gpu` is already on the widget panel on Home"),
+            "{error}"
+        );
+        let full = [Cpu, Gpu, Memory, Media];
+        let error = edit(Place::Island, &full, &[], Edit::Add(Timer)).unwrap_err();
+        assert!(
+            error.starts_with("no room: the island's widget panel holds at most 2 rows"),
+            "{error}"
+        );
+        assert!(
+            edit(Place::Home, &full, &[], Edit::Add(Timer)).is_ok(),
+            "Home has no limit"
+        );
+        let without_timer: Vec<Widget> = ALL.into_iter().filter(|w| *w != Timer).collect();
+        assert_eq!(
+            edited(Place::Island, &full, &[], &without_timer, Edit::Add(Timer)),
+            Ok((vec![Cpu, Gpu, Memory, Media, Timer], vec![])),
+            "its feature is off: kept for later"
+        );
+    }
+
+    #[test]
+    fn a_command_removes_and_says_what_the_panel_has() {
+        assert_eq!(
+            edit(Place::Island, &[Cpu, Media], &[Media], Edit::Remove(Media)),
+            Ok((vec![Cpu], vec![]))
+        );
+        assert_eq!(
+            edit(Place::Island, &[Cpu, Media], &[], Edit::Remove(Cpu)),
+            Ok((vec![Media], vec![])),
+            "the first"
+        );
+        assert_eq!(
+            edit(Place::Island, &[Cpu, Media], &[], Edit::Remove(Gpu)),
+            Err("`gpu` is not on the island's widget panel; it has cpu, media".into())
+        );
+        assert_eq!(
+            edit(Place::Home, &[], &[], Edit::Remove(Gpu)),
+            Err("`gpu` is not on the widget panel on Home; it has none".into())
+        );
+    }
+
+    #[test]
+    fn a_command_moves_to_the_first_the_last_and_not_past_the_end() {
+        let list = [Cpu, Gpu, Memory];
+        assert_eq!(
+            edit(Place::Home, &list, &[], Edit::Move(Memory, 0)),
+            Ok((vec![Memory, Cpu, Gpu], vec![]))
+        );
+        assert_eq!(
+            edit(Place::Home, &list, &[], Edit::Move(Cpu, 2)),
+            Ok((vec![Gpu, Memory, Cpu], vec![]))
+        );
+        assert_eq!(
+            edit(Place::Home, &list, &[], Edit::Move(Gpu, 1)),
+            Ok((list.to_vec(), vec![])),
+            "in place"
+        );
+        assert_eq!(
+            edit(Place::Home, &list, &[], Edit::Move(Cpu, 3)),
+            Err("position 4 is past the end: the widget panel on Home has 3 widgets (positions 1 to 3)".into())
+        );
+        assert!(
+            edit(Place::Home, &list, &[], Edit::Move(Timer, 0)).is_err(),
+            "not there"
+        );
+        let error = edit(
+            Place::Island,
+            &[Cpu, Gpu, Memory],
+            &[Cpu, Gpu],
+            Edit::Move(Memory, 0),
+        )
+        .unwrap_err();
+        assert!(
+            error.starts_with("no room"),
+            "a hidden one pushes a shown one out: {error}"
+        );
+    }
+
+    #[test]
+    fn a_command_sets_the_width_unless_it_pushes_a_widget_out() {
+        assert_eq!(
+            edit(Place::Island, &[Cpu, Gpu], &[], Edit::Wide(Gpu, true)),
+            Ok((vec![Cpu, Gpu], vec![Gpu]))
+        );
+        assert_eq!(
+            edit(Place::Island, &[Cpu, Gpu], &[Gpu], Edit::Wide(Gpu, false)),
+            Ok((vec![Cpu, Gpu], vec![]))
+        );
+        assert_eq!(
+            edit(Place::Island, &[Cpu], &[Cpu], Edit::Wide(Cpu, true)),
+            Ok((vec![Cpu], vec![Cpu])),
+            "twice"
+        );
+        let error = edit(
+            Place::Island,
+            &[Cpu, Gpu, Memory, Media],
+            &[],
+            Edit::Wide(Cpu, true),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("no room"), "{error}");
+        assert!(
+            edit(
+                Place::Home,
+                &[Cpu, Gpu, Memory, Media],
+                &[],
+                Edit::Wide(Cpu, true)
+            )
+            .is_ok()
+        );
+        assert!(
+            edit(Place::Island, &[Cpu], &[], Edit::Wide(Gpu, true)).is_err(),
+            "not there"
+        );
+    }
+
+    #[test]
+    fn the_listing_shows_positions_widths_and_why_a_widget_is_hidden() {
+        let available = [Cpu, Gpu, Memory, Media];
+        let shown = listing(
+            Place::Island,
+            &[Cpu, Gpu, Memory, Timer, Media],
+            &[Cpu],
+            &available,
+        );
+        let widgets = shown["widgets"].as_array().unwrap();
+        assert_eq!(widgets[0]["position"], 1);
+        assert_eq!(widgets[0]["wide"], true);
+        assert_eq!(widgets[0]["shown"], true);
+        assert!(widgets[0].get("why").is_none());
+        assert_eq!(widgets[3]["why"], "its feature `timer` is off");
+        assert_eq!(widgets[4]["shown"], false);
+        assert_eq!(widgets[4]["why"], "no room left in the panel");
+        assert_eq!(shown["room"], false);
+        assert_eq!(shown["max_rows"], 2);
+        assert_eq!(shown["addable"], serde_json::json!([]));
+        let empty = listing(Place::Home, &[], &[], &available);
+        assert_eq!(empty["widgets"], serde_json::json!([]));
+        assert_eq!(empty["max_rows"], serde_json::Value::Null);
+        assert_eq!(empty["room"], true);
+        assert_eq!(
+            empty["addable"],
+            serde_json::json!(["cpu", "gpu", "memory", "media"])
+        );
+    }
+
+    #[test]
+    fn every_place_round_trips_through_its_name() {
+        for place in [Place::Island, Place::Home] {
+            assert_eq!(Place::from_name(place.name()), Some(place));
+        }
+        assert_eq!(Place::from_name("popover"), None);
+        assert_eq!(Place::from_name("Island"), None);
     }
 }

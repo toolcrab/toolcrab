@@ -196,6 +196,11 @@ fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription>
     ]
 }
 
+/// The island window while the feature runs and it could be opened.
+pub fn window(cx: &App) -> Option<Island> {
+    cx.try_global::<IslandUi>().and_then(|ui| ui.0.clone())
+}
+
 /// Rebuilds the quick strip and the widget panel of an open island (a widget was added,
 /// removed, moved or resized).
 pub fn reload_quick(cx: &mut App) {

@@ -2,7 +2,8 @@
 //! the pasteboard; `pin`, `unpin`, `delete` and `clear` change the history and save it;
 //! `apps` and `app_rule` read and change the per-app rules (the app saves them). The text of
 //! an entry marked as a likely password is masked in `list` and `get`, unless `get` names it
-//! by id with `reveal`; `copy` always writes the real text. They
+//! by id with `reveal`; `copy` always writes the real text (the app refuses an agent's copy of
+//! a likely password, see `names_likely_password`). They
 //! run on the main thread; the only disk work is the small history save and, for `copy`,
 //! reading an image's PNG or a text's formatting files (each at most 1 MiB).
 
@@ -104,7 +105,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: COPY.into(),
             description: "Put an entry back on the clipboard, with its formatting (with --plain: \
-                          the plain text only). Never pastes."
+                          the plain text only). Never pastes. Agents may copy a likely password \
+                          only when the user allows it."
                 .into(),
             params: {
                 let mut params = entry_params();
@@ -359,6 +361,12 @@ fn get(
     };
     with_secret(&mut item, entry);
     Ok(item)
+}
+
+/// Whether `wanted` (an index shown by `list`, or an id) names an entry marked as a likely
+/// password now (not a kept one); false when it names no entry.
+pub fn names_likely_password(entries: &[Entry], wanted: &str) -> bool {
+    find(entries, wanted).is_ok_and(Entry::is_likely_secret)
 }
 
 /// An entry by 1-based index (all digits) or by id (anything else).
@@ -997,6 +1005,32 @@ mod tests {
             toolcrab_core::validate_args(&spec, &json!({ "entry": "pw", "reveal": "yes" }))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn only_an_entry_still_marked_likely_names_a_password_by_index_or_id() {
+        let entries = with_secrets();
+        for (wanted, likely) in [
+            ("1", true),
+            ("pw", true),
+            ("4", true),
+            ("link", true),
+            ("2", false),
+            ("kept", false),
+            ("3", false),
+            ("plain", false),
+            ("0", false),
+            ("5", false),
+            ("nope", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                names_likely_password(&entries, wanted),
+                likely,
+                "{wanted:?}"
+            );
+        }
+        assert!(!names_likely_password(&[], "1"), "empty history");
     }
 
     #[test]

@@ -21,7 +21,8 @@
 //! (strings), `minimum` / `maximum` (integers). A property without `type` takes any JSON
 //! value; its description says which shapes, and the command checks them (the CLI sends it
 //! as text). `x-positional` lists the properties the CLI takes as positional words, in
-//! order; other tools ignore it. Any other keyword is ignored.
+//! order; other tools ignore it. `"x-open-world": true` on the top level says the command
+//! may reach outside this Mac (MCP's `openWorldHint`). Any other keyword is ignored.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -107,6 +108,19 @@ impl CommandSpec {
     /// Names of the positional parameters, in CLI order.
     pub fn positional(&self) -> Vec<String> {
         string_list(&self.params["x-positional"])
+    }
+
+    /// Whether the command may reach outside this Mac (`x-open-world`; absent: no).
+    pub fn open_world(&self) -> bool {
+        self.params["x-open-world"] == json!(true)
+    }
+
+    /// The same spec, declared as one that may reach outside this Mac.
+    pub fn reaching_out(mut self) -> Self {
+        if let Some(params) = self.params.as_object_mut() {
+            params.insert("x-open-world".into(), json!(true));
+        }
+        self
     }
 }
 
@@ -427,6 +441,23 @@ mod tests {
         );
         assert!(spec.required().is_empty());
         assert!(spec.positional().is_empty());
+        assert!(!spec.open_world());
+    }
+
+    #[test]
+    fn open_world_is_declared_on_the_top_level_and_needs_true() {
+        let spec = CommandSpec::without_params("demo.fetch", "Fetch", Effect::ReadOnly);
+        assert!(spec.clone().reaching_out().open_world());
+        assert_eq!(
+            validate_args(&spec.clone().reaching_out(), &json!({})),
+            Ok(()),
+            "not a parameter"
+        );
+        for value in [json!(false), json!("true"), json!(1), json!(null)] {
+            let mut odd = spec.clone();
+            odd.params["x-open-world"] = value.clone();
+            assert!(!odd.open_world(), "{value}");
+        }
     }
 
     #[test]

@@ -172,6 +172,7 @@ agent_stop = false             # let MCP agents stop processes (processes.stop)
 privacy_write = false          # let agents change privacy settings (passwords, privacy mode,
                                # screen capture, app rules, the clipboard on / off)
 reveal_passwords = false       # let agents read likely passwords in full (clipboard get --reveal)
+                               # and copy them (clipboard copy)
 
 [homebrew]
 check_every_hours = 6          # background check; 0 = only on open and Refresh
@@ -207,7 +208,27 @@ toolcrab settings get island.open_delay_ms        # one setting
 toolcrab settings set island.open_delay_ms 800    # change it; it applies at once
 toolcrab settings reset island.open_delay_ms      # back to the default
 toolcrab capabilities               # modules, every command with what it changes, every setting
+toolcrab audio device-balance -20   # move the output device's balance a little to the left
+toolcrab island open clipboard      # open the island on its clipboard tab (as its hotkey does)
+toolcrab island close               # close it, like Esc
+toolcrab island status              # closed, peek or open, the tab shown, the tabs it has
+toolcrab popover open timer         # open the menu-bar panel on the timer tab
+toolcrab popover close              # close it
+toolcrab window open homebrew       # the main window on the Homebrew tool (or `home`)
+toolcrab window open --page island  # the main window on the Island settings page
+toolcrab widgets list island        # the island's widgets: position, width, shown or why not
+toolcrab widgets add home media     # add the media controls to Home, at half width
+toolcrab widgets remove island timer
+toolcrab widgets move home gpu 1    # put the GPU card first on Home
+toolcrab widgets wide island media on   # full width (off: half)
 ```
+
+The widget commands store `[island] widgets` / `wide_widgets` or `[window] home_widgets` /
+`home_wide_widgets` the way `settings set` does, and refuse what the panel's buttons refuse
+(a widget twice, a position past the end, a change that pushes a widget out of the island's
+two rows). Quick-strip toggles have their own commands (`audio mute-all`, `audio mic-mute`,
+`awake`, `color pick`, `media play-pause`, …) or a setting (`clipboard.privacy`); which items
+a strip shows is `settings set popover.quick …` / `island.quick`.
 
 `settings set` takes the value as text (an agent may also send JSON: `true`, `800`,
 `["gpu", "cpu"]`): `true` / `false`, a whole number, a word, or a list
@@ -233,11 +254,13 @@ example `clipboard_list` or `timer_start`. Each call goes through the same socke
   `destructiveHint`, `idempotentHint`, `openWorldHint`), from the class each command declares:
   read only (list, get, status), idempotent (set a volume, a setting, a rule), changes
   (toggles, start a timer, pin by index) or destructive (delete, clear, reset, cancel, stop a
-  process). No tool is open-world. They are hints for the agent's client, not a guard.
+  process). Only the two Homebrew reads are open-world: `brew` downloads its package index
+  when it has no copy yet. They are hints for the agent's client, not a guard.
 - **What agents cannot do by default.** Change privacy settings or edit the clipboard's app
   rules (allowed with `[agents] privacy_write = true`); read a likely password in full with
-  `clipboard_get` and `reveal` (allowed with `[agents] reveal_passwords = true`; without it
-  the entry stays masked in every answer); stop a process (`[processes] agent_stop = true`
+  `clipboard_get` and `reveal`, or put one on the clipboard with `clipboard_copy`, where any
+  app can read it (both allowed with `[agents] reveal_passwords = true`; without it the entry
+  stays masked in every answer); stop a process (`[processes] agent_stop = true`
   offers the tool, and the app checks the switch again on each call). Agents can never change
   these switches; the CLI may do everything.
 - **Errors.** A failed call is a tool result with `isError: true` and one text that says what

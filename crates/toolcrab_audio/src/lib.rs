@@ -112,6 +112,7 @@ pub const OUTPUTS: &str = "audio.outputs";
 pub const SET_OUTPUT: &str = "audio.set_output";
 pub const APP_OUTPUT: &str = "audio.app_output";
 pub const BALANCE: &str = "audio.balance";
+pub const DEVICE_BALANCE: &str = "audio.device_balance";
 
 /// The `Feature` that runs an `AudioService` while enabled. Constructing it starts nothing.
 #[derive(Default)]
@@ -420,9 +421,27 @@ impl Feature for AudioFeature {
                 effect: Effect::Changes,
             },
             CommandSpec {
+                name: DEVICE_BALANCE.into(),
+                description: "Set the left/right balance of the current output device (what the Sound settings \
+                              set): -100 = full left, 0 = centre, 100 = full right. Within 4 of the centre is the \
+                              centre. Fails when the device has none (mono, many HDMI and Bluetooth devices)."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "balance": { "type": "integer", "minimum": -MAX_BALANCE, "maximum": MAX_BALANCE, "description": "-100 (left) to 100 (right)." },
+                    },
+                    "required": ["balance"],
+                    "x-positional": ["balance"],
+                }),
+                effect: Effect::Idempotent,
+            },
+            CommandSpec {
                 name: STATUS.into(),
                 description: "The system audio state: `output_muted` = the output device is muted, `input_muted` = \
-                              the microphone is muted (null when the device has no mute control)."
+                              the microphone is muted (null when the device has no mute control), \
+                              `output_balance` = the output device's balance, -100 to 100, as last read (null \
+                              when it has none)."
                     .into(),
                 params: json!({ "type": "object", "properties": {} }),
                 effect: Effect::ReadOnly,
@@ -525,7 +544,14 @@ impl Feature for AudioFeature {
                 Ok(json!({
                     "output_muted": self.shared.output_muted(),
                     "input_muted": self.shared.input_muted(),
+                    "output_balance": self.shared.output_balance(),
                 }))
+            }
+            DEVICE_BALANCE => {
+                let balance = command.args["balance"].as_i64().unwrap_or(0);
+                let balance = i32::try_from(balance).unwrap_or_default();
+                let set = self.shared.set_output_balance(balance).map_err(fail)?;
+                Ok(json!({ "output_balance": set }))
             }
             MIC_MUTE => {
                 let muted = command.args["muted"].as_bool();
@@ -1369,7 +1395,7 @@ pub(crate) mod tests {
         run(&mut setup.registry, MIC_MUTE, json!({ "muted": false })).unwrap();
         assert_eq!(
             run(&mut setup.registry, STATUS, json!({})).unwrap(),
-            json!({ "output_muted": false, "input_muted": false })
+            json!({ "output_muted": false, "input_muted": false, "output_balance": null })
         );
         assert_eq!(
             setup.source.0.lock().unwrap().mic_calls,
@@ -1431,7 +1457,7 @@ pub(crate) mod tests {
         assert_eq!(setup.source.mute_calls(), [true, false, false, true, true]);
         assert_eq!(
             run(&mut setup.registry, STATUS, json!({})).unwrap(),
-            json!({ "output_muted": true, "input_muted": null })
+            json!({ "output_muted": true, "input_muted": null, "output_balance": null })
         );
         assert!(setup.source.taps().is_empty(), "no app is tapped for this");
     }
@@ -1452,7 +1478,7 @@ pub(crate) mod tests {
         assert_eq!(setup.handle.output_muted(), None);
         assert_eq!(
             run(&mut setup.registry, STATUS, json!({})).unwrap(),
-            json!({ "output_muted": null, "input_muted": null })
+            json!({ "output_muted": null, "input_muted": null, "output_balance": null })
         );
         let error = run(&mut setup.registry, MUTE_ALL, json!({})).unwrap_err();
         assert!(
@@ -1501,6 +1527,56 @@ pub(crate) mod tests {
         assert_eq!(balance_calls(&setup), [0.5, 0.475, 1.0, 0.0]);
         assert_eq!(setup.handle.output_balance(), Some(-100));
         assert!(setup.source.taps().is_empty(), "no app is tapped for this");
+    }
+
+    #[test]
+    fn the_device_balance_command_sets_snapped_and_status_reads_it() {
+        let mut setup = with_balance("au-device-balance", Some(0.35));
+        let status = |setup: &mut Setup| run(&mut setup.registry, STATUS, json!({})).unwrap();
+        assert_eq!(status(&mut setup)["output_balance"], -30);
+        for (asked, set) in [(4, 0), (-4, 0), (5, 5), (-100, -100), (100, 100), (0, 0)] {
+            assert_eq!(
+                run(
+                    &mut setup.registry,
+                    DEVICE_BALANCE,
+                    json!({ "balance": asked })
+                )
+                .unwrap(),
+                json!({ "output_balance": set }),
+                "{asked}"
+            );
+            assert_eq!(status(&mut setup)["output_balance"], set, "{asked}");
+        }
+        for outside in [101, -101] {
+            let error = run(
+                &mut setup.registry,
+                DEVICE_BALANCE,
+                json!({ "balance": outside }),
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.code,
+                toolcrab_core::ErrorCode::InvalidArgs,
+                "{outside}"
+            );
+        }
+        let error = run(&mut setup.registry, DEVICE_BALANCE, json!({})).unwrap_err();
+        assert_eq!(error.code, toolcrab_core::ErrorCode::InvalidArgs);
+        wait_until("six sets", || balance_calls(&setup).len() == 6);
+        assert!(setup.source.taps().is_empty(), "no app is tapped for this");
+    }
+
+    #[test]
+    fn the_device_balance_command_fails_without_a_balance_control() {
+        let mut setup = with_balance("au-device-balance-none", None);
+        let error = run(
+            &mut setup.registry,
+            DEVICE_BALANCE,
+            json!({ "balance": 30 }),
+        )
+        .unwrap_err();
+        assert_eq!(error.message, "this output device has no balance control");
+        assert!(balance_calls(&setup).is_empty());
     }
 
     #[test]

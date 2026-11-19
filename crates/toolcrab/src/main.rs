@@ -25,6 +25,7 @@ mod settings_window;
 mod tabs;
 mod theme;
 mod timer;
+mod ui_commands;
 mod widgets;
 
 use futures::StreamExt;
@@ -391,6 +392,7 @@ fn start_tray(cx: &mut App) -> anyhow::Result<()> {
             let _ = tray_sender.unbounded_send(AppEvent::Tray(event));
         }),
     )?;
+    cx.set_global(TrayIcon(tray));
     let island_hotkey = register_island_hotkey(cx, sender.clone());
     let hotkey = register_clipboard_hotkey(cx, sender);
 
@@ -415,23 +417,35 @@ fn start_tray(cx: &mut App) -> anyhow::Result<()> {
                     });
                     continue;
                 }
-                // With the icon hidden (full menu bar), a far-right anchor puts the popover at
-                // the right edge of the screen under the menu bar.
-                AppEvent::Hotkey => {
-                    let anchor = tray.anchor().unwrap_or(ScreenRect {
-                        x: f64::from(u32::MAX),
-                        y: 0.0,
-                        width: 0.0,
-                        height: 24.0,
-                    });
-                    (anchor, Some(popover::CLIPBOARD_SECTION))
-                }
+                AppEvent::Hotkey => (
+                    cx.update(|cx| tray_anchor(cx)),
+                    Some(popover::CLIPBOARD_SECTION),
+                ),
             };
             cx.update(|cx| popover::toggle_app(anchor, wanted, cx));
         }
     })
     .detach();
     Ok(())
+}
+
+/// The tray icon, for placing the popover under it without a click.
+struct TrayIcon(Box<dyn toolcrab_platform::Tray>);
+
+impl Global for TrayIcon {}
+
+/// Where a popover opened without a click goes: under the tray icon. With the icon hidden
+/// (full menu bar), a far-right anchor puts it at the right edge of the screen under the
+/// menu bar.
+fn tray_anchor(cx: &App) -> ScreenRect {
+    cx.try_global::<TrayIcon>()
+        .and_then(|tray| tray.0.anchor())
+        .unwrap_or(ScreenRect {
+            x: f64::from(u32::MAX),
+            y: 0.0,
+            width: 0.0,
+            height: 24.0,
+        })
 }
 
 /// Saves `[clipboard] paste_on_select` (keeping the section's other keys) and applies it.

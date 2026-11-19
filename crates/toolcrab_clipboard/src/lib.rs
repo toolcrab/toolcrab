@@ -21,7 +21,9 @@ use toolcrab_platform::Pasteboard;
 
 use service::{AppRule, AppRules, ClipboardService, Entry, PasswordMode, SecretSettings, Shared};
 
-pub use commands::{APP_RULE, APPS, CLEAR, COPY, DELETE, GET, LIST, PIN, UNPIN};
+pub use commands::{
+    APP_RULE, APPS, CLEAR, COPY, DELETE, GET, LIST, PIN, UNPIN, names_likely_password,
+};
 
 /// The `[clipboard]` section of the config, read at launch.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -226,6 +228,11 @@ impl ClipboardHandle {
     /// The entries, pinned first then newest first; empty while the feature is stopped.
     pub fn entries(&self) -> Vec<Entry> {
         self.shared.entries()
+    }
+
+    /// Whether `wanted` (as `clipboard.copy` takes it) names a likely password now.
+    pub fn names_likely_password(&self, wanted: &str) -> bool {
+        names_likely_password(&self.entries(), wanted)
     }
 
     /// The stored PNG of an image entry, while the feature runs.

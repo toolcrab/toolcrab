@@ -115,20 +115,25 @@ impl HomebrewHandle {
     }
 }
 
+/// Both read through `brew outdated` and `brew info`, which download Homebrew's package index
+/// when its local copy is missing, so they are declared open-world; they install nothing.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::without_params(
             OUTDATED,
             "The installed Homebrew formulae and casks that have a newer version, from the last \
-             check (checks first when there was none). Read only.",
+             check (checks first when there was none). Installs and upgrades nothing.",
             Effect::ReadOnly,
-        ),
+        )
+        .reaching_out(),
         CommandSpec::without_params(
             REFRESH,
             "Read the installed and outdated Homebrew packages again, then list the outdated \
-             ones. Does not run `brew update`; installs and upgrades nothing.",
+             ones. Does not run `brew update`; installs and upgrades nothing. Homebrew may \
+             download its package index when it has no copy yet.",
             Effect::ReadOnly,
-        ),
+        )
+        .reaching_out(),
     ]
 }
 

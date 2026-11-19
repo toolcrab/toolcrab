@@ -243,6 +243,14 @@ pub fn is_open(cx: &App) -> bool {
         .is_some_and(|open| open.view.upgrade().is_some())
 }
 
+/// The tab the open popover shows; `None` while it is closed or has no tab.
+pub fn shown_section(cx: &App) -> Option<&'static str> {
+    let open = cx.try_global::<PopoverUi>()?.0.as_ref()?;
+    let view = open.view.upgrade()?;
+    let view = view.read(cx);
+    view.ids().get(view.active).copied()
+}
+
 /// Closes the popover if it is open (the island is opening).
 pub fn close(cx: &mut App) {
     let Some(open) = take_popover(cx) else {

@@ -173,6 +173,41 @@ impl Island {
         self.send(Event::Hotkey, cx);
     }
 
+    /// Opens the island like the hotkey (unless it is open already) and shows tab `section`.
+    /// False when the window is gone or the island has no tab `section`; it is open then.
+    pub fn open_on(&self, section: Option<&str>, cx: &mut App) -> bool {
+        let view = self.view.clone();
+        self.window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    if !matches!(view.machine.phase(), Phase::Expanded { .. }) {
+                        view.handle(Event::Hotkey, window, cx);
+                    }
+                    let Some(section) = section else {
+                        return true;
+                    };
+                    let index = view.sections.iter().position(|shown| shown.id == section);
+                    if let Some(index) = index {
+                        view.show(index, window, cx);
+                    }
+                    index.is_some()
+                })
+                .unwrap_or(false)
+            })
+            .unwrap_or(false)
+    }
+
+    /// The phase now and, while it is open, the tab it shows. `None` when the window is gone.
+    pub fn state(&self, cx: &App) -> Option<(Phase, Option<&'static str>)> {
+        let view = self.view.upgrade()?;
+        let view = view.read(cx);
+        let phase = view.machine.phase();
+        let shown = matches!(phase, Phase::Expanded { .. })
+            .then(|| view.sections.get(view.active).map(|section| section.id))
+            .flatten();
+        Some((phase, shown))
+    }
+
     /// Applies `[island] close_on_leave` and its delay at once.
     pub fn set_close_on_leave(&self, on: bool, delay: std::time::Duration, cx: &mut App) {
         let view = self.view.clone();
