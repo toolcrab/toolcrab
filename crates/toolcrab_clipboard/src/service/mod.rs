@@ -15,7 +15,9 @@ pub use history::{
 pub use search::{matches, matches_shown};
 pub use store::{images_dir, is_stored_image};
 
-use std::path::PathBuf;
+use std::fs::DirBuilder;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -24,7 +26,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use toolcrab_core::notice::{Glyph, Label, Notice, Notifier};
-use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
+use toolcrab_platform::{
+    BackupExclusionError, Pasteboard, PasteboardContent, PasteboardRead, RichText,
+};
 
 use history::{History, Taken};
 use store::Store;
@@ -330,10 +334,6 @@ impl Shared {
         *lock(&self.on_rule_change) = Some(on_rule_change);
     }
 
-    fn saves_from(&self, source_app: Option<&str>) -> bool {
-        apps::saves_from(&lock(&self.rules), source_app)
-    }
-
     fn store(&self) -> Result<Store> {
         match lock(&self.dir).clone() {
             Some(dir) => Ok(Store::new(dir)),
@@ -554,24 +554,30 @@ impl ClipboardService {
     /// Starts watching `pasteboard`, keeping the history in `dir` and publishing it in
     /// `shared`. Checks for a new copy every `poll_interval`. What is on the pasteboard right
     /// now is not recorded. The saved history is loaded on the service thread, so `entries`
-    /// can be empty briefly; nothing is saved until it has loaded.
+    /// can be empty briefly; nothing is saved until it has loaded. Before loading, `dir` is made
+    /// if missing and handed to `exclude_from_backup` (`toolcrab_platform::exclude_from_backup`
+    /// in the app); a failure is logged and the service runs anyway.
     pub fn start(
         pasteboard: Box<dyn Pasteboard>,
         dir: PathBuf,
         poll_interval: Duration,
         shared: Arc<Shared>,
+        exclude_from_backup: impl FnOnce(&Path) -> Result<(), BackupExclusionError> + Send + 'static,
     ) -> Self {
         let (stop, stopped) = mpsc::channel();
         let start_count = pasteboard.change_count();
         let store = Store::new(dir.clone());
-        *lock(&shared.dir) = Some(dir);
+        *lock(&shared.dir) = Some(dir.clone());
         shared.save_enabled.store(false, Ordering::SeqCst);
         let worker = Worker {
             pasteboard,
             store: store.clone(),
             shared: shared.clone(),
         };
-        let thread = thread::spawn(move || worker.run(start_count, poll_interval, stopped));
+        let thread = thread::spawn(move || {
+            keep_out_of_backups(&dir, exclude_from_backup);
+            worker.run(start_count, poll_interval, stopped)
+        });
         Self {
             shared,
             store,
@@ -728,12 +734,17 @@ impl Worker {
         self.sweep();
 
         let mut last_count = start_count;
+        let mut last_front = self.pasteboard.frontmost_app();
         loop {
             match stopped.recv_timeout(poll_interval) {
                 Err(RecvTimeoutError::Timeout) => {}
                 Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
             }
             self.sweep();
+            // Before the count: a copy this poll sees was made with this app or the last one
+            // in front.
+            let front = self.pasteboard.frontmost_app();
+            let previous_front = std::mem::replace(&mut last_front, front.clone());
             // Compare for inequality: the count also goes down when the pasteboard server
             // restarts.
             let count = self.pasteboard.change_count();
@@ -742,7 +753,7 @@ impl Worker {
             }
             last_count = count;
             let own = self.shared.is_own_write(count);
-            match self.record(own, count) {
+            match self.record(own, count, [front, previous_front]) {
                 Ok(Some((kind, new_secret))) => {
                     self.shared.notify();
                     let signal = self.shared.secret_settings().signal;
@@ -773,7 +784,15 @@ impl Worker {
     /// (choosing an entry), so an existing entry keeps its formatting. `count` is the change
     /// count `own` was decided for: when the pasteboard changed again meanwhile, the content
     /// read belongs to that newer copy, which the next poll records, so nothing is recorded.
-    fn record(&self, own: bool, count: i64) -> Result<Option<(EntryKind, bool)>> {
+    /// `fronts`: the app in front at this poll and at the one before. A copy that names its
+    /// app is that app's alone; otherwise the strictest rule of both apps applies and the
+    /// entry is named after the first.
+    fn record(
+        &self,
+        own: bool,
+        count: i64,
+        fronts: [Option<String>; 2],
+    ) -> Result<Option<(EntryKind, bool)>> {
         let read = self.pasteboard.read()?;
         if self.pasteboard.change_count() != count {
             return Ok(None);
@@ -790,9 +809,22 @@ impl Worker {
         let Some(kind) = content::kind_for(&content, &id) else {
             return Ok(None);
         };
+        let [front, previous_front] = fronts;
+        let (source_app, other_app) = match source_app {
+            Some(declared) => (Some(declared), None),
+            None => (front, previous_front),
+        };
         // Toolcrab's own write names no source: the frontmost app did not copy it.
-        let source_app = source_app.filter(|_| !own);
-        if !self.shared.saves_from(source_app.as_deref()) {
+        let (source_app, other_app) = if own {
+            (None, None)
+        } else {
+            (source_app, other_app)
+        };
+        let rule = apps::strictest_rule(
+            &lock(&self.shared.rules),
+            &[source_app.as_deref(), other_app.as_deref()],
+        );
+        if rule == Some(AppRule::Never) {
             return Ok(None);
         }
         // An image or files copy is stored without its app: the frontmost app is no reliable
@@ -804,8 +836,7 @@ impl Worker {
         let settings = self.shared.secret_settings();
         let likely = settings.mode != PasswordMode::Off && is_likely_secret(&kind);
         let skipped = likely && settings.mode == PasswordMode::Skip;
-        let holds = skipped
-            || (likely && apps::holds_passwords(&lock(&self.shared.rules), source_app.as_deref()));
+        let holds = skipped || (likely && rule == Some(AppRule::Passwords));
         let mut entry = Entry {
             id,
             kind: kind.clone(),
@@ -855,6 +886,35 @@ impl Worker {
     }
 }
 
+/// Makes the history folder (the owner's only, like every app folder) and asks for it to be
+/// left out of backups, at every start: a folder made anew has lost the flag.
+fn keep_out_of_backups(
+    dir: &Path,
+    exclude: impl FnOnce(&Path) -> Result<(), BackupExclusionError>,
+) {
+    let result = DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|error| {
+            BackupExclusionError::Failed(format!("cannot create {}: {error}", dir.display()))
+        })
+        .and_then(|()| exclude(dir));
+    if let Some(note) = backup_note(&result) {
+        eprintln!("{note}");
+    }
+}
+
+/// The log line for a backup exclusion: none when it worked or the OS has no such flag.
+fn backup_note(result: &Result<(), BackupExclusionError>) -> Option<String> {
+    match result {
+        Ok(()) | Err(BackupExclusionError::Unsupported) => None,
+        Err(BackupExclusionError::Failed(reason)) => Some(format!(
+            "toolcrab: the clipboard history is not excluded from backups: {reason}"
+        )),
+    }
+}
+
 /// Writes the formatting of a text or link copy to `rich/`; a flavour that cannot be
 /// written is dropped (the entry stays plain rather than being lost).
 fn store_rich(store: &Store, kind: &EntryKind, rich: &RichText) -> Option<RichFiles> {
@@ -899,7 +959,7 @@ fn unix_now() -> u64 {
 mod tests {
     use super::*;
     use crate::test_dir;
-    use crate::test_support::{FakePasteboard, content, text_from};
+    use crate::test_support::{FakeBackup, FakePasteboard, content, excluded, text_from};
     use std::fs;
     use std::time::Instant;
 
@@ -911,6 +971,7 @@ mod tests {
             dir.to_path_buf(),
             POLL,
             expiring(),
+            excluded,
         )
     }
 
@@ -1033,6 +1094,70 @@ mod tests {
         assert!(entries[0].created_at > 1_700_000_000);
         drop(service);
         assert_eq!(saved_texts(&dir), ["hello"]);
+    }
+
+    #[test]
+    fn only_a_failed_backup_exclusion_is_logged() {
+        assert_eq!(backup_note(&Ok(())), None);
+        assert_eq!(
+            backup_note(&Err(BackupExclusionError::Unsupported)),
+            None,
+            "an OS without the flag is no error"
+        );
+        let note = backup_note(&Err(BackupExclusionError::Failed("disk says no".into())));
+        assert!(
+            note.as_deref()
+                .is_some_and(|note| note.starts_with("toolcrab: ") && note.contains("disk says no")),
+            "{note:?}"
+        );
+    }
+
+    #[test]
+    fn each_start_makes_the_history_folder_and_asks_to_exclude_only_it() {
+        let root = test_dir("svc-backup");
+        let dir = root.join("clipboard");
+        let backup = FakeBackup::answering(Ok(()));
+        for round in 1..=2 {
+            let pasteboard = FakePasteboard::new();
+            let service = ClipboardService::start(
+                Box::new(pasteboard.clone()),
+                dir.clone(),
+                POLL,
+                expiring(),
+                backup.exclude(),
+            );
+            pasteboard.copy_text(&format!("copy {round}"));
+            wait_for(&service, |e| e.len() == round);
+        }
+        assert_eq!(
+            backup.asked(),
+            [(dir.clone(), true), (dir.clone(), true)],
+            "the existing history folder, once per start, nothing else"
+        );
+    }
+
+    #[test]
+    fn a_failed_or_unsupported_exclusion_still_records_and_saves_copies() {
+        for answer in [
+            Err(BackupExclusionError::Failed("read-only volume".into())),
+            Err(BackupExclusionError::Unsupported),
+        ] {
+            let dir = test_dir("svc-backup-failed");
+            let pasteboard = FakePasteboard::new();
+            let backup = FakeBackup::answering(answer);
+            let service = ClipboardService::start(
+                Box::new(pasteboard.clone()),
+                dir.to_path_buf(),
+                POLL,
+                expiring(),
+                backup.exclude(),
+            );
+            pasteboard.copy_text("still kept");
+            wait_for(&service, |e| e.len() == 1);
+            drop(service);
+            assert_eq!(backup.asked().len(), 1);
+            assert_eq!(saved_texts(&dir), ["still kept"]);
+        }
     }
 
     #[test]
@@ -1327,6 +1452,7 @@ mod tests {
             dir.to_path_buf(),
             POLL,
             shared.clone(),
+            excluded,
         )
     }
 
@@ -1523,6 +1649,148 @@ mod tests {
         );
     }
 
+    fn plain(text: &str) -> PasteboardRead {
+        content(PasteboardContent::Text(text.into()))
+    }
+
+    /// A service with `com.never` = never and `com.vault` = passwords, already polling (a
+    /// first copy `first` from `com.notes` is in), ready for scripted polls.
+    fn front_setup(
+        name: &str,
+    ) -> (
+        toolcrab_core::testing::TempDir,
+        FakePasteboard,
+        Arc<Shared>,
+        ClipboardService,
+    ) {
+        let dir = test_dir(name);
+        let pasteboard = FakePasteboard::new();
+        let shared = expiring();
+        let mut rules = never("com.never");
+        rules.insert("com.vault".into(), AppRule::Passwords);
+        shared.set_app_rules(rules);
+        let service = start_with(&pasteboard, &dir, &shared);
+        copy_from(&service, &pasteboard, "first", Some("com.notes"));
+        (dir, pasteboard, shared, service)
+    }
+
+    /// Runs one poll with `previous` in front, then the next with `current` in front and
+    /// `copy` made just before it; waits until that copy was read.
+    fn copy_while_switching(
+        pasteboard: &FakePasteboard,
+        previous: Option<&str>,
+        current: Option<&str>,
+        copy: PasteboardRead,
+    ) {
+        pasteboard.polls(&[(previous, None), (current, Some(copy))]);
+        assert!(pasteboard.wait_polls(), "the watcher took both polls");
+    }
+
+    #[test]
+    fn a_copy_made_around_a_never_app_in_front_is_not_saved() {
+        for (previous, current) in [
+            (Some("com.never"), Some("com.other")),
+            (Some("com.other"), Some("com.never")),
+            (Some("com.never"), Some("com.never")),
+            (Some("com.never"), None),
+            (None, Some("com.never")),
+        ] {
+            let (dir, pasteboard, _shared, service) = front_setup("svc-front-never");
+            copy_while_switching(&pasteboard, previous, current, plain("switch words"));
+            copy_from(&service, &pasteboard, "marker", Some("com.notes"));
+            assert_eq!(
+                texts(&service.entries()),
+                ["marker", "first"],
+                "{previous:?} then {current:?}"
+            );
+            drop(service);
+            let saved = fs::read_to_string(dir.join("history.json")).unwrap();
+            assert!(!saved.contains("switch words"), "{saved}");
+        }
+    }
+
+    #[test]
+    fn images_and_files_made_around_a_never_app_in_front_are_not_saved() {
+        let (dir, pasteboard, _shared, service) = front_setup("svc-front-never-media");
+        for files in [false, true] {
+            let copy = media_from(None, files);
+            copy_while_switching(&pasteboard, Some("com.never"), Some("com.other"), copy);
+        }
+        copy_from(&service, &pasteboard, "marker", Some("com.notes"));
+        assert_eq!(texts(&service.entries()), ["marker", "first"]);
+        assert_eq!(files_in(&dir, "images"), 0, "no PNG written");
+    }
+
+    #[test]
+    fn a_likely_password_made_around_a_passwords_app_in_front_is_held() {
+        for (previous, current) in [
+            (Some("com.vault"), Some("com.other")),
+            (Some("com.other"), Some("com.vault")),
+            (Some("com.vault"), None),
+        ] {
+            let (_dir, pasteboard, shared, service) = front_setup("svc-front-vault");
+            copy_while_switching(&pasteboard, previous, current, plain(PASSWORD));
+            let held = wait_held(&shared).expect("held back");
+            assert_eq!(
+                held.app,
+                current.map(str::to_string),
+                "named after the app in front now"
+            );
+            assert_eq!(texts(&service.entries()), ["first"], "not kept");
+            copy_while_switching(&pasteboard, previous, current, plain("user name"));
+            let entries = wait_for(&service, |e| e.len() == 2);
+            assert_eq!(
+                texts(&entries),
+                ["user name", "first"],
+                "other copies are saved"
+            );
+            assert_eq!(entries[0].source_app.as_deref(), current);
+        }
+    }
+
+    #[test]
+    fn when_both_apps_pass_the_entry_names_the_app_in_front_now() {
+        for (previous, current) in [
+            (Some("com.a"), Some("com.b")),
+            (Some("com.a"), Some("com.a")),
+            (Some("com.a"), None),
+            (None, Some("com.b")),
+            (None, None),
+        ] {
+            let (_dir, pasteboard, _shared, service) = front_setup("svc-front-pass");
+            copy_while_switching(&pasteboard, previous, current, plain("words"));
+            let entries = wait_for(&service, |e| e.len() == 2);
+            assert_eq!(texts(&entries), ["words", "first"]);
+            assert_eq!(entries[0].source_app.as_deref(), current, "{previous:?}");
+        }
+    }
+
+    #[test]
+    fn an_app_that_names_itself_as_the_source_decides_alone() {
+        let (_dir, pasteboard, _shared, service) = front_setup("svc-front-declared");
+        let declared = text_from("declared", "com.notes");
+        copy_while_switching(&pasteboard, Some("com.never"), Some("com.vault"), declared);
+        let entries = wait_for(&service, |e| e.len() == 2);
+        assert_eq!(texts(&entries), ["declared", "first"]);
+        assert_eq!(entries[0].source_app.as_deref(), Some("com.notes"));
+        let banned = text_from("banned", "com.never");
+        copy_while_switching(&pasteboard, Some("com.a"), Some("com.b"), banned);
+        copy_from(&service, &pasteboard, "marker", Some("com.notes"));
+        assert_eq!(texts(&service.entries()), ["marker", "declared", "first"]);
+    }
+
+    #[test]
+    fn our_own_write_is_recorded_whichever_apps_were_in_front() {
+        let (_dir, pasteboard, shared, service) = front_setup("svc-front-own");
+        pasteboard.polls(&[(Some("com.never"), None)]);
+        assert!(pasteboard.wait_polls());
+        shared.own_write(&pasteboard, || pasteboard.copy(plain(PASSWORD)));
+        let entries = wait_for(&service, |e| e.len() == 2);
+        assert_eq!(texts(&entries), [PASSWORD, "first"]);
+        assert_eq!(entries[0].source_app, None, "the own write names no app");
+        assert_eq!(shared.held_password(), None);
+    }
+
     /// A service with `a` (app `com.x`, oldest), `b` (pinned, rich, `com.x`), an image copied
     /// while `com.x` was in front (so no app) and `d` (no app, newest): shown as b, d, image, a.
     fn never_save_setup(
@@ -1704,6 +1972,7 @@ mod tests {
             dir.to_path_buf(),
             Duration::from_secs(60),
             Arc::default(),
+            excluded,
         );
         let started = Instant::now();
         drop(service);
@@ -2112,6 +2381,7 @@ mod tests {
             dir.to_path_buf(),
             POLL,
             shared.clone(),
+            excluded,
         );
         settle();
         *lock(&during_read) = Some(with_rtf("the user's words", "com.example.Notes"));
@@ -2156,6 +2426,7 @@ mod tests {
             dir.to_path_buf(),
             POLL,
             shared.clone(),
+            excluded,
         );
         settle();
         *lock(&during_read) = Some(text_from("vault secret words", "com.example.Vault"));

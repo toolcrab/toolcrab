@@ -124,8 +124,14 @@ prompt. Add it by hand: click "+" in that pane and choose `Toolcrab.app`.
 Settings live in `~/Library/Application Support/toolcrab/config.toml`. The settings pages
 write it; you can also edit it by hand while the app is stopped. A missing key takes its
 default, and keys the app does not know are kept. That folder and its files, the clipboard
-history among them, are readable by your user only; they are not encrypted, and backups
-such as Time Machine include them.
+history among them, are readable by your user only; they are not encrypted.
+
+The clipboard history folder (`toolcrab/clipboard`: the history, its images and formatting) is
+excluded from Time Machine backups, set again at every start: restoring a backup, or moving to
+a new Mac from one, brings no clipboard history back. Other backup tools may ignore that
+flag. The exclusion does not reach APFS local snapshots of the disk, and without FileVault
+anyone with the disk can read the folder. `config.toml` and the other tools' data are backed
+up as usual.
 
 ```toml
 theme = "system"               # "system", "light" or "dark"
@@ -154,6 +160,8 @@ privacy = false                # hide every entry's content until you point at i
 "com.example.PasswordApp" = "never"      # never save what is copied there (images too)
 "com.example.Browser" = "passwords"      # save it, except what looks like a password
                                          # (adds to "expire" and "mark"; nothing with "off")
+# A copy is counted for the app it names as its source, else for the app in front; when you
+# switched apps since the last check (0.8 s), both apps' rules apply, the stricter one wins.
 
 [popover]
 quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]

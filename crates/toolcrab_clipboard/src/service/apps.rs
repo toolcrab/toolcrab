@@ -43,14 +43,17 @@ pub fn rules_from_config(apps: &BTreeMap<String, String>) -> AppRules {
         .collect()
 }
 
-/// Whether a copy made in `source_app` is saved; a copy from an unknown app always is.
-pub fn saves_from(rules: &AppRules, source_app: Option<&str>) -> bool {
-    source_app.is_none_or(|app| rules.get(app) != Some(&AppRule::Never))
-}
-
-/// Whether a likely password copied in `source_app` is held back instead of saved.
-pub fn holds_passwords(rules: &AppRules, source_app: Option<&str>) -> bool {
-    source_app.is_some_and(|app| rules.get(app) == Some(&AppRule::Passwords))
+/// The rule for a copy that any of `apps` may have made: the strictest of their rules, `Never`
+/// over `Passwords` over none. An unknown app (`None`) has no rule.
+pub fn strictest_rule(rules: &AppRules, apps: &[Option<&str>]) -> Option<AppRule> {
+    let any = |rule| {
+        apps.iter()
+            .flatten()
+            .any(|app| rules.get(*app) == Some(&rule))
+    };
+    [AppRule::Never, AppRule::Passwords]
+        .into_iter()
+        .find(|rule| any(*rule))
 }
 
 /// Browsers, terminals and editors: most of what people copy comes from them, so "never save"
@@ -172,34 +175,49 @@ mod tests {
     }
 
     #[test]
-    fn only_a_never_app_is_skipped_and_an_unknown_source_is_saved() {
-        let rules = rules_from_config(&config(&[("com.banned", "never"), ("com.x", "later")]));
-        assert!(!saves_from(&rules, Some("com.banned")));
-        assert!(saves_from(&rules, Some("com.other")));
-        assert!(
-            saves_from(&rules, Some("com.x")),
-            "an unknown rule word saves"
+    fn one_app_has_its_own_rule_and_an_unknown_app_none() {
+        let rules = rules_from_config(&config(&[
+            ("com.banned", "never"),
+            ("com.vault", "passwords"),
+            ("com.x", "later"),
+        ]));
+        let rule = |app| strictest_rule(&rules, &[app]);
+        assert_eq!(rule(Some("com.banned")), Some(AppRule::Never));
+        assert_eq!(rule(Some("com.vault")), Some(AppRule::Passwords));
+        assert_eq!(rule(Some("com.other")), None);
+        assert_eq!(rule(Some("com.x")), None, "an unknown rule word saves");
+        assert_eq!(rule(Some("com.BANNED")), None, "rule keys are exact");
+        assert_eq!(rule(Some("com.VAULT")), None);
+        assert_eq!(rule(None), None);
+        assert_eq!(
+            strictest_rule(&AppRules::new(), &[Some("com.banned")]),
+            None
         );
-        assert!(saves_from(&rules, None));
-        assert!(
-            saves_from(&rules, Some("com.BANNED")),
-            "rule keys are exact"
-        );
-        assert!(saves_from(&AppRules::new(), Some("com.banned")));
+        assert_eq!(strictest_rule(&rules, &[]), None);
     }
 
     #[test]
-    fn a_passwords_app_is_saved_but_holds_its_passwords() {
+    fn of_two_apps_the_strictest_rule_wins_in_either_order() {
         let rules = rules_from_config(&config(&[
-            ("com.vault", "passwords"),
             ("com.banned", "never"),
+            ("com.vault", "passwords"),
         ]));
-        assert!(saves_from(&rules, Some("com.vault")));
-        assert!(holds_passwords(&rules, Some("com.vault")));
-        assert!(!holds_passwords(&rules, Some("com.banned")));
-        assert!(!holds_passwords(&rules, Some("com.other")));
-        assert!(!holds_passwords(&rules, Some("com.VAULT")));
-        assert!(!holds_passwords(&rules, None));
+        let (never, vault, plain) = (Some("com.banned"), Some("com.vault"), Some("com.other"));
+        for (a, b, want) in [
+            (never, vault, Some(AppRule::Never)),
+            (never, plain, Some(AppRule::Never)),
+            (never, None, Some(AppRule::Never)),
+            (vault, plain, Some(AppRule::Passwords)),
+            (vault, None, Some(AppRule::Passwords)),
+            (plain, None, None),
+            (None, None, None),
+            (never, never, Some(AppRule::Never)),
+            (vault, vault, Some(AppRule::Passwords)),
+            (plain, plain, None),
+        ] {
+            assert_eq!(strictest_rule(&rules, &[a, b]), want, "{a:?} then {b:?}");
+            assert_eq!(strictest_rule(&rules, &[b, a]), want, "{b:?} then {a:?}");
+        }
     }
 
     #[test]

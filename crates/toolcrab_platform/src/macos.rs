@@ -18,6 +18,7 @@ use crate::{ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMenuItem, me
 
 mod about;
 mod audio;
+mod backup;
 mod balance;
 mod color;
 mod devices;
@@ -39,6 +40,7 @@ mod volume;
 
 pub(crate) use about::{machine_facts, user_full_name, user_name};
 pub(crate) use audio::MacAudioSource;
+pub(crate) use backup::exclude_from_backup;
 pub(crate) use color::pick_color;
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{

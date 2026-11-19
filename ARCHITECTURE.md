@@ -421,7 +421,8 @@ danger colour; the icon and the count carry the meaning too.
 | Tray icon and its menu | `macos.rs` | `NSStatusItem` |
 | Reopen (Dock icon, Finder) | `macos.rs` | `NSAppleEventManager` handler for `rapp` |
 | Global hotkeys | `hotkey.rs`, `keyboard_layout.rs` | Carbon `RegisterEventHotKey` (no permission); a letter is the key that types it under ⌘ in the layout current at launch (Dvorak moves it, Russian or Greek keep the QWERTY key), else its US position |
-| Pasteboard read / write | `pasteboard.rs` | `NSPasteboard` |
+| Pasteboard read / write | `pasteboard.rs` | `NSPasteboard`; the source is only the app named in `org.nspasteboard.source`, the front app (`NSWorkspace.frontmostApplication`) is asked apart |
+| Keeping a folder out of backups | `backup.rs` | `NSURLIsExcludedFromBackupKey` |
 | Paste into the front app | `paste.rs`, `keyboard_layout.rs` | Accessibility check and prompt, synthetic ⌘ + the key that types `v` under ⌘ in the current layout (`TISCopyCurrentKeyboardLayoutInputSource`, `UCKeyTranslate`), else `kVK_ANSI_V` |
 | Media keys | `media.rs` | system-defined events at the HID level (needs Accessibility) |
 | Audio processes and owners | `audio.rs`, `owner.rs` | Core Audio HAL, responsible process |
@@ -453,7 +454,10 @@ checked against brew's characters).
   time, sleep included (the first timed check 30 s after the start), and runs one operation at
   a time; stopping it kills a running read at once and gives a running operation SIGTERM, then
   SIGKILL after 3 s; the clipboard watcher
-  checks the pasteboard every 800 ms; the audio service has a controller thread that creates
+  checks the pasteboard every 800 ms and asks for the front app each time: a copy that names
+  no source gets the strictest app rule of the app in front at this poll and at the one before
+  ("never" over "passwords"), and is named after the one in front now; the audio service
+  has a controller thread that creates
   and removes taps, next to the platform's HAL watcher thread (HAL listeners only send a
   message; the watcher merges bursts and does all HAL reads); the timer has a waiter thread that
   sleeps until the nearest end (no ticking); the monitor and processes samplers read the system
@@ -503,7 +507,12 @@ Everything lives under `~/Library/Application Support/toolcrab/`
 The folder and everything in it are the owner's only: `toolcrab_core::write_atomically` and
 `keep_copy` make files 0600 and folders 0700, and at start `settings::init` takes the group's
 and others' bits off the folder and every entry inside (`restrict_to_owner`; links are never
-followed). The files are not encrypted and are included in backups.
+followed). The files are not encrypted. At every start the clipboard service makes
+`clipboard/` if missing and asks `toolcrab_platform::exclude_from_backup` to set
+`NSURLIsExcludedFromBackupKey` on it (the flag lives in the folder's metadata, so a remade
+folder loses it); a failure is one line on stderr and the service runs anyway, and an OS
+without the flag (`BackupExclusionError::Unsupported`) logs nothing. Everything else is
+backed up.
 
 A config file that fails to load is first copied to `config.toml.broken` (then `.broken.1`,
 `.2`, …; an existing copy is never replaced, the same content is kept once) and the app uses

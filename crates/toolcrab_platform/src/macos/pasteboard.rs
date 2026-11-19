@@ -26,6 +26,10 @@ impl Pasteboard for MacPasteboard {
         autoreleasepool(|_| read_general())
     }
 
+    fn frontmost_app(&self) -> Option<String> {
+        super::frontmost_bundle_id()
+    }
+
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
         autoreleasepool(|_| write_general(content, rich, concealed))
     }
@@ -106,11 +110,9 @@ fn read_general() -> Result<PasteboardRead> {
         },
         ReadAs::Nothing => return Ok(PasteboardRead::Empty),
     };
-    // Few apps name themselves as the source; the active app is the one that copied.
     let source_app = pasteboard
         .stringForType(&NSString::from_str(SOURCE))
-        .map(|bundle_id| bundle_id.to_string())
-        .or_else(super::frontmost_bundle_id);
+        .map(|bundle_id| bundle_id.to_string());
     let rich = match content {
         PasteboardContent::Text(_) => RichText {
             rtf: read_rich(&pasteboard, RTF),

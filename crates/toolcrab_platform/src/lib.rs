@@ -181,6 +181,40 @@ pub fn app_data_dir() -> Result<PathBuf> {
     anyhow::bail!("the app data directory is not defined for this OS yet")
 }
 
+/// Why a folder was not kept out of backups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackupExclusionError {
+    /// This OS build has no way to do it; nothing was tried.
+    Unsupported,
+    Failed(String),
+}
+
+impl std::fmt::Display for BackupExclusionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BackupExclusionError::Unsupported => {
+                f.write_str("excluding a folder from backups is not supported on this OS")
+            }
+            BackupExclusionError::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for BackupExclusionError {}
+
+/// Keeps the existing folder `dir`, and so everything in it, out of Time Machine backups. The
+/// flag lives in the folder's own metadata: a folder deleted and made again is backed up again.
+pub fn exclude_from_backup(dir: &std::path::Path) -> Result<(), BackupExclusionError> {
+    #[cfg(target_os = "macos")]
+    return macos::exclude_from_backup(dir);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = dir;
+        Err(BackupExclusionError::Unsupported)
+    }
+}
+
 /// What one copy put on the pasteboard, already reduced to the one form worth keeping.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PasteboardContent {
@@ -220,8 +254,8 @@ pub enum PasteboardRead {
     Transient,
     Content {
         content: PasteboardContent,
-        /// Bundle id of the copying app: the one it declared (`org.nspasteboard.source`), else
-        /// the active app at the time of the read.
+        /// Bundle id of the app that named itself as the copy's source
+        /// (`org.nspasteboard.source`); `None` when no app did (see `Pasteboard::frontmost_app`).
         source_app: Option<String>,
         /// Formatting next to text (always empty for images and files).
         rich: RichText,
@@ -237,6 +271,12 @@ pub trait Pasteboard: Send {
     /// Reads the current content. When several forms are present, files win over an image and
     /// an image wins over text (a Finder copy also carries the file names as text).
     fn read(&self) -> Result<PasteboardRead>;
+
+    /// Bundle id of the active app now: the likely author of a copy that names no source.
+    /// `None` when unknown (the default, for pasteboards without apps).
+    fn frontmost_app(&self) -> Option<String> {
+        None
+    }
 
     /// Replaces the pasteboard content: text as plain text (plus the flavours of `rich`), an
     /// image as PNG, files as file URLs (`rich` is ignored for both). `concealed` adds the

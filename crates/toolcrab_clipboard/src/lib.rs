@@ -353,8 +353,13 @@ impl Feature for ClipboardFeature {
         if let Some((pasteboard, dir)) = &self.fake {
             let interval = Duration::from_millis(5);
             let reader = Box::new(pasteboard.clone());
-            let service =
-                ClipboardService::start(reader, dir.clone(), interval, self.shared.clone());
+            let service = ClipboardService::start(
+                reader,
+                dir.clone(),
+                interval,
+                self.shared.clone(),
+                test_support::excluded,
+            );
             self.service = Some(service);
             self.writer = Some(Box::new(pasteboard.clone()));
             return Ok(());
@@ -367,6 +372,7 @@ impl Feature for ClipboardFeature {
             dir,
             POLL_INTERVAL,
             self.shared.clone(),
+            toolcrab_platform::exclude_from_backup,
         ));
         Ok(())
     }
