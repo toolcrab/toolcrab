@@ -14,7 +14,7 @@ use toolcrab_audio::ui::AudioModel;
 use toolcrab_audio::ui::logic::{LEVEL_REFRESH, SHOWN_WITHIN, on_screen};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature};
 use toolcrab_platform::{MediaKey, MediaKeyError};
-use toolcrab_ui::{Lucide, QuickItem, QuickKind, QuickShape, tokens};
+use toolcrab_ui::{Lucide, QuickItem, QuickKind, QuickShape, t, tokens};
 
 pub const ID: &str = "media";
 pub const PLAY_PAUSE: &str = "media.play_pause";
@@ -24,7 +24,6 @@ pub const QUICK_ID: &str = "media";
 
 const ACTS_ON: &str = "Acts on whatever macOS treats as the current player, like the keyboard's \
                        media keys; returns no track information.";
-const NEEDS_ACCESS: &str = "Allow Accessibility to use the media buttons";
 
 /// Sends a media key (the system in the app, a fake in tests).
 pub type SendKey = Box<dyn Fn(MediaKey) -> Result<(), MediaKeyError>>;
@@ -93,16 +92,27 @@ impl Feature for MediaFeature {
     }
 }
 
-/// One of the three buttons: id, icon, tooltip and the command it runs.
+/// One of the three buttons: id, icon, the key of its tooltip and the command it runs (the
+/// play button's tooltip comes from `play_action`).
 pub const BUTTONS: [(&str, Lucide, &str, &str); 3] = [
     (
         "quick-media-previous",
         Lucide::SkipBack,
-        "Previous",
+        toolcrab_ui::key!("media.button.previous"),
         PREVIOUS,
     ),
-    ("quick-media-play", Lucide::Play, "Play / Pause", PLAY_PAUSE),
-    ("quick-media-next", Lucide::SkipForward, "Next", NEXT),
+    (
+        "quick-media-play",
+        Lucide::Play,
+        toolcrab_ui::key!("media.button.play_pause"),
+        PLAY_PAUSE,
+    ),
+    (
+        "quick-media-next",
+        Lucide::SkipForward,
+        toolcrab_ui::key!("media.button.next"),
+        NEXT,
+    ),
 ];
 
 /// The group's width: three toggles and the gaps between them.
@@ -123,7 +133,7 @@ pub fn tooltip(action: &str, allowed: bool) -> String {
     if allowed {
         toolcrab_ui::sortable::with_drag_hint(action)
     } else {
-        NEEDS_ACCESS.into()
+        t!("media.needs_access")
     }
 }
 
@@ -212,11 +222,25 @@ pub fn shows_pause(
     })
 }
 
-/// The play button's action (`verb`), naming `playing` (each once, in their order).
-pub fn play_action(verb: &str, playing: &[&str]) -> String {
-    match each_once(playing).as_slice() {
-        [] => verb.into(),
-        names => format!("{verb} — {}", names.join(", ")),
+/// What a click on the play button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayVerb {
+    Play,
+    Pause,
+    /// The audio feature is off: the state is unknown.
+    Toggle,
+}
+
+/// The play button's action for `verb`, naming `playing` (each once, in their order; the
+/// names are the apps' own).
+pub fn play_action(verb: PlayVerb, playing: &[&str]) -> String {
+    match (verb, each_once(playing).as_slice()) {
+        (PlayVerb::Play, []) => t!("media.play.play"),
+        (PlayVerb::Pause, []) => t!("media.play.pause"),
+        (PlayVerb::Toggle, []) => t!("media.button.play_pause"),
+        (PlayVerb::Play, names) => t!("media.play.play_apps", apps = names.join(", ")),
+        (PlayVerb::Pause, names) => t!("media.play.pause_apps", apps = names.join(", ")),
+        (PlayVerb::Toggle, names) => t!("media.play.toggle_apps", apps = names.join(", ")),
     }
 }
 
@@ -236,14 +260,11 @@ pub fn widget(cx: &mut App) -> gpui::AnyView {
     buttons(true, cx).into()
 }
 
-/// Shown by the widget when no app plays.
-const NOTHING_PLAYS: &str = "Nothing plays";
-
-/// The widget's text: the apps `tooltip_apps` names, each once, or `NOTHING_PLAYS`.
+/// The widget's text: the apps `tooltip_apps` names, each once, or that nothing plays.
 pub fn widget_text(apps: &[&str]) -> String {
     let names = each_once(apps);
     if names.is_empty() {
-        NOTHING_PLAYS.into()
+        t!("media.widget.nothing_plays")
     } else {
         names.join(", ")
     }
@@ -362,9 +383,9 @@ impl Render for MediaButtons {
             self.audio.read(cx).handle().keep_metering();
         }
         let (play_icon, verb) = match shows_pause(audio, self.optimistic, Instant::now()) {
-            Some(true) => (Lucide::Pause, "Pause"),
-            Some(false) => (Lucide::Play, "Play"),
-            None => (Lucide::Play, "Play / Pause"),
+            Some(true) => (Lucide::Pause, PlayVerb::Pause),
+            Some(false) => (Lucide::Play, PlayVerb::Play),
+            None => (Lucide::Play, PlayVerb::Toggle),
         };
         let apps = tooltip_apps(self.audio.read(cx).apps());
         let play = play_action(verb, &apps);
@@ -389,13 +410,13 @@ impl Render for MediaButtons {
             .children(name)
             .children(BUTTONS.map(|(id, icon, action, command)| {
                 let (icon, action) = if command == PLAY_PAUSE {
-                    (play_icon, play.as_str())
+                    (play_icon, play.clone())
                 } else {
-                    (icon, action)
+                    (icon, t!(action))
                 };
                 let view = view.clone();
                 toolcrab_ui::quick_toggle(id, icon, false, false, "")
-                    .tooltip(tooltip(action, allowed))
+                    .tooltip(tooltip(&action, allowed))
                     .on_click(move |_, _, cx| {
                         if allowed {
                             if crate::dispatch(Command::new(command, json!({})), cx)
@@ -415,6 +436,8 @@ impl Render for MediaButtons {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    const NEEDS_ACCESS: &str = "Allow Accessibility to use the media buttons";
     use std::rc::Rc;
 
     fn feature(result: Result<(), MediaKeyError>) -> (MediaFeature, Rc<RefCell<Vec<MediaKey>>>) {
@@ -468,7 +491,7 @@ mod tests {
 
     #[test]
     fn the_group_has_three_buttons_and_dims_without_permission() {
-        let actions: Vec<&str> = BUTTONS.iter().map(|(_, _, action, _)| *action).collect();
+        let actions: Vec<String> = BUTTONS.iter().map(|(_, _, action, _)| t!(action)).collect();
         assert_eq!(actions, ["Previous", "Play / Pause", "Next"]);
         assert_eq!(
             group_width(),
@@ -480,7 +503,12 @@ mod tests {
 
     #[test]
     fn the_widget_names_the_sounding_apps_once_or_says_nothing_plays() {
-        assert_eq!(widget_text(&[]), NOTHING_PLAYS);
+        assert_eq!(widget_text(&[]), "Nothing plays");
+        assert_eq!(
+            widget_text(&[""]),
+            "",
+            "an app without a name is not made up"
+        );
         assert_eq!(widget_text(&["Music"]), "Music");
         assert_eq!(
             widget_text(&["Music", "Google Chrome", "Music"]),
@@ -499,18 +527,28 @@ mod tests {
 
     #[test]
     fn the_play_tooltip_names_each_playing_app_once() {
-        assert_eq!(play_action("Play", &[]), "Play", "nothing plays");
+        use PlayVerb::*;
+        assert_eq!(play_action(Play, &[]), "Play", "nothing plays");
+        assert_eq!(play_action(Pause, &[]), "Pause");
         assert_eq!(
-            play_action("Pause", &["Google Chrome"]),
+            play_action(Pause, &["Google Chrome"]),
             "Pause — Google Chrome"
         );
+        assert_eq!(play_action(Play, &["Music"]), "Play — Music");
         assert_eq!(
-            play_action("Pause", &["Music", "Google Chrome", "Music"]),
+            play_action(Pause, &["Music", "Google Chrome", "Music"]),
             "Pause — Music, Google Chrome"
         );
-        assert_eq!(play_action("Play / Pause", &[]), "Play / Pause");
+        assert_eq!(play_action(Toggle, &[]), "Play / Pause");
+        assert_eq!(play_action(Toggle, &["Music"]), "Play / Pause — Music");
+        let long = "A".repeat(300);
         assert_eq!(
-            tooltip(&play_action("Pause", &["Music"]), false),
+            play_action(Pause, &[long.as_str()]),
+            format!("Pause — {long}"),
+            "a long app name is kept whole"
+        );
+        assert_eq!(
+            tooltip(&play_action(Pause, &["Music"]), false),
             NEEDS_ACCESS,
             "without permission the names give way"
         );

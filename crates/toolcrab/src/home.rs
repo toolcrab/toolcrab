@@ -12,14 +12,13 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use toolcrab_monitor::service::layout::Span;
 use toolcrab_platform::MachineFacts;
-use toolcrab_ui::{ShowSection, tokens};
+use toolcrab_ui::{ShowSection, t, tn, tokens};
 
 use crate::attention::{self, Severity};
 use crate::widgets::{self, Place, Widget};
 
 /// Its id in the main window's tool list; no feature has it.
 pub const ID: &str = "home";
-pub const TITLE: &str = "Home";
 /// A longer name is cut with "…" (the line truncates too, this keeps the text sane).
 pub const NAME_MAX_CHARS: usize = 60;
 
@@ -38,8 +37,13 @@ pub fn display_name(full: Option<&str>, short: Option<&str>) -> Option<String> {
     Some(format!("{}…", cut.trim_end()))
 }
 
+/// Its name in the sidebar and above the page.
+pub fn title() -> String {
+    t!("home.title")
+}
+
 pub fn version_text(version: &str) -> String {
-    format!("Toolcrab {version}")
+    t!("home.version", version = version)
 }
 
 /// Time since boot: "less than a minute", "12 min", "3 h 5 min", "1 day 4 h", "9 days 0 h".
@@ -47,38 +51,54 @@ pub fn uptime_text(up: Duration) -> String {
     let minutes = up.as_secs() / 60;
     let (days, hours, minutes) = (minutes / (24 * 60), minutes / 60 % 24, minutes % 60);
     match (days, hours, minutes) {
-        (0, 0, 0) => "less than a minute".into(),
-        (0, 0, minutes) => format!("{minutes} min"),
-        (0, hours, minutes) => format!("{hours} h {minutes} min"),
-        (1, hours, _) => format!("1 day {hours} h"),
-        (days, hours, _) => format!("{days} days {hours} h"),
+        (0, 0, 0) => t!("home.uptime.under_a_minute"),
+        (0, 0, minutes) => tn!("home.uptime.minutes", minutes),
+        (0, hours, minutes) => t!(
+            "home.uptime.hours_minutes",
+            hours = tn!("home.uptime.hours", hours),
+            minutes = tn!("home.uptime.minutes", minutes)
+        ),
+        (days, hours, _) => t!(
+            "home.uptime.days_hours",
+            days = tn!("home.uptime.days", days),
+            hours = tn!("home.uptime.hours", hours)
+        ),
     }
 }
 
-/// Installed memory in whole GB (powers of 1024, as "About This Mac"), or MB below 1 GB.
+/// Installed memory in whole GB (powers of 1024, as "About This Mac"), or MB below 1 GB; the
+/// units are those of `i18n::bytes`.
 pub fn memory_text(bytes: u64) -> String {
     const MB: u64 = 1 << 20;
     const GB: u64 = 1 << 30;
     if bytes >= GB {
-        format!("{} GB", (bytes as f64 / GB as f64).round())
+        let value = (bytes as f64 / GB as f64).round();
+        t!("format.bytes.gb", value = value)
     } else {
-        format!("{} MB", bytes / MB)
+        t!("format.bytes.mb", value = bytes / MB)
     }
 }
 
-/// The facts line as label and value, leaving out what the OS did not tell; the uptime is
-/// computed for `now` (left out when the boot time is later, after a clock change).
+/// The facts line as the key of its label and the value, leaving out what the OS did not
+/// tell; the uptime is computed for `now` (left out when the boot time is later, after a clock
+/// change). The values are machine data, shown as the OS gives them.
 pub fn fact_items(facts: &MachineFacts, now: SystemTime) -> Vec<(&'static str, String)> {
     let uptime = facts
         .boot_time
         .and_then(|boot| now.duration_since(boot).ok())
         .map(uptime_text);
     [
-        ("macOS", facts.os_version.clone()),
-        ("Chip", facts.chip.clone()),
-        ("Model", facts.model.clone()),
-        ("Memory", facts.memory.map(memory_text)),
-        ("Uptime", uptime),
+        (
+            toolcrab_ui::key!("home.facts.macos"),
+            facts.os_version.clone(),
+        ),
+        (toolcrab_ui::key!("home.facts.chip"), facts.chip.clone()),
+        (toolcrab_ui::key!("home.facts.model"), facts.model.clone()),
+        (
+            toolcrab_ui::key!("home.facts.memory"),
+            facts.memory.map(memory_text),
+        ),
+        (toolcrab_ui::key!("home.facts.uptime"), uptime),
     ]
     .into_iter()
     .filter_map(|(label, value)| value.map(|value| (label, value)))
@@ -138,7 +158,7 @@ impl HomeView {
             .map(|(label, value)| {
                 h_flex()
                     .gap_1()
-                    .child(div().text_color(muted).child(label))
+                    .child(div().text_color(muted).child(t!(label)))
                     .child(value)
             });
         v_flex()
@@ -287,6 +307,22 @@ mod tests {
     }
 
     #[test]
+    fn each_unit_of_the_uptime_takes_its_plural_form() {
+        for (count, day) in [(1, "1 day"), (2, "2 days"), (5, "5 days"), (21, "21 days")] {
+            assert_eq!(up(count * DAY), format!("{day} 0 h"), "{count} days");
+        }
+        for count in [1, 2, 5, 21] {
+            assert_eq!(up(count * HOUR), format!("{count} h 0 min"), "{count} h");
+            assert_eq!(up(count * MINUTE), format!("{count} min"), "{count} min");
+        }
+        assert_eq!(
+            up(DAY + 21 * HOUR + 59 * MINUTE),
+            "1 day 21 h",
+            "minutes left out"
+        );
+    }
+
+    #[test]
     fn memory_is_shown_in_whole_gigabytes() {
         assert_eq!(memory_text(8 << 30), "8 GB");
         assert_eq!(memory_text(128 << 30), "128 GB");
@@ -294,6 +330,13 @@ mod tests {
         assert_eq!(memory_text(1 << 30), "1 GB");
         assert_eq!(memory_text((1 << 30) - 1), "1023 MB");
         assert_eq!(memory_text(0), "0 MB");
+    }
+
+    fn shown(items: Vec<(&'static str, String)>) -> Vec<(String, String)> {
+        items
+            .into_iter()
+            .map(|(label, value)| (t!(label), value))
+            .collect()
     }
 
     #[test]
@@ -307,22 +350,28 @@ mod tests {
             boot_time: Some(boot),
         };
         let now = boot + Duration::from_secs(2 * HOUR);
+        let pairs = |items: &[(&str, &str)]| -> Vec<(String, String)> {
+            items
+                .iter()
+                .map(|(label, value)| (label.to_string(), value.to_string()))
+                .collect()
+        };
         assert_eq!(
-            fact_items(&facts, now),
-            [
-                ("macOS", "99.1".to_string()),
-                ("Chip", "Test Chip".into()),
-                ("Model", "Mac99,1".into()),
-                ("Memory", "16 GB".into()),
-                ("Uptime", "2 h 0 min".into()),
-            ]
+            shown(fact_items(&facts, now)),
+            pairs(&[
+                ("macOS", "99.1"),
+                ("Chip", "Test Chip"),
+                ("Model", "Mac99,1"),
+                ("Memory", "16 GB"),
+                ("Uptime", "2 h 0 min"),
+            ])
         );
         assert!(fact_items(&MachineFacts::default(), now).is_empty());
         let before_boot = boot - Duration::from_secs(1);
         assert!(
-            fact_items(&facts, before_boot)
+            shown(fact_items(&facts, before_boot))
                 .iter()
-                .all(|(label, _)| *label != "Uptime"),
+                .all(|(label, _)| label != "Uptime"),
             "a clock set back: no uptime rather than a wrong one"
         );
         let only_memory = MachineFacts {
@@ -330,8 +379,8 @@ mod tests {
             ..MachineFacts::default()
         };
         assert_eq!(
-            fact_items(&only_memory, now),
-            [("Memory", "8 GB".to_string())]
+            shown(fact_items(&only_memory, now)),
+            [("Memory".to_string(), "8 GB".to_string())]
         );
     }
 
@@ -339,5 +388,11 @@ mod tests {
     fn the_version_line_names_the_app() {
         assert_eq!(version_text("1.2.3"), "Toolcrab 1.2.3");
         assert!(version_text(env!("CARGO_PKG_VERSION")).starts_with("Toolcrab "));
+        assert_eq!(
+            version_text(""),
+            "Toolcrab ",
+            "an empty version stays empty"
+        );
+        assert_eq!(title(), "Home");
     }
 }

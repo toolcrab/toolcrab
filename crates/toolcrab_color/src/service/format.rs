@@ -141,14 +141,62 @@ fn percent(share: f64, decimals: usize) -> String {
     format!("{}%", number(share * 100.0, decimals))
 }
 
+/// Why `parse` refused a text. `Display` is the English the commands return; the UI has its
+/// own sentences (`ui::logic::hint_text`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParseError {
+    Empty,
+    TooLong,
+    MissingParen,
+    Unknown(String),
+    NotHexDigit(String),
+    HexLength(String),
+    OneAlpha,
+    NeedsThree(String),
+    NegativeChroma,
+    OutsideSrgb,
+    UnknownFunction(String),
+    NotANumber(String),
+    OutOfRange { token: String, min: f64, max: f64 },
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => write!(f, "type a colour, such as #1e90ff or rgb(30 144 255)"),
+            Self::TooLong => write!(f, "too long (at most {MAX_INPUT} characters)"),
+            Self::MissingParen => write!(f, "a `)` is missing"),
+            Self::Unknown(text) => write!(f, "`{text}` is not a colour this picker reads"),
+            Self::NotHexDigit(hex) => {
+                write!(f, "`#{hex}` has a character that is not a hex digit")
+            }
+            Self::HexLength(hex) => write!(f, "`#{hex}` needs 3, 4, 6 or 8 hex digits"),
+            Self::OneAlpha => write!(f, "one alpha value is allowed after `/`"),
+            Self::NeedsThree(name) => write!(f, "`{name}()` needs three values"),
+            Self::NegativeChroma => write!(f, "the chroma cannot be negative"),
+            Self::OutsideSrgb => write!(
+                f,
+                "this colour is outside sRGB, the colour space of the web"
+            ),
+            Self::UnknownFunction(name) => {
+                write!(f, "`{name}()` is not a colour function this picker reads")
+            }
+            Self::NotANumber(token) => write!(f, "`{token}` is not a number"),
+            Self::OutOfRange { token, min, max } => write!(f, "`{token}` is outside {min}–{max}"),
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
 /// The colour written in `input`, in any format `print` writes, or 3- / 4-digit hex.
-pub fn parse(input: &str) -> Result<Rgb, String> {
+pub fn parse(input: &str) -> Result<Rgb, ParseError> {
     let text = input.trim();
     if text.is_empty() {
-        return Err("type a colour, such as #1e90ff or rgb(30 144 255)".into());
+        return Err(ParseError::Empty);
     }
     if text.chars().count() > MAX_INPUT {
-        return Err(format!("too long (at most {MAX_INPUT} characters)"));
+        return Err(ParseError::TooLong);
     }
     let lower = text.to_ascii_lowercase();
     if let Some(hex) = lower.strip_prefix('#') {
@@ -157,7 +205,7 @@ pub fn parse(input: &str) -> Result<Rgb, String> {
     if let Some(open) = lower.find('(') {
         let name = lower[..open].trim();
         let Some(inner) = lower[open + 1..].trim_end().strip_suffix(')') else {
-            return Err("a `)` is missing".into());
+            return Err(ParseError::MissingParen);
         };
         return parse_function(name, inner);
     }
@@ -175,12 +223,12 @@ pub fn parse(input: &str) -> Result<Rgb, String> {
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(Rgb::new(channels[0], channels[1], channels[2]));
     }
-    Err(format!("`{text}` is not a colour this picker reads"))
+    Err(ParseError::Unknown(text.to_string()))
 }
 
-fn parse_hex(hex: &str) -> Result<Rgb, String> {
+fn parse_hex(hex: &str) -> Result<Rgb, ParseError> {
     if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("`#{hex}` has a character that is not a hex digit"));
+        return Err(ParseError::NotHexDigit(hex.to_string()));
     }
     let digit = |index: usize, width: usize| {
         u8::from_str_radix(&hex[index * width..index * width + width], 16).unwrap_or(0)
@@ -191,11 +239,11 @@ fn parse_hex(hex: &str) -> Result<Rgb, String> {
             Ok(Rgb::new(short(0), short(1), short(2)))
         }
         6 | 8 => Ok(Rgb::new(digit(0, 2), digit(1, 2), digit(2, 2))),
-        _ => Err(format!("`#{hex}` needs 3, 4, 6 or 8 hex digits")),
+        _ => Err(ParseError::HexLength(hex.to_string())),
     }
 }
 
-fn parse_function(name: &str, inner: &str) -> Result<Rgb, String> {
+fn parse_function(name: &str, inner: &str) -> Result<Rgb, ParseError> {
     let spaced = inner.replace(',', " ").replace('/', " / ");
     let mut tokens: Vec<&str> = spaced.split_whitespace().collect();
     let commas = inner.contains(',');
@@ -205,7 +253,7 @@ fn parse_function(name: &str, inner: &str) -> Result<Rgb, String> {
             tokens.truncate(at);
             Some(alpha)
         }
-        Some(_) => return Err("one alpha value is allowed after `/`".into()),
+        Some(_) => return Err(ParseError::OneAlpha),
         None if commas && tokens.len() == 4 => tokens.pop(),
         None => None,
     };
@@ -213,7 +261,7 @@ fn parse_function(name: &str, inner: &str) -> Result<Rgb, String> {
         check_alpha(alpha)?;
     }
     let [first, second, third] = tokens[..] else {
-        return Err(format!("`{name}()` needs three values"));
+        return Err(ParseError::NeedsThree(name.to_string()));
     };
     match name {
         "rgb" | "rgba" => Ok(Rgb::new(channel(first)?, channel(second)?, channel(third)?)),
@@ -231,27 +279,24 @@ fn parse_function(name: &str, inner: &str) -> Result<Rgb, String> {
             let lightness = share(first, false)?;
             let chroma: f64 = plain_number(second)?;
             if chroma < 0.0 {
-                return Err("the chroma cannot be negative".into());
+                return Err(ParseError::NegativeChroma);
             }
-            Rgb::from_oklch(lightness, chroma, hue(third)?)
-                .ok_or_else(|| "this colour is outside sRGB, the colour space of the web".into())
+            Rgb::from_oklch(lightness, chroma, hue(third)?).ok_or(ParseError::OutsideSrgb)
         }
-        other => Err(format!(
-            "`{other}()` is not a colour function this picker reads"
-        )),
+        other => Err(ParseError::UnknownFunction(other.to_string())),
     }
 }
 
-fn plain_number(token: &str) -> Result<f64, String> {
+fn plain_number(token: &str) -> Result<f64, ParseError> {
     token
         .parse::<f64>()
         .ok()
         .filter(|value| value.is_finite())
-        .ok_or_else(|| format!("`{token}` is not a number"))
+        .ok_or_else(|| ParseError::NotANumber(token.to_string()))
 }
 
 /// A red, green or blue value: 0–255, or 0–100 %.
-fn channel(token: &str) -> Result<u8, String> {
+fn channel(token: &str) -> Result<u8, ParseError> {
     let value = match token.strip_suffix('%') {
         Some(percent) => in_range(plain_number(percent)?, 0.0, 100.0, token)? * 255.0 / 100.0,
         None => in_range(plain_number(token)?, 0.0, 255.0, token)?,
@@ -260,13 +305,13 @@ fn channel(token: &str) -> Result<u8, String> {
 }
 
 /// A hue in degrees (`deg` optional); any value, it wraps.
-fn hue(token: &str) -> Result<f64, String> {
+fn hue(token: &str) -> Result<f64, ParseError> {
     plain_number(token.strip_suffix("deg").unwrap_or(token))
 }
 
 /// A share from 0 to 1, written as 0–100 % (a bare number counts as percent when
 /// `bare_is_percent`, else as 0–1).
-fn share(token: &str, bare_is_percent: bool) -> Result<f64, String> {
+fn share(token: &str, bare_is_percent: bool) -> Result<f64, ParseError> {
     match token.strip_suffix('%') {
         Some(percent) => Ok(in_range(plain_number(percent)?, 0.0, 100.0, token)? / 100.0),
         None if bare_is_percent => Ok(in_range(plain_number(token)?, 0.0, 100.0, token)? / 100.0),
@@ -274,18 +319,22 @@ fn share(token: &str, bare_is_percent: bool) -> Result<f64, String> {
     }
 }
 
-fn check_alpha(token: &str) -> Result<(), String> {
+fn check_alpha(token: &str) -> Result<(), ParseError> {
     match token.strip_suffix('%') {
         Some(percent) => in_range(plain_number(percent)?, 0.0, 100.0, token).map(|_| ()),
         None => in_range(plain_number(token)?, 0.0, 1.0, token).map(|_| ()),
     }
 }
 
-fn in_range(value: f64, min: f64, max: f64, token: &str) -> Result<f64, String> {
+fn in_range(value: f64, min: f64, max: f64, token: &str) -> Result<f64, ParseError> {
     if (min..=max).contains(&value) {
         Ok(value)
     } else {
-        Err(format!("`{token}` is outside {min}–{max}"))
+        Err(ParseError::OutOfRange {
+            token: token.to_string(),
+            min,
+            max,
+        })
     }
 }
 
@@ -461,7 +510,7 @@ mod tests {
             "surrounding whitespace does not count"
         );
         let long = format!("rgb({}0 0 0)", "0".repeat(MAX_INPUT));
-        assert!(parse(&long).unwrap_err().contains("too long"));
+        assert_eq!(parse(&long), Err(ParseError::TooLong));
         let exactly = format!("rgb({}0 0 0)", "0".repeat(MAX_INPUT - 10));
         assert_eq!(exactly.len(), MAX_INPUT);
         assert!(parse(&exactly).is_ok());

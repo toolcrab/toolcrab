@@ -39,6 +39,7 @@ use toolcrab_audio::{AudioFeature, AudioHandle, AudioSettings, SortMode};
 use toolcrab_clipboard::ui::ClipboardModel;
 use toolcrab_clipboard::{ClipboardFeature, ClipboardHandle, ClipboardSettings};
 use toolcrab_core::{Command, Feature, Registry};
+use toolcrab_ui::t;
 
 use settings_window::SettingsPage;
 use toolcrab_platform::{
@@ -103,33 +104,43 @@ actions!(
 );
 
 /// The menu bar: the app menu, Edit (for the text fields) and Window (the main window's
-/// actions).
+/// actions), in the current language. The app menu's own title is the app's name.
 fn app_menus() -> Vec<Menu> {
     use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     vec![
         Menu::new("Toolcrab").items([
-            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::action(t!("menus.app.settings"), OpenSettings),
             MenuItem::separator(),
-            MenuItem::action("Hide Toolcrab", Hide),
-            MenuItem::action("Hide Others", HideOthers),
-            MenuItem::action("Show All", ShowAll),
+            MenuItem::action(t!("menus.app.hide"), Hide),
+            MenuItem::action(t!("menus.app.hide_others"), HideOthers),
+            MenuItem::action(t!("menus.app.show_all"), ShowAll),
             MenuItem::separator(),
-            MenuItem::action("Quit Toolcrab", Quit),
+            MenuItem::action(t!("menus.app.quit"), Quit),
         ]),
-        Menu::new("Edit").items([
-            MenuItem::os_action("Undo", Undo, OsAction::Undo),
-            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+        Menu::new(t!("menus.edit.title")).items([
+            MenuItem::os_action(t!("menus.edit.undo"), Undo, OsAction::Undo),
+            MenuItem::os_action(t!("menus.edit.redo"), Redo, OsAction::Redo),
             MenuItem::separator(),
-            MenuItem::os_action("Cut", Cut, OsAction::Cut),
-            MenuItem::os_action("Copy", Copy, OsAction::Copy),
-            MenuItem::os_action("Paste", Paste, OsAction::Paste),
-            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            MenuItem::os_action(t!("menus.edit.cut"), Cut, OsAction::Cut),
+            MenuItem::os_action(t!("menus.edit.copy"), Copy, OsAction::Copy),
+            MenuItem::os_action(t!("menus.edit.paste"), Paste, OsAction::Paste),
+            MenuItem::os_action(t!("menus.edit.select_all"), SelectAll, OsAction::SelectAll),
         ]),
-        Menu::new("Window").items([
-            MenuItem::action("Minimize", main_window::Minimize),
-            MenuItem::action("Close", main_window::CloseWindow),
+        Menu::new(t!("menus.window.title")).items([
+            MenuItem::action(t!("menus.window.minimize"), main_window::Minimize),
+            MenuItem::action(t!("menus.window.close"), main_window::CloseWindow),
         ]),
     ]
+}
+
+/// Sets the menu bar and the tray menu again in the current language (after a change of it).
+pub fn retitle_menus(cx: &mut App) {
+    cx.set_menus(app_menus());
+    if let Some(tray) = cx.try_global::<TrayIcon>()
+        && let Err(error) = tray.0.retitle(&tray_menu())
+    {
+        eprintln!("toolcrab: {error:#}");
+    }
 }
 
 /// Sets the menu bar and the keys of its app-wide items.
@@ -351,7 +362,9 @@ fn toggle_feature(id: &'static str, enabled: bool, cx: &mut App) {
     if let Err(detail) = set_feature_enabled(id, enabled, cx) {
         // The switch is changed inside the main window's own event handling; the alert
         // needs that window, so it waits until the handling is over.
-        cx.defer(move |cx| main_window::show_error("Could not start the feature", &detail, cx));
+        cx.defer(move |cx| {
+            main_window::show_error(&t!("main_window.error.feature_start"), &detail, cx)
+        });
     }
 }
 
@@ -370,12 +383,12 @@ fn tray_menu() -> Vec<TrayMenuItem> {
     vec![
         TrayMenuItem::Action {
             id: MENU_SETTINGS.into(),
-            title: "Settings…".into(),
+            title: t!("menus.app.settings"),
         },
         TrayMenuItem::Separator,
         TrayMenuItem::Action {
             id: MENU_QUIT.into(),
-            title: "Quit Toolcrab".into(),
+            title: t!("menus.app.quit"),
         },
     ]
 }
@@ -668,5 +681,33 @@ mod tests {
         assert_eq!(menu[1], TrayMenuItem::Separator);
         assert_eq!(toolcrab_platform::menu_choice(&menu, 2), Some(MENU_QUIT));
         assert_eq!(menu.len(), 3);
+        assert_eq!(
+            menu[0],
+            TrayMenuItem::Action {
+                id: MENU_SETTINGS.into(),
+                title: "Settings…".into()
+            }
+        );
+        assert_eq!(
+            menu[2],
+            TrayMenuItem::Action {
+                id: MENU_QUIT.into(),
+                title: "Quit Toolcrab".into()
+            }
+        );
+        assert!(
+            toolcrab_platform::same_menu_layout(&menu, &tray_menu()),
+            "a new language only retitles"
+        );
+    }
+
+    #[test]
+    fn the_menu_bar_reads_english_and_keeps_the_app_name_as_its_first_title() {
+        let menus = app_menus();
+        let names: Vec<String> = menus.iter().map(|menu| menu.name.to_string()).collect();
+        assert_eq!(names, ["Toolcrab", "Edit", "Window"]);
+        assert_eq!(menus[0].items.len(), 7);
+        assert_eq!(menus[1].items.len(), 7);
+        assert_eq!(menus[2].items.len(), 2);
     }
 }

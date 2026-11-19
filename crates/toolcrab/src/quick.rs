@@ -16,19 +16,59 @@ use toolcrab_ui::{QuickItem, QuickShape, ShowSection};
 
 use crate::{AudioUi, AwakeUi, Features, settings};
 
-/// Every quick item with its title, in the order Settings lists them.
+/// Every quick item with the key of its title (the one its `QuickItem` has), in the order
+/// Settings lists them; look the title up when drawn (`item_label`).
 pub const ITEMS: [(&str, &str); 10] = [
-    (toolcrab_audio::ui::OUTPUT_MUTE_ID, "Mute all sound"),
-    (toolcrab_audio::ui::MIC_MUTE_ID, "Mute the microphone"),
-    (toolcrab_awake::ui::QUICK_ID, "Keep the Mac awake"),
-    (toolcrab_clipboard::ui::PRIVACY_QUICK_ID, "Privacy mode"),
-    (toolcrab_color::ui::QUICK_ID, "Pick a colour"),
-    (toolcrab_monitor::ui::GPU_QUICK_ID, "GPU load"),
-    (toolcrab_monitor::ui::MEMORY_QUICK_ID, "Memory use"),
-    (toolcrab_timer::ui::QUICK_ID, "Timer"),
-    (crate::media::QUICK_ID, "Media controls"),
-    (toolcrab_audio::ui::OUTPUT_ID, "Output device"),
+    (
+        toolcrab_audio::ui::OUTPUT_MUTE_ID,
+        toolcrab_ui::key!("audio.quick.output_mute.title"),
+    ),
+    (
+        toolcrab_audio::ui::MIC_MUTE_ID,
+        toolcrab_ui::key!("audio.quick.mic_mute.title"),
+    ),
+    (
+        toolcrab_awake::ui::QUICK_ID,
+        toolcrab_ui::key!("awake.quick.title"),
+    ),
+    (
+        toolcrab_clipboard::ui::PRIVACY_QUICK_ID,
+        toolcrab_ui::key!("clipboard.quick.privacy.title"),
+    ),
+    (
+        toolcrab_color::ui::QUICK_ID,
+        toolcrab_ui::key!("color.quick.pick.title"),
+    ),
+    (
+        toolcrab_monitor::ui::GPU_QUICK_ID,
+        toolcrab_ui::key!("monitor.quick.gpu.title"),
+    ),
+    (
+        toolcrab_monitor::ui::MEMORY_QUICK_ID,
+        toolcrab_ui::key!("monitor.quick.memory.title"),
+    ),
+    (
+        toolcrab_timer::ui::QUICK_ID,
+        toolcrab_ui::key!("timer.quick.title"),
+    ),
+    (
+        crate::media::QUICK_ID,
+        toolcrab_ui::key!("media.quick.title"),
+    ),
+    (
+        toolcrab_audio::ui::OUTPUT_ID,
+        toolcrab_ui::key!("audio.quick.output.title"),
+    ),
 ];
+
+/// The title of quick item `id` in the current language, as Settings lists it; `None` for an
+/// id that is not in `ITEMS`.
+pub fn item_label(id: &str) -> Option<String> {
+    ITEMS
+        .iter()
+        .find(|(item, _)| *item == id)
+        .map(|(_, key)| toolcrab_ui::t!(key))
+}
 
 /// Shown when the config does not say: the first four, in this order (the colour picker, the
 /// monitor indicators and the output device are added by choice). A saved list is kept as it
@@ -721,5 +761,35 @@ mod tests {
             [vec![0..4]],
             "the default strip is one row"
         );
+    }
+
+    #[test]
+    fn each_item_is_labelled_in_the_current_language() {
+        let labels: Vec<String> = ITEMS
+            .iter()
+            .map(|(id, _)| item_label(id).unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Mute all sound",
+                "Mute the microphone",
+                "Keep the Mac awake",
+                "Privacy mode",
+                "Pick a colour",
+                "GPU load",
+                "Memory use",
+                "Timer",
+                "Media controls",
+                "Output device",
+            ]
+        );
+        assert_eq!(item_label(""), None);
+        assert_eq!(
+            item_label(crate::attention::QUICK_ID),
+            None,
+            "the attention indicator is never chosen"
+        );
+        assert_eq!(item_label("audio"), None, "a feature id is no item");
     }
 }

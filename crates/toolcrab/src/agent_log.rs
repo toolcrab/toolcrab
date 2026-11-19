@@ -2,14 +2,15 @@
 //! and each call the agent guard refuses, goes into a short in-memory log (`agents.log`) and
 //! onto the closed island as a notice; calls in quick succession share one notice. The CLI's
 //! calls are the user's own and stay out. A summary carries only safe arguments: no clipboard
-//! text, and no value of a setting that is not `Protection::Open`.
+//! text, and no value of a setting that is not `Protection::Open`. The command answers in
+//! English; the Agents page and the notice use UI texts.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, Global};
 use serde_json::{Value, json};
-use toolcrab_core::notice::{Glyph, Notice};
+use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_core::setting::{self, Protection, SettingSpec};
 use toolcrab_core::{Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, validate_args};
 
@@ -23,6 +24,8 @@ const CAPACITY: usize = 50;
 /// Calls less than this apart share one notice.
 const RUN_WINDOW: Duration = Duration::from_secs(2);
 const NOTICE_DURATION: Duration = Duration::from_secs(3);
+/// Highest count the notice shows; more reads as "99+".
+const NOTICE_CAP: usize = 99;
 /// Longest argument value a summary shows, in characters.
 const MAX_VALUE_CHARS: usize = 32;
 /// Every agent guard refusal starts so (`check_agent_command`, `setting::check_write`).
@@ -55,6 +58,15 @@ impl Outcome {
             Outcome::Ok => "ok",
             Outcome::Refused => "refused",
             Outcome::Failed => "failed",
+        }
+    }
+
+    /// [`Self::word`] in the user's language.
+    fn label(self) -> String {
+        match self {
+            Outcome::Ok => toolcrab_ui::t!("agent_log.outcome.ok"),
+            Outcome::Refused => toolcrab_ui::t!("agent_log.outcome.refused"),
+            Outcome::Failed => toolcrab_ui::t!("agent_log.outcome.failed"),
         }
     }
 }
@@ -198,24 +210,24 @@ fn next_run(run: Option<Run>, now: Instant, refused: bool) -> Run {
 /// The island notice for `run`: "Agent" left of the notch, what happened right of it (short
 /// enough for one ear).
 fn notice(run: &Run) -> Notice {
-    let count = |n: usize| {
-        if n > 99 {
-            "99+".to_string()
-        } else {
-            n.to_string()
-        }
-    };
     let total = run.changed + run.refused;
+    let over = total > NOTICE_CAP;
+    let shown = total.min(NOTICE_CAP) as u64;
+    let all_refused = run.refused == total;
     let detail = match (total, run.refused) {
-        (1, 0) => "changed".to_string(),
-        (1, _) => "blocked".to_string(),
-        (_, 0) => format!("{} changes", count(total)),
-        (_, refused) if refused == total => format!("{} blocked", count(total)),
-        _ => format!("{} actions", count(total)),
+        (1, 0) => Label::key("agent_log.notice.changed"),
+        (1, _) => Label::key("agent_log.notice.blocked"),
+        (_, 0) if over => Label::plural("agent_log.notice.changes_over", shown),
+        (_, 0) => Label::plural("agent_log.notice.changes", shown),
+        _ if all_refused && over => Label::plural("agent_log.notice.blocked_over", shown),
+        _ if all_refused => Label::plural("agent_log.notice.blocked_many", shown),
+        _ if over => Label::plural("agent_log.notice.actions_over", shown),
+        _ => Label::plural("agent_log.notice.actions", shown),
     };
+    let title = Label::key("agent_log.notice.title");
     Notice {
         duration: NOTICE_DURATION,
-        ..Notice::new(NOTICE, Glyph::Agent, "Agent").detail(detail)
+        ..Notice::new(NOTICE, Glyph::Agent, title).detail(detail)
     }
 }
 
@@ -301,12 +313,33 @@ fn listing(rows: &[Row], now: u64) -> Value {
 }
 
 /// What `agents.log` says while no row is kept.
-pub const EMPTY_TEXT: &str = "No agent changes since Toolcrab started.";
+const EMPTY_TEXT: &str = "No agent changes since Toolcrab started.";
 
-/// The newest `limit` rows as `agents.log` text lines (age, outcome, summary), newest first.
-pub fn recent_lines(limit: usize, cx: &App) -> Vec<String> {
+/// What the Agents page says while no row is kept, in the user's language.
+pub fn empty_label() -> String {
+    toolcrab_ui::t!("agent_log.empty")
+}
+
+/// The newest `limit` rows for the Agents page in the user's language, newest first: how long
+/// ago (to the minute), the outcome and the summary.
+pub fn recent_labels(limit: usize, cx: &App) -> Vec<String> {
     cx.try_global::<AgentLog>()
-        .map_or_else(Vec::new, |log| lines(&log.rows, limit, unix_now()))
+        .map_or_else(Vec::new, |log| labels(&log.rows, limit, unix_now()))
+}
+
+/// The first `limit` of `rows` (newest first) as Agents page rows at `now`.
+fn labels<'a>(rows: impl IntoIterator<Item = &'a Row>, limit: usize, now: u64) -> Vec<String> {
+    rows.into_iter()
+        .take(limit)
+        .map(|row| {
+            toolcrab_ui::t!(
+                "agent_log.row",
+                when = toolcrab_ui::i18n::ago(now.saturating_sub(row.at)),
+                outcome = row.outcome.label(),
+                summary = row.summary,
+            )
+        })
+        .collect()
 }
 
 /// The first `limit` of `rows` (newest first) as text lines at `now`.
@@ -324,7 +357,7 @@ fn lines<'a>(rows: impl IntoIterator<Item = &'a Row>, limit: usize, now: u64) ->
         .collect()
 }
 
-/// `seconds` as "now", "12 s ago", "5 min ago", "3 h ago" or "2 d ago".
+/// `seconds` as "now", "12 s ago", "5 min ago", "3 h ago" or "2 d ago", for `agents.log`.
 fn ago(seconds: u64) -> String {
     match seconds {
         0 => "now".into(),
@@ -477,13 +510,13 @@ mod tests {
                 changed,
                 refused,
             });
-            assert_eq!(
-                (notice.kind, notice.glyph, notice.text.clone()),
-                (NOTICE, Glyph::Agent, "Agent".into())
-            );
+            assert_eq!((notice.kind, notice.glyph), (NOTICE, Glyph::Agent));
+            assert_eq!(notice.text, Label::key("agent_log.notice.title"));
+            assert_eq!(toolcrab_island::ui::label_text(&notice.text), "Agent");
             assert_eq!(notice.duration, NOTICE_DURATION);
             match notice.detail {
                 Some(toolcrab_core::notice::Detail::Text(text)) => {
+                    assert!(matches!(text, Label::Key { .. }), "{text:?}");
                     toolcrab_island::ui::label_text(&text)
                 }
                 other => panic!("{other:?}"),
@@ -491,15 +524,47 @@ mod tests {
         };
         assert_eq!(detail(1, 0), "changed");
         assert_eq!(detail(0, 1), "blocked");
+        assert_eq!(detail(0, 0), "0 changes", "no call reads as a count");
         assert_eq!(detail(2, 0), "2 changes");
-        assert_eq!(detail(3, 0), "3 changes");
-        assert_eq!(detail(0, 3), "3 blocked");
-        assert_eq!(detail(2, 1), "3 actions");
+        assert_eq!(detail(5, 0), "5 changes");
+        assert_eq!(detail(21, 0), "21 changes");
+        assert_eq!(detail(0, 2), "2 blocked");
+        assert_eq!(detail(0, 21), "21 blocked");
         assert_eq!(detail(1, 1), "2 actions");
-        assert_eq!(detail(99, 0), "99 changes");
-        assert_eq!(detail(100, 0), "99+ changes");
+        assert_eq!(detail(2, 3), "5 actions");
+        assert_eq!(detail(20, 1), "21 actions");
+        assert_eq!(detail(99, 0), "99 changes", "the cap itself");
+        assert_eq!(detail(0, 99), "99 blocked");
+        assert_eq!(detail(98, 1), "99 actions");
+        assert_eq!(detail(100, 0), "99+ changes", "one past the cap");
+        assert_eq!(detail(0, 100), "99+ blocked");
+        assert_eq!(detail(99, 1), "99+ actions");
         assert_eq!(detail(0, 250), "99+ blocked");
         assert_eq!(detail(60, 60), "99+ actions");
+    }
+
+    #[test]
+    fn the_notice_counts_read_as_english_plurals() {
+        for key in [
+            "agent_log.notice.changes",
+            "agent_log.notice.blocked_many",
+            "agent_log.notice.actions",
+        ] {
+            let text = |count| toolcrab_ui::i18n::plural_in("en", key, count, &[]);
+            let word = text(2).split_once(' ').unwrap().1.to_string();
+            for count in [0, 2, 5, 21, 99, 100] {
+                assert_eq!(text(count), format!("{count} {word}"), "{key} {count}");
+            }
+            assert_eq!(
+                text(1),
+                format!("1 {}", word.trim_end_matches('s')),
+                "{key}"
+            );
+            let over = format!("{}_over", key.trim_end_matches("_many"));
+            let over = |count| toolcrab_ui::i18n::plural_in("en", &over, count, &[]);
+            assert_eq!(over(99), format!("99+ {word}"), "{key}");
+            assert_eq!(over(1), format!("1+ {word}"), "{key}: more than one");
+        }
     }
 
     #[test]
@@ -784,6 +849,47 @@ mod tests {
         assert_eq!(summaries(50).len(), 7, "a limit past the rows");
         assert!(lines(&[], 5, 100).is_empty(), "no rows");
         assert!(lines(&rows, 1, 100)[0].starts_with("now "));
+    }
+
+    #[test]
+    fn page_rows_keep_the_newest_up_to_the_limit_with_a_minute_age() {
+        let row = |at, summary: &str, outcome| Row {
+            at,
+            command: "timer.start".into(),
+            summary: summary.into(),
+            outcome,
+        };
+        const NOW: u64 = 10_000;
+        let long = format!("timer.start label={}…", "x".repeat(MAX_VALUE_CHARS - 1));
+        let rows = [
+            row(10_000, "island.close", Outcome::Ok),
+            row(9_941, "settings.set clipboard.privacy", Outcome::Refused),
+            row(9_940, &long, Outcome::Ok),
+            row(10_000 - 3600, "", Outcome::Ok),
+            row(50_000, "island.open", Outcome::Ok),
+        ];
+        let shown = labels(&rows, rows.len(), NOW);
+        assert_eq!(
+            shown,
+            [
+                "just now · ok · island.close".to_string(),
+                "just now · refused · settings.set clipboard.privacy".into(),
+                format!("1 min ago · ok · {long}"),
+                "1 h ago · ok · ".into(),
+                "just now · ok · island.open".into(),
+            ],
+            "59 s is still now, a clock that went back too"
+        );
+        assert!(labels(&rows, 0, NOW).is_empty(), "a limit of 0");
+        assert_eq!(labels(&rows, 1, NOW).len(), 1);
+        assert_eq!(labels(&rows, 50, NOW).len(), rows.len(), "past the rows");
+        assert!(labels(&[], 5, NOW).is_empty(), "no rows");
+        assert_eq!(
+            empty_label(),
+            EMPTY_TEXT,
+            "the page says what the command says"
+        );
+        assert_eq!(Outcome::Failed.label(), Outcome::Failed.word());
     }
 
     #[test]

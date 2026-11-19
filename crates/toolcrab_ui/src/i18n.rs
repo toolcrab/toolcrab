@@ -1004,7 +1004,7 @@ mod tests {
             .collect();
         let missing: Vec<_> = used.difference(&defined).collect();
         // Looked up by a key made from an id; the app's tests check those.
-        let made_from_ids = ["features."];
+        let made_from_ids = ["features.", "settings.specs."];
         let unused: Vec<_> = defined
             .difference(&used)
             .filter(|key| !made_from_ids.iter().any(|prefix| key.starts_with(prefix)))

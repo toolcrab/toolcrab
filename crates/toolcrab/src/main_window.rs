@@ -40,10 +40,6 @@ pub const TOOL_WIDTH: f32 =
 
 const CONTEXT: &str = "MainWindow";
 const APP_NAME: &str = "Toolcrab";
-const TOOLS_TITLE: &str = APP_NAME;
-const SETTINGS_TITLE: &str = "Toolcrab Settings";
-const PAUSED_TITLE: &str = "Paused";
-const PAUSED_TEXT: &str = "Live numbers stop while this window cannot be seen.";
 
 /// Whether the window is in use: it exists and the platform presents it (not minimised,
 /// hidden with the app, fully covered or on another Space). Being the key window does not
@@ -280,7 +276,14 @@ pub fn show_error(message: &str, detail: &str, cx: &mut App) {
         && window
             .update(cx, |_, window, cx| {
                 // The only answer is "OK", so the answer channel is not needed.
-                drop(window.prompt(PromptLevel::Critical, message, Some(detail), &["OK"], cx));
+                let ok = toolcrab_ui::t!("main_window.error.ok");
+                drop(window.prompt(
+                    PromptLevel::Critical,
+                    message,
+                    Some(detail),
+                    &[ok.as_str()],
+                    cx,
+                ));
             })
             .is_ok()
     {
@@ -289,10 +292,11 @@ pub fn show_error(message: &str, detail: &str, cx: &mut App) {
     eprintln!("toolcrab: {message}: {detail}");
 }
 
-fn title(mode: Mode) -> &'static str {
+/// The window title in the current language; Tools mode is the app's name.
+fn title(mode: Mode) -> String {
     match mode {
-        Mode::Tools => TOOLS_TITLE,
-        Mode::Settings => SETTINGS_TITLE,
+        Mode::Tools => APP_NAME.to_string(),
+        Mode::Settings => toolcrab_ui::t!("main_window.settings_title"),
     }
 }
 
@@ -307,7 +311,7 @@ pub struct MainWindow {
     /// Part of the settings element's id, so entering Settings opens it on `nav.page`.
     generation: usize,
     /// The window title last set.
-    title: &'static str,
+    title: String,
     bounds: WindowBounds,
     capture: crate::capture::Flag,
     focus: FocusHandle,
@@ -454,7 +458,7 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let shown = self.nav.reselect(ids);
-        let home_row = SidebarMenuItem::new(home::TITLE)
+        let home_row = SidebarMenuItem::new(home::title())
             .icon(Icon::from(Lucide::House))
             .active(shown == Some(home::ID))
             .on_click(self.on_go(Request::Tools(Some(home::ID)), cx));
@@ -474,7 +478,7 @@ impl MainWindow {
         let settings_row = pinned_row(
             "main-window-to-settings",
             Icon::from(Lucide::Settings),
-            "Settings",
+            toolcrab_ui::t!("main_window.sidebar.settings"),
             self.on_go(Request::Settings(None), cx),
             window,
             cx,
@@ -488,7 +492,7 @@ impl MainWindow {
                     .text_xs()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(cx.theme().muted_foreground)
-                    .child("Tools"),
+                    .child(toolcrab_ui::t!("main_window.sidebar.tools")),
             )
             .child(SidebarMenu::new().children(rows))
             .footer(settings_row);
@@ -512,7 +516,7 @@ impl MainWindow {
             icon_button(
                 "main-window-tool-settings",
                 Lucide::Settings,
-                format!("{title} settings"),
+                toolcrab_ui::t!("main_window.tool.settings_tooltip", title = title),
             )
             .on_click(self.on_go(Request::Settings(Some(page)), cx))
             .into_any_element()
@@ -565,7 +569,7 @@ impl MainWindow {
             .home
             .get_or_insert_with(|| cx.new(HomeView::new))
             .clone();
-        self.render_page(home::TITLE.into(), None, home.into(), cx)
+        self.render_page(home::title().into(), None, home.into(), cx)
     }
 
     /// Instead of Home or a tool while the window is not in use: their views are not drawn,
@@ -584,9 +588,13 @@ impl MainWindow {
                 div()
                     .text_color(cx.theme().foreground)
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(PAUSED_TITLE),
+                    .child(toolcrab_ui::t!("main_window.paused.title")),
             )
-            .child(div().text_center().child(PAUSED_TEXT))
+            .child(
+                div()
+                    .text_center()
+                    .child(toolcrab_ui::t!("main_window.paused.text")),
+            )
             .into_any_element()
     }
 
@@ -600,7 +608,7 @@ impl MainWindow {
         let back = pinned_row(
             "main-window-to-tools",
             Icon::from(Lucide::ChevronLeft),
-            "Tools",
+            toolcrab_ui::t!("main_window.sidebar.tools"),
             self.on_go(Request::Tools(None), cx),
             window,
             cx,
@@ -647,7 +655,7 @@ fn updates_badge(count: Option<usize>) -> AnyElement {
         Some(count) if count > 0 => Tag::warning()
             .xsmall()
             .rounded_full()
-            .child(count.to_string())
+            .child(toolcrab_ui::i18n::count(count as u64))
             .into_any_element(),
         _ => div().into_any_element(),
     }
@@ -698,17 +706,22 @@ fn app_header(cx: &App) -> AnyElement {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+                        .child(version_text(env!("CARGO_PKG_VERSION"))),
                 ),
         )
         .into_any_element()
+}
+
+/// The sidebar header's version line.
+fn version_text(version: &str) -> String {
+    toolcrab_ui::t!("main_window.version", version = version)
 }
 
 /// The row pinned at the bottom of the sidebar, below a divider: one sidebar item.
 fn pinned_row(
     id: &'static str,
     icon: Icon,
-    label: &'static str,
+    label: String,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -731,7 +744,7 @@ impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wanted = title(self.nav.mode);
         if self.title != wanted {
-            window.set_window_title(wanted);
+            window.set_window_title(&wanted);
             self.title = wanted;
         }
         let body = match self.nav.mode {
@@ -955,6 +968,13 @@ mod tests {
     fn the_title_names_the_mode() {
         assert_eq!(title(Mode::Tools), "Toolcrab");
         assert_eq!(title(Mode::Settings), "Toolcrab Settings");
+    }
+
+    #[test]
+    fn the_version_line_carries_the_version_as_given() {
+        assert_eq!(version_text("1.2.3"), "Version 1.2.3");
+        assert_eq!(version_text("0.10.0-beta.1"), "Version 0.10.0-beta.1");
+        assert_eq!(version_text(""), "Version ", "nothing is made up");
     }
 
     #[test]

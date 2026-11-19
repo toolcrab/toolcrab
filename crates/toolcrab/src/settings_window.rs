@@ -19,7 +19,7 @@ use toolcrab_core::ThemeMode;
 use toolcrab_core::setting::{self, Place, SettingSpec};
 
 use toolcrab_audio::SortMode;
-use toolcrab_audio::service::NEVER_CONTROLLED;
+use toolcrab_audio::service::{Denial, NEVER_CONTROLLED};
 use toolcrab_clipboard::service::{AppRule, PasswordMode};
 use toolcrab_clipboard::ui::apps_logic::{
     add_choices, added_rule, confirm_buttons, confirm_text, confirm_title, empty_rules_text,
@@ -55,6 +55,24 @@ fn capped<E: Styled>(element: E, layout: Axis) -> E {
         Axis::Horizontal => element.max_w(FIELD_MAX_W),
         Axis::Vertical => element,
     }
+}
+
+/// The label of registry setting `name` (`section.key`, or `theme`) in the user's language.
+/// Its English is the registry's label, which `settings.list` prints; a test keeps them equal.
+pub fn setting_label(name: &str) -> String {
+    t!(&format!("settings.specs.{name}.label"))
+}
+
+/// The registry description of setting `name` in the user's language (only for settings
+/// whose description the window shows).
+pub fn setting_description(name: &str) -> String {
+    t!(&format!("settings.specs.{name}.description"))
+}
+
+/// "Takes effect …" for setting `name` whose change does not apply at once, in the user's
+/// language; its English is built from the registry's `restart`.
+pub fn setting_restart(name: &str) -> String {
+    t!(&format!("settings.specs.{name}.restart"))
 }
 
 /// The settings pages, in sidebar order.
@@ -227,16 +245,17 @@ pub fn settings(
 }
 
 /// One checkbox per quick-strip item for `place`; a change applies at once.
-fn quick_group(place: crate::quick::Place, title: &'static str) -> SettingGroup {
+fn quick_group(place: crate::quick::Place, title: String) -> SettingGroup {
     SettingGroup::new()
         .title(title)
-        .items(crate::quick::ITEMS.iter().map(move |(id, label)| {
+        .items(crate::quick::ITEMS.iter().map(move |(id, _)| {
             let id: &'static str = id;
+            let label = crate::quick::item_label(id).unwrap_or_default();
             let field = SettingField::checkbox(
                 move |cx| crate::quick::is_chosen(place, id, cx),
                 move |on, cx| crate::quick::set_chosen(place, id, on, cx),
             );
-            SettingItem::new(*label, field)
+            SettingItem::new(label, field)
         }))
 }
 
@@ -271,16 +290,16 @@ fn general_page(layout: Axis) -> SettingPage {
     SettingPage::new(SettingsPage::General.label())
         .group(quick_group(
             crate::quick::Place::Popover,
-            "Quick strip in the menu-bar panel",
+            setting_label("popover.quick"),
         ))
         .group(
             SettingGroup::new()
                 .item(
-                    SettingItem::new("Theme", theme_field)
-                        .description("Light, dark, or follow the macOS appearance."),
+                    SettingItem::new(setting_label("theme"), theme_field)
+                        .description(setting_description("theme")),
                 )
                 .item(
-                    SettingItem::new(t!("settings.general.language.title"), language_field)
+                    SettingItem::new(setting_label("general.language"), language_field)
                         .description(t!("settings.general.language.description")),
                 ),
         )
@@ -305,20 +324,17 @@ fn modules_page(cx: &App) -> SettingPage {
     SettingPage::new(SettingsPage::Modules.label()).group(SettingGroup::new().items(items))
 }
 
-const ACCESSIBILITY_WHY: &str =
-    "Pasting needs Accessibility, so Toolcrab may press ⌘V for you in the active app.";
-
 /// The `[clipboard]` settings: paste on choose (a switch) and the rest read-only, which are edited in `config.toml`.
 fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
     let hotkey = match settings::get(cx).section::<ClipboardSettings>("clipboard") {
-        Ok(section) if section.hotkey.trim().is_empty() => "None".to_string(),
+        Ok(section) if section.hotkey.trim().is_empty() => t!("settings.clipboard.hotkey_none"),
         Ok(section) => section.hotkey,
-        Err(_) => "Invalid [clipboard] section".to_string(),
+        Err(_) => t!("settings.clipboard.hotkey_invalid"),
     };
     let hotkey_field = SettingField::render(move |_, _, _| div().text_sm().child(hotkey.clone()));
     let path = settings::config_path(cx);
     let path_text = path.as_ref().map_or_else(
-        || "Unknown (HOME is not set)".to_string(),
+        || t!("settings.clipboard.config_unknown"),
         |path| path.display().to_string(),
     );
     let file_field = SettingField::render(move |options, _, _| {
@@ -329,7 +345,7 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
             .child(div().text_xs().child(path_text.clone()))
             .child(
                 capped(Button::new("reveal-config"), options.layout())
-                    .label("Reveal in Finder")
+                    .label(t!("settings.clipboard.reveal_config"))
                     .small()
                     .disabled(path.is_none())
                     .on_click(move |_, _, _| {
@@ -349,18 +365,22 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
         if toolcrab_platform::accessibility_granted() {
             return div()
                 .text_xs()
-                .child("Accessibility: allowed")
+                .child(t!("settings.clipboard.accessibility_allowed"))
                 .into_any_element();
         }
         capped(v_flex(), options.layout())
             .gap_1()
             .items_end()
-            .child(div().text_xs().child(ACCESSIBILITY_WHY))
+            .child(
+                div()
+                    .text_xs()
+                    .child(t!("settings.clipboard.accessibility_why")),
+            )
             .child(
                 capped(Button::new("allow-accessibility"), options.layout())
-                    .label("Allow in System Settings…")
+                    .label(t!("settings.clipboard.allow_accessibility"))
                     .small()
-                    .tooltip("Shows the system's Accessibility prompt for Toolcrab")
+                    .tooltip(t!("settings.clipboard.allow_accessibility_tooltip"))
                     .on_click(|_, _, _| {
                         toolcrab_platform::request_accessibility();
                     }),
@@ -389,21 +409,20 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
         ),
         layout,
     );
-    let mut passwords = SettingGroup::new().title("Passwords").item(
-        SettingItem::new("When a password is copied", mode_field)
-            .description(password_mode_texts(mode).1),
-    );
+    let mut passwords = SettingGroup::new()
+        .title(t!("settings.clipboard.passwords_group"))
+        .item(
+            SettingItem::new(setting_label("clipboard.passwords"), mode_field)
+                .description(password_mode_texts(mode).1),
+        );
     if mode != PasswordMode::Off {
         let signal_field = SettingField::switch(
             |cx| crate::clipboard_settings(cx).password_signal,
             crate::set_password_signal,
         );
         passwords = passwords.item(
-            SettingItem::new("Show a signal when a password is detected", signal_field)
-                .description(
-                    "A short notice on the closed island, never the text. While saved \
-                     passwords are left, the attention indicator shows them too.",
-                ),
+            SettingItem::new(setting_label("clipboard.password_signal"), signal_field)
+                .description(t!("settings.clipboard.password_signal_description")),
         );
     }
     let capture_options = CaptureMode::ALL
@@ -436,46 +455,43 @@ fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
         .group(
             SettingGroup::new()
                 .item(
-                    SettingItem::new("Hide from screen capture", capture_field).description(
-                        "Hidden windows are missing from screenshots, recordings and screen \
-                         sharing.",
-                    ),
+                    SettingItem::new(setting_label("general.hide_from_capture"), capture_field)
+                        .description(t!("settings.clipboard.capture_description")),
                 )
                 .item(
-                    SettingItem::new("Privacy mode", privacy_field)
-                        .description("History entries are hidden until you point at one."),
+                    SettingItem::new(setting_label("clipboard.privacy"), privacy_field)
+                        .description(t!("settings.clipboard.privacy_description")),
                 ),
         )
         .group(
             SettingGroup::new().item(
-                SettingItem::new("App rules", SettingField::render(|_, _, cx| rules_list(cx)))
-                    .layout(gpui::Axis::Vertical)
-                    .description(
-                        "Never save: nothing you copy in the app is kept. Delete passwords: what \
-                         looks like a password is not kept, even when the setting above saves \
-                         passwords. Remove a row to save everything again.",
-                    ),
+                SettingItem::new(
+                    setting_label("clipboard.apps"),
+                    SettingField::render(|_, _, cx| rules_list(cx)),
+                )
+                .layout(gpui::Axis::Vertical)
+                .description(t!("settings.clipboard.apps_description")),
             ),
         )
         .group(
-        SettingGroup::new()
-            .item(
-                SettingItem::new(
-                    "Paste into the active app after choosing an entry",
-                    paste_field,
+            SettingGroup::new()
+                .item(
+                    SettingItem::new(setting_label("clipboard.paste_on_select"), paste_field)
+                        .description(t!("settings.clipboard.paste_description")),
                 )
-                .description("Without the permission below, choosing an entry only copies it."),
-            )
-            .item(SettingItem::new("Permission", access_field))
-            .item(SettingItem::new("Global hotkey", hotkey_field).description(
-                "Opens the clipboard from any app. Change it as `[clipboard] hotkey` in the config \
-                 file, then restart Toolcrab.",
-            ))
-            .item(
-                SettingItem::new("Config file", file_field)
-                    .description("Settings that have no control here yet live in this file."),
-            ),
-    )
+                .item(SettingItem::new(
+                    t!("settings.clipboard.permission"),
+                    access_field,
+                ))
+                .item(
+                    SettingItem::new(setting_label("clipboard.hotkey"), hotkey_field)
+                        .description(t!("settings.clipboard.hotkey_description")),
+                )
+                .item(
+                    SettingItem::new(t!("settings.clipboard.config_file"), file_field)
+                        .description(t!("settings.clipboard.config_file_description")),
+                ),
+        )
 }
 
 /// The apps with a rule (icon, name, bundle id, the rule's select, a remove button) and
@@ -543,7 +559,7 @@ fn rules_list(cx: &App) -> impl IntoElement + use<> {
                     icon_button(
                         SharedString::from(format!("never-remove-{app}")),
                         gpui_component::IconName::Close,
-                        format!("Save copies from {} again", look.name),
+                        remove_rule_tooltip(&look.name),
                     )
                     .on_click(move |_, _, _| remove.set_app_rule(&removed, None)),
                 )
@@ -551,7 +567,7 @@ fn rules_list(cx: &App) -> impl IntoElement + use<> {
         .collect();
     let add = handle.clone();
     let add_button = Button::new("clipboard-add-app")
-        .label("Add app…")
+        .label(t!("settings.clipboard.add_app"))
         .small()
         .dropdown_menu(move |menu, _, _| {
             let running = toolcrab_platform::running_apps()
@@ -617,7 +633,7 @@ fn set_rule(
 fn audio_page() -> SettingPage {
     let never: Vec<String> = NEVER_CONTROLLED
         .iter()
-        .map(|(bundle_id, reason)| format!("{bundle_id}: {reason}"))
+        .map(|(bundle_id, denial)| never_line(bundle_id, *denial))
         .collect();
     let never_field = SettingField::render(move |options, _, _| {
         capped(v_flex(), options.layout())
@@ -632,7 +648,7 @@ fn audio_page() -> SettingPage {
             .label(reset_label(saved))
             .small()
             .disabled(!running || saved == 0)
-            .tooltip("Set every app back to 100 % and unmuted, and forget the saved volumes")
+            .tooltip(t!("settings.audio.reset_volumes_tooltip"))
             .on_click(|_, window, cx| {
                 let handle = cx.global::<AudioUi>().0.read(cx).handle().clone();
                 if let Err(error) = handle.reset(None) {
@@ -655,7 +671,7 @@ fn audio_page() -> SettingPage {
     let order_field = SettingField::render(|options, _, cx| {
         let manual = !crate::audio_settings(cx).order.is_empty();
         capped(Button::new("reset-mixer-order"), options.layout())
-            .label("Reset to automatic order")
+            .label(t!("settings.audio.reset_order"))
             .small()
             .disabled(!manual)
             .on_click(|_, window, cx| {
@@ -666,22 +682,20 @@ fn audio_page() -> SettingPage {
     SettingPage::new(SettingsPage::Audio.label()).group(
         SettingGroup::new()
             .item(
-                SettingItem::new("Playing apps first", sort_field).description(
-                    "Off: the mixer keeps its order while it is open. On: apps that play move to \
-                 the top, then apps with a changed volume.",
-                ),
+                SettingItem::new(setting_label("audio.sort"), sort_field)
+                    .description(t!("settings.audio.sort_description")),
             )
-            .item(SettingItem::new("Row order", order_field).description(
-                "Drag an app by its icon or name (or press ⌥⇧↑ / ⌥⇧↓) to set your own order; \
-                 apps you have not placed follow it in the automatic order.",
-            ))
-            .item(SettingItem::new("Saved volumes", reset_field).description(
-                "Volumes you changed are remembered per app. Turn on Per-app audio in \
-                     Modules to reset them.",
-            ))
             .item(
-                SettingItem::new("Never controlled", never_field)
-                    .description("Bundle ids starting with these are left alone, with the reason."),
+                SettingItem::new(setting_label("audio.order"), order_field)
+                    .description(t!("settings.audio.order_description")),
+            )
+            .item(
+                SettingItem::new(setting_label("audio.volumes"), reset_field)
+                    .description(t!("settings.audio.volumes_description")),
+            )
+            .item(
+                SettingItem::new(t!("settings.audio.never"), never_field)
+                    .description(t!("settings.audio.never_description")),
             ),
     )
 }
@@ -692,11 +706,10 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
         |cx| crate::island::island_settings(cx).open_on_hover,
         crate::island::set_open_on_hover,
     );
-    let mut hover_group =
-        SettingGroup::new().item(SettingItem::new("Open on hover", hover_field).description(
-            "Off: the island opens only on a click or the hotkey. Turn the island \
-             itself on or off in Modules.",
-        ));
+    let mut hover_group = SettingGroup::new().item(
+        SettingItem::new(setting_label("island.open_on_hover"), hover_field)
+            .description(t!("settings.island.open_on_hover_description")),
+    );
     if crate::island::island_settings(cx).open_on_hover {
         let options = toolcrab_island::service::tuning::OPEN_DELAY_CHOICES
             .into_iter()
@@ -718,7 +731,12 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
         );
         let options = toolcrab_island::HOVER_MODIFIER_CHOICES
             .into_iter()
-            .map(|(value, label)| (SharedString::from(value), SharedString::from(label)))
+            .map(|(value, _)| {
+                (
+                    SharedString::from(value),
+                    SharedString::from(hover_modifier_label(value)),
+                )
+            })
             .collect();
         let key_field = capped(
             SettingField::dropdown(
@@ -736,41 +754,37 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
         );
         hover_group = hover_group
             .item(
-                SettingItem::new("Open delay", delay_field)
-                    .description("How long the pointer rests on the island before it opens."),
+                SettingItem::new(setting_label("island.open_delay_ms"), delay_field)
+                    .description(t!("settings.island.open_delay_description")),
             )
-            .item(SettingItem::new("Hover needs key", key_field).description(
-                "Hover peeks and opens only while this key is held, so aiming at the menu bar \
-                 does not open it. A click always opens.",
-            ));
+            .item(
+                SettingItem::new(setting_label("island.hover_modifier"), key_field)
+                    .description(t!("settings.island.hover_modifier_description")),
+            );
     }
     let hotkey = match crate::island::island_settings(cx).hotkey.trim() {
-        "" => "None".to_string(),
+        "" => t!("settings.island.hotkey_none"),
         text => text.to_string(),
     };
     let hotkey_field = SettingField::render(move |_, _, _| div().text_sm().child(hotkey.clone()));
-    let shown =
-        SettingGroup::new()
-            .title("Show in the island")
-            .items(crate::popover::SECTIONS.iter().map(|(id, title)| {
-                let id: &'static str = id;
-                let field = SettingField::switch(
-                    move |cx| crate::island::shows_section(id, cx),
-                    move |on, cx| crate::island::set_shows_section(id, on, cx),
-                );
-                SettingItem::new(*title, field).description(
-                    "The tray menu shows every section; the island only the ones turned on here, \
-                 in the order you turned them on.",
-                )
-            }));
+    let shown = SettingGroup::new()
+        .title(setting_label("island.sections"))
+        .items(crate::popover::SECTIONS.iter().map(|(id, _)| {
+            let id: &'static str = id;
+            let title = crate::popover::section_title(id).unwrap_or_default();
+            let field = SettingField::switch(
+                move |cx| crate::island::shows_section(id, cx),
+                move |on, cx| crate::island::set_shows_section(id, on, cx),
+            );
+            SettingItem::new(title, field).description(t!("settings.island.sections_description"))
+        }));
     let close_field = SettingField::switch(
         |cx| crate::island::island_settings(cx).close_on_leave,
         crate::island::set_close_on_leave,
     );
     let mut behaviour = SettingGroup::new().item(
-        SettingItem::new("Close when the pointer leaves the island", close_field).description(
-            "Also when it was opened with a click or the hotkey. A click outside or Esc always closes it.",
-        ),
+        SettingItem::new(setting_label("island.close_on_leave"), close_field)
+            .description(t!("settings.island.close_on_leave_description")),
     );
     if crate::island::island_settings(cx).close_on_leave {
         let options = toolcrab_island::service::tuning::CLOSE_DELAY_CHOICES
@@ -796,8 +810,8 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
             layout,
         );
         behaviour = behaviour.item(
-            SettingItem::new("After", delay_field)
-                .description("How long the pointer may be away before the island closes."),
+            SettingItem::new(setting_label("island.close_delay_ms"), delay_field)
+                .description(t!("settings.island.close_delay_description")),
         );
     }
     let closed_switch = |key: &'static str, read: fn(&toolcrab_island::IslandSettings) -> bool| {
@@ -807,46 +821,41 @@ fn island_page(layout: Axis, cx: &App) -> SettingPage {
         )
     };
     let closed = SettingGroup::new()
-        .title("On the closed island")
+        .title(t!("settings.island.closed"))
         .item(
             SettingItem::new(
-                "Copied",
+                setting_label("island.notify_copy"),
                 closed_switch("notify_copy", |settings| settings.notify_copy),
             )
-            .description(
-                "Shows \"Copied\" and the kind (Text, Image, files) when another app copies,                  never the content.",
-            ),
+            .description(t!("settings.island.notify_copy_description")),
         )
         .item(
             SettingItem::new(
-                "Volume",
+                setting_label("island.notify_volume"),
                 closed_switch("notify_volume", |settings| settings.notify_volume),
             )
-            .description(
-                "Shows the system volume when it or the mute changes. The macOS volume display \
-                 still shows.",
-            ),
+            .description(t!("settings.island.notify_volume_description")),
         )
         .item(
             SettingItem::new(
-                "Activities",
+                setting_label("island.show_activities"),
                 closed_switch("show_activities", |settings| settings.show_activities),
             )
-            .description("Small icons that stay while something runs, like keep awake."),
+            .description(t!("settings.island.show_activities_description")),
         );
     SettingPage::new(SettingsPage::Island.label())
         .group(quick_group(
             crate::quick::Place::Island,
-            "Quick strip in the island",
+            setting_label("island.quick"),
         ))
         .group(shown)
         .group(closed)
         .group(behaviour)
         .group(
-            hover_group.item(SettingItem::new("Hotkey", hotkey_field).description(
-                "Opens the island from any app. Set it as `[island] hotkey` in the config \
-                 file (for example \"ctrl+opt+cmd+i\"), then restart Toolcrab.",
-            )),
+            hover_group.item(
+                SettingItem::new(setting_label("island.hotkey"), hotkey_field)
+                    .description(t!("settings.island.hotkey_description")),
+            ),
         )
 }
 
@@ -880,16 +889,17 @@ fn timer_page(layout: Axis) -> SettingPage {
     SettingPage::new(SettingsPage::Timer.label()).group(
         SettingGroup::new()
             .item(
-                SettingItem::new("Sound at the end", sound_field)
-                    .description("Plays the system sound “Glass” once, at the system volume."),
+                SettingItem::new(setting_label("timer.sound"), sound_field)
+                    .description(t!("settings.timer.sound_description")),
             )
             .item(
-                SettingItem::new("Quick button starts", default_field)
-                    .description("Minutes; the quick-strip button starts this when no timer runs."),
+                SettingItem::new(setting_label("timer.default_minutes"), default_field)
+                    .description(t!("settings.timer.default_minutes_description")),
             )
-            .item(SettingItem::new("Presets", presets_field).description(
-                "Minutes for the preset buttons, such as 5, 10, 15, 25, 45 (1–1440, at most 8).",
-            )),
+            .item(
+                SettingItem::new(setting_label("timer.presets"), presets_field)
+                    .description(t!("settings.timer.presets_description")),
+            ),
     )
 }
 
@@ -898,24 +908,20 @@ fn timer_page(layout: Axis) -> SettingPage {
 fn processes_page() -> SettingPage {
     let open_field = SettingField::render(|options, _, _| {
         capped(Button::new("open-agents-page"), options.layout())
-            .label("Open Agents settings")
+            .label(t!("settings.processes.open_agents"))
             .small()
             .on_click(|_, _, cx| {
                 // The click comes from the window that is about to change page.
                 cx.defer(|cx| crate::main_window::show_settings(SettingsPage::Agents, cx));
             })
     });
-    SettingPage::new(SettingsPage::Processes.label()).group(SettingGroup::new().item(
-        SettingItem::new("Agents and processes", open_field).description(
-            "Whether MCP agents may stop processes is set on the Agents page. The CLI may \
-             always stop.",
+    SettingPage::new(SettingsPage::Processes.label()).group(
+        SettingGroup::new().item(
+            SettingItem::new(t!("settings.processes.agents"), open_field)
+                .description(t!("settings.processes.agents_description")),
         ),
-    ))
+    )
 }
-
-const AGENTS_INTRO: &str = "AI agents (Claude Code, Claude Desktop, other MCP clients) can read \
-    and control Toolcrab through its MCP server. Everything an agent changes shows on the island \
-    and in `toolcrab agents log`.";
 
 /// Rows of the agent log the Agents page shows.
 const RECENT_ROWS: usize = 5;
@@ -927,10 +933,7 @@ fn agents_page(cx: &App) -> SettingPage {
     let command = SharedString::from(claude_code_command(cli));
     let config = SharedString::from(desktop_config(cli));
     let switches = agent_switches().into_iter().map(|spec| {
-        let description = match spec.restart {
-            Some(when) => format!("{} Takes effect {when}.", spec.description),
-            None => spec.description.to_string(),
-        };
+        let description = switch_description(&spec);
         let (read, write) = (spec.clone(), spec.clone());
         let field = SettingField::switch(
             move |cx| agent_switch_on(&read, settings::get(cx)),
@@ -942,41 +945,38 @@ fn agents_page(cx: &App) -> SettingPage {
                 })
             },
         );
-        SettingItem::new(spec.label, field).description(description)
+        SettingItem::new(setting_label(&spec.name()), field).description(description)
     });
-    let recent = crate::agent_log::recent_lines(RECENT_ROWS, cx);
+    let recent = crate::agent_log::recent_labels(RECENT_ROWS, cx);
     let muted = cx.theme().muted_foreground;
     SettingPage::new(SettingsPage::Agents.label())
-        .description(AGENTS_INTRO)
+        .description(t!("settings.agents.intro"))
         .group(
             SettingGroup::new()
-                .title("Connect Claude Code")
-                .description("Run this once in a terminal.")
+                .title(t!("settings.agents.claude_code"))
+                .description(t!("settings.agents.claude_code_description"))
                 .item(SettingItem::render(move |_, _, cx| {
                     copy_block("copy-claude-code", command.clone(), cx)
                 })),
         )
         .group(
             SettingGroup::new()
-                .title("Connect Claude Desktop and other clients")
-                .description(
-                    "Add this to claude_desktop_config.json (or the client's MCP config), then \
-                     restart the client.",
-                )
+                .title(t!("settings.agents.desktop"))
+                .description(t!("settings.agents.desktop_description"))
                 .item(SettingItem::render(move |_, _, cx| {
                     copy_block("copy-desktop-config", config.clone(), cx)
                 })),
         )
         .group(
             SettingGroup::new()
-                .title("What agents may do")
-                .description("Agents can never change these switches; the CLI may do everything.")
+                .title(t!("settings.agents.switches"))
+                .description(t!("settings.agents.switches_description"))
                 .items(switches),
         )
         .group(
             SettingGroup::new()
-                .title("Recent agent changes")
-                .description("All of them: `toolcrab agents log`.")
+                .title(t!("settings.agents.recent"))
+                .description(t!("settings.agents.recent_description"))
                 .item(SettingItem::render(move |_, _, cx| {
                     let mono = cx.theme().mono_font_family.clone();
                     v_flex()
@@ -986,7 +986,8 @@ fn agents_page(cx: &App) -> SettingPage {
                         .text_xs()
                         .font_family(mono)
                         .when(recent.is_empty(), |this| {
-                            this.text_color(muted).child(crate::agent_log::EMPTY_TEXT)
+                            this.text_color(muted)
+                                .child(crate::agent_log::empty_label())
                         })
                         .children(recent.iter().map(|line| div().child(line.clone())))
                 })),
@@ -1015,10 +1016,26 @@ fn copy_block(id: &'static str, text: SharedString, cx: &App) -> impl IntoElemen
                 .child(text.clone()),
         )
         .child(
-            div()
-                .flex_none()
-                .child(Clipboard::new(id).value(text).tooltip("Copy")),
+            div().flex_none().child(
+                Clipboard::new(id)
+                    .value(text)
+                    .tooltip(t!("settings.agents.copy")),
+            ),
         )
+}
+
+/// The registry description of agent switch `spec`, with when a change takes effect when it
+/// does not at once, in the user's language.
+fn switch_description(spec: &SettingSpec) -> String {
+    let name = spec.name();
+    match spec.restart {
+        Some(_) => t!(
+            "settings.agents.switch_description",
+            description = setting_description(&name),
+            restart = setting_restart(&name),
+        ),
+        None => setting_description(&name),
+    }
 }
 
 /// The settings registry's switches on the Agents page, `[agents]` first.
@@ -1113,16 +1130,13 @@ fn homebrew_page(layout: Axis) -> SettingPage {
     );
     SettingPage::new(SettingsPage::Homebrew.label()).group(
         SettingGroup::new()
-            .item(SettingItem::new("Check for updates", check_field).description(
-                "Runs `brew outdated` in the background (read only, no `brew update`). The list \
-                 is also read when you open it and with Refresh.",
-            ))
             .item(
-                SettingItem::new("Show updates in the attention indicator", attention_field)
-                    .description(
-                        "The warning icon at the top of the menu-bar panel counts them. A failed \
-                         check shows there either way.",
-                    ),
+                SettingItem::new(setting_label("homebrew.check_every_hours"), check_field)
+                    .description(t!("settings.homebrew.check_description")),
+            )
+            .item(
+                SettingItem::new(setting_label("homebrew.attention"), attention_field)
+                    .description(t!("settings.homebrew.attention_description")),
             ),
     )
 }
@@ -1130,9 +1144,9 @@ fn homebrew_page(layout: Axis) -> SettingPage {
 /// "Off", "Every hour", "Every 6 hours".
 fn check_label(hours: u32) -> SharedString {
     match hours {
-        0 => "Off".into(),
-        1 => "Every hour".into(),
-        hours => format!("Every {hours} hours").into(),
+        0 => t!("settings.homebrew.check_off").into(),
+        1 => t!("settings.homebrew.check_hourly").into(),
+        hours => toolcrab_ui::tn!("settings.homebrew.check_every", u64::from(hours)).into(),
     }
 }
 
@@ -1142,12 +1156,12 @@ fn monitor_page() -> SettingPage {
         |cx| crate::monitor::monitor_settings(cx).models,
         crate::monitor::set_models,
     );
-    SettingPage::new(SettingsPage::Monitor.label()).group(SettingGroup::new().item(
-        SettingItem::new("Show loaded local models (Ollama, LM Studio)", models_field).description(
-            "Asks the runners on this Mac (127.0.0.1) which models are loaded, only while \
-                     the monitor is on screen. Nothing is loaded or unloaded.",
+    SettingPage::new(SettingsPage::Monitor.label()).group(
+        SettingGroup::new().item(
+            SettingItem::new(setting_label("monitor.models"), models_field)
+                .description(t!("settings.monitor.models_description")),
         ),
-    ))
+    )
 }
 
 /// The `[color]` settings: which formats the section lists, how they are written, what a pick
@@ -1155,22 +1169,21 @@ fn monitor_page() -> SettingPage {
 fn color_page(layout: Axis) -> SettingPage {
     use toolcrab_color::service::format::Format;
     use toolcrab_color::service::settings::HISTORY_LIMIT_CHOICES;
-    let formats =
-        SettingGroup::new()
-            .title("Formats in the list")
-            .items(Format::ALL.into_iter().map(|format| {
-                let field = SettingField::checkbox(
-                    move |cx| crate::color::shows_format(format, cx),
-                    move |on, cx| crate::color::set_format(format, on, cx),
-                );
-                SettingItem::new(format.label(), field)
-            }));
+    let formats = SettingGroup::new()
+        .title(setting_label("color.formats"))
+        .items(Format::ALL.into_iter().map(|format| {
+            let field = SettingField::checkbox(
+                move |cx| crate::color::shows_format(format, cx),
+                move |on, cx| crate::color::set_format(format, on, cx),
+            );
+            SettingItem::new(toolcrab_color::ui::logic::format_label(format), field)
+        }));
     let copy_options = Format::ALL
         .into_iter()
         .map(|format| {
             (
                 SharedString::from(format.name()),
-                SharedString::from(format.label()),
+                SharedString::from(toolcrab_color::ui::logic::format_label(format)),
             )
         })
         .collect();
@@ -1220,31 +1233,64 @@ fn color_page(layout: Axis) -> SettingPage {
         .group(
             SettingGroup::new()
                 .item(
-                    SettingItem::new("Copy after a pick", copy_field)
-                        .description("The format a picked colour is copied in."),
+                    SettingItem::new(setting_label("color.copy_format"), copy_field)
+                        .description(t!("settings.color.copy_format_description")),
                 )
                 .item(
-                    SettingItem::new("Upper-case HEX", upper_field)
-                        .description("#1E90FF instead of #1e90ff."),
+                    SettingItem::new(setting_label("color.uppercase_hex"), upper_field)
+                        .description(t!("settings.color.uppercase_hex_description")),
                 )
-                .item(SettingItem::new("Comma syntax", commas_field).description(
-                    "rgb(30, 144, 255) instead of rgb(30 144 255); also RGBA and HSL.",
-                ))
                 .item(
-                    SettingItem::new("History keeps", limit_field)
-                        .description("Older colours are dropped; a lower limit applies at once."),
+                    SettingItem::new(setting_label("color.legacy_commas"), commas_field)
+                        .description(t!("settings.color.legacy_commas_description")),
+                )
+                .item(
+                    SettingItem::new(setting_label("color.history_limit"), limit_field)
+                        .description(t!("settings.color.history_limit_description")),
                 ),
         )
 }
 
 /// "0.3 s", "1 s", "2 s" for a delay in milliseconds.
 fn delay_label(ms: i64) -> SharedString {
-    format!("{} s", ms as f64 / 1000.0).into()
+    t!("settings.island.delay", seconds = ms as f64 / 1000.0).into()
 }
 
 /// The reset button's label with the number of saved entries.
 fn reset_label(saved: usize) -> String {
-    format!("Reset all volumes ({saved} saved)")
+    toolcrab_ui::tn!("settings.audio.reset_volumes", saved as u64)
+}
+
+/// The tooltip of the button that removes the rule of the app named `name`.
+fn remove_rule_tooltip(name: &str) -> String {
+    t!("settings.clipboard.remove_rule", app = name)
+}
+
+/// A line of the "Never controlled" row: the bundle id prefix and why it is left alone.
+fn never_line(bundle_id: &str, denial: Denial) -> String {
+    let reason = match denial {
+        Denial::NoBundle => t!("audio.reason.no_bundle"),
+        Denial::Toolcrab => t!("audio.reason.toolcrab"),
+        Denial::CallApp => t!("audio.reason.call_app"),
+        Denial::ProAudio => t!("audio.reason.pro_audio"),
+    };
+    t!(
+        "settings.audio.never_line",
+        bundle_id = bundle_id,
+        reason = reason
+    )
+}
+
+/// The label of `[island] hover_modifier` word `word` (one of `HOVER_MODIFIER_CHOICES`).
+fn hover_modifier_label(word: &str) -> String {
+    match word {
+        "option" => t!("settings.island.hover_modifier.option"),
+        "control" => t!("settings.island.hover_modifier.control"),
+        "command" => t!("settings.island.hover_modifier.command"),
+        "shift" => t!("settings.island.hover_modifier.shift"),
+        "fn" => t!("settings.island.hover_modifier.fn"),
+        _ => t!("settings.island.hover_modifier.none"),
+    }
 }
 
 /// Dropdown value of a theme mode; matches the word in the config file.
@@ -1258,9 +1304,9 @@ fn theme_value(mode: ThemeMode) -> SharedString {
 
 fn theme_label(mode: ThemeMode) -> SharedString {
     match mode {
-        ThemeMode::System => "System".into(),
-        ThemeMode::Light => "Light".into(),
-        ThemeMode::Dark => "Dark".into(),
+        ThemeMode::System => t!("settings.general.theme.system").into(),
+        ThemeMode::Light => t!("settings.general.theme.light").into(),
+        ThemeMode::Dark => t!("settings.general.theme.dark").into(),
     }
 }
 
@@ -1325,7 +1371,119 @@ mod tests {
     fn reset_label_counts_the_saved_entries() {
         assert_eq!(reset_label(0), "Reset all volumes (0 saved)");
         assert_eq!(reset_label(1), "Reset all volumes (1 saved)");
+        assert_eq!(reset_label(2), "Reset all volumes (2 saved)");
+        assert_eq!(reset_label(5), "Reset all volumes (5 saved)");
         assert_eq!(reset_label(12), "Reset all volumes (12 saved)");
+        assert_eq!(reset_label(21), "Reset all volumes (21 saved)");
+    }
+
+    #[test]
+    fn the_remove_tooltip_names_the_app_whatever_its_name() {
+        assert_eq!(
+            remove_rule_tooltip("1Password"),
+            "Save copies from 1Password again"
+        );
+        assert_eq!(remove_rule_tooltip(""), "Save copies from  again");
+        let long = "A".repeat(300);
+        assert_eq!(
+            remove_rule_tooltip(&long),
+            format!("Save copies from {long} again")
+        );
+        assert_eq!(
+            remove_rule_tooltip("%{app}"),
+            "Save copies from %{app} again",
+            "a name that looks like a placeholder stays as it is"
+        );
+    }
+
+    #[test]
+    fn every_never_controlled_app_reads_with_its_reason() {
+        assert!(!NEVER_CONTROLLED.is_empty());
+        for (bundle_id, denial) in NEVER_CONTROLLED {
+            let line = never_line(bundle_id, *denial);
+            let (id, reason) = line.split_once(": ").unwrap();
+            assert_eq!(id, *bundle_id);
+            assert!(
+                reason.ends_with('.') && !reason.contains("audio.reason."),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            never_line("us.zoom.xos", Denial::CallApp),
+            "us.zoom.xos: It is a call app; changing its audio can break calls."
+        );
+        assert_eq!(never_line("", Denial::Toolcrab), ": It is Toolcrab itself.");
+    }
+
+    #[test]
+    fn every_hover_key_reads_as_the_island_names_it() {
+        for (word, label) in toolcrab_island::HOVER_MODIFIER_CHOICES {
+            assert_eq!(hover_modifier_label(word), label, "{word}");
+        }
+        for unknown in ["", "hyper", "Option"] {
+            assert_eq!(hover_modifier_label(unknown), "None", "{unknown:?}");
+        }
+    }
+
+    #[test]
+    fn every_theme_mode_has_its_english_label() {
+        let labels = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark].map(theme_label);
+        assert_eq!(labels, ["System", "Light", "Dark"]);
+    }
+
+    #[test]
+    fn an_agent_switch_reads_its_registry_label_description_and_restart() {
+        for spec in agent_switches() {
+            let name = spec.name();
+            assert_eq!(setting_label(&name), spec.label, "{name}");
+            let want = match spec.restart {
+                Some(when) => format!("{} Takes effect {when}.", spec.description),
+                None => spec.description.to_string(),
+            };
+            assert_eq!(switch_description(&spec), want, "{name}");
+        }
+        let restarts = agent_switches()
+            .iter()
+            .filter(|spec| spec.restart.is_some())
+            .count();
+        assert_eq!(restarts, 1, "both forms are covered");
+    }
+
+    #[test]
+    fn every_setting_in_the_window_has_its_label_and_every_spec_text_reads_like_the_registry() {
+        let registry = crate::settings_commands::tests::registry();
+        let english = |name: &str, what: &str| {
+            let key = format!("settings.specs.{name}.{what}");
+            let text = toolcrab_ui::i18n::text_in("en", &key, &[]);
+            (text != key).then_some(text)
+        };
+        for spec in &registry {
+            let shown = matches!(spec.place, Place::Settings { .. }) && spec.section != "features";
+            let name = spec.name();
+            match english(&name, "label") {
+                Some(label) => assert_eq!(label, spec.label, "{name}"),
+                None => assert!(!shown, "{name} is shown but has no label key"),
+            }
+            if let Some(description) = english(&name, "description") {
+                assert_eq!(description, spec.description, "{name}");
+            }
+            if let Some(restart) = english(&name, "restart") {
+                let when = spec
+                    .restart
+                    .unwrap_or_else(|| panic!("{name} applies at once"));
+                assert_eq!(restart, format!("Takes effect {when}."), "{name}");
+            }
+        }
+        let names: std::collections::BTreeSet<String> =
+            registry.iter().map(SettingSpec::name).collect();
+        for key in toolcrab_ui::i18n::messages("en").keys() {
+            let Some(rest) = key.strip_prefix("settings.specs.") else {
+                continue;
+            };
+            let (name, what) = rest.rsplit_once('.').unwrap();
+            assert!(names.contains(name), "{key}: no such setting");
+            assert!(["label", "description", "restart"].contains(&what), "{key}");
+        }
     }
 
     #[test]
@@ -1618,8 +1776,14 @@ mod tests {
     fn check_intervals_read_as_words() {
         assert_eq!(check_label(0), "Off");
         assert_eq!(check_label(1), "Every hour");
+        assert_eq!(check_label(2), "Every 2 hours");
+        assert_eq!(check_label(5), "Every 5 hours");
         assert_eq!(check_label(6), "Every 6 hours");
+        assert_eq!(check_label(21), "Every 21 hours");
         assert_eq!(check_label(24), "Every 24 hours");
+        for hours in toolcrab_homebrew::CHECK_CHOICES {
+            assert!(!check_label(hours).contains('%'), "{hours}");
+        }
     }
 
     #[test]

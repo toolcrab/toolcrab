@@ -66,6 +66,7 @@ pub fn init(settings: &Settings) {
 /// Applies the saved choice: sets the locale and redraws every window.
 pub fn apply(cx: &mut App) {
     i18n::set_locale(locale_of(settings::get(cx)));
+    crate::retitle_menus(cx);
     cx.refresh_windows();
 }
 

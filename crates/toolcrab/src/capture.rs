@@ -54,12 +54,12 @@ impl CaptureMode {
         }
     }
 
-    /// The label in Settings.
-    pub fn label(self) -> &'static str {
+    /// The label in Settings, in the user's language.
+    pub fn label(self) -> String {
         match self {
-            Self::Clipboard => "While clipboard history shows",
-            Self::Always => "Always",
-            Self::Never => "Never",
+            Self::Clipboard => toolcrab_ui::t!("capture.mode.clipboard"),
+            Self::Always => toolcrab_ui::t!("capture.mode.always"),
+            Self::Never => toolcrab_ui::t!("capture.mode.never"),
         }
     }
 
@@ -153,6 +153,12 @@ mod tests {
         for word in ["", "Always", " never", "none", "clipboard "] {
             assert_eq!(CaptureMode::parse(word), None, "{word:?}");
         }
+    }
+
+    #[test]
+    fn every_mode_has_its_own_english_label() {
+        let labels = CaptureMode::ALL.map(CaptureMode::label);
+        assert_eq!(labels, ["While clipboard history shows", "Always", "Never"]);
     }
 
     #[test]

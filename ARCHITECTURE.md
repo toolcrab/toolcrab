@@ -54,15 +54,13 @@ flowchart TD
     clipboard & audio & awake & color & monitor & processes & homebrew & timer & island --> core
     clipboard & audio & awake & color & monitor & processes & homebrew & timer & island --> ui
     clipboard & audio & color & monitor & processes & homebrew & timer & island --> platform
-    processes --> monitor
     clipboard --> secret
 ```
 
 `toolcrab_core`, `toolcrab_platform`, `toolcrab_ui` and `toolcrab_secret` depend on no other
 Toolcrab crate.
 `toolcrab_awake` does not use `toolcrab_platform`: it runs `/usr/bin/caffeinate` as a child
-process. `toolcrab_processes` still declares `toolcrab_monitor` but no longer uses it (byte
-sizes are `toolcrab_ui::i18n::bytes` now); Cargo warns about it.
+process.
 `toolcrab_homebrew` uses `toolcrab_platform` only to open a URL or Terminal and to send
 SIGTERM to the `brew` child it started.
 
@@ -506,7 +504,12 @@ section's defaults with a one-line message on stderr.
   backend from any crate. A key kept as data is written `key!("…")` and looked up when drawn:
   `Section::title_key`, `QuickItem::title_key`, monitor card titles. `Feature::name` and
   `description` stay English (the commands print them); the Modules page looks up
-  `features.<id>.name` / `.description`, and `SettingsPage::label` the page names. `rust-i18n` also holds the current locale, which gpui-component's
+  `features.<id>.name` / `.description`, and `SettingsPage::label` the page names. Setting
+  specs stay English too (`settings.list`); the Settings window takes a setting's row title
+  from `settings.specs.<name>.label` (`settings_window::setting_label`, also `_description`
+  and `_restart` where it shows those), and a test keeps each such English text equal to the
+  registry's. `Widget::title` (the `widgets.list` JSON) and the agent log's command lines stay
+  English beside UI functions (`Widget::label`, `agent_log::recent_labels`). `rust-i18n` also holds the current locale, which gpui-component's
   own texts follow, so one `set_locale` switches both.
 - **Files.** `en.yml` is the source and the fallback. Keys are `area.screen.name`, texts are
   whole sentences with named placeholders (`%{label}`). A plural key has one form per CLDR
@@ -521,8 +524,11 @@ section's defaults with a one-line message on stderr.
   (`toolcrab_platform::preferred_languages`, in order) to a locale: the first OS language
   Toolcrab has, Spanish of Spain and plain `es` as `es-ES`, other Spanish as `es-419`,
   `fr-CA` alone, other French as `fr-FR`, every Portuguese as `pt-BR`; else English. A change
-  sets the locale and redraws every window; views look texts up when drawn (an input sets its
-  placeholder again when it differs).
+  sets the locale, sets the menu bar again (`cx.set_menus`), gives the tray menu new titles
+  (`Tray::retitle`, same items) and redraws every window; views look texts up when drawn (an
+  input sets its placeholder again when it differs). There is no custom Dock menu; the
+  items macOS adds itself (the Dock's, Services, dictation, full screen) follow the system's
+  language, not this setting.
 - **Formats.** Each kind shown in the UI has one function in `toolcrab_ui::i18n`: `bytes`,
   `percent` / `percent_fine`, `ratio`, `clock`, `minutes`, `ago` (relative), `age`
   (compact), `count`, `pixels`; each fills a `format.*` key, so units and number formatting
@@ -530,7 +536,8 @@ section's defaults with a one-line message on stderr.
 - **Not translated:** commands and their descriptions, setting specs, JSON keys and answers,
   CLI tables, config keys, logs, and errors returned to the CLI or MCP. Where the UI shows the
   same fact, the code keeps a structured value and the UI maps it to its own key: the timer's
-  `DurationError`, Homebrew's `Refusal` and `CheckError`, the audio `Denial` and tap errors,
+  `DurationError`, the colour picker's `ParseError`, Homebrew's `Refusal` and `CheckError`,
+  the audio `Denial` and tap errors,
   the processes stop `Reason` (each `Display` is the unchanged command text); a text shared
   with a command has an English function for it and a UI one (`remaining_text` /
   `remaining_label`).
@@ -542,9 +549,9 @@ section's defaults with a one-line message on stderr.
   id, are checked against `Feature::name` / `description` by a test in the app). Tests never
   change the global locale: they assert through English or pass a locale to `text_in` /
   `plural_in`.
-- **Converted so far:** every feature crate and `toolcrab_ui`, the notices, the titles, the
-  page names and the Modules page; the rest of the app crate (menus, Home, settings rows,
-  popover, widgets) is next.
+- **Converted:** every crate's UI, the notices (also the agent notice), the menus and the
+  window titles. Still English: the details of an error a feature returns when it fails to
+  start (shown under a translated title).
 
 ## 12. Conventions
 

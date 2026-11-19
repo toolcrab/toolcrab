@@ -142,6 +142,24 @@ impl Tray for MacTray {
         }
         Some(to_top_left(frame, primary_height(mtm)))
     }
+
+    fn retitle(&self, menu: &[TrayMenuItem]) -> Result<()> {
+        let ivars = self._target.ivars();
+        if !crate::same_menu_layout(&ivars.items, menu) {
+            bail!("the tray menu can only get new titles, not new items");
+        }
+        let Some(ns_menu) = &ivars.menu else {
+            return Ok(());
+        };
+        for (position, item) in menu.iter().enumerate() {
+            if let TrayMenuItem::Action { title, .. } = item
+                && let Some(menu_item) = ns_menu.itemAtIndex(position as isize)
+            {
+                menu_item.setTitle(&NSString::from_str(title));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Drop for MacTray {

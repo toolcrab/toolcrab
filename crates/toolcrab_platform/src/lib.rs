@@ -65,6 +65,17 @@ pub fn menu_choice(items: &[TrayMenuItem], position: isize) -> Option<&str> {
     }
 }
 
+/// Whether `new` has the layout of `old`: the same ids and separators in the same places, so
+/// only titles differ.
+pub fn same_menu_layout(old: &[TrayMenuItem], new: &[TrayMenuItem]) -> bool {
+    old.len() == new.len()
+        && old.iter().zip(new).all(|pair| match pair {
+            (TrayMenuItem::Separator, TrayMenuItem::Separator) => true,
+            (TrayMenuItem::Action { id: a, .. }, TrayMenuItem::Action { id: b, .. }) => a == b,
+            _ => false,
+        })
+}
+
 /// A click on the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrayClick {
@@ -78,6 +89,10 @@ pub trait Tray {
     /// The icon's frame now, for placing a popover under it without a click. `None` when the
     /// icon is not laid out (for example hidden by a full menu bar).
     fn anchor(&self) -> Option<ScreenRect>;
+
+    /// Gives the right-click menu's items the titles of `menu` (after a language change).
+    /// `menu` must have the layout the tray was created with (`same_menu_layout`). Main thread.
+    fn retitle(&self, menu: &[TrayMenuItem]) -> Result<()>;
 }
 
 /// Adds the app's icon to the menu bar. A right click shows `menu` (when it is not empty);
@@ -907,5 +922,35 @@ mod tests {
         assert_eq!(menu_choice(&menu(), -1), None, "negative tag");
         assert_eq!(menu_choice(&menu(), isize::MAX), None);
         assert_eq!(menu_choice(&[], 0), None, "empty menu");
+    }
+
+    #[test]
+    fn only_new_titles_keep_the_menu_layout() {
+        let retitled: Vec<TrayMenuItem> = menu()
+            .into_iter()
+            .map(|item| match item {
+                TrayMenuItem::Action { id, .. } => TrayMenuItem::Action {
+                    id,
+                    title: "Einstellungen".into(),
+                },
+                separator => separator,
+            })
+            .collect();
+        assert!(same_menu_layout(&menu(), &retitled));
+        assert!(same_menu_layout(&menu(), &menu()));
+        assert!(same_menu_layout(&[], &[]), "both empty");
+        assert!(!same_menu_layout(&menu(), &menu()[..2]), "an item fewer");
+        let mut swapped = menu();
+        swapped.swap(0, 2);
+        assert!(!same_menu_layout(&menu(), &swapped), "ids moved");
+        let mut separator_for_action = menu();
+        separator_for_action[0] = TrayMenuItem::Separator;
+        assert!(!same_menu_layout(&menu(), &separator_for_action));
+        let mut action_for_separator = menu();
+        action_for_separator[1] = TrayMenuItem::Action {
+            id: "x".into(),
+            title: "X".into(),
+        };
+        assert!(!same_menu_layout(&menu(), &action_for_separator));
     }
 }

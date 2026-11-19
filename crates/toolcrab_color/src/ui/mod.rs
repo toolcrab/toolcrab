@@ -18,7 +18,7 @@ use toolcrab_ui::{CloseSection, Lucide, QuickItem, QuickShape, Section, icon_but
 
 use crate::ColorHandle;
 use crate::service::color::Rgb;
-use crate::service::format::{Format, Style, parse, print};
+use crate::service::format::{Format, ParseError, Style, parse, print};
 use logic::*;
 
 /// Runs a command in the app; true when it succeeded. The app reports errors itself.
@@ -116,10 +116,10 @@ pub struct ColorSection {
     /// changes.
     placeholders: (String, String),
     /// Why the typed colour was not taken.
-    hint: Option<String>,
+    hint: Option<ParseError>,
     /// The colour the current one is compared with (`None`: white and black).
     compare_with: Option<Rgb>,
-    compare_hint: Option<String>,
+    compare_hint: Option<ParseError>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -296,12 +296,12 @@ impl Render for ColorSection {
         let input =
             v_flex()
                 .child(Input::new(&self.input).small())
-                .children(self.hint.clone().map(|hint| {
+                .children(self.hint.as_ref().map(|hint| {
                     div()
                         .h(px(HINT_HEIGHT))
                         .text_size(px(tokens::TEXT_SMALL))
                         .text_color(danger)
-                        .child(hint)
+                        .child(hint_text(hint))
                 }));
 
         let rows = current.map(|color| {
@@ -358,12 +358,12 @@ impl Render for ColorSection {
         let contrast = v_flex()
             .gap_1()
             .child(Input::new(&self.compare).small())
-            .children(self.compare_hint.clone().map(|hint| {
+            .children(self.compare_hint.as_ref().map(|hint| {
                 div()
                     .h(px(CONTRAST_LINE_HEIGHT))
                     .text_size(px(tokens::TEXT_SMALL))
                     .text_color(danger)
-                    .child(hint)
+                    .child(hint_text(hint))
             }))
             .children(current.map(|color| {
                 v_flex().children(compared_with(self.compare_with).into_iter().map(

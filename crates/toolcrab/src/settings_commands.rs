@@ -491,7 +491,7 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use toolcrab_core::setting::{Place, Protection};
@@ -510,7 +510,7 @@ mod tests {
             .collect()
     }
 
-    fn registry() -> Vec<SettingSpec> {
+    pub(crate) fn registry() -> Vec<SettingSpec> {
         all(&feature_infos(), false)
     }
 

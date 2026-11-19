@@ -74,7 +74,123 @@ features:
     name: Timer
     description: Countdown timers on the island, with a notice and a sound at the end.
 
+menus:
+  app:
+    settings: Settings…
+    hide: Hide Toolcrab
+    hide_others: Hide Others
+    show_all: Show All
+    quit: Quit Toolcrab
+  edit:
+    title: Edit
+    undo: Undo
+    redo: Redo
+    cut: Cut
+    copy: Copy
+    paste: Paste
+    select_all: Select All
+  window:
+    title: Window
+    minimize: Minimize
+    close: Close
+
+
 settings:
+  # One entry per registry setting shown in the Settings window, looked up by its name; the
+  # English must equal the registry's text, which settings.list prints.
+  specs:
+    theme:
+      label: "Theme"
+      description: "Light, dark, or follow the macOS appearance."
+    general:
+      hide_from_capture:
+        label: "Hide from screen capture"
+      language:
+        label: "Language"
+    popover:
+      quick:
+        label: "Quick strip in the menu-bar panel"
+    island:
+      open_on_hover:
+        label: "Open on hover"
+      open_delay_ms:
+        label: "Open delay"
+      hover_modifier:
+        label: "Hover needs key"
+      hotkey:
+        label: "Hotkey"
+      close_on_leave:
+        label: "Close when the pointer leaves the island"
+      close_delay_ms:
+        label: "After"
+      sections:
+        label: "Show in the island"
+      notify_copy:
+        label: "Copied"
+      notify_volume:
+        label: "Volume"
+      show_activities:
+        label: "Activities"
+      quick:
+        label: "Quick strip in the island"
+    clipboard:
+      hotkey:
+        label: "Global hotkey"
+      paste_on_select:
+        label: "Paste into the active app after choosing an entry"
+      passwords:
+        label: "When a password is copied"
+      password_signal:
+        label: "Show a signal when a password is detected"
+      privacy:
+        label: "Privacy mode"
+      apps:
+        label: "App rules"
+    audio:
+      sort:
+        label: "Playing apps first"
+      order:
+        label: "Row order"
+      volumes:
+        label: "Saved volumes"
+    color:
+      formats:
+        label: "Formats in the list"
+      copy_format:
+        label: "Copy after a pick"
+      uppercase_hex:
+        label: "Upper-case HEX"
+      legacy_commas:
+        label: "Comma syntax"
+      history_limit:
+        label: "History keeps"
+    monitor:
+      models:
+        label: "Show loaded local models (Ollama, LM Studio)"
+    timer:
+      sound:
+        label: "Sound at the end"
+      default_minutes:
+        label: "Quick button starts"
+      presets:
+        label: "Presets"
+    processes:
+      agent_stop:
+        label: "Let agents stop processes (MCP)"
+        description: "Let MCP agents stop processes (processes.stop); the CLI may always stop."
+        restart: "Takes effect at once for calls; an agent lists the tool after its MCP server starts again."
+    homebrew:
+      check_every_hours:
+        label: "Check for updates"
+      attention:
+        label: "Show updates in the attention indicator"
+    agents:
+      privacy_write:
+        label: "Agents may change privacy settings"
+        description: "Let MCP agents change privacy settings (passwords, privacy mode, capture, app rules)."
+      reveal_passwords:
+        label: "Agents may read passwords"
+        description: "Let MCP agents read likely passwords in the clipboard history in full."
   pages:
     general: General
     modules: Modules
@@ -88,23 +204,246 @@ settings:
     processes: Processes
     homebrew: Homebrew
   general:
+    theme:
+      system: System
+      light: Light
+      dark: Dark
     language:
-      title: Language
       description: The language of Toolcrab's windows. System takes the first language in the macOS list that Toolcrab has.
       system: System
+  clipboard:
+    passwords_group: Passwords
+    password_signal_description: A short notice on the closed island, never the text. While saved passwords are left, the attention indicator shows them too.
+    capture_description: Hidden windows are missing from screenshots, recordings and screen sharing.
+    privacy_description: History entries are hidden until you point at one.
+    apps_description: "Never save: nothing you copy in the app is kept. Delete passwords: what looks like a password is not kept, even when the setting above saves passwords. Remove a row to save everything again."
+    remove_rule: Save copies from %{app} again
+    add_app: Add app…
+    paste_description: Without the permission below, choosing an entry only copies it.
+    permission: Permission
+    accessibility_allowed: "Accessibility: allowed"
+    accessibility_why: Pasting needs Accessibility, so Toolcrab may press ⌘V for you in the active app.
+    allow_accessibility: Allow in System Settings…
+    allow_accessibility_tooltip: Shows the system's Accessibility prompt for Toolcrab
+    hotkey_none: None
+    hotkey_invalid: Invalid [clipboard] section
+    hotkey_description: Opens the clipboard from any app. Change it as `[clipboard] hotkey` in the config file, then restart Toolcrab.
+    config_file: Config file
+    config_file_description: Settings that have no control here yet live in this file.
+    config_unknown: Unknown (HOME is not set)
+    reveal_config: Reveal in Finder
+  audio:
+    sort_description: "Off: the mixer keeps its order while it is open. On: apps that play move to the top, then apps with a changed volume."
+    order_description: Drag an app by its icon or name (or press ⌥⇧↑ / ⌥⇧↓) to set your own order; apps you have not placed follow it in the automatic order.
+    reset_order: Reset to automatic order
+    volumes_description: Volumes you changed are remembered per app. Turn on Per-app audio in Modules to reset them.
+    reset_volumes:
+      one: Reset all volumes (%{count} saved)
+      other: Reset all volumes (%{count} saved)
+    reset_volumes_tooltip: Set every app back to 100 % and unmuted, and forget the saved volumes
+    never: Never controlled
+    never_description: Bundle ids starting with these are left alone, with the reason.
+    never_line: "%{bundle_id}: %{reason}"
+  island:
+    open_on_hover_description: "Off: the island opens only on a click or the hotkey. Turn the island itself on or off in Modules."
+    open_delay_description: How long the pointer rests on the island before it opens.
+    hover_modifier_description: Hover peeks and opens only while this key is held, so aiming at the menu bar does not open it. A click always opens.
+    hover_modifier:
+      none: None
+      option: Option ⌥
+      control: Control ⌃
+      command: Command ⌘
+      shift: Shift ⇧
+      fn: Fn
+    sections_description: The tray menu shows every section; the island only the ones turned on here, in the order you turned them on.
+    close_on_leave_description: Also when it was opened with a click or the hotkey. A click outside or Esc always closes it.
+    close_delay_description: How long the pointer may be away before the island closes.
+    closed: On the closed island
+    notify_copy_description: Shows "Copied" and the kind (Text, Image, files) when another app copies, never the content.
+    notify_volume_description: Shows the system volume when it or the mute changes. The macOS volume display still shows.
+    show_activities_description: Small icons that stay while something runs, like keep awake.
+    hotkey_none: None
+    hotkey_description: Opens the island from any app. Set it as `[island] hotkey` in the config file (for example "ctrl+opt+cmd+i"), then restart Toolcrab.
+    # A delay in seconds, written with up to two decimals ("0.3", "1").
+    delay: "%{seconds} s"
+  color:
+    copy_format_description: The format a picked colour is copied in.
+    uppercase_hex_description: "#1E90FF instead of #1e90ff."
+    legacy_commas_description: rgb(30, 144, 255) instead of rgb(30 144 255); also RGBA and HSL.
+    history_limit_description: Older colours are dropped; a lower limit applies at once.
+  monitor:
+    models_description: Asks the runners on this Mac (127.0.0.1) which models are loaded, only while the monitor is on screen. Nothing is loaded or unloaded.
+  timer:
+    sound_description: Plays the system sound “Glass” once, at the system volume.
+    default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.
+    presets_description: Minutes for the preset buttons, such as 5, 10, 15, 25, 45 (1–1440, at most 8).
+  processes:
+    agents: Agents and processes
+    agents_description: Whether MCP agents may stop processes is set on the Agents page. The CLI may always stop.
+    open_agents: Open Agents settings
+  homebrew:
+    check_description: Runs `brew outdated` in the background (read only, no `brew update`). The list is also read when you open it and with Refresh.
+    attention_description: The warning icon at the top of the menu-bar panel counts them. A failed check shows there either way.
+    check_off: "Off"
+    check_hourly: Every hour
+    # Above one hour; the count is the number of hours.
+    check_every:
+      one: Every %{count} hour
+      other: Every %{count} hours
+  agents:
+    intro: AI agents (Claude Code, Claude Desktop, other MCP clients) can read and control Toolcrab through its MCP server. Everything an agent changes shows on the island and in `toolcrab agents log`.
+    claude_code: Connect Claude Code
+    claude_code_description: Run this once in a terminal.
+    desktop: Connect Claude Desktop and other clients
+    desktop_description: Add this to claude_desktop_config.json (or the client's MCP config), then restart the client.
+    switches: What agents may do
+    switches_description: Agents can never change these switches; the CLI may do everything.
+    # A switch's registry description, then when its change takes effect.
+    switch_description: "%{description} %{restart}"
+    recent: Recent agent changes
+    recent_description: "All of them: `toolcrab agents log`."
+    copy: Copy
+
+# The agent log on the Agents page and its island notice; the agents.log command keeps its
+# own English text.
+agent_log:
+  empty: No agent changes since Toolcrab started.
+  # One row: how long ago, what came of the call, and the call (command notation).
+  row: "%{when} · %{outcome} · %{summary}"
+  outcome:
+    ok: ok
+    refused: refused
+    failed: failed
+  notice:
+    title: Agent
+    changed: changed
+    blocked: blocked
+    changes:
+      one: "%{count} change"
+      other: "%{count} changes"
+    blocked_many:
+      one: "%{count} blocked"
+      other: "%{count} blocked"
+    actions:
+      one: "%{count} action"
+      other: "%{count} actions"
+    # More than the count shows; the count is the cap (99).
+    changes_over:
+      one: "%{count}+ changes"
+      other: "%{count}+ changes"
+    blocked_over:
+      one: "%{count}+ blocked"
+      other: "%{count}+ blocked"
+    actions_over:
+      one: "%{count}+ actions"
+      other: "%{count}+ actions"
+
+# The choices of [general] hide_from_capture on the Clipboard page.
+capture:
+  mode:
+    clipboard: While clipboard history shows
+    always: Always
+    never: Never
+
+main_window:
+  settings_title: Toolcrab Settings
+  version: Version %{version}
+  sidebar:
+    tools: Tools
+    settings: Settings
+  tool:
+    settings_tooltip: "%{title} settings"
+  paused:
+    title: Paused
+    text: Live numbers stop while this window cannot be seen.
+  error:
+    ok: OK
+    feature_start: Could not start the feature
+
+home:
+  title: Home
+  version: Toolcrab %{version}
+  facts:
+    macos: macOS
+    chip: Chip
+    model: Model
+    memory: Memory
+    uptime: Uptime
+  uptime:
+    under_a_minute: less than a minute
+    minutes:
+      one: "%{count} min"
+      other: "%{count} min"
+    hours:
+      one: "%{count} h"
+      other: "%{count} h"
+    days:
+      one: "%{count} day"
+      other: "%{count} days"
+    hours_minutes: "%{hours} %{minutes}"
+    days_hours: "%{days} %{hours}"
+
+popover:
+  footer:
+    settings: Settings
+    settings_tooltip: Open the settings of this section
+    quit: Quit
+    quit_tooltip: Quit Toolcrab
+    open_in_window: Open in window
 
 attention:
   quick:
     title: Needs attention
+  button:
+    tooltip:
+      one: "%{count} thing needs your attention"
+      other: "%{count} things need your attention"
+  homebrew:
+    check_failed: The Homebrew check failed
+    updates:
+      one: "%{count} Homebrew update"
+      other: "%{count} Homebrew updates"
+  clipboard:
+    likely_passwords:
+      one: "%{count} copy looks like a password"
+      other: "%{count} copies look like passwords"
+  accessibility:
+    missing: Accessibility permission is missing (paste and media keys)
 
 media:
   quick:
     title: Media controls
+  button:
+    previous: Previous
+    play_pause: Play / Pause
+    next: Next
+  play:
+    play: Play
+    pause: Pause
+    play_apps: Play — %{apps}
+    pause_apps: Pause — %{apps}
+    toggle_apps: Play / Pause — %{apps}
+  needs_access: Allow Accessibility to use the media buttons
+  widget:
+    nothing_plays: Nothing plays
 
 widgets:
   quick:
     add:
       title: Add a widget
+  title:
+    cpu: CPU load
+    gpu: GPU load
+    memory: Memory use
+    media: Media controls
+    timer: Timer
+    output: Output device
+  panel:
+    add_tooltip: Add a widget
+    remove: Remove %{title}
+    half_width: Half width
+    full_width: Full width
+    full_width_no_room: Full width (no room left in the panel)
 
 audio:
   section:
@@ -265,6 +604,20 @@ clipboard:
     not_saved: not saved
 
 color:
+  hint:
+    empty: "Type a colour, such as #1e90ff or rgb(30 144 255)."
+    too_long: "Too long: at most %{max} characters."
+    missing_paren: "A “)” is missing."
+    unknown: "“%{text}” is not a colour this picker reads."
+    not_hex_digit: "“#%{hex}” has a character that is not a hex digit."
+    hex_length: "“#%{hex}” needs 3, 4, 6 or 8 hex digits."
+    one_alpha: "Only one alpha value is allowed after “/”."
+    needs_three: "“%{name}()” needs three values."
+    negative_chroma: "The chroma cannot be negative."
+    outside_srgb: "This colour is outside sRGB, the colour space of the web."
+    unknown_function: "“%{name}()” is not a colour function this picker reads."
+    not_a_number: "“%{text}” is not a number."
+    out_of_range: "“%{text}” is outside %{min}–%{max}."
   section:
     title: Colour picker
     pick: Pick colour

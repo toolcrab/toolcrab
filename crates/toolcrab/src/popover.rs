@@ -43,16 +43,25 @@ pub(crate) const SECTION_IDS: [&str; 7] = [
     "homebrew",
     "timer",
 ];
-/// Every section with its title, for the island's settings page.
+/// Every section with the key of its title, for the island's settings page; look the title
+/// up when drawn (`section_title`).
 pub const SECTIONS: [(&str, &str); 7] = [
-    ("clipboard", "Clipboard history"),
-    ("audio", "Volume mixer"),
-    ("color", "Colour picker"),
-    ("monitor", "System monitor"),
-    ("processes", "Processes"),
-    ("homebrew", "Homebrew"),
-    ("timer", "Timer"),
+    ("clipboard", toolcrab_ui::key!("clipboard.section.title")),
+    ("audio", toolcrab_ui::key!("audio.section.title")),
+    ("color", toolcrab_ui::key!("color.section.title")),
+    ("monitor", toolcrab_ui::key!("monitor.section.title")),
+    ("processes", toolcrab_ui::key!("processes.section.title")),
+    ("homebrew", toolcrab_ui::key!("homebrew.section.title")),
+    ("timer", toolcrab_ui::key!("timer.section.title")),
 ];
+
+/// The title of section `id` in the current language; `None` for an id that is no section.
+pub fn section_title(id: &str) -> Option<String> {
+    SECTIONS
+        .iter()
+        .find(|(section, _)| *section == id)
+        .map(|(_, key)| toolcrab_ui::t!(key))
+}
 pub const CLIPBOARD_SECTION: &str = "clipboard";
 
 actions!(
@@ -727,12 +736,16 @@ impl Render for Popover {
         let settings_page = settings_page_for(section.map(|section| section.id));
         let open_in_window = section.map(|section| {
             let id = section.id;
-            toolcrab_ui::icon_button("open-in-window", Lucide::AppWindow, "Open in window")
-                .size(px(tokens::FOOTER_BUTTON_HEIGHT))
-                .on_click(move |_, window, cx| {
-                    main_window::show_tool(id, cx);
-                    window.remove_window();
-                })
+            toolcrab_ui::icon_button(
+                "open-in-window",
+                Lucide::AppWindow,
+                toolcrab_ui::t!("popover.footer.open_in_window"),
+            )
+            .size(px(tokens::FOOTER_BUTTON_HEIGHT))
+            .on_click(move |_, window, cx| {
+                main_window::show_tool(id, cx);
+                window.remove_window();
+            })
         });
         let tabs = (self.sections.len() > 1).then(|| self.render_tabs(cx));
         let attention = crate::attention::current(cx);
@@ -782,12 +795,12 @@ impl Render for Popover {
                         div().flex_1().child(
                             Button::new("settings")
                                 .icon(IconName::Settings)
-                                .label("Settings")
+                                .label(toolcrab_ui::t!("popover.footer.settings"))
                                 .ghost()
                                 .small()
                                 .w_full()
                                 .h(px(tokens::FOOTER_BUTTON_HEIGHT))
-                                .tooltip("Open the settings of this section")
+                                .tooltip(toolcrab_ui::t!("popover.footer.settings_tooltip"))
                                 .on_click(move |_, window, cx| {
                                     main_window::show_settings(settings_page, cx);
                                     // Do not rely on deactivation alone: a non-key popover would stay open.
@@ -799,12 +812,12 @@ impl Render for Popover {
                         div().flex_1().child(
                             Button::new("quit")
                                 .icon(toolcrab_ui::power_icon())
-                                .label("Quit")
+                                .label(toolcrab_ui::t!("popover.footer.quit"))
                                 .ghost()
                                 .small()
                                 .w_full()
                                 .h(px(tokens::FOOTER_BUTTON_HEIGHT))
-                                .tooltip("Quit Toolcrab")
+                                .tooltip(toolcrab_ui::t!("popover.footer.quit_tooltip"))
                                 .on_click(|_, _, cx| cx.quit()),
                         ),
                     )
@@ -1296,5 +1309,22 @@ mod tests {
             settings.section::<PopoverSettings>("popover").unwrap(),
             value
         );
+    }
+
+    #[test]
+    fn every_section_has_a_title_in_tab_order() {
+        let ids: Vec<&str> = SECTIONS.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, SECTION_IDS);
+        assert_eq!(
+            section_title("clipboard").as_deref(),
+            Some("Clipboard history")
+        );
+        assert_eq!(section_title("timer").as_deref(), Some("Timer"));
+        for id in SECTION_IDS {
+            let title = section_title(id).unwrap();
+            assert!(!title.is_empty() && !title.contains('.'), "{id}: {title}");
+        }
+        assert_eq!(section_title(""), None);
+        assert_eq!(section_title("home"), None, "Home is no popover section");
     }
 }

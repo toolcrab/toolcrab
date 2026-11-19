@@ -11,7 +11,7 @@ use gpui::{Anchor, App, Context, Window, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, IconName, Sizable};
-use toolcrab_ui::{QuickItem, QuickKind, QuickShape, tokens};
+use toolcrab_ui::{QuickItem, QuickKind, QuickShape, i18n, t, tn, tokens};
 
 use crate::settings_window::SettingsPage;
 
@@ -45,6 +45,7 @@ pub struct Item {
     /// The feature (or app part) that produced it.
     pub source: &'static str,
     pub severity: Severity,
+    /// In the current language; the items are made again for each draw (`current`).
     pub text: String,
     pub target: Target,
 }
@@ -102,29 +103,28 @@ pub fn homebrew_items(
         target: Target::Tool(HOMEBREW),
     };
     if check_failed {
-        return vec![item(Severity::Error, "The Homebrew check failed".into())];
+        return vec![item(Severity::Error, t!("attention.homebrew.check_failed"))];
     }
     match count {
         0 => Vec::new(),
         _ if !show_updates => Vec::new(),
-        1 => vec![item(Severity::Warning, "1 Homebrew update".into())],
-        count => vec![item(Severity::Warning, format!("{count} Homebrew updates"))],
+        count => vec![item(
+            Severity::Warning,
+            tn!("attention.homebrew.updates", count as u64),
+        )],
     }
 }
 
 /// The clipboard's item while `likely` entries are marked as likely passwords and `signal`
 /// (`SecretSettings::signals_attention`): a count, never their text.
 pub fn clipboard_items(likely: usize, signal: bool) -> Vec<Item> {
-    let text = match likely {
-        _ if !signal => return Vec::new(),
-        0 => return Vec::new(),
-        1 => "1 copy looks like a password".to_string(),
-        count => format!("{count} copies look like passwords"),
-    };
+    if !signal || likely == 0 {
+        return Vec::new();
+    }
     vec![Item {
         source: CLIPBOARD,
         severity: Severity::Warning,
-        text,
+        text: tn!("attention.clipboard.likely_passwords", likely as u64),
         target: Target::Tool(CLIPBOARD),
     }]
 }
@@ -137,7 +137,7 @@ pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
     vec![Item {
         source: ACCESSIBILITY,
         severity: Severity::Warning,
-        text: "Accessibility permission is missing (paste and media keys)".into(),
+        text: t!("attention.accessibility.missing"),
         target: Target::RequestAccessibility,
     }]
 }
@@ -206,6 +206,11 @@ pub fn run(target: Target, cx: &mut App) {
     }
 }
 
+/// The button's tooltip for `count` items.
+fn tooltip(count: usize) -> String {
+    tn!("attention.button.tooltip", count as u64)
+}
+
 /// Closes the panel the button sits in after a choice.
 pub type Done = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -227,17 +232,14 @@ pub fn button(
     let items = attention.items().to_vec();
     Button::new(id)
         .icon(IconName::TriangleAlert)
-        .label(count.to_string())
+        .label(i18n::count(count as u64))
         .ghost()
         .xsmall()
         .h(px(height))
         .when_some(width, |button, width| button.w(px(width)))
         .text_color(color)
         .tab_stop(true)
-        .tooltip(match count {
-            1 => "1 thing needs your attention".to_string(),
-            count => format!("{count} things need your attention"),
-        })
+        .tooltip(tooltip(count))
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             items.iter().fold(menu, |menu, item| {
                 let target = item.target;
@@ -406,6 +408,25 @@ mod tests {
             homebrew_items(Some(2), false, true)[0].severity,
             Severity::Warning
         );
+        assert_eq!(failed[0].text, "The Homebrew check failed");
+    }
+
+    #[test]
+    fn the_homebrew_count_takes_its_plural_form() {
+        let text = |count| homebrew_items(Some(count), false, true)[0].text.clone();
+        assert_eq!(text(1), "1 Homebrew update");
+        assert_eq!(text(2), "2 Homebrew updates");
+        assert_eq!(text(5), "5 Homebrew updates");
+        assert_eq!(text(21), "21 Homebrew updates");
+    }
+
+    #[test]
+    fn the_tooltip_counts_the_items() {
+        assert_eq!(tooltip(0), "0 things need your attention");
+        assert_eq!(tooltip(1), "1 thing needs your attention");
+        assert_eq!(tooltip(2), "2 things need your attention");
+        assert_eq!(tooltip(5), "5 things need your attention");
+        assert_eq!(tooltip(21), "21 things need your attention");
     }
 
     #[test]
@@ -422,6 +443,10 @@ mod tests {
             (items[0].severity, items[0].target),
             (Severity::Warning, Target::RequestAccessibility)
         );
+        assert_eq!(
+            items[0].text,
+            "Accessibility permission is missing (paste and media keys)"
+        );
     }
 
     #[test]
@@ -436,10 +461,12 @@ mod tests {
             (CLIPBOARD, Severity::Warning, Target::Tool(CLIPBOARD))
         );
         assert_eq!(one[0].text, "1 copy looks like a password");
-        assert_eq!(
-            clipboard_items(2, true)[0].text,
-            "2 copies look like passwords"
-        );
+        for count in [2, 5, 21] {
+            assert_eq!(
+                clipboard_items(count, true)[0].text,
+                format!("{count} copies look like passwords")
+            );
+        }
         assert_eq!(
             CLIPBOARD,
             crate::popover::CLIPBOARD_SECTION,

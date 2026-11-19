@@ -3,7 +3,7 @@
 use toolcrab_ui::{t, tokens};
 
 use crate::service::color::{Levels, Rgb, contrast, levels};
-use crate::service::format::Format;
+use crate::service::format::{Format, ParseError};
 
 /// Height of the header (pick button and swatch), of one format row, of a contrast line.
 pub const HEADER_HEIGHT: f32 = 32.0;
@@ -12,6 +12,33 @@ pub const CONTRAST_LINE_HEIGHT: f32 = 22.0;
 pub const SWATCH: f32 = 22.0;
 pub const SWATCH_GAP: f32 = 6.0;
 pub const HINT_HEIGHT: f32 = 16.0;
+
+/// The sentence under an input for a text `parse` refused.
+pub fn hint_text(error: &ParseError) -> String {
+    match error {
+        ParseError::Empty => t!("color.hint.empty"),
+        ParseError::TooLong => t!(
+            "color.hint.too_long",
+            max = crate::service::format::MAX_INPUT
+        ),
+        ParseError::MissingParen => t!("color.hint.missing_paren"),
+        ParseError::Unknown(text) => t!("color.hint.unknown", text = text),
+        ParseError::NotHexDigit(hex) => t!("color.hint.not_hex_digit", hex = hex),
+        ParseError::HexLength(hex) => t!("color.hint.hex_length", hex = hex),
+        ParseError::OneAlpha => t!("color.hint.one_alpha"),
+        ParseError::NeedsThree(name) => t!("color.hint.needs_three", name = name),
+        ParseError::NegativeChroma => t!("color.hint.negative_chroma"),
+        ParseError::OutsideSrgb => t!("color.hint.outside_srgb"),
+        ParseError::UnknownFunction(name) => t!("color.hint.unknown_function", name = name),
+        ParseError::NotANumber(token) => t!("color.hint.not_a_number", text = token),
+        ParseError::OutOfRange { token, min, max } => t!(
+            "color.hint.out_of_range",
+            text = token,
+            min = min,
+            max = max
+        ),
+    }
+}
 
 /// The colours the current one is compared with: the chosen one, else white and black.
 pub fn compared_with(chosen: Option<Rgb>) -> Vec<(String, Rgb)> {
@@ -89,6 +116,82 @@ pub fn section_height(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each refused text, the command's English (unchanged) and the UI's sentence.
+    const REFUSED: [(&str, &str, &str); 12] = [
+        (
+            "",
+            "type a colour, such as #1e90ff or rgb(30 144 255)",
+            "Type a colour, such as #1e90ff or rgb(30 144 255).",
+        ),
+        ("rgb(1 2 3", "a `)` is missing", "A “)” is missing."),
+        (
+            "banana",
+            "`banana` is not a colour this picker reads",
+            "“banana” is not a colour this picker reads.",
+        ),
+        (
+            "#12g",
+            "`#12g` has a character that is not a hex digit",
+            "“#12g” has a character that is not a hex digit.",
+        ),
+        (
+            "#12345",
+            "`#12345` needs 3, 4, 6 or 8 hex digits",
+            "“#12345” needs 3, 4, 6 or 8 hex digits.",
+        ),
+        (
+            "rgb(1 2 3 / 1 / 1)",
+            "one alpha value is allowed after `/`",
+            "Only one alpha value is allowed after “/”.",
+        ),
+        (
+            "rgb(1 2)",
+            "`rgb()` needs three values",
+            "“rgb()” needs three values.",
+        ),
+        (
+            "oklch(0.5 -0.1 120)",
+            "the chroma cannot be negative",
+            "The chroma cannot be negative.",
+        ),
+        (
+            "oklch(0.9 0.4 150)",
+            "this colour is outside sRGB, the colour space of the web",
+            "This colour is outside sRGB, the colour space of the web.",
+        ),
+        (
+            "lab(1 2 3)",
+            "`lab()` is not a colour function this picker reads",
+            "“lab()” is not a colour function this picker reads.",
+        ),
+        ("rgb(x 2 3)", "`x` is not a number", "“x” is not a number."),
+        (
+            "rgb(256 0 0)",
+            "`256` is outside 0–255",
+            "“256” is outside 0–255.",
+        ),
+    ];
+
+    #[test]
+    fn every_refusal_keeps_its_command_text_and_gets_a_ui_sentence() {
+        for (input, command, ui) in REFUSED {
+            let error = crate::service::format::parse(input).unwrap_err();
+            assert_eq!(error.to_string(), command, "{input:?}");
+            assert_eq!(hint_text(&error), ui, "{input:?}");
+        }
+        let long = "1".repeat(crate::service::format::MAX_INPUT + 1);
+        let error = crate::service::format::parse(&long).unwrap_err();
+        assert_eq!(error.to_string(), "too long (at most 100 characters)");
+        assert_eq!(hint_text(&error), "Too long: at most 100 characters.");
+        let fraction = ParseError::OutOfRange {
+            token: "1.5".into(),
+            min: 0.0,
+            max: 1.0,
+        };
+        assert_eq!(fraction.to_string(), "`1.5` is outside 0–1");
+        assert_eq!(hint_text(&fraction), "“1.5” is outside 0–1.");
+    }
 
     #[test]
     fn without_a_chosen_colour_both_white_and_black_are_compared() {

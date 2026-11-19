@@ -133,7 +133,6 @@ pub fn settings(place: Place) -> Vec<toolcrab_core::setting::SettingSpec> {
 
 /// The quick-strip id of the "+" that adds the first widget.
 pub const ADD_ID: &str = "widgets.add";
-const ADD_TOOLTIP: &str = "Add a widget";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Widget {
@@ -174,7 +173,7 @@ impl Widget {
             .find(|widget| widget.name().eq_ignore_ascii_case(name.trim()))
     }
 
-    /// Shown in the "+" menu and the tooltips.
+    /// Its English title, for the commands' answers (`widgets.list`); the UI shows `label`.
     pub fn title(self) -> &'static str {
         match self {
             Widget::Cpu => "CPU load",
@@ -184,6 +183,23 @@ impl Widget {
             Widget::Timer => "Timer",
             Widget::Output => "Output device",
         }
+    }
+
+    /// The key of the title shown in the "+" menu and the tooltips.
+    fn title_key(self) -> &'static str {
+        match self {
+            Widget::Cpu => toolcrab_ui::key!("widgets.title.cpu"),
+            Widget::Gpu => toolcrab_ui::key!("widgets.title.gpu"),
+            Widget::Memory => toolcrab_ui::key!("widgets.title.memory"),
+            Widget::Media => toolcrab_ui::key!("widgets.title.media"),
+            Widget::Timer => toolcrab_ui::key!("widgets.title.timer"),
+            Widget::Output => toolcrab_ui::key!("widgets.title.output"),
+        }
+    }
+
+    /// Its title in the current language.
+    pub fn label(self) -> String {
+        toolcrab_ui::t!(self.title_key())
     }
 
     /// The feature that must run for it to show.
@@ -570,12 +586,12 @@ fn add_button(
         .size(px(size))
         .tab_stop(true)
         .text_color(cx.theme().muted_foreground)
-        .tooltip(ADD_TOOLTIP)
+        .tooltip(toolcrab_ui::t!("widgets.panel.add_tooltip"))
         .dropdown_menu(move |menu, _, _| {
             addable.iter().fold(menu, |menu, widget| {
                 let widget = *widget;
                 menu.item(
-                    PopupMenuItem::new(widget.title())
+                    PopupMenuItem::new(widget.label())
                         .on_click(move |_, _, cx| add(place, widget, cx)),
                 )
             })
@@ -668,6 +684,19 @@ fn view(widget: Widget, show_section: ShowSection, cx: &mut App) -> AnyView {
     }
 }
 
+fn remove_tooltip(widget: Widget) -> String {
+    toolcrab_ui::t!("widgets.panel.remove", title = widget.label())
+}
+
+/// The width button's tooltip: what it switches to, or why it cannot.
+fn width_tooltip(full: bool, toggles: bool) -> String {
+    match (full, toggles) {
+        (true, _) => toolcrab_ui::t!("widgets.panel.half_width"),
+        (false, true) => toolcrab_ui::t!("widgets.panel.full_width"),
+        (false, false) => toolcrab_ui::t!("widgets.panel.full_width_no_room"),
+    }
+}
+
 struct PanelView {
     place: Place,
     shown: Vec<(Widget, Span)>,
@@ -693,7 +722,7 @@ impl PanelView {
         .xsmall()
         .size(px(tokens::WIDGET_CONTROL))
         .tab_stop(true)
-        .tooltip(format!("Remove {}", widget.title()))
+        .tooltip(remove_tooltip(widget))
         .on_click(move |_, _, cx| remove(place, widget, cx));
         let wide_button = Button::new(SharedString::from(format!("widget-wide-{}", widget.name())))
             .icon(if full {
@@ -706,11 +735,7 @@ impl PanelView {
             .size(px(tokens::WIDGET_CONTROL))
             .tab_stop(true)
             .disabled(!toggles)
-            .tooltip(match (full, toggles) {
-                (true, _) => "Half width",
-                (false, true) => "Full width",
-                (false, false) => "Full width (no room left in the panel)",
-            })
+            .tooltip(width_tooltip(full, toggles))
             .on_click(move |_, _, cx| set_wide(place, widget, !full, cx));
         let controls = v_flex()
             .flex_none()
@@ -740,7 +765,7 @@ impl PanelView {
             .child(controls);
         order.item_styled(
             widget.name(),
-            widget.title(),
+            widget.label(),
             None,
             body,
             |item| item.flex_1().min_w_0().h_full(),
@@ -1263,5 +1288,29 @@ mod tests {
         }
         assert_eq!(Place::from_name("popover"), None);
         assert_eq!(Place::from_name("Island"), None);
+    }
+
+    #[test]
+    fn the_ui_titles_match_the_english_ones_the_commands_print() {
+        for widget in ALL {
+            assert_eq!(widget.label(), widget.title(), "{widget:?}");
+        }
+        assert_eq!(remove_tooltip(Cpu), "Remove CPU load");
+        assert_eq!(remove_tooltip(Output), "Remove Output device");
+    }
+
+    #[test]
+    fn the_width_tooltip_says_what_a_click_does_or_why_it_cannot() {
+        assert_eq!(width_tooltip(true, true), "Half width");
+        assert_eq!(
+            width_tooltip(true, false),
+            "Half width",
+            "a full one can always shrink"
+        );
+        assert_eq!(width_tooltip(false, true), "Full width");
+        assert_eq!(
+            width_tooltip(false, false),
+            "Full width (no room left in the panel)"
+        );
     }
 }
