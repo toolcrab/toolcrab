@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{App, ObjectFit, PromptLevel, SharedString, Window, div, img, px};
+use gpui::{App, Axis, ObjectFit, Pixels, PromptLevel, SharedString, Window, div, img, px};
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::setting::{
@@ -27,6 +27,31 @@ use toolcrab_ui::{Lucide, icon_button, tokens};
 
 use crate::capture::{self, CaptureMode};
 use crate::{AudioUi, ClipboardUi, Features, settings};
+
+/// Content width at or below which every row is stacked; mirrors gpui-component's private
+/// `STACKED_LAYOUT_MAX_WIDTH`, which it does not expose.
+const STACKED_MAX_W: Pixels = px(480.);
+
+/// Widest control in a horizontal row: past [`STACKED_MAX_W`] the row is at least 448 px
+/// (page padding 2 × 16), the title column may take 60 % of it, the gap is 12 px.
+const FIELD_MAX_W: Pixels = px(167.);
+
+/// The row layout gpui-component picks for a settings page `content_width` wide.
+fn row_layout(content_width: Pixels) -> Axis {
+    if content_width <= STACKED_MAX_W {
+        Axis::Vertical
+    } else {
+        Axis::Horizontal
+    }
+}
+
+/// Caps a control at [`FIELD_MAX_W`] in a horizontal row; a stacked row keeps its full width.
+fn capped<E: Styled>(element: E, layout: Axis) -> E {
+    match layout {
+        Axis::Horizontal => element.max_w(FIELD_MAX_W),
+        Axis::Vertical => element,
+    }
+}
 
 /// The settings pages, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,18 +104,18 @@ impl SettingsPage {
         .into()
     }
 
-    fn build(self, cx: &App) -> SettingPage {
+    fn build(self, layout: Axis, cx: &App) -> SettingPage {
         match self {
-            SettingsPage::General => general_page(),
+            SettingsPage::General => general_page(layout),
             SettingsPage::Modules => modules_page(cx),
-            SettingsPage::Clipboard => clipboard_page(cx),
+            SettingsPage::Clipboard => clipboard_page(layout, cx),
             SettingsPage::Audio => audio_page(),
-            SettingsPage::Island => island_page(cx),
-            SettingsPage::Color => color_page(),
+            SettingsPage::Island => island_page(layout, cx),
+            SettingsPage::Color => color_page(layout),
             SettingsPage::Monitor => monitor_page(),
-            SettingsPage::Timer => timer_page(),
+            SettingsPage::Timer => timer_page(layout),
             SettingsPage::Processes => processes_page(),
-            SettingsPage::Homebrew => homebrew_page(),
+            SettingsPage::Homebrew => homebrew_page(layout),
         }
     }
 }
@@ -110,15 +135,18 @@ pub fn page_for_feature(id: &str) -> Option<SettingsPage> {
     }
 }
 
-/// Every settings page, opening on `page`. gpui-component keeps the selected page in state
-/// keyed by `id`, so a new `id` is how a shown element jumps to another page. The page on show
-/// is written to `shown` whenever it is drawn, as the element tells nobody about a click.
+/// Every settings page, opening on `page`, for a page area `content_width` wide (the element's
+/// width minus its sidebar). gpui-component keeps the selected page in state keyed by `id`, so a
+/// new `id` is how a shown element jumps to another page. The page on show is written to `shown`
+/// whenever it is drawn, as the element tells nobody about a click.
 pub fn settings(
     id: impl Into<SharedString>,
     page: SettingsPage,
     shown: Rc<Cell<SettingsPage>>,
+    content_width: Pixels,
     cx: &App,
 ) -> Settings {
+    let layout = row_layout(content_width);
     Settings::new(id.into())
         .default_selected_index(SelectIndex {
             page_ix: page.index(),
@@ -127,7 +155,7 @@ pub fn settings(
         .pages(SettingsPage::ALL.into_iter().map(|which| {
             let shown = shown.clone();
             which
-                .build(cx)
+                .build(layout, cx)
                 .icon(which.icon())
                 .title_suffix(move |_, _| {
                     shown.set(which);
@@ -150,18 +178,21 @@ fn quick_group(place: crate::quick::Place, title: &'static str) -> SettingGroup 
         }))
 }
 
-fn general_page() -> SettingPage {
+fn general_page(layout: Axis) -> SettingPage {
     let theme_options = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark]
         .into_iter()
         .map(|mode| (theme_value(mode), theme_label(mode)))
         .collect();
-    let theme_field = SettingField::dropdown(
-        theme_options,
-        |cx| theme_value(settings::get(cx).theme),
-        |value, cx| {
-            let mode = theme_from_value(&value);
-            settings::update(cx, |settings| settings.theme = mode);
-        },
+    let theme_field = capped(
+        SettingField::dropdown(
+            theme_options,
+            |cx| theme_value(settings::get(cx).theme),
+            |value, cx| {
+                let mode = theme_from_value(&value);
+                settings::update(cx, |settings| settings.theme = mode);
+            },
+        ),
+        layout,
     );
     SettingPage::new("General")
         .group(quick_group(
@@ -198,7 +229,7 @@ const ACCESSIBILITY_WHY: &str =
     "Pasting needs Accessibility, so Toolcrab may press ⌘V for you in the active app.";
 
 /// The `[clipboard]` settings: paste on choose (a switch) and the rest read-only, which are edited in `config.toml`.
-fn clipboard_page(cx: &App) -> SettingPage {
+fn clipboard_page(layout: Axis, cx: &App) -> SettingPage {
     let hotkey = match settings::get(cx).section::<ClipboardSettings>("clipboard") {
         Ok(section) if section.hotkey.trim().is_empty() => "None".to_string(),
         Ok(section) => section.hotkey,
@@ -210,14 +241,14 @@ fn clipboard_page(cx: &App) -> SettingPage {
         || "Unknown (HOME is not set)".to_string(),
         |path| path.display().to_string(),
     );
-    let file_field = SettingField::render(move |_, _, _| {
+    let file_field = SettingField::render(move |options, _, _| {
         let path = path.clone();
-        v_flex()
+        capped(v_flex(), options.layout())
             .gap_1()
             .items_end()
             .child(div().text_xs().child(path_text.clone()))
             .child(
-                Button::new("reveal-config")
+                capped(Button::new("reveal-config"), options.layout())
                     .label("Reveal in Finder")
                     .small()
                     .disabled(path.is_none())
@@ -234,19 +265,19 @@ fn clipboard_page(cx: &App) -> SettingPage {
         |cx| crate::clipboard_settings(cx).paste_on_select,
         crate::set_paste_on_select,
     );
-    let access_field = SettingField::render(|_, _, _| {
+    let access_field = SettingField::render(|options, _, _| {
         if toolcrab_platform::accessibility_granted() {
             return div()
                 .text_xs()
                 .child("Accessibility: allowed")
                 .into_any_element();
         }
-        v_flex()
+        capped(v_flex(), options.layout())
             .gap_1()
             .items_end()
             .child(div().text_xs().child(ACCESSIBILITY_WHY))
             .child(
-                Button::new("allow-accessibility")
+                capped(Button::new("allow-accessibility"), options.layout())
                     .label("Allow in System Settings…")
                     .small()
                     .tooltip("Shows the system's Accessibility prompt for Toolcrab")
@@ -266,14 +297,17 @@ fn clipboard_page(cx: &App) -> SettingPage {
             )
         })
         .collect();
-    let mode_field = SettingField::dropdown(
-        mode_options,
-        |cx| SharedString::from(crate::clipboard_settings(cx).password_mode().as_config()),
-        |value, cx| {
-            if let Some(mode) = PasswordMode::parse(&value) {
-                crate::set_password_mode(mode, cx);
-            }
-        },
+    let mode_field = capped(
+        SettingField::dropdown(
+            mode_options,
+            |cx| SharedString::from(crate::clipboard_settings(cx).password_mode().as_config()),
+            |value, cx| {
+                if let Some(mode) = PasswordMode::parse(&value) {
+                    crate::set_password_mode(mode, cx);
+                }
+            },
+        ),
+        layout,
     );
     let mut passwords = SettingGroup::new().title("Passwords").item(
         SettingItem::new("When a password is copied", mode_field)
@@ -301,14 +335,17 @@ fn clipboard_page(cx: &App) -> SettingPage {
             )
         })
         .collect();
-    let capture_field = SettingField::dropdown(
-        capture_options,
-        |cx| SharedString::from(capture::mode(cx).as_config()),
-        |value, cx| {
-            if let Some(mode) = CaptureMode::parse(&value) {
-                capture::set_mode(mode, cx);
-            }
-        },
+    let capture_field = capped(
+        SettingField::dropdown(
+            capture_options,
+            |cx| SharedString::from(capture::mode(cx).as_config()),
+            |value, cx| {
+                if let Some(mode) = CaptureMode::parse(&value) {
+                    capture::set_mode(mode, cx);
+                }
+            },
+        ),
+        layout,
     );
     SettingPage::new("Clipboard")
         .group(passwords)
@@ -491,16 +528,16 @@ fn audio_page() -> SettingPage {
         .iter()
         .map(|(bundle_id, reason)| format!("{bundle_id}: {reason}"))
         .collect();
-    let never_field = SettingField::render(move |_, _, _| {
-        v_flex()
+    let never_field = SettingField::render(move |options, _, _| {
+        capped(v_flex(), options.layout())
             .gap_1()
             .text_xs()
             .children(never.iter().map(|line| div().child(line.clone())))
     });
-    let reset_field = SettingField::render(|_, _, cx| {
+    let reset_field = SettingField::render(|options, _, cx| {
         let running = cx.global::<Features>().0.is_running("audio");
         let saved = cx.global::<AudioUi>().0.read(cx).handle().saved_count();
-        Button::new("reset-volumes")
+        capped(Button::new("reset-volumes"), options.layout())
             .label(reset_label(saved))
             .small()
             .disabled(!running || saved == 0)
@@ -524,9 +561,9 @@ fn audio_page() -> SettingPage {
             crate::set_sort_mode(mode, cx);
         },
     );
-    let order_field = SettingField::render(|_, _, cx| {
+    let order_field = SettingField::render(|options, _, cx| {
         let manual = !crate::audio_settings(cx).order.is_empty();
-        Button::new("reset-mixer-order")
+        capped(Button::new("reset-mixer-order"), options.layout())
             .label("Reset to automatic order")
             .small()
             .disabled(!manual)
@@ -559,7 +596,7 @@ fn audio_page() -> SettingPage {
 }
 
 /// The `[island]` settings: open on hover (a switch) and the hotkey (read-only).
-fn island_page(cx: &App) -> SettingPage {
+fn island_page(layout: Axis, cx: &App) -> SettingPage {
     let hover_field = SettingField::switch(
         |cx| crate::island::island_settings(cx).open_on_hover,
         crate::island::set_open_on_hover,
@@ -574,29 +611,37 @@ fn island_page(cx: &App) -> SettingPage {
             .into_iter()
             .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))
             .collect();
-        let delay_field = SettingField::dropdown(
-            options,
-            |cx| SharedString::from(crate::island::island_settings(cx).open_delay_ms.to_string()),
-            |value, cx| {
-                if let Ok(ms) = value.parse::<i64>() {
-                    crate::island::set_open_delay(ms, cx);
-                }
-            },
+        let delay_field = capped(
+            SettingField::dropdown(
+                options,
+                |cx| {
+                    SharedString::from(crate::island::island_settings(cx).open_delay_ms.to_string())
+                },
+                |value, cx| {
+                    if let Ok(ms) = value.parse::<i64>() {
+                        crate::island::set_open_delay(ms, cx);
+                    }
+                },
+            ),
+            layout,
         );
         let options = toolcrab_island::HOVER_MODIFIER_CHOICES
             .into_iter()
             .map(|(value, label)| (SharedString::from(value), SharedString::from(label)))
             .collect();
-        let key_field = SettingField::dropdown(
-            options,
-            |cx| {
-                let value = crate::island::island_settings(cx).hover_modifier;
-                let known = toolcrab_island::HOVER_MODIFIER_CHOICES
-                    .iter()
-                    .any(|(choice, _)| *choice == value);
-                SharedString::from(if known { value } else { "none".into() })
-            },
-            |value, cx| crate::island::set_hover_modifier(&value, cx),
+        let key_field = capped(
+            SettingField::dropdown(
+                options,
+                |cx| {
+                    let value = crate::island::island_settings(cx).hover_modifier;
+                    let known = toolcrab_island::HOVER_MODIFIER_CHOICES
+                        .iter()
+                        .any(|(choice, _)| *choice == value);
+                    SharedString::from(if known { value } else { "none".into() })
+                },
+                |value, cx| crate::island::set_hover_modifier(&value, cx),
+            ),
+            layout,
         );
         hover_group = hover_group
             .item(
@@ -641,20 +686,23 @@ fn island_page(cx: &App) -> SettingPage {
             .into_iter()
             .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))
             .collect();
-        let delay_field = SettingField::dropdown(
-            options,
-            |cx| {
-                SharedString::from(
-                    crate::island::island_settings(cx)
-                        .close_delay_ms
-                        .to_string(),
-                )
-            },
-            |value, cx| {
-                if let Ok(ms) = value.parse::<i64>() {
-                    crate::island::set_close_delay(ms, cx);
-                }
-            },
+        let delay_field = capped(
+            SettingField::dropdown(
+                options,
+                |cx| {
+                    SharedString::from(
+                        crate::island::island_settings(cx)
+                            .close_delay_ms
+                            .to_string(),
+                    )
+                },
+                |value, cx| {
+                    if let Ok(ms) = value.parse::<i64>() {
+                        crate::island::set_close_delay(ms, cx);
+                    }
+                },
+            ),
+            layout,
         );
         behaviour = behaviour.item(
             SettingItem::new("After", delay_field)
@@ -712,7 +760,7 @@ fn island_page(cx: &App) -> SettingPage {
 }
 
 /// The `[timer]` settings: the end sound, the quick button's default and the presets.
-fn timer_page() -> SettingPage {
+fn timer_page(layout: Axis) -> SettingPage {
     let sound_field = SettingField::switch(
         |cx| crate::timer::timer_settings(cx).sound,
         crate::timer::set_sound,
@@ -731,9 +779,12 @@ fn timer_page() -> SettingPage {
         },
         crate::timer::set_default_minutes,
     );
-    let presets_field = SettingField::input(
-        |cx| SharedString::from(crate::timer::presets_text(cx)),
-        |text, cx| crate::timer::set_presets(&text, cx),
+    let presets_field = capped(
+        SettingField::input(
+            |cx| SharedString::from(crate::timer::presets_text(cx)),
+            |text, cx| crate::timer::set_presets(&text, cx),
+        ),
+        layout,
     );
     SettingPage::new("Timer").group(
         SettingGroup::new()
@@ -767,25 +818,28 @@ fn processes_page() -> SettingPage {
 
 /// The `[homebrew]` settings: how often to check in the background, and whether updates show
 /// in the attention indicator.
-fn homebrew_page() -> SettingPage {
+fn homebrew_page(layout: Axis) -> SettingPage {
     let options = toolcrab_homebrew::CHECK_CHOICES
         .into_iter()
         .map(|hours| (SharedString::from(hours.to_string()), check_label(hours)))
         .collect();
-    let check_field = SettingField::dropdown(
-        options,
-        |cx| {
-            SharedString::from(
-                crate::homebrew::homebrew_settings(cx)
-                    .check_every_hours
-                    .to_string(),
-            )
-        },
-        |value, cx| {
-            if let Ok(hours) = value.parse::<u32>() {
-                crate::homebrew::set_check_hours(hours, cx);
-            }
-        },
+    let check_field = capped(
+        SettingField::dropdown(
+            options,
+            |cx| {
+                SharedString::from(
+                    crate::homebrew::homebrew_settings(cx)
+                        .check_every_hours
+                        .to_string(),
+                )
+            },
+            |value, cx| {
+                if let Ok(hours) = value.parse::<u32>() {
+                    crate::homebrew::set_check_hours(hours, cx);
+                }
+            },
+        ),
+        layout,
     );
     let attention_field = SettingField::switch(
         |cx| crate::homebrew::homebrew_settings(cx).attention,
@@ -832,7 +886,7 @@ fn monitor_page() -> SettingPage {
 
 /// The `[color]` settings: which formats the section lists, how they are written, what a pick
 /// copies and how many colours the history keeps. Each change applies at once.
-fn color_page() -> SettingPage {
+fn color_page(layout: Axis) -> SettingPage {
     use toolcrab_color::service::format::Format;
     use toolcrab_color::service::settings::HISTORY_LIMIT_CHOICES;
     let formats =
@@ -854,14 +908,17 @@ fn color_page() -> SettingPage {
             )
         })
         .collect();
-    let copy_field = SettingField::dropdown(
-        copy_options,
-        |cx| SharedString::from(crate::color::color_settings(cx).copy_format().name()),
-        |value, cx| {
-            if let Some(format) = Format::from_name(&value) {
-                crate::color::set_copy_format(format, cx);
-            }
-        },
+    let copy_field = capped(
+        SettingField::dropdown(
+            copy_options,
+            |cx| SharedString::from(crate::color::color_settings(cx).copy_format().name()),
+            |value, cx| {
+                if let Some(format) = Format::from_name(&value) {
+                    crate::color::set_copy_format(format, cx);
+                }
+            },
+        ),
+        layout,
     );
     let upper_field = SettingField::switch(
         |cx| crate::color::color_settings(cx).uppercase_hex,
@@ -880,14 +937,17 @@ fn color_page() -> SettingPage {
             )
         })
         .collect();
-    let limit_field = SettingField::dropdown(
-        limit_options,
-        |cx| SharedString::from(crate::color::color_settings(cx).history_limit().to_string()),
-        |value, cx| {
-            if let Ok(limit) = value.parse::<i64>() {
-                crate::color::set_history_limit(limit, cx);
-            }
-        },
+    let limit_field = capped(
+        SettingField::dropdown(
+            limit_options,
+            |cx| SharedString::from(crate::color::color_settings(cx).history_limit().to_string()),
+            |value, cx| {
+                if let Ok(limit) = value.parse::<i64>() {
+                    crate::color::set_history_limit(limit, cx);
+                }
+            },
+        ),
+        layout,
     );
     SettingPage::new("Colour").group(formats).group(
         SettingGroup::new()
@@ -1061,5 +1121,35 @@ mod tests {
         for value in ["", "Dark", "purple", " light"] {
             assert_eq!(theme_from_value(value), ThemeMode::System, "{value:?}");
         }
+    }
+
+    #[test]
+    fn rows_stack_up_to_and_at_the_breakpoint_and_lie_flat_past_it() {
+        for width in [0., 200., 479., 479.9, 480.] {
+            assert_eq!(row_layout(px(width)), Axis::Vertical, "{width}");
+        }
+        for width in [480.1, 481., 700., 2000.] {
+            assert_eq!(row_layout(px(width)), Axis::Horizontal, "{width}");
+        }
+    }
+
+    #[test]
+    fn a_horizontal_row_caps_the_control_and_a_stacked_row_does_not() {
+        let horizontal = capped(div(), Axis::Horizontal);
+        let stacked = capped(div(), Axis::Vertical);
+        let max_w = |mut element: gpui::Div| element.style().max_size.width;
+        assert_eq!(max_w(horizontal), Some(FIELD_MAX_W.into()));
+        assert_eq!(max_w(stacked), None);
+    }
+
+    #[test]
+    fn the_cap_fits_the_narrowest_horizontal_row() {
+        // Page padding 2 × 16, title column up to 60 %, gap 12, just past the breakpoint.
+        let room = (f32::from(STACKED_MAX_W) - 32.) * 0.4 - 12.;
+        assert!(f32::from(FIELD_MAX_W) <= room, "{room}");
+        assert!(
+            room - f32::from(FIELD_MAX_W) < 1.,
+            "the cap wastes room: {room}"
+        );
     }
 }

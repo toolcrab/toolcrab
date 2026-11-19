@@ -604,15 +604,17 @@ impl MainWindow {
             window,
             cx,
         );
+        let (page, shown) = (self.nav.page, self.shown_page.clone());
         div()
             .relative()
             .size_full()
-            .child(
-                settings_window::settings(id, self.nav.page, self.shown_page.clone(), cx)
+            // The fixed sidebar (min = max) leaves the page area exactly this width minus it.
+            .child(gpui::container_query(move |size, _, cx| {
+                settings_window::settings(id, page, shown, size.width - sidebar_width, cx)
                     .sidebar_width(sidebar_width)
                     .sidebar_size_range(sidebar_width..sidebar_width)
-                    .sidebar_style(&sidebar_style),
-            )
+                    .sidebar_style(&sidebar_style)
+            }))
             .child(
                 div()
                     .absolute()
