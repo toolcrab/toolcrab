@@ -1,6 +1,6 @@
 //! Commands for what the user does with the app's own windows: open and close the island and
-//! the menu-bar popover, show a tool or a settings page in the main window, and edit the
-//! widget panels by name and position. Each reuses the action the UI runs (the island
+//! the menu-bar popover, show a tool or a settings page in the main window or close it, edit
+//! the widget panels by name and position, and list what the attention indicator shows. Each reuses the action the UI runs (the island
 //! hotkey, the tray click, the window's `show_*`, the panel's buttons); a widget change is
 //! stored through `settings_commands::change`, so it is checked and applied like
 //! `settings.set` of the same key.
@@ -21,6 +21,11 @@ pub const ISLAND_STATUS: &str = "island.status";
 pub const POPOVER_OPEN: &str = "popover.open";
 pub const POPOVER_CLOSE: &str = "popover.close";
 pub const WINDOW_OPEN: &str = "window.open";
+pub const WINDOW_CLOSE: &str = "window.close";
+pub const ATTENTION_LIST: &str = "attention.list";
+/// The windows `window.close` knows: the main window (its Tools and Settings modes are one
+/// window; the popover and the island have their own close commands).
+const WINDOWS: [&str; 1] = ["main"];
 pub const WIDGETS_LIST: &str = "widgets.list";
 pub const WIDGETS_ADD: &str = "widgets.add";
 pub const WIDGETS_REMOVE: &str = "widgets.remove";
@@ -134,6 +139,33 @@ pub fn specs() -> Vec<CommandSpec> {
             effect: Effect::Idempotent,
         },
         CommandSpec {
+            name: WINDOW_CLOSE.into(),
+            description: "Close the main window, like its close button; Toolcrab keeps running in \
+                          the menu bar. Settings are part of the main window. Use popover.close \
+                          or island.close for those."
+                .into(),
+            params: json!({
+                "type": "object",
+                "properties": {
+                    "window": {
+                        "type": "string",
+                        "enum": WINDOWS,
+                        "description": "The window to close (main, the default).",
+                    },
+                },
+                "x-positional": ["window"],
+            }),
+            effect: Effect::Idempotent,
+        },
+        CommandSpec::without_params(
+            ATTENTION_LIST,
+            "What the attention indicator shows now (Homebrew updates or a failed check, copies \
+             that look like passwords, a missing permission): each item with a stable id, its \
+             source, severity, count and English text. An empty list when nothing needs \
+             attention.",
+            Effect::ReadOnly,
+        ),
+        CommandSpec {
             name: WIDGETS_LIST.into(),
             description: "The widgets of a panel in order: position (1 = first), full width or \
                           not, whether each shows and why not, and what can be added."
@@ -236,6 +268,11 @@ pub fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, Comm
             Ok(json!({ "open": popover::is_open(cx) }))
         }
         WINDOW_OPEN => window_open(text("tool"), text("page"), cx),
+        WINDOW_CLOSE => Ok(closed(
+            text("window").unwrap_or(WINDOWS[0]),
+            main_window::close(cx),
+        )),
+        ATTENTION_LIST => Ok(crate::attention::listing(&crate::attention::current(cx))),
         _ => widget_command(&command, caller, cx),
     }
 }
@@ -321,6 +358,15 @@ fn running_section(wanted: &str, place: &str, cx: &App) -> Result<&'static str, 
                  Settings → Modules."
             ))
         })
+}
+
+/// The answer of `window.close` for `window`, which was open (`was_open`) or not.
+fn closed(window: &str, was_open: bool) -> Value {
+    json!({
+        "window": window,
+        "open": false,
+        "result": if was_open { "closed" } else { "was not open" },
+    })
 }
 
 /// `window.open`: a tool, a settings page, or the window as it was.
@@ -421,7 +467,7 @@ mod tests {
             assert!(handles(&spec.name), "{}", spec.name);
             let prefix = spec.name.split('.').next().unwrap();
             assert!(
-                ["island", "popover", "window", "widgets"].contains(&prefix),
+                ["island", "popover", "window", "widgets", "attention"].contains(&prefix),
                 "{}",
                 spec.name
             );
@@ -483,8 +529,39 @@ mod tests {
             ["place", "widget", "position"]
         );
         assert_eq!(spec(WIDGETS_WIDE).positional(), ["place", "widget", "on"]);
+        assert_eq!(
+            check(WINDOW_CLOSE, json!({})),
+            Ok(()),
+            "the main window by default"
+        );
+        assert_eq!(check(WINDOW_CLOSE, json!({ "window": "main" })), Ok(()));
+        for unknown in ["settings", "popover", "Main", ""] {
+            let error = check(WINDOW_CLOSE, json!({ "window": unknown })).unwrap_err();
+            assert!(
+                error.contains("must be one of: main"),
+                "{unknown:?}: {error}"
+            );
+        }
+        assert!(spec(WINDOW_CLOSE).description.contains("popover.close"));
+        assert!(spec(WINDOW_CLOSE).description.contains("keeps running"));
+        assert_eq!(spec(WINDOW_CLOSE).positional(), ["window"]);
+        assert_eq!(spec(WINDOW_CLOSE).effect, Effect::Idempotent);
+        assert_eq!(spec(ATTENTION_LIST).effect, Effect::ReadOnly);
+        assert!(check(ATTENTION_LIST, json!({ "x": 1 })).is_err());
         assert_eq!(spec(ISLAND_STATUS).effect, Effect::ReadOnly);
         assert_eq!(spec(WIDGETS_LIST).effect, Effect::ReadOnly);
+    }
+
+    #[test]
+    fn closing_says_whether_the_window_was_open() {
+        assert_eq!(
+            closed("main", true),
+            json!({ "window": "main", "open": false, "result": "closed" })
+        );
+        assert_eq!(
+            closed("main", false),
+            json!({ "window": "main", "open": false, "result": "was not open" })
+        );
     }
 
     #[test]

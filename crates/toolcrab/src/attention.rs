@@ -44,6 +44,11 @@ pub enum Target {
 pub struct Item {
     /// The feature (or app part) that produced it.
     pub source: &'static str,
+    /// Stable for `attention.list`: what the item says, such as `homebrew.updates`; its text
+    /// is the key `attention.<id>`.
+    pub id: &'static str,
+    /// How many of the thing there are (updates, copies), for an item that counts.
+    pub count: Option<u64>,
     pub severity: Severity,
     /// In the current language; the items are made again for each draw (`current`).
     pub text: String,
@@ -96,19 +101,28 @@ pub fn homebrew_items(
     let Some(count) = upgradable else {
         return Vec::new();
     };
-    let item = |severity, text: String| Item {
+    let item = |id, count, severity, text: String| Item {
         source: HOMEBREW,
+        id,
+        count,
         severity,
         text,
         target: Target::Tool(HOMEBREW),
     };
     if check_failed {
-        return vec![item(Severity::Error, t!("attention.homebrew.check_failed"))];
+        return vec![item(
+            "homebrew.check_failed",
+            None,
+            Severity::Error,
+            t!("attention.homebrew.check_failed"),
+        )];
     }
     match count {
         0 => Vec::new(),
         _ if !show_updates => Vec::new(),
         count => vec![item(
+            "homebrew.updates",
+            Some(count as u64),
             Severity::Warning,
             tn!("attention.homebrew.updates", count as u64),
         )],
@@ -123,6 +137,8 @@ pub fn clipboard_items(likely: usize, signal: bool) -> Vec<Item> {
     }
     vec![Item {
         source: CLIPBOARD,
+        id: "clipboard.likely_passwords",
+        count: Some(likely as u64),
         severity: Severity::Warning,
         text: tn!("attention.clipboard.likely_passwords", likely as u64),
         target: Target::Tool(CLIPBOARD),
@@ -136,6 +152,8 @@ pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
     }
     vec![Item {
         source: ACCESSIBILITY,
+        id: "accessibility.missing",
+        count: None,
         severity: Severity::Warning,
         text: t!("attention.accessibility.missing"),
         target: Target::RequestAccessibility,
@@ -184,6 +202,37 @@ pub fn current(cx: &App) -> Attention {
         ),
     );
     attention
+}
+
+/// The text of `item` in `locale`, from its id and count; `attention.list` gives the English.
+pub fn text_in(item: &Item, locale: &str) -> String {
+    let key = format!("attention.{}", item.id);
+    match item.count {
+        Some(count) => i18n::plural_in(locale, &key, count, &[]),
+        None => i18n::text_in(locale, &key, &[]),
+    }
+}
+
+/// `attention.list`: every item with its id, source, severity, count and English text, in the
+/// indicator's order.
+pub fn listing(attention: &Attention) -> serde_json::Value {
+    let items: Vec<serde_json::Value> = attention
+        .items()
+        .iter()
+        .map(|item| {
+            serde_json::json!({
+                "id": item.id,
+                "source": item.source,
+                "severity": match item.severity {
+                    Severity::Warning => "warning",
+                    Severity::Error => "error",
+                },
+                "count": item.count,
+                "text": text_in(item, i18n::SOURCE),
+            })
+        })
+        .collect();
+    serde_json::json!({ "count": items.len(), "items": items })
 }
 
 /// The popover's extra height for `count` items: its header row, or nothing.
@@ -295,9 +344,110 @@ impl Render for QuickButton {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_listing_is_empty_without_items_and_counts_in_english() {
+        assert_eq!(
+            listing(&Attention::default()),
+            serde_json::json!({ "count": 0, "items": [] })
+        );
+        let mut attention = Attention::default();
+        attention.set(HOMEBREW, homebrew_items(Some(0), false, true));
+        attention.set(CLIPBOARD, clipboard_items(0, true));
+        assert_eq!(
+            listing(&attention)["count"],
+            0,
+            "zero updates and copies give no item"
+        );
+
+        attention.set(HOMEBREW, homebrew_items(Some(1), false, true));
+        let one = listing(&attention);
+        assert_eq!(
+            one["items"],
+            serde_json::json!([{
+                "id": "homebrew.updates",
+                "source": "homebrew",
+                "severity": "warning",
+                "count": 1,
+                "text": "1 Homebrew update",
+            }])
+        );
+
+        attention.set(HOMEBREW, homebrew_items(Some(12), false, true));
+        attention.set(CLIPBOARD, clipboard_items(3, true));
+        attention.set(ACCESSIBILITY, accessibility_items(false, true));
+        let several = listing(&attention);
+        assert_eq!(several["count"], 3);
+        let ids: Vec<&str> = several["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "homebrew.updates",
+                "clipboard.likely_passwords",
+                "accessibility.missing"
+            ]
+        );
+        assert_eq!(several["items"][0]["text"], "12 Homebrew updates");
+        assert_eq!(several["items"][1]["count"], 3);
+        assert_eq!(several["items"][2]["count"], serde_json::Value::Null);
+
+        attention.set(HOMEBREW, homebrew_items(Some(12), true, true));
+        let failed = &listing(&attention)["items"][0];
+        assert_eq!(
+            (failed["id"].as_str(), failed["severity"].as_str()),
+            (Some("homebrew.check_failed"), Some("error"))
+        );
+    }
+
+    #[test]
+    fn the_listing_stays_english_whatever_language_the_items_were_made_in() {
+        let items = homebrew_items(Some(5), false, true);
+        let german = text_in(&items[0], "de");
+        assert_ne!(german, text_in(&items[0], "en"));
+        assert_eq!(
+            text_in(&items[0], "en"),
+            items[0].text,
+            "the UI text is the same item"
+        );
+        let item = Item {
+            text: german,
+            ..items[0].clone()
+        };
+        let mut attention = Attention::default();
+        attention.set(HOMEBREW, vec![item]);
+        assert_eq!(
+            listing(&attention)["items"][0]["text"],
+            "5 Homebrew updates"
+        );
+        for (id, count) in [
+            ("clipboard.likely_passwords", Some(21)),
+            ("accessibility.missing", None),
+            ("homebrew.check_failed", None),
+        ] {
+            let item = Item {
+                id,
+                count,
+                ..items[0].clone()
+            };
+            for language in toolcrab_ui::i18n::LANGUAGES {
+                let text = text_in(&item, language.code);
+                assert!(
+                    !text.is_empty() && !text.starts_with("attention."),
+                    "{id} {text}"
+                );
+            }
+        }
+    }
+
     fn item(source: &'static str, text: &str, severity: Severity) -> Item {
         Item {
             source,
+            id: "test",
+            count: None,
             severity,
             text: text.into(),
             target: Target::Tool(source),

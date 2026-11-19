@@ -219,6 +219,8 @@ toolcrab popover open timer         # open the menu-bar panel on the timer tab
 toolcrab popover close              # close it
 toolcrab window open homebrew       # the main window on the Homebrew tool (or `home`)
 toolcrab window open --page island  # the main window on the Island settings page
+toolcrab window close               # close the main window (Toolcrab keeps running)
+toolcrab attention list             # what the attention indicator shows: id, count, text
 toolcrab widgets list island        # the island's widgets: position, width, shown or why not
 toolcrab widgets add home media     # add the media controls to Home, at half width
 toolcrab widgets remove island timer

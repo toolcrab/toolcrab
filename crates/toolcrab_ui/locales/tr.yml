@@ -171,7 +171,7 @@ settings:
     processes:
       agent_stop:
         label: "Ajanlar işlemleri durdurabilir (MCP)"
-        description: "MCP ajanları işlemleri durdurabilir (processes.stop); CLI her zaman durdurabilir."
+        description: "MCP ajanları işlemleri durdurabilir (processes.stop). Bir işlemi durdurmak o uygulamadaki kaydedilmemiş çalışmanın kaybolmasına yol açabilir; bu yüzden istenmedikçe ajan önce sorar. CLI her zaman durdurabilir."
         restart: "Çağrılar için hemen geçerli olur; bir ajan, MCP sunucusu yeniden başladıktan sonra aracı listeler."
     homebrew:
       check_every_hours:

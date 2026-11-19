@@ -165,7 +165,7 @@ settings:
     processes:
       agent_stop:
         label: "エージェントにプロセスの停止を許可（MCP）"
-        description: "MCPエージェントにプロセスの停止（processes.stop）を許可します。CLIは常に停止できます。"
+        description: "MCPエージェントにプロセスの停止（processes.stop）を許可します。停止するとそのアプリの未保存の作業が失われることがあるため、依頼された場合を除き、エージェントは先に確認します。CLIは常に停止できます。"
         restart: "呼び出しにはすぐに反映されます。エージェントがこのツールを一覧に表示するのは、MCPサーバの再起動後です。"
     homebrew:
       check_every_hours:

@@ -53,7 +53,9 @@ pub fn settings() -> Vec<SettingSpec> {
             "Let agents stop processes (MCP)",
             Kind::Bool,
             json!(false),
-            "Let MCP agents stop processes (processes.stop); the CLI may always stop.",
+            "Let MCP agents stop processes (processes.stop). Stopping one can lose unsaved work in \
+             that app, so an agent asks the user first unless the user asked for it. The CLI may \
+             always stop.",
         )
         .page(toolcrab_core::setting::AGENTS_PAGE)
         .agent_switch()
@@ -161,8 +163,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: STOP.into(),
             description: "End one of your processes, by pid or by the port it listens on: \
-                          SIGTERM, or SIGKILL with force. Unsaved work in that process is lost. \
-                          System processes, other users' processes and Toolcrab are refused."
+                          SIGTERM, or SIGKILL with force. Unsaved work in that process is lost, \
+                          so ask the user first unless the user asked for the stop. System \
+                          processes, other users' processes and Toolcrab are refused."
                 .into(),
             params: json!({
                 "type": "object",
@@ -294,6 +297,22 @@ impl Feature for ProcessesFeature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stop_texts_warn_about_unsaved_work_and_ask_for_the_users_ok() {
+        let setting = settings()
+            .into_iter()
+            .find(|spec| spec.key == "agent_stop")
+            .unwrap();
+        let stop = specs().into_iter().find(|spec| spec.name == STOP).unwrap();
+        for description in [setting.description, stop.description.as_str()] {
+            assert!(
+                description.to_lowercase().contains("unsaved work"),
+                "{description}"
+            );
+            assert!(description.contains("the user first"), "{description}");
+        }
+    }
     use service::tests::{FakeSource, ME};
     use toolcrab_core::Registry;
     use toolcrab_platform::ListeningPort;

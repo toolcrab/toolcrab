@@ -222,10 +222,14 @@ sequenceDiagram
   allows it.
 - **Window commands** (`crates/toolcrab/src/ui_commands.rs`), run in the app like the settings
   commands: `island.open [section]`, `island.close`, `island.status`, `popover.open
-  [section]`, `popover.close`, `window.open [tool | --page]`, `widgets.list|add|remove|move|wide`.
+  [section]`, `popover.close`, `window.open [tool | --page]`, `window.close [main]`,
+  `widgets.list|add|remove|move|wide`, and `attention.list`.
   Each reuses what the UI runs: the island hotkey's `Event::Hotkey` (only while not open) and
   `collapse`, the tray click's `toggle_app` (only when it opens or switches the tab), the main
-  window's `show_tool` / `show_settings` / `raise_or_open`, and for widgets the pure
+  window's `show_tool` / `show_settings` / `raise_or_open` / `close` (its close button; the
+  app keeps running, and a window that is not open answers "was not open"), the attention
+  model's `current` (`attention.list` gives each item's id and count and its English text,
+  whatever the app's language), and for widgets the pure
   `widgets::edited` (the panel's rules) stored through `settings_commands::change`, so the
   check, the guard and the live apply are those of `settings.set`. A test
   (`every_ui_action_in_a_central_list_has_a_command_or_a_setting`) maps every quick-strip

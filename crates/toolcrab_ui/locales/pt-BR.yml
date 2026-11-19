@@ -177,7 +177,7 @@ settings:
     processes:
       agent_stop:
         label: "Permitir que agentes encerrem processos (MCP)"
-        description: "Permitir que agentes MCP encerrem processos (processes.stop); a CLI sempre pode encerrar."
+        description: "Permitir que agentes MCP encerrem processos (processes.stop). Encerrar um processo pode fazer perder trabalho não salvo naquele app; por isso o agente pergunta antes, a menos que isso tenha sido pedido. A CLI sempre pode encerrar."
         restart: "Vale imediatamente para as chamadas; um agente lista a ferramenta depois que o servidor MCP dele reiniciar."
     homebrew:
       check_every_hours:

@@ -177,7 +177,7 @@ settings:
     processes:
       agent_stop:
         label: "Consenti agli agenti di arrestare processi (MCP)"
-        description: "Consenti agli agenti MCP di arrestare processi (processes.stop); la CLI può sempre arrestarli."
+        description: "Consenti agli agenti MCP di arrestare processi (processes.stop). Arrestarne uno può far perdere il lavoro non salvato in quell'app, quindi l'agente chiede prima, a meno che non gli sia stato chiesto. La CLI può sempre arrestarli."
         restart: "Ha effetto subito per le chiamate; un agente elenca lo strumento dopo il riavvio del suo server MCP."
     homebrew:
       check_every_hours:

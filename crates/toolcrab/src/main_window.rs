@@ -187,6 +187,18 @@ pub fn raise_or_open(cx: &mut App) {
     show(Request::Tools(None), cx);
 }
 
+/// Closes the window as its close button does (the app keeps running); false when it was not
+/// open.
+pub fn close(cx: &mut App) -> bool {
+    let Some(OpenWindow(window, view)) = cx.try_global::<OpenWindow>().cloned() else {
+        return false;
+    };
+    view.upgrade().is_some()
+        && window
+            .update(cx, |_, window, _| window.remove_window())
+            .is_ok()
+}
+
 /// Shows the window in Settings mode on `page`, opening it if needed.
 pub fn show_settings(page: SettingsPage, cx: &mut App) {
     show(Request::Settings(Some(page)), cx);

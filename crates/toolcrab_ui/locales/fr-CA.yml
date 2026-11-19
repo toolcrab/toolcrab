@@ -177,7 +177,7 @@ settings:
     processes:
       agent_stop:
         label: "Permettre aux agents d’arrêter des processus (MCP)"
-        description: "Permettre aux agents MCP d’arrêter des processus (processes.stop); la CLI peut toujours arrêter."
+        description: "Permettre aux agents MCP d’arrêter des processus (processes.stop). Arrêter un processus peut faire perdre le travail non enregistré dans cette app; l’agent demande donc d’abord, sauf si on le lui a demandé. La CLI peut toujours arrêter."
         restart: "Prend effet immédiatement pour les appels; un agent voit l’outil après le redémarrage de son serveur MCP."
     homebrew:
       check_every_hours:

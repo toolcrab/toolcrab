@@ -177,7 +177,7 @@ settings:
     processes:
       agent_stop:
         label: "Let agents stop processes (MCP)"
-        description: "Let MCP agents stop processes (processes.stop); the CLI may always stop."
+        description: "Let MCP agents stop processes (processes.stop). Stopping one can lose unsaved work in that app, so an agent asks the user first unless the user asked for it. The CLI may always stop."
         restart: "Takes effect at once for calls; an agent lists the tool after its MCP server starts again."
     homebrew:
       check_every_hours:

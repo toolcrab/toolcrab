@@ -171,7 +171,7 @@ settings:
     processes:
       agent_stop:
         label: "Agenten dürfen Prozesse beenden (MCP)"
-        description: "MCP-Agenten dürfen Prozesse beenden (processes.stop); die CLI darf immer beenden."
+        description: "MCP-Agenten dürfen Prozesse beenden (processes.stop). Dabei kann ungesicherte Arbeit in dieser App verloren gehen; ein Agent fragt deshalb zuerst nach, außer er wurde ausdrücklich darum gebeten. Die CLI darf immer beenden."
         restart: "Gilt für Aufrufe sofort; ein Agent listet das Werkzeug, sobald sein MCP-Server neu gestartet ist."
     homebrew:
       check_every_hours:

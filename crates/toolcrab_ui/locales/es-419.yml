@@ -177,7 +177,7 @@ settings:
     processes:
       agent_stop:
         label: "Permitir que los agentes detengan procesos (MCP)"
-        description: "Permitir que los agentes MCP detengan procesos (processes.stop); la CLI siempre puede detenerlos."
+        description: "Permitir que los agentes MCP detengan procesos (processes.stop). Detener uno puede hacer perder el trabajo sin guardar en esa app, así que el agente pregunta primero, salvo que se lo hayan pedido. La CLI siempre puede detenerlos."
         restart: "Se aplica de inmediato a las llamadas; un agente muestra la herramienta cuando su servidor MCP vuelve a iniciarse."
     homebrew:
       check_every_hours:
