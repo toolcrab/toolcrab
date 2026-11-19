@@ -7,10 +7,11 @@ use std::rc::Rc;
 use gpui::{App, Global, Subscription};
 use toolcrab_core::Settings;
 use toolcrab_core::notice::Notifier;
-use toolcrab_island::ui::{BuildSections, Island, OpenSettings};
+use toolcrab_island::ui::{BuildSections, CaptureHidden, Island, OpenSettings};
 use toolcrab_island::{ID, IslandSettings, default_enabled, shown_sections, toggle_section};
 use toolcrab_ui::{Presentation, QuickShape};
 
+use crate::capture::{self, CaptureMode};
 use crate::settings_window::SettingsPage;
 use crate::{Features, main_window, popover, quick, settings, widgets};
 
@@ -33,6 +34,13 @@ pub fn allows_notice(kind: &str, settings: &IslandSettings) -> bool {
         }
         _ => true,
     }
+}
+
+/// Whether the island is hidden from capture under `mode` while it draws section `drawn`
+/// (`None`: closed, peeking or empty). Its quick strip, widget panel and ears never show
+/// clipboard entries; the clipboard section holds the cards and the password card.
+fn capture_hidden(mode: CaptureMode, drawn: Option<&str>) -> bool {
+    mode.hides(capture::shows_clipboard(drawn))
 }
 
 /// Whether feature `id` should run: as the config says; the island, when the config does not
@@ -83,7 +91,10 @@ pub fn sync(cx: &mut App) {
             let open_settings: OpenSettings =
                 Rc::new(|cx| main_window::show_settings(SettingsPage::Island, cx));
             let open_on_hover = island_settings(cx).open_on_hover;
-            match Island::open(build, open_settings, open_on_hover, cx) {
+            // Reads the mode at each frame, so a change shows at the next redraw.
+            let hidden: CaptureHidden =
+                Rc::new(|drawn, cx| capture_hidden(capture::mode(cx), drawn));
+            match Island::open(build, open_settings, open_on_hover, hidden, cx) {
                 Ok(island) => {
                     let settings = island_settings(cx);
                     island.set_close_on_leave(settings.close_on_leave, settings.close_delay(), cx);
@@ -381,6 +392,20 @@ mod tests {
                 ear_side(&screen(None), content) < (MAX_CAPSULE_WIDTH - CAPSULE_WIDTH) / 2.0,
                 "{notice:?} is cut in a capsule"
             );
+        }
+    }
+
+    #[test]
+    fn the_island_hides_while_it_draws_the_clipboard_or_always() {
+        for drawn in [None, Some("audio"), Some("timer"), Some("clipboard")] {
+            let clipboard = drawn == Some("clipboard");
+            assert_eq!(
+                capture_hidden(CaptureMode::Clipboard, drawn),
+                clipboard,
+                "{drawn:?}"
+            );
+            assert!(capture_hidden(CaptureMode::Always, drawn), "{drawn:?}");
+            assert!(!capture_hidden(CaptureMode::Never, drawn), "{drawn:?}");
         }
     }
 

@@ -447,6 +447,7 @@ pub struct Popover {
     focus: FocusHandle,
     /// When the last tab switch started, for the `TOOLCRAB_DEBUG_TIMING` log.
     switched_at: Option<Instant>,
+    capture: crate::capture::Flag,
     _activation: Subscription,
     _appearance: Subscription,
     _remember: Subscription,
@@ -503,6 +504,7 @@ impl Popover {
             active,
             focus,
             switched_at: None,
+            capture: crate::capture::Flag::default(),
             _activation: activation,
             _appearance: theme::follow_system(window),
             _remember: remember,
@@ -606,6 +608,12 @@ impl Popover {
     }
 }
 
+/// Whether the popover shows clipboard content: the clipboard tab is the shown one (only the
+/// shown tab is drawn; the quick strip and the attention row show no entries).
+fn clipboard_visible(shown: Option<&str>) -> bool {
+    crate::capture::shows_clipboard(shown)
+}
+
 /// `TOOLCRAB_DEBUG_TIMING=1` logs how long a tab switch takes to draw.
 fn debug_timing() -> bool {
     std::env::var_os("TOOLCRAB_DEBUG_TIMING").is_some_and(|value| value == "1")
@@ -626,6 +634,11 @@ impl Render for Popover {
             });
         }
         let section = self.sections.get(self.active);
+        self.capture.apply(
+            crate::capture::mode(cx),
+            clipboard_visible(section.map(|section| section.id)),
+            window,
+        );
         let body = match section {
             Some(section) => section.view.clone().into_any_element(),
             None => div()
@@ -998,6 +1011,26 @@ mod tests {
             "disabled feature"
         );
         assert_eq!(pick_section(&[], Some("audio")), 0);
+    }
+
+    #[test]
+    fn only_the_shown_clipboard_tab_shows_clipboard_content() {
+        let shown = |ids: &[&'static str], wanted| ids.get(pick_section(ids, wanted)).copied();
+        assert!(clipboard_visible(shown(&BOTH, Some("clipboard"))));
+        assert!(clipboard_visible(shown(&BOTH, None)), "the first tab");
+        assert!(
+            !clipboard_visible(shown(&BOTH, Some("audio"))),
+            "another tab; the clipboard one is not drawn"
+        );
+        assert!(
+            !clipboard_visible(shown(&["audio"], Some("clipboard"))),
+            "the clipboard feature off"
+        );
+        assert!(!clipboard_visible(shown(&[], None)), "no sections at all");
+        assert!(
+            clipboard_visible(shown(&["clipboard"], None)),
+            "the only one"
+        );
     }
 
     #[test]

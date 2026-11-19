@@ -16,7 +16,7 @@ use objc2::{Encode, sel};
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSEventModifierFlags,
     NSEventType, NSScreen, NSStatusWindowLevel, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWorkspace,
+    NSWindowSharingType, NSWorkspace,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -177,6 +177,18 @@ pub(crate) fn overlay_debug(window: &dyn HasWindowHandle) -> Result<String> {
 
 pub(crate) fn set_ignores_mouse(window: &dyn HasWindowHandle, ignores: bool) -> Result<()> {
     overlay_window(window)?.setIgnoresMouseEvents(ignores);
+    Ok(())
+}
+
+/// `NSWindowSharingNone` keeps the window out of screenshots, recordings and screen sharing;
+/// `ReadOnly` is AppKit's default.
+pub(crate) fn set_capture_hidden(window: &dyn HasWindowHandle, hidden: bool) -> Result<()> {
+    let sharing = if hidden {
+        NSWindowSharingType::None
+    } else {
+        NSWindowSharingType::ReadOnly
+    };
+    overlay_window(window)?.setSharingType(sharing);
     Ok(())
 }
 

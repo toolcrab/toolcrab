@@ -310,7 +310,7 @@ danger colour; the icon and the count carry the meaning too.
 | Machine load | `monitor.rs` | mach `host_statistics`, sysctl, IOKit `PerformanceStatistics` |
 | Machine facts, user name | `about.rs` | sysctl (`kern.osproductversion`, `hw.model`, `machdep.cpu.brand_string`, `hw.memsize`, `kern.boottime`), `NSFullUserName`, `NSUserName` |
 | Processes and ports | `processes.rs` | libproc, signals |
-| Island window support | `overlay.rs` | notch geometry, Reduce Motion, pointer and screen watches, window level |
+| Island window support, hiding from capture | `overlay.rs` | notch geometry, Reduce Motion, pointer and screen watches, window level, `NSWindow.sharingType` (none hides any Toolcrab window from screen capture) |
 | File previews, app icons, sounds | `thumbnail.rs`, `icon.rs`, `sound.rs` | Quick Look, app icons, `NSSound` |
 
 The rule is that all `unsafe` code and FFI lives in `toolcrab_platform`. It holds at the time

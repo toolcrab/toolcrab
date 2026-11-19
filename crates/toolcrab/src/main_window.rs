@@ -52,6 +52,12 @@ pub fn in_use(exists: bool, visible: bool) -> bool {
     exists && visible
 }
 
+/// Whether the window shows clipboard content: Tools mode on the clipboard tool (Home and the
+/// settings pages show no entries).
+fn clipboard_visible(mode: Mode, tool: Option<&str>) -> bool {
+    mode == Mode::Tools && crate::capture::shows_clipboard(tool)
+}
+
 /// The Tools list for the running tools `running`: Home first, always.
 fn tool_ids(running: &[&'static str]) -> Vec<&'static str> {
     std::iter::once(home::ID)
@@ -303,6 +309,7 @@ pub struct MainWindow {
     /// The window title last set.
     title: &'static str,
     bounds: WindowBounds,
+    capture: crate::capture::Flag,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -347,6 +354,7 @@ impl MainWindow {
             generation: 0,
             title: title(nav.mode),
             bounds: window.window_bounds(),
+            capture: crate::capture::Flag::default(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -730,6 +738,10 @@ impl Render for MainWindow {
             }
             Mode::Settings => self.render_settings(window, cx),
         };
+        // After `render_tools`, whose reselect makes `nav.tool` the shown tool.
+        let visible = clipboard_visible(self.nav.mode, self.nav.tool);
+        self.capture
+            .apply(crate::capture::mode(cx), visible, window);
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -911,6 +923,29 @@ mod tests {
             Request::Settings(Some(SettingsPage::Island))
         );
         assert_eq!(Request::from(Nav::default()), Request::Tools(None));
+    }
+
+    #[test]
+    fn only_the_clipboard_tool_shows_clipboard_content() {
+        assert!(clipboard_visible(Mode::Tools, Some("clipboard")));
+        for tool in [None, Some(home::ID), Some("audio"), Some("timer")] {
+            assert!(!clipboard_visible(Mode::Tools, tool), "{tool:?}");
+        }
+        for tool in [Some("clipboard"), None, Some(home::ID)] {
+            assert!(
+                !clipboard_visible(Mode::Settings, tool),
+                "the settings pages, even with the clipboard chosen in Tools: {tool:?}"
+            );
+        }
+        let mut nav = on("clipboard");
+        nav.reselect(&tool_ids(&["audio", "timer"]));
+        assert!(
+            !clipboard_visible(nav.mode, nav.tool),
+            "the clipboard feature off: Home shows instead"
+        );
+        nav.apply(Request::Tools(Some("clipboard")));
+        nav.reselect(&tool_ids(&ALL));
+        assert!(clipboard_visible(nav.mode, nav.tool), "back on and chosen");
     }
 
     #[test]

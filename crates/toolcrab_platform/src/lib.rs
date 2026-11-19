@@ -140,6 +140,22 @@ pub fn set_window_height_keep_top(
     }
 }
 
+/// Keeps a window out of screenshots, screen recordings and screen sharing (`true`), or lets
+/// them see it again (`false`, the default of a new window). Main thread only.
+pub fn set_window_capture_hidden(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    hidden: bool,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_capture_hidden(window, hidden);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, hidden);
+        Ok(())
+    }
+}
+
 /// Directory for the app's own files (config, history). On macOS
 /// `~/Library/Application Support/toolcrab`. It may not exist yet.
 pub fn app_data_dir() -> Result<PathBuf> {

@@ -91,6 +91,10 @@ pub struct Panel {
 /// one of the island's tabs.
 pub type BuildPanel = Rc<dyn Fn(ShowSection, &mut App) -> Option<Panel>>;
 
+/// Asked before each frame whether the window is hidden from screen capture, with the section
+/// the island draws now (`None` while it draws none: closed, peeking or the empty state).
+pub type CaptureHidden = Rc<dyn Fn(Option<&'static str>, &App) -> bool>;
+
 /// Asked for every notice before it may show (the app checks `[island] notify_*` there).
 pub type AllowNotice = Rc<dyn Fn(&Notice, &App) -> bool>;
 
@@ -108,11 +112,13 @@ pub struct Island {
 
 impl Island {
     /// Opens the island window at the top of the primary screen.
-    /// `open_settings` opens the settings page where the user picks what the island shows.
+    /// `open_settings` opens the settings page where the user picks what the island shows;
+    /// `capture_hidden` is asked from the first frame on.
     pub fn open(
         build_sections: BuildSections,
         open_settings: OpenSettings,
         open_on_hover: bool,
+        capture_hidden: CaptureHidden,
         cx: &mut App,
     ) -> anyhow::Result<Island> {
         let screen = current_screen().ok_or_else(|| anyhow::anyhow!("there is no screen"))?;
@@ -143,6 +149,7 @@ impl Island {
                     build_sections,
                     open_settings,
                     open_on_hover,
+                    capture_hidden,
                     window,
                     cx,
                 )
@@ -369,6 +376,12 @@ fn counts_as_inside(in_zone: bool, drag_active: bool, pressed_inside: bool) -> b
     in_zone || (drag_active && pressed_inside)
 }
 
+/// The section whose content the island draws: the shown tab while this opening's content
+/// exists (opening, open, closing), `None` otherwise.
+fn drawn_section(built: bool, shown: Option<&'static str>) -> Option<&'static str> {
+    shown.filter(|_| built)
+}
+
 /// What reaches the view from the system watchers and the features.
 enum Signal {
     Pointer(PointerEvent),
@@ -420,6 +433,9 @@ pub struct IslandView {
     reduce_motion: bool,
     /// The click-through flag last given to the window.
     ignores_mouse: Option<bool>,
+    capture_hidden: CaptureHidden,
+    /// The capture flag last given to the window.
+    hidden_from_capture: Option<bool>,
     /// The last pointer position, window-local.
     pointer_at: Option<(f32, f32)>,
     /// The mouse button went down on the zone and is not released yet.
@@ -447,6 +463,7 @@ impl IslandView {
         build_sections: BuildSections,
         open_settings: OpenSettings,
         open_on_hover: bool,
+        capture_hidden: CaptureHidden,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -499,6 +516,8 @@ impl IslandView {
             epoch: Instant::now(),
             reduce_motion: toolcrab_platform::reduce_motion(),
             ignores_mouse: None,
+            capture_hidden,
+            hidden_from_capture: None,
             pointer_at: None,
             pressed_inside: false,
             focus: cx.focus_handle(),
@@ -548,6 +567,21 @@ impl IslandView {
         }
         self.ignores_mouse = Some(ignores);
         if let Err(error) = toolcrab_platform::set_ignores_mouse(window, ignores) {
+            eprintln!("toolcrab: {error:#}");
+        }
+    }
+
+    fn update_capture(&mut self, window: &Window, cx: &App) {
+        let drawn = drawn_section(
+            self.built,
+            self.sections.get(self.active).map(|section| section.id),
+        );
+        let hidden = (self.capture_hidden)(drawn, cx);
+        if self.hidden_from_capture == Some(hidden) {
+            return;
+        }
+        self.hidden_from_capture = Some(hidden);
+        if let Err(error) = toolcrab_platform::set_window_capture_hidden(window, hidden) {
             eprintln!("toolcrab: {error:#}");
         }
     }
@@ -1177,6 +1211,7 @@ impl Render for IslandView {
         if self.ears_alpha.target() == 0.0 && self.ears_alpha.settled(now) {
             self.ear_item = None;
         }
+        self.update_capture(window, cx);
 
         let screen = self.screen;
         let width = self.frame.width;
@@ -1431,6 +1466,23 @@ fn render_ears(item: &EarItem, layout: EarLayout, opacity: f32) -> gpui::AnyElem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_drawn_section_is_the_shown_tab_only_while_content_exists() {
+        assert_eq!(drawn_section(true, Some("clipboard")), Some("clipboard"));
+        assert_eq!(
+            drawn_section(true, Some("audio")),
+            Some("audio"),
+            "another tab"
+        );
+        assert_eq!(drawn_section(true, None), None, "open on the empty state");
+        assert_eq!(
+            drawn_section(false, Some("clipboard")),
+            None,
+            "closed or peeking: no content is drawn"
+        );
+        assert_eq!(drawn_section(false, None), None);
+    }
 
     #[test]
     fn only_a_drag_begun_on_the_island_counts_as_on_it() {

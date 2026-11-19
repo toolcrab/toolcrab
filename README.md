@@ -126,6 +126,11 @@ theme = "system"               # "system", "light" or "dark"
 [features]                     # every feature is on unless listed as false
 processes = false
 
+[general]
+hide_from_capture = "clipboard"  # keep windows out of screenshots, recordings and screen
+                                 # sharing: "clipboard" (while they show clipboard history),
+                                 # "always" or "never"
+
 [clipboard]
 hotkey = "ctrl+opt+cmd+v"      # opens the popover on the clipboard tab; "" for none
 paste_on_select = true

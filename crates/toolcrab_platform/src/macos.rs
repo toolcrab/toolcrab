@@ -48,8 +48,9 @@ pub(crate) use media::send_media_key;
 pub(crate) use monitor::system_sample;
 pub(crate) use mute::{Side as MuteSide, current_mute};
 pub(crate) use overlay::{
-    focus_overlay, modifier_held, overlay_debug, reduce_motion, set_ignores_mouse,
-    set_window_frame, top_of_screen, unfocus_overlay, watch_pointer, watch_screens,
+    focus_overlay, modifier_held, overlay_debug, reduce_motion, set_capture_hidden,
+    set_ignores_mouse, set_window_frame, top_of_screen, unfocus_overlay, watch_pointer,
+    watch_screens,
 };
 pub(crate) use owner::owning_app;
 pub(crate) use paste::{

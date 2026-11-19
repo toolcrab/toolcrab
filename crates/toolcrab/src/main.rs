@@ -4,6 +4,7 @@
 //! GPUI, no tray icon).
 
 mod attention;
+mod capture;
 mod cli;
 mod color;
 mod home;

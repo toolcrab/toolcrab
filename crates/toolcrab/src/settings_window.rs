@@ -25,6 +25,7 @@ use toolcrab_clipboard::ui::secret_logic::{PASSWORD_MODE_CHOICES, password_mode_
 use toolcrab_clipboard::{ClipboardHandle, ClipboardSettings};
 use toolcrab_ui::{Lucide, icon_button, tokens};
 
+use crate::capture::{self, CaptureMode};
 use crate::{AudioUi, ClipboardUi, Features, settings};
 
 /// The settings pages, in sidebar order.
@@ -291,8 +292,33 @@ fn clipboard_page(cx: &App) -> SettingPage {
                 ),
         );
     }
+    let capture_options = CaptureMode::ALL
+        .into_iter()
+        .map(|mode| {
+            (
+                SharedString::from(mode.as_config()),
+                SharedString::from(mode.label()),
+            )
+        })
+        .collect();
+    let capture_field = SettingField::dropdown(
+        capture_options,
+        |cx| SharedString::from(capture::mode(cx).as_config()),
+        |value, cx| {
+            if let Some(mode) = CaptureMode::parse(&value) {
+                capture::set_mode(mode, cx);
+            }
+        },
+    );
     SettingPage::new("Clipboard")
         .group(passwords)
+        .group(
+            SettingGroup::new().item(
+                SettingItem::new("Hide from screen capture", capture_field).description(
+                    "Hidden windows are missing from screenshots, recordings and screen sharing.",
+                ),
+            ),
+        )
         .group(
             SettingGroup::new().item(
                 SettingItem::new("App rules", SettingField::render(|_, _, cx| rules_list(cx)))
