@@ -44,6 +44,15 @@ impl SettingsPage {
             .collect()
     }
 
+    /// The pages the sidebar lists with `settings` where the session offers `capabilities`, in
+    /// sidebar order: the only pages `window.open --page` offers.
+    pub fn listed(settings: &Config, capabilities: &Capabilities) -> Vec<SettingsPage> {
+        listed(&crate::features::uis(), settings, capabilities)
+            .iter()
+            .map(|page| SettingsPage(page.id))
+            .collect()
+    }
+
     pub fn id(self) -> &'static str {
         self.0
     }
@@ -144,6 +153,72 @@ fn listed(uis: &UiRegistry, settings: &Config, capabilities: &Capabilities) -> V
         .collect()
 }
 
+/// For a registry setting, the capability it needs that `capabilities` lacks; `None`: the
+/// setting is offered (`settings.list` lists it, `get` and `set` take it). A setting a Settings
+/// row edits (`Row::setting`, an Agents switch) is offered while one such row would be listed
+/// (its page's need and its own); any other (a `features.<id>` switch, a row shown only while
+/// another setting is on) while the feature it belongs to is.
+pub fn setting_lacks(
+    capabilities: &Capabilities,
+) -> impl Fn(&SettingSpec) -> Option<toolcrab_platform::Capability> + use<> {
+    let capabilities = *capabilities;
+    let rows = edited_settings(&crate::features::uis());
+    move |spec| {
+        let lacking = |needs: &[Option<toolcrab_platform::Capability>]| {
+            needs
+                .iter()
+                .flatten()
+                .copied()
+                .find(|capability| !capabilities.offers(Some(*capability)))
+        };
+        let name = spec.name();
+        let mut edited = rows
+            .iter()
+            .filter(|(setting, _)| *setting == name)
+            .peekable();
+        if edited.peek().is_some() {
+            let mut first = None;
+            for (_, needs) in edited {
+                match lacking(needs) {
+                    None => return None,
+                    Some(capability) => first = first.or(Some(capability)),
+                }
+            }
+            return first;
+        }
+        let feature = if spec.section == "features" {
+            spec.key
+        } else {
+            spec.section
+        };
+        lacking(&[crate::features::needs(feature)])
+    }
+}
+
+/// Each registry setting a row of the Settings window edits, with what listing that row needs
+/// (its page's need and its own), the pages built with the default settings.
+fn edited_settings(uis: &UiRegistry) -> Vec<(String, [Option<toolcrab_platform::Capability>; 2])> {
+    let settings = Config::default();
+    pages(uis)
+        .into_iter()
+        .flat_map(|page| {
+            let page_needs = crate::features::needs(page.id);
+            match page.body {
+                Body::Declared(spec) => (spec.groups)(&settings)
+                    .into_iter()
+                    .flat_map(|group| group.rows)
+                    .filter_map(|row| Some((row.setting()?.to_string(), [page_needs, row.needs])))
+                    .collect(),
+                Body::Agents => agents_page::agent_switches()
+                    .iter()
+                    .map(|spec| (spec.name(), [page_needs, agents_page::switch_needs(spec)]))
+                    .collect(),
+                Body::Modules => Vec::new(),
+            }
+        })
+        .collect()
+}
+
 /// What the sidebar lists with `settings` and `capabilities`, without a window: each listed
 /// page with what it needs and its items (declared rows, modules, agent switches) with theirs.
 #[cfg(test)]
@@ -160,11 +235,17 @@ pub(crate) fn outline(settings: &Config, capabilities: &Capabilities) -> Vec<Out
                     .flat_map(|group| &group.rows)
                     .map(|row| (row.describe().to_string(), row.needs))
                     .collect(),
-                Body::Modules => crate::features::needs_by_feature()
-                    .into_iter()
-                    .filter(|(_, needs)| capabilities.offers(*needs))
-                    .map(|(id, needs)| (format!("module {id}"), needs))
-                    .collect(),
+                Body::Modules => modules_page::listed(
+                    crate::all_features()
+                        .features
+                        .iter()
+                        .map(|feature| toolcrab_core::FeatureInfo::of(feature.as_ref(), false))
+                        .collect(),
+                    capabilities,
+                )
+                .into_iter()
+                .map(|feature| (format!("module {}", feature.id), feature.needs))
+                .collect(),
                 Body::Agents => agents_page::offered_switches(capabilities)
                     .iter()
                     .map(|spec| {

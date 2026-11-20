@@ -5,6 +5,7 @@
 
 use gpui::App;
 use gpui_component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
+use toolcrab_core::FeatureInfo;
 use toolcrab_platform::Capabilities;
 use toolcrab_ui::t;
 
@@ -12,12 +13,8 @@ use crate::Features;
 
 /// One switch per offered feature; turning it on or off takes effect at once.
 pub(super) fn modules_page(title: String, capabilities: &Capabilities, cx: &App) -> SettingPage {
-    let items = cx
-        .global::<Features>()
-        .0
-        .features()
+    let items = listed(cx.global::<Features>().0.features(), capabilities)
         .into_iter()
-        .filter(|feature| capabilities.offers(feature.needs))
         .map(|feature| {
             let id = feature.id;
             let field = SettingField::switch(
@@ -33,4 +30,12 @@ pub(super) fn modules_page(title: String, capabilities: &Capabilities, cx: &App)
             )
         });
     SettingPage::new(title).group(SettingGroup::new().items(items))
+}
+
+/// The features the page lists where the session offers `capabilities`, in their order.
+pub(super) fn listed(features: Vec<FeatureInfo>, capabilities: &Capabilities) -> Vec<FeatureInfo> {
+    features
+        .into_iter()
+        .filter(|feature| capabilities.offers(feature.needs))
+        .collect()
 }

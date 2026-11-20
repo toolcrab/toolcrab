@@ -13,6 +13,7 @@ use toolcrab_core::{
     COMMANDS_COMMAND, Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, FeatureInfo,
     LogArgs, Settings, When, validate_args,
 };
+use toolcrab_platform::Capability;
 use toolcrab_ui::feature::UiRegistry;
 
 use crate::{Features, island, settings};
@@ -155,10 +156,17 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 /// The commands the app itself runs, next to the features': the settings commands,
-/// `toolcrab.capabilities`, the commands for its windows (`ui_commands`) and `agents.log`.
+/// `toolcrab.capabilities`, the commands for its windows (`ui_commands`) and `agents.log`,
+/// whatever this system offers.
 pub fn app_specs() -> Vec<CommandSpec> {
+    app_specs_on(&toolcrab_platform::Capabilities::ALL)
+}
+
+/// `app_specs` where the session offers `capabilities` (`ui_commands::specs_on`): what the app
+/// offers the CLI and agents.
+pub fn app_specs_on(capabilities: &toolcrab_platform::Capabilities) -> Vec<CommandSpec> {
     let mut all = specs();
-    all.extend(crate::ui_commands::specs());
+    all.extend(crate::ui_commands::specs_on(capabilities));
     all.push(crate::agent_log::spec());
     all
 }
@@ -170,7 +178,8 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
     if command.name == COMMANDS_COMMAND {
         let mut list = cx.global_mut::<Features>().0.dispatch(command)?;
         if let Value::Array(items) = &mut list {
-            items.extend(app_specs().iter().map(|spec| json!(spec)));
+            let offered = app_specs_on(&toolcrab_platform::capabilities());
+            items.extend(offered.iter().map(|spec| json!(spec)));
         }
         return Ok(list);
     }
@@ -178,10 +187,17 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
         let spec = specs().into_iter().find(|spec| spec.name == CAPABILITIES);
         validate_args(&spec.expect("declared above"), &command.args).map_err(invalid)?;
         let registry = &cx.global::<Features>().0;
+        let offered = toolcrab_platform::capabilities();
         let mut commands = registry.commands();
-        commands.extend(app_specs());
-        let settings = list(&all_now(cx), None, settings::get(cx)).map_err(invalid)?;
-        return Ok(capabilities(&registry.features(), &commands, settings));
+        commands.extend(app_specs_on(&offered));
+        let lacks = crate::settings_window::setting_lacks(&offered);
+        let settings = list(&all_now(cx), None, settings::get(cx), &lacks)?;
+        return Ok(capabilities(
+            &registry.features(),
+            &offered,
+            &commands,
+            settings,
+        ));
     }
     if command.name.starts_with("settings.") {
         return run(command, caller, cx);
@@ -294,12 +310,18 @@ fn check_agent_command(
     )
 }
 
-/// `toolcrab.capabilities`: the app version, the features (on or off), the `commands` with
+/// `toolcrab.capabilities`: the app version, the features `offered` (on or off), the `commands` with
 /// their annotations and the `settings` (as `settings.list` shows them). Nothing else is read,
 /// so no clipboard content and no key outside the registry is in it.
-fn capabilities(features: &[FeatureInfo], commands: &[CommandSpec], settings: Value) -> Value {
+fn capabilities(
+    features: &[FeatureInfo],
+    offered: &toolcrab_platform::Capabilities,
+    commands: &[CommandSpec],
+    settings: Value,
+) -> Value {
     let features: Vec<Value> = features
         .iter()
+        .filter(|feature| offered.offers(feature.needs))
         .map(|feature| {
             json!({
                 "id": feature.id,
@@ -366,11 +388,13 @@ fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandE
     };
     validate_args(&spec, &command.args).map_err(invalid)?;
     let specs = all_now(cx);
+    let lacks = crate::settings_window::setting_lacks(&toolcrab_platform::capabilities());
     let text = |key: &str| command.args[key].as_str().unwrap_or_default().to_string();
     if command.name == LIST {
-        return list(&specs, command.args["section"].as_str(), settings::get(cx)).map_err(invalid);
+        let section = command.args["section"].as_str();
+        return list(&specs, section, settings::get(cx), &lacks);
     }
-    let found = setting::find(&specs, &text("key")).map_err(invalid)?;
+    let found = offered(&specs, &text("key"), &lacks)?;
     match command.name.as_str() {
         GET => Ok(setting::describe(found, settings::get(cx))),
         SET => {
@@ -398,25 +422,59 @@ fn set_value(spec: &SettingSpec, given: &Value) -> Result<Value, String> {
     }
 }
 
-/// `settings.list`: every setting, or those of `section`.
+/// What a registry setting needs that this system lacks (`settings_window::setting_lacks`).
+type Lacks<'a> = &'a dyn Fn(&SettingSpec) -> Option<Capability>;
+
+/// Setting `name` among `specs`, if this system offers it (`lacks`): one it does not is
+/// `unsupported`, naming the capability.
+fn offered<'a>(
+    specs: &'a [SettingSpec],
+    name: &str,
+    lacks: Lacks,
+) -> Result<&'a SettingSpec, CommandError> {
+    let found = setting::find(specs, name).map_err(invalid)?;
+    match lacks(found) {
+        Some(capability) => Err(CommandError::unsupported(
+            &format!("setting `{}`", found.name()),
+            capability,
+        )),
+        None => Ok(found),
+    }
+}
+
+/// `settings.list`: every setting this system offers (`lacks`), or those of `section`. A
+/// section with none of them offered is `unsupported`.
 fn list(
     specs: &[SettingSpec],
     section: Option<&str>,
     settings: &Settings,
-) -> Result<Value, String> {
+    lacks: Lacks,
+) -> Result<Value, CommandError> {
+    let (shown, hidden): (Vec<&SettingSpec>, Vec<&SettingSpec>) =
+        specs.iter().partition(|spec| lacks(spec).is_none());
     if let Some(section) = section
-        && !specs.iter().any(|spec| spec.section == section)
+        && !shown.iter().any(|spec| spec.section == section)
     {
-        let known: Vec<&str> = setting::sections(specs)
-            .into_iter()
-            .filter(|section| !section.is_empty())
-            .collect();
-        return Err(format!(
+        if let Some(capability) = hidden
+            .iter()
+            .find(|spec| spec.section == section)
+            .and_then(|spec| lacks(spec))
+        {
+            let what = format!("settings section `{section}`");
+            return Err(CommandError::unsupported(&what, capability));
+        }
+        let mut known: Vec<&str> = Vec::new();
+        for spec in &shown {
+            if !spec.section.is_empty() && !known.contains(&spec.section) {
+                known.push(spec.section);
+            }
+        }
+        return Err(invalid(format!(
             "unknown section `{section}`; sections: {}",
             known.join(", ")
-        ));
+        )));
     }
-    Ok(specs
+    Ok(shown
         .iter()
         .filter(|spec| section.is_none_or(|section| spec.section == section))
         .map(|spec| setting::describe(spec, settings))
@@ -1339,9 +1397,9 @@ pub(crate) mod tests {
     fn list_shows_everything_or_one_section_and_refuses_an_unknown_one() {
         let specs = registry();
         let settings = Settings::default();
-        let everything = list(&specs, None, &settings).unwrap();
+        let everything = list(&specs, None, &settings, &|_| None).unwrap();
         assert_eq!(everything.as_array().unwrap().len(), specs.len());
-        let clipboard = list(&specs, Some("clipboard"), &settings).unwrap();
+        let clipboard = list(&specs, Some("clipboard"), &settings, &|_| None).unwrap();
         let shown: Vec<&str> = clipboard
             .as_array()
             .unwrap()
@@ -1361,7 +1419,7 @@ pub(crate) mod tests {
         );
         assert_eq!(clipboard[2]["agent_writable"], false);
         assert_eq!(clipboard[1]["agent_writable"], true);
-        let top = list(&specs, Some(""), &settings).unwrap();
+        let top = list(&specs, Some(""), &settings, &|_| None).unwrap();
         assert_eq!(
             top.as_array().unwrap().len(),
             1,
@@ -1369,12 +1427,70 @@ pub(crate) mod tests {
         );
         assert_eq!(top[0]["name"], "theme");
         for section in ["nope", " ", "Clipboard"] {
-            let error = list(&specs, Some(section), &settings).unwrap_err();
+            let error = list(&specs, Some(section), &settings, &|_| None).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgs);
             assert!(
-                error.starts_with(&format!("unknown section `{section}`")),
+                error
+                    .message
+                    .starts_with(&format!("unknown section `{section}`")),
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn a_setting_this_system_lacks_is_neither_listed_nor_read_nor_written() {
+        use toolcrab_platform::{Capabilities, Capability as C, Support};
+        let specs = registry();
+        let settings = Settings::default();
+        let session = Capabilities::ALL
+            .with(C::PerAppVolume, Support::Absent)
+            .with(C::SyntheticPaste, Support::Absent);
+        let lacks = crate::settings_window::setting_lacks(&session);
+        let names = |listed: Value| -> Vec<String> {
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let everything = names(list(&specs, None, &settings, &lacks).unwrap());
+        assert_eq!(everything.len(), specs.len() - 6, "{everything:?}");
+        assert!(!everything.iter().any(|name| name.starts_with("audio.")));
+        assert!(!everything.contains(&"clipboard.paste_on_select".to_string()));
+        assert!(everything.contains(&"clipboard.privacy".to_string()));
+        let clipboard = names(list(&specs, Some("clipboard"), &settings, &lacks).unwrap());
+        assert!(!clipboard.contains(&"clipboard.paste_on_select".to_string()));
+        assert_eq!(clipboard.len(), 5, "{clipboard:?}");
+        let error = list(&specs, Some("audio"), &settings, &lacks).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unsupported);
+        assert_eq!(
+            error.message,
+            "settings section `audio` is not available on this system: it needs the \
+             `per_app_volume` capability"
+        );
+        for (name, capability) in [
+            ("audio.sort", "per_app_volume"),
+            ("features.audio", "per_app_volume"),
+            ("clipboard.paste_on_select", "synthetic_paste"),
+        ] {
+            let error = offered(&specs, name, &lacks).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Unsupported, "{name}");
+            assert!(
+                error
+                    .message
+                    .starts_with(&format!("setting `{name}` is not available"))
+                    && error.message.contains(&format!("`{capability}`")),
+                "{}",
+                error.message
+            );
+        }
+        for name in ["clipboard.privacy", "theme", "features.clipboard"] {
+            assert_eq!(offered(&specs, name, &lacks).unwrap().name(), name);
+        }
+        let error = offered(&specs, "audio.nope", &lacks).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgs, "unknown stays unknown");
     }
 
     #[test]
@@ -1983,7 +2099,13 @@ pub(crate) mod tests {
             );
         }
         assert!(words(crate::ui_commands::WINDOW_OPEN, "tool").contains(&crate::home::ID.into()));
-        for page in crate::settings_window::SettingsPage::all() {
+        let pages = crate::settings_window::SettingsPage::all();
+        assert_eq!(
+            words(crate::ui_commands::WINDOW_OPEN, "page").len(),
+            pages.len(),
+            "with every capability every page"
+        );
+        for page in pages {
             assert!(
                 words(crate::ui_commands::WINDOW_OPEN, "page").contains(&page.id().into()),
                 "{}",
@@ -2014,8 +2136,9 @@ pub(crate) mod tests {
         settings.set_key("clipboard", "privacy", true);
         let shown = capabilities(
             &feature_infos(),
+            &toolcrab_platform::Capabilities::ALL,
             &every_command(),
-            list(&registry(), None, &settings).unwrap(),
+            list(&registry(), None, &settings, &|_| None).unwrap(),
         );
         assert_eq!(shown["app"], "Toolcrab");
         assert_eq!(shown["version"], env!("CARGO_PKG_VERSION"));
@@ -2090,8 +2213,9 @@ pub(crate) mod tests {
         ));
         let shown = capabilities(
             &feature_infos(),
+            &toolcrab_platform::Capabilities::ALL,
             &every_command(),
-            list(&registry(), None, &settings).unwrap(),
+            list(&registry(), None, &settings, &|_| None).unwrap(),
         );
         let text = shown.to_string();
         assert!(!text.contains(secret), "only registry keys are read");
@@ -2108,10 +2232,15 @@ pub(crate) mod tests {
 
     #[test]
     fn settings_list_and_capabilities_stay_byte_for_byte() {
-        let listed = list(&registry(), None, &Settings::default()).unwrap();
+        let listed = list(&registry(), None, &Settings::default(), &|_| None).unwrap();
         let items = listed.as_array().unwrap();
         crate::snapshot::check("settings_list.jsonl", &crate::snapshot::lines(items));
-        let mut shown = capabilities(&feature_infos(), &every_command(), listed.clone());
+        let mut shown = capabilities(
+            &feature_infos(),
+            &toolcrab_platform::Capabilities::ALL,
+            &every_command(),
+            listed.clone(),
+        );
         shown["version"] = json!("<version>");
         let (commands, settings) = (shown["commands"].take(), shown["settings"].take());
         assert_eq!(

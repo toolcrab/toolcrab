@@ -64,6 +64,9 @@ pub struct Rules {
     /// Before the call the app closes its panels and waits this long, so the command sees the
     /// screen without them (the color loupe).
     pub clear_screen: Option<Duration>,
+    /// The capability the command needs beyond its feature's; where the session lacks it, the
+    /// command is not offered.
+    pub needs: Option<toolcrab_platform::Capability>,
 }
 
 /// What an agent log row shows of a call's arguments, cut short.
@@ -240,6 +243,17 @@ impl CommandSpec {
             .all(|gate| gate.when != When::Always || (gate.on)(settings))
     }
 
+    /// The same spec, offered only where the session offers `capability` (`Rules::needs`).
+    pub fn needs(mut self, capability: Option<toolcrab_platform::Capability>) -> Self {
+        self.rules.needs = capability;
+        self
+    }
+
+    /// Whether the session's `capabilities` offer what the command needs (`Rules::needs`).
+    pub fn offered_on(&self, capabilities: &toolcrab_platform::Capabilities) -> bool {
+        capabilities.offers(self.rules.needs)
+    }
+
     /// The same spec, declared to need a screen without the app's panels, `delay` after they
     /// close.
     pub fn clears_screen(mut self, delay: Duration) -> Self {
@@ -304,6 +318,8 @@ pub enum ErrorCode {
     Failed,
     /// The app could not answer in time.
     Unavailable,
+    /// What was asked needs a capability this system does not offer (`CommandError::unsupported`).
+    Unsupported,
 }
 
 impl ErrorCode {
@@ -316,6 +332,7 @@ impl ErrorCode {
             ErrorCode::InvalidArgs => "invalid_args",
             ErrorCode::Failed => "failed",
             ErrorCode::Unavailable => "unavailable",
+            ErrorCode::Unsupported => "unsupported",
         }
     }
 }
@@ -333,6 +350,17 @@ impl CommandError {
             code,
             message: message.into(),
         }
+    }
+
+    /// `what` (`feature \`audio\``) does not exist on this system, as it needs `capability`.
+    pub fn unsupported(what: &str, capability: toolcrab_platform::Capability) -> Self {
+        Self::new(
+            ErrorCode::Unsupported,
+            format!(
+                "{what} is not available on this system: it needs the `{}` capability",
+                capability.name()
+            ),
+        )
     }
 }
 
@@ -749,6 +777,7 @@ mod tests {
             ErrorCode::InvalidArgs,
             ErrorCode::Failed,
             ErrorCode::Unavailable,
+            ErrorCode::Unsupported,
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), json!(code.as_str()));
         }

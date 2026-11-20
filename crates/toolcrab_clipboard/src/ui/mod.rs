@@ -177,7 +177,7 @@ pub struct AppLook {
 pub struct ClipboardModel {
     handle: ClipboardHandle,
     entries: Vec<Entry>,
-    /// `[clipboard] paste_on_select`, kept here by the app.
+    /// Whether choosing an entry pastes it (`paste::wants_paste`), kept here by the app.
     paste_on_select: bool,
     /// By bundle id, fetched once (off the main thread) for the entries' and the rules' apps.
     looks: HashMap<AppId, AppLook>,

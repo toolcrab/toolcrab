@@ -3,12 +3,19 @@
 
 use std::time::Duration;
 
+use toolcrab_platform::{Capabilities, Capability};
 use toolcrab_ui::t;
 
 /// How long after the popover closes the ⌘V is sent. The popover never activates Toolcrab, but
 /// it holds keyboard focus while open; the window server needs a moment after it closes to give
 /// focus back to the active app, or the keys would reach no one.
 pub const PASTE_DELAY: Duration = Duration::from_millis(80);
+
+/// Whether choosing an entry is to paste it: `[clipboard] paste_on_select` is on and the
+/// session offers sending the paste keys (`synthetic_paste`); else it only copies.
+pub fn wants_paste(paste_on_select: bool, capabilities: &Capabilities) -> bool {
+    paste_on_select && capabilities.offers(Some(Capability::SyntheticPaste))
+}
 
 /// Paste only when the user wants it and the system allows posting keys.
 pub fn effective_paste(paste_on_select: bool, accessibility_granted: bool) -> bool {
@@ -48,6 +55,24 @@ pub fn shows_plain_button(has_rich: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choosing_pastes_only_where_the_paste_keys_can_be_sent() {
+        use toolcrab_platform::Support;
+        let without = Capabilities::ALL.with(Capability::SyntheticPaste, Support::Absent);
+        let limited =
+            Capabilities::NONE.with(Capability::SyntheticPaste, Support::Limited("platform.x"));
+        assert!(wants_paste(true, &Capabilities::ALL));
+        assert!(wants_paste(true, &limited), "a limit still pastes");
+        assert!(!wants_paste(true, &without));
+        assert!(!wants_paste(true, &Capabilities::NONE));
+        for capabilities in [Capabilities::ALL, without, limited] {
+            assert!(
+                !wants_paste(false, &capabilities),
+                "the setting off never pastes"
+            );
+        }
+    }
 
     #[test]
     fn the_plain_button_shows_only_with_formatting_and_names_the_shift_key() {

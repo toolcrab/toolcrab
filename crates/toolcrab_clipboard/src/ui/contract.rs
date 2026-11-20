@@ -55,9 +55,17 @@ fn model(cx: &App) -> Entity<ClipboardModel> {
     cx.global::<ClipboardUi>().0.clone()
 }
 
-/// Tells the popover the saved `[clipboard] paste_on_select`.
+/// Whether choosing an entry pastes it here (`paste::wants_paste`).
+fn pastes_on_select(cx: &App) -> bool {
+    super::paste::wants_paste(
+        clipboard_settings(cx).paste_on_select,
+        &toolcrab_platform::capabilities(),
+    )
+}
+
+/// Tells the popover whether choosing an entry pastes it (`pastes_on_select`).
 fn apply_paste_on_select(cx: &mut App) {
-    let on = clipboard_settings(cx).paste_on_select;
+    let on = pastes_on_select(cx);
     let model = model(cx);
     model.update(cx, |model, _| model.set_paste_on_select(on));
 }
@@ -147,8 +155,9 @@ impl FeatureUi for ClipboardFeatureUi {
         watch_app_rules(&self.handle, cx);
         // Created before the first sync so the models also hear about the initial load.
         let model = ClipboardModel::new(self.handle.clone(), cx);
+        let pastes = pastes_on_select(cx);
         model.update(cx, |model, cx| {
-            model.set_paste_on_select(config.paste_on_select);
+            model.set_paste_on_select(pastes);
             model.set_privacy(config.privacy, cx);
             model.set_on_privacy_change(Rc::new(save_privacy));
         });
@@ -219,7 +228,7 @@ impl FeatureUi for ClipboardFeatureUi {
     }
 
     fn needs_accessibility(&self, cx: &App) -> bool {
-        host::is_running(cx, ID) && clipboard_settings(cx).paste_on_select
+        host::is_running(cx, ID) && pastes_on_select(cx)
     }
 
     fn settings(&self) -> Vec<toolcrab_core::setting::SettingSpec> {

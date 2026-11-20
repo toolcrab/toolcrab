@@ -347,8 +347,8 @@ impl Feature for ClipboardFeature {
     }
 
     /// Its own tests run it on any OS, with fakes.
-    fn available(&self) -> bool {
-        cfg!(test) || toolcrab_platform::capabilities().offers(self.needs())
+    fn offers(&self, capability: Option<toolcrab_platform::Capability>) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().offers(capability)
     }
 
     fn name(&self) -> &'static str {

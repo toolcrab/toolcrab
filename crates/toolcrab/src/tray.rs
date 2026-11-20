@@ -169,8 +169,8 @@ const FAR_RIGHT: ScreenRect = ScreenRect {
 };
 
 /// Registers hotkey `text` of `what` (the island or a feature id) to send what `event` makes.
-/// An empty text means no hotkey; a bad or taken one is reported in one line and the app runs
-/// without it.
+/// An empty text, or a session without `global_hotkeys`, means no hotkey (and no report); a
+/// bad or taken one is reported in one line and the app runs without it.
 fn register(
     text: &str,
     what: &'static str,
@@ -179,6 +179,10 @@ fn register(
     cx: &mut App,
 ) -> Option<Box<dyn HotkeyRegistration>> {
     toolcrab_ui::hotkeys::set_problem(cx, what, text, None);
+    let offered = toolcrab_platform::capabilities();
+    if !offered.offers(Some(toolcrab_platform::Capability::GlobalHotkeys)) {
+        return None;
+    }
     let hotkey = match Hotkey::parse(text) {
         Ok(Some(hotkey)) => hotkey,
         Ok(None) => return None,

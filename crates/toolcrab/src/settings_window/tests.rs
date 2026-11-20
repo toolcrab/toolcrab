@@ -1022,3 +1022,160 @@ fn a_list_keeps_only_the_words_its_setting_knows_each_once_in_order() {
         "not a word list"
     );
 }
+
+/// The registry settings a listed row edits with `settings` and `capabilities`.
+fn listed_settings(settings: &Config, capabilities: &Capabilities) -> BTreeSet<String> {
+    listed(&crate::features::uis(), settings, capabilities)
+        .into_iter()
+        .flat_map(|page| match page.body {
+            Body::Declared(spec) => spec
+                .offered(settings, capabilities)
+                .into_iter()
+                .flat_map(|group| group.rows)
+                .filter_map(|row| row.setting().map(String::from))
+                .collect::<Vec<_>>(),
+            Body::Agents => offered_switches(capabilities)
+                .iter()
+                .map(SettingSpec::name)
+                .collect(),
+            Body::Modules => Vec::new(),
+        })
+        .collect()
+}
+
+use std::collections::BTreeSet;
+
+#[test]
+fn a_setting_is_offered_exactly_where_a_row_that_edits_it_is_listed() {
+    let registry = crate::settings_commands::tests::registry();
+    let all_rows: BTreeSet<String> = variants()
+        .iter()
+        .flat_map(|settings| listed_settings(settings, &Capabilities::ALL))
+        .collect();
+    assert!(all_rows.len() > 20, "{all_rows:?}");
+    for name in &all_rows {
+        assert!(registry.iter().any(|spec| &spec.name() == name), "{name}");
+    }
+    for (session, capabilities) in sessions() {
+        let lacks = setting_lacks(&capabilities);
+        for settings in variants() {
+            let rows = listed_settings(&settings, &capabilities);
+            for spec in &registry {
+                let name = spec.name();
+                match lacks(spec) {
+                    Some(capability) => {
+                        assert!(!capabilities.offers(Some(capability)), "{session}: {name}");
+                        assert!(!rows.contains(&name), "{session}: {name} has a listed row");
+                    }
+                    None => {
+                        let feature = if spec.section == "features" {
+                            spec.key
+                        } else {
+                            spec.section
+                        };
+                        assert!(
+                            capabilities.offers(crate::features::needs(feature)),
+                            "{session}: {name} offered without its feature"
+                        );
+                    }
+                }
+            }
+            for name in &rows {
+                let spec = registry.iter().find(|spec| &spec.name() == name);
+                let spec = spec.unwrap_or_else(|| panic!("row of `{name}` edits a registry key"));
+                assert_eq!(lacks(spec), None, "{session}: {name} has a listed row");
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
+    use toolcrab_platform::{Capability, Support};
+    let registry = crate::settings_commands::tests::registry();
+    let offered = |capabilities: &Capabilities| -> BTreeSet<String> {
+        let lacks = setting_lacks(capabilities);
+        registry
+            .iter()
+            .filter(|spec| lacks(spec).is_none())
+            .map(SettingSpec::name)
+            .collect()
+    };
+    assert_eq!(offered(&Capabilities::ALL).len(), registry.len());
+    let without = |capability| offered(&Capabilities::ALL.with(capability, Support::Absent));
+    let hidden = |capability| -> BTreeSet<String> {
+        let shown = without(capability);
+        registry
+            .iter()
+            .map(SettingSpec::name)
+            .filter(|name| !shown.contains(name))
+            .collect()
+    };
+    assert_eq!(
+        hidden(Capability::SyntheticPaste),
+        BTreeSet::from(["clipboard.paste_on_select".to_string()])
+    );
+    assert_eq!(
+        hidden(Capability::CaptureHiding),
+        BTreeSet::from(["general.hide_from_capture".to_string()])
+    );
+    let hotkeys = hidden(Capability::GlobalHotkeys);
+    assert!(
+        hotkeys.contains("clipboard.hotkey") && hotkeys.contains("island.hotkey"),
+        "{hotkeys:?}"
+    );
+    assert_eq!(
+        hidden(Capability::PerAppVolume),
+        [
+            "audio.order",
+            "audio.sort",
+            "audio.volumes",
+            "features.audio",
+            "island.notify_volume",
+        ]
+        .map(String::from)
+        .into(),
+        "the feature's switch, its settings and the island option that is its"
+    );
+    let none = offered(&Capabilities::NONE);
+    for kept in [
+        "theme",
+        "general.language",
+        "features.timer",
+        "features.homebrew",
+    ] {
+        assert!(none.contains(kept), "{kept}: {none:?}");
+    }
+    for gone in [
+        "features.clipboard",
+        "clipboard.privacy",
+        "general.hide_from_capture",
+        "island.hotkey",
+    ] {
+        assert!(!none.contains(gone), "{gone}");
+    }
+    let linux_like = Capabilities::NONE.with(Capability::Tray, Support::Available);
+    assert_eq!(
+        offered(&linux_like),
+        [
+            "agents.privacy_write",
+            "features.homebrew",
+            "features.timer",
+            "general.language",
+            "general.tab_order",
+            "homebrew.attention",
+            "homebrew.check_every_hours",
+            "popover.quick",
+            "popover.section",
+            "theme",
+            "timer.default_minutes",
+            "timer.presets",
+            "timer.sound",
+            "window.home_wide_widgets",
+            "window.home_widgets",
+        ]
+        .map(String::from)
+        .into(),
+        "a session with only the tray (Linux today)"
+    );
+}

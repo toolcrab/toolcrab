@@ -258,6 +258,23 @@ impl Row {
         self
     }
 
+    /// The registry setting (`section.key`) the row edits: its control's, else the one its
+    /// label names; `None` for a row of no setting.
+    pub fn setting(&self) -> Option<&'static str> {
+        match (&self.control, &self.label) {
+            (
+                Control::Switch { setting, .. }
+                | Control::Checkbox { setting, .. }
+                | Control::Dropdown { setting, .. }
+                | Control::Number { setting, .. }
+                | Control::Input { setting, .. },
+                _,
+            ) => Some(setting),
+            (Control::Custom { .. }, Text::SettingLabel(name)) => Some(name),
+            (Control::Custom { .. }, _) => None,
+        }
+    }
+
     /// The row for the golden file, with what it needs.
     pub fn describe(&self) -> Value {
         json!({

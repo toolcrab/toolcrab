@@ -12,6 +12,7 @@ use toolcrab_core::{
     Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, LogArgs, validate_args,
 };
 use toolcrab_island::service::machine::Phase;
+use toolcrab_platform::{Capabilities, Capability};
 
 use crate::settings_window::SettingsPage;
 use crate::widgets::{self, Edit, Place, Widget};
@@ -34,23 +35,39 @@ pub const WIDGETS_REMOVE: &str = "widgets.remove";
 pub const WIDGETS_MOVE: &str = "widgets.move";
 pub const WIDGETS_WIDE: &str = "widgets.wide";
 
-/// The specs of these commands, for the command list and the MCP tools.
-pub fn specs() -> Vec<CommandSpec> {
+/// The specs of these commands where the session offers `capabilities`, for the command list
+/// and the MCP tools: neither a command nor a word of an argument (a tab, a place, a widget, a
+/// page) of what it lacks.
+pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
+    let island_needs = crate::features::needs(toolcrab_island::ID);
+    let sections: Vec<&str> = popover::section_ids()
+        .into_iter()
+        .filter(|id| capabilities.offers(crate::features::needs(id)))
+        .collect();
     let section = |what: &str| {
         json!({
             "type": "string",
-            "enum": popover::section_ids(),
+            "enum": sections,
             "description": what,
         })
     };
+    let places: Vec<&str> = [Place::Island, Place::Home]
+        .into_iter()
+        .filter(|place| *place != Place::Island || capabilities.offers(island_needs))
+        .map(Place::name)
+        .collect();
     let place = json!({
         "type": "string",
-        "enum": ["island", "home"],
+        "enum": places,
         "description": "The island's widget panel or the one on the main window's Home.",
     });
     let widget = json!({
         "type": "string",
-        "enum": Widget::all().into_iter().map(Widget::name).collect::<Vec<_>>(),
+        "enum": Widget::all()
+            .into_iter()
+            .filter(|widget| capabilities.offers(crate::features::needs(widget.feature())))
+            .map(Widget::name)
+            .collect::<Vec<_>>(),
         "description": "The widget's id.",
     });
     let widget_spec = |name: &str, description: &str, effect, extra: Option<(&str, Value)>| {
@@ -81,8 +98,8 @@ pub fn specs() -> Vec<CommandSpec> {
         .logs(LogArgs::All)
     };
     let mut tools = vec!["home"];
-    tools.extend(popover::section_ids());
-    vec![
+    tools.extend(&sections);
+    let specs = vec![
         CommandSpec {
             name: ISLAND_OPEN.into(),
             description: "Open the island as its hotkey does, on one of its tabs if named. Fails \
@@ -140,7 +157,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     "tool": { "type": "string", "enum": tools, "description": "The tool to show." },
                     "page": {
                         "type": "string",
-                        "enum": SettingsPage::all().into_iter().map(SettingsPage::id).collect::<Vec<_>>(),
+                        "enum": SettingsPage::listed(&Default::default(), capabilities)
+                            .into_iter()
+                            .map(SettingsPage::id)
+                            .collect::<Vec<_>>(),
                         "description": "The settings page to show (instead of a tool).",
                     },
                 },
@@ -226,25 +246,31 @@ pub fn specs() -> Vec<CommandSpec> {
                 json!({ "type": "boolean", "description": "True: full width; false: half." }),
             )),
         ),
-    ]
+    ];
+    specs
+        .into_iter()
+        .map(|spec| {
+            let needs = match spec.name.as_str() {
+                ISLAND_OPEN | ISLAND_CLOSE | ISLAND_STATUS => island_needs,
+                POPOVER_OPEN | POPOVER_CLOSE => Some(Capability::Tray),
+                _ => None,
+            };
+            spec.needs(needs)
+        })
+        .filter(|spec| spec.offered_on(capabilities))
+        .collect()
 }
 
-/// Whether `name` is one of these commands.
+/// Whether `name` is one of these commands, on this system or not.
 pub fn handles(name: &str) -> bool {
-    specs().iter().any(|spec| spec.name == name)
+    specs_on(&Capabilities::ALL)
+        .iter()
+        .any(|spec| spec.name == name)
 }
 
 /// Runs one of these commands (`handles` is true for its name).
 pub fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandError> {
-    let spec = specs()
-        .into_iter()
-        .find(|spec| spec.name == command.name)
-        .ok_or_else(|| {
-            CommandError::new(
-                ErrorCode::UnknownCommand,
-                format!("unknown command `{}`", command.name),
-            )
-        })?;
+    let spec = offered_spec(&command.name, &toolcrab_platform::capabilities())?;
     validate_args(&spec, &command.args).map_err(invalid)?;
     let text = |key: &str| command.args[key].as_str();
     match command.name.as_str() {
@@ -402,10 +428,8 @@ fn window_open(
             Ok(json!({ "mode": "tools", "tool": tool }))
         }
         (None, Some(page)) => {
-            let page = SettingsPage::all()
-                .into_iter()
-                .find(|known| known.id() == page)
-                .ok_or_else(|| invalid(format!("unknown settings page `{page}`")))?;
+            let capabilities = toolcrab_platform::capabilities();
+            let page = listed_page(page, crate::settings::get(cx), &capabilities)?;
             main_window::show_settings(page, cx);
             Ok(json!({ "mode": "settings", "page": page.id() }))
         }
@@ -413,6 +437,50 @@ fn window_open(
             main_window::raise_or_open(cx);
             Ok(json!({ "open": true }))
         }
+    }
+}
+
+/// The spec of command `name` where the session offers `capabilities`; one it lacks what the
+/// command needs is `unsupported`.
+fn offered_spec(name: &str, capabilities: &Capabilities) -> Result<CommandSpec, CommandError> {
+    if let Some(spec) = specs_on(capabilities)
+        .into_iter()
+        .find(|spec| spec.name == name)
+    {
+        return Ok(spec);
+    }
+    let needs = specs_on(&Capabilities::ALL)
+        .into_iter()
+        .find(|spec| spec.name == name)
+        .and_then(|spec| spec.rules.needs);
+    Err(match needs {
+        Some(capability) => CommandError::unsupported(&format!("command `{name}`"), capability),
+        None => CommandError::new(
+            ErrorCode::UnknownCommand,
+            format!("unknown command `{name}`"),
+        ),
+    })
+}
+
+/// The settings page `id` among those listed with `settings` and `capabilities`; a page this
+/// system cannot show is `unsupported`, naming the capability it needs.
+fn listed_page(
+    id: &str,
+    settings: &toolcrab_core::Settings,
+    capabilities: &toolcrab_platform::Capabilities,
+) -> Result<SettingsPage, CommandError> {
+    if let Some(page) = SettingsPage::listed(settings, capabilities)
+        .into_iter()
+        .find(|page| page.id() == id)
+    {
+        return Ok(page);
+    }
+    let known = SettingsPage::all().into_iter().find(|page| page.id() == id);
+    match known.and_then(|page| crate::features::needs(page.id())) {
+        Some(capability) if !capabilities.offers(Some(capability)) => Err(
+            CommandError::unsupported(&format!("settings page `{id}`"), capability),
+        ),
+        _ => Err(invalid(format!("unknown settings page `{id}`"))),
     }
 }
 
@@ -471,14 +539,64 @@ fn failed(message: String) -> CommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_platform::{Capabilities, Capability, Support};
+
+    #[test]
+    fn window_open_finds_only_the_pages_listed_on_this_system() {
+        let settings = toolcrab_core::Settings::default();
+        let every = SettingsPage::all();
+        for page in &every {
+            assert_eq!(
+                listed_page(page.id(), &settings, &Capabilities::ALL),
+                Ok(*page),
+                "with every capability every page opens"
+            );
+        }
+        let gated: Vec<(SettingsPage, Capability)> = every
+            .iter()
+            .filter_map(|page| Some((*page, crate::features::needs(page.id())?)))
+            .collect();
+        assert!(gated.len() >= 2, "{gated:?}");
+        for capability in Capability::ALL {
+            let without = Capabilities::ALL.with(capability, Support::Absent);
+            for page in &every {
+                let answer = listed_page(page.id(), &settings, &without);
+                match gated.iter().find(|(gated, _)| gated == page) {
+                    Some((_, needs)) if *needs == capability => {
+                        let error = answer.unwrap_err();
+                        assert_eq!(error.code, ErrorCode::Unsupported, "{}", page.id());
+                        assert!(
+                            error.message.contains(&format!("`{}`", capability.name())),
+                            "{}",
+                            error.message
+                        );
+                    }
+                    _ => assert_eq!(answer, Ok(*page), "{} without {capability:?}", page.id()),
+                }
+            }
+        }
+        assert_eq!(
+            listed_page(SettingsPage::GENERAL.id(), &settings, &Capabilities::NONE),
+            Ok(SettingsPage::GENERAL)
+        );
+        for id in ["nope", "", "General"] {
+            for capabilities in [Capabilities::ALL, Capabilities::NONE] {
+                let error = listed_page(id, &settings, &capabilities).unwrap_err();
+                assert_eq!(error.code, ErrorCode::InvalidArgs, "{id:?}");
+            }
+        }
+    }
 
     fn spec(name: &str) -> CommandSpec {
-        specs().into_iter().find(|spec| spec.name == name).unwrap()
+        specs_on(&Capabilities::ALL)
+            .into_iter()
+            .find(|spec| spec.name == name)
+            .unwrap()
     }
 
     #[test]
     fn every_command_is_handled_and_named_after_a_place_of_the_app() {
-        for spec in specs() {
+        for spec in specs_on(&Capabilities::ALL) {
             assert!(handles(&spec.name), "{}", spec.name);
             let prefix = spec.name.split('.').next().unwrap();
             assert!(

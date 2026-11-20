@@ -8,6 +8,7 @@
 //! reading an image's PNG or a text's formatting files (each at most 1 MiB).
 
 use std::path::PathBuf;
+use toolcrab_platform::Capability;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -191,7 +192,8 @@ pub fn specs() -> Vec<CommandSpec> {
             params: json!({ "type": "object", "properties": {} }),
             effect: Effect::ReadOnly,
             rules: Default::default(),
-        },
+        }
+        .needs(Some(Capability::SourceApp)),
         CommandSpec {
             name: APP_RULE.into(),
             description: "Never save what is copied in an app (never), skip only what looks like a \
@@ -218,7 +220,8 @@ pub fn specs() -> Vec<CommandSpec> {
             rules: Default::default(),
         }
         // A bundle id can say what the user works with; the rule word is safe.
-        .logs(LogArgs::Safe),
+        .logs(LogArgs::Safe)
+        .needs(Some(Capability::SourceApp)),
     ]
 }
 

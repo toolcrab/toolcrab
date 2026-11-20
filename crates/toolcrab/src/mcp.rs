@@ -22,6 +22,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 use toolcrab_core::{Command, CommandSpec, Settings};
 use toolcrab_ipc::lines::{Line, read_line, skip_rest_of_line};
+use toolcrab_platform::Capabilities;
 
 /// Protocol revisions this server can answer with, newest first.
 pub const SUPPORTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -152,20 +153,19 @@ pub fn run(args: &[String]) -> i32 {
 /// (`processes.stop`: `[processes] agent_stop`) is among them only while the switch is on in
 /// `settings` (`CommandSpec::offered_to_agents`); the app checks it again on each call.
 fn tool_specs(settings: &Settings) -> Vec<CommandSpec> {
-    tool_specs_where(settings, &|feature| feature.available())
+    tool_specs_on(settings, &toolcrab_platform::capabilities())
 }
 
-/// `tool_specs` of the features `offered` lets through.
-fn tool_specs_where(
-    settings: &Settings,
-    offered: &dyn Fn(&dyn toolcrab_core::Feature) -> bool,
-) -> Vec<CommandSpec> {
+/// `tool_specs` where the session offers `capabilities`: no command of a feature, and no
+/// command or argument word, that needs what it lacks.
+fn tool_specs_on(settings: &Settings, capabilities: &Capabilities) -> Vec<CommandSpec> {
     crate::all_features()
         .features
         .iter()
-        .filter(|feature| offered(feature.as_ref()))
+        .filter(|feature| capabilities.offers(feature.needs()))
         .flat_map(|feature| feature.commands())
-        .chain(crate::settings_commands::app_specs())
+        .filter(|spec| spec.offered_on(capabilities))
+        .chain(crate::settings_commands::app_specs_on(capabilities))
         .filter(|spec| spec.offered_to_agents(settings))
         .collect()
 }
@@ -179,18 +179,15 @@ fn config() -> Option<Settings> {
 /// `(name, on)` of every feature that offers agents a tool, in the app's order. The island
 /// (no tools) is left out, so the notch, which only the app can see, does not matter.
 fn modules(settings: &Settings) -> Vec<(&'static str, bool)> {
-    modules_where(settings, &|feature| feature.available())
+    modules_offered(settings, &toolcrab_platform::capabilities())
 }
 
-/// `modules` among the features `offered` lets through.
-fn modules_where(
-    settings: &Settings,
-    offered: &dyn Fn(&dyn toolcrab_core::Feature) -> bool,
-) -> Vec<(&'static str, bool)> {
+/// `modules` where the session offers `capabilities`.
+fn modules_offered(settings: &Settings, capabilities: &Capabilities) -> Vec<(&'static str, bool)> {
     crate::all_features()
         .features
         .iter()
-        .filter(|feature| offered(feature.as_ref()) && !feature.commands().is_empty())
+        .filter(|feature| capabilities.offers(feature.needs()) && !feature.commands().is_empty())
         .map(|feature| {
             let on = crate::island::feature_enabled(settings, feature.id(), false);
             (feature.name(), on)
@@ -510,34 +507,119 @@ mod tests {
     /// The tools of every feature, whatever this OS offers, so the tests and the golden file
     /// read the same on every OS.
     fn tool_specs(settings: &Settings) -> Vec<CommandSpec> {
-        tool_specs_where(settings, &|_| true)
+        tool_specs_on(settings, &Capabilities::ALL)
     }
 
     /// The modules of every feature, whatever this OS offers.
     fn modules(settings: &Settings) -> Vec<(&'static str, bool)> {
-        modules_where(settings, &|_| true)
+        modules_offered(settings, &Capabilities::ALL)
     }
 
     #[test]
-    fn a_feature_this_os_cannot_run_offers_no_tool() {
-        let all = tool_specs_where(&Settings::default(), &|_| true);
-        let without_media =
-            tool_specs_where(&Settings::default(), &|feature| feature.id() != "media");
-        assert!(all.iter().any(|spec| spec.name.starts_with("media.")));
-        assert!(
-            !without_media
-                .iter()
-                .any(|spec| spec.name.starts_with("media."))
+    fn no_tool_or_argument_word_needs_what_the_session_lacks() {
+        use toolcrab_platform::{Capability, Support};
+        let settings = Settings::default();
+        let names = |capabilities: &Capabilities| -> Vec<String> {
+            tool_specs_on(&settings, capabilities)
+                .into_iter()
+                .map(|spec| spec.name)
+                .collect()
+        };
+        let all = names(&Capabilities::ALL);
+        let mut sessions = vec![Capabilities::NONE, Capabilities::ALL];
+        sessions.extend(
+            Capability::ALL.map(|capability| Capabilities::ALL.with(capability, Support::Absent)),
         );
-        assert_eq!(
-            super::tool_specs(&Settings::default()).len() == tool_specs(&Settings::default()).len(),
-            crate::all_features()
-                .features
+        for capabilities in &sessions {
+            for spec in tool_specs_on(&settings, capabilities) {
+                let feature = spec.name.split('.').next().unwrap();
+                assert!(spec.offered_on(capabilities), "{}", spec.name);
+                assert!(
+                    capabilities.offers(crate::features::needs(feature)),
+                    "{} of an absent feature",
+                    spec.name
+                );
+                let words_of_features = crate::ui_commands::handles(&spec.name);
+                for words in spec.params["properties"]
+                    .as_object()
+                    .filter(|_| words_of_features)
+                    .into_iter()
+                    .flat_map(|properties| properties.values())
+                    .filter_map(|property| property["enum"].as_array())
+                {
+                    for word in words.iter().filter_map(Value::as_str) {
+                        let feature = match word {
+                            "island" => toolcrab_island::ID,
+                            _ => crate::widgets::Widget::from_name(word)
+                                .map_or(word, |widget| widget.feature()),
+                        };
+                        assert!(
+                            capabilities.offers(crate::features::needs(feature)),
+                            "{}: `{word}`",
+                            spec.name
+                        );
+                    }
+                }
+            }
+            assert!(
+                names(capabilities).iter().all(|name| all.contains(name)),
+                "never more than with every capability"
+            );
+        }
+        let without = |capability| names(&Capabilities::ALL.with(capability, Support::Absent));
+        assert!(
+            !without(Capability::MediaKeys)
                 .iter()
-                .all(|feature| feature.available()),
-            "only features this OS runs offer tools"
+                .any(|name| name.starts_with("media."))
+        );
+        let no_source = without(Capability::SourceApp);
+        assert!(!no_source.contains(&"clipboard.app_rule".to_string()));
+        assert!(!no_source.contains(&"clipboard.apps".to_string()));
+        assert!(no_source.contains(&"clipboard.list".to_string()));
+        assert_eq!(no_source.len(), all.len() - 2);
+        let no_island = without(Capability::OverlayWindows);
+        assert!(!no_island.iter().any(|name| name.starts_with("island.")));
+        assert!(no_island.contains(&"widgets.add".to_string()));
+        let no_tray = without(Capability::Tray);
+        assert!(!no_tray.iter().any(|name| name.starts_with("popover.")));
+        assert_eq!(
+            modules_offered(&settings, &Capabilities::NONE)
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>(),
+            modules(&settings)
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| ["Homebrew", "Timer"].contains(name))
+                .collect::<Vec<_>>()
+        );
+        let linux_like = Capabilities::NONE.with(Capability::Tray, Support::Available);
+        let tray_only = names(&linux_like);
+        assert_eq!(
+            tray_only.len(),
+            26,
+            "a session with only the tray (Linux today): {tray_only:?}"
+        );
+        assert!(
+            tray_only.iter().all(|name| {
+                [
+                    "homebrew.",
+                    "timer.",
+                    "settings.",
+                    "toolcrab.",
+                    "popover.",
+                    "window.",
+                    "attention.",
+                    "widgets.",
+                    "agents.",
+                ]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            }),
+            "{tray_only:?}"
         );
     }
+
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::path::PathBuf;

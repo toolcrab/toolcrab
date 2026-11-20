@@ -57,10 +57,16 @@ pub trait Feature {
         None
     }
 
+    /// Whether this session offers `capability` to the feature (its `needs`, a command's
+    /// `Rules::needs`).
+    fn offers(&self, capability: Option<Capability>) -> bool {
+        toolcrab_platform::capabilities().offers(capability)
+    }
+
     /// Whether this session offers what the feature `needs`. An unavailable feature never
     /// starts and offers no command.
     fn available(&self) -> bool {
-        toolcrab_platform::capabilities().offers(self.needs())
+        self.offers(self.needs())
     }
 
     /// While available with a limit in this session: the key of the UI text that says it.
@@ -190,7 +196,13 @@ impl Registry {
     pub fn commands(&self) -> Vec<CommandSpec> {
         let mut specs = vec![commands_spec()];
         for entry in self.entries.iter().filter(|entry| entry.running) {
-            specs.extend(entry.feature.commands());
+            let feature = &entry.feature;
+            specs.extend(
+                feature
+                    .commands()
+                    .into_iter()
+                    .filter(|spec| feature.offers(spec.rules.needs)),
+            );
         }
         specs
     }
@@ -219,6 +231,10 @@ impl Registry {
             ));
         };
         if !entry.running {
+            if let Some(capability) = entry.feature.needs().filter(|_| !entry.feature.available()) {
+                let what = format!("feature `{feature_id}`");
+                return Err(CommandError::unsupported(&what, capability));
+            }
             let message = not_running_message(feature_id);
             return Err(CommandError::new(FeatureNotRunning, message));
         }
@@ -231,6 +247,12 @@ impl Registry {
             let message = format!("unknown command `{}`", command.name);
             return Err(CommandError::new(UnknownCommand, message));
         };
+        if let Some(capability) = spec.rules.needs
+            && !entry.feature.offers(Some(capability))
+        {
+            let what = format!("command `{}`", spec.name);
+            return Err(CommandError::unsupported(&what, capability));
+        }
         validate_args(&spec, &command.args)
             .map_err(|message| CommandError::new(InvalidArgs, message))?;
         entry
@@ -373,6 +395,10 @@ mod tests {
             "missing"
         }
 
+        fn needs(&self) -> Option<Capability> {
+            Some(Capability::ColorPick)
+        }
+
         fn available(&self) -> bool {
             false
         }
@@ -411,11 +437,14 @@ mod tests {
             infos.iter().map(|info| info.available).collect::<Vec<_>>(),
             [true, false]
         );
-        assert!(
-            registry
-                .dispatch(Command::new("missing.do", serde_json::json!({})))
-                .is_err()
+        let (code, message) = code(registry.dispatch(Command::new("missing.do", json!({}))));
+        assert_eq!(code, ErrorCode::Unsupported);
+        assert_eq!(
+            message,
+            "feature `missing` is not available on this system: it needs the `color_pick` \
+             capability"
         );
+        assert!(!log.borrow().iter().any(|line| line.starts_with("missing")));
     }
 
     #[test]
