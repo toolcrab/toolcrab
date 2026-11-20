@@ -72,7 +72,7 @@ pub(crate) fn device_volume(device: AudioObjectID) -> Option<f32> {
                 NonNull::from(&mut value).cast(),
             )
         };
-        return (status == 0).then(|| clamp_volume(value));
+        return (status == 0).then(|| crate::clamp_volume(value));
     }
     let virtual_main = volume_address(VIRTUAL_MAIN_VOLUME, kAudioObjectPropertyElementMain);
     // SAFETY: a valid address that lives for the call; the call only reads.
@@ -92,15 +92,7 @@ pub(crate) fn device_volume(device: AudioObjectID) -> Option<f32> {
             (&mut value as *mut f32).cast(),
         )
     };
-    (status == 0).then(|| clamp_volume(value))
-}
-
-fn clamp_volume(value: f32) -> f32 {
-    if value.is_nan() {
-        0.0
-    } else {
-        value.clamp(0.0, 1.0)
-    }
+    (status == 0).then(|| crate::clamp_volume(value))
 }
 
 /// Starts telling the watcher (through `client`) about volume changes of `device`.
@@ -143,16 +135,6 @@ pub(crate) fn stop_listening(device: AudioObjectID, client: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn volumes_are_kept_between_zero_and_one() {
-        assert_eq!(clamp_volume(0.0), 0.0);
-        assert_eq!(clamp_volume(0.5), 0.5);
-        assert_eq!(clamp_volume(1.0), 1.0);
-        assert_eq!(clamp_volume(1.2), 1.0);
-        assert_eq!(clamp_volume(-0.1), 0.0);
-        assert_eq!(clamp_volume(f32::NAN), 0.0);
-    }
 
     #[test]
     fn a_missing_device_has_no_volume() {

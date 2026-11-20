@@ -124,7 +124,7 @@ impl Control {
         if status != 0 {
             bail!("Core Audio could not read the balance (error {status})");
         }
-        Ok(checked(value).unwrap_or(0.5))
+        Ok(crate::checked_balance(value).unwrap_or(0.5))
     }
 
     fn set(self, device: AudioObjectID, value: f32) -> Result<()> {
@@ -182,7 +182,7 @@ pub(crate) fn output_balance() -> Result<Option<f32>> {
 
 /// Sets the balance of the default output device to `value`, clamped to 0..=1.
 pub(crate) fn set_output_balance(value: f32) -> Result<()> {
-    let Some(value) = checked(value) else {
+    let Some(value) = crate::checked_balance(value) else {
         bail!("the balance must be a number from 0 to 1");
     };
     let Some((device, _)) = super::audio::default_output() else {
@@ -194,27 +194,9 @@ pub(crate) fn set_output_balance(value: f32) -> Result<()> {
     control.set(device, value)
 }
 
-/// `value` clamped to 0..=1; `None` for NaN.
-fn checked(value: f32) -> Option<f32> {
-    (!value.is_nan()).then(|| value.clamp(0.0, 1.0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn balances_are_clamped_and_nan_is_refused() {
-        assert_eq!(checked(0.0), Some(0.0));
-        assert_eq!(checked(0.5), Some(0.5));
-        assert_eq!(checked(1.0), Some(1.0));
-        assert_eq!(checked(0.3), Some(0.3));
-        assert_eq!(checked(-0.01), Some(0.0));
-        assert_eq!(checked(1.01), Some(1.0));
-        assert_eq!(checked(f32::INFINITY), Some(1.0));
-        assert_eq!(checked(f32::NEG_INFINITY), Some(0.0));
-        assert_eq!(checked(f32::NAN), None);
-    }
 
     #[test]
     fn a_missing_device_has_no_balance() {

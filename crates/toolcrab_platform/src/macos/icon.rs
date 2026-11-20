@@ -117,7 +117,7 @@ pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
 pub(crate) fn open_file(path: &std::path::Path) -> anyhow::Result<()> {
     let mut command = std::process::Command::new("/usr/bin/open");
     command.arg(path);
-    spawn_and_reap(command)
+    crate::spawn_and_reap(command)
 }
 
 /// Shows `paths` selected in Finder. Returns once `open -R` started.
@@ -125,21 +125,7 @@ pub(crate) fn reveal_files(paths: &[std::path::PathBuf]) -> anyhow::Result<()> {
     anyhow::ensure!(!paths.is_empty(), "no files to show");
     let mut command = std::process::Command::new("/usr/bin/open");
     command.arg("-R").args(paths);
-    spawn_and_reap(command)
-}
-
-/// Starts `command` without waiting; a small thread waits for it so no zombie process stays,
-/// and reports a failure on stderr.
-fn spawn_and_reap(mut command: std::process::Command) -> anyhow::Result<()> {
-    let mut child = command.spawn()?;
-    std::thread::Builder::new()
-        .name("toolcrab-open".into())
-        .spawn(move || match child.wait() {
-            Ok(status) if status.success() => {}
-            Ok(status) => eprintln!("toolcrab: `open` ended with {status}"),
-            Err(error) => eprintln!("toolcrab: cannot wait for `open`: {error}"),
-        })?;
-    Ok(())
+    crate::spawn_and_reap(command)
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ mod capabilities;
 mod dirs;
 mod geometry;
 mod hotkey;
+mod launch;
 pub mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -27,7 +28,8 @@ pub use app_id::{AppId, AppIdKind};
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSnapshot, AudioSource, AudioWatch, ChannelGains,
     MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice, TapError,
-    TapLevels, TapMeter, Transport, VolumeTap, audible_within, is_listed_output, merge_burst,
+    TapLevels, TapMeter, Transport, VolumeTap, audible_within, checked_balance, clamp_volume,
+    is_listed_output, merge_burst,
 };
 
 pub use capabilities::{
@@ -38,6 +40,7 @@ pub use geometry::{
     Display, DisplayId, FALLBACK_ANCHOR_HEIGHT, LocalRect, display_under, fallback_anchor,
 };
 pub use hotkey::{Hotkey, HotkeyTaken, Key, ModifierKey, Modifiers, pick_key_code};
+pub use launch::{ChildGuard, RevealTarget, reveal_target, spawn_and_reap};
 pub use os_words::{OsWords, os_words};
 pub use process::{Pid, StopMode, app_label, listen_address, walk_to_app};
 
@@ -640,6 +643,26 @@ pub fn file_thumbnail(
     }
 }
 
+/// The steps of `file_thumbnail` around a backend's two renderers: fails when `exists` says
+/// `path` is missing (calling neither), else `preview` and, when that fails, `type_icon`, each
+/// with the wanted size in pixels (the larger side × `scale`, rounded). A failed `type_icon`'s
+/// error is the one returned.
+pub fn thumbnail_with(
+    path: &std::path::Path,
+    width: f64,
+    height: f64,
+    scale: f64,
+    exists: impl FnOnce(&std::path::Path) -> bool,
+    preview: impl FnOnce(u32) -> Result<Vec<u8>>,
+    type_icon: impl FnOnce(u32) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    if !exists(path) {
+        anyhow::bail!("{} does not exist", path.display());
+    }
+    let pixels = (width.max(height) * scale).round() as u32;
+    preview(pixels).or_else(|_| type_icon(pixels))
+}
+
 /// CPU time since boot, in scheduler ticks of all cores.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CpuTicks {
@@ -1108,5 +1131,98 @@ mod tests {
             title: "X".into(),
         };
         assert!(!same_menu_layout(&menu(), &action_for_separator));
+    }
+
+    mod thumbnail {
+        use super::*;
+        use std::cell::Cell;
+        use std::path::Path;
+
+        fn ok(pixels: u32) -> Result<Vec<u8>> {
+            Ok(pixels.to_le_bytes().to_vec())
+        }
+
+        fn png_size(png: &[u8]) -> u32 {
+            u32::from_le_bytes(png.try_into().unwrap())
+        }
+
+        #[test]
+        fn a_missing_file_is_an_error_and_neither_step_runs() {
+            let called = Cell::new(false);
+            let step = |_| {
+                called.set(true);
+                ok(0)
+            };
+            let error = thumbnail_with(
+                Path::new("/gone.pdf"),
+                64.0,
+                64.0,
+                2.0,
+                |_| false,
+                step,
+                step,
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "/gone.pdf does not exist");
+            assert!(!called.get());
+        }
+
+        #[test]
+        fn a_preview_wins_and_the_type_icon_is_not_asked() {
+            let png = thumbnail_with(
+                Path::new("a.png"),
+                64.0,
+                32.0,
+                2.0,
+                |_| true,
+                ok,
+                |_| panic!("the type icon was asked for"),
+            )
+            .unwrap();
+            assert_eq!(png_size(&png), 128, "the larger side × scale");
+        }
+
+        #[test]
+        fn a_failed_preview_falls_back_to_the_type_icon() {
+            let png = thumbnail_with(
+                Path::new("a.bin"),
+                16.0,
+                48.0,
+                1.0,
+                |_| true,
+                |_| anyhow::bail!("Quick Look: no thumbnail"),
+                ok,
+            )
+            .unwrap();
+            assert_eq!(png_size(&png), 48);
+        }
+
+        #[test]
+        fn when_both_fail_the_type_icon_error_surfaces() {
+            let error = thumbnail_with(
+                Path::new("a.bin"),
+                16.0,
+                16.0,
+                1.0,
+                |_| true,
+                |_| anyhow::bail!("Quick Look: no thumbnail"),
+                |_| anyhow::bail!("the file icon has no bitmap"),
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "the file icon has no bitmap");
+        }
+
+        #[test]
+        fn the_pixel_size_is_rounded_for_a_non_integer_scale() {
+            let size = |width: f64, height: f64, scale: f64| {
+                let png = thumbnail_with(Path::new("a"), width, height, scale, |_| true, ok, ok);
+                png_size(&png.unwrap())
+            };
+            assert_eq!(size(64.0, 64.0, 1.5), 96);
+            assert_eq!(size(33.0, 10.0, 1.5), 50, "49.5 rounds up");
+            assert_eq!(size(10.0, 33.0, 1.25), 41, "41.25 rounds down");
+            assert_eq!(size(0.0, 0.0, 2.0), 0);
+            assert_eq!(size(-5.0, -8.0, 2.0), 0, "a negative size saturates at 0");
+        }
     }
 }

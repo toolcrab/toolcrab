@@ -526,6 +526,21 @@ pub fn merge_burst(notifications: &Receiver<()>, window: Duration, max: Duration
     }
 }
 
+/// A device balance (0 full left, 0.5 the centre, 1 full right) clamped to 0..=1; `None` for
+/// NaN, which a caller refuses before touching a device.
+pub fn checked_balance(value: f32) -> Option<f32> {
+    (!value.is_nan()).then(|| value.clamp(0.0, 1.0))
+}
+
+/// A device volume clamped to 0..=1; NaN is 0.
+pub fn clamp_volume(value: f32) -> f32 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(0.0, 1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1107,5 +1122,36 @@ mod tests {
                 words.name, words.audio_capture_hint
             )
         );
+    }
+
+    #[test]
+    fn balances_are_clamped_and_nan_is_refused() {
+        assert_eq!(checked_balance(0.0), Some(0.0));
+        assert_eq!(checked_balance(0.5), Some(0.5));
+        assert_eq!(checked_balance(1.0), Some(1.0));
+        assert_eq!(checked_balance(0.3), Some(0.3));
+        assert_eq!(checked_balance(-0.01), Some(0.0));
+        assert_eq!(checked_balance(1.01), Some(1.0));
+        assert_eq!(checked_balance(f32::INFINITY), Some(1.0));
+        assert_eq!(checked_balance(f32::NEG_INFINITY), Some(0.0));
+        assert_eq!(checked_balance(f32::NAN), None);
+        assert_eq!(checked_balance(-f32::NAN), None);
+        let zero = checked_balance(-0.0).unwrap();
+        assert!(zero == 0.0 && zero.is_sign_negative(), "-0.0 is kept as is");
+    }
+
+    #[test]
+    fn volumes_are_kept_between_zero_and_one() {
+        assert_eq!(clamp_volume(0.0), 0.0);
+        assert_eq!(clamp_volume(0.5), 0.5);
+        assert_eq!(clamp_volume(1.0), 1.0);
+        assert_eq!(clamp_volume(1.2), 1.0);
+        assert_eq!(clamp_volume(-0.1), 0.0);
+        assert_eq!(clamp_volume(f32::NAN), 0.0);
+        assert_eq!(clamp_volume(f32::INFINITY), 1.0);
+        assert_eq!(clamp_volume(f32::NEG_INFINITY), 0.0);
+        assert!(clamp_volume(f32::NAN).is_sign_positive());
+        let zero = clamp_volume(-0.0);
+        assert!(zero == 0.0 && zero.is_sign_negative(), "-0.0 is kept as is");
     }
 }

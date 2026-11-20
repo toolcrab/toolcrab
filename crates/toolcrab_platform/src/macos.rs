@@ -14,7 +14,9 @@ use objc2_app_kit::{
 use objc2_foundation::{NSRect, NSString, ns_string};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::{ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMenuItem, menu_choice};
+use crate::{
+    RevealTarget, ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMenuItem, menu_choice,
+};
 
 mod about;
 mod audio;
@@ -301,13 +303,10 @@ pub(crate) fn on_reopen(callback: Box<dyn Fn()>) -> Result<()> {
 /// Selects `path` in a Finder window. A missing file opens its folder instead.
 pub(crate) fn reveal_in_file_manager(path: &Path) -> Result<()> {
     let mut open = std::process::Command::new("/usr/bin/open");
-    if path.exists() {
-        open.arg("-R").arg(path);
-    } else if let Some(folder) = path.parent().filter(|folder| folder.exists()) {
-        open.arg(folder);
-    } else {
-        bail!("{} does not exist yet", path.display());
-    }
+    match crate::reveal_target(path, Path::exists)? {
+        RevealTarget::Select(path) => open.arg("-R").arg(path),
+        RevealTarget::OpenFolder(folder) => open.arg(folder),
+    };
     let status = open.status().context("cannot run `open`")?;
     if !status.success() {
         bail!("`open` failed for {}", path.display());
