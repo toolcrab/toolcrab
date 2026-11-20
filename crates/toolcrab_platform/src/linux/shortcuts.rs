@@ -1,0 +1,302 @@
+//! The text and state rules of the portal's GlobalShortcuts
+//! (<https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html>),
+//! as plain Rust so they are tested on every OS.
+
+use crate::{Hotkey, HotkeyBinding, HotkeysState, Key};
+
+/// `hotkey` as a `preferred_trigger`: upper-case modifiers, then an xkb keysym name, joined by
+/// `+` (`CTRL+ALT+v`). The GNOME portal turns any other spelling into "disabled".
+pub fn preferred_trigger(hotkey: &Hotkey) -> String {
+    let modifiers = hotkey.modifiers;
+    let mut parts: Vec<String> = [
+        (modifiers.control, "CTRL"),
+        (modifiers.option, "ALT"),
+        (modifiers.shift, "SHIFT"),
+        (modifiers.command, "LOGO"),
+    ]
+    .into_iter()
+    .filter(|(held, _)| *held)
+    .map(|(_, name)| name.to_string())
+    .collect();
+    parts.push(match hotkey.key {
+        Key::Letter(letter) => letter.to_string(),
+        Key::Digit(digit) => digit.to_string(),
+        Key::Function(number) => format!("F{number}"),
+        Key::Space => "space".into(),
+    });
+    parts.join("+")
+}
+
+/// The key a `trigger_description` names, for showing: `Press <Control><Alt>v` gives
+/// `Ctrl+Alt+V`. Text that holds no accelerator is shown as the desktop wrote it; a blank one
+/// is no key (`None`).
+pub fn shown_key(trigger_description: &str) -> Option<String> {
+    let text = trigger_description.trim();
+    let mut words = text.split_whitespace();
+    let last = words.next_back()?;
+    let has_prefix = words.next().is_some();
+    match accelerator(last) {
+        Some((modifiers, key)) if has_prefix || !modifiers.is_empty() => Some(
+            modifiers
+                .into_iter()
+                .chain([key])
+                .collect::<Vec<_>>()
+                .join("+"),
+        ),
+        _ => Some(text.to_string()),
+    }
+}
+
+/// A GTK accelerator (`<Control><Alt>v`) as display names of its modifiers and its key.
+fn accelerator(text: &str) -> Option<(Vec<String>, String)> {
+    let mut rest = text;
+    let mut modifiers = Vec::new();
+    while let Some(after) = rest.strip_prefix('<') {
+        let (name, tail) = after.split_once('>')?;
+        modifiers.push(modifier_name(name));
+        rest = tail;
+    }
+    if rest.is_empty() || rest.contains(['<', '>']) {
+        return None;
+    }
+    let mut chars = rest.chars();
+    let first = chars.next()?;
+    let key = first.to_uppercase().chain(chars).collect();
+    Some((modifiers, key))
+}
+
+fn modifier_name(name: &str) -> String {
+    match name.to_ascii_lowercase().as_str() {
+        "control" | "ctrl" | "primary" => "Ctrl".into(),
+        "alt" | "mod1" => "Alt".into(),
+        "shift" => "Shift".into(),
+        "super" | "mod4" | "logo" => "Super".into(),
+        _ => name.into(),
+    }
+}
+
+/// Per id of `ids`, its binding from what the desktop assigned (`(id, trigger_description)`):
+/// an id the desktop left out, or with a blank description, has no key. Ids the app did not
+/// ask for are ignored.
+pub fn bindings(
+    ids: &[&'static str],
+    assigned: &[(&str, &str)],
+) -> Vec<(&'static str, HotkeyBinding)> {
+    ids.iter()
+        .map(|id| {
+            let found = assigned.iter().find(|(known, _)| known == id);
+            (*id, binding(found.map(|(_, description)| *description)))
+        })
+        .collect()
+}
+
+/// `current` with the ids a `ShortcutsChanged` names (`(id, trigger_description)`) replaced;
+/// the signal may name only the changed ones, so the others stay.
+pub fn merged(
+    current: &[(&'static str, HotkeyBinding)],
+    changed: &[(&str, &str)],
+) -> Vec<(&'static str, HotkeyBinding)> {
+    current
+        .iter()
+        .map(
+            |(id, now)| match changed.iter().find(|(known, _)| known == id) {
+                Some((_, description)) => (*id, binding(Some(description))),
+                None => (*id, now.clone()),
+            },
+        )
+        .collect()
+}
+
+fn binding(trigger_description: Option<&str>) -> HotkeyBinding {
+    match trigger_description.and_then(shown_key) {
+        Some(shown) => HotkeyBinding::Active { shown: Some(shown) },
+        None => HotkeyBinding::Unassigned,
+    }
+}
+
+/// Why setting up the shortcuts stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure<'a> {
+    /// The portal has no GlobalShortcuts interface.
+    NoInterface,
+    /// A request ended without success: the user cancelled the dialog (the GNOME portal
+    /// answers 2, "other", for that).
+    Dismissed,
+    /// Any other error, by its text.
+    Error(&'a str),
+}
+
+/// The state after `failure`.
+pub fn state_after(failure: Failure) -> HotkeysState {
+    match failure {
+        Failure::NoInterface => HotkeysState::Unsupported,
+        Failure::Dismissed => HotkeysState::Cancelled,
+        // The host registry's answer for an app id without an installed `.desktop` file.
+        Failure::Error(text) if text.contains("App info not found") => {
+            HotkeysState::DesktopFileMissing
+        }
+        Failure::Error(text) => HotkeysState::Failed(text.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trigger(text: &str) -> String {
+        preferred_trigger(&Hotkey::parse(text).unwrap().unwrap())
+    }
+
+    #[test]
+    fn every_modifier_is_upper_case_in_a_fixed_order() {
+        assert_eq!(trigger("ctrl+v"), "CTRL+v");
+        assert_eq!(trigger("alt+v"), "ALT+v");
+        assert_eq!(trigger("super+v"), "LOGO+v");
+        assert_eq!(trigger("shift+f5"), "SHIFT+F5");
+        assert_eq!(trigger("cmd+shift+opt+ctrl+v"), "CTRL+ALT+SHIFT+LOGO+v");
+        assert_eq!(trigger("shift+alt+ctrl+v"), trigger("ctrl+alt+shift+v"));
+        assert_eq!(trigger("ctrl+opt+cmd+i"), "CTRL+ALT+LOGO+i");
+    }
+
+    #[test]
+    fn keys_use_xkb_keysym_names() {
+        assert_eq!(trigger("ctrl+a"), "CTRL+a");
+        assert_eq!(trigger("ctrl+z"), "CTRL+z");
+        assert_eq!(
+            trigger("ctrl+V"),
+            "CTRL+v",
+            "a letter is its lower-case keysym"
+        );
+        assert_eq!(trigger("ctrl+0"), "CTRL+0");
+        assert_eq!(trigger("ctrl+9"), "CTRL+9");
+        assert_eq!(trigger("f1"), "F1", "a function key may stand alone");
+        assert_eq!(trigger("f12"), "F12");
+        assert_eq!(trigger("f20"), "F20");
+        assert_eq!(trigger("ctrl+space"), "CTRL+space");
+    }
+
+    #[test]
+    fn the_gnome_description_is_shown_as_a_key() {
+        assert_eq!(
+            shown_key("Press <Control><Alt>v").as_deref(),
+            Some("Ctrl+Alt+V")
+        );
+        assert_eq!(
+            shown_key("Press <Shift><Super>F5").as_deref(),
+            Some("Shift+Super+F5")
+        );
+        assert_eq!(
+            shown_key("Press <Primary>space").as_deref(),
+            Some("Ctrl+Space")
+        );
+        assert_eq!(shown_key("Press F5").as_deref(), Some("F5"));
+        assert_eq!(
+            shown_key("Drücken Sie <Control>1").as_deref(),
+            Some("Ctrl+1"),
+            "a translated prefix"
+        );
+        assert_eq!(
+            shown_key("<Hyper>comma").as_deref(),
+            Some("Hyper+Comma"),
+            "an unknown modifier keeps its name"
+        );
+    }
+
+    #[test]
+    fn a_description_without_an_accelerator_is_shown_as_written() {
+        assert_eq!(shown_key("Disabled").as_deref(), Some("Disabled"));
+        assert_eq!(shown_key("  Ctrl+Alt+V ").as_deref(), Some("Ctrl+Alt+V"));
+        assert_eq!(
+            shown_key("Press <Control>").as_deref(),
+            Some("Press <Control>"),
+            "modifiers without a key"
+        );
+        assert_eq!(
+            shown_key("Press <Controlv").as_deref(),
+            Some("Press <Controlv"),
+            "an unclosed modifier"
+        );
+        assert_eq!(shown_key(""), None);
+        assert_eq!(shown_key("   "), None);
+    }
+
+    #[test]
+    fn an_id_the_desktop_left_out_has_no_key() {
+        let ids = ["island", "clipboard", "audio"];
+        let result = bindings(
+            &ids,
+            &[
+                ("clipboard", "Press <Control><Alt>v"),
+                ("audio", " "),
+                ("stranger", "Press <Control>x"),
+            ],
+        );
+        assert_eq!(
+            result,
+            [
+                ("island", HotkeyBinding::Unassigned),
+                (
+                    "clipboard",
+                    HotkeyBinding::Active {
+                        shown: Some("Ctrl+Alt+V".into())
+                    }
+                ),
+                ("audio", HotkeyBinding::Unassigned),
+            ]
+        );
+        assert!(bindings(&[], &[("clipboard", "Press <Control>v")]).is_empty());
+        assert_eq!(
+            bindings(&["island"], &[]),
+            [("island", HotkeyBinding::Unassigned)]
+        );
+    }
+
+    #[test]
+    fn a_change_replaces_only_the_ids_it_names() {
+        let active = |key: &str| HotkeyBinding::Active {
+            shown: Some(key.into()),
+        };
+        let now = vec![
+            ("island", active("Ctrl+I")),
+            ("clipboard", active("Ctrl+V")),
+            ("audio", HotkeyBinding::Unassigned),
+        ];
+        let after = merged(
+            &now,
+            &[
+                ("clipboard", ""),
+                ("audio", "Press <Super>a"),
+                ("stranger", "Press <Control>x"),
+            ],
+        );
+        assert_eq!(
+            after,
+            [
+                ("island", active("Ctrl+I")),
+                ("clipboard", HotkeyBinding::Unassigned),
+                ("audio", active("Super+A")),
+            ]
+        );
+        assert_eq!(merged(&now, &[]), now, "an empty change keeps everything");
+    }
+
+    #[test]
+    fn failures_map_to_states() {
+        assert_eq!(state_after(Failure::NoInterface), HotkeysState::Unsupported);
+        assert_eq!(state_after(Failure::Dismissed), HotkeysState::Cancelled);
+        assert_eq!(
+            state_after(Failure::Error(
+                "Portal request failed: App info not found for 'org.toolcrab.Toolcrab.dev'"
+            )),
+            HotkeysState::DesktopFileMissing
+        );
+        assert_eq!(
+            state_after(Failure::Error("NotAllowed: An app id is required")),
+            HotkeysState::Failed("NotAllowed: An app id is required".into())
+        );
+        assert_eq!(
+            state_after(Failure::Error("")),
+            HotkeysState::Failed(String::new())
+        );
+    }
+}

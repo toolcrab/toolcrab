@@ -114,6 +114,134 @@ impl std::fmt::Display for HotkeyTaken {
 
 impl std::error::Error for HotkeyTaken {}
 
+/// One hotkey of the app's set (`register_hotkeys`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotkeyRequest {
+    /// The same between starts: a desktop that lets the user pick keys keeps the pick under it.
+    pub id: &'static str,
+    /// What pressing it does, for the desktop's list of shortcuts.
+    pub description: String,
+    /// The key the settings ask for; `None`: none.
+    pub preferred: Option<Hotkey>,
+}
+
+/// How far the app's hotkeys are set up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeysState {
+    /// Waiting for the desktop, whose dialog may be asking the user.
+    Pending,
+    /// Set up; each hotkey's `HotkeyBinding` says whether it works.
+    Ready,
+    /// The user dismissed the desktop's dialog: no hotkey works until `Hotkeys::ask_again`.
+    Cancelled,
+    /// The desktop binds keys only for an app whose `<app id>.desktop` file is installed.
+    DesktopFileMissing,
+    /// This session offers no system-wide hotkeys.
+    Unsupported,
+    Failed(String),
+}
+
+/// What became of one hotkey.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyBinding {
+    /// Pressing it reports its id. `shown`: the key as the desktop words it, where the desktop
+    /// assigns keys; `None` where the key is the one asked for.
+    Active { shown: Option<String> },
+    /// No key is assigned: none was asked for, or the desktop gave none.
+    Unassigned,
+    /// Not registered; `taken` when another app holds the combination.
+    Failed { message: String, taken: bool },
+}
+
+/// The app's hotkeys now: the overall state and, per id, its binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotkeysStatus {
+    pub state: HotkeysState,
+    pub bindings: Vec<(&'static str, HotkeyBinding)>,
+}
+
+impl HotkeysStatus {
+    /// The binding of hotkey `id`; `Unassigned` for an id the status does not know.
+    pub fn binding(&self, id: &str) -> &HotkeyBinding {
+        self.bindings
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map_or(&HotkeyBinding::Unassigned, |(_, binding)| binding)
+    }
+}
+
+/// What the app's hotkeys report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyEvent {
+    /// The hotkey with this id was pressed.
+    Pressed(&'static str),
+    /// The status changed (the desktop answered, or the user changed a key in its settings).
+    Changed(HotkeysStatus),
+}
+
+/// The app's registered hotkeys. Dropping it unregisters them.
+pub trait Hotkeys {
+    fn status(&self) -> HotkeysStatus;
+
+    /// Where the desktop assigns the keys: ends the desktop session and asks for every hotkey
+    /// again, so its dialog shows once more for a key it does not know. Elsewhere it does nothing.
+    fn ask_again(&self);
+}
+
+/// `Hotkeys` for a system that registers each key on its own (`register` is the OS call): a
+/// request without a key is `Unassigned`, a failed one `Failed` with the error's full text.
+pub fn hotkeys_one_by_one<R>(
+    requests: Vec<HotkeyRequest>,
+    on_event: Box<dyn Fn(HotkeyEvent)>,
+    register: impl Fn(Hotkey, Box<dyn Fn()>) -> anyhow::Result<R>,
+) -> Box<dyn Hotkeys>
+where
+    R: 'static,
+{
+    let on_event: std::rc::Rc<dyn Fn(HotkeyEvent)> = on_event.into();
+    let mut registrations = Vec::new();
+    let mut bindings = Vec::new();
+    for request in requests {
+        let Some(hotkey) = request.preferred else {
+            bindings.push((request.id, HotkeyBinding::Unassigned));
+            continue;
+        };
+        let id = request.id;
+        let on_event = on_event.clone();
+        let binding = match register(hotkey, Box::new(move || on_event(HotkeyEvent::Pressed(id)))) {
+            Ok(registration) => {
+                registrations.push(registration);
+                HotkeyBinding::Active { shown: None }
+            }
+            Err(error) => HotkeyBinding::Failed {
+                message: format!("{error:#}"),
+                taken: error.downcast_ref::<HotkeyTaken>().is_some(),
+            },
+        };
+        bindings.push((id, binding));
+    }
+    Box::new(OneByOne {
+        _registrations: registrations,
+        status: HotkeysStatus {
+            state: HotkeysState::Ready,
+            bindings,
+        },
+    })
+}
+
+struct OneByOne<R> {
+    _registrations: Vec<R>,
+    status: HotkeysStatus,
+}
+
+impl<R> Hotkeys for OneByOne<R> {
+    fn status(&self) -> HotkeysStatus {
+        self.status.clone()
+    }
+
+    fn ask_again(&self) {}
+}
+
 fn parse_key(part: &str) -> Option<Key> {
     if part == "space" {
         return Some(Key::Space);
@@ -413,5 +541,106 @@ mod tests {
             "uppercase is ⌘⇧, not ⌘"
         );
         assert_eq!(pick_key_code(&[(47, 'м')], 'v', 9), 9);
+    }
+
+    fn request(id: &'static str, text: &str) -> HotkeyRequest {
+        HotkeyRequest {
+            id,
+            description: id.into(),
+            preferred: Hotkey::parse(text).unwrap(),
+        }
+    }
+
+    #[test]
+    fn one_by_one_registers_each_key_and_reports_each_outcome() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let presses: Rc<RefCell<Vec<HotkeyEvent>>> = Rc::default();
+        type Presses = Vec<Box<dyn Fn()>>;
+        let callbacks: Rc<RefCell<Presses>> = Rc::default();
+        let tried: Rc<RefCell<Vec<Hotkey>>> = Rc::default();
+        let seen = presses.clone();
+        let kept = callbacks.clone();
+        let asked = tried.clone();
+        let hotkeys = hotkeys_one_by_one(
+            vec![
+                request("island", "ctrl+opt+cmd+i"),
+                request("none", ""),
+                request("taken", "cmd+shift+t"),
+                request("broken", "cmd+shift+b"),
+                request("clipboard", "cmd+shift+v"),
+            ],
+            Box::new(move |event| seen.borrow_mut().push(event)),
+            move |hotkey, on_press| {
+                asked.borrow_mut().push(hotkey);
+                match hotkey.key {
+                    Key::Letter('t') => Err(anyhow::Error::new(HotkeyTaken { status: -9878 })),
+                    Key::Letter('b') => Err(anyhow::anyhow!("no event target")),
+                    _ => {
+                        kept.borrow_mut().push(on_press);
+                        Ok(())
+                    }
+                }
+            },
+        );
+        assert_eq!(
+            tried.borrow().len(),
+            4,
+            "a request without a key is not tried"
+        );
+        let status = hotkeys.status();
+        assert_eq!(status.state, HotkeysState::Ready);
+        let ids: Vec<_> = status.bindings.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, ["island", "none", "taken", "broken", "clipboard"]);
+        assert_eq!(
+            status.binding("island"),
+            &HotkeyBinding::Active { shown: None }
+        );
+        assert_eq!(status.binding("none"), &HotkeyBinding::Unassigned);
+        assert_eq!(
+            status.binding("taken"),
+            &HotkeyBinding::Failed {
+                message: "the hotkey is not available, another app may use it (error -9878)".into(),
+                taken: true
+            }
+        );
+        assert_eq!(
+            status.binding("broken"),
+            &HotkeyBinding::Failed {
+                message: "no event target".into(),
+                taken: false
+            }
+        );
+        assert_eq!(status.binding("unknown"), &HotkeyBinding::Unassigned);
+
+        hotkeys.ask_again();
+        assert_eq!(hotkeys.status(), status, "nothing to ask again");
+        assert!(presses.borrow().is_empty());
+        for press in callbacks.borrow().iter().rev() {
+            press();
+        }
+        assert_eq!(
+            *presses.borrow(),
+            [
+                HotkeyEvent::Pressed("clipboard"),
+                HotkeyEvent::Pressed("island")
+            ]
+        );
+    }
+
+    #[test]
+    fn one_by_one_without_requests_is_ready_and_empty() {
+        let hotkeys =
+            hotkeys_one_by_one(Vec::new(), Box::new(|_| {}), |_, _| -> anyhow::Result<()> {
+                panic!("nothing to register")
+            });
+        assert_eq!(
+            hotkeys.status(),
+            HotkeysStatus {
+                state: HotkeysState::Ready,
+                bindings: Vec::new()
+            }
+        );
     }
 }

@@ -1,16 +1,17 @@
-//! Linux backend. Session detection, the os-release reader, the X11 screen arithmetic and the
-//! startup-notification message are plain Rust, so they build and are tested on every OS. The tray is a StatusNotifierItem; X11
-//! gives the displays and the popover's panel window; the Wayland and portal modules are
-//! placeholders.
+//! Linux backend. Session detection, the os-release reader, the X11 screen arithmetic, the
+//! startup-notification message and the portal's shortcut rules are plain Rust, so they build
+//! and are tested on every OS. The tray is a StatusNotifierItem; X11 gives the displays and the
+//! popover's panel window; the portal gives the hotkeys; the Wayland module is a placeholder.
 
 use crate::PanelWindow;
 use session::Protocol;
 
 pub mod os_release;
 #[cfg(target_os = "linux")]
-mod portal;
+pub(crate) mod portal;
 pub mod screens;
 pub mod session;
+pub mod shortcuts;
 pub mod startup;
 #[cfg(target_os = "linux")]
 pub(crate) mod tray;
@@ -86,6 +87,9 @@ pub(crate) fn end_startup(id: &str) -> anyhow::Result<()> {
         Protocol::Wayland | Protocol::Unknown => Ok(()),
     }
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) use portal::register_hotkeys;
 
 #[cfg(target_os = "linux")]
 pub(crate) fn displays() -> Vec<crate::Display> {

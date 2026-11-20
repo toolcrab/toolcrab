@@ -37,7 +37,10 @@ pub use capabilities::{
 };
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
 pub use geometry::{Display, DisplayId, LocalRect, click_anchor, display_under};
-pub use hotkey::{Hotkey, HotkeyTaken, Key, ModifierKey, Modifiers, pick_key_code};
+pub use hotkey::{
+    Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,
+    HotkeysStatus, Key, ModifierKey, Modifiers, hotkeys_one_by_one, pick_key_code,
+};
 pub use launch::{ChildGuard, RevealTarget, reveal_target, spawn_and_reap};
 pub use os_words::{OsWords, os_words};
 pub use process::{Pid, StopMode, app_label, listen_address, walk_to_app};
@@ -333,20 +336,45 @@ pub fn system_pasteboard() -> Result<Box<dyn Pasteboard>> {
 /// A registered system-wide hotkey. Dropping it unregisters the hotkey.
 pub trait HotkeyRegistration {}
 
-/// Registers `hotkey` for the whole system. `on_press` runs on the main thread on every press.
-/// Fails when the combination is taken by another app. Main thread only.
-pub fn register_hotkey(
-    hotkey: Hotkey,
-    on_press: Box<dyn Fn()>,
-) -> Result<Box<dyn HotkeyRegistration>> {
+/// Registers the app's hotkeys for the whole system, all at once. A desktop that lets the user
+/// pick the keys (the Linux portal) keeps the pick per id and forgets ids left out, so pass the
+/// full set at every start, `preferred: None` for an id without a key. `app_id` names the app's
+/// installed `<app_id>.desktop`, which such a desktop needs. `on_event` may run on any thread.
+/// Main thread only.
+pub fn register_hotkeys(
+    app_id: &str,
+    requests: Vec<HotkeyRequest>,
+    on_event: Box<dyn Fn(HotkeyEvent) + Send>,
+) -> Box<dyn Hotkeys> {
     #[cfg(target_os = "macos")]
-    return macos::register_hotkey(hotkey, on_press);
-
-    #[cfg(not(target_os = "macos"))]
     {
-        let _ = (hotkey, on_press);
-        Err(Unsupported("hotkeys").into())
+        let _ = app_id;
+        hotkeys_one_by_one(requests, on_event, macos::register_hotkey)
     }
+
+    #[cfg(target_os = "linux")]
+    return linux::register_hotkeys(app_id, requests, on_event);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (app_id, requests, on_event);
+        Box::new(NoHotkeys)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+struct NoHotkeys;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+impl Hotkeys for NoHotkeys {
+    fn status(&self) -> HotkeysStatus {
+        HotkeysStatus {
+            state: HotkeysState::Unsupported,
+            bindings: Vec::new(),
+        }
+    }
+
+    fn ask_again(&self) {}
 }
 
 /// The icon of the running app `pid` as PNG bytes, about `pixels` wide; `None` when the app

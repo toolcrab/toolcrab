@@ -20,7 +20,7 @@ pub struct Capabilities {
     pub capture_hiding: Support,
     /// Pasting into the focused app with a synthetic key press (`paste_into_frontmost`).
     pub synthetic_paste: Support,
-    /// System-wide hotkeys (`register_hotkey`).
+    /// System-wide hotkeys (`register_hotkeys`).
     pub global_hotkeys: Support,
     /// The system media keys (`send_media_key`).
     pub media_keys: Support,
@@ -134,6 +134,7 @@ fn probe() -> Capabilities {
     #[cfg(target_os = "linux")]
     return Capabilities {
         tray: crate::linux::tray::support(),
+        global_hotkeys: crate::linux::portal::support(),
         ..Capabilities::NONE
     };
 

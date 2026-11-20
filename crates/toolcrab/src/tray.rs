@@ -1,13 +1,14 @@
 //! The tray icon with its right-click menu and the global hotkeys: a left click toggles the
 //! popover on the section shown last, a feature's hotkey (`FeatureUi::hotkey`) on its section,
-//! the island's hotkey opens the island.
+//! the island's hotkey opens the island. All hotkeys are registered at once
+//! (`register_hotkeys`), only those of what this session can run.
 
 use futures::StreamExt;
 use futures::channel::mpsc;
-use futures::channel::mpsc::UnboundedSender;
 use gpui::{App, Global};
 use toolcrab_platform::{
-    Hotkey, HotkeyRegistration, ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMenuItem,
+    Capability, Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeysState, HotkeysStatus,
+    ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMenuItem,
 };
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::t;
@@ -15,13 +16,14 @@ use toolcrab_ui::t;
 use crate::settings_window::SettingsPage;
 use crate::{island, main_window, popover};
 
-/// What happened on the tray icon or a hotkey.
+/// What happened on the tray icon or the hotkeys.
 enum AppEvent {
     Tray(TrayEvent),
-    /// The hotkey of the feature with this id: its section.
-    Hotkey(&'static str),
-    IslandHotkey,
+    /// A press of the island's hotkey (id `island`) or of a feature's (its id: its section).
+    Hotkeys(HotkeyEvent),
 }
+
+const ISLAND: &str = toolcrab_island::ID;
 
 const MENU_OPEN: &str = "open";
 const MENU_SETTINGS: &str = "settings";
@@ -85,29 +87,31 @@ pub fn start(cx: &mut App) {
             Err(error) => eprintln!("toolcrab: no tray icon: {error:#}"),
         }
     }
-    let mut hotkeys: Vec<Box<dyn HotkeyRegistration>> = Vec::new();
-    let island_hotkey = island::island_settings(cx).hotkey;
-    hotkeys.extend(register(
-        &island_hotkey,
-        "island",
-        || AppEvent::IslandHotkey,
-        sender.clone(),
-        cx,
-    ));
-    let wanted: Vec<(&'static str, String)> = cx
-        .global::<UiRegistry>()
-        .iter()
-        .filter_map(|ui| ui.hotkey(cx).map(|text| (ui.id(), text)))
-        .collect();
-    for (id, text) in wanted {
-        hotkeys.extend(register(
-            &text,
-            id,
-            move || AppEvent::Hotkey(id),
-            sender.clone(),
-            cx,
-        ));
+    let texts = hotkey_set(
+        island::island_settings(cx).hotkey,
+        cx.global::<UiRegistry>()
+            .iter()
+            .filter_map(|ui| ui.hotkey(cx).map(|text| (ui.id(), text)))
+            .collect(),
+        |id| toolcrab_platform::capabilities().offers(crate::features::needs(id)),
+    );
+    for (id, text) in &texts {
+        toolcrab_ui::hotkeys::set_problem(cx, id, text, None);
     }
+    let hotkeys = toolcrab_platform::capabilities()
+        .offers(Some(Capability::GlobalHotkeys))
+        .then(|| {
+            let hotkey_sender = sender.clone();
+            let hotkeys = toolcrab_platform::register_hotkeys(
+                crate::APP_ID,
+                texts.iter().map(|(id, text)| request(id, text)).collect(),
+                Box::new(move |event| {
+                    let _ = hotkey_sender.unbounded_send(AppEvent::Hotkeys(event));
+                }),
+            );
+            report(&hotkeys.status(), &texts, cx);
+            hotkeys
+        });
 
     cx.spawn(async move |cx| {
         let _hotkeys = hotkeys;
@@ -117,8 +121,12 @@ pub fn start(cx: &mut App) {
                     (click_frame(click), None)
                 }
                 AppEvent::Tray(TrayEvent::Click(_)) => continue,
-                AppEvent::IslandHotkey => {
+                AppEvent::Hotkeys(HotkeyEvent::Pressed(ISLAND)) => {
                     cx.update(island::hotkey);
+                    continue;
+                }
+                AppEvent::Hotkeys(HotkeyEvent::Changed(status)) => {
+                    cx.update(|cx| report(&status, &texts, cx));
                     continue;
                 }
                 AppEvent::Tray(TrayEvent::Menu(id)) => {
@@ -130,7 +138,9 @@ pub fn start(cx: &mut App) {
                     });
                     continue;
                 }
-                AppEvent::Hotkey(section) => (cx.update(|cx| tray_anchor(cx)), Some(section)),
+                AppEvent::Hotkeys(HotkeyEvent::Pressed(section)) => {
+                    (cx.update(|cx| tray_anchor(cx)), Some(section))
+                }
             };
             cx.update(|cx| popover::toggle_app(anchor, wanted, cx));
         }
@@ -159,45 +169,62 @@ pub fn tray_anchor(cx: &App) -> Option<ScreenRect> {
     cx.try_global::<TrayIcon>().and_then(|tray| tray.0.anchor())
 }
 
-/// Registers hotkey `text` of `what` (the island or a feature id) to send what `event` makes.
-/// An empty text, or a session without `global_hotkeys`, means no hotkey (and no report); a
-/// bad or taken one is reported in one line and the app runs without it.
-fn register(
-    text: &str,
-    what: &'static str,
-    event: impl Fn() -> AppEvent + Send + 'static,
-    sender: UnboundedSender<AppEvent>,
-    cx: &mut App,
-) -> Option<Box<dyn HotkeyRegistration>> {
-    toolcrab_ui::hotkeys::set_problem(cx, what, text, None);
-    let offered = toolcrab_platform::capabilities();
-    if !offered.offers(Some(toolcrab_platform::Capability::GlobalHotkeys)) {
-        return None;
-    }
-    let hotkey = match Hotkey::parse(text) {
-        Ok(Some(hotkey)) => hotkey,
-        Ok(None) => return None,
-        Err(problem) => {
-            eprintln!("toolcrab: no {what} hotkey: {problem}");
-            return None;
-        }
-    };
-    let on_press = Box::new(move || {
-        let _ = sender.unbounded_send(event());
+/// The app's hotkeys with the texts the settings give: the island's, then each feature's that
+/// has one, of what this session can run (`runs`: by id).
+fn hotkey_set(
+    island: String,
+    features: Vec<(&'static str, String)>,
+    runs: impl Fn(&str) -> bool,
+) -> Vec<(&'static str, String)> {
+    std::iter::once((ISLAND, island))
+        .chain(features)
+        .filter(|(id, _)| runs(id))
+        .collect()
+}
+
+/// The request for hotkey `id` with settings text `text`: an empty text asks for no key, a bad
+/// one is reported in one line and asks for none either (the desktop may still let the user
+/// pick one).
+fn request(id: &'static str, text: &str) -> HotkeyRequest {
+    let preferred = Hotkey::parse(text).unwrap_or_else(|problem| {
+        eprintln!("toolcrab: no {id} hotkey: {problem}");
+        None
     });
-    match toolcrab_platform::register_hotkey(hotkey, on_press) {
-        Ok(registration) => Some(registration),
-        Err(error) => {
-            eprintln!("toolcrab: no {what} hotkey `{text}`: {error:#}");
-            if error
-                .downcast_ref::<toolcrab_platform::HotkeyTaken>()
-                .is_some()
-            {
+    HotkeyRequest {
+        id,
+        description: t!(&format!("features.{id}.name")),
+        preferred,
+    }
+}
+
+/// Says in one line each what keeps hotkeys from working; a taken one also goes to the
+/// Settings page.
+fn report(status: &HotkeysStatus, texts: &[(&'static str, String)], cx: &mut App) {
+    if let Some(problem) = state_problem(&status.state) {
+        eprintln!("toolcrab: no hotkeys: {problem}");
+    }
+    for (id, text) in texts {
+        if let HotkeyBinding::Failed { message, taken } = status.binding(id) {
+            eprintln!("toolcrab: no {id} hotkey `{text}`: {message}");
+            if *taken {
                 let taken = Some(toolcrab_ui::hotkeys::HotkeyProblem::Taken);
-                toolcrab_ui::hotkeys::set_problem(cx, what, text, taken);
+                toolcrab_ui::hotkeys::set_problem(cx, id, text, taken);
             }
-            None
         }
+    }
+}
+
+/// Why no hotkey works in `state`; `None` while they do or may.
+fn state_problem(state: &HotkeysState) -> Option<String> {
+    match state {
+        HotkeysState::Pending | HotkeysState::Ready => None,
+        HotkeysState::Cancelled => Some("the desktop's shortcut dialog was dismissed".into()),
+        HotkeysState::DesktopFileMissing => Some(format!(
+            "the desktop binds keys only for an installed {}.desktop",
+            crate::APP_ID
+        )),
+        HotkeysState::Unsupported => Some("the desktop offers no global shortcuts".into()),
+        HotkeysState::Failed(message) => Some(message.clone()),
     }
 }
 
@@ -257,5 +284,72 @@ mod tests {
     fn this_systems_menu_has_an_open_entry_exactly_when_clicks_do_not_arrive() {
         let has_open = toolcrab_platform::menu_choice(&this_tray_menu(), 0) == Some(MENU_OPEN);
         assert_eq!(has_open, !toolcrab_platform::tray_reports_clicks());
+    }
+
+    #[test]
+    fn the_hotkey_set_is_the_island_then_the_features_of_what_runs() {
+        let features = vec![
+            ("clipboard", "cmd+shift+v".into()),
+            ("audio", String::new()),
+        ];
+        assert_eq!(
+            hotkey_set("ctrl+opt+cmd+i".into(), features.clone(), |_| true),
+            [
+                (ISLAND, "ctrl+opt+cmd+i".to_string()),
+                ("clipboard", "cmd+shift+v".into()),
+                ("audio", String::new()),
+            ],
+            "an empty text keeps its id: the desktop may let the user pick a key"
+        );
+        assert_eq!(
+            hotkey_set(String::new(), features.clone(), |id| id != ISLAND),
+            [
+                ("clipboard", "cmd+shift+v".to_string()),
+                ("audio", String::new())
+            ]
+        );
+        assert_eq!(
+            hotkey_set("ctrl+opt+cmd+i".into(), features, |id| id == "audio"),
+            [("audio", String::new())]
+        );
+        assert!(hotkey_set(String::new(), Vec::new(), |_| false).is_empty());
+    }
+
+    #[test]
+    fn a_request_names_its_feature_and_asks_only_for_a_valid_key() {
+        let valid = request("clipboard", " cmd+shift+v ");
+        assert_eq!(valid.id, "clipboard");
+        assert_eq!(valid.description, "Clipboard history");
+        assert_eq!(valid.preferred, Hotkey::parse("cmd+shift+v").unwrap());
+        assert!(valid.preferred.is_some());
+        assert_eq!(request(ISLAND, "").description, "Island");
+        assert_eq!(request(ISLAND, "").preferred, None);
+        assert_eq!(request(ISLAND, "shift+v").preferred, None, "too weak");
+        assert_eq!(request(ISLAND, "cmd+").preferred, None, "malformed");
+        assert_eq!(
+            request(ISLAND, "f5").preferred,
+            Hotkey::parse("f5").unwrap()
+        );
+    }
+
+    #[test]
+    fn every_state_that_stops_the_hotkeys_is_said() {
+        assert_eq!(state_problem(&HotkeysState::Pending), None);
+        assert_eq!(state_problem(&HotkeysState::Ready), None);
+        for state in [
+            HotkeysState::Cancelled,
+            HotkeysState::Unsupported,
+            HotkeysState::Failed("no bus".into()),
+        ] {
+            assert!(state_problem(&state).is_some_and(|text| !text.is_empty()));
+        }
+        assert!(
+            state_problem(&HotkeysState::DesktopFileMissing)
+                .is_some_and(|text| text.contains(&format!("{}.desktop", crate::APP_ID)))
+        );
+        assert_eq!(
+            state_problem(&HotkeysState::Failed("no bus".into())).as_deref(),
+            Some("no bus")
+        );
     }
 }

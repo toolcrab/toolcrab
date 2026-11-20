@@ -6780,6 +6780,7 @@ name = "toolcrab_platform"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ashpd",
  "block2 0.6.2",
  "ksni",
  "libc",

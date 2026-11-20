@@ -1,2 +1,285 @@
 //! xdg-desktop-portal backend: GlobalShortcuts (hotkeys), RemoteDesktop (synthetic paste),
 //! Settings (theme and accent colour) and OpenURI (opening links and files).
+//!
+//! The hotkeys use one connection on the thread `toolcrab-portal`, registered under the app id
+//! first (an unsandboxed app has no id otherwise, and the portal refuses a session without one),
+//! and one session for the whole app that binds every hotkey in one request. The portal's
+//! signals are read on `toolcrab-portal-signals`.
+
+use std::sync::{Arc, Mutex, mpsc};
+
+use ashpd::desktop::global_shortcuts::{
+    Activated, BindShortcutsOptions, GlobalShortcuts, NewShortcut, ShortcutsChanged,
+};
+use ashpd::desktop::{CreateSessionOptions, Session};
+
+use super::shortcuts::{self, Failure};
+use crate::{HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Support};
+
+const DESKTOP: &str = "org.freedesktop.portal.Desktop";
+const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
+const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
+
+/// Whether the portal offers GlobalShortcuts (version 1 or later), as the session bus answers
+/// in time.
+pub(crate) fn support() -> Support {
+    match super::tray::within(super::tray::PROBE_TIMEOUT, shortcuts_version) {
+        Some(Ok(version)) if version >= 1 => Support::Available,
+        Some(Ok(_) | Err(_)) | None => Support::Absent,
+    }
+}
+
+fn shortcuts_version() -> zbus::Result<u32> {
+    let connection = zbus::blocking::Connection::session()?;
+    let properties = zbus::blocking::fdo::PropertiesProxy::builder(&connection)
+        .destination(DESKTOP)?
+        .path(DESKTOP_PATH)?
+        .build()?;
+    let interface = zbus::names::InterfaceName::from_static_str(SHORTCUTS)?;
+    Ok(u32::try_from(properties.get(interface, "version")?)?)
+}
+
+/// The status and the app's callback, shared by the handle and the portal threads.
+struct Shared {
+    status: Mutex<HotkeysStatus>,
+    on_event: Mutex<Box<dyn Fn(HotkeyEvent) + Send>>,
+}
+
+impl Shared {
+    fn change(&self, change: impl FnOnce(&mut HotkeysStatus)) {
+        let status = {
+            let Ok(mut status) = self.status.lock() else {
+                return;
+            };
+            change(&mut status);
+            status.clone()
+        };
+        if let Ok(on_event) = self.on_event.lock() {
+            on_event(HotkeyEvent::Changed(status));
+        }
+    }
+
+    fn pressed(&self, id: &'static str) {
+        if let Ok(on_event) = self.on_event.lock() {
+            on_event(HotkeyEvent::Pressed(id));
+        }
+    }
+}
+
+struct PortalHotkeys {
+    shared: Arc<Shared>,
+    /// Each `()` asks for a new session; dropping it ends the portal thread.
+    ask: mpsc::Sender<()>,
+}
+
+impl Hotkeys for PortalHotkeys {
+    fn status(&self) -> HotkeysStatus {
+        match self.shared.status.lock() {
+            Ok(status) => status.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    fn ask_again(&self) {
+        let _ = self.ask.send(());
+    }
+}
+
+pub(crate) fn register_hotkeys(
+    app_id: &str,
+    requests: Vec<HotkeyRequest>,
+    on_event: Box<dyn Fn(HotkeyEvent) + Send>,
+) -> Box<dyn Hotkeys> {
+    let ids: Vec<&'static str> = requests.iter().map(|request| request.id).collect();
+    // Binding no ids would wipe the keys the desktop keeps for this app.
+    let state = if ids.is_empty() {
+        HotkeysState::Ready
+    } else {
+        HotkeysState::Pending
+    };
+    let shared = Arc::new(Shared {
+        status: Mutex::new(HotkeysStatus {
+            state,
+            bindings: shortcuts::bindings(&ids, &[]),
+        }),
+        on_event: Mutex::new(on_event),
+    });
+    let (ask, asked) = mpsc::channel();
+    if !ids.is_empty() {
+        let thread_shared = shared.clone();
+        let app_id = app_id.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("toolcrab-portal".into())
+            .spawn(move || serve(&app_id, &requests, &thread_shared, &asked));
+        if let Err(error) = spawned {
+            let state = HotkeysState::Failed(format!("cannot start the portal thread: {error}"));
+            shared.change(|status| status.state = state);
+        }
+    }
+    Box::new(PortalHotkeys { shared, ask })
+}
+
+/// The portal thread: connects, binds, binds again on each `asked`, and closes the session and
+/// the connection once the handle is gone.
+fn serve(
+    app_id: &str,
+    requests: &[HotkeyRequest],
+    shared: &Arc<Shared>,
+    asked: &mpsc::Receiver<()>,
+) {
+    let (connection, portal) = match zbus::block_on(connect(app_id)) {
+        Ok(connected) => connected,
+        Err(state) => {
+            shared.change(|status| status.state = state);
+            return;
+        }
+    };
+    let ids: Vec<&'static str> = requests.iter().map(|request| request.id).collect();
+    if let Err(error) = listen(&connection, ids, shared.clone()) {
+        let state = HotkeysState::Failed(format!("cannot read the portal's signals: {error}"));
+        shared.change(|status| status.state = state);
+        return;
+    }
+    let mut session = zbus::block_on(bind(&portal, requests, shared));
+    while asked.recv().is_ok() {
+        if let Some(old) = session.take() {
+            let _ = zbus::block_on(old.close());
+        }
+        shared.change(|status| status.state = HotkeysState::Pending);
+        session = zbus::block_on(bind(&portal, requests, shared));
+    }
+    if let Some(session) = session {
+        let _ = zbus::block_on(session.close());
+    }
+    let _ = zbus::block_on(connection.close());
+}
+
+async fn connect(app_id: &str) -> Result<(zbus::Connection, GlobalShortcuts), HotkeysState> {
+    let failed =
+        |error: &dyn std::fmt::Display| shortcuts::state_after(Failure::Error(&error.to_string()));
+    let connection = zbus::Connection::session()
+        .await
+        .map_err(|error| failed(&error))?;
+    let app_id = ashpd::AppID::try_from(app_id).map_err(|error| failed(&error))?;
+    // Must be the connection's first portal call: the registry refuses a connection that the
+    // portal already knows.
+    ashpd::register_host_app_with_connection(connection.clone(), app_id)
+        .await
+        .map_err(|error| failed(&error))?;
+    let portal = GlobalShortcuts::with_connection(connection.clone())
+        .await
+        .map_err(|error| match error {
+            ashpd::Error::PortalNotFound(_) => shortcuts::state_after(Failure::NoInterface),
+            error => failed(&error),
+        })?;
+    Ok((connection, portal))
+}
+
+/// Opens a session and binds every hotkey in one request (the portal keeps only the ids of the
+/// last bind); the status gets the outcome. The session, unless it could not be opened.
+async fn bind(
+    portal: &GlobalShortcuts,
+    requests: &[HotkeyRequest],
+    shared: &Shared,
+) -> Option<Session<GlobalShortcuts>> {
+    let session = match portal.create_session(CreateSessionOptions::default()).await {
+        Ok(session) => session,
+        Err(error) => {
+            shared.change(|status| status.state = failure_state(&error));
+            return None;
+        }
+    };
+    let wanted: Vec<NewShortcut> = requests
+        .iter()
+        .map(|request| {
+            let trigger = request.preferred.as_ref().map(shortcuts::preferred_trigger);
+            NewShortcut::new(request.id, request.description.as_str())
+                .preferred_trigger(trigger.as_deref())
+        })
+        .collect();
+    let answer = portal
+        .bind_shortcuts(&session, &wanted, None, BindShortcutsOptions::default())
+        .await
+        .and_then(|request| request.response());
+    match answer {
+        Ok(bound) => {
+            let assigned: Vec<(&str, &str)> = bound
+                .shortcuts()
+                .iter()
+                .map(|shortcut| (shortcut.id(), shortcut.trigger_description()))
+                .collect();
+            let ids: Vec<&'static str> = requests.iter().map(|request| request.id).collect();
+            let bindings = shortcuts::bindings(&ids, &assigned);
+            shared.change(|status| {
+                status.state = HotkeysState::Ready;
+                status.bindings = bindings;
+            });
+        }
+        Err(error) => shared.change(|status| status.state = failure_state(&error)),
+    }
+    Some(session)
+}
+
+fn failure_state(error: &ashpd::Error) -> HotkeysState {
+    match error {
+        ashpd::Error::Response(_) => shortcuts::state_after(Failure::Dismissed),
+        error => shortcuts::state_after(Failure::Error(&error.to_string())),
+    }
+}
+
+/// Reads the portal's GlobalShortcuts signals on their own thread, which ends with the
+/// connection. Subscribed before the first bind, so no early signal is missed.
+fn listen(
+    connection: &zbus::Connection,
+    ids: Vec<&'static str>,
+    shared: Arc<Shared>,
+) -> zbus::Result<()> {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .path(DESKTOP_PATH)?
+        .interface(SHORTCUTS)?
+        .build();
+    let blocking = zbus::blocking::Connection::from(connection.clone());
+    let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &blocking, None)?;
+    std::thread::Builder::new()
+        .name("toolcrab-portal-signals".into())
+        .spawn(move || {
+            for message in signals.flatten() {
+                on_signal(&message, &ids, &shared);
+            }
+        })?;
+    Ok(())
+}
+
+fn on_signal(message: &zbus::Message, ids: &[&'static str], shared: &Shared) {
+    let header = message.header();
+    let Some(member) = header.member() else {
+        return;
+    };
+    match member.as_str() {
+        "Activated" => {
+            let Ok(activated) = message.body().deserialize::<Activated>() else {
+                return;
+            };
+            let id = ids
+                .iter()
+                .copied()
+                .find(|id| *id == activated.shortcut_id());
+            if let Some(id) = id {
+                shared.pressed(id);
+            }
+        }
+        "ShortcutsChanged" => {
+            let Ok(changed) = message.body().deserialize::<ShortcutsChanged>() else {
+                return;
+            };
+            let named: Vec<(&str, &str)> = changed
+                .shortcuts()
+                .iter()
+                .map(|shortcut| (shortcut.id(), shortcut.trigger_description()))
+                .collect();
+            shared.change(|status| status.bindings = shortcuts::merged(&status.bindings, &named));
+        }
+        _ => {}
+    }
+}

@@ -20,7 +20,7 @@ const ICON_32: &[u8] = include_bytes!("tray-32.argb");
 const ICON_64: &[u8] = include_bytes!("tray-64.argb");
 
 /// How long start-up waits for the session bus to say whether the watcher is there.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Whether this session can show a tray icon: a StatusNotifierWatcher owns its name on the
 /// session bus, as the bus answers within `PROBE_TIMEOUT`.
@@ -39,13 +39,13 @@ fn support_from(watcher: Option<zbus::Result<bool>>) -> Support {
 
 /// `probe`'s result when it finishes within `timeout`, else `None`. It runs on its own thread,
 /// which is left behind if it never finishes: the bus handshake has no timeout of its own.
-fn within<T: Send + 'static>(
+pub(super) fn within<T: Send + 'static>(
     timeout: Duration,
     probe: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let (sender, result) = mpsc::sync_channel(1);
     std::thread::Builder::new()
-        .name("tray probe".into())
+        .name("bus probe".into())
         .spawn(move || {
             let _ = sender.send(probe());
         })
