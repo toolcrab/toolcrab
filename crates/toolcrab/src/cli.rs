@@ -38,6 +38,14 @@ pub struct Invocation {
 
 /// Runs the CLI with `args` (without the program name) and returns the exit code.
 pub fn run(args: &[String]) -> i32 {
+    match doctor_call(args) {
+        Some(Ok(as_json)) => return crate::doctor::run(as_json),
+        Some(Err(message)) => {
+            eprintln!("toolcrab: {message}");
+            return EXIT_USAGE;
+        }
+        None => {}
+    }
     let endpoint = match crate::ipc::endpoint() {
         Ok(endpoint) => endpoint,
         Err(error) => {
@@ -144,6 +152,23 @@ fn exit_code_for(code: &str) -> i32 {
         "unknown_feature" | "unknown_command" | "invalid_args" => EXIT_USAGE,
         _ => EXIT_COMMAND_ERROR,
     }
+}
+
+/// `Some(Ok(json))` for `toolcrab doctor [--json]`, which runs here without the app; `Some(Err)`
+/// for any other word after `doctor`.
+pub fn doctor_call(args: &[String]) -> Option<Result<bool, String>> {
+    let (first, rest) = args.split_first()?;
+    if first != "doctor" {
+        return None;
+    }
+    Some(match rest {
+        [] => Ok(false),
+        [flag] if flag == "--json" => Ok(true),
+        _ => Err(format!(
+            "`toolcrab doctor` takes only `--json`, not `{}`",
+            rest.join(" ")
+        )),
+    })
 }
 
 /// `Some(topic words)` when the call asks for help (`--help` / `-h` before any lone `--`).
@@ -497,6 +522,7 @@ Usage:
   toolcrab commands [--json]                list every command (--json: with parameter schemas)
   toolcrab capabilities [--json]            modules, commands with what they change, settings
   toolcrab mcp                              MCP server on stdin/stdout for desktop agents
+  toolcrab doctor [--json]                  what this system supports, for bug reports
   toolcrab <feature> --help                 commands of one feature
   toolcrab <feature> <command> --help       parameters of one command
 
@@ -1338,12 +1364,46 @@ mod tests {
     }
 
     #[test]
+    fn doctor_runs_here_with_only_an_optional_json_flag() {
+        let call = |words: &[&str]| doctor_call(&args(words));
+        assert_eq!(call(&["doctor"]), Some(Ok(false)));
+        assert_eq!(call(&["doctor", "--json"]), Some(Ok(true)));
+        assert_eq!(
+            call(&["doctor", "--bogus"]),
+            Some(Err(
+                "`toolcrab doctor` takes only `--json`, not `--bogus`".into()
+            ))
+        );
+        assert!(matches!(
+            call(&["doctor", "--json", "--json"]),
+            Some(Err(_))
+        ));
+        assert!(matches!(call(&["doctor", "--help"]), Some(Err(_))));
+        assert!(matches!(call(&["doctor", "extra"]), Some(Err(_))));
+        assert_eq!(call(&[]), None);
+        assert_eq!(
+            call(&["clipboard", "doctor"]),
+            None,
+            "only as the first word"
+        );
+        assert_eq!(call(&["--json", "doctor"]), None);
+    }
+
+    #[test]
+    fn a_wrong_doctor_call_exits_with_the_usage_code_without_the_app() {
+        assert_eq!(run(&args(&["doctor", "--bogus"])), EXIT_USAGE);
+    }
+
+    #[test]
     fn general_help_with_and_without_the_app() {
         let running = general_help(Some(&specs()));
         assert!(running.starts_with(USAGE));
         assert!(running.contains("toolcrab clipboard get <entry>\n      Get one entry."));
         let stopped = general_help(None);
         assert!(stopped.starts_with(USAGE));
+        for help in [&running, &stopped] {
+            assert!(help.contains("\n  toolcrab doctor [--json]  "), "{help}");
+        }
         assert!(stopped.contains("start it with `toolcrab`"));
         assert!(!stopped.contains("clipboard"));
     }

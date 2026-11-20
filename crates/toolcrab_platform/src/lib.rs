@@ -674,6 +674,29 @@ pub fn machine_facts() -> MachineFacts {
     MachineFacts::default()
 }
 
+/// The OS version as the OS writes it ("15.1", "Ubuntu 24.04.1 LTS",
+/// "Microsoft Windows [Version 10.0.22631.4317]"); `None` when it cannot be read.
+pub fn os_version() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return macos::machine_facts().os_version;
+
+    #[cfg(target_os = "linux")]
+    return linux::os_release::pretty_name(&std::fs::read_to_string("/etc/os-release").ok()?);
+
+    #[cfg(target_os = "windows")]
+    {
+        let output = std::process::Command::new("cmd")
+            .args(["/c", "ver"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (output.status.success() && !text.is_empty()).then_some(text)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    None
+}
+
 /// The user's full name as the OS has it (`None` when empty or unknown). It is personal data:
 /// show it, never store or log it.
 pub fn user_full_name() -> Option<String> {

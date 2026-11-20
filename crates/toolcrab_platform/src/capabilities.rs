@@ -101,6 +101,41 @@ impl Capabilities {
             overlay_windows: support,
         }
     }
+
+    /// Every capability with its field name, in declaration order.
+    pub fn entries(&self) -> [(&'static str, Support); 13] {
+        // No `..`: a new field does not compile until it is listed here.
+        let Self {
+            tray,
+            pasteboard_watch,
+            source_app,
+            capture_hiding,
+            synthetic_paste,
+            global_hotkeys,
+            media_keys,
+            per_app_volume,
+            color_pick,
+            keep_awake,
+            system_sample,
+            processes,
+            overlay_windows,
+        } = *self;
+        [
+            ("tray", tray),
+            ("pasteboard_watch", pasteboard_watch),
+            ("source_app", source_app),
+            ("capture_hiding", capture_hiding),
+            ("synthetic_paste", synthetic_paste),
+            ("global_hotkeys", global_hotkeys),
+            ("media_keys", media_keys),
+            ("per_app_volume", per_app_volume),
+            ("color_pick", color_pick),
+            ("keep_awake", keep_awake),
+            ("system_sample", system_sample),
+            ("processes", processes),
+            ("overlay_windows", overlay_windows),
+        ]
+    }
 }
 
 /// A function this OS backend does not implement; `what` names it ("hiding windows from
@@ -176,6 +211,28 @@ mod tests {
         assert_eq!(limited.limit(), Some("platform.limited.xwayland"));
         assert!(!Support::Absent.usable());
         assert_eq!(Support::Absent.limit(), None);
+    }
+
+    #[test]
+    fn the_entries_name_every_field_with_its_own_value() {
+        let mut capabilities = Capabilities::NONE;
+        capabilities.tray = Support::Available;
+        capabilities.processes = Support::Limited("platform.limited.x");
+        let entries = capabilities.entries();
+        // Debug prints every field by its name, so a wrong name, order or value differs.
+        let listed: Vec<String> = entries
+            .iter()
+            .map(|(name, support)| format!("{name}: {support:?}"))
+            .collect();
+        assert_eq!(
+            format!("{capabilities:?}"),
+            format!("Capabilities {{ {} }}", listed.join(", "))
+        );
+        assert_eq!(entries[0], ("tray", Support::Available));
+        assert_eq!(
+            entries[11],
+            ("processes", Support::Limited("platform.limited.x"))
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod agent_log;
 mod attention;
 mod capture;
 mod cli;
+mod doctor;
 mod features;
 mod home;
 mod ipc;

@@ -6,6 +6,8 @@
 pub struct Session {
     pub protocol: Protocol,
     pub desktop: Desktop,
+    /// A Wayland session that also has an X11 display (`DISPLAY` set), so XWayland likely runs.
+    pub xwayland: bool,
 }
 
 /// The display protocol the app talks to.
@@ -53,7 +55,13 @@ pub fn detect(env: impl Fn(&str) -> Option<String>) -> Session {
     Session {
         protocol,
         desktop: desktop(set("XDG_CURRENT_DESKTOP").as_deref().unwrap_or("")),
+        xwayland: protocol == Protocol::Wayland && set("DISPLAY").is_some(),
     }
+}
+
+/// This process's session on Linux, read from its environment; `None` on any other OS.
+pub fn current() -> Option<Session> {
+    cfg!(target_os = "linux").then(|| detect(|name| std::env::var(name).ok()))
 }
 
 fn desktop(list: &str) -> Desktop {
@@ -103,7 +111,8 @@ mod tests {
             detect_with(&[]),
             Session {
                 protocol: Protocol::Unknown,
-                desktop: Desktop::Unknown
+                desktop: Desktop::Unknown,
+                xwayland: false,
             }
         );
     }
@@ -123,6 +132,34 @@ mod tests {
             Protocol::Wayland,
             "XWayland session: both displays set"
         );
+    }
+
+    #[test]
+    fn xwayland_is_likely_only_in_wayland_with_an_x11_display() {
+        let xwayland = |vars: &[(&str, &str)]| detect_with(vars).xwayland;
+        assert!(xwayland(&[
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("DISPLAY", ":0")
+        ]));
+        assert!(
+            !xwayland(&[("XDG_SESSION_TYPE", "wayland"), ("DISPLAY", ":0")]),
+            "the app talks X11 here"
+        );
+        assert!(
+            !xwayland(&[("WAYLAND_DISPLAY", "wayland-0")]),
+            "no X11 display"
+        );
+        assert!(
+            !xwayland(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", " ")]),
+            "blank"
+        );
+        assert!(!xwayland(&[("DISPLAY", ":0")]), "plain X11");
+        assert!(!xwayland(&[]));
+    }
+
+    #[test]
+    fn the_current_session_exists_only_on_linux() {
+        assert_eq!(current().is_some(), cfg!(target_os = "linux"));
     }
 
     #[test]
@@ -180,7 +217,8 @@ mod tests {
             ]),
             Session {
                 protocol: Protocol::X11,
-                desktop: Desktop::Gnome
+                desktop: Desktop::Gnome,
+                xwayland: false,
             }
         );
     }
