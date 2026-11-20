@@ -727,6 +727,13 @@ pub fn machine_facts() -> MachineFacts {
     MachineFacts::default()
 }
 
+/// Prepares the environment GPUI reads to pick its display server. Call it in `main` right before
+/// GPUI starts, while no other thread runs; does nothing outside Linux.
+pub fn choose_display_backend() {
+    #[cfg(target_os = "linux")]
+    linux::choose_display_backend();
+}
+
 /// The OS version as the OS writes it ("15.1", "Ubuntu 24.04.1 LTS",
 /// "Microsoft Windows [Version 10.0.22631.4317]"); `None` when it cannot be read.
 pub fn os_version() -> Option<String> {

@@ -46,6 +46,7 @@ fn main() {
     if !args.is_empty() {
         std::process::exit(cli::run(&args));
     }
+    toolcrab_platform::choose_display_backend();
     gpui_platform::application()
         .with_assets(toolcrab_ui::Assets)
         // Closing the main window leaves the app running with its tray icon and island.

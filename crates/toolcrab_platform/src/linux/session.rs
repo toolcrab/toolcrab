@@ -59,6 +59,20 @@ pub fn detect(env: impl Fn(&str) -> Option<String>) -> Session {
     }
 }
 
+/// The protocol the app's windows should use in `session`: X11 through XWayland on GNOME, whose
+/// Wayland compositor lets no client place its windows or keep them on top; elsewhere the
+/// session's own protocol.
+pub fn backend(session: &Session) -> Protocol {
+    if session.protocol == Protocol::Wayland
+        && session.desktop == Desktop::Gnome
+        && session.xwayland
+    {
+        Protocol::X11
+    } else {
+        session.protocol
+    }
+}
+
 /// This process's session on Linux, read from its environment; `None` on any other OS.
 pub fn current() -> Option<Session> {
     cfg!(target_os = "linux").then(|| detect(|name| std::env::var(name).ok()))
@@ -155,6 +169,88 @@ mod tests {
         );
         assert!(!xwayland(&[("DISPLAY", ":0")]), "plain X11");
         assert!(!xwayland(&[]));
+    }
+
+    fn backend_of(vars: &[(&str, &str)]) -> Protocol {
+        backend(&detect_with(vars))
+    }
+
+    #[test]
+    fn gnome_wayland_with_xwayland_uses_x11() {
+        assert_eq!(
+            backend_of(&[
+                ("WAYLAND_DISPLAY", "wayland-0"),
+                ("DISPLAY", ":0"),
+                ("XDG_CURRENT_DESKTOP", "ubuntu:GNOME"),
+            ]),
+            Protocol::X11
+        );
+        assert_eq!(
+            backend_of(&[
+                ("WAYLAND_DISPLAY", "wayland-0"),
+                ("DISPLAY", ":1"),
+                ("XDG_CURRENT_DESKTOP", "GNOME"),
+            ]),
+            Protocol::X11
+        );
+    }
+
+    #[test]
+    fn gnome_wayland_without_xwayland_stays_on_wayland() {
+        assert_eq!(
+            backend_of(&[
+                ("WAYLAND_DISPLAY", "wayland-0"),
+                ("XDG_CURRENT_DESKTOP", "GNOME"),
+            ]),
+            Protocol::Wayland
+        );
+        assert_eq!(
+            backend_of(&[
+                ("WAYLAND_DISPLAY", "wayland-0"),
+                ("DISPLAY", " "),
+                ("XDG_CURRENT_DESKTOP", "GNOME"),
+            ]),
+            Protocol::Wayland,
+            "blank DISPLAY"
+        );
+    }
+
+    #[test]
+    fn other_wayland_desktops_keep_wayland() {
+        for desktop in ["KDE", "sway", "Hyprland", "XFCE", "GNOME-Classic", ""] {
+            assert_eq!(
+                backend_of(&[
+                    ("WAYLAND_DISPLAY", "wayland-0"),
+                    ("DISPLAY", ":0"),
+                    ("XDG_CURRENT_DESKTOP", desktop),
+                ]),
+                Protocol::Wayland,
+                "{desktop:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn x11_and_unknown_sessions_keep_their_protocol() {
+        assert_eq!(
+            backend_of(&[("DISPLAY", ":0"), ("XDG_CURRENT_DESKTOP", "GNOME")]),
+            Protocol::X11,
+            "GNOME on Xorg"
+        );
+        assert_eq!(backend_of(&[("DISPLAY", ":0")]), Protocol::X11);
+        assert_eq!(
+            backend_of(&[("XDG_CURRENT_DESKTOP", "GNOME")]),
+            Protocol::Unknown
+        );
+        assert_eq!(
+            backend_of(&[
+                ("XDG_SESSION_TYPE", "wayland"),
+                ("XDG_CURRENT_DESKTOP", "GNOME")
+            ]),
+            Protocol::Wayland,
+            "no display variables: nothing to switch to"
+        );
+        assert_eq!(backend_of(&[]), Protocol::Unknown);
     }
 
     #[test]
