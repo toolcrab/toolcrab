@@ -72,6 +72,7 @@ features:
 
 menus:
   app:
+    open: "Toolcrabを開く"
     settings: "設定…"
     hide: "Toolcrabを隠す"
     hide_others: "ほかを隠す"

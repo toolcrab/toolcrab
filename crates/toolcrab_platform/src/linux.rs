@@ -1,11 +1,13 @@
 //! Linux backend. Session detection and the os-release reader are plain Rust, so they build and
-//! are tested on every OS. The other modules are placeholders for the X11, Wayland and portal
-//! code.
+//! are tested on every OS. The tray is a StatusNotifierItem; the X11, Wayland and portal modules
+//! are placeholders.
 
 pub mod os_release;
 #[cfg(target_os = "linux")]
 mod portal;
 pub mod session;
+#[cfg(target_os = "linux")]
+pub(crate) mod tray;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_os = "linux")]

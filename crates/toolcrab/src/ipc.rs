@@ -9,9 +9,9 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{App, Global};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use toolcrab_core::{Caller, Command, CommandError, ErrorCode};
-use toolcrab_ipc::{Endpoint, Handler, Server};
+use toolcrab_ipc::{Endpoint, Handler, Request, Server};
 
 /// How long a socket thread waits for the main thread to run a command.
 const MAIN_THREAD_TIMEOUT: Duration = Duration::from_secs(10);
@@ -118,6 +118,41 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How a GUI start ends whose `ipc::start` failed with `error`: the exit status and the
+/// message for stderr. When the app already runs, `raise` asks it to bring its main window
+/// forward, so a second launch (app grid, dock, terminal) shows the running app.
+pub fn second_start_exit(
+    error: &anyhow::Error,
+    raise: impl FnOnce() -> anyhow::Result<()>,
+) -> (i32, Option<String>) {
+    if !error.is::<toolcrab_ipc::AlreadyRunning>() {
+        return (crate::cli::EXIT_COMMAND_ERROR, Some(format!("{error:#}")));
+    }
+    match raise() {
+        Ok(()) => (crate::cli::EXIT_OK, None),
+        Err(raise_error) => (
+            crate::cli::EXIT_COMMAND_ERROR,
+            Some(format!(
+                "{error:#}, but it did not open its window: {raise_error:#}"
+            )),
+        ),
+    }
+}
+
+/// Asks the running app to raise or open its main window (`window.open` without arguments).
+pub fn raise_running() -> anyhow::Result<()> {
+    let request = Request::new(crate::ui_commands::WINDOW_OPEN, Value::Object(Map::new()));
+    let response = toolcrab_ipc::send(&endpoint()?, &request)?;
+    if response.ok {
+        return Ok(());
+    }
+    let message = response.error.map_or_else(
+        || "it answered with an error but no message".to_string(),
+        |error| error.message,
+    );
+    anyhow::bail!(message)
+}
+
 /// How long after closing the app's panels a call of `name` runs, when its spec declares it
 /// needs a screen without them (`CommandSpec::clears_screen`).
 fn clear_screen_delay(name: &str) -> Option<Duration> {
@@ -127,6 +162,40 @@ fn clear_screen_delay(name: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_start_asks_the_running_app_for_its_window_and_exits_ok() {
+        let mut asked = 0;
+        let exit = second_start_exit(&toolcrab_ipc::AlreadyRunning.into(), || {
+            asked += 1;
+            Ok(())
+        });
+        assert_eq!(exit, (crate::cli::EXIT_OK, None));
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn a_second_start_whose_request_fails_exits_with_both_reasons() {
+        let error = anyhow::Error::from(toolcrab_ipc::AlreadyRunning).context("cannot listen");
+        let (code, message) = second_start_exit(&error, || anyhow::bail!("no answer in time"));
+        assert_eq!(code, crate::cli::EXIT_COMMAND_ERROR);
+        let message = message.unwrap();
+        assert!(message.contains("toolcrab is already running"), "{message}");
+        assert!(message.ends_with("no answer in time"), "{message}");
+    }
+
+    #[test]
+    fn another_start_failure_asks_nothing_and_exits_with_its_error() {
+        let error = anyhow::anyhow!("no runtime dir");
+        let exit = second_start_exit(&error, || panic!("must not ask a running app"));
+        assert_eq!(
+            exit,
+            (
+                crate::cli::EXIT_COMMAND_ERROR,
+                Some("no runtime dir".into())
+            )
+        );
+    }
 
     #[test]
     fn only_the_colour_pick_clears_the_screen_and_waits_the_panels_out() {

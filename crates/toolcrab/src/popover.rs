@@ -250,6 +250,7 @@ fn open(
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
+        app_id: Some(crate::APP_ID.into()),
         ..Default::default()
     };
     let frame = ScreenRect {

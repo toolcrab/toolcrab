@@ -90,6 +90,7 @@ features:
 
 menus:
   app:
+    open: "Відкрити Toolcrab"
     settings: "Налаштування…"
     hide: "Сховати Toolcrab"
     hide_others: "Сховати інші"

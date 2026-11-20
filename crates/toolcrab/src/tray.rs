@@ -23,50 +23,67 @@ enum AppEvent {
     IslandHotkey,
 }
 
+const MENU_OPEN: &str = "open";
 const MENU_SETTINGS: &str = "settings";
 const MENU_QUIT: &str = "quit";
 
-/// The tray icon's right-click menu.
-fn tray_menu() -> Vec<TrayMenuItem> {
-    vec![
-        TrayMenuItem::Action {
-            id: MENU_SETTINGS.into(),
-            title: t!("menus.app.settings"),
-        },
-        TrayMenuItem::Separator,
-        TrayMenuItem::Action {
-            id: MENU_QUIT.into(),
-            title: t!("menus.app.quit"),
-        },
-    ]
+/// The tray icon's menu. `with_open` adds an entry that opens the app, for a tray whose clicks
+/// do not reach the app (`toolcrab_platform::tray_reports_clicks`).
+fn tray_menu(with_open: bool) -> Vec<TrayMenuItem> {
+    let open = with_open.then(|| TrayMenuItem::Action {
+        id: MENU_OPEN.into(),
+        title: t!("menus.app.open"),
+    });
+    open.into_iter()
+        .chain([
+            TrayMenuItem::Action {
+                id: MENU_SETTINGS.into(),
+                title: t!("menus.app.settings"),
+            },
+            TrayMenuItem::Separator,
+            TrayMenuItem::Action {
+                id: MENU_QUIT.into(),
+                title: t!("menus.app.quit"),
+            },
+        ])
+        .collect()
+}
+
+/// The menu for this system's tray.
+fn this_tray_menu() -> Vec<TrayMenuItem> {
+    tray_menu(!toolcrab_platform::tray_reports_clicks())
 }
 
 /// Sets the tray menu again in the current language (after a change of it).
 pub fn retitle(cx: &App) {
     if let Some(tray) = cx.try_global::<TrayIcon>()
-        && let Err(error) = tray.0.retitle(&tray_menu())
+        && let Err(error) = tray.0.retitle(&this_tray_menu())
     {
         eprintln!("toolcrab: {error:#}");
     }
 }
 
-/// Creates the tray icon (with its right-click menu) where the OS has one, registers the
-/// hotkeys and starts a foreground task that toggles the popover on a left click (last section shown) or a
-/// feature's hotkey press (its section).
-pub fn start(cx: &mut App) -> anyhow::Result<()> {
-    // The tray and hotkey callbacks run inside AppKit event handling, where GPUI's `cx` is not
-    // available, so they travel to a GPUI task through a channel.
+/// Creates the tray icon (with its menu) where the session has one, registers the hotkeys and
+/// starts a foreground task that toggles the popover on a left click (last section shown) or a
+/// feature's hotkey press (its section). A tray that cannot be created is reported in one line
+/// and the app runs with its main window.
+pub fn start(cx: &mut App) {
+    // The tray and hotkey callbacks run inside OS event handling (or the tray's own thread),
+    // where GPUI's `cx` is not available, so they travel to a GPUI task through a channel.
     let (sender, mut events) = mpsc::unbounded::<AppEvent>();
     // Without a tray the app runs with its main window (which every start opens) and hotkeys.
     if toolcrab_platform::capabilities().tray.usable() {
         let tray_sender = sender.clone();
-        let tray = toolcrab_platform::create_tray(
-            tray_menu(),
+        let created = toolcrab_platform::create_tray(
+            this_tray_menu(),
             Box::new(move |event| {
                 let _ = tray_sender.unbounded_send(AppEvent::Tray(event));
             }),
-        )?;
-        cx.set_global(TrayIcon(tray));
+        );
+        match created {
+            Ok(tray) => cx.set_global(TrayIcon(tray)),
+            Err(error) => eprintln!("toolcrab: no tray icon: {error:#}"),
+        }
     }
     let mut hotkeys: Vec<Box<dyn HotkeyRegistration>> = Vec::new();
     let island_hotkey = island::island_settings(cx).hotkey;
@@ -106,6 +123,7 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
                 }
                 AppEvent::Tray(TrayEvent::Menu(id)) => {
                     cx.update(|cx| match id.as_str() {
+                        MENU_OPEN => main_window::raise_or_open(cx),
                         MENU_SETTINGS => main_window::show_settings(SettingsPage::GENERAL, cx),
                         MENU_QUIT => cx.quit(),
                         _ => {}
@@ -118,7 +136,6 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
         }
     })
     .detach();
-    Ok(())
 }
 
 /// The tray icon, for placing the popover under it without a click.
@@ -195,7 +212,7 @@ mod tests {
 
     #[test]
     fn tray_menu_has_settings_separator_quit() {
-        let menu = tray_menu();
+        let menu = tray_menu(false);
         assert_eq!(
             toolcrab_platform::menu_choice(&menu, 0),
             Some(MENU_SETTINGS)
@@ -218,8 +235,32 @@ mod tests {
             }
         );
         assert!(
-            toolcrab_platform::same_menu_layout(&menu, &tray_menu()),
+            toolcrab_platform::same_menu_layout(&menu, &tray_menu(false)),
             "a new language only retitles"
         );
+    }
+
+    #[test]
+    fn a_tray_without_clicks_opens_the_app_from_its_first_entry() {
+        let menu = tray_menu(true);
+        assert_eq!(
+            menu[0],
+            TrayMenuItem::Action {
+                id: MENU_OPEN.into(),
+                title: "Open Toolcrab".into()
+            }
+        );
+        assert_eq!(menu[1..], tray_menu(false)[..], "the rest stays as it is");
+        assert!(toolcrab_platform::same_menu_layout(&menu, &tray_menu(true)));
+        assert!(
+            !toolcrab_platform::same_menu_layout(&menu, &tray_menu(false)),
+            "the two menus are not retitles of each other"
+        );
+    }
+
+    #[test]
+    fn this_systems_menu_has_an_open_entry_exactly_when_clicks_do_not_arrive() {
+        let has_open = toolcrab_platform::menu_choice(&this_tray_menu(), 0) == Some(MENU_OPEN);
+        assert_eq!(has_open, !toolcrab_platform::tray_reports_clicks());
     }
 }

@@ -122,17 +122,35 @@ pub trait Tray {
     fn retitle(&self, menu: &[TrayMenuItem]) -> Result<()>;
 }
 
+/// Whether a click on the tray icon reaches the app as `TrayEvent::Click`. Where it does not
+/// (GNOME opens the menu on a click and tells no position), the menu is the way into the app,
+/// so it needs an entry that opens it.
+pub fn tray_reports_clicks() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::tray_reports_clicks();
+
+    #[cfg(target_os = "linux")]
+    return linux::tray::tray_reports_clicks();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    false
+}
+
 /// Adds the app's icon to the menu bar. A right click shows `menu` (when it is not empty);
-/// `on_event` runs on the main thread for clicks and chosen menu items. Must be called on the
-/// main thread after the app has launched.
+/// `on_event` gets clicks and chosen menu items, on the main thread on macOS and on the tray's
+/// own thread on Linux, so it only hands them on (to a channel the main thread reads). Must
+/// be called on the main thread after the app has launched.
 pub fn create_tray(
     menu: Vec<TrayMenuItem>,
-    on_event: Box<dyn Fn(TrayEvent)>,
+    on_event: Box<dyn Fn(TrayEvent) + Send>,
 ) -> Result<Box<dyn Tray>> {
     #[cfg(target_os = "macos")]
     return macos::create_tray(menu, on_event);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::tray::create_tray(menu, on_event);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (menu, on_event);
         Err(Unsupported("the tray").into())

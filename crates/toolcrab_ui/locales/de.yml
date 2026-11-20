@@ -78,6 +78,7 @@ features:
 
 menus:
   app:
+    open: "Toolcrab öffnen"
     settings: "Einstellungen …"
     hide: "Toolcrab ausblenden"
     hide_others: "Andere ausblenden"

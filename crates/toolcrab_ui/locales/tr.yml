@@ -78,6 +78,7 @@ features:
 
 menus:
   app:
+    open: "Toolcrab'ı Aç"
     settings: "Ayarlar…"
     hide: "Toolcrab'ı Gizle"
     hide_others: "Diğerlerini Gizle"

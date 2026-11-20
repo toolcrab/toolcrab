@@ -38,6 +38,14 @@ use toolcrab_ui::t;
 
 use features::{Features, all_features, set_feature_enabled, start_features, toggle_feature};
 
+/// The app's id, as the macOS bundle id (`scripts/bundle.sh`); on Linux the windows' WM_CLASS,
+/// which the desktop matches to `<APP_ID>.desktop` for the dock icon.
+pub const APP_ID: &str = if cfg!(debug_assertions) {
+    "org.toolcrab.Toolcrab.dev"
+} else {
+    "org.toolcrab.Toolcrab"
+};
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "mcp") {
@@ -67,15 +75,15 @@ fn main() {
             // it starts a second clipboard watcher. Commands are only handled once this
             // callback returns, when the features below exist.
             if let Err(error) = ipc::start(cx) {
-                eprintln!("toolcrab: {error:#}");
+                let (code, message) = ipc::second_start_exit(&error, ipc::raise_running);
+                if let Some(message) = message {
+                    eprintln!("toolcrab: {message}");
+                }
                 // Nothing is started yet, so a plain exit is clean and gives scripts a status.
-                std::process::exit(1);
+                std::process::exit(code);
             }
             start_features(cx);
-            if let Err(error) = tray::start(cx) {
-                eprintln!("toolcrab: {error:#}");
-                cx.quit();
-            }
+            tray::start(cx);
             start_menus(cx);
             start_reopen(cx);
             main_window::raise_or_open(cx);

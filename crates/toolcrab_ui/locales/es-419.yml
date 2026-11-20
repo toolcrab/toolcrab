@@ -84,6 +84,7 @@ features:
 
 menus:
   app:
+    open: "Abrir Toolcrab"
     settings: "Configuración…"
     hide: "Ocultar Toolcrab"
     hide_others: "Ocultar otros"

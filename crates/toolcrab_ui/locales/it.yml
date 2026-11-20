@@ -84,6 +84,7 @@ features:
 
 menus:
   app:
+    open: Apri Toolcrab
     settings: Impostazioni…
     hide: Nascondi Toolcrab
     hide_others: Nascondi altre

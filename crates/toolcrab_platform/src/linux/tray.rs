@@ -1,0 +1,302 @@
+//! The tray icon as a StatusNotifierItem (`ksni`), shown by the desktop's StatusNotifierWatcher
+//! (KDE, or GNOME's AppIndicator extension). ksni serves it from its own thread, which calls
+//! `on_event`. GNOME opens the menu on a click and tells no icon position, so a click reports
+//! no frame.
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use ksni::blocking::TrayMethods;
+
+use crate::{ScreenRect, Support, Tray, TrayButton, TrayClick, TrayEvent, TrayMenuItem};
+
+/// The well-known bus name of the watcher that shows StatusNotifierItems.
+const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+
+/// The crab icon as ARGB32 pixels in network byte order (`scripts/make-icon.sh`).
+const ICON_32: &[u8] = include_bytes!("tray-32.argb");
+const ICON_64: &[u8] = include_bytes!("tray-64.argb");
+
+/// How long start-up waits for the session bus to say whether the watcher is there.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Whether this session can show a tray icon: a StatusNotifierWatcher owns its name on the
+/// session bus, as the bus answers within `PROBE_TIMEOUT`.
+pub(crate) fn support() -> Support {
+    support_from(within(PROBE_TIMEOUT, watcher_present))
+}
+
+/// `Available` when the watcher was found; a missing watcher or bus, or no answer in time
+/// (`None`), means no tray.
+fn support_from(watcher: Option<zbus::Result<bool>>) -> Support {
+    match watcher {
+        Some(Ok(true)) => Support::Available,
+        Some(Ok(false) | Err(_)) | None => Support::Absent,
+    }
+}
+
+/// `probe`'s result when it finishes within `timeout`, else `None`. It runs on its own thread,
+/// which is left behind if it never finishes: the bus handshake has no timeout of its own.
+fn within<T: Send + 'static>(
+    timeout: Duration,
+    probe: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (sender, result) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("tray probe".into())
+        .spawn(move || {
+            let _ = sender.send(probe());
+        })
+        .ok()?;
+    result.recv_timeout(timeout).ok()
+}
+
+fn watcher_present() -> zbus::Result<bool> {
+    let connection = zbus::blocking::Connection::session()?;
+    let bus = zbus::blocking::fdo::DBusProxy::new(&connection)?;
+    let name = zbus::names::BusName::try_from(WATCHER)?;
+    Ok(bus.name_has_owner(name)?)
+}
+
+/// What ksni serves: the menu and the callback its items and clicks report to.
+struct Item {
+    menu: Vec<TrayMenuItem>,
+    on_event: Box<dyn Fn(TrayEvent) + Send>,
+}
+
+impl ksni::Tray for Item {
+    fn id(&self) -> String {
+        "toolcrab".into()
+    }
+
+    fn title(&self) -> String {
+        "Toolcrab".into()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        [(32, ICON_32), (64, ICON_64)]
+            .into_iter()
+            .map(|(size, data)| ksni::Icon {
+                width: size,
+                height: size,
+                data: data.to_vec(),
+            })
+            .collect()
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        // The position is the pointer's at best (GNOME sends this on a double click only).
+        (self.on_event)(TrayEvent::Click(TrayClick {
+            button: TrayButton::Left,
+            anchor: None,
+        }));
+    }
+
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        sni_menu(&self.menu)
+    }
+}
+
+/// The ksni menu for `items`; an action item reports its id through the tray's `on_event`.
+fn sni_menu(items: &[TrayMenuItem]) -> Vec<ksni::MenuItem<Item>> {
+    items
+        .iter()
+        .map(|item| match item {
+            TrayMenuItem::Separator => ksni::MenuItem::Separator,
+            TrayMenuItem::Action { id, title } => {
+                let id = id.clone();
+                ksni::menu::StandardItem {
+                    label: menu_label(title),
+                    activate: Box::new(move |item: &mut Item| {
+                        (item.on_event)(TrayEvent::Menu(id.clone()));
+                    }),
+                    ..Default::default()
+                }
+                .into()
+            }
+        })
+        .collect()
+}
+
+/// `title` as a DBusMenu label, where a single `_` marks the access key and `__` shows one.
+fn menu_label(title: &str) -> String {
+    title.replace('_', "__")
+}
+
+struct LinuxTray {
+    handle: ksni::blocking::Handle<Item>,
+}
+
+impl Tray for LinuxTray {
+    fn anchor(&self) -> Option<ScreenRect> {
+        None
+    }
+
+    fn retitle(&self, menu: &[TrayMenuItem]) -> Result<()> {
+        let applied = self.handle.update(|item| {
+            if !crate::same_menu_layout(&item.menu, menu) {
+                bail!("the tray menu can only get new titles, not new items");
+            }
+            item.menu = menu.to_vec();
+            Ok(())
+        });
+        applied.context("the tray icon is gone")?
+    }
+}
+
+impl Drop for LinuxTray {
+    fn drop(&mut self) {
+        // Not waited for: the service thread removes the item from the bus on its own.
+        drop(self.handle.shutdown());
+    }
+}
+
+/// The AppIndicator host opens the menu on a click and sends no position.
+pub(crate) fn tray_reports_clicks() -> bool {
+    false
+}
+
+pub(crate) fn create_tray(
+    menu: Vec<TrayMenuItem>,
+    on_event: Box<dyn Fn(TrayEvent) + Send>,
+) -> Result<Box<dyn Tray>> {
+    let handle = Item { menu, on_event }
+        .spawn()
+        .map_err(|error| anyhow::anyhow!("cannot show the tray icon: {error}"))?;
+    Ok(Box::new(LinuxTray { handle }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    fn recording_item(menu: Vec<TrayMenuItem>) -> (Item, Arc<Mutex<Vec<TrayEvent>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let item = Item {
+            menu,
+            on_event: Box::new(move |event| sink.lock().unwrap().push(event)),
+        };
+        (item, events)
+    }
+
+    fn action(id: &str, title: &str) -> TrayMenuItem {
+        TrayMenuItem::Action {
+            id: id.into(),
+            title: title.into(),
+        }
+    }
+
+    #[test]
+    fn each_menu_item_maps_in_order_and_reports_its_own_id() {
+        let menu = vec![
+            action("open", "Open Toolcrab"),
+            action("settings", "Settings…"),
+            TrayMenuItem::Separator,
+            action("quit", "Quit Toolcrab"),
+        ];
+        let (mut item, events) = recording_item(menu.clone());
+        let sni = sni_menu(&menu);
+        assert_eq!(sni.len(), 4);
+        assert!(matches!(sni[2], ksni::MenuItem::Separator));
+        for (position, id) in [(3, "quit"), (0, "open"), (1, "settings")] {
+            let ksni::MenuItem::Standard(standard) = &sni[position] else {
+                panic!("item {position} is not an action");
+            };
+            (standard.activate)(&mut item);
+            assert_eq!(
+                events.lock().unwrap().last(),
+                Some(&TrayEvent::Menu(id.into()))
+            );
+        }
+        let labels: Vec<String> = sni
+            .iter()
+            .filter_map(|entry| match entry {
+                ksni::MenuItem::Standard(standard) => Some(standard.label.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, ["Open Toolcrab", "Settings…", "Quit Toolcrab"]);
+    }
+
+    #[test]
+    fn an_empty_menu_maps_to_no_items() {
+        assert!(sni_menu(&[]).is_empty());
+    }
+
+    #[test]
+    fn underscores_show_as_typed_and_mark_no_access_key() {
+        assert_eq!(menu_label("snake_case"), "snake__case");
+        assert_eq!(menu_label("_"), "__");
+        assert_eq!(menu_label("a__b"), "a____b");
+        assert_eq!(menu_label("no underscore"), "no underscore");
+        assert_eq!(menu_label(""), "");
+    }
+
+    #[test]
+    fn an_activation_is_a_left_click_without_an_icon_frame() {
+        let (mut item, events) = recording_item(Vec::new());
+        ksni::Tray::activate(&mut item, 640, 12);
+        assert_eq!(
+            *events.lock().unwrap(),
+            [TrayEvent::Click(TrayClick {
+                button: TrayButton::Left,
+                anchor: None,
+            })]
+        );
+    }
+
+    #[test]
+    fn the_tray_exists_only_with_a_watcher_on_the_bus() {
+        assert_eq!(support_from(Some(Ok(true))), Support::Available);
+        assert_eq!(support_from(Some(Ok(false))), Support::Absent);
+        assert_eq!(
+            support_from(Some(Err(zbus::Error::Address("no session bus".into())))),
+            Support::Absent
+        );
+        assert_eq!(
+            support_from(None),
+            Support::Absent,
+            "a bus that never answers"
+        );
+    }
+
+    #[test]
+    fn a_probe_counts_only_when_it_answers_in_time() {
+        assert_eq!(within(Duration::from_secs(5), || 7), Some(7));
+        let started = std::time::Instant::now();
+        let silent = within(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        assert_eq!(silent, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "it does not wait for the probe"
+        );
+    }
+
+    #[test]
+    fn a_probe_that_panics_is_no_answer() {
+        assert_eq!(
+            within(Duration::from_secs(5), || -> u8 { panic!("bus gone") }),
+            None
+        );
+    }
+
+    #[test]
+    fn the_icon_pixmaps_are_square_argb_of_their_size() {
+        let (item, _) = recording_item(Vec::new());
+        let icons = ksni::Tray::icon_pixmap(&item);
+        assert_eq!(icons.len(), 2);
+        for icon in icons {
+            assert_eq!(icon.width, icon.height);
+            assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
+        }
+        // The tile reaches the edges, so the icon is not lost in a transparent margin.
+        let centre = (16 * 32 + 16) * 4;
+        assert_eq!(ICON_32[centre], 255, "the centre is opaque");
+    }
+}

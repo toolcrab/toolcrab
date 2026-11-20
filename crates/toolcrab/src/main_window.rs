@@ -251,6 +251,7 @@ fn show(request: Request, cx: &mut App) {
             px(tokens::WINDOW_MIN_WIDTH),
             px(tokens::WINDOW_MIN_HEIGHT),
         )),
+        app_id: Some(crate::APP_ID.into()),
         ..Default::default()
     };
     let mut created = None;

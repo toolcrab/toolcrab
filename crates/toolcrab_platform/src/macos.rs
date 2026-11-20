@@ -68,7 +68,7 @@ pub(crate) use sound::play_system_sound;
 pub(crate) use thumbnail::file_thumbnail;
 
 struct TargetIvars {
-    on_event: Box<dyn Fn(TrayEvent)>,
+    on_event: Box<dyn Fn(TrayEvent) + Send>,
     item: Retained<NSStatusItem>,
     items: Vec<TrayMenuItem>,
     /// `None` when the tray has no menu items.
@@ -204,9 +204,14 @@ fn build_menu(items: &[TrayMenuItem], mtm: MainThreadMarker) -> Option<Retained<
     Some(menu)
 }
 
+/// The status item reports every click with the icon's frame.
+pub(crate) fn tray_reports_clicks() -> bool {
+    true
+}
+
 pub(crate) fn create_tray(
     menu_items: Vec<TrayMenuItem>,
-    on_event: Box<dyn Fn(TrayEvent)>,
+    on_event: Box<dyn Fn(TrayEvent) + Send>,
 ) -> Result<Box<dyn Tray>> {
     let mtm = MainThreadMarker::new().context("the tray must be created on the main thread")?;
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);

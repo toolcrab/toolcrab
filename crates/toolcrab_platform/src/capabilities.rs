@@ -74,7 +74,13 @@ fn probe() -> Capabilities {
     #[cfg(target_os = "macos")]
     return Capabilities::ALL;
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return Capabilities {
+        tray: crate::linux::tray::support(),
+        ..Capabilities::NONE
+    };
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Capabilities::NONE
 }
 
@@ -245,7 +251,12 @@ mod tests {
                 "macOS offers every function"
             );
         } else {
-            assert_eq!(capabilities(), Capabilities::NONE, "no other backend yet");
+            // The tray depends on the session (a watcher on the bus); nothing else exists yet.
+            let rest = Capabilities {
+                tray: Support::Absent,
+                ..capabilities()
+            };
+            assert_eq!(rest, Capabilities::NONE, "no other function yet");
         }
     }
 }
