@@ -225,8 +225,9 @@ mod tests {
     fn last_line_without_newline_is_answered() {
         let (_dir, path) = socket("no-newline");
         let _server = Server::start(&path, echo_handler()).unwrap();
-        let response = raw(&path, br#"{"version":1,"command":"x"}"#).unwrap();
-        assert!(response.ok);
+        let response = raw(&path, br#"{"version":1,"command":"x"}"#)
+            .expect("the server closed the connection without an answer");
+        assert!(response.ok, "{:?}", response.error);
     }
 
     #[test]
