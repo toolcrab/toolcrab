@@ -1,6 +1,8 @@
 //! Reads the general `NSPasteboard`. Called from a background thread: objc2 does not mark
 //! `NSPasteboard`, `NSPasteboardItem` or `NSBitmapImageRep` as main-thread-only.
 
+use std::path::PathBuf;
+
 use anyhow::{Context, Result, bail};
 use objc2::rc::autoreleasepool;
 use objc2::runtime::ProtocolObject;
@@ -8,7 +10,7 @@ use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPas
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSURL, ns_string};
 
 use crate::pasteboard_kind::{
-    CONCEALED, HTML, Marker, RTF, ReadAs, SOURCE, TEXT, keeps_rich, marker, read_as,
+    CONCEALED, HTML, MACOS, RTF, RawPasteboard, SOURCE, TEXT, keeps_rich, read_offer,
 };
 use crate::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
@@ -89,60 +91,57 @@ fn read_general() -> Result<PasteboardRead> {
             all.extend(item.types().iter().map(|kind| kind.to_string()));
         }
     }
-    match marker(all.iter().map(String::as_str)) {
-        Some(Marker::Concealed) => return Ok(PasteboardRead::Concealed),
-        Some(Marker::Transient) => return Ok(PasteboardRead::Transient),
-        None => {}
+    read_offer(&all, &MACOS, &General(&pasteboard))
+}
+
+struct General<'a>(&'a NSPasteboard);
+
+impl General<'_> {
+    fn string(&self, kind: &str) -> Option<String> {
+        self.0
+            .stringForType(&NSString::from_str(kind))
+            .map(|text| text.to_string())
     }
-    let content = match read_as(all.iter().map(String::as_str)) {
-        ReadAs::Files => match read_files(&pasteboard) {
-            Some(files) => PasteboardContent::Files(files),
-            // File references we cannot turn into paths: nothing, never their icon.
-            None => return Ok(PasteboardRead::Empty),
-        },
-        ReadAs::Image => match read_png(&pasteboard)? {
-            Some(png) => PasteboardContent::Image(png),
-            None => return Ok(PasteboardRead::Empty),
-        },
-        ReadAs::Text => match pasteboard.stringForType(&NSString::from_str(TEXT)) {
-            Some(text) => PasteboardContent::Text(text.to_string()),
-            None => return Ok(PasteboardRead::Empty),
-        },
-        ReadAs::Nothing => return Ok(PasteboardRead::Empty),
-    };
-    let source_app = pasteboard
-        .stringForType(&NSString::from_str(SOURCE))
-        .map(|bundle_id| crate::AppId::bundle(bundle_id.to_string()));
-    let rich = match content {
-        PasteboardContent::Text(_) => RichText {
-            rtf: read_rich(&pasteboard, RTF),
-            html: read_rich(&pasteboard, HTML),
-        },
-        _ => RichText::default(),
-    };
-    Ok(PasteboardRead::Content {
-        content,
-        source_app,
-        rich,
-    })
+
+    fn data(&self, kind: &str) -> Option<Vec<u8>> {
+        self.0
+            .dataForType(&NSString::from_str(kind))
+            .filter(|data| keeps_rich(data.length()))
+            .map(|data| data.to_vec())
+    }
 }
 
-/// One formatting flavour, when it is there and within the size limit.
-fn read_rich(pasteboard: &NSPasteboard, kind: &str) -> Option<Vec<u8>> {
-    let data = pasteboard.dataForType(&NSString::from_str(kind))?;
-    keeps_rich(data.length()).then(|| data.to_vec())
-}
+impl RawPasteboard for General<'_> {
+    fn files(&self) -> Option<Vec<PathBuf>> {
+        let items = self.0.pasteboardItems()?;
+        let files: Vec<_> = items
+            .iter()
+            .filter_map(|item| item.stringForType(ns_string!("public.file-url")))
+            .filter_map(|url| NSURL::URLWithString(&url))
+            .filter_map(|url| url.to_file_path())
+            .collect();
+        (!files.is_empty()).then_some(files)
+    }
 
-/// File paths of all items that carry a file URL, or `None` when there are none.
-fn read_files(pasteboard: &NSPasteboard) -> Option<Vec<std::path::PathBuf>> {
-    let items = pasteboard.pasteboardItems()?;
-    let files: Vec<_> = items
-        .iter()
-        .filter_map(|item| item.stringForType(ns_string!("public.file-url")))
-        .filter_map(|url| NSURL::URLWithString(&url))
-        .filter_map(|url| url.to_file_path())
-        .collect();
-    (!files.is_empty()).then_some(files)
+    fn image_png(&self) -> Result<Option<Vec<u8>>> {
+        read_png(self.0)
+    }
+
+    fn text(&self) -> Option<String> {
+        self.string(TEXT)
+    }
+
+    fn source_app(&self) -> Option<crate::AppId> {
+        self.string(SOURCE).map(crate::AppId::bundle)
+    }
+
+    fn rtf(&self) -> Option<Vec<u8>> {
+        self.data(RTF)
+    }
+
+    fn html(&self) -> Option<Vec<u8>> {
+        self.data(HTML)
+    }
 }
 
 /// The image as PNG bytes: taken as is when the pasteboard has PNG, converted from TIFF
