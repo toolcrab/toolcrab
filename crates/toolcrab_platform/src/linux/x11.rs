@@ -1,5 +1,6 @@
-//! X11 backend, also used under XWayland: the displays (RandR monitors, `_NET_WORKAREA`) and
-//! the popover's window made a panel, each through its own short x11rb connection.
+//! X11 backend, also used under XWayland: the displays (RandR monitors, `_NET_WORKAREA`), the
+//! popover's window made a panel and the end of a launch sequence, each through its own short
+//! x11rb connection.
 
 use anyhow::{Context, Result, bail};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -9,12 +10,14 @@ use x11rb::protocol::Event;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
-    ConnectionExt as _, EventMask, PropMode, Window,
+    ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT};
 
 use super::screens::{self, Monitor, PixelRect};
+use super::startup;
 use crate::{Display, ScreenRect};
 
 x11rb::atom_manager! {
@@ -28,6 +31,8 @@ x11rb::atom_manager! {
         _MOTIF_WM_HINTS,
         WM_STATE,
         _NET_WM_USER_TIME,
+        _NET_STARTUP_INFO_BEGIN,
+        _NET_STARTUP_INFO,
         _TOOLCRAB_TIME,
     }
 }
@@ -236,6 +241,41 @@ pub(crate) fn finish_panel(window: &dyn HasWindowHandle, frame: ScreenRect) -> R
     )?;
     to_root(atoms._NET_ACTIVE_WINDOW, [SOURCE_PAGER, now, 0, 0, 0])?;
     conn.sync().context("X11 panel requests")?;
+    Ok(())
+}
+
+/// Broadcasts the startup-notification `remove` message for the sequence `id` to the window
+/// manager, from a window made for it, as the spec asks.
+pub(crate) fn end_startup(id: &str) -> Result<()> {
+    let screen = connect()?;
+    let conn = &screen.conn;
+    let sender = conn.generate_id()?;
+    let unseen = CreateWindowAux::new().override_redirect(1);
+    conn.create_window(
+        COPY_DEPTH_FROM_PARENT,
+        sender,
+        screen.root,
+        -100,
+        -100,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        COPY_FROM_PARENT,
+        &unseen,
+    )?;
+    let chunks = startup::remove_message(id);
+    for (index, chunk) in chunks.into_iter().enumerate() {
+        let kind = if index == 0 {
+            screen.atoms._NET_STARTUP_INFO_BEGIN
+        } else {
+            screen.atoms._NET_STARTUP_INFO
+        };
+        let message = ClientMessageEvent::new(8, sender, kind, chunk);
+        conn.send_event(false, screen.root, EventMask::PROPERTY_CHANGE, message)?;
+    }
+    conn.destroy_window(sender)?;
+    conn.sync().context("X11 startup notification")?;
     Ok(())
 }
 

@@ -36,7 +36,7 @@ pub use capabilities::{
     Capabilities, Capability, Permission, Support, Unsupported, capabilities, is_unsupported,
 };
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
-pub use geometry::{Display, DisplayId, LocalRect, display_under};
+pub use geometry::{Display, DisplayId, LocalRect, click_anchor, display_under};
 pub use hotkey::{Hotkey, HotkeyTaken, Key, ModifierKey, Modifiers, pick_key_code};
 pub use launch::{ChildGuard, RevealTarget, reveal_target, spawn_and_reap};
 pub use os_words::{OsWords, os_words};
@@ -105,8 +105,11 @@ pub fn same_menu_layout(old: &[TrayMenuItem], new: &[TrayMenuItem]) -> bool {
 pub struct TrayClick {
     pub button: TrayButton,
     /// Frame of the tray icon, for placing a popover under it; `None` where the system gives
-    /// no position for the click.
+    /// no frame.
     pub anchor: Option<ScreenRect>,
+    /// Where the system says the click was (global coordinates, as it reports them), where it
+    /// gives no frame; a hint only, checked by `click_anchor`.
+    pub point: Option<(f64, f64)>,
 }
 
 /// The app's icon in the menu bar (system tray). Dropping it removes the icon.
@@ -121,8 +124,8 @@ pub trait Tray {
 }
 
 /// Whether a click on the tray icon reaches the app as `TrayEvent::Click`. Where it does not
-/// (GNOME opens the menu on a click and tells no position), the menu is the way into the app,
-/// so it needs an entry that opens it.
+/// (GNOME opens the menu on a single click, and only a double or middle click reaches the
+/// app), the menu is the way into the app, so it needs an entry that opens it.
 pub fn tray_reports_clicks() -> bool {
     #[cfg(target_os = "macos")]
     return macos::tray_reports_clicks();

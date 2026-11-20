@@ -1,7 +1,7 @@
 //! The tray icon as a StatusNotifierItem (`ksni`), shown by the desktop's StatusNotifierWatcher
 //! (KDE, or GNOME's AppIndicator extension). ksni serves it from its own thread, which calls
-//! `on_event`. GNOME opens the menu on a click and tells no icon position, so a click reports
-//! no frame.
+//! `on_event`. No host tells the icon's frame, only the click's point; GNOME opens the menu on
+//! a single click and activates the item on a double or middle click.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -86,16 +86,42 @@ impl ksni::Tray for Item {
             .collect()
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
-        // The position is the pointer's at best (GNOME sends this on a double click only).
-        (self.on_event)(TrayEvent::Click(TrayClick {
-            button: TrayButton::Left,
-            anchor: None,
-        }));
+    fn activate(&mut self, x: i32, y: i32) {
+        self.clicked(x, y);
+    }
+
+    fn secondary_activate(&mut self, x: i32, y: i32) {
+        self.clicked(x, y);
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         sni_menu(&self.menu)
+    }
+}
+
+impl Item {
+    fn clicked(&self, x: i32, y: i32) {
+        end_launch();
+        (self.on_event)(click_at(x, y));
+    }
+}
+
+/// The click event for an activation at `(x, y)`: the primary action, with the point as a hint.
+fn click_at(x: i32, y: i32) -> TrayEvent {
+    TrayEvent::Click(TrayClick {
+        button: TrayButton::Left,
+        anchor: None,
+        point: Some((f64::from(x), f64::from(y))),
+    })
+}
+
+/// Ends the launch sequence the host started for the event being handled (GNOME hands one to
+/// every click and menu choice), which would show a busy cursor until it timed out.
+fn end_launch() {
+    if let Some(id) = ksni::current_xdg_activation_token()
+        && let Err(error) = super::end_startup(&id)
+    {
+        eprintln!("toolcrab: cannot end the tray's launch sequence: {error:#}");
     }
 }
 
@@ -110,6 +136,7 @@ fn sni_menu(items: &[TrayMenuItem]) -> Vec<ksni::MenuItem<Item>> {
                 ksni::menu::StandardItem {
                     label: menu_label(title),
                     activate: Box::new(move |item: &mut Item| {
+                        end_launch();
                         (item.on_event)(TrayEvent::Menu(id.clone()));
                     }),
                     ..Default::default()
@@ -153,7 +180,8 @@ impl Drop for LinuxTray {
     }
 }
 
-/// The AppIndicator host opens the menu on a click and sends no position.
+/// GNOME's AppIndicator host opens the menu on a single click; only a double or middle click
+/// reaches the app.
 pub(crate) fn tray_reports_clicks() -> bool {
     false
 }
@@ -238,15 +266,25 @@ mod tests {
     }
 
     #[test]
-    fn an_activation_is_a_left_click_without_an_icon_frame() {
+    fn both_activations_are_a_left_click_at_the_reported_point_without_a_frame() {
         let (mut item, events) = recording_item(Vec::new());
         ksni::Tray::activate(&mut item, 640, 12);
-        assert_eq!(
-            *events.lock().unwrap(),
-            [TrayEvent::Click(TrayClick {
+        ksni::Tray::secondary_activate(&mut item, 0, 0);
+        ksni::Tray::activate(&mut item, -5, i32::MAX);
+        let click = |point| {
+            TrayEvent::Click(TrayClick {
                 button: TrayButton::Left,
                 anchor: None,
-            })]
+                point: Some(point),
+            })
+        };
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                click((640.0, 12.0)),
+                click((0.0, 0.0)),
+                click((-5.0, f64::from(i32::MAX)))
+            ]
         );
     }
 

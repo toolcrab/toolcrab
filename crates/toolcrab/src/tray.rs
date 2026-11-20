@@ -7,7 +7,7 @@ use futures::channel::mpsc;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{App, Global};
 use toolcrab_platform::{
-    Hotkey, HotkeyRegistration, ScreenRect, TrayButton, TrayEvent, TrayMenuItem,
+    Hotkey, HotkeyRegistration, ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMenuItem,
 };
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::t;
@@ -114,7 +114,7 @@ pub fn start(cx: &mut App) {
         while let Some(event) = events.next().await {
             let (anchor, wanted) = match event {
                 AppEvent::Tray(TrayEvent::Click(click)) if click.button == TrayButton::Left => {
-                    (click.anchor, None)
+                    (click_frame(click), None)
                 }
                 AppEvent::Tray(TrayEvent::Click(_)) => continue,
                 AppEvent::IslandHotkey => {
@@ -136,6 +136,16 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Where a popover opened by `click` goes under: the icon's frame, else the reported point
+/// where it is usable (`click_anchor`), else nowhere (`layout::place` picks a corner). Main
+/// thread.
+fn click_frame(click: TrayClick) -> Option<ScreenRect> {
+    click.anchor.or_else(|| {
+        let (x, y) = click.point?;
+        toolcrab_platform::click_anchor(x, y, &toolcrab_platform::displays())
+    })
 }
 
 /// The tray icon, for placing the popover under it without a click.

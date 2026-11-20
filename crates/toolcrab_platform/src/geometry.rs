@@ -76,6 +76,29 @@ pub fn display_under(rect: ScreenRect, displays: &[Display]) -> Option<&Display>
         .or(displays.first())
 }
 
+/// A stand-in for the tray icon's frame from the point `(x, y)` (global points) where a tray
+/// host says the icon was clicked: a square as tall as the panel along the top of the display
+/// holding the point, centred on it, so a popover goes right under the panel. `None` when the
+/// point says nothing usable: the origin (what hosts that do not know send), a point off every
+/// display (such as one in device pixels on a scaled display), or one not in a top panel.
+pub fn click_anchor(x: f64, y: f64, displays: &[Display]) -> Option<ScreenRect> {
+    if x == 0.0 && y == 0.0 {
+        return None;
+    }
+    let on = |r: ScreenRect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+    let display = displays.iter().find(|display| on(display.frame))?;
+    if y >= display.visible.y {
+        return None;
+    }
+    let panel = display.visible.y - display.frame.y;
+    Some(ScreenRect {
+        x: x - panel / 2.0,
+        y: display.frame.y,
+        width: panel,
+        height: panel,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +172,68 @@ mod tests {
             "off every display: the primary"
         );
         assert_eq!(display_under(desk[0].frame, &[]), None);
+    }
+
+    #[test]
+    fn a_click_in_a_top_panel_anchors_a_panel_tall_square_on_it() {
+        let desk = [
+            display(1, 0.0, 0.0, 1280.0, 800.0, 1.0),
+            display(2, 1280.0, -200.0, 1920.0, 1080.0, 1.0),
+        ];
+        let square = |x: f64, top: f64| ScreenRect {
+            x: x - 12.0,
+            y: top,
+            width: 24.0,
+            height: 24.0,
+        };
+        assert_eq!(click_anchor(1200.0, 12.0, &desk), Some(square(1200.0, 0.0)));
+        assert_eq!(
+            click_anchor(1279.0, 23.0, &desk),
+            Some(square(1279.0, 0.0)),
+            "the last point of the panel"
+        );
+        assert_eq!(
+            click_anchor(1280.0, -190.0, &desk),
+            Some(square(1280.0, -200.0)),
+            "a left edge belongs to the display right of it"
+        );
+        assert_eq!(
+            click_anchor(0.0, 5.0, &desk),
+            Some(square(0.0, 0.0)),
+            "only the origin itself means no point"
+        );
+    }
+
+    #[test]
+    fn a_point_that_tells_nothing_is_no_anchor() {
+        let desk = [display(1, 0.0, 0.0, 1280.0, 800.0, 1.0)];
+        assert_eq!(click_anchor(0.0, 0.0, &desk), None, "the origin");
+        assert_eq!(
+            click_anchor(1280.0, 12.0, &desk),
+            None,
+            "right of every display"
+        );
+        assert_eq!(
+            click_anchor(2400.0, 24.0, &desk),
+            None,
+            "device pixels at scale 2"
+        );
+        assert_eq!(click_anchor(-1.0, 12.0, &desk), None);
+        assert_eq!(
+            click_anchor(600.0, 24.0, &desk),
+            None,
+            "the panel's lower edge"
+        );
+        assert_eq!(click_anchor(600.0, 790.0, &desk), None, "a bottom panel");
+        assert_eq!(click_anchor(600.0, 12.0, &[]), None, "no displays");
+        let bare = Display {
+            visible: desk[0].frame,
+            ..desk[0]
+        };
+        assert_eq!(
+            click_anchor(600.0, 0.0, &[bare]),
+            None,
+            "a display without a panel"
+        );
     }
 }

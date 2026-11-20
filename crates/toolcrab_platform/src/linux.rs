@@ -1,5 +1,5 @@
-//! Linux backend. Session detection, the os-release reader and the X11 screen arithmetic are
-//! plain Rust, so they build and are tested on every OS. The tray is a StatusNotifierItem; X11
+//! Linux backend. Session detection, the os-release reader, the X11 screen arithmetic and the
+//! startup-notification message are plain Rust, so they build and are tested on every OS. The tray is a StatusNotifierItem; X11
 //! gives the displays and the popover's panel window; the Wayland and portal modules are
 //! placeholders.
 
@@ -11,6 +11,7 @@ pub mod os_release;
 mod portal;
 pub mod screens;
 pub mod session;
+pub mod startup;
 #[cfg(target_os = "linux")]
 pub(crate) mod tray;
 #[cfg(target_os = "linux")]
@@ -72,6 +73,17 @@ pub(crate) fn finish_panel(
     match panel_window() {
         PanelWindow::Managed => x11::finish_panel(window, frame),
         PanelWindow::PopUp => Ok(()),
+    }
+}
+
+/// Ends the launch sequence `id` that the desktop started for a tray click (its busy cursor
+/// runs until the sequence ends). Only X11 windows end one this way; a Wayland window would
+/// have to be activated with it.
+#[cfg(target_os = "linux")]
+pub(crate) fn end_startup(id: &str) -> anyhow::Result<()> {
+    match window_protocol() {
+        Protocol::X11 => x11::end_startup(id),
+        Protocol::Wayland | Protocol::Unknown => Ok(()),
     }
 }
 

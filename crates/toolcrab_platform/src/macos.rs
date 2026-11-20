@@ -111,6 +111,7 @@ define_class!(
             (ivars.on_event)(TrayEvent::Click(TrayClick {
                 button,
                 anchor: Some(anchor),
+                point: None,
             }));
         }
 
