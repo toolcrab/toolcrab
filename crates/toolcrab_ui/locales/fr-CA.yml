@@ -191,6 +191,7 @@ settings:
       reveal_passwords:
         label: "Les agents peuvent lire les mots de passe"
         description: "Permettre aux agents MCP de lire en entier les mots de passe probables de l’historique du presse-papiers. Une copie conservée avec « Conserver » est une entrée normale, que les agents peuvent toujours lire."
+  unavailable: "Non offert sur ce système."
   pages:
     general: "Général"
     modules: "Modules"

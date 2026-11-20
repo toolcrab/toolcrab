@@ -226,7 +226,64 @@ fn the_declared_settings_pages_keep_their_groups_rows_texts_and_controls() {
             items.push(json!({ "variant": variant, "page": page.describe(&settings) }));
         }
     }
-    check("ui_settings_pages.jsonl", &lines(&items));
+    if toolcrab_platform::capabilities() == macos_capabilities() {
+        check("ui_settings_pages.jsonl", &lines(&items));
+        return;
+    }
+    // The file holds the macOS pages; elsewhere the rows of a missing function say so.
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/snapshots/ui_settings_pages.jsonl");
+    let expected: Vec<Value> = std::fs::read_to_string(file)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .map(|mut item: Value| {
+            mark_unavailable(&mut item, toolcrab_platform::capabilities());
+            item
+        })
+        .collect();
+    assert_eq!(lines(&items), lines(&expected));
+}
+
+/// What macOS implements: every function.
+fn macos_capabilities() -> toolcrab_platform::Capabilities {
+    let mut all = toolcrab_platform::Capabilities::NONE;
+    all.tray = true;
+    all.pasteboard_watch = true;
+    all.source_app = true;
+    all.capture_hiding = true;
+    all.synthetic_paste = true;
+    all.global_hotkeys = true;
+    all.media_keys = true;
+    all.per_app_volume = true;
+    all.color_pick = true;
+    all.keep_awake = true;
+    all.system_sample = true;
+    all.processes = true;
+    all.overlay_windows = true;
+    all
+}
+
+/// The described page `item` as it reads with `capabilities`: the capture-mode and app-rules
+/// rows of the Clipboard page say "not available" where their function is missing.
+fn mark_unavailable(item: &mut Value, capabilities: toolcrab_platform::Capabilities) {
+    let unavailable = json!({ "kind": "custom", "custom": "unavailable" });
+    let Some(groups) = item["page"]["groups"].as_array_mut() else {
+        return;
+    };
+    for row in groups
+        .iter_mut()
+        .filter_map(|group| group["rows"].as_array_mut())
+        .flatten()
+    {
+        let control = &row["control"];
+        let missing = (control["setting"] == "general.hide_from_capture"
+            && !capabilities.capture_hiding)
+            || (control["custom"] == "app-rules" && !capabilities.source_app);
+        if missing {
+            row["control"] = unavailable.clone();
+        }
+    }
 }
 
 #[test]

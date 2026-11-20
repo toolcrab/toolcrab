@@ -135,10 +135,10 @@ pub fn retitle_menus(cx: &mut App) {
 /// Sets the menu bar and the keys of its app-wide items.
 fn start_menus(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("cmd-h", Hide, None),
-        KeyBinding::new("alt-cmd-h", HideOthers, None),
-        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new(toolcrab_ui::primary!(","), OpenSettings, None),
+        KeyBinding::new(toolcrab_ui::primary!("h"), Hide, None),
+        KeyBinding::new(toolcrab_ui::primary!("alt-h"), HideOthers, None),
+        KeyBinding::new(toolcrab_ui::primary!("q"), Quit, None),
     ]);
     cx.on_action(|_: &OpenSettings, cx| main_window::show_last_settings(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());

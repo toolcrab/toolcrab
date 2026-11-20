@@ -48,7 +48,11 @@ pub struct Flag(Option<bool>);
 impl Flag {
     /// Hides `window` from capture when `mode` says so for `clipboard_visible`. Main thread
     /// only; call it from the window's render, which runs before each frame.
+    /// Does nothing where the OS cannot hide windows (the Settings row says so).
     pub fn apply(&mut self, mode: CaptureMode, clipboard_visible: bool, window: &Window) {
+        if !toolcrab_platform::capabilities().capture_hiding {
+            return;
+        }
         let hidden = mode.hides(clipboard_visible);
         if self.changes_to(hidden)
             && let Err(error) = toolcrab_platform::set_window_capture_hidden(window, hidden)

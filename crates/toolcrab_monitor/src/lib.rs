@@ -145,6 +145,11 @@ impl Feature for MonitorFeature {
         ID
     }
 
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().system_sample
+    }
+
     fn name(&self) -> &'static str {
         "System monitor"
     }

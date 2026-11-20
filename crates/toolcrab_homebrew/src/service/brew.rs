@@ -10,8 +10,13 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Where Homebrew installs `brew`, checked before `PATH`: Apple silicon, then Intel.
-pub const KNOWN_PLACES: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
+/// Where Homebrew installs `brew`, checked before `PATH` (a GUI session's `PATH` often lacks
+/// it): Apple silicon, then Intel, then Linux (Homebrew on Linux).
+pub const KNOWN_PLACES: [&str; 3] = [
+    "/opt/homebrew/bin/brew",
+    "/usr/local/bin/brew",
+    "/home/linuxbrew/.linuxbrew/bin/brew",
+];
 
 /// Set for every `brew` run: no implicit `brew update`, no analytics, plain output.
 pub const ENV: [(&str, &str); 4] = [
@@ -312,11 +317,16 @@ mod tests {
             "Apple silicon wins when both exist"
         );
         assert_eq!(
+            locate(only("/home/linuxbrew/.linuxbrew/bin/brew"), None),
+            Some("/home/linuxbrew/.linuxbrew/bin/brew".into()),
+            "Homebrew on Linux, without it on the path"
+        );
+        assert_eq!(
             locate(
-                only("/home/linuxbrew/bin/brew"),
-                Some("/usr/bin::/home/linuxbrew/bin")
+                only("/home/someone/.linuxbrew/bin/brew"),
+                Some("/usr/bin::/home/someone/.linuxbrew/bin")
             ),
-            Some("/home/linuxbrew/bin/brew".into()),
+            Some("/home/someone/.linuxbrew/bin/brew".into()),
             "on the path, past an empty entry"
         );
         assert_eq!(locate(|_| false, Some("/usr/bin:/bin")), None);

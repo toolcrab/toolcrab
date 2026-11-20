@@ -824,10 +824,15 @@ impl Worker {
         } else {
             (source_app, other_app)
         };
-        let rule = apps::strictest_rule(
-            &lock(&self.shared.rules),
-            &[source_app.as_deref(), other_app.as_deref()],
-        );
+        let rule = if own {
+            None
+        } else {
+            apps::rule_for_copy(
+                &lock(&self.shared.rules),
+                &[source_app.as_deref(), other_app.as_deref()],
+                sources_known(),
+            )
+        };
         if rule == Some(AppRule::Never) {
             return Ok(None);
         }
@@ -957,6 +962,11 @@ fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs())
+}
+
+/// Whether this OS tells which app made a copy; its own tests run on any OS, with fakes.
+fn sources_known() -> bool {
+    cfg!(test) || toolcrab_platform::capabilities().source_app
 }
 
 #[cfg(test)]

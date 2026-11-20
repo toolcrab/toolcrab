@@ -28,7 +28,7 @@ pub use service::is_stored_image;
 
 /// Where the app stores the clipboard history.
 fn history_dir() -> Result<PathBuf> {
-    Ok(toolcrab_platform::app_data_dir()?.join("clipboard"))
+    Ok(toolcrab_platform::app_dirs()?.data.join("clipboard"))
 }
 
 /// Where the app stores the PNGs of image entries (what `is_stored_image` checks against).
@@ -338,6 +338,11 @@ impl ClipboardHandle {
 impl Feature for ClipboardFeature {
     fn id(&self) -> &'static str {
         "clipboard"
+    }
+
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().pasteboard_watch
     }
 
     fn name(&self) -> &'static str {

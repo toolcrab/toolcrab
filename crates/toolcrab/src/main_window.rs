@@ -86,8 +86,8 @@ fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("ctrl-tab", NextTool, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTool, Some(CONTEXT)),
-        KeyBinding::new("cmd-m", Minimize, Some(CONTEXT)),
-        KeyBinding::new("cmd-w", CloseWindow, Some(CONTEXT)),
+        KeyBinding::new(toolcrab_ui::primary!("m"), Minimize, Some(CONTEXT)),
+        KeyBinding::new(toolcrab_ui::primary!("w"), CloseWindow, Some(CONTEXT)),
     ]
 }
 
@@ -1009,15 +1009,21 @@ mod tests {
         assert_eq!(winner("ctrl-shift-tab", &in_search), PreviousTool.name());
         assert_eq!(winner("ctrl-tab", &["Popover"]), "", "not in the popover");
         assert_eq!(winner("tab", &in_search), "", "plain Tab moves the focus");
-        assert_eq!(winner("cmd-w", &in_search), CloseWindow.name());
-        assert_eq!(winner("cmd-m", &[CONTEXT]), Minimize.name());
         assert_eq!(
-            winner("cmd-w", &["Popover"]),
+            winner(toolcrab_ui::primary!("w"), &in_search),
+            CloseWindow.name()
+        );
+        assert_eq!(
+            winner(toolcrab_ui::primary!("m"), &[CONTEXT]),
+            Minimize.name()
+        );
+        assert_eq!(
+            winner(toolcrab_ui::primary!("w"), &["Popover"]),
             "",
             "the popover is not closed by ⌘W"
         );
         assert_eq!(
-            winner("cmd-m", &["Island"]),
+            winner(toolcrab_ui::primary!("m"), &["Island"]),
             "",
             "nor is the island minimised"
         );

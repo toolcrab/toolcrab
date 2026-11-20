@@ -318,6 +318,11 @@ impl Feature for IslandFeature {
         ID
     }
 
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().overlay_windows
+    }
+
     fn name(&self) -> &'static str {
         "Island"
     }

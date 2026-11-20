@@ -6352,6 +6352,7 @@ dependencies = [
  "gpui-pre",
  "serde_json",
  "toolcrab_core",
+ "toolcrab_platform",
  "toolcrab_ui",
 ]
 

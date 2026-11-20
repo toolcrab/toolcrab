@@ -20,6 +20,8 @@ use super::app_rules::rules_list;
 use super::secret_logic::{password_mode_choices, password_mode_texts};
 use super::{ClipboardModel, PRIVACY_QUICK_ID, privacy_quick_item, section, section_height};
 use crate::service::PasswordMode;
+use toolcrab_platform::Capabilities;
+
 use crate::{ClipboardFeature, ClipboardHandle, ClipboardSettings};
 
 const ID: &str = "clipboard";
@@ -248,6 +250,13 @@ impl FeatureUi for ClipboardFeatureUi {
 /// The `[clipboard]` settings: paste on choose (a switch) and the rest read-only, which are
 /// edited in `config.toml`.
 fn page_groups(settings: &Settings) -> Vec<Group> {
+    page_groups_with(settings, toolcrab_platform::capabilities())
+}
+
+/// `page_groups` on a system with `capabilities`: a row whose function the system lacks says
+/// so instead of offering a control that would do nothing (capture hiding) or a protection
+/// that does not hold (the app rules, which need the app a copy came from).
+fn page_groups_with(settings: &Settings, capabilities: Capabilities) -> Vec<Group> {
     let hotkey = match settings.section::<ClipboardSettings>(ID) {
         Ok(section) if section.hotkey.trim().is_empty() => t!("settings.clipboard.hotkey_none"),
         Ok(section) => section.hotkey,
@@ -356,9 +365,18 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
             )
         })
         .collect();
-    let capture_field = Control::words("general.hide_from_capture", capture_options, |cx| {
-        SharedString::from(mode_of(host::settings(cx)).as_config())
-    });
+    let capture_field = if capabilities.capture_hiding {
+        Control::words("general.hide_from_capture", capture_options, |cx| {
+            SharedString::from(mode_of(host::settings(cx)).as_config())
+        })
+    } else {
+        Control::unavailable()
+    };
+    let rules_field = if capabilities.source_app {
+        Control::custom("app-rules", |_, _, cx| rules_list(cx).into_any_element())
+    } else {
+        Control::unavailable()
+    };
     let privacy_field = Control::switch("clipboard.privacy", |cx| clipboard_settings(cx).privacy);
     vec![
         passwords,
@@ -375,12 +393,9 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                     .description(Text::Key(key!("settings.clipboard.privacy_description"))),
             ),
         Group::new().row(
-            Row::new(
-                Text::SettingLabel("clipboard.apps"),
-                Control::custom("app-rules", |_, _, cx| rules_list(cx).into_any_element()),
-            )
-            .vertical()
-            .description(Text::Key(key!("settings.clipboard.apps_description"))),
+            Row::new(Text::SettingLabel("clipboard.apps"), rules_field)
+                .vertical()
+                .description(Text::Key(key!("settings.clipboard.apps_description"))),
         ),
         Group::new()
             .row(
@@ -596,5 +611,50 @@ mod tests {
         );
         let page = page_groups(&Settings::default());
         assert!(page[2].rows[0].vertical, "the app rules are stacked");
+    }
+
+    fn kinds(groups: &[Group]) -> Vec<String> {
+        groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(|row| match &row.control {
+                Control::Custom { kind, .. } => (*kind).to_string(),
+                Control::Switch { setting, .. } | Control::Dropdown { setting, .. } => {
+                    (*setting).to_string()
+                }
+                _ => "other".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_system_without_capture_hiding_or_the_source_app_says_so_on_their_rows() {
+        let settings = Settings::default();
+        let all = kinds(&page_groups_with(
+            &settings,
+            toolcrab_platform::capabilities(),
+        ));
+        let none = kinds(&page_groups_with(&settings, Capabilities::NONE));
+        assert_eq!(all.len(), none.len(), "the same rows");
+        let at = |kinds: &[String], label: usize| kinds[label].clone();
+        if cfg!(target_os = "macos") {
+            assert_eq!(at(&all, 2), "general.hide_from_capture");
+            assert_eq!(at(&all, 4), "app-rules");
+        }
+        assert_eq!(
+            at(&none, 2),
+            "unavailable",
+            "not a dropdown that does nothing"
+        );
+        assert_eq!(
+            at(&none, 4),
+            "unavailable",
+            "no rules list that cannot hold"
+        );
+        assert_eq!(
+            none.iter().filter(|kind| *kind == "unavailable").count(),
+            2,
+            "the other rows stay"
+        );
     }
 }

@@ -34,7 +34,6 @@ use logic::*;
 const TICK: Duration = Duration::from_secs(1);
 /// The log's height in the main window.
 const LOG_HEIGHT: f32 = 180.0;
-const TERMINAL_APP: &str = "/System/Applications/Utilities/Terminal.app";
 
 /// The Homebrew state as a GPUI entity, redrawn on every change.
 pub struct HomebrewModel {
@@ -434,9 +433,7 @@ impl HomebrewSection {
                     )))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                        if let Err(error) =
-                            toolcrab_platform::open_file(std::path::Path::new(TERMINAL_APP))
-                        {
+                        if let Err(error) = toolcrab_platform::open_terminal() {
                             eprintln!("toolcrab: {error:#}");
                         }
                     })

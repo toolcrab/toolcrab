@@ -56,6 +56,23 @@ pub fn strictest_rule(rules: &AppRules, apps: &[Option<&str>]) -> Option<AppRule
         .find(|rule| any(*rule))
 }
 
+/// The rule for a copy from `apps` on a system that tells (`sources_known`) or not which app
+/// made a copy. Where it cannot tell, the app rules cannot pick out an app, so they fail
+/// closed: the strictest rule of the table applies to every copy whose app is unknown (one
+/// `Never` rule keeps every such copy out of the history).
+pub fn rule_for_copy(
+    rules: &AppRules,
+    apps: &[Option<&str>],
+    sources_known: bool,
+) -> Option<AppRule> {
+    if sources_known || apps.iter().any(Option::is_some) {
+        return strictest_rule(rules, apps);
+    }
+    [AppRule::Never, AppRule::Passwords]
+        .into_iter()
+        .find(|rule| rules.values().any(|have| have == rule))
+}
+
 /// Browsers, terminals and editors: most of what people copy comes from them, so "never save"
 /// is confirmed first. Matched without regard to case.
 pub const PROTECTED_APPS: &[&str] = &[
@@ -194,6 +211,46 @@ mod tests {
             None
         );
         assert_eq!(strictest_rule(&rules, &[]), None);
+    }
+
+    #[test]
+    fn where_the_system_cannot_tell_the_app_the_rules_fail_closed() {
+        let table = |pairs: &[(&str, AppRule)]| -> AppRules {
+            pairs
+                .iter()
+                .map(|(app, rule)| (app.to_string(), *rule))
+                .collect()
+        };
+        let never = table(&[("com.a", AppRule::Passwords), ("org.vault", AppRule::Never)]);
+        let passwords = table(&[("com.a", AppRule::Passwords)]);
+        assert_eq!(
+            rule_for_copy(&never, &[None, None], false),
+            Some(AppRule::Never),
+            "one never rule: no unknown copy is kept"
+        );
+        assert_eq!(
+            rule_for_copy(&passwords, &[None], false),
+            Some(AppRule::Passwords)
+        );
+        assert_eq!(
+            rule_for_copy(&AppRules::new(), &[None], false),
+            None,
+            "no rules"
+        );
+        assert_eq!(
+            rule_for_copy(&never, &[None, None], true),
+            None,
+            "where it can tell, an unknown app keeps having no rule, as before"
+        );
+        assert_eq!(
+            rule_for_copy(&never, &[Some("com.a"), None], false),
+            Some(AppRule::Passwords),
+            "a named app gets its own rule"
+        );
+        assert_eq!(
+            rule_for_copy(&never, &[Some("org.vault")], true),
+            Some(AppRule::Never)
+        );
     }
 
     #[test]

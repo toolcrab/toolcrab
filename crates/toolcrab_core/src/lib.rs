@@ -50,6 +50,12 @@ pub trait Feature {
         ""
     }
 
+    /// Whether this OS offers what the feature needs (the platform's capabilities). An
+    /// unavailable feature never starts, offers no command and shows as "not available".
+    fn available(&self) -> bool {
+        true
+    }
+
     /// Whether its `[features]` switch is a privacy setting, which an agent needs the user's
     /// leave to change (turning the feature off would hide or drop what the user relies on).
     fn private_switch(&self) -> bool {
@@ -83,6 +89,8 @@ pub struct FeatureInfo {
     pub running: bool,
     /// `Feature::private_switch`.
     pub private_switch: bool,
+    /// `Feature::available`.
+    pub available: bool,
 }
 
 impl FeatureInfo {
@@ -93,6 +101,7 @@ impl FeatureInfo {
             description: feature.description(),
             running,
             private_switch: feature.private_switch(),
+            available: feature.available(),
         }
     }
 }
@@ -117,8 +126,8 @@ impl Registry {
         });
     }
 
-    /// Starts every enabled feature that is not running and stops every running feature that is
-    /// disabled. Calling it again with the same `enabled` changes nothing.
+    /// Starts every enabled and available feature that is not running and stops every running
+    /// feature that is disabled. Calling it again with the same `enabled` changes nothing.
     ///
     /// Returns `(feature id, error)` for each feature that failed to start, in registration
     /// order; those stay stopped, the others are still synced. A feature enabled earlier that
@@ -127,7 +136,7 @@ impl Registry {
         let mut errors = Vec::new();
         for entry in &mut self.entries {
             let id = entry.feature.id();
-            let want = enabled(id);
+            let want = enabled(id) && entry.feature.available();
             if want && !entry.running {
                 match entry.feature.start() {
                     Ok(()) => entry.running = true,
@@ -335,6 +344,59 @@ mod tests {
         let mut registry = Registry::default();
         assert!(registry.sync(&|_| true).is_empty());
         assert!(registry.sync(&|_| false).is_empty());
+    }
+
+    /// A feature this OS cannot run (`available` false).
+    struct Missing(Log);
+
+    impl Feature for Missing {
+        fn id(&self) -> &'static str {
+            "missing"
+        }
+
+        fn available(&self) -> bool {
+            false
+        }
+
+        fn start(&mut self) -> Result<()> {
+            self.0.borrow_mut().push("missing:start".into());
+            Ok(())
+        }
+
+        fn stop(&mut self) {}
+
+        fn commands(&self) -> Vec<CommandSpec> {
+            vec![CommandSpec::without_params(
+                "missing.do",
+                "Does it.",
+                Effect::Changes,
+            )]
+        }
+    }
+
+    #[test]
+    fn an_unavailable_feature_never_starts_offers_no_command_and_says_so() {
+        let (mut registry, log, _) = registry(&["a"]);
+        registry.register(Box::new(Missing(log.clone())));
+        assert!(registry.sync(&|_| true).is_empty(), "not a start failure");
+        assert_eq!(*log.borrow(), ["a:start"]);
+        assert!(!registry.is_running("missing"));
+        assert!(
+            !registry
+                .commands()
+                .iter()
+                .any(|spec| spec.name == "missing.do")
+        );
+        let infos = registry.features();
+        assert_eq!(
+            infos.iter().map(|info| info.available).collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert!(
+            registry
+                .dispatch(Command::new("missing.do", serde_json::json!({})))
+                .is_err()
+        );
     }
 
     #[test]

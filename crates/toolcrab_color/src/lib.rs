@@ -226,6 +226,11 @@ impl Feature for ColorFeature {
         ID
     }
 
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().color_pick
+    }
+
     fn name(&self) -> &'static str {
         "Colour picker"
     }
@@ -241,7 +246,7 @@ impl Feature for ColorFeature {
                 .start(Store::new(dir.clone()), Box::new(pasteboard.clone()));
             return Ok(());
         }
-        let dir = toolcrab_platform::app_data_dir()?.join("color");
+        let dir = toolcrab_platform::app_dirs()?.data.join("color");
         self.shared
             .start(Store::new(dir), toolcrab_platform::system_pasteboard()?);
         Ok(())

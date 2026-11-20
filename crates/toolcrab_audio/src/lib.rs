@@ -288,6 +288,11 @@ impl Feature for AudioFeature {
         "audio"
     }
 
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().per_app_volume
+    }
+
     fn name(&self) -> &'static str {
         "Per-app audio"
     }
@@ -313,7 +318,7 @@ impl Feature for AudioFeature {
         }
         let source = toolcrab_platform::system_audio_source()?;
         let owner: OwnerLookup = Arc::new(toolcrab_platform::owning_app);
-        let store = VolumeStore::new(toolcrab_platform::app_data_dir()?.join("audio"));
+        let store = VolumeStore::new(toolcrab_platform::app_dirs()?.data.join("audio"));
         self.service = Some(AudioService::start(
             source,
             owner,

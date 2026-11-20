@@ -147,13 +147,23 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// Command specs of every feature and of the app (`settings_commands::app_specs`),
-/// whether or not the app runs: tools are known up front. A command that always needs a switch
+/// whether or not the app runs: tools are known up front, those of features this OS cannot run
+/// left out. A command that always needs a switch
 /// (`processes.stop`: `[processes] agent_stop`) is among them only while the switch is on in
 /// `settings` (`CommandSpec::offered_to_agents`); the app checks it again on each call.
 fn tool_specs(settings: &Settings) -> Vec<CommandSpec> {
+    tool_specs_where(settings, &|feature| feature.available())
+}
+
+/// `tool_specs` of the features `offered` lets through.
+fn tool_specs_where(
+    settings: &Settings,
+    offered: &dyn Fn(&dyn toolcrab_core::Feature) -> bool,
+) -> Vec<CommandSpec> {
     crate::all_features()
         .features
         .iter()
+        .filter(|feature| offered(feature.as_ref()))
         .flat_map(|feature| feature.commands())
         .chain(crate::settings_commands::app_specs())
         .filter(|spec| spec.offered_to_agents(settings))
@@ -162,17 +172,25 @@ fn tool_specs(settings: &Settings) -> Vec<CommandSpec> {
 
 /// The config file, read once at the start; `None` when it cannot be read.
 fn config() -> Option<Settings> {
-    let dir = toolcrab_platform::app_data_dir().ok()?;
-    Settings::load(&dir.join("config.toml")).ok()
+    let dirs = toolcrab_platform::app_dirs().ok()?;
+    Settings::load(&dirs.config.join("config.toml")).ok()
 }
 
 /// `(name, on)` of every feature that offers agents a tool, in the app's order. The island
 /// (no tools) is left out, so the notch, which only the app can see, does not matter.
 fn modules(settings: &Settings) -> Vec<(&'static str, bool)> {
+    modules_where(settings, &|feature| feature.available())
+}
+
+/// `modules` among the features `offered` lets through.
+fn modules_where(
+    settings: &Settings,
+    offered: &dyn Fn(&dyn toolcrab_core::Feature) -> bool,
+) -> Vec<(&'static str, bool)> {
     crate::all_features()
         .features
         .iter()
-        .filter(|feature| !feature.commands().is_empty())
+        .filter(|feature| offered(feature.as_ref()) && !feature.commands().is_empty())
         .map(|feature| {
             let on = crate::island::feature_enabled(settings, feature.id(), false);
             (feature.name(), on)
@@ -488,6 +506,38 @@ fn tool_result(mut result: Value, backend: &dyn Backend) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tools of every feature, whatever this OS offers, so the tests and the golden file
+    /// read the same on every OS.
+    fn tool_specs(settings: &Settings) -> Vec<CommandSpec> {
+        tool_specs_where(settings, &|_| true)
+    }
+
+    /// The modules of every feature, whatever this OS offers.
+    fn modules(settings: &Settings) -> Vec<(&'static str, bool)> {
+        modules_where(settings, &|_| true)
+    }
+
+    #[test]
+    fn a_feature_this_os_cannot_run_offers_no_tool() {
+        let all = tool_specs_where(&Settings::default(), &|_| true);
+        let without_media =
+            tool_specs_where(&Settings::default(), &|feature| feature.id() != "media");
+        assert!(all.iter().any(|spec| spec.name.starts_with("media.")));
+        assert!(
+            !without_media
+                .iter()
+                .any(|spec| spec.name.starts_with("media."))
+        );
+        assert_eq!(
+            super::tool_specs(&Settings::default()).len() == tool_specs(&Settings::default()).len(),
+            crate::all_features()
+                .features
+                .iter()
+                .all(|feature| feature.available()),
+            "only features this OS runs offer tools"
+        );
+    }
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::path::PathBuf;

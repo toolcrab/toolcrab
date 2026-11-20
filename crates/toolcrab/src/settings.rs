@@ -74,13 +74,15 @@ impl Global for AppSettings {}
 /// config file, stores the settings as a global and applies the theme and the language.
 /// Must run before the first window opens.
 pub fn init(cx: &mut App) {
-    let path = match toolcrab_platform::app_data_dir() {
-        Ok(dir) => {
-            // Before the socket and the features make anything in it.
-            if let Err(error) = toolcrab_core::restrict_to_owner(&dir) {
-                eprintln!("toolcrab: cannot restrict {}: {error}", dir.display());
+    let path = match toolcrab_platform::app_dirs() {
+        Ok(dirs) => {
+            // Before the socket and the features make anything in them.
+            for dir in owned_dirs(&dirs) {
+                if let Err(error) = toolcrab_core::restrict_to_owner(dir) {
+                    eprintln!("toolcrab: cannot restrict {}: {error}", dir.display());
+                }
             }
-            Some(dir.join("config.toml"))
+            Some(dirs.config.join("config.toml"))
         }
         Err(error) => {
             eprintln!("toolcrab: settings will not be saved: {error:#}");
@@ -107,6 +109,17 @@ pub fn init(cx: &mut App) {
         broken_copy,
         logged: RefCell::default(),
     });
+}
+
+/// The app's folders, each once (on macOS they are one).
+fn owned_dirs(dirs: &toolcrab_platform::AppDirs) -> Vec<&Path> {
+    let mut owned: Vec<&Path> = Vec::new();
+    for dir in [&dirs.config, &dirs.data, &dirs.runtime] {
+        if !owned.contains(&dir.as_path()) {
+            owned.push(dir);
+        }
+    }
+    owned
 }
 
 /// The copy kept of a config file that failed to load at start, until `forget_broken_copy`.
@@ -188,6 +201,21 @@ mod tests {
     use std::fs;
 
     use toolcrab_ui::host::read_section_by_key;
+
+    #[test]
+    fn each_app_folder_is_restricted_once_whether_they_are_one_or_three() {
+        let macos = toolcrab_platform::macos_dirs(Path::new("/Users/someone"));
+        assert_eq!(owned_dirs(&macos), [macos.config.as_path()]);
+        let xdg = toolcrab_platform::AppDirs {
+            config: "/cfg/toolcrab".into(),
+            data: "/data/toolcrab".into(),
+            runtime: "/data/toolcrab".into(),
+        };
+        assert_eq!(
+            owned_dirs(&xdg),
+            [Path::new("/cfg/toolcrab"), Path::new("/data/toolcrab")]
+        );
+    }
 
     use toolcrab_core::ThemeMode;
     use toolcrab_core::testing::TempDir;

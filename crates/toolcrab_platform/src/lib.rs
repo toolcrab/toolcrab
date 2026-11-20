@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use anyhow::Result;
 
 mod audio;
+mod capabilities;
+mod dirs;
 mod hotkey;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -17,6 +19,8 @@ pub use audio::{
     Transport, VolumeTap, audible_within, is_listed_output,
 };
 
+pub use capabilities::{Capabilities, Permission, Unsupported, capabilities, is_unsupported};
+pub use dirs::{AppDirs, app_dirs, macos_dirs, xdg_dirs};
 pub use hotkey::{Hotkey, Key, ModifierKey, Modifiers};
 
 /// Mouse button that clicked the tray icon.
@@ -108,7 +112,7 @@ pub fn create_tray(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (menu, on_event);
-        anyhow::bail!("the tray is not implemented for this OS yet")
+        Err(Unsupported("the tray").into())
     }
 }
 
@@ -123,7 +127,7 @@ pub fn on_reopen(callback: Box<dyn Fn()>) -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = callback;
-        anyhow::bail!("reopening is not implemented for this OS yet")
+        Err(Unsupported("reopening").into())
     }
 }
 
@@ -136,7 +140,7 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = path;
-        anyhow::bail!("revealing files is not implemented for this OS yet")
+        Err(Unsupported("revealing files").into())
     }
 }
 
@@ -151,7 +155,7 @@ pub fn set_window_height_keep_top(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (window, height);
-        anyhow::bail!("window resizing is not implemented for this OS yet")
+        Err(Unsupported("window resizing").into())
     }
 }
 
@@ -167,18 +171,8 @@ pub fn set_window_capture_hidden(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (window, hidden);
-        Ok(())
+        Err(Unsupported("hiding windows from screen capture").into())
     }
-}
-
-/// Directory for the app's own files (config, history). On macOS
-/// `~/Library/Application Support/toolcrab`. It may not exist yet.
-pub fn app_data_dir() -> Result<PathBuf> {
-    #[cfg(target_os = "macos")]
-    return macos::app_data_dir();
-
-    #[cfg(not(target_os = "macos"))]
-    anyhow::bail!("the app data directory is not defined for this OS yet")
 }
 
 /// Why a folder was not kept out of backups.
@@ -291,7 +285,7 @@ pub fn system_pasteboard() -> Result<Box<dyn Pasteboard>> {
     return Ok(Box::new(macos::MacPasteboard));
 
     #[cfg(not(target_os = "macos"))]
-    anyhow::bail!("the pasteboard is not implemented for this OS yet")
+    Err(Unsupported("the pasteboard").into())
 }
 
 /// A registered system-wide hotkey. Dropping it unregisters the hotkey.
@@ -309,7 +303,7 @@ pub fn register_hotkey(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (hotkey, on_press);
-        anyhow::bail!("hotkeys are not implemented for this OS yet")
+        Err(Unsupported("hotkeys").into())
     }
 }
 
@@ -364,18 +358,27 @@ pub fn open_url(url: &str) -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = url;
-        anyhow::bail!("opening URLs is not implemented for this OS yet")
+        Err(Unsupported("opening URLs").into())
     }
 }
 
-/// True when this app may control others (Accessibility in Privacy & Security), which posting
-/// a ⌘V needs. Cheap enough to call on every redraw.
-pub fn accessibility_granted() -> bool {
+/// Whether this app may control others (Accessibility in Privacy & Security on macOS), which
+/// a synthetic paste and the media keys need. Cheap enough to call on every redraw.
+pub fn accessibility() -> Permission {
     #[cfg(target_os = "macos")]
-    return macos::accessibility_granted();
+    return if macos::accessibility_granted() {
+        Permission::Granted
+    } else {
+        Permission::Missing { can_request: true }
+    };
 
     #[cfg(not(target_os = "macos"))]
-    false
+    Permission::NotNeeded
+}
+
+/// True unless the permission `accessibility` reads is missing.
+pub fn accessibility_granted() -> bool {
+    !accessibility().is_missing()
 }
 
 /// Asks the system to show its Accessibility prompt for this app (it offers to open System
@@ -404,7 +407,7 @@ pub fn paste_into_frontmost() -> Result<()> {
     return macos::paste_into_frontmost();
 
     #[cfg(not(target_os = "macos"))]
-    anyhow::bail!("pasting is not implemented for this OS yet")
+    Err(Unsupported("pasting").into())
 }
 
 /// The system output mute of the default output device now; `None` when there is no device or
@@ -504,7 +507,7 @@ pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent)>) -> Result<Box<dyn Poin
     #[cfg(not(target_os = "macos"))]
     {
         let _ = on_event;
-        anyhow::bail!("pointer watching is not implemented for this OS yet")
+        Err(Unsupported("pointer watching").into())
     }
 }
 
@@ -516,7 +519,7 @@ pub fn watch_screens(on_change: Box<dyn Fn()>) -> Result<Box<dyn ScreenWatch>> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = on_change;
-        anyhow::bail!("screen watching is not implemented for this OS yet")
+        Err(Unsupported("screen watching").into())
     }
 }
 
@@ -532,7 +535,7 @@ pub fn set_overlay_frame(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (window, frame);
-        anyhow::bail!("overlay windows are not implemented for this OS yet")
+        Err(Unsupported("overlay windows").into())
     }
 }
 
@@ -544,7 +547,7 @@ pub fn overlay_debug(window: &dyn raw_window_handle::HasWindowHandle) -> Result<
     #[cfg(not(target_os = "macos"))]
     {
         let _ = window;
-        anyhow::bail!("not implemented for this OS")
+        Err(Unsupported("overlay windows").into())
     }
 }
 
@@ -602,7 +605,7 @@ pub fn file_thumbnail(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (path, width, height, scale);
-        anyhow::bail!("file previews are not implemented for this OS yet")
+        Err(Unsupported("file previews").into())
     }
 }
 
@@ -634,7 +637,7 @@ pub fn system_sample() -> Result<SystemSample> {
     return macos::system_sample();
 
     #[cfg(not(target_os = "macos"))]
-    anyhow::bail!("the system monitor is not implemented for this OS yet")
+    Err(Unsupported("the system monitor").into())
 }
 
 /// Facts about this machine that do not change while the app runs; each is `None` when the
@@ -695,26 +698,6 @@ pub enum MediaKey {
     Previous,
 }
 
-impl MediaKey {
-    /// The `NX_KEYTYPE_*` code (IOKit `ev_keymap.h`). Next and previous use FAST and REWIND,
-    /// the codes Apple keyboards send for F9 and F7.
-    pub fn code(self) -> i64 {
-        match self {
-            MediaKey::PlayPause => 16,
-            MediaKey::Next => 19,
-            MediaKey::Previous => 20,
-        }
-    }
-}
-
-/// The modifier flags and `data1` of a system-defined (subtype 8, aux control button) event
-/// for `key` going down or up: the key code in bits 16–31 and `NX_KEYDOWN` (0xA) or
-/// `NX_KEYUP` (0xB) in bits 8–15 of `data1`, and the same state in the flags.
-pub fn media_key_event(key: MediaKey, down: bool) -> (u64, i64) {
-    let state: i64 = if down { 0xA } else { 0xB };
-    ((state as u64) << 8, (key.code() << 16) | (state << 8))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaKeyError {
     /// Posting key events needs the Accessibility permission (not asked for here).
@@ -745,7 +728,7 @@ pub fn send_media_key(key: MediaKey) -> std::result::Result<(), MediaKeyError> {
     {
         let _ = key;
         Err(MediaKeyError::Failed(
-            "not implemented for this OS yet".into(),
+            Unsupported("the media keys").to_string(),
         ))
     }
 }
@@ -776,7 +759,7 @@ pub fn pick_color(on_done: OnColorPicked) -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = on_done;
-        anyhow::bail!("picking a colour is not implemented for this OS yet")
+        Err(Unsupported("picking a colour").into())
     }
 }
 
@@ -788,7 +771,7 @@ pub fn open_file(path: &std::path::Path) -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = path;
-        anyhow::bail!("opening files is not implemented for this OS yet")
+        Err(Unsupported("opening files").into())
     }
 }
 
@@ -800,7 +783,7 @@ pub fn reveal_files(paths: &[PathBuf]) -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = paths;
-        anyhow::bail!("revealing files is not implemented for this OS yet")
+        Err(Unsupported("revealing files").into())
     }
 }
 
@@ -815,9 +798,117 @@ pub fn input_mute() -> Option<bool> {
     None
 }
 
-/// The System Settings pane where audio capture is allowed for apps.
-pub const AUDIO_CAPTURE_SETTINGS_URL: &str =
+/// A place in the system's settings the app may send the user to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemSetting {
+    /// Where apps are allowed to capture other apps' audio.
+    AudioCapture,
+}
+
+/// The macOS System Settings pane where audio capture is allowed for apps.
+const AUDIO_CAPTURE_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture";
+
+/// Opens `setting` in the system's settings.
+pub fn open_system_settings(setting: SystemSetting) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return match setting {
+        SystemSetting::AudioCapture => open_url(AUDIO_CAPTURE_SETTINGS_URL),
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (setting, AUDIO_CAPTURE_SETTINGS_URL);
+        Err(Unsupported("opening the system's settings").into())
+    }
+}
+
+/// The OS's name as messages give it ("macOS needs Dock").
+pub const OS_NAME: &str = if cfg!(target_os = "macos") {
+    "macOS"
+} else if cfg!(target_os = "linux") {
+    "Linux"
+} else if cfg!(target_os = "windows") {
+    "Windows"
+} else {
+    "The system"
+};
+
+/// The processes macOS needs for the session.
+pub const MACOS_SESSION_CRITICAL: [&str; 7] = [
+    "loginwindow",
+    "WindowServer",
+    "Finder",
+    "Dock",
+    "SystemUIServer",
+    "launchd",
+    "kernel_task",
+];
+
+/// The processes a Linux desktop session needs: the shells and compositors of GNOME and KDE,
+/// the X servers, the sound server, the message bus and the user's service manager.
+pub const LINUX_SESSION_CRITICAL: [&str; 18] = [
+    "gnome-shell",
+    "gnome-session-binary",
+    "mutter",
+    "kwin_wayland",
+    "kwin_x11",
+    "plasmashell",
+    "ksmserver",
+    "Xwayland",
+    "Xorg",
+    "pipewire",
+    "pipewire-pulse",
+    "wireplumber",
+    "pulseaudio",
+    "dbus-daemon",
+    "dbus-broker",
+    "systemd",
+    "gdm-wayland-session",
+    "sddm",
+];
+
+/// The processes of this user that the session needs (stopping one ends the session or its
+/// sound); never stopped from Toolcrab.
+pub fn session_critical_names() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        &MACOS_SESSION_CRITICAL
+    } else if cfg!(target_os = "linux") {
+        &LINUX_SESSION_CRITICAL
+    } else {
+        &[]
+    }
+}
+
+/// Keeps the machine awake while the guard lives (`AwakeGuard::end` or the guard's process
+/// ending lets it sleep again).
+pub trait AwakeGuard: Send {
+    /// True once the guard ended by itself (on macOS: its `caffeinate` exited).
+    fn has_ended(&mut self) -> bool;
+    /// Ends the guard; the machine may sleep again.
+    fn end(&mut self);
+}
+
+/// Starts keeping the display and the system awake, until the guard ends or this app ends
+/// (also after a crash). On macOS a `caffeinate -di -w <pid>` child.
+pub fn keep_awake() -> Result<Box<dyn AwakeGuard>> {
+    #[cfg(target_os = "macos")]
+    return macos::keep_awake();
+
+    #[cfg(not(target_os = "macos"))]
+    Err(Unsupported("keeping the machine awake").into())
+}
+
+/// Opens the system's terminal app.
+pub fn open_terminal() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return open_file(std::path::Path::new(
+        "/System/Applications/Utilities/Terminal.app",
+    ));
+
+    #[cfg(not(target_os = "macos"))]
+    Err(Unsupported("opening a terminal").into())
+}
 
 /// The system's audio processes (Core Audio on macOS).
 pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
@@ -825,7 +916,7 @@ pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
     return Ok(Box::new(macos::MacAudioSource));
 
     #[cfg(not(target_os = "macos"))]
-    anyhow::bail!("audio is not implemented for this OS yet")
+    Err(Unsupported("audio").into())
 }
 
 /// The regular app (with a Dock icon) a process belongs to; helper processes map to their app.
@@ -872,8 +963,12 @@ pub fn current_uid() -> u32 {
     #[cfg(target_os = "macos")]
     return macos::current_uid();
 
-    #[cfg(not(target_os = "macos"))]
-    0
+    #[cfg(all(unix, not(target_os = "macos")))]
+    // SAFETY: getuid has no preconditions and cannot fail.
+    return unsafe { libc::getuid() };
+
+    #[cfg(not(unix))]
+    u32::MAX
 }
 
 /// Every process of the current user (other users' processes are not listed).
@@ -931,7 +1026,7 @@ pub fn signal_process(pid: i32, force: bool) -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (pid, force);
-        anyhow::bail!("stopping processes is not implemented for this OS yet")
+        Err(Unsupported("stopping processes").into())
     }
 }
 
@@ -951,24 +1046,6 @@ mod tests {
                 title: "Quit Toolcrab".into(),
             },
         ]
-    }
-
-    #[test]
-    fn media_key_events_carry_the_code_and_the_key_state() {
-        assert_eq!(
-            media_key_event(MediaKey::PlayPause, true),
-            (0xA00, (16 << 16) | 0xA00)
-        );
-        assert_eq!(
-            media_key_event(MediaKey::PlayPause, false),
-            (0xB00, (16 << 16) | 0xB00)
-        );
-        assert_eq!(media_key_event(MediaKey::Next, true).1, 0x13_0A00);
-        assert_eq!(media_key_event(MediaKey::Previous, false).1, 0x14_0B00);
-        assert_eq!(
-            [MediaKey::PlayPause, MediaKey::Next, MediaKey::Previous].map(MediaKey::code),
-            [16, 19, 20]
-        );
     }
 
     #[test]

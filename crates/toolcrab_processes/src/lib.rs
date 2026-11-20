@@ -292,6 +292,11 @@ impl Feature for ProcessesFeature {
         ID
     }
 
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().processes
+    }
+
     fn name(&self) -> &'static str {
         "Processes"
     }

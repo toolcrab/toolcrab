@@ -17,9 +17,9 @@ use toolcrab_ipc::{Handler, Server};
 /// How long a socket thread waits for the main thread to run a command.
 const MAIN_THREAD_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Where the app listens: `<app data>/toolcrab.sock`.
+/// Where the app listens: `<runtime dir>/toolcrab.sock`.
 pub fn socket_path() -> anyhow::Result<PathBuf> {
-    Ok(toolcrab_platform::app_data_dir()?.join("toolcrab.sock"))
+    Ok(toolcrab_platform::app_dirs()?.runtime.join("toolcrab.sock"))
 }
 
 /// The running server; taken out (and so stopped) when the app quits.

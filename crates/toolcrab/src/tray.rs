@@ -50,21 +50,24 @@ pub fn retitle(cx: &App) {
     }
 }
 
-/// Creates the tray icon (with its right-click menu), registers the hotkeys and starts a
-/// foreground task that toggles the popover on a left click (last section shown) or a
+/// Creates the tray icon (with its right-click menu) where the OS has one, registers the
+/// hotkeys and starts a foreground task that toggles the popover on a left click (last section shown) or a
 /// feature's hotkey press (its section).
 pub fn start(cx: &mut App) -> anyhow::Result<()> {
     // The tray and hotkey callbacks run inside AppKit event handling, where GPUI's `cx` is not
     // available, so they travel to a GPUI task through a channel.
     let (sender, mut events) = mpsc::unbounded::<AppEvent>();
-    let tray_sender = sender.clone();
-    let tray = toolcrab_platform::create_tray(
-        tray_menu(),
-        Box::new(move |event| {
-            let _ = tray_sender.unbounded_send(AppEvent::Tray(event));
-        }),
-    )?;
-    cx.set_global(TrayIcon(tray));
+    // Without a tray the app runs with its main window (which every start opens) and hotkeys.
+    if toolcrab_platform::capabilities().tray {
+        let tray_sender = sender.clone();
+        let tray = toolcrab_platform::create_tray(
+            tray_menu(),
+            Box::new(move |event| {
+                let _ = tray_sender.unbounded_send(AppEvent::Tray(event));
+            }),
+        )?;
+        cx.set_global(TrayIcon(tray));
+    }
     let mut hotkeys: Vec<Box<dyn HotkeyRegistration>> = Vec::new();
     hotkeys.extend(register(
         &island::island_settings(cx).hotkey,

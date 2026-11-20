@@ -1,5 +1,5 @@
 //! The Modules page: one switch per feature; turning it on or off takes effect at once (and
-//! alerts when the feature fails to start). Hand-written: its switches start and stop
+//! alerts when the feature fails to start). A feature this OS cannot run shows disabled. Hand-written: its switches start and stop
 //! features instead of storing a setting.
 
 use gpui::App;
@@ -21,8 +21,12 @@ pub(super) fn modules_page(title: String, cx: &App) -> SettingPage {
                 move |cx| cx.global::<Features>().0.is_running(id),
                 move |enabled, cx| crate::toggle_feature(id, enabled, cx),
             );
-            SettingItem::new(t!(&format!("features.{}.name", feature.id)), field)
-                .description(t!(&format!("features.{}.description", feature.id)))
+            let item = SettingItem::new(t!(&format!("features.{}.name", feature.id)), field);
+            if feature.available {
+                item.description(t!(&format!("features.{}.description", feature.id)))
+            } else {
+                item.disabled(true).description(t!("settings.unavailable"))
+            }
         });
     SettingPage::new(title).group(SettingGroup::new().items(items))
 }

@@ -1,9 +1,8 @@
-//! Keeping the Mac awake: a `caffeinate` child process runs while "keep awake" is on. No UI;
-//! must not import gpui. The process is reached only through `Spawner` / `Child`, so the logic
-//! is tested without starting anything.
+//! Keeping the machine awake while "keep awake" is on, through the platform's keep-awake (on
+//! macOS a `caffeinate` child). No UI; must not import gpui. It is reached only through
+//! `Spawner` / `Child`, so the logic is tested without starting anything.
 
 use std::io;
-use std::process::Command;
 
 /// Starts the keep-awake process.
 pub trait Spawner: Send {
@@ -18,32 +17,27 @@ pub trait Child: Send {
     fn stop(&mut self);
 }
 
-/// `/usr/bin/caffeinate -di -w <our pid>`: keeps the display and the system awake, and ends by
-/// itself when Toolcrab ends (`-w`), even after a crash.
-pub struct Caffeinate;
+/// The system's keep-awake (`toolcrab_platform::keep_awake`): it also ends by itself when
+/// Toolcrab ends, even after a crash.
+pub struct SystemAwake;
 
-impl Spawner for Caffeinate {
+impl Spawner for SystemAwake {
     fn spawn(&self) -> io::Result<Box<dyn Child>> {
-        let child = Command::new("/usr/bin/caffeinate")
-            .arg("-di")
-            .arg("-w")
-            .arg(std::process::id().to_string())
-            .spawn()?;
-        Ok(Box::new(Process(child)))
+        let guard = toolcrab_platform::keep_awake().map_err(io::Error::other)?;
+        Ok(Box::new(Guard(guard)))
     }
 }
 
-/// A process this app started; `stop` kills exactly this pid and waits for it.
-struct Process(std::process::Child);
+/// A keep-awake guard of the platform.
+struct Guard(Box<dyn toolcrab_platform::AwakeGuard>);
 
-impl Child for Process {
+impl Child for Guard {
     fn has_exited(&mut self) -> bool {
-        !matches!(self.0.try_wait(), Ok(None))
+        self.0.has_ended()
     }
 
     fn stop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        self.0.end();
     }
 }
 
@@ -202,10 +196,11 @@ pub(crate) mod tests {
         assert_eq!(spawner.0.lock().unwrap().stopped, 1);
     }
 
-    /// Starts and stops the real `caffeinate` (harmless); kills only the pid it started.
+    /// Starts and stops the real keep-awake (on macOS `caffeinate`, harmless); ends only what it
+    /// started.
     #[test]
-    fn the_real_caffeinate_starts_and_stops() {
-        let mut awake = Awake::new(Box::new(Caffeinate));
+    fn the_real_keep_awake_starts_and_stops() {
+        let mut awake = Awake::new(Box::new(SystemAwake));
         match awake.set(Some(true)) {
             Ok(on) => assert!(on && awake.is_on()),
             Err(error) => return eprintln!("skipped: {error}"),

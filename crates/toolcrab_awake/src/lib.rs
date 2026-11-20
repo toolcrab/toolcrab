@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use toolcrab_core::notice::{Activity, Glyph, Notifier, Priority};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 
-use service::{Awake, Caffeinate, Spawner};
+use service::{Awake, Spawner, SystemAwake};
 
 pub const SET: &str = "awake.set";
 pub const STATUS: &str = "awake.status";
@@ -29,7 +29,7 @@ pub struct AwakeFeature {
 
 impl Default for AwakeFeature {
     fn default() -> Self {
-        Self::with_spawner(Box::new(Caffeinate))
+        Self::with_spawner(Box::new(SystemAwake))
     }
 }
 
@@ -90,6 +90,11 @@ fn lock(awake: &Mutex<Awake>) -> MutexGuard<'_, Awake> {
 impl Feature for AwakeFeature {
     fn id(&self) -> &'static str {
         "awake"
+    }
+
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().keep_awake
     }
 
     fn name(&self) -> &'static str {

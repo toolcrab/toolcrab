@@ -2,6 +2,7 @@
 //! types and pure sample math only; the macOS backend talks to the Core Audio HAL.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+#[cfg(any(target_os = "macos", test))]
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -527,13 +528,16 @@ impl Mixdown {
 pub trait AudioWatch: Send {}
 
 /// How long a burst of change notifications is merged.
+#[cfg(target_os = "macos")]
 pub const MERGE_WINDOW: Duration = Duration::from_millis(200);
 
 /// A burst never delays an update longer than this, even if notifications keep coming.
+#[cfg(target_os = "macos")]
 pub const MAX_MERGE: Duration = Duration::from_secs(1);
 
 /// After a first notification, swallows further ones until `window` passes without any (or
 /// `max` in total). False when the channel closed.
+#[cfg(any(target_os = "macos", test))]
 pub fn merge_burst(notifications: &Receiver<()>, window: Duration, max: Duration) -> bool {
     let deadline = Instant::now() + max;
     loop {

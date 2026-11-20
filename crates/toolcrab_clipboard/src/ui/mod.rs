@@ -85,19 +85,27 @@ pub struct CopyNth {
 }
 
 const NUMBER_KEYS: [&str; 9] = [
-    "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+    toolcrab_ui::primary!("1"),
+    toolcrab_ui::primary!("2"),
+    toolcrab_ui::primary!("3"),
+    toolcrab_ui::primary!("4"),
+    toolcrab_ui::primary!("5"),
+    toolcrab_ui::primary!("6"),
+    toolcrab_ui::primary!("7"),
+    toolcrab_ui::primary!("8"),
+    toolcrab_ui::primary!("9"),
 ];
 /// The same with ⇧: choose without formatting.
 const PLAIN_NUMBER_KEYS: [&str; 9] = [
-    "cmd-shift-1",
-    "cmd-shift-2",
-    "cmd-shift-3",
-    "cmd-shift-4",
-    "cmd-shift-5",
-    "cmd-shift-6",
-    "cmd-shift-7",
-    "cmd-shift-8",
-    "cmd-shift-9",
+    toolcrab_ui::primary!("shift-1"),
+    toolcrab_ui::primary!("shift-2"),
+    toolcrab_ui::primary!("shift-3"),
+    toolcrab_ui::primary!("shift-4"),
+    toolcrab_ui::primary!("shift-5"),
+    toolcrab_ui::primary!("shift-6"),
+    toolcrab_ui::primary!("shift-7"),
+    toolcrab_ui::primary!("shift-8"),
+    toolcrab_ui::primary!("shift-9"),
 ];
 
 /// Registers the section's key bindings. Call once, after `gpui_component::init`.
@@ -130,11 +138,15 @@ fn key_bindings() -> Vec<KeyBinding> {
             Some(context),
         ));
         bindings.push(KeyBinding::new(
-            "cmd-backspace",
+            toolcrab_ui::primary!("backspace"),
             DeleteSelected,
             Some(context),
         ));
-        bindings.push(KeyBinding::new("cmd-p", TogglePinSelected, Some(context)));
+        bindings.push(KeyBinding::new(
+            toolcrab_ui::primary!("p"),
+            TogglePinSelected,
+            Some(context),
+        ));
         bindings.push(KeyBinding::new("escape", Dismiss, Some(context)));
         for (plain, keys) in [(false, NUMBER_KEYS), (true, PLAIN_NUMBER_KEYS)] {
             for (index, keys) in keys.into_iter().enumerate() {
@@ -1463,7 +1475,11 @@ mod tests {
                 Some("Input"),
             ),
             KeyBinding::new("escape", Escape, Some("Input")),
-            KeyBinding::new("cmd-backspace", DeleteToBeginningOfLine, Some("Input")),
+            KeyBinding::new(
+                toolcrab_ui::primary!("backspace"),
+                DeleteToBeginningOfLine,
+                Some("Input"),
+            ),
         ];
         bindings.extend(key_bindings());
         let keymap = Keymap::new(bindings);
@@ -1486,12 +1502,21 @@ mod tests {
             ("down", SelectNext.name()),
             ("enter", CopySelected.name()),
             ("escape", Dismiss.name()),
-            ("cmd-backspace", DeleteSelected.name()),
-            ("cmd-p", TogglePinSelected.name()),
+            (toolcrab_ui::primary!("backspace"), DeleteSelected.name()),
+            (toolcrab_ui::primary!("p"), TogglePinSelected.name()),
             ("shift-enter", CopySelectedPlain.name()),
-            ("cmd-1", CopyNth { n: 1, plain: false }.name()),
-            ("cmd-9", CopyNth { n: 9, plain: false }.name()),
-            ("cmd-shift-1", CopyNth { n: 1, plain: true }.name()),
+            (
+                toolcrab_ui::primary!("1"),
+                CopyNth { n: 1, plain: false }.name(),
+            ),
+            (
+                toolcrab_ui::primary!("9"),
+                CopyNth { n: 9, plain: false }.name(),
+            ),
+            (
+                toolcrab_ui::primary!("shift-1"),
+                CopyNth { n: 1, plain: true }.name(),
+            ),
         ] {
             assert_eq!(winner(keys, &in_field), action, "{keys}");
         }
@@ -1511,7 +1536,10 @@ mod tests {
 
     #[test]
     fn cmd_zero_and_plain_digits_are_not_bound() {
-        assert_eq!(winner("cmd-0", &["ClipboardSection", "Input"]), "");
+        assert_eq!(
+            winner(toolcrab_ui::primary!("0"), &["ClipboardSection", "Input"]),
+            ""
+        );
         assert_eq!(winner("1", &["ClipboardSection", "Input"]), "");
     }
 
@@ -1567,10 +1595,26 @@ mod tests {
             &["ClipboardCards", "Input"][..],
             &["ClipboardCards"][..],
         ] {
-            assert_eq!(nth_for("cmd-1", stack), Some((1, false)), "{stack:?}");
-            assert_eq!(nth_for("cmd-shift-1", stack), Some((1, true)), "{stack:?}");
-            assert_eq!(nth_for("cmd-shift-9", stack), Some((9, true)), "{stack:?}");
-            assert_eq!(nth_for("cmd-shift-0", stack), None, "{stack:?}");
+            assert_eq!(
+                nth_for(toolcrab_ui::primary!("1"), stack),
+                Some((1, false)),
+                "{stack:?}"
+            );
+            assert_eq!(
+                nth_for(toolcrab_ui::primary!("shift-1"), stack),
+                Some((1, true)),
+                "{stack:?}"
+            );
+            assert_eq!(
+                nth_for(toolcrab_ui::primary!("shift-9"), stack),
+                Some((9, true)),
+                "{stack:?}"
+            );
+            assert_eq!(
+                nth_for(toolcrab_ui::primary!("shift-0"), stack),
+                None,
+                "{stack:?}"
+            );
             assert_eq!(
                 winner("shift-enter", stack),
                 CopySelectedPlain.name(),

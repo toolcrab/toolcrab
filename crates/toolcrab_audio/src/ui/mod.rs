@@ -1318,8 +1318,8 @@ fn render_notice(cx: &App) -> impl IntoElement + use<> {
                     "audio.permission.open_tooltip"
                 )))
                 .on_click(|_, _, _| {
-                    let url = toolcrab_platform::AUDIO_CAPTURE_SETTINGS_URL;
-                    if let Err(error) = toolcrab_platform::open_url(url) {
+                    let setting = toolcrab_platform::SystemSetting::AudioCapture;
+                    if let Err(error) = toolcrab_platform::open_system_settings(setting) {
                         eprintln!("toolcrab: {error:#}");
                     }
                 }),
@@ -1674,7 +1674,11 @@ mod tests {
 
     #[test]
     fn other_keys_and_other_contexts_are_not_bound() {
-        assert_eq!(winner("cmd-1"), "", "⌘1–⌘9 stay clipboard-only");
+        assert_eq!(
+            winner(toolcrab_ui::primary!("1")),
+            "",
+            "⌘1–⌘9 stay clipboard-only"
+        );
         assert_eq!(winner("escape"), "", "Esc is left to the popover");
         let keymap = Keymap::new(key_bindings());
         let elsewhere = [KeyContext::parse("ClipboardSection").unwrap()];

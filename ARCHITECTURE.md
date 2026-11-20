@@ -55,7 +55,7 @@ flowchart TD
     ui --> core
     clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island --> core
     clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island --> ui
-    clipboard & audio & color & monitor & processes & homebrew & timer & media & island --> platform
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island --> platform
     clipboard --> secret
 ```
 
@@ -64,9 +64,8 @@ flowchart TD
 contract). A feature crate never depends on another feature crate or on the binary: what one
 feature needs of another goes through `toolcrab_ui` (the media controls read the mixer's apps
 through `toolcrab_ui::playback`).
-`toolcrab_awake` does not use `toolcrab_platform`: it runs `/usr/bin/caffeinate` as a child
-process.
-`toolcrab_homebrew` uses `toolcrab_platform` only to open a URL or Terminal and to send
+`toolcrab_awake` uses `toolcrab_platform` only for `keep_awake`.
+`toolcrab_homebrew` uses `toolcrab_platform` only to open a URL or the terminal and to send
 SIGTERM to the `brew` child it started.
 
 ## 3. Crates
@@ -80,7 +79,7 @@ SIGTERM to the `brew` child it started.
 | `toolcrab_ui` | The UI contract (`feature`: `FeatureUi`, `UiRegistry`; `host`: the app's side; `settings_page`: declared pages and their renderer; `attention`: the model; `playback`; `capture`: the capture mode), size tokens, `Section`, `QuickItem`, `ShowSection`, the quick-strip layout, the two-column layout (`layout`), drag to reorder (`sortable`), extra icons, the UI texts in the user's language (`i18n`, `locales/`) |
 | `toolcrab_clipboard` | Clipboard history: watcher thread, history, password modes and holds, store, popover and island views |
 | `toolcrab_audio` | Apps that use audio, per-app volume taps, level meters, output devices and balance, mute |
-| `toolcrab_awake` | Keep awake through a `caffeinate` child process |
+| `toolcrab_awake` | Keep awake through the platform's `keep_awake` (a `caffeinate` child on macOS) |
 | `toolcrab_color` | Colour picker: loupe, formats, contrast, history |
 | `toolcrab_monitor` | CPU, GPU, memory, swap, loaded local models |
 | `toolcrab_processes` | The current user's processes and listening ports, safe stop |
@@ -519,6 +518,7 @@ danger colour; the icon and the count carry the meaning too.
 | Colour loupe | `color.rs` | `NSColorSampler` |
 | Machine load | `monitor.rs` | mach `host_statistics`, sysctl, IOKit `PerformanceStatistics` |
 | Preferred languages | `lib.rs` | the `sys-locale` crate (the macOS language list, in order) |
+| Keeping the Mac awake | `awake.rs` | a `/usr/bin/caffeinate -di -w <pid>` child (`keep_awake`) |
 | Machine facts, user name | `about.rs` | sysctl (`kern.osproductversion`, `hw.model`, `machdep.cpu.brand_string`, `hw.memsize`, `kern.boottime`), `NSFullUserName`, `NSUserName` |
 | Processes and ports | `processes.rs` | libproc, signals |
 | Island window support, hiding from capture | `overlay.rs` | notch geometry, Reduce Motion, pointer and screen watches, window level, `NSWindow.sharingType` (none hides any Toolcrab window from screen capture) |
@@ -526,10 +526,54 @@ danger colour; the icon and the count carry the meaning too.
 
 The rule is that all `unsafe` code and FFI lives in `toolcrab_platform`. It holds at the time
 of writing: no other crate contains `unsafe` or depends on an `objc2` crate or `libc`. The OS
-interactions outside it are child processes: `toolcrab_awake` starts
-`/usr/bin/caffeinate -di -w <pid>`, and `toolcrab_homebrew` runs `brew` (never through a
+interactions outside it are `brew` child processes in `toolcrab_homebrew` (never through a
 shell, stdin closed, `HOMEBREW_NO_AUTO_UPDATE=1` and `HOMEBREW_NO_ANALYTICS=1`, package names
-checked against brew's characters).
+checked against brew's characters; it looks in `/opt/homebrew`, `/usr/local` and
+`/home/linuxbrew/.linuxbrew`, then `PATH`). OS paths, tools, names and settings URLs live in
+the platform crate too: `keep_awake`, `open_terminal`, `open_system_settings(SystemSetting)`,
+`session_critical_names` (the processes Toolcrab never stops) and `OS_NAME` for messages.
+
+### Portability
+
+The code is ready for another OS backend; only macOS has one. `toolcrab_platform` says what
+the backend does in one place, `capabilities() -> Capabilities` (tray, background clipboard
+watch, the app a copy came from, capture hiding, synthetic paste, global hotkeys, media keys,
+per-app volume, colour pick, keep awake, machine load, processes, overlay windows; all true on
+macOS, all false elsewhere today). A function the backend lacks returns the typed error
+`Unsupported` (inside `anyhow`, `is_unsupported`), never a silent `Ok` or a made-up value; a
+read without an error documents its "unknown" value. Permissions are a `Permission`
+(`NotNeeded`, `Granted`, `Missing { can_request }`); the attention item and the greyed media
+buttons follow only `Missing`.
+
+Who asks:
+
+- Each `Feature::available` reads its capability (the clipboard: background watch; audio:
+  per-app volume; keep awake, colour pick, the monitor, processes, media keys; the island:
+  overlay windows). `Registry::sync` never starts an unavailable feature, so it offers no
+  command; MCP leaves its tools out; the Modules page shows its switch disabled with "Not
+  available on this system".
+- Without capture hiding the Clipboard page says so in place of the mode, and the windows do
+  not call the platform. Without the source app the app-rules row says so, and the rules fail
+  closed: where the OS cannot tell which app made a copy, the strictest rule of the table
+  applies to every copy (one "Never save" keeps every unknown copy out of the history).
+- Without a tray the app runs with its main window and its hotkeys.
+- Folders: `app_dirs() -> AppDirs { config, data, runtime }`. macOS keeps all three in
+  `~/Library/Application Support/toolcrab`; Linux takes the XDG mapping (`xdg_dirs`, pure:
+  `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_RUNTIME_DIR` for the socket, each `/toolcrab`;
+  without a runtime dir the socket stays in the data folder). Each is made owner-only at start.
+- In-app key bindings use `toolcrab_ui::primary!("q")`: `cmd-q` on macOS, `ctrl-q` elsewhere.
+
+A new OS backend implements, in `src/<os>/` behind `cfg`, the functions whose capability it
+turns on (and only those), returns `Unsupported` from the rest, sets its `capabilities()`,
+`session_critical_names` and `app_dirs`, and adds its OS's target dependencies in
+`toolcrab_platform/Cargo.toml`. Still needing a design before a Linux backend: the
+clipboard's change count (X11 and Wayland report changes as events, so the backend must mark
+its own writes), the bundle id as the app identity (audio volumes, clipboard rules, the
+protected-app list), global screen coordinates and pointer watching (Wayland has neither),
+the global hotkey API (the GlobalShortcuts portal lets the user pick the keys), the paste
+chord (Ctrl+V, Ctrl+Shift+V in terminals, a portal or uinput), media control through MPRIS,
+the IPC transport on Windows (a named pipe; `toolcrab_ipc` is Unix sockets), and packaging (a
+`.desktop` file and icon).
 
 ## 8. Polling, threads and state
 
@@ -580,8 +624,9 @@ checked against brew's characters).
 
 ## 9. Configuration and data
 
-Everything lives under `~/Library/Application Support/toolcrab/`
-(`toolcrab_platform::app_data_dir()`):
+On macOS everything lives under `~/Library/Application Support/toolcrab/`
+(`toolcrab_platform::app_dirs()`: the config folder holds `config.toml`, the runtime folder the
+socket, the data folder the rest; on macOS they are one):
 
 | Path | What |
 | --- | --- |

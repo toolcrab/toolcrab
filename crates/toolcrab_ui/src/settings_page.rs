@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use gpui::prelude::*;
 use gpui::{AnyElement, App, Axis, Pixels, SharedString, Styled, Window, px};
 use gpui_component::setting::{
     NumberFieldOptions, RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
@@ -189,6 +190,16 @@ impl Control {
             kind,
             draw: Rc::new(draw),
         }
+    }
+
+    /// In place of a control whose function this OS lacks: says so, read-only.
+    pub fn unavailable() -> Self {
+        Self::custom("unavailable", |_, _, _| {
+            gpui::div()
+                .text_sm()
+                .child(t!("settings.unavailable"))
+                .into_any_element()
+        })
     }
 
     fn describe(&self) -> Value {

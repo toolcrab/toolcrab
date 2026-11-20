@@ -52,6 +52,11 @@ impl Feature for MediaFeature {
         ID
     }
 
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().media_keys
+    }
+
     fn name(&self) -> &'static str {
         "Media controls"
     }

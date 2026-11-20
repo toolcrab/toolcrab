@@ -10,17 +10,6 @@ pub const FORCE_AFTER: Duration = Duration::from_secs(3);
 /// "Stopped" stays on the row this long before the row goes.
 pub const STOPPED_SHOWN: Duration = Duration::from_millis(1500);
 
-/// Processes macOS needs for the session; never stopped from here.
-pub const PROTECTED: [&str; 7] = [
-    "loginwindow",
-    "WindowServer",
-    "Finder",
-    "Dock",
-    "SystemUIServer",
-    "launchd",
-    "kernel_task",
-];
-
 /// The process a stop would end, as read just before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -35,6 +24,8 @@ pub struct Me {
     pub pid: i32,
     pub uid: u32,
     pub ancestors: Vec<i32>,
+    /// The names the session needs, never stopped (`toolcrab_platform::session_critical_names`).
+    pub protected: &'static [&'static str],
 }
 
 /// Why a stop was refused or did not happen.
@@ -66,7 +57,11 @@ impl std::fmt::Display for Reason {
             }
             Reason::NotYours => f.write_str("that process belongs to another user"),
             Reason::Protected(name) => {
-                write!(f, "macOS needs {name}; it is never stopped from here")
+                write!(
+                    f,
+                    "{} needs {name}; it is never stopped from here",
+                    toolcrab_platform::OS_NAME
+                )
             }
             Reason::Ended => f.write_str("this process has ended"),
             Reason::Failed(error) => write!(f, "the process was not stopped: {error}"),
@@ -91,7 +86,7 @@ pub fn may_stop(target: &Target, me: &Me) -> Result<(), Reason> {
     if target.uid != me.uid {
         return Err(Reason::NotYours);
     }
-    if PROTECTED.contains(&target.name.as_str()) {
+    if me.protected.contains(&target.name.as_str()) {
         return Err(Reason::Protected(target.name.clone()));
     }
     Ok(())
@@ -239,6 +234,7 @@ mod tests {
             pid: 500,
             uid: 501,
             ancestors: vec![400, 300],
+            protected: &toolcrab_platform::MACOS_SESSION_CRITICAL,
         }
     }
 
@@ -304,7 +300,7 @@ mod tests {
 
     #[test]
     fn protected_names_are_refused_by_exact_name() {
-        for name in PROTECTED {
+        for name in toolcrab_platform::MACOS_SESSION_CRITICAL {
             assert_eq!(
                 may_stop(&target(77, 501, name), &me()),
                 Err(Reason::Protected(name.into()))
@@ -320,6 +316,34 @@ mod tests {
             Reason::Protected("Dock".into())
                 .to_string()
                 .contains("Dock")
+        );
+    }
+
+    #[test]
+    fn the_names_a_linux_session_needs_are_refused_where_the_backend_lists_them() {
+        let linux = Me {
+            protected: &toolcrab_platform::LINUX_SESSION_CRITICAL,
+            ..me()
+        };
+        for name in [
+            "gnome-shell",
+            "kwin_wayland",
+            "plasmashell",
+            "Xwayland",
+            "pipewire",
+        ] {
+            assert_eq!(
+                may_stop(&target(77, 501, name), &linux),
+                Err(Reason::Protected(name.into())),
+                "{name}"
+            );
+        }
+        assert_eq!(may_stop(&target(77, 501, "Finder"), &linux), Ok(()));
+        assert_eq!(may_stop(&target(77, 501, "node"), &linux), Ok(()));
+        assert_eq!(
+            may_stop(&target(77, 501, "gnome-shell"), &me()),
+            Ok(()),
+            "each OS its own names"
         );
     }
 

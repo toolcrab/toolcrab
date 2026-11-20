@@ -1,7 +1,7 @@
 //! macOS backend: the tray icon is an `NSStatusItem` whose button reports clicks to a small
 //! Objective-C target object; a right click shows the tray menu.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use objc2::rc::Retained;
@@ -18,6 +18,7 @@ use crate::{ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMenuItem, me
 
 mod about;
 mod audio;
+mod awake;
 mod backup;
 mod balance;
 mod color;
@@ -40,6 +41,7 @@ mod volume;
 
 pub(crate) use about::{machine_facts, user_full_name, user_name};
 pub(crate) use audio::MacAudioSource;
+pub(crate) use awake::keep_awake;
 pub(crate) use backup::exclude_from_backup;
 pub(crate) use color::pick_color;
 pub(crate) use hotkey::register_hotkey;
@@ -355,11 +357,6 @@ pub(crate) fn to_top_left(rect: NSRect, primary_height: f64) -> ScreenRect {
         width: rect.size.width,
         height: rect.size.height,
     }
-}
-
-pub(crate) fn app_data_dir() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
-    Ok(PathBuf::from(home).join("Library/Application Support/toolcrab"))
 }
 
 #[cfg(test)]

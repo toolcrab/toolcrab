@@ -3,6 +3,26 @@
 //! description of a popover section, reorder by drag (`sortable`), and the UI texts in the
 //! user's language (`i18n`, with the `t!` and `tn!` macros).
 
+/// A key binding with the platform's primary modifier, for `KeyBinding::new`:
+/// `primary!("q")` is `"cmd-q"` on macOS and `"ctrl-q"` elsewhere. The one place that maps it.
+#[cfg(target_os = "macos")]
+#[macro_export]
+macro_rules! primary {
+    ($keys:literal) => {
+        concat!("cmd-", $keys)
+    };
+}
+
+/// A key binding with the platform's primary modifier, for `KeyBinding::new`:
+/// `primary!("q")` is `"cmd-q"` on macOS and `"ctrl-q"` elsewhere. The one place that maps it.
+#[cfg(not(target_os = "macos"))]
+#[macro_export]
+macro_rules! primary {
+    ($keys:literal) => {
+        concat!("ctrl-", $keys)
+    };
+}
+
 pub mod attention;
 pub mod capture;
 pub mod feature;
@@ -576,6 +596,19 @@ impl AssetSource for Assets {
 #[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_primary_modifier_is_cmd_on_macos_and_ctrl_elsewhere() {
+        let expected = if cfg!(target_os = "macos") {
+            ["cmd-q", "cmd-shift-1", "cmd-alt-h"]
+        } else {
+            ["ctrl-q", "ctrl-shift-1", "ctrl-alt-h"]
+        };
+        assert_eq!(
+            [primary!("q"), primary!("shift-1"), primary!("alt-h")],
+            expected
+        );
+    }
 
     #[test]
     fn own_icons_are_served_and_other_icons_fall_through() {

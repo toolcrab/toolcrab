@@ -37,6 +37,8 @@ pub trait Source: Send + Sync {
     fn signal(&self, pid: i32, force: bool) -> Result<()>;
     /// This app's pid and user id.
     fn me(&self) -> (i32, u32);
+    /// The process names the session needs (`Me::protected`).
+    fn protected(&self) -> &'static [&'static str];
 }
 
 pub struct SystemSource;
@@ -64,6 +66,10 @@ impl Source for SystemSource {
 
     fn me(&self) -> (i32, u32) {
         (std::process::id() as i32, toolcrab_platform::current_uid())
+    }
+
+    fn protected(&self) -> &'static [&'static str] {
+        toolcrab_platform::session_critical_names()
     }
 }
 
@@ -149,18 +155,27 @@ impl Shared {
         {
             return snapshot;
         }
-        if cpu {
-            self.read();
-            thread::sleep(ONE_OFF_GAP);
+        if !cpu {
+            return self.read();
         }
-        self.read()
+        // The second reading measures against the first one itself: the sampler, waking without
+        // a lease, may clear the stored times in between.
+        let (_, first) = self.read_after(CpuTimes::default());
+        thread::sleep(ONE_OFF_GAP);
+        self.read_after(first).0
     }
 
-    /// Reads the lists, stores them and returns them.
+    /// Reads the lists after the stored times, stores them and returns them.
     fn read(&self) -> Snapshot {
+        let previous = std::mem::take(&mut lock(&self.state).cpu);
+        self.read_after(previous).0
+    }
+
+    /// Reads the lists, with each CPU share measured against `previous`; stores the lists and
+    /// the new times, and returns both.
+    fn read_after(&self, previous: CpuTimes) -> (Snapshot, CpuTimes) {
         let samples = self.source.processes();
         let now = Instant::now();
-        let previous = std::mem::take(&mut lock(&self.state).cpu);
         let elapsed = previous
             .at
             .map_or(Duration::ZERO, |at| now.duration_since(at));
@@ -210,16 +225,17 @@ impl Shared {
             })
             .collect();
         let snapshot = Snapshot { processes, ports };
+        let cpu = CpuTimes {
+            at: Some(now),
+            times,
+        };
         {
             let mut state = lock(&self.state);
-            state.cpu = CpuTimes {
-                at: Some(now),
-                times,
-            };
+            state.cpu = cpu.clone();
             state.snapshot = Some(snapshot.clone());
         }
         self.notify();
-        snapshot
+        (snapshot, cpu)
     }
 
     /// This app, with the processes that started it.
@@ -243,6 +259,7 @@ impl Shared {
                 pid,
                 uid,
                 ancestors,
+                protected: self.source.protected(),
             }
         })
         .clone()
@@ -456,6 +473,10 @@ pub(crate) mod tests {
         fn me(&self) -> (i32, u32) {
             (ME, UID)
         }
+
+        fn protected(&self) -> &'static [&'static str] {
+            &toolcrab_platform::MACOS_SESSION_CRITICAL
+        }
     }
 
     /// Reads once and keeps that snapshot as the sampler's for an hour, with no sampler thread:
@@ -464,6 +485,64 @@ pub(crate) mod tests {
         let snapshot = shared.read();
         shared.lease.hold_for(Duration::from_secs(3600));
         snapshot
+    }
+
+    /// `FakeSource`, clearing the shared CPU times at its second reading, as the sampler does
+    /// when it wakes without a lease.
+    struct Clearing {
+        inner: Arc<FakeSource>,
+        shared: Mutex<std::sync::Weak<Shared>>,
+        reads: AtomicUsize,
+    }
+
+    impl Source for Arc<Clearing> {
+        fn processes(&self) -> Vec<ProcessSample> {
+            if self.reads.fetch_add(1, Ordering::SeqCst) == 1
+                && let Some(shared) = lock(&self.shared).upgrade()
+            {
+                lock(&shared.state).cpu = CpuTimes::default();
+            }
+            self.inner.processes()
+        }
+        fn process(&self, pid: i32) -> Option<ProcessSample> {
+            self.inner.process(pid)
+        }
+        fn sockets(&self, pid: i32) -> Vec<ListeningPort> {
+            self.inner.sockets(pid)
+        }
+        fn working_dir(&self, pid: i32) -> Option<String> {
+            self.inner.working_dir(pid)
+        }
+        fn signal(&self, pid: i32, force: bool) -> Result<()> {
+            self.inner.signal(pid, force)
+        }
+        fn me(&self) -> (i32, u32) {
+            self.inner.me()
+        }
+        fn protected(&self) -> &'static [&'static str] {
+            self.inner.protected()
+        }
+    }
+
+    #[test]
+    fn a_one_off_cpu_reading_keeps_its_share_when_the_sampler_clears_the_times_in_between() {
+        let source = Arc::new(Clearing {
+            inner: Arc::new(FakeSource::new()),
+            shared: Mutex::new(std::sync::Weak::new()),
+            reads: AtomicUsize::new(0),
+        });
+        let shared = Arc::new(Shared::new(Box::new(source.clone())));
+        *lock(&source.shared) = Arc::downgrade(&shared);
+        let snapshot = shared.current(true);
+        assert_eq!(source.reads.load(Ordering::SeqCst), 2, "two readings");
+        assert!(
+            snapshot
+                .processes
+                .iter()
+                .all(|process| process.cpu_percent.is_some()),
+            "{:?}",
+            snapshot.processes
+        );
     }
 
     pub(crate) fn shared() -> (Arc<Shared>, Arc<FakeSource>) {

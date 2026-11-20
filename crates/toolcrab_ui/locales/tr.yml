@@ -185,6 +185,7 @@ settings:
       reveal_passwords:
         label: "Ajanlar parolaları okuyabilir"
         description: "MCP ajanları pano geçmişindeki olası parolaları tam olarak okuyabilir. “Tut” ile tutulan bir kopya normal bir kayıttır ve ajanlar onu her zaman okuyabilir."
+  unavailable: "Bu sistemde kullanılamaz."
   pages:
     general: "Genel"
     modules: "Modüller"
