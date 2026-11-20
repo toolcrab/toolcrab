@@ -147,7 +147,11 @@ impl Feature for MonitorFeature {
 
     /// Its own tests run it on any OS, with fakes.
     fn available(&self) -> bool {
-        cfg!(test) || toolcrab_platform::capabilities().system_sample
+        cfg!(test) || toolcrab_platform::capabilities().system_sample.usable()
+    }
+
+    fn limit(&self) -> Option<&'static str> {
+        toolcrab_platform::capabilities().system_sample.limit()
     }
 
     fn name(&self) -> &'static str {

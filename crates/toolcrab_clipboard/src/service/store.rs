@@ -234,6 +234,37 @@ mod tests {
         assert_eq!(names_in(&store.dir().join("images")), ["img.png"]);
     }
 
+    #[test]
+    fn every_kind_of_source_app_is_stored_as_its_text_and_reads_back() {
+        use toolcrab_platform::{AppId, AppIdKind::*};
+        let (_dir, store) = store("store-app-kinds");
+        let apps = [
+            (AppId::bundle("com.apple.Notes"), "com.apple.Notes"),
+            (AppId::bundle("desktop:x"), "bundle:desktop:x"),
+            (AppId::bundle(""), ""),
+            (AppId::new(Desktop, "org.a"), "desktop:org.a"),
+            (AppId::new(Aumid, "A!b"), "aumid:A!b"),
+            (AppId::new(Exe, "/usr/bin/foot"), "exe:/usr/bin/foot"),
+        ];
+        let entries: Vec<Entry> = apps
+            .iter()
+            .enumerate()
+            .map(|(index, (app, _))| {
+                let mut entry = text(&index.to_string(), "x");
+                entry.source_app = Some(app.clone());
+                entry
+            })
+            .collect();
+        store.save(&entries).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.history_path()).unwrap()).unwrap();
+        assert_eq!(json["version"], 1);
+        for (index, (_, text)) in apps.iter().enumerate() {
+            assert_eq!(json["entries"][index]["source_app"], *text);
+        }
+        assert_eq!(store.load().unwrap(), entries);
+    }
+
     fn rich(id: &str, rtf: bool, html: bool) -> Entry {
         let mut entry = text(id, "formatted");
         entry.rich = Some(crate::service::RichFiles {

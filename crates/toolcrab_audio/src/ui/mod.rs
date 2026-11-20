@@ -266,7 +266,7 @@ impl AudioModel {
 
     fn load_icons(&mut self, cx: &mut Context<Self>) {
         for app in self.apps.iter().filter(|app| is_listed(app)) {
-            let Some(bundle_id) = app.bundle_id.clone() else {
+            let Some(bundle_id) = app.key() else {
                 continue;
             };
             if self.icons.contains_key(&bundle_id) {
@@ -505,7 +505,7 @@ impl MixerSection {
         app.controllable.then_some(app)
     }
 
-    /// Runs `change` with the app's bundle id, reports a refusal, and reads the new state at
+    /// Runs `change` with the app's id text (nothing without one), reports a refusal, and reads the new state at
     /// once so the next frame does not draw the old value.
     fn change(
         &mut self,
@@ -513,11 +513,11 @@ impl MixerSection {
         change: impl FnOnce(&AudioHandle, &str) -> Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(bundle_id) = &app.bundle_id else {
+        let Some(app_id) = app.key() else {
             return;
         };
         let handle = self.model.read(cx).handle.clone();
-        if let Err(error) = change(&handle, bundle_id) {
+        if let Err(error) = change(&handle, &app_id) {
             eprintln!("toolcrab: {error}");
         }
         self.model.update(cx, |model, cx| model.refresh(cx));
@@ -1343,9 +1343,8 @@ impl MixerSection {
         let controllable = app.controllable;
         let reason = logic::reason_label(app).map(SharedString::from);
         let icon = app
-            .bundle_id
-            .as_ref()
-            .and_then(|id| self.model.read(cx).icons.get(id).cloned().flatten());
+            .key()
+            .and_then(|id| self.model.read(cx).icons.get(&id).cloned().flatten());
         let slider = self.sliders.get(&key).map(|slider| slider.state.clone());
         let entity = cx.entity();
 
@@ -1481,7 +1480,7 @@ impl MixerSection {
         } else {
             Lucide::Volume2
         };
-        let device = (controllable && app.bundle_id.is_some()).then(|| {
+        let device = (controllable && app.app_id.is_some()).then(|| {
             let (devices, _) = self.model.read(cx).handle.outputs();
             let icon = app.output.as_ref().map_or(Lucide::Speaker, |chosen| {
                 devices
@@ -1493,7 +1492,7 @@ impl MixerSection {
             });
             let dim = app.output.as_ref().is_some_and(|chosen| !chosen.connected);
             let handle = self.model.read(cx).handle.clone();
-            let bundle = app.bundle_id.clone().unwrap_or_default();
+            let bundle = app.key().unwrap_or_default();
             let chosen = app.output.clone();
             icon_button(
                 SharedString::from(format!("device-{key}")),

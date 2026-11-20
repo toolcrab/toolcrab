@@ -64,8 +64,8 @@ struct SocketBackend;
 
 impl Backend for SocketBackend {
     fn run(&self, command: Command) -> Result<Value, String> {
-        let socket = crate::ipc::socket_path().map_err(|error| unreachable_app(&error))?;
-        let response = match toolcrab_ipc::send(&socket, &agent_request(command)) {
+        let endpoint = crate::ipc::endpoint().map_err(|error| unreachable_app(&error))?;
+        let response = match toolcrab_ipc::send(&endpoint, &agent_request(command)) {
             Ok(response) => response,
             Err(error) if error.is::<toolcrab_ipc::NotRunning>() => return Err(NOT_RUNNING.into()),
             Err(error) => return Err(unreachable_app(&error)),

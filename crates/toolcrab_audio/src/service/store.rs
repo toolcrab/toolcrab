@@ -1,5 +1,5 @@
-//! Remembered app volumes and balances: `<dir>/volumes.json`, keyed by bundle id. Apps at
-//! 100 %, not muted and at the centre are not stored.
+//! Remembered app volumes and balances: `<dir>/volumes.json`, keyed by the text form of each
+//! app's `AppId` (the bundle id on macOS). Apps at 100 %, not muted and at the centre are not stored.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

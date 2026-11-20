@@ -1,7 +1,7 @@
 //! Where the popover goes and how tall it is, and what a request does to an open one: pure
 //! decisions, tested without a window.
 
-use toolcrab_platform::ScreenRect;
+use toolcrab_platform::{Display, LocalRect, ScreenRect};
 use toolcrab_ui::tokens;
 
 use super::{FOOTER_HEIGHT, WIDTH};
@@ -60,23 +60,6 @@ pub(super) fn body_height(sections: &[f32]) -> f32 {
     strip + tallest.unwrap_or(tokens::EMPTY_STATE_HEIGHT)
 }
 
-/// The display under the tray icon: the one holding the icon's centre (a display's left and top
-/// edges count as on it, the right and bottom ones as on the next), else the first (primary).
-pub(super) fn display_for(
-    anchor: ScreenRect,
-    displays: &[toolcrab_platform::Display],
-) -> Option<&toolcrab_platform::Display> {
-    let (x, y) = (
-        anchor.x + anchor.width / 2.0,
-        anchor.y + anchor.height / 2.0,
-    );
-    let on = |r: ScreenRect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
-    displays
-        .iter()
-        .find(|display| on(display.frame))
-        .or(displays.first())
-}
-
 /// Top-left corner of the popover: centred under the icon, moved left or right as needed to
 /// stay on a screen starting at `screen_left` and `screen_width` wide (pinned to its left edge
 /// if the screen is narrower).
@@ -89,12 +72,37 @@ pub(super) fn origin(anchor: ScreenRect, screen_left: f32, screen_width: f32) ->
     (x, y)
 }
 
+/// The popover's top-left corner, in global coordinates, for an icon at `anchor`: placed in
+/// the coordinates of `display` (the one under the icon) and handed back to the backend's.
+/// Without a display: only kept right of 0.
+pub(super) fn place(anchor: ScreenRect, display: Option<&Display>) -> (f32, f32) {
+    let Some(display) = display else {
+        return origin(anchor, 0.0, f32::MAX);
+    };
+    let local = display.to_local(anchor);
+    let local_anchor = ScreenRect {
+        x: local.x,
+        y: local.y,
+        width: local.width,
+        height: local.height,
+    };
+    let (x, y) = origin(local_anchor, 0.0, display.frame.width as f32);
+    let global = display.to_global(LocalRect {
+        x: f64::from(x),
+        y: f64::from(y),
+        width: 0.0,
+        height: 0.0,
+    });
+    (global.x as f32, global.y as f32)
+}
+
 /// Whether a mouse press at `(x, y)` (top-left screen points) closes the popover: anywhere off
-/// both its frame `popover` and the tray icon's frame `icon`, edges counting as on them. A press
-/// on the icon is left to the icon, whose click toggles the popover once.
-pub(super) fn press_closes(x: f64, y: f64, popover: ScreenRect, icon: ScreenRect) -> bool {
+/// both its frame `popover` and the tray icon's frame `icon` (`None`: no icon was clicked, as a
+/// fallback anchor is no icon), edges counting as on them. A press on the icon is left to the
+/// icon, whose click toggles the popover once.
+pub(super) fn press_closes(x: f64, y: f64, popover: ScreenRect, icon: Option<ScreenRect>) -> bool {
     let on = |r: ScreenRect| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height;
-    !on(popover) && !on(icon)
+    !on(popover) && !icon.is_some_and(on)
 }
 
 /// Window height for a body `body` points tall when the visible screen (without menu bar and

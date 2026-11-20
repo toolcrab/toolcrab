@@ -272,7 +272,10 @@ impl Runner for SystemRunner {
                     match terminated_at {
                         None => {
                             // The child we spawned, by its own pid only.
-                            let _ = toolcrab_platform::signal_process(child.id() as i32, false);
+                            let _ = toolcrab_platform::stop_process(
+                                toolcrab_platform::Pid(child.id()),
+                                toolcrab_platform::StopMode::AskToClose,
+                            );
                             terminated_at = Some(Instant::now());
                         }
                         Some(at) if at.elapsed() >= CANCEL_GRACE => {

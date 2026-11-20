@@ -8,6 +8,7 @@ use crate::service::{
 };
 
 use super::apps_logic::{Banner, offers_never_save, shows_never_save_button};
+use toolcrab_platform::AppId;
 use toolcrab_ui::{t, tn};
 
 /// Stands for a likely password's text, whatever its length.
@@ -158,7 +159,7 @@ pub fn entry_actions(
 /// <App>": a text from a named app that is not Toolcrab, not protected and has no rule yet.
 pub fn shows_passwords_rule_button(
     kind: &EntryKind,
-    source_app: Option<&str>,
+    source_app: Option<&AppId>,
     rules: &AppRules,
 ) -> bool {
     kind.is_text()
@@ -256,7 +257,7 @@ mod tests {
             kind,
             created_at: NOW,
             pinned: false,
-            source_app: app.map(str::to_string),
+            source_app: app.map(AppId::from),
             rich: None,
             secret: mark,
         }
@@ -446,7 +447,7 @@ mod tests {
     #[test]
     fn the_passwords_rule_button_over_the_whole_grid() {
         let ruled = |rule| -> AppRules {
-            [(NOTES.to_string(), rule), (SAFARI.to_string(), rule)]
+            [(AppId::from(NOTES), rule), (AppId::from(SAFARI), rule)]
                 .into_iter()
                 .collect()
         };
@@ -459,18 +460,18 @@ mod tests {
                 for app in [None, Some(""), Some(NOTES), Some(SAFARI), Some(OWN)] {
                     let want = kind.is_text() && app == Some(NOTES) && !has_rule;
                     assert_eq!(
-                        shows_passwords_rule_button(&kind, app, &rules),
+                        shows_passwords_rule_button(&kind, app.map(AppId::from).as_ref(), &rules),
                         want,
                         "{kind:?} {app:?} rule {has_rule}"
                     );
                 }
             }
         }
-        let other: AppRules = [("com.other".to_string(), AppRule::Never)]
+        let other: AppRules = [(AppId::from("com.other"), AppRule::Never)]
             .into_iter()
             .collect();
         assert!(
-            shows_passwords_rule_button(&text("x"), Some(NOTES), &other),
+            shows_passwords_rule_button(&text("x"), Some(&AppId::from(NOTES)), &other),
             "another app's rule does not count"
         );
     }
@@ -478,7 +479,7 @@ mod tests {
     #[test]
     fn entry_actions_over_kind_source_protection_own_app_rule_and_mark() {
         use SecretMark::{Kept, Likely};
-        let ruled: AppRules = [(NOTES.to_string(), AppRule::Passwords)]
+        let ruled: AppRules = [(AppId::from(NOTES), AppRule::Passwords)]
             .into_iter()
             .collect();
         for (rules, mode) in [AppRules::new(), ruled]

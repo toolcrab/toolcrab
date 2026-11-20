@@ -39,9 +39,7 @@ mod sections;
 mod tests;
 
 pub(crate) use layout::cycle;
-use layout::{
-    Request, body_height, display_for, origin, pick_section, popover_height, press_closes, request,
-};
+use layout::{Request, body_height, pick_section, place, popover_height, press_closes, request};
 use sections::first_section_height;
 pub(crate) use sections::{build_sections, running_section_ids, section_changes};
 pub use sections::{section_ids, sections};
@@ -108,11 +106,12 @@ fn settings_page_for(section: Option<&str>) -> SettingsPage {
         .unwrap_or(SettingsPage::GENERAL)
 }
 
-/// Opens the popover under `anchor` on the `wanted` section (else the last one shown), closes
-/// it, or switches it to `wanted` (see `request`). `popover` may hold an already closed one.
+/// Opens the popover under the tray icon's frame `icon` (else where `tray::anchor_or_fallback`
+/// puts it) on the `wanted` section (else the last one shown), closes it, or switches it to
+/// `wanted` (see `request`). `popover` may hold an already closed one.
 pub fn toggle(
     popover: &mut Option<OpenPopover>,
-    anchor: ScreenRect,
+    icon: Option<ScreenRect>,
     wanted: Option<&str>,
     cx: &mut App,
 ) {
@@ -148,7 +147,7 @@ pub fn toggle(
     }
     // The popover and the island never show together.
     crate::island::collapse(cx);
-    match open(anchor, wanted, cx) {
+    match open(icon, wanted, cx) {
         Ok(open) => *popover = Some(open),
         Err(error) => eprintln!("toolcrab: cannot open popover: {error:#}"),
     }
@@ -160,9 +159,9 @@ struct PopoverUi(Option<OpenPopover>);
 impl Global for PopoverUi {}
 
 /// `toggle` on the app's one popover.
-pub fn toggle_app(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) {
+pub fn toggle_app(icon: Option<ScreenRect>, wanted: Option<&str>, cx: &mut App) {
     let mut popover = take_popover(cx);
-    toggle(&mut popover, anchor, wanted, cx);
+    toggle(&mut popover, icon, wanted, cx);
     cx.set_global(PopoverUi(popover));
 }
 
@@ -215,15 +214,17 @@ fn remember_section(id: &str, cx: &mut App) {
     settings::update(cx, |settings| settings.set_key("popover", "section", id));
 }
 
-fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Result<OpenPopover> {
+fn open(
+    icon: Option<ScreenRect>,
+    wanted: Option<&str>,
+    cx: &mut App,
+) -> anyhow::Result<OpenPopover> {
+    let anchor = crate::tray::anchor_or_fallback(icon);
     let displays = toolcrab_platform::displays();
-    let display = display_for(anchor, &displays);
-    let (left, width) = display.map_or((0.0, f32::MAX), |display| {
-        (display.frame.x as f32, display.frame.width as f32)
-    });
-    // GPUI places the window relative to the primary display, whose top-left is the global
-    // origin, so global coordinates reach every display.
-    let (x, y) = origin(anchor, left, width);
+    let display = toolcrab_platform::display_under(anchor, &displays);
+    // GPUI places the window in the backend's global coordinates (on macOS relative to the
+    // primary display), so the placement made on the display is handed back in those.
+    let (x, y) = place(anchor, display);
     let ids = running_section_ids(cx);
     let saved = saved_section(cx);
     let active = pick_section(&ids, wanted.or(saved.as_deref()));
@@ -259,7 +260,7 @@ fn open(anchor: ScreenRect, wanted: Option<&str>, cx: &mut App) -> anyhow::Resul
     };
     let mut created = None;
     let window = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| Popover::new(&ids, &quick_ids, active, (frame, anchor), window, cx));
+        let view = cx.new(|cx| Popover::new(&ids, &quick_ids, active, (frame, icon), window, cx));
         created = Some(view.clone());
         cx.new(|cx| Root::new(view, window, cx))
     })?;
@@ -291,12 +292,13 @@ pub struct Popover {
 }
 
 impl Popover {
-    /// `frames` is the popover's own frame and the tray icon's, for `press_closes`.
+    /// `frames` is the popover's own frame and the tray icon's (if one was given), for
+    /// `press_closes`.
     fn new(
         ids: &[&str],
         quick_ids: &[&str],
         active: usize,
-        frames: (ScreenRect, ScreenRect),
+        frames: (ScreenRect, Option<ScreenRect>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use toolcrab_platform::{
-    BackupExclusionError, Pasteboard, PasteboardContent, PasteboardRead, RichText,
+    AppId, BackupExclusionError, Pasteboard, PasteboardContent, PasteboardRead, RichText,
 };
 
 /// A pasteboard the test controls. Clones share the same state: (change count, content), and
@@ -25,8 +25,8 @@ struct Log {
     /// Every write: its content and whether it was marked concealed.
     writes: Vec<(PasteboardContent, bool)>,
     /// What `frontmost_app` answers, and the steps it takes next (see `polls`).
-    front: Option<String>,
-    steps: VecDeque<(Option<String>, Option<PasteboardRead>)>,
+    front: Option<AppId>,
+    steps: VecDeque<(Option<AppId>, Option<PasteboardRead>)>,
 }
 
 impl FakePasteboard {
@@ -85,7 +85,7 @@ impl FakePasteboard {
         log.steps.extend(
             steps
                 .iter()
-                .map(|(app, copy)| (app.map(str::to_string), copy.clone())),
+                .map(|(app, copy)| (app.map(AppId::from), copy.clone())),
         );
     }
 
@@ -113,7 +113,7 @@ impl Pasteboard for FakePasteboard {
         Ok(state.1.clone())
     }
 
-    fn frontmost_app(&self) -> Option<String> {
+    fn frontmost_app(&self) -> Option<AppId> {
         // Copy before the step leaves the queue, so `wait_polls` never sees it gone uncopied.
         let step = self.1.lock().unwrap().steps.front().cloned();
         let Some((app, copy)) = step else {

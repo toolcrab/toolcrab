@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::{Command, CommandSpec, Effect, Gate, LogArgs, When};
-use toolcrab_platform::{Pasteboard, PasteboardContent, RichText};
+#[cfg(test)]
+use toolcrab_platform::AppIdKind;
+use toolcrab_platform::{AppId, Pasteboard, PasteboardContent, RichText};
 
 use crate::service::{AppRule, AppRules, ClipboardService, Entry, EntryKind, matches_shown};
 
@@ -267,22 +269,23 @@ pub fn handle(
         APP_RULE => {
             let (app, rule) = app_rule(&command.args)?;
             service.set_app_rule(&app, rule);
-            Ok(json!({ "app": app, "rule": rule.map_or(SAVE, AppRule::as_config) }))
+            Ok(json!({ "app": app.to_string(), "rule": rule.map_or(SAVE, AppRule::as_config) }))
         }
         other => bail!("unknown command `{other}`"),
     }
 }
 
-/// `apps`: one `{ app, rule }` per rule, by bundle id.
+/// `apps`: one `{ app, rule }` per rule, the app as `AppId` text (a bundle id on macOS).
 fn apps(rules: &AppRules) -> Value {
     rules
         .iter()
-        .map(|(app, rule)| json!({ "app": app, "rule": rule.as_config() }))
+        .map(|(app, rule)| json!({ "app": app.to_string(), "rule": rule.as_config() }))
         .collect()
 }
 
-/// The app (trimmed, not empty) and rule (`None` for `save`) of validated `app_rule` args.
-fn app_rule(args: &Value) -> Result<(String, Option<AppRule>)> {
+/// The app (trimmed, not empty, read as `AppId` text) and rule (`None` for `save`) of
+/// validated `app_rule` args.
+fn app_rule(args: &Value) -> Result<(AppId, Option<AppRule>)> {
     let app = args["app"].as_str().unwrap_or_default().trim();
     if app.is_empty() {
         bail!("`app` must be a bundle id, e.g. com.apple.Notes");
@@ -291,7 +294,7 @@ fn app_rule(args: &Value) -> Result<(String, Option<AppRule>)> {
         SAVE => None,
         word => Some(AppRule::parse(word).with_context(|| format!("unknown rule `{word}`"))?),
     };
-    Ok((app.to_string(), rule))
+    Ok((AppId::parse(app), rule))
 }
 
 /// `list` and `get` over a snapshot (pure). `image_path` maps an image file name to its path,
@@ -361,7 +364,7 @@ fn list(entries: &[Entry], kind: Option<&str>, query: &str, limit: Option<i64>) 
                 "type": type_name(&entry.kind),
                 "created_at": entry.created_at,
                 "pinned": entry.pinned,
-                "source_app": entry.app(),
+                "source_app": entry.app().map(AppId::to_string),
                 "preview": if entry.is_likely_secret() { MASK.to_string() } else { preview(&entry.kind) },
             });
             with_secret(&mut item, entry);
@@ -897,11 +900,20 @@ mod tests {
         assert_eq!(apps(&AppRules::new()), json!([]));
         let rules: AppRules = [("com.b", AppRule::Never), ("com.a", AppRule::Never)]
             .into_iter()
-            .map(|(app, rule)| (app.to_string(), rule))
+            .map(|(app, rule)| (AppId::from(app), rule))
+            .chain([
+                (AppId::new(AppIdKind::Desktop, "org.a"), AppRule::Passwords),
+                (AppId::new(AppIdKind::Exe, "/bin/x"), AppRule::Never),
+            ])
             .collect();
         assert_eq!(
             apps(&rules),
-            json!([{ "app": "com.a", "rule": "never" }, { "app": "com.b", "rule": "never" }])
+            json!([
+                { "app": "com.a", "rule": "never" },
+                { "app": "com.b", "rule": "never" },
+                { "app": "desktop:org.a", "rule": "passwords" },
+                { "app": "exe:/bin/x", "rule": "never" },
+            ])
         );
         assert!(toolcrab_core::validate_args(&spec(APPS), &json!({})).is_ok());
     }
@@ -910,18 +922,25 @@ mod tests {
     fn app_rule_reads_never_and_save_and_trims_the_app() {
         assert_eq!(
             app_rule(&json!({ "app": " com.a ", "rule": "never" })).unwrap(),
-            ("com.a".to_string(), Some(AppRule::Never))
+            (AppId::bundle("com.a"), Some(AppRule::Never))
         );
         assert_eq!(
             app_rule(&json!({ "app": "com.a", "rule": "save" })).unwrap(),
-            ("com.a".to_string(), None)
+            (AppId::bundle("com.a"), None)
         );
         assert_eq!(
             app_rule(&json!({ "app": "Отдел.приложение-1_x", "rule": "never" }))
                 .unwrap()
                 .0,
-            "Отдел.приложение-1_x",
+            AppId::bundle("Отдел.приложение-1_x"),
             "odd characters are kept"
+        );
+        assert_eq!(
+            app_rule(&json!({ "app": " desktop:org.a ", "rule": "never" }))
+                .unwrap()
+                .0,
+            AppId::new(AppIdKind::Desktop, "org.a"),
+            "a prefixed text names its kind"
         );
         for blank in ["", "   "] {
             let error = app_rule(&json!({ "app": blank, "rule": "never" })).unwrap_err();
@@ -1127,9 +1146,9 @@ mod tests {
     fn app_rule_takes_passwords() {
         assert_eq!(
             app_rule(&json!({ "app": "com.vault", "rule": "passwords" })).unwrap(),
-            ("com.vault".to_string(), Some(AppRule::Passwords))
+            (AppId::bundle("com.vault"), Some(AppRule::Passwords))
         );
-        let rules: AppRules = [("com.vault".to_string(), AppRule::Passwords)]
+        let rules: AppRules = [(AppId::bundle("com.vault"), AppRule::Passwords)]
             .into_iter()
             .collect();
         assert_eq!(

@@ -5,23 +5,37 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
+mod app_id;
 mod audio;
 mod capabilities;
 mod dirs;
+mod geometry;
 mod hotkey;
+pub mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+pub mod os_words;
+pub mod owner_only;
 pub mod pasteboard_kind;
+mod process;
 
+pub use app_id::{AppId, AppIdKind};
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSnapshot, AudioSource, AudioWatch, ChannelGains,
     Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice, TapError, TapLevels, TapMeter,
     Transport, VolumeTap, audible_within, is_listed_output,
 };
 
-pub use capabilities::{Capabilities, Permission, Unsupported, capabilities, is_unsupported};
-pub use dirs::{AppDirs, app_dirs, macos_dirs, xdg_dirs};
-pub use hotkey::{Hotkey, Key, ModifierKey, Modifiers};
+pub use capabilities::{
+    Capabilities, Permission, Support, Unsupported, capabilities, is_unsupported,
+};
+pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
+pub use geometry::{
+    Display, DisplayId, FALLBACK_ANCHOR_HEIGHT, LocalRect, display_under, fallback_anchor,
+};
+pub use hotkey::{Hotkey, HotkeyTaken, Key, ModifierKey, Modifiers};
+pub use os_words::{OsWords, os_words};
+pub use process::{Pid, StopMode};
 
 /// Mouse button that clicked the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,8 +44,9 @@ pub enum TrayButton {
     Right,
 }
 
-/// Rectangle on screen in points. Origin is the top-left corner of the primary screen,
-/// y grows down.
+/// A rectangle in the OS's global coordinates: logical points, origin at the top-left corner of
+/// the primary screen, y down. Only the backend and `Display::to_global` / `to_local` mean
+/// them; a window is placed in a display's own coordinates (`LocalRect`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScreenRect {
     pub x: f64,
@@ -84,8 +99,9 @@ pub fn same_menu_layout(old: &[TrayMenuItem], new: &[TrayMenuItem]) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrayClick {
     pub button: TrayButton,
-    /// Frame of the tray icon, for placing a popover under it.
-    pub anchor: ScreenRect,
+    /// Frame of the tray icon, for placing a popover under it; `None` where the system gives
+    /// no position for the click (`fallback_anchor`).
+    pub anchor: Option<ScreenRect>,
 }
 
 /// The app's icon in the menu bar (system tray). Dropping it removes the icon.
@@ -248,9 +264,9 @@ pub enum PasteboardRead {
     Transient,
     Content {
         content: PasteboardContent,
-        /// Bundle id of the app that named itself as the copy's source
-        /// (`org.nspasteboard.source`); `None` when no app did (see `Pasteboard::frontmost_app`).
-        source_app: Option<String>,
+        /// The app that named itself as the copy's source (`org.nspasteboard.source` on
+        /// macOS); `None` when no app did (see `Pasteboard::frontmost_app`).
+        source_app: Option<AppId>,
         /// Formatting next to text (always empty for images and files).
         rich: RichText,
     },
@@ -266,9 +282,9 @@ pub trait Pasteboard: Send {
     /// an image wins over text (a Finder copy also carries the file names as text).
     fn read(&self) -> Result<PasteboardRead>;
 
-    /// Bundle id of the active app now: the likely author of a copy that names no source.
-    /// `None` when unknown (the default, for pasteboards without apps).
-    fn frontmost_app(&self) -> Option<String> {
+    /// The active app now: the likely author of a copy that names no source. `None` when
+    /// unknown (the default, for pasteboards without apps).
+    fn frontmost_app(&self) -> Option<AppId> {
         None
     }
 
@@ -309,7 +325,7 @@ pub fn register_hotkey(
 
 /// The icon of the running app `pid` as PNG bytes, about `pixels` wide; `None` when the app
 /// is gone or has no icon. Cache it: it takes a few milliseconds.
-pub fn app_icon_png(pid: i32, pixels: u32) -> Option<Vec<u8>> {
+pub fn app_icon_png(pid: Pid, pixels: u32) -> Option<Vec<u8>> {
     #[cfg(target_os = "macos")]
     return macos::app_icon_png(pid, pixels);
 
@@ -320,7 +336,7 @@ pub fn app_icon_png(pid: i32, pixels: u32) -> Option<Vec<u8>> {
     }
 }
 
-/// An installed app found by its bundle id.
+/// An installed app found by its `AppId`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledApp {
     pub name: String,
@@ -328,20 +344,21 @@ pub struct InstalledApp {
     pub icon_png: Option<Vec<u8>>,
 }
 
-/// The installed app with `bundle_id` (its name, and its icon about `pixels` wide); `None` when
-/// no such app is installed. Takes a few milliseconds: call it off the main thread and cache it.
-pub fn installed_app(bundle_id: &str, pixels: u32) -> Option<InstalledApp> {
+/// The installed app `app` (its name, and its icon about `pixels` wide); `None` when no such
+/// app is installed or the OS does not name apps that way. Takes a few milliseconds: call it
+/// off the main thread and cache it.
+pub fn installed_app(app: &AppId, pixels: u32) -> Option<InstalledApp> {
     #[cfg(target_os = "macos")]
-    return macos::installed_app(bundle_id, pixels);
+    return macos::installed_app(app.as_bundle()?, pixels);
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (bundle_id, pixels);
+        let _ = (app, pixels);
         None
     }
 }
 
-/// The running apps with a Dock icon and a bundle id, in no particular order.
+/// The running apps with a Dock icon and an `AppId`, in no particular order.
 pub fn running_apps() -> Vec<AppInfo> {
     #[cfg(target_os = "macos")]
     return macos::running_apps();
@@ -435,14 +452,6 @@ pub struct TopOfScreen {
     pub menu_bar_height: f64,
     /// `None` on a screen without a notch.
     pub notch: Option<NotchSize>,
-}
-
-/// One display, top-left coordinates.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Display {
-    pub frame: ScreenRect,
-    /// The frame without the menu bar and the Dock.
-    pub visible: ScreenRect,
 }
 
 /// Every display, the primary one (with the menu bar) first. Main thread only; empty off macOS.
@@ -921,7 +930,7 @@ pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
 
 /// The regular app (with a Dock icon) a process belongs to; helper processes map to their app.
 /// Safe to call from any thread.
-pub fn owning_app(pid: i32) -> Option<AppInfo> {
+pub fn owning_app(pid: Pid) -> Option<AppInfo> {
     #[cfg(target_os = "macos")]
     return macos::owning_app(pid);
 
@@ -935,8 +944,8 @@ pub fn owning_app(pid: i32) -> Option<AppInfo> {
 /// One process as the kernel reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSample {
-    pub pid: i32,
-    pub ppid: i32,
+    pub pid: Pid,
+    pub ppid: Pid,
     pub uid: u32,
     pub name: String,
     /// The executable; `None` for another user's process.
@@ -955,7 +964,7 @@ pub struct ListeningPort {
     pub port: u16,
     /// `*` for every address, else the IPv4 or IPv6 address.
     pub address: String,
-    pub pid: i32,
+    pub pid: Pid,
 }
 
 /// The real user id of this process.
@@ -981,7 +990,7 @@ pub fn user_processes() -> Vec<ProcessSample> {
 }
 
 /// One process of any user, or `None` when no process has this pid.
-pub fn process_info(pid: i32) -> Option<ProcessSample> {
+pub fn process_info(pid: Pid) -> Option<ProcessSample> {
     #[cfg(target_os = "macos")]
     return macos::process(pid);
 
@@ -994,7 +1003,7 @@ pub fn process_info(pid: i32) -> Option<ProcessSample> {
 
 /// The TCP sockets `pid` listens on (one entry per IPv4 / IPv6 socket). Only the current
 /// user's processes can be read.
-pub fn listening_ports(pid: i32) -> Vec<ListeningPort> {
+pub fn listening_ports(pid: Pid) -> Vec<ListeningPort> {
     #[cfg(target_os = "macos")]
     return macos::listening_ports(pid);
 
@@ -1006,7 +1015,7 @@ pub fn listening_ports(pid: i32) -> Vec<ListeningPort> {
 }
 
 /// The current working directory of `pid`.
-pub fn working_dir(pid: i32) -> Option<String> {
+pub fn working_dir(pid: Pid) -> Option<String> {
     #[cfg(target_os = "macos")]
     return macos::working_dir(pid);
 
@@ -1017,15 +1026,15 @@ pub fn working_dir(pid: i32) -> Option<String> {
     }
 }
 
-/// Sends SIGTERM to `pid`, or SIGKILL when `force`. Refuses pid 0 and 1; every other check
-/// (owner, protected names, pid reuse) is the caller's.
-pub fn signal_process(pid: i32, force: bool) -> Result<()> {
+/// Ends `pid` the way `mode` says (on macOS SIGTERM or SIGKILL). Refuses pid 0 and 1; every
+/// other check (owner, protected names, pid reuse) is the caller's.
+pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
     #[cfg(target_os = "macos")]
-    return macos::signal_process(pid, force);
+    return macos::stop_process(pid, mode);
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (pid, force);
+        let _ = (pid, mode);
         Err(Unsupported("stopping processes").into())
     }
 }

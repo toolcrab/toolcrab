@@ -134,11 +134,11 @@ mod probe {
         let filter = std::env::args().nth(1).unwrap_or_default().to_lowercase();
         let system = kAudioObjectSystemObject as AudioObjectID;
         if filter == "--icon" {
-            let pid: i32 = std::env::args()
+            let pid: u32 = std::env::args()
                 .nth(2)
                 .and_then(|pid| pid.parse().ok())
                 .unwrap_or(0);
-            match toolcrab_platform::app_icon_png(pid, 48) {
+            match toolcrab_platform::app_icon_png(toolcrab_platform::Pid(pid), 48) {
                 Some(png) => println!(
                     "icon of {pid}: {} PNG bytes, starts with {:?}",
                     png.len(),
@@ -162,9 +162,9 @@ mod probe {
             return;
         }
         if filter == "--meter" {
-            let pids: Vec<i32> = std::env::args()
+            let pids: Vec<toolcrab_platform::Pid> = std::env::args()
                 .skip(2)
-                .filter_map(|pid| pid.parse().ok())
+                .filter_map(|pid| pid.parse().ok().map(toolcrab_platform::Pid))
                 .collect();
             let source = toolcrab_platform::system_audio_source().expect("audio source");
             let started = std::time::Instant::now();

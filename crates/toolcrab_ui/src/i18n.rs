@@ -7,6 +7,10 @@
 //! [`percent`], [`clock`], [`minutes`], [`ago`], [`count`] and [`pixels`], so each kind is
 //! formatted in one place.
 //!
+//! A text that names a thing of the OS takes the OS's words (`toolcrab_platform::os_words`)
+//! as placeholders, `%{file_manager}` or `%{cmd}P` (see [`text_for`]); where the grammar of a
+//! language changes with the word, the key has a `macos` and an `others` text instead.
+//!
 //! Tests must not change the current locale (it is one global for every test thread): they
 //! assert through English, the locale until something sets another one, or name a locale with
 //! [`text_in`] / [`plural_in`].
@@ -15,6 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 
 use icu_plurals::{PluralCategory, PluralRules, PluralRulesPreferences};
+use toolcrab_platform::OsWords;
+use toolcrab_platform::os_words::{LINUX, MACOS, WINDOWS, os_words};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -207,10 +213,77 @@ pub fn text(key: &str, args: &[(&str, &dyn Display)]) -> String {
     text_in(&rust_i18n::locale(), key, args)
 }
 
+/// The OS words the texts take: this OS's (`toolcrab_platform::os_words`), or another's when
+/// `TOOLCRAB_OS_WORDS` names one (`macos`, `linux`, `windows`), read once. The tests that check
+/// English texts run with `macos` on other systems (CI sets it); it also previews another OS's
+/// texts.
+pub fn words() -> OsWords {
+    static WORDS: std::sync::OnceLock<OsWords> = std::sync::OnceLock::new();
+    *WORDS.get_or_init(|| match std::env::var("TOOLCRAB_OS_WORDS").as_deref() {
+        Ok("macos") => MACOS,
+        Ok("linux") => LINUX,
+        Ok("windows") => WINDOWS,
+        _ => os_words(),
+    })
+}
+
 /// [`text`] in `locale`.
 pub fn text_in(locale: &str, key: &str, args: &[(&str, &dyn Display)]) -> String {
-    let found = _rust_i18n_try_translate(locale, key);
-    fill(found.as_deref().unwrap_or(key), args)
+    text_for(locale, &words(), key, args)
+}
+
+/// [`text_in`] with the words of the OS `os`: a key written per OS (`<key>.macos` and
+/// `<key>.others`) reads the form for `os`, and the OS placeholders (`%{os}`, `%{computer}`,
+/// `%{tray}`, `%{file_manager}`, `%{settings_app}`, `%{terminal}`; the modifiers `%{cmd}`,
+/// `%{alt}`, `%{ctrl}`, `%{shift}` as a shortcut starts with them, `⌘` or `Ctrl+`, and alone
+/// as `%{cmd_key}`, … `Ctrl`) get `os`'s words in `locale`.
+pub fn text_for(locale: &str, os: &OsWords, key: &str, args: &[(&str, &dyn Display)]) -> String {
+    let found = _rust_i18n_try_translate(locale, key)
+        .or_else(|| _rust_i18n_try_translate(locale, format!("{key}.{}", os.texts)));
+    fill(locale, os, found.as_deref().unwrap_or(key), args)
+}
+
+/// `key` (a shortcut's last key) after the primary modifier: `⌘1`, `Ctrl+1`.
+pub fn primary_shortcut(key: &str) -> String {
+    let os = words();
+    format!("{}{}{key}", word(&locale(), os.command), os.key_join)
+}
+
+/// `key` without the last part a text written per OS adds (`macos`, `others`).
+pub fn without_os_part(key: &str) -> &str {
+    [MACOS.texts, LINUX.texts]
+        .iter()
+        .find_map(|part| key.strip_suffix(part)?.strip_suffix('.'))
+        .unwrap_or(key)
+}
+
+fn word(locale: &str, key: &str) -> String {
+    _rust_i18n_try_translate(locale, key).map_or_else(|| key.to_string(), |word| word.into_owned())
+}
+
+/// The OS placeholders of [`text_for`] with `os`'s words in `locale`.
+fn os_args(locale: &str, os: &OsWords) -> Vec<(&'static str, String)> {
+    let mut args = vec![("os", os.name.to_string())];
+    for (name, key) in [
+        ("computer", os.computer),
+        ("tray", os.tray),
+        ("file_manager", os.file_manager),
+        ("settings_app", os.settings_app),
+        ("terminal", os.terminal),
+    ] {
+        args.push((name, word(locale, key)));
+    }
+    for (name, alone, key) in [
+        ("cmd", "cmd_key", os.command),
+        ("alt", "alt_key", os.option),
+        ("ctrl", "ctrl_key", os.control),
+        ("shift", "shift_key", os.shift),
+    ] {
+        let word = word(locale, key);
+        args.push((name, format!("{word}{}", os.key_join)));
+        args.push((alone, word));
+    }
+    args
 }
 
 /// The form of plural `key` for `count` in the current locale, with `%{count}` and `args`
@@ -235,7 +308,7 @@ pub fn plural_in(locale: &str, key: &str, count: u64, args: &[(&str, &dyn Displa
     });
     let mut all: Vec<(&str, &dyn Display)> = vec![("count", &count)];
     all.extend_from_slice(args);
-    fill(form.as_deref().unwrap_or(key), &all)
+    fill(locale, &words(), form.as_deref().unwrap_or(key), &all)
 }
 
 /// `locale`, its parents (`es-419` → `es`) and English, without repeats.
@@ -252,12 +325,21 @@ fn fallback_chain(locale: &str) -> Vec<&str> {
     chain
 }
 
-fn fill(text: &str, args: &[(&str, &dyn Display)]) -> String {
-    if args.is_empty() {
+fn fill(locale: &str, os: &OsWords, text: &str, args: &[(&str, &dyn Display)]) -> String {
+    if !text.contains("%{") {
         return text.to_string();
     }
-    let names: Vec<&str> = args.iter().map(|(name, _)| *name).collect();
-    let values: Vec<String> = args.iter().map(|(_, value)| value.to_string()).collect();
+    let os_args = os_args(locale, os);
+    let names: Vec<&str> = args
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(os_args.iter().map(|(name, _)| *name))
+        .collect();
+    let values: Vec<String> = args
+        .iter()
+        .map(|(_, value)| value.to_string())
+        .chain(os_args.into_iter().map(|(_, value)| value))
+        .collect();
     rust_i18n::replace_patterns(text, &names, &values)
 }
 
@@ -685,7 +767,8 @@ mod tests {
             "clipboard.notice.copied",
             "clipboard.section.title",
             "audio.section.title",
-            "menus.window.minimize",
+            "menus.window.minimize.macos",
+            "menus.window.minimize.others",
             "popover.footer.quit",
             "format.ago.just_now",
         ];
@@ -1030,6 +1113,209 @@ mod tests {
         );
     }
 
+    const OS_PLACEHOLDERS: [&str; 14] = [
+        "os",
+        "computer",
+        "tray",
+        "file_manager",
+        "settings_app",
+        "terminal",
+        "cmd",
+        "alt",
+        "ctrl",
+        "shift",
+        "cmd_key",
+        "alt_key",
+        "ctrl_key",
+        "shift_key",
+    ];
+
+    fn word_keys(os: &OsWords) -> [&'static str; 9] {
+        [
+            os.computer,
+            os.tray,
+            os.file_manager,
+            os.settings_app,
+            os.terminal,
+            os.command,
+            os.option,
+            os.control,
+            os.shift,
+        ]
+    }
+
+    /// The texts that name an OS thing as they read on macOS before they took the OS's
+    /// words, by language and key.
+    fn macos_texts_before() -> BTreeMap<String, BTreeMap<String, String>> {
+        serde_json::from_str(include_str!("i18n_macos_texts.json")).unwrap()
+    }
+
+    #[test]
+    fn every_language_has_every_os_word_and_the_files_have_no_other() {
+        let words: BTreeSet<&str> = [MACOS, LINUX, WINDOWS].iter().flat_map(word_keys).collect();
+        for language in LANGUAGES {
+            let own = messages(language.code);
+            let defined: BTreeSet<&str> = own
+                .keys()
+                .map(String::as_str)
+                .filter(|key| key.starts_with("os."))
+                .collect();
+            assert_eq!(defined, words, "{}", language.code);
+            for key in word_keys(&MACOS).into_iter().skip(5) {
+                assert_eq!(own[key], messages(SOURCE)[key], "{}: {key}", language.code);
+            }
+        }
+        assert_eq!(messages("de")["os.keys.pc.ctrl"], "Strg");
+    }
+
+    #[test]
+    fn every_text_that_names_an_os_thing_reads_on_macos_exactly_as_before_in_every_language() {
+        let before = macos_texts_before();
+        assert_eq!(before.len(), LANGUAGES.len());
+        for language in LANGUAGES {
+            let texts = &before[language.code];
+            for (key, old) in texts {
+                assert_eq!(
+                    &text_for(language.code, &MACOS, key, &[]),
+                    old,
+                    "{}: {key}",
+                    language.code
+                );
+            }
+            assert_eq!(
+                texts.keys().collect::<Vec<_>>(),
+                before["en"].keys().collect::<Vec<_>>()
+            );
+        }
+        // Every text written per OS (in both forms) or taking an OS word, in any language, is
+        // among them.
+        for language in LANGUAGES {
+            let texts = messages(language.code);
+            for (key, text) in &texts {
+                let base = without_os_part(key);
+                let per_os = base != key;
+                if per_os {
+                    for part in [MACOS.texts, LINUX.texts] {
+                        assert!(
+                            texts.contains_key(&format!("{base}.{part}")),
+                            "{}: {key}: {part}",
+                            language.code
+                        );
+                    }
+                }
+                let takes_words = OS_PLACEHOLDERS
+                    .iter()
+                    .any(|name| text.contains(&format!("%{{{name}}}")));
+                if (per_os || takes_words) && !key.starts_with("os.") {
+                    assert!(
+                        before["en"].contains_key(base),
+                        "{}: {key} is not proved",
+                        language.code
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_other_systems_read_their_own_words_and_no_word_of_macos() {
+        let before = macos_texts_before();
+        for os in [LINUX, WINDOWS] {
+            for language in LANGUAGES {
+                let mac_words: Vec<String> = word_keys(&MACOS)
+                    .into_iter()
+                    .filter(|key| *key != MACOS.terminal)
+                    .map(|key| messages(language.code)[key].clone())
+                    .chain(["macOS", "Mac", "Dock", "Finder"].map(String::from))
+                    .collect();
+                for key in before[language.code].keys() {
+                    let text = text_for(language.code, &os, key, &[]);
+                    for word in &mac_words {
+                        assert!(!text.contains(word.as_str()), "{}: {key}: {text}", os.name);
+                    }
+                    for name in OS_PLACEHOLDERS {
+                        assert!(!text.contains(&format!("%{{{name}}}")), "{key}: {text}");
+                    }
+                }
+            }
+        }
+        let read = |locale, os: &OsWords, key| text_for(locale, os, key, &[]);
+        let reveal = "settings.clipboard.reveal_config";
+        assert_eq!(read("en", &MACOS, reveal), "Reveal in Finder");
+        assert_eq!(read("en", &LINUX, reveal), "Reveal in Files");
+        assert_eq!(read("en", &WINDOWS, reveal), "Reveal in File Explorer");
+        assert_eq!(read("uk", &LINUX, reveal), "Показати в застосунку «Файли»");
+        assert_eq!(read("en", &LINUX, "clipboard.entry.pin"), "Pin (Ctrl+P)");
+        assert_eq!(
+            read("de", &WINDOWS, "clipboard.entry.pin"),
+            "Anheften (Strg+P)"
+        );
+        assert_eq!(
+            read("en", &LINUX, "audio.row.slider"),
+            "Volume (← → by 5, Shift by 1; ↑ ↓ select)"
+        );
+        assert_eq!(
+            text_for("en", &LINUX, "ui.tabs.tooltip", &[("title", &"Clipboard")]),
+            "Clipboard (Ctrl+⇥ next; drag to reorder, or Alt+Shift+← / Alt+Shift+→)"
+        );
+        assert_eq!(
+            text_for(
+                "fr-FR",
+                &WINDOWS,
+                "color.history.swatch_tooltip",
+                &[("color", &"#fff")]
+            ),
+            "#fff — Clic\u{202f}: rendre actuelle · Alt-clic\u{202f}: comparer avec elle"
+        );
+        assert_eq!(
+            read("en", &WINDOWS, "awake.quick.title"),
+            "Keep the PC awake"
+        );
+        assert_eq!(
+            read("uk", &LINUX, "awake.quick.title"),
+            "Тримати комп’ютер активним"
+        );
+        assert_eq!(read("ja", &LINUX, "home.facts.os"), "Linux");
+        assert_eq!(
+            text_for(
+                "de",
+                &WINDOWS,
+                "processes.reason.protected",
+                &[("name", &"explorer")]
+            ),
+            "Windows braucht explorer; es wird nie von hier beendet."
+        );
+    }
+
+    #[test]
+    fn the_current_os_picks_the_texts_and_the_shortcut_glyphs() {
+        let reveal = "settings.clipboard.reveal_config";
+        assert_eq!(crate::t!(reveal), text_for(SOURCE, &words(), reveal, &[]));
+        let mac = words().texts == MACOS.texts;
+        assert_eq!(crate::t!(reveal) == "Reveal in Finder", mac);
+        assert_eq!(primary_shortcut("1"), if mac { "⌘1" } else { "Ctrl+1" });
+        assert_eq!(
+            text_in("lt", reveal, &[]),
+            text_in(SOURCE, reveal, &[]),
+            "a language without a file reads the English form for its OS"
+        );
+        assert_eq!(
+            text_in(SOURCE, "settings.clipboard", &[]),
+            "settings.clipboard",
+            "a group is no text"
+        );
+    }
+
+    #[test]
+    fn the_os_part_is_cut_only_as_a_whole_last_part() {
+        assert_eq!(without_os_part("a.b.macos"), "a.b");
+        assert_eq!(without_os_part("a.b.others"), "a.b");
+        assert_eq!(without_os_part("a.bmacos"), "a.bmacos");
+        assert_eq!(without_os_part("a.macos.b"), "a.macos.b");
+        assert_eq!(without_os_part("macos"), "macos");
+        assert_eq!(without_os_part("home.facts.os"), "home.facts.os");
+    }
+
     fn english() -> BTreeMap<String, String> {
         map(&[
             ("a.title", "Title"),
@@ -1194,12 +1480,14 @@ mod tests {
             .map(|key| {
                 key.rsplit_once('.')
                     .filter(|(base, _)| plurals.contains(*base))
-                    .map_or(key.clone(), |(base, _)| base.to_string())
+                    .map_or(without_os_part(key).to_string(), |(base, _)| {
+                        base.to_string()
+                    })
             })
             .collect();
         let missing: Vec<_> = used.difference(&defined).collect();
-        // Looked up by a key made from an id; the app's tests check those.
-        let made_from_ids = ["features.", "settings.specs.", "gpui_component."];
+        // Looked up by a key made from an id; the app's tests check those, and the OS words'.
+        let made_from_ids = ["features.", "settings.specs.", "gpui_component.", "os."];
         let unused: Vec<_> = defined
             .difference(&used)
             .filter(|key| !made_from_ids.iter().any(|prefix| key.starts_with(prefix)))

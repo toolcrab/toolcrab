@@ -88,10 +88,7 @@ pub fn fact_items(facts: &MachineFacts, now: SystemTime) -> Vec<(&'static str, S
         .and_then(|boot| now.duration_since(boot).ok())
         .map(uptime_text);
     [
-        (
-            toolcrab_ui::key!("home.facts.macos"),
-            facts.os_version.clone(),
-        ),
+        (toolcrab_ui::key!("home.facts.os"), facts.os_version.clone()),
         (toolcrab_ui::key!("home.facts.chip"), facts.chip.clone()),
         (toolcrab_ui::key!("home.facts.model"), facts.model.clone()),
         (

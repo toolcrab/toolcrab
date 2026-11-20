@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use toolcrab_platform::{AppId, AppIdKind};
+
 /// What happens to copies made in one app. Written in the config as a lowercase word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppRule {
@@ -32,20 +34,21 @@ impl AppRule {
     }
 }
 
-/// Bundle id → rule.
-pub type AppRules = BTreeMap<String, AppRule>;
+/// App → rule.
+pub type AppRules = BTreeMap<AppId, AppRule>;
 
-/// The rules of a `[clipboard] apps` table. A word this version does not know is left out,
-/// so that app is saved as usual (and the word stays in the file).
+/// The rules of a `[clipboard] apps` table, keyed by `AppId` text (a bare bundle id on macOS).
+/// A word this version does not know is left out, so that app is saved as usual (and the word
+/// stays in the file).
 pub fn rules_from_config(apps: &BTreeMap<String, String>) -> AppRules {
     apps.iter()
-        .filter_map(|(app, word)| Some((app.clone(), AppRule::parse(word)?)))
+        .filter_map(|(app, word)| Some((AppId::parse(app), AppRule::parse(word)?)))
         .collect()
 }
 
 /// The rule for a copy that any of `apps` may have made: the strictest of their rules, `Never`
 /// over `Passwords` over none. An unknown app (`None`) has no rule.
-pub fn strictest_rule(rules: &AppRules, apps: &[Option<&str>]) -> Option<AppRule> {
+pub fn strictest_rule(rules: &AppRules, apps: &[Option<&AppId>]) -> Option<AppRule> {
     let any = |rule| {
         apps.iter()
             .flatten()
@@ -62,7 +65,7 @@ pub fn strictest_rule(rules: &AppRules, apps: &[Option<&str>]) -> Option<AppRule
 /// `Never` rule keeps every such copy out of the history).
 pub fn rule_for_copy(
     rules: &AppRules,
-    apps: &[Option<&str>],
+    apps: &[Option<&AppId>],
     sources_known: bool,
 ) -> Option<AppRule> {
     if sources_known || apps.iter().any(Option::is_some) {
@@ -73,8 +76,8 @@ pub fn rule_for_copy(
         .find(|rule| rules.values().any(|have| have == rule))
 }
 
-/// Browsers, terminals and editors: most of what people copy comes from them, so "never save"
-/// is confirmed first. Matched without regard to case.
+/// Browsers, terminals and editors by macOS bundle id: most of what people copy comes from
+/// them, so "never save" is confirmed first. Matched without regard to case.
 pub const PROTECTED_APPS: &[&str] = &[
     "com.apple.Safari",
     "com.apple.SafariTechnologyPreview",
@@ -110,9 +113,17 @@ pub const PROTECTED_APPS: &[&str] = &[
 /// Every app whose bundle id starts with one of these (with something after it) is protected.
 pub const PROTECTED_PREFIXES: &[&str] = &["com.jetbrains."];
 
-/// True for an app in `PROTECTED_APPS` or under `PROTECTED_PREFIXES`. Only the exact id
-/// counts: a helper such as `com.google.Chrome.helper` is not the browser.
-pub fn is_protected(bundle_id: &str) -> bool {
+/// True for a bundle id in `PROTECTED_APPS` or under `PROTECTED_PREFIXES`. Only the exact id
+/// counts: a helper such as `com.google.Chrome.helper` is not the browser. The other kinds
+/// have no list yet, so none of them is protected.
+pub fn is_protected(app: &AppId) -> bool {
+    match app.kind {
+        AppIdKind::Bundle => is_protected_bundle(&app.value),
+        AppIdKind::Desktop | AppIdKind::Aumid | AppIdKind::Exe => false,
+    }
+}
+
+fn is_protected_bundle(bundle_id: &str) -> bool {
     PROTECTED_APPS
         .iter()
         .any(|app| app.eq_ignore_ascii_case(bundle_id))
@@ -124,25 +135,34 @@ pub fn is_protected(bundle_id: &str) -> bool {
 }
 
 /// Toolcrab's own bundle ids (the release and the dev build): never offered a rule.
-pub fn is_own_app(bundle_id: &str) -> bool {
+pub fn is_own_app(app: &AppId) -> bool {
     matches!(
-        bundle_id,
-        "org.toolcrab.Toolcrab" | "org.toolcrab.Toolcrab.dev"
+        app.as_bundle(),
+        Some("org.toolcrab.Toolcrab" | "org.toolcrab.Toolcrab.dev")
     )
 }
 
-/// The name shown for an app that is not installed: the last part of its bundle id.
-pub fn fallback_name(bundle_id: &str) -> String {
-    bundle_id
-        .rsplit('.')
+/// The name shown for an app that is not installed: the last part of its id (of an exe path,
+/// the file name).
+pub fn fallback_name(app: &AppId) -> String {
+    let id = app.value.as_str();
+    let parts: &[char] = match app.kind {
+        AppIdKind::Exe => &['/', '\\'],
+        AppIdKind::Bundle | AppIdKind::Desktop | AppIdKind::Aumid => &['.'],
+    };
+    id.rsplit(parts)
         .find(|part| !part.trim().is_empty())
-        .unwrap_or(bundle_id)
+        .unwrap_or(id)
         .to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn id(text: &str) -> AppId {
+        AppId::parse(text)
+    }
 
     fn config(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
@@ -184,9 +204,9 @@ mod tests {
         assert_eq!(
             rules.into_iter().collect::<Vec<_>>(),
             [
-                ("com.a".to_string(), AppRule::Never),
-                ("com.b".to_string(), AppRule::Passwords),
-                ("com.d".to_string(), AppRule::Never)
+                (id("com.a"), AppRule::Never),
+                (id("com.b"), AppRule::Passwords),
+                (id("com.d"), AppRule::Never)
             ]
         );
     }
@@ -198,16 +218,21 @@ mod tests {
             ("com.vault", "passwords"),
             ("com.x", "later"),
         ]));
-        let rule = |app| strictest_rule(&rules, &[app]);
+        let rule = |app: Option<&str>| strictest_rule(&rules, &[app.map(id).as_ref()]);
         assert_eq!(rule(Some("com.banned")), Some(AppRule::Never));
         assert_eq!(rule(Some("com.vault")), Some(AppRule::Passwords));
         assert_eq!(rule(Some("com.other")), None);
         assert_eq!(rule(Some("com.x")), None, "an unknown rule word saves");
         assert_eq!(rule(Some("com.BANNED")), None, "rule keys are exact");
         assert_eq!(rule(Some("com.VAULT")), None);
+        assert_eq!(
+            rule(Some("desktop:com.banned")),
+            None,
+            "the kind is part of the app"
+        );
         assert_eq!(rule(None), None);
         assert_eq!(
-            strictest_rule(&AppRules::new(), &[Some("com.banned")]),
+            strictest_rule(&AppRules::new(), &[Some(&id("com.banned"))]),
             None
         );
         assert_eq!(strictest_rule(&rules, &[]), None);
@@ -216,10 +241,7 @@ mod tests {
     #[test]
     fn where_the_system_cannot_tell_the_app_the_rules_fail_closed() {
         let table = |pairs: &[(&str, AppRule)]| -> AppRules {
-            pairs
-                .iter()
-                .map(|(app, rule)| (app.to_string(), *rule))
-                .collect()
+            pairs.iter().map(|(app, rule)| (id(app), *rule)).collect()
         };
         let never = table(&[("com.a", AppRule::Passwords), ("org.vault", AppRule::Never)]);
         let passwords = table(&[("com.a", AppRule::Passwords)]);
@@ -243,12 +265,12 @@ mod tests {
             "where it can tell, an unknown app keeps having no rule, as before"
         );
         assert_eq!(
-            rule_for_copy(&never, &[Some("com.a"), None], false),
+            rule_for_copy(&never, &[Some(&id("com.a")), None], false),
             Some(AppRule::Passwords),
             "a named app gets its own rule"
         );
         assert_eq!(
-            rule_for_copy(&never, &[Some("org.vault")], true),
+            rule_for_copy(&never, &[Some(&id("org.vault"))], true),
             Some(AppRule::Never)
         );
     }
@@ -259,7 +281,8 @@ mod tests {
             ("com.banned", "never"),
             ("com.vault", "passwords"),
         ]));
-        let (never, vault, plain) = (Some("com.banned"), Some("com.vault"), Some("com.other"));
+        let (banned, vault, other) = (id("com.banned"), id("com.vault"), id("com.other"));
+        let (never, vault, plain) = (Some(&banned), Some(&vault), Some(&other));
         for (a, b, want) in [
             (never, vault, Some(AppRule::Never)),
             (never, plain, Some(AppRule::Never)),
@@ -302,9 +325,9 @@ mod tests {
             "com.sublimetext.4",
             "com.panic.Nova",
         ] {
-            assert!(is_protected(app), "{app}");
+            assert!(is_protected(&id(app)), "{app}");
         }
-        assert!(PROTECTED_APPS.iter().all(|app| is_protected(app)));
+        assert!(PROTECTED_APPS.iter().all(|app| is_protected(&id(app))));
     }
 
     #[test]
@@ -314,7 +337,7 @@ mod tests {
             "com.jetbrains.rustrover",
             "com.jetbrains.x",
         ] {
-            assert!(is_protected(app), "{app}");
+            assert!(is_protected(&id(app)), "{app}");
         }
         for near in [
             "com.jetbrains",
@@ -322,7 +345,7 @@ mod tests {
             "com.jetbrainsx.idea",
             "jetbrains.idea",
         ] {
-            assert!(!is_protected(near), "{near}");
+            assert!(!is_protected(&id(near)), "{near}");
         }
     }
 
@@ -338,48 +361,59 @@ mod tests {
             "",
             "Safari",
         ] {
-            assert!(!is_protected(near), "{near:?}");
+            assert!(!is_protected(&id(near)), "{near:?}");
         }
-        assert!(is_protected("com.apple.safari"));
-        assert!(is_protected("COM.GOOGLE.CHROME"));
-        assert!(is_protected("COM.JETBRAINS.goland"));
+        assert!(is_protected(&id("com.apple.safari")));
+        assert!(is_protected(&id("COM.GOOGLE.CHROME")));
+        assert!(is_protected(&id("COM.JETBRAINS.goland")));
         assert!(
-            !is_protected("com.jetbräins.idea"),
+            !is_protected(&id("com.jetbräins.idea")),
             "not ASCII: no match, no panic"
         );
         assert!(
-            !is_protected("com.jetbrain€"),
+            !is_protected(&id("com.jetbrain€")),
             "a cut inside a character: no panic"
         );
+        for kind in [AppIdKind::Desktop, AppIdKind::Aumid, AppIdKind::Exe] {
+            for app in ["com.apple.Safari", "com.jetbrains.intellij"] {
+                assert!(!is_protected(&AppId::new(kind, app)), "{kind:?} {app}");
+            }
+        }
     }
 
     #[test]
     fn only_toolcrabs_own_ids_are_its_own() {
-        assert!(is_own_app("org.toolcrab.Toolcrab"));
-        assert!(is_own_app("org.toolcrab.Toolcrab.dev"));
+        assert!(is_own_app(&id("org.toolcrab.Toolcrab")));
+        assert!(is_own_app(&id("org.toolcrab.Toolcrab.dev")));
+        assert!(
+            !is_own_app(&id("desktop:org.toolcrab.Toolcrab")),
+            "a bundle id only"
+        );
         for other in [
             "org.toolcrab",
             "org.toolcrab.Toolcrab.other",
             "org.toolcrab.toolcrab",
             "",
         ] {
-            assert!(!is_own_app(other), "{other:?}");
+            assert!(!is_own_app(&id(other)), "{other:?}");
         }
     }
 
     #[test]
     fn the_fallback_name_is_the_last_part_of_the_bundle_id() {
-        assert_eq!(fallback_name("com.apple.Safari"), "Safari");
-        assert_eq!(fallback_name("dev.warp.Warp-Stable"), "Warp-Stable");
-        assert_eq!(fallback_name("single"), "single");
-        assert_eq!(fallback_name("com.example."), "example", "a trailing dot");
-        assert_eq!(fallback_name("com.example. "), "example");
-        assert_eq!(fallback_name(""), "");
-        assert_eq!(
-            fallback_name("..."),
-            "...",
-            "nothing but dots: the id itself"
-        );
-        assert_eq!(fallback_name("org.пример.Программа"), "Программа");
+        let name = |text: &str| fallback_name(&id(text));
+        assert_eq!(name("com.apple.Safari"), "Safari");
+        assert_eq!(name("dev.warp.Warp-Stable"), "Warp-Stable");
+        assert_eq!(name("single"), "single");
+        assert_eq!(name("com.example."), "example", "a trailing dot");
+        assert_eq!(name("com.example. "), "example");
+        assert_eq!(name(""), "");
+        assert_eq!(name("..."), "...", "nothing but dots: the id itself");
+        assert_eq!(name("org.пример.Программа"), "Программа");
+        assert_eq!(name("desktop:org.gnome.Nautilus"), "Nautilus", "no prefix");
+        assert_eq!(name("exe:/usr/bin/foot"), "foot");
+        assert_eq!(name(r"exe:C:\Program Files\App\app.exe"), "app.exe");
+        assert_eq!(name("exe:/opt/a.b/run"), "run", "dots in a folder");
+        assert_eq!(name("exe:/"), "/");
     }
 }

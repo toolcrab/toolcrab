@@ -27,6 +27,7 @@ pub mod attention;
 pub mod capture;
 pub mod feature;
 pub mod host;
+pub mod hotkeys;
 pub mod i18n;
 pub mod layout;
 pub mod playback;

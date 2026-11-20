@@ -26,8 +26,8 @@ impl Pasteboard for MacPasteboard {
         autoreleasepool(|_| read_general())
     }
 
-    fn frontmost_app(&self) -> Option<String> {
-        super::frontmost_bundle_id()
+    fn frontmost_app(&self) -> Option<crate::AppId> {
+        super::frontmost_app()
     }
 
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
@@ -112,7 +112,7 @@ fn read_general() -> Result<PasteboardRead> {
     };
     let source_app = pasteboard
         .stringForType(&NSString::from_str(SOURCE))
-        .map(|bundle_id| bundle_id.to_string());
+        .map(|bundle_id| crate::AppId::bundle(bundle_id.to_string()));
     let rich = match content {
         PasteboardContent::Text(_) => RichText {
             rtf: read_rich(&pasteboard, RTF),

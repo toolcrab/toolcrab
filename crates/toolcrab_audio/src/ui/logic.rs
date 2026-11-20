@@ -29,12 +29,9 @@ pub const MIN_BAR: f32 = 0.15;
 /// The mixer grows up to this many rows; more rows scroll.
 pub const MAX_VISIBLE_ROWS: usize = 8;
 
-/// The key that identifies a row: the bundle id, or the pid for an app without one.
+/// The key that identifies a row: the app id's text, or the pid for an app without one.
 pub fn row_key(app: &AudioApp) -> String {
-    match &app.bundle_id {
-        Some(bundle_id) => bundle_id.clone(),
-        None => format!("pid:{}", app.pid),
-    }
+    app.key().unwrap_or_else(|| format!("pid:{}", app.pid))
 }
 
 /// The icon of a device's transport.
@@ -121,7 +118,7 @@ pub fn app_device_tooltip(chosen: Option<&crate::service::AppOutput>) -> String 
 /// commands return the English `AudioApp::reason`).
 pub fn reason_label(app: &AudioApp) -> Option<String> {
     if !app.controllable
-        && let Some(denial) = denial(app.bundle_id.as_deref())
+        && let Some(denial) = denial(app.app_id.as_ref())
     {
         return Some(match denial {
             Denial::NoBundle => t!("audio.reason.no_bundle"),
@@ -786,8 +783,8 @@ mod tests {
     fn app(name: &str, bundle_id: Option<&str>) -> AudioApp {
         AudioApp {
             name: name.into(),
-            bundle_id: bundle_id.map(Into::into),
-            pid: 100,
+            app_id: bundle_id.map(toolcrab_platform::AppId::parse),
+            pid: toolcrab_platform::Pid(100),
             playing: false,
             audible: None,
             volume: 100,
@@ -812,8 +809,13 @@ mod tests {
             "com.apple.Music"
         );
         let mut no_bundle = app("Tool", None);
-        no_bundle.pid = 42;
+        no_bundle.pid = toolcrab_platform::Pid(42);
         assert_eq!(row_key(&no_bundle), "pid:42");
+        assert_eq!(
+            row_key(&app("Files", Some("desktop:org.gnome.Nautilus"))),
+            "desktop:org.gnome.Nautilus",
+            "another kind keeps its prefix, so it never meets a bundle id"
+        );
     }
 
     #[test]
@@ -1788,7 +1790,8 @@ mod tests {
     fn the_ui_reason_is_a_sentence_and_the_command_reason_stays_english() {
         let denied = |bundle: Option<&str>| AudioApp {
             controllable: false,
-            reason: crate::service::denial(bundle).map(|denial| denial.to_string()),
+            reason: crate::service::denial(bundle.map(toolcrab_platform::AppId::parse).as_ref())
+                .map(|denial| denial.to_string()),
             ..app("App", bundle)
         };
         let zoom = denied(Some("us.zoom.xos"));

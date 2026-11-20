@@ -151,6 +151,7 @@ pub fn island_page() -> PageSpec {
                         ))),
                     );
             }
+            let current = now.hotkey.clone();
             let hotkey = match now.hotkey.trim() {
                 "" => t!("settings.island.hotkey_none"),
                 text => text.to_string(),
@@ -158,8 +159,12 @@ pub fn island_page() -> PageSpec {
             let hover = hover.row(
                 Row::new(
                     Text::SettingLabel("island.hotkey"),
-                    Control::custom("hotkey", move |_, _, _| {
-                        div().text_sm().child(hotkey.clone()).into_any_element()
+                    Control::custom("hotkey", move |_, _, cx| {
+                        let shown = match toolcrab_ui::hotkeys::problem(cx, "island", &current) {
+                            Some(problem) => format!("{hotkey} — {}", t!(problem.text_key())),
+                            None => hotkey.clone(),
+                        };
+                        div().text_sm().child(shown).into_any_element()
                     }),
                 )
                 .description(Text::Key(key!("settings.island.hotkey_description"))),

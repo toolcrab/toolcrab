@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use toolcrab_platform::AppId;
 
 /// How many unpinned entries are kept. Pinned entries do not count.
 pub const MAX_UNPINNED: usize = 50;
@@ -19,8 +20,8 @@ pub struct Entry {
     pub created_at: u64,
     /// Pinned entries are never dropped by the limit.
     pub pinned: bool,
-    /// Bundle id of the app the copy came from, when known.
-    pub source_app: Option<String>,
+    /// The app the copy came from, when known.
+    pub source_app: Option<AppId>,
     /// The formatting of a text or link copy, stored as files beside the history (absent in
     /// files written before formatting was kept, and for plain copies).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,10 +95,10 @@ impl Entry {
 
     /// The app the copy came from. Only text copies name one: for an image or files the
     /// frontmost app at the copy says nothing (a screenshot over Slack is not Slack's).
-    pub fn app(&self) -> Option<&str> {
+    pub fn app(&self) -> Option<&AppId> {
         self.kind
             .is_text()
-            .then_some(self.source_app.as_deref())
+            .then_some(self.source_app.as_ref())
             .flatten()
     }
 
@@ -591,7 +592,10 @@ pub(crate) mod tests {
         let top = &history.entries()[0];
         assert_eq!(top.kind, EntryKind::Text { text: "t2".into() });
         assert_eq!(top.created_at, 999);
-        assert_eq!(top.source_app.as_deref(), Some("com.apple.TextEdit"));
+        assert_eq!(
+            top.source_app.as_ref().and_then(AppId::as_bundle),
+            Some("com.apple.TextEdit")
+        );
     }
 
     #[test]
@@ -879,14 +883,20 @@ pub(crate) mod tests {
         let mut history = History::from_entries(vec![first]);
         history.add(text("b", "same"));
         assert_eq!(
-            history.entries()[0].source_app.as_deref(),
+            history.entries()[0]
+                .source_app
+                .as_ref()
+                .and_then(AppId::as_bundle),
             Some("com.apple.Notes")
         );
         let mut again = text("c", "same");
         again.source_app = Some("com.apple.Safari".into());
         history.add(again);
         assert_eq!(
-            history.entries()[0].source_app.as_deref(),
+            history.entries()[0]
+                .source_app
+                .as_ref()
+                .and_then(AppId::as_bundle),
             Some("com.apple.Safari")
         );
     }

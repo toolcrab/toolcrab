@@ -294,7 +294,11 @@ impl Feature for ProcessesFeature {
 
     /// Its own tests run it on any OS, with fakes.
     fn available(&self) -> bool {
-        cfg!(test) || toolcrab_platform::capabilities().processes
+        cfg!(test) || toolcrab_platform::capabilities().processes.usable()
+    }
+
+    fn limit(&self) -> Option<&'static str> {
+        toolcrab_platform::capabilities().processes.limit()
     }
 
     fn name(&self) -> &'static str {
@@ -353,7 +357,7 @@ mod tests {
     }
     use service::tests::{FakeSource, ME};
     use toolcrab_core::Registry;
-    use toolcrab_platform::ListeningPort;
+    use toolcrab_platform::{ListeningPort, Pid, StopMode};
 
     fn registry() -> (Registry, Arc<FakeSource>) {
         let (shared, source) = service::tests::shared();
@@ -369,7 +373,7 @@ mod tests {
             .map_err(|error| error.message)
     }
 
-    fn signals(source: &FakeSource) -> Vec<(i32, bool)> {
+    fn signals(source: &FakeSource) -> Vec<(Pid, StopMode)> {
         source.signals.lock().unwrap().clone()
     }
 
@@ -464,7 +468,7 @@ mod tests {
             (Some(11), Some("SIGTERM"))
         );
         assert!(stopped["text"].as_str().unwrap().contains("--force"));
-        assert_eq!(signals(&source), [(11, false)]);
+        assert_eq!(signals(&source), [(Pid(11), StopMode::AskToClose)]);
     }
 
     #[test]
@@ -474,7 +478,7 @@ mod tests {
         source.sockets.lock().unwrap().push(ListeningPort {
             port: 3000,
             address: "*".into(),
-            pid: 12,
+            pid: Pid(12),
         });
         let error = run(&mut registry, STOP, json!({ "port": 3000 })).unwrap_err();
         assert!(error.contains("11, 12"), "{error}");
@@ -485,11 +489,11 @@ mod tests {
             json!({ "port": 3000, "pid": 12, "force": true }),
         )
         .unwrap();
-        assert_eq!(signals(&source), [(12, true)]);
+        assert_eq!(signals(&source), [(Pid(12), StopMode::Force)]);
         assert!(run(&mut registry, STOP, json!({ "port": 70000 })).is_err());
     }
 
-    fn stale_port_stop(change: impl FnOnce(&FakeSource)) -> (Result<Value>, Vec<(i32, bool)>) {
+    fn stale_port_stop(change: impl FnOnce(&FakeSource)) -> (Result<Value>, Vec<(Pid, StopMode)>) {
         let (shared, source) = service::tests::shared();
         let before = service::tests::freeze(&shared);
         assert!(before.ports.iter().any(|p| p.port == 3000 && p.pid == 11));
@@ -503,14 +507,14 @@ mod tests {
     fn stop_by_port_from_a_stale_snapshot_signals_the_listener_it_saw() {
         let (stopped, sent) = stale_port_stop(|_| {});
         assert_eq!(stopped.unwrap()["pid"], 11);
-        assert_eq!(sent, [(11, true)]);
+        assert_eq!(sent, [(Pid(11), StopMode::Force)]);
     }
 
     #[test]
     fn stop_by_port_refuses_a_pid_reused_by_another_process() {
         let (refused, sent) = stale_port_stop(|source| {
             let mut processes = source.processes.lock().unwrap();
-            let node = processes.iter_mut().find(|p| p.pid == 11).unwrap();
+            let node = processes.iter_mut().find(|p| p.pid == Pid(11)).unwrap();
             node.started_us += 1;
         });
         let message = format!("{:#}", refused.unwrap_err());
@@ -527,7 +531,7 @@ mod tests {
         let (refused, sent) = stale_port_stop(|source| {
             for socket in source.sockets.lock().unwrap().iter_mut() {
                 if socket.port == 3000 {
-                    socket.pid = 12;
+                    socket.pid = Pid(12);
                 }
             }
         });
@@ -555,8 +559,12 @@ mod tests {
     #[test]
     fn stop_by_port_refuses_a_listener_that_ended() {
         let (refused, sent) = stale_port_stop(|source| {
-            source.processes.lock().unwrap().retain(|p| p.pid != 11);
-            source.sockets.lock().unwrap().retain(|s| s.pid != 11);
+            source
+                .processes
+                .lock()
+                .unwrap()
+                .retain(|p| p.pid != Pid(11));
+            source.sockets.lock().unwrap().retain(|s| s.pid != Pid(11));
         });
         assert!(refused.is_err());
         assert!(sent.is_empty(), "nothing signalled: {sent:?}");
@@ -579,7 +587,7 @@ mod tests {
         assert!(signals(&source).is_empty());
         let stopped = run(&mut registry, STOP, json!({ "pid": 12, "force": true })).unwrap();
         assert_eq!(stopped["signal"], "SIGKILL");
-        assert_eq!(signals(&source), [(12, true)]);
+        assert_eq!(signals(&source), [(Pid(12), StopMode::Force)]);
     }
 
     #[test]

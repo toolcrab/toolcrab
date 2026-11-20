@@ -4,34 +4,41 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use toolcrab_platform::{AppInfo, AudioProcess};
+use toolcrab_platform::{AppId, AppInfo, AudioProcess, Pid};
 
 /// One app in the list. Several audio processes of one app (helpers) make one row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppRow {
     /// Display name, without invisible format characters.
     pub name: String,
-    pub bundle_id: Option<String>,
+    pub app_id: Option<AppId>,
     /// The app's pid, or the process pid when no owning app was found.
-    pub pid: i32,
+    pub pid: Pid,
     /// True when any of its processes has an output stream running (which may be silent).
     pub playing: bool,
     /// Every process of this row that holds an audio connection, sorted.
-    pub pids: Vec<i32>,
+    pub pids: Vec<Pid>,
     /// True when the row is a regular app (with a Dock icon); false for daemons and helpers
     /// whose owner was not found.
     pub has_owner: bool,
 }
 
+impl AppRow {
+    /// The text form of `app_id`: what settings, taps and meters are keyed by.
+    pub fn key(&self) -> Option<String> {
+        self.app_id.as_ref().map(AppId::to_string)
+    }
+}
+
 /// Finds the owning app of a process (`toolcrab_platform::owning_app` in the app).
-pub type OwnerLookup = Arc<dyn Fn(i32) -> Option<AppInfo> + Send + Sync>;
+pub type OwnerLookup = Arc<dyn Fn(Pid) -> Option<AppInfo> + Send + Sync>;
 
 /// Rows keyed by who they stand for, so helpers of one app land in the same row.
 #[derive(PartialEq, Eq)]
 enum RowKey {
-    App(i32),
+    App(Pid),
     /// No owning app found: the process stands for itself.
-    Process(i32),
+    Process(Pid),
 }
 
 /// `name` without leading and trailing invisible format characters (direction marks,
@@ -47,8 +54,8 @@ pub fn clean_name(name: &str) -> String {
 /// without an owning app keeps a row of its own, named after the process.
 pub fn group(
     processes: &[AudioProcess],
-    owner: &dyn Fn(i32) -> Option<AppInfo>,
-    self_pid: i32,
+    owner: &dyn Fn(Pid) -> Option<AppInfo>,
+    self_pid: Pid,
 ) -> Vec<AppRow> {
     let mut rows: Vec<(RowKey, AppRow)> = Vec::new();
     for process in processes {
@@ -61,7 +68,7 @@ pub fn group(
                 RowKey::App(app.pid),
                 AppRow {
                     name: clean_name(&app.name),
-                    bundle_id: app.bundle_id.or_else(|| process.bundle_id.clone()),
+                    app_id: app.app_id.or_else(|| process.app_id.clone()),
                     pid: app.pid,
                     playing: process.is_playing,
                     pids: vec![process.pid],
@@ -75,10 +82,10 @@ pub fn group(
                         &process
                             .name
                             .clone()
-                            .or_else(|| process.bundle_id.clone())
+                            .or_else(|| process.app_id.as_ref().map(AppId::to_string))
                             .unwrap_or_else(|| format!("Process {}", process.pid)),
                     ),
-                    bundle_id: process.bundle_id.clone(),
+                    app_id: process.app_id.clone(),
                     pid: process.pid,
                     playing: process.is_playing,
                     pids: vec![process.pid],
@@ -108,7 +115,7 @@ fn compare(a: &AppRow, b: &AppRow) -> Ordering {
     b.playing
         .cmp(&a.playing)
         .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        .then_with(|| a.bundle_id.cmp(&b.bundle_id))
+        .then_with(|| a.app_id.cmp(&b.app_id))
         .then_with(|| a.pid.cmp(&b.pid))
 }
 
@@ -116,28 +123,28 @@ fn compare(a: &AppRow, b: &AppRow) -> Ordering {
 pub(crate) mod tests {
     use super::*;
 
-    pub(crate) const SELF: i32 = 999;
+    pub(crate) const SELF: Pid = Pid(999);
 
-    pub(crate) fn process(pid: i32, bundle: Option<&str>, playing: bool) -> AudioProcess {
+    pub(crate) fn process(pid: u32, bundle: Option<&str>, playing: bool) -> AudioProcess {
         AudioProcess {
-            pid,
-            bundle_id: bundle.map(str::to_string),
+            pid: Pid(pid),
+            app_id: bundle.map(AppId::bundle),
             name: Some(format!("proc{pid}")),
             is_playing: playing,
         }
     }
 
-    pub(crate) fn app(pid: i32, bundle: &str, name: &str) -> AppInfo {
+    pub(crate) fn app(pid: u32, bundle: &str, name: &str) -> AppInfo {
         AppInfo {
-            pid,
-            bundle_id: Some(bundle.into()),
+            pid: Pid(pid),
+            app_id: Some(AppId::bundle(bundle)),
             name: name.into(),
         }
     }
 
     /// Browser at 100 with helpers 101–103, Music at 200, Toolcrab itself at SELF.
-    pub(crate) fn owners(pid: i32) -> Option<AppInfo> {
-        match pid {
+    pub(crate) fn owners(pid: Pid) -> Option<AppInfo> {
+        match pid.0 {
             100..=103 => Some(app(100, "com.example.Browser", "Browser")),
             200 => Some(app(200, "com.apple.Music", "Music")),
             300 => Some(app(300, "org.example.Zeta", "zeta")),
@@ -147,7 +154,7 @@ pub(crate) mod tests {
             500 => Some(app(500, "jp.example.Ongaku", "音楽 Ünïcode")),
             510 => Some(app(510, "net.whatsapp.WhatsApp", "\u{200E}WhatsApp")),
             520 => Some(app(520, "us.zoom.xos", "zoom.us")),
-            900 => Some(app(SELF, "org.toolcrab.Toolcrab", "Toolcrab")),
+            900 => Some(app(SELF.0, "org.toolcrab.Toolcrab", "Toolcrab")),
             _ => None,
         }
     }
@@ -174,10 +181,10 @@ pub(crate) mod tests {
             group(&processes, &owners, SELF),
             [AppRow {
                 name: "Browser".into(),
-                bundle_id: Some("com.example.Browser".into()),
-                pid: 100,
+                app_id: Some(AppId::bundle("com.example.Browser")),
+                pid: Pid(100),
                 playing: true,
-                pids: vec![101, 102, 103],
+                pids: vec![Pid(101), Pid(102), Pid(103)],
                 has_owner: true,
             }]
         );
@@ -215,8 +222,11 @@ pub(crate) mod tests {
     fn same_name_different_bundle_ids_are_two_rows_ordered_by_bundle_id() {
         let processes = [process(401, None, false), process(400, None, false)];
         let rows = group(&processes, &owners, SELF);
-        let bundles: Vec<_> = rows.iter().map(|row| row.bundle_id.as_deref()).collect();
-        assert_eq!(bundles, [Some("com.one.Player"), Some("com.two.Player")]);
+        let bundles: Vec<_> = rows.iter().map(AppRow::key).collect();
+        assert_eq!(
+            bundles,
+            [Some("com.one.Player".into()), Some("com.two.Player".into())]
+        );
     }
 
     #[test]
@@ -266,15 +276,19 @@ pub(crate) mod tests {
             &owners,
             SELF,
         );
-        let summary: Vec<(&str, Option<&str>, bool)> = rows
+        let summary: Vec<(&str, Option<String>, bool)> = rows
             .iter()
-            .map(|r| (r.name.as_str(), r.bundle_id.as_deref(), r.has_owner))
+            .map(|r| (r.name.as_str(), r.key(), r.has_owner))
             .collect();
         assert_eq!(
             summary,
             [
                 ("proc600", None, false),
-                ("com.example.daemon", Some("com.example.daemon"), false),
+                (
+                    "com.example.daemon",
+                    Some("com.example.daemon".into()),
+                    false
+                ),
                 ("Process 701", None, false),
             ]
         );
@@ -284,7 +298,7 @@ pub(crate) mod tests {
     fn process_that_vanished_before_the_lookup_still_shows() {
         let rows = group(&[process(650, Some("com.gone.App"), true)], &|_| None, SELF);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].bundle_id.as_deref(), Some("com.gone.App"));
+        assert_eq!(rows[0].app_id, Some(AppId::bundle("com.gone.App")));
         assert!(!rows[0].has_owner);
     }
 
@@ -296,13 +310,13 @@ pub(crate) mod tests {
             SELF,
         );
         assert_eq!(names(&rows), [("proc600", true)]);
-        assert_eq!(rows[0].pids, [600]);
+        assert_eq!(rows[0].pids, [Pid(600)]);
     }
 
     #[test]
     fn toolcrab_itself_is_left_out() {
         let processes = [
-            process(SELF, None, true),
+            process(SELF.0, None, true),
             process(900, None, true),
             process(200, None, false),
         ];
@@ -311,15 +325,15 @@ pub(crate) mod tests {
 
     #[test]
     fn app_bundle_id_falls_back_to_the_process_bundle_id() {
-        let owner = |_: i32| {
+        let owner = |_: Pid| {
             Some(AppInfo {
-                pid: 42,
-                bundle_id: None,
+                pid: Pid(42),
+                app_id: None,
                 name: "App".into(),
             })
         };
         let rows = group(&[process(1, Some("com.process.id"), false)], &owner, SELF);
-        assert_eq!(rows[0].bundle_id.as_deref(), Some("com.process.id"));
+        assert_eq!(rows[0].app_id, Some(AppId::bundle("com.process.id")));
     }
 
     #[test]

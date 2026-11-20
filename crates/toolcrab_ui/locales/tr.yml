@@ -36,7 +36,7 @@ ui:
   sortable:
     with_drag_hint: "%{tooltip} (yeniden sıralamak için sürükleyin)"
   tabs:
-    tooltip: "%{title} (⌃⇥ sonraki; yeniden sıralamak için sürükleyin veya ⌥⇧← / ⌥⇧→)"
+    tooltip: "%{title} (%{ctrl}⇥ sonraki; yeniden sıralamak için sürükleyin veya %{alt}%{shift}← / %{alt}%{shift}→)"
 
 features:
   audio:
@@ -44,7 +44,9 @@ features:
     description: "Hangi uygulamaların ses çaldığını gösterir ve ses düzeylerini değiştirir."
   awake:
     name: "Uyanık tut"
-    description: "Açıkken Mac'i ve ekranını uyanık tutan bir düğme."
+    description:
+      macos: "Açıkken Mac'i ve ekranını uyanık tutan bir düğme."
+      others: "Açıkken %{computer} ve ekranı uyanık kalır."
   clipboard:
     name: "Pano geçmişi"
     description: "Kopyalanan metinleri, bağlantıları, görüntüleri ve dosyaları hatırlar."
@@ -56,10 +58,14 @@ features:
     description: "Eski Homebrew formülleri ve cask'ları; Yükselt ve Homebrew'u Güncelle komutlarıyla."
   island:
     name: "Ada"
-    description: "Panoyu ve mikseri çentikten (veya menü çubuğundaki bir kapsülden) açar."
+    description:
+      macos: "Panoyu ve mikseri çentikten (veya menü çubuğundaki bir kapsülden) açar."
+      others: "Panoyu ve mikseri ekranın üst kenarından (veya %{tray} alanındaki bir kapsülden) açar."
   media:
     name: "Medya denetimleri"
-    description: "macOS, uygulamaların parça bilgilerini okumasına izin vermez. Toolcrab, medya tuşları gibi oynat / duraklat, sonraki ve önceki komutlarını gönderebilir."
+    description:
+      macos: "macOS, uygulamaların parça bilgilerini okumasına izin vermez. Toolcrab, medya tuşları gibi oynat / duraklat, sonraki ve önceki komutlarını gönderebilir."
+      others: "Toolcrab, medya tuşları gibi oynat / duraklat, sonraki ve önceki komutlarını gönderebilir."
   monitor:
     name: "Sistem monitörü"
     description: "GPU, CPU, bellek ve takas yükü ile Ollama veya LM Studio'nun yüklediği modeller."
@@ -87,7 +93,9 @@ menus:
     select_all: "Tümünü Seç"
   window:
     title: "Pencere"
-    minimize: "Küçült"
+    minimize:
+      macos: "Küçült"
+      others: "Küçült"
     close: "Kapat"
 
 
@@ -95,7 +103,7 @@ settings:
   specs:
     theme:
       label: "Tema"
-      description: "Açık, koyu veya macOS görünümüne uyan."
+      description: "Açık, koyu veya %{os} görünümüne uyan."
     general:
       hide_from_capture:
         label: "Ekran yakalamada gizle"
@@ -103,7 +111,9 @@ settings:
         label: "Dil"
     popover:
       quick:
-        label: "Menü çubuğu panelinde hızlı şerit"
+        label:
+          macos: "Menü çubuğu panelinde hızlı şerit"
+          others: "%{tray} panelinde hızlı şerit"
     island:
       open_on_hover:
         label: "Üzerine gelince aç"
@@ -185,6 +195,7 @@ settings:
       reveal_passwords:
         label: "Ajanlar parolaları okuyabilir"
         description: "MCP ajanları pano geçmişindeki olası parolaları tam olarak okuyabilir. “Tut” ile tutulan bir kopya normal bir kayıttır ve ajanlar onu her zaman okuyabilir."
+  hotkey_taken: "bu kombinasyonu başka bir uygulama kullanıyor."
   unavailable: "Bu sistemde kullanılamaz."
   pages:
     general: "Genel"
@@ -204,7 +215,7 @@ settings:
       light: "Açık"
       dark: "Koyu"
     language:
-      description: "Toolcrab pencerelerinin dili. Sistem, macOS listesinde Toolcrab'ın sunduğu ilk dili kullanır."
+      description: "Toolcrab pencerelerinin dili. Sistem, %{os} listesinde Toolcrab'ın sunduğu ilk dili kullanır."
       system: "Sistem"
   clipboard:
     passwords_group: "Parolalar"
@@ -216,20 +227,30 @@ settings:
     add_app: "Uygulama ekle…"
     paste_description: "Aşağıdaki izin olmadan bir öğeyi seçmek onu yalnızca kopyalar."
     permission: "İzin"
-    accessibility_allowed: "Erişilebilirlik: izin verildi"
-    accessibility_why: "Yapıştırma için Erişilebilirlik gerekir; böylece Toolcrab etkin uygulamada sizin için ⌘V'ye basabilir."
-    allow_accessibility: "Sistem Ayarları'nda izin ver…"
-    allow_accessibility_tooltip: "Toolcrab için sistemin Erişilebilirlik istemini gösterir"
+    accessibility_allowed:
+      macos: "Erişilebilirlik: izin verildi"
+      others: "Yapıştırma: izin verildi"
+    accessibility_why:
+      macos: "Yapıştırma için Erişilebilirlik gerekir; böylece Toolcrab etkin uygulamada sizin için ⌘V'ye basabilir."
+      others: "Yapıştırmak için Toolcrab etkin uygulamada sizin için %{cmd}V tuşlarına basabilir."
+    allow_accessibility:
+      macos: "Sistem Ayarları'nda izin ver…"
+      others: "%{settings_app} uygulamasında izin ver…"
+    allow_accessibility_tooltip:
+      macos: "Toolcrab için sistemin Erişilebilirlik istemini gösterir"
+      others: "Toolcrab için sistemin izin istemini gösterir"
     hotkey_none: "Yok"
     hotkey_invalid: "Geçersiz [clipboard] bölümü"
     hotkey_description: "Panoyu herhangi bir uygulamadan açar. Yapılandırma dosyasında `[clipboard] hotkey` olarak değiştirin, sonra Toolcrab'ı yeniden başlatın."
     config_file: "Yapılandırma dosyası"
     config_file_description: "Burada henüz denetimi olmayan ayarlar bu dosyadadır."
     config_unknown: "Bilinmiyor (HOME ayarlanmamış)"
-    reveal_config: "Finder'da Göster"
+    reveal_config:
+      macos: "Finder'da Göster"
+      others: "%{file_manager} Uygulamasında Göster"
   audio:
     sort_description: "Kapalı: mikser açıkken sırasını korur. Açık: ses çalan uygulamalar en üste çıkar, ardından ses düzeyi değiştirilmiş uygulamalar gelir."
-    order_description: "Kendi sıranızı belirlemek için bir uygulamayı simgesinden veya adından sürükleyin (ya da ⌥⇧↑ / ⌥⇧↓ tuşlarına basın); yerleştirmediğiniz uygulamalar ardından otomatik sırayla gelir."
+    order_description: "Kendi sıranızı belirlemek için bir uygulamayı simgesinden veya adından sürükleyin (ya da %{alt}%{shift}↑ / %{alt}%{shift}↓ tuşlarına basın); yerleştirmediğiniz uygulamalar ardından otomatik sırayla gelir."
     reset_order: "Otomatik sıraya sıfırla"
     volumes_description: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır. Bunları sıfırlamak için Modüller'de “Uygulama başına ses” modülünü açın."
     reset_volumes:
@@ -242,20 +263,32 @@ settings:
   island:
     open_on_hover_description: "Kapalı: ada yalnızca tıklamayla veya kısayol tuşuyla açılır. Adanın kendisini Modüller'de açın veya kapatın."
     open_delay_description: "Ada açılmadan önce imlecin adanın üzerinde ne kadar duracağı."
-    hover_modifier_description: "Üzerine gelme yalnızca bu tuş basılıyken önizler ve açar; böylece menü çubuğuna nişan almak adayı açmaz. Tıklama her zaman açar."
+    hover_modifier_description:
+      macos: "Üzerine gelme yalnızca bu tuş basılıyken önizler ve açar; böylece menü çubuğuna nişan almak adayı açmaz. Tıklama her zaman açar."
+      others: "Üzerine gelme yalnızca bu tuş basılıyken önizler ve açar; böylece %{tray} alanına nişan almak adayı açmaz. Tıklama her zaman açar."
     hover_modifier:
       none: "Yok"
-      option: "Option ⌥"
-      control: "Control ⌃"
-      command: "Command ⌘"
-      shift: "Shift ⇧"
+      option:
+        macos: "Option ⌥"
+        others: "%{alt_key}"
+      control:
+        macos: "Control ⌃"
+        others: "%{ctrl_key}"
+      command:
+        macos: "Command ⌘"
+        others: "Super"
+      shift:
+        macos: "Shift ⇧"
+        others: "%{shift_key}"
       fn: "Fn"
-    sections_description: "Menü çubuğu menüsü her bölümü gösterir; ada yalnızca burada açılanları, açtığınız sırayla gösterir."
+    sections_description:
+      macos: "Menü çubuğu menüsü her bölümü gösterir; ada yalnızca burada açılanları, açtığınız sırayla gösterir."
+      others: "%{tray} menüsü her bölümü gösterir; ada yalnızca burada açılanları, açtığınız sırayla gösterir."
     close_on_leave_description: "Tıklamayla veya kısayol tuşuyla açıldığında da. Dışarı tıklamak veya Esc her zaman kapatır."
     close_delay_description: "Ada kapanmadan önce imlecin ne kadar uzakta kalabileceği."
     closed: "Kapalı adada"
     notify_copy_description: "Başka bir uygulama kopyaladığında “Kopyalandı” yazısını ve türünü (Metin, Görüntü, dosyalar) gösterir; içeriği asla göstermez."
-    notify_volume_description: "Sistem ses düzeyi veya sessiz durumu değiştiğinde ses düzeyini gösterir. macOS ses göstergesi yine görünür."
+    notify_volume_description: "Sistem ses düzeyi veya sessiz durumu değiştiğinde ses düzeyini gösterir. %{os} ses göstergesi yine görünür."
     show_activities_description: "Bir şey çalışırken duran küçük simgeler; örneğin uyanık tutma."
     hotkey_none: "Yok"
     hotkey_description: "Adayı herhangi bir uygulamadan açar. Yapılandırma dosyasında `[island] hotkey` olarak ayarlayın (örneğin “ctrl+opt+cmd+i”), sonra Toolcrab'ı yeniden başlatın."
@@ -266,7 +299,9 @@ settings:
     legacy_commas_description: "rgb(30 144 255) yerine rgb(30, 144, 255); RGBA ve HSL için de."
     history_limit_description: "Eski renkler atılır; daha düşük bir sınır hemen uygulanır."
   monitor:
-    models_description: "Yalnızca monitör ekrandayken bu Mac'teki (127.0.0.1) çalıştırıcılara hangi modellerin yüklü olduğunu sorar. Hiçbir şey yüklenmez veya kaldırılmaz."
+    models_description:
+      macos: "Yalnızca monitör ekrandayken bu Mac'teki (127.0.0.1) çalıştırıcılara hangi modellerin yüklü olduğunu sorar. Hiçbir şey yüklenmez veya kaldırılmaz."
+      others: "Yalnızca monitör ekrandayken bu %{computer} üzerindeki (127.0.0.1) çalıştırıcılara hangi modellerin yüklü olduğunu sorar. Hiçbir şey yüklenmez veya kaldırılmaz."
   timer:
     sound_description: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."
@@ -277,7 +312,9 @@ settings:
     open_agents: "Ajanlar ayarlarını aç"
   homebrew:
     check_description: "Arka planda `brew outdated` çalıştırır (yalnızca okuma, `brew update` yok). Liste, açtığınızda ve Yenile ile de okunur."
-    attention_description: "Menü çubuğu panelinin üstündeki uyarı simgesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
+    attention_description:
+      macos: "Menü çubuğu panelinin üstündeki uyarı simgesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
+      others: "%{tray} panelinin üstündeki uyarı simgesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
     check_off: "Kapalı"
     check_hourly: "Her saat"
     check_every:
@@ -352,7 +389,7 @@ home:
   title: "Ana Sayfa"
   version: "Toolcrab %{version}"
   facts:
-    macos: "macOS"
+    os: "%{os}"
     chip: "Çip"
     model: "Model"
     memory: "Bellek"
@@ -396,7 +433,9 @@ attention:
       one: "%{count} kopya parolaya benziyor"
       other: "%{count} kopya parolaya benziyor"
   accessibility:
-    missing: "Erişilebilirlik izni eksik (yapıştırma ve medya tuşları)"
+    missing:
+      macos: "Erişilebilirlik izni eksik (yapıştırma ve medya tuşları)"
+      others: "Toolcrab tuş gönderemiyor (yapıştırma ve medya tuşları)"
   settings:
     config_broken: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor; dosya %{file} olarak saklandı"
 
@@ -413,7 +452,9 @@ media:
     play_apps: "Oynat — %{apps}"
     pause_apps: "Duraklat — %{apps}"
     toggle_apps: "Oynat / Duraklat — %{apps}"
-  needs_access: "Medya düğmelerini kullanmak için Erişilebilirlik izni verin"
+  needs_access:
+    macos: "Medya düğmelerini kullanmak için Erişilebilirlik izni verin"
+    others: "Medya düğmelerini kullanmak için Toolcrab'ın tuş göndermesine izin verin"
   widget:
     nothing_plays: "Hiçbir şey çalmıyor"
 
@@ -446,7 +487,7 @@ audio:
     mute: "Sesi kapat (M)"
     unmute: "Sesi aç (M)"
     reset: "%100'e sıfırla (R)"
-    slider: "Ses düzeyi (← → 5'er, ⇧ ile 1'er; ↑ ↓ seç)"
+    slider: "Ses düzeyi (← → 5'er, %{shift_key} ile 1'er; ↑ ↓ seç)"
     balance: "Denge: %{balance}"
   balance:
     tooltip: "Denge"
@@ -476,11 +517,19 @@ audio:
     pro_audio: "Kendi sesini yöneten bir müzik prodüksiyon uygulaması."
     processes_gone: "Uygulamanın ses işlemleri sona erdi."
     no_output_device: "Ses çıkış aygıtı yok."
-    refused: "macOS ses yakalamayı (audio tap) reddetti (%{step}, hata %{status}); ses yakalama izni büyük olasılıkla eksik: Sistem Ayarları → Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünde Toolcrab'a izin verin."
+    refused:
+      macos: "macOS ses yakalamayı (audio tap) reddetti (%{step}, hata %{status}); ses yakalama izni büyük olasılıkla eksik: Sistem Ayarları → Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünde Toolcrab'a izin verin."
+      others: "%{os} ses yakalamayı reddetti (%{step}, hata %{status}); ses yakalama izni büyük olasılıkla eksik: %{settings_app} uygulamasında Toolcrab'a izin verin."
   permission:
-    text: "Toolcrab uygulamaların ses düzeylerini değiştiremiyor. Sistem Ayarları → Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünde izin verin."
-    open: "Sistem Ayarları'nı Aç"
-    open_tooltip: "Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünü aç"
+    text:
+      macos: "Toolcrab uygulamaların ses düzeylerini değiştiremiyor. Sistem Ayarları → Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünde izin verin."
+      others: "Toolcrab uygulamaların ses düzeylerini değiştiremiyor. %{settings_app} uygulamasında izin verin."
+    open:
+      macos: "Sistem Ayarları'nı Aç"
+      others: "%{settings_app} Uygulamasını Aç"
+    open_tooltip:
+      macos: "Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünü aç"
+      others: "Ses yakalama iznini aç"
   quick:
     output:
       title: "Çıkış aygıtı"
@@ -497,7 +546,9 @@ audio:
 
 awake:
   quick:
-    title: "Mac'i uyanık tut"
+    title:
+      macos: "Mac'i uyanık tut"
+      others: "%{computer} uyanık kalsın"
     "on": "Uyanık tut: açık"
     "off": "Uyanık tut: kapalı"
 
@@ -525,11 +576,11 @@ clipboard:
   entry:
     click_copy: "Kopyalamak için tıklayın (↩)"
     click_paste: "Yapıştırmak için tıklayın (↩)"
-    copy_plain: "Biçimlendirmeden kopyala (⇧↩)"
-    paste_plain: "Biçimlendirmeden yapıştır (⇧↩)"
-    pin: "Sabitle (⌘P)"
-    unpin: "Sabitlemeyi kaldır (⌘P)"
-    delete: "Sil (⌘⌫)"
+    copy_plain: "Biçimlendirmeden kopyala (%{shift}↩)"
+    paste_plain: "Biçimlendirmeden yapıştır (%{shift}↩)"
+    pin: "Sabitle (%{cmd}P)"
+    unpin: "Sabitlemeyi kaldır (%{cmd}P)"
+    delete: "Sil (%{cmd}⌫)"
     open: "Varsayılan uygulamada aç"
     open_missing: "Dosya artık orada değil"
     never_save: "%{app} uygulamasından asla kaydetme"
@@ -624,7 +675,7 @@ color:
     title: "Geçmiş"
     clear: "Temizle"
     empty: "Seçilen renkler burada görünür."
-    swatch_tooltip: "%{color} — Tıklama: geçerli yap · ⌥-tıklama: bununla karşılaştır"
+    swatch_tooltip: "%{color} — Tıklama: geçerli yap · %{alt_key}-tıklama: bununla karşılaştır"
   quick:
     pick:
       title: "Renk seç"
@@ -682,8 +733,12 @@ homebrew:
     failed: "Başarısız"
     failed_exit: "Başarısız (çıkış %{code})"
     cancel_tooltip: "brew'u durdurur; bir paket yarı yükseltilmiş kalabilir"
-    terminal: "Terminal'i Aç"
-    terminal_tooltip: "Parolanız gerekiyor. “%{command}” komutunu kopyalar ve Terminal'i açar: oraya yapıştırın."
+    terminal:
+      macos: "Terminal'i Aç"
+      others: "%{terminal} Uygulamasını Aç"
+    terminal_tooltip:
+      macos: "Parolanız gerekiyor. “%{command}” komutunu kopyalar ve Terminal'i açar: oraya yapıştırın."
+      others: "Parolanız gerekiyor. “%{command}” komutunu kopyalar ve %{terminal} uygulamasını açar: oraya yapıştırın."
   log:
     show: "Günlük"
     hide: "Günlüğü gizle"
@@ -696,7 +751,9 @@ homebrew:
     not_installed: "Homebrew yüklü değil. brew.sh adresinden edinin."
     busy: "Çalışan Homebrew görevi bitene kadar bekleyin."
     bad_name: "“%{name}” bir Homebrew paket adı değil."
-    pinned: "%{name} sabitlenmiş. Önce Terminal'de sabitlemesini kaldırın."
+    pinned:
+      macos: "%{name} sabitlenmiş. Önce Terminal'de sabitlemesini kaldırın."
+      others: "%{name} sabitlenmiş. Önce %{terminal} uygulamasında sabitlemesini kaldırın."
   failure:
     not_found: "brew bulunamadı."
     spawn: "brew çalıştırılamadı: %{error}"
@@ -780,7 +837,7 @@ processes:
     ourselves: "Bu, Toolcrab'ın kendisi; menüsünden çıkın."
     our_parent: "Bu işlem Toolcrab'ı başlattı ve buradan durdurulmaz."
     not_yours: "Bu işlem başka bir kullanıcıya ait."
-    protected: "macOS için %{name} gerekli; buradan asla durdurulmaz."
+    protected: "%{os} için %{name} gerekli; buradan asla durdurulmaz."
     ended: "Bu işlem sona erdi."
     failed: "İşlem durdurulmadı: %{error}"
     survived_force: "Zorla durdurulduktan sonra hâlâ çalışıyor."
@@ -850,3 +907,31 @@ gpui_component:
     no_results: "Eşleşen ayar yok"
     no_results_description: "Başka bir anahtar sözcük deneyin."
     Reset All: "Tümünü Sıfırla"
+os:
+  computer:
+    mac: "Mac"
+    computer: "bilgisayar"
+    pc: "PC"
+  tray:
+    menu_bar: "menü çubuğu"
+    top_bar: "üst çubuk"
+    system_tray: "sistem tepsisi"
+  file_manager:
+    finder: "Finder"
+    files: "Dosyalar"
+    explorer: "Dosya Gezgini"
+  settings_app:
+    system_settings: "Sistem Ayarları"
+    settings: "Ayarlar"
+  terminal:
+    terminal: "Terminal"
+  keys:
+    mac:
+      command: "⌘"
+      option: "⌥"
+      control: "⌃"
+      shift: "⇧"
+    pc:
+      ctrl: "Ctrl"
+      alt: "Alt"
+      shift: "Shift"

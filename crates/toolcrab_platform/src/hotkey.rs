@@ -40,7 +40,9 @@ pub struct Hotkey {
 
 impl Hotkey {
     /// Parses `"cmd+shift+v"`: modifiers and one key joined by `+`, any order and case.
-    /// Modifiers: `cmd`/`command`, `shift`, `opt`/`option`/`alt`, `ctrl`/`control`. Keys:
+    /// Modifiers: `cmd`/`command` (also `super`, `win`, `meta`: the same key on Linux and
+    /// Windows), `primary` (`cmd` on macOS, `ctrl` elsewhere), `shift`, `opt`/`option`/`alt`,
+    /// `ctrl`/`control`. Keys:
     /// letters, digits, `f1`..`f20`, `space`. An empty (or blank) text means "no hotkey" and
     /// gives `Ok(None)`.
     ///
@@ -59,7 +61,9 @@ impl Hotkey {
                 return Err(format!("`{text}` has an empty part around `+`"));
             }
             let flag = match part.as_str() {
-                "cmd" | "command" => Some(&mut modifiers.command),
+                "cmd" | "command" | "super" | "win" | "meta" => Some(&mut modifiers.command),
+                "primary" if cfg!(target_os = "macos") => Some(&mut modifiers.command),
+                "primary" => Some(&mut modifiers.control),
                 "shift" => Some(&mut modifiers.shift),
                 "opt" | "option" | "alt" => Some(&mut modifiers.option),
                 "ctrl" | "control" => Some(&mut modifiers.control),
@@ -90,6 +94,25 @@ impl Hotkey {
         Ok(Some(Hotkey { modifiers, key }))
     }
 }
+
+/// The system refused a hotkey because another app (or the system) holds the combination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HotkeyTaken {
+    /// The OS's own error code.
+    pub status: i32,
+}
+
+impl std::fmt::Display for HotkeyTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the hotkey is not available, another app may use it (error {})",
+            self.status
+        )
+    }
+}
+
+impl std::error::Error for HotkeyTaken {}
 
 fn parse_key(part: &str) -> Option<Key> {
     if part == "space" {
@@ -124,6 +147,50 @@ mod tests {
             option,
             control,
         }
+    }
+
+    #[test]
+    fn super_win_and_meta_name_cmd_and_primary_is_the_platform_key() {
+        for text in [
+            "super+shift+v",
+            "win+shift+v",
+            "META+shift+v",
+            "command+shift+v",
+        ] {
+            assert_eq!(parsed(text), parsed("cmd+shift+v"), "{text}");
+        }
+        let primary = parsed("primary+shift+v");
+        if cfg!(target_os = "macos") {
+            assert_eq!(primary, parsed("cmd+shift+v"));
+        } else {
+            assert_eq!(primary, parsed("ctrl+shift+v"));
+        }
+        assert!(Hotkey::parse("super+cmd+v").is_err(), "the same key twice");
+        let twice = if cfg!(target_os = "macos") {
+            "primary+cmd+v"
+        } else {
+            "primary+ctrl+v"
+        };
+        assert!(Hotkey::parse(twice).is_err(), "{twice}");
+        assert!(
+            Hotkey::parse("primary+v").unwrap().is_some(),
+            "strong enough alone"
+        );
+        assert_eq!(
+            parsed("ctrl+opt+cmd+v"),
+            parsed("ctrl+alt+super+v"),
+            "the default reads on every OS"
+        );
+    }
+
+    #[test]
+    fn a_taken_hotkey_is_a_typed_error_with_the_old_message() {
+        let error = anyhow::Error::new(HotkeyTaken { status: -9878 });
+        assert_eq!(
+            error.to_string(),
+            "the hotkey is not available, another app may use it (error -9878)"
+        );
+        assert!(error.downcast_ref::<HotkeyTaken>().is_some());
     }
 
     #[test]
@@ -233,7 +300,7 @@ mod tests {
             ("cmd+ж", "unknown key `ж` in `cmd+ж`"),
             ("cmd+é", "unknown key `é` in `cmd+é`"),
             ("cmd+;", "unknown key `;` in `cmd+;`"),
-            ("super+v", "unknown key `super` in `super+v`"),
+            ("hyper+v", "unknown key `hyper` in `hyper+v`"),
         ] {
             assert_eq!(Hotkey::parse(text), Err(message.to_string()), "{text}");
         }

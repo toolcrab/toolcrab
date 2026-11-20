@@ -66,7 +66,10 @@ pub fn cpu_percent(before_ns: Option<u64>, now_ns: Option<u64>, elapsed: Duratio
 pub fn merge_ports(sockets: &[ListeningPort]) -> Vec<(u16, i32, Vec<String>)> {
     let mut merged: BTreeMap<(u16, i32), Vec<String>> = BTreeMap::new();
     for socket in sockets {
-        let addresses = merged.entry((socket.port, socket.pid)).or_default();
+        let Ok(pid) = i32::try_from(socket.pid) else {
+            continue;
+        };
+        let addresses = merged.entry((socket.port, pid)).or_default();
         if !addresses.contains(&socket.address) {
             addresses.push(socket.address.clone());
         }
@@ -288,12 +291,13 @@ pub fn top(rows: Vec<Row>, sort: Sort, filter: &Filter, limit: usize) -> Vec<Row
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use toolcrab_platform::Pid;
 
-    fn socket(port: u16, address: &str, pid: i32) -> ListeningPort {
+    fn socket(port: u16, address: &str, pid: u32) -> ListeningPort {
         ListeningPort {
             port,
             address: address.into(),
-            pid,
+            pid: Pid(pid),
         }
     }
 

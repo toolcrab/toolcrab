@@ -42,7 +42,7 @@ ui:
   sortable:
     with_drag_hint: "%{tooltip} (arrastrar para reordenar)"
   tabs:
-    tooltip: "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)"
+    tooltip: "%{title} (%{ctrl}⇥ siguiente; arrastrar para reordenar, o %{alt}%{shift}← / %{alt}%{shift}→)"
 
 features:
   audio:
@@ -50,7 +50,9 @@ features:
     description: "Muestra qué apps reproducen sonido y cambia su volumen."
   awake:
     name: "Mantener activa"
-    description: "Un botón que mantiene activas la Mac y su pantalla mientras está encendido."
+    description:
+      macos: "Un botón que mantiene activas la Mac y su pantalla mientras está encendido."
+      others: "Un botón que mantiene activas la %{computer} y su pantalla mientras está encendido."
   clipboard:
     name: "Historial del portapapeles"
     description: "Recuerda el texto, los enlaces, las imágenes y los archivos copiados."
@@ -62,10 +64,14 @@ features:
     description: "Fórmulas y casks de Homebrew desactualizados, con Actualizar y Actualizar Homebrew."
   island:
     name: "Isla"
-    description: "Abre el portapapeles y el mezclador desde la muesca (o una cápsula en la barra de menús)."
+    description:
+      macos: "Abre el portapapeles y el mezclador desde la muesca (o una cápsula en la barra de menús)."
+      others: "Abre el portapapeles y el mezclador desde la parte superior de la pantalla (o una cápsula en la %{tray})."
   media:
     name: "Controles multimedia"
-    description: "macOS no permite que las apps lean los datos de la pista. Toolcrab puede enviar reproducir / pausa, siguiente y anterior como las teclas multimedia."
+    description:
+      macos: "macOS no permite que las apps lean los datos de la pista. Toolcrab puede enviar reproducir / pausa, siguiente y anterior como las teclas multimedia."
+      others: "Toolcrab puede enviar reproducir / pausa, siguiente y anterior como las teclas multimedia."
   monitor:
     name: "Monitor del sistema"
     description: "Carga de GPU, CPU, memoria y swap, y los modelos que Ollama o LM Studio tienen cargados."
@@ -93,7 +99,9 @@ menus:
     select_all: "Seleccionar todo"
   window:
     title: "Ventana"
-    minimize: "Minimizar"
+    minimize:
+      macos: "Minimizar"
+      others: "Minimizar"
     close: "Cerrar"
 
 
@@ -101,7 +109,7 @@ settings:
   specs:
     theme:
       label: "Tema"
-      description: "Claro, oscuro o según la apariencia de macOS."
+      description: "Claro, oscuro o según la apariencia de %{os}."
     general:
       hide_from_capture:
         label: "Ocultar en las capturas de pantalla"
@@ -109,7 +117,9 @@ settings:
         label: "Idioma"
     popover:
       quick:
-        label: "Barra rápida en el panel de la barra de menús"
+        label:
+          macos: "Barra rápida en el panel de la barra de menús"
+          others: "Barra rápida en el panel de la %{tray}"
     island:
       open_on_hover:
         label: "Abrir al pasar el puntero"
@@ -191,6 +201,7 @@ settings:
       reveal_passwords:
         label: "Los agentes pueden leer contraseñas"
         description: "Permitir que los agentes MCP lean completas las posibles contraseñas del historial del portapapeles. Una copia conservada con “Conservar” es una entrada normal que los agentes siempre pueden leer."
+  hotkey_taken: "otra app ya usa esta combinación."
   unavailable: "No está disponible en este sistema."
   pages:
     general: "General"
@@ -210,7 +221,7 @@ settings:
       light: "Claro"
       dark: "Oscuro"
     language:
-      description: "El idioma de las ventanas de Toolcrab. Sistema toma el primer idioma de la lista de macOS que Toolcrab tenga."
+      description: "El idioma de las ventanas de Toolcrab. Sistema toma el primer idioma de la lista de %{os} que Toolcrab tenga."
       system: "Sistema"
   clipboard:
     passwords_group: "Contraseñas"
@@ -222,20 +233,30 @@ settings:
     add_app: "Agregar app…"
     paste_description: "Sin el permiso de abajo, elegir una entrada solo la copia."
     permission: "Permiso"
-    accessibility_allowed: "Accesibilidad: permitida"
-    accessibility_why: "Pegar requiere Accesibilidad, para que Toolcrab pueda presionar ⌘V en la app activa."
-    allow_accessibility: "Permitir en Configuración del Sistema…"
-    allow_accessibility_tooltip: "Muestra la solicitud de Accesibilidad del sistema para Toolcrab"
+    accessibility_allowed:
+      macos: "Accesibilidad: permitida"
+      others: "Pegar: permitido"
+    accessibility_why:
+      macos: "Pegar requiere Accesibilidad, para que Toolcrab pueda presionar ⌘V en la app activa."
+      others: "Para pegar, Toolcrab puede presionar %{cmd}V en la app activa."
+    allow_accessibility:
+      macos: "Permitir en Configuración del Sistema…"
+      others: "Permitir en %{settings_app}…"
+    allow_accessibility_tooltip:
+      macos: "Muestra la solicitud de Accesibilidad del sistema para Toolcrab"
+      others: "Muestra la solicitud de permiso del sistema para Toolcrab"
     hotkey_none: "Ninguno"
     hotkey_invalid: "Sección [clipboard] no válida"
     hotkey_description: "Abre el portapapeles desde cualquier app. Se cambia como `[clipboard] hotkey` en el archivo de configuración; luego hay que reiniciar Toolcrab."
     config_file: "Archivo de configuración"
     config_file_description: "Los ajustes que aún no tienen control aquí están en este archivo."
     config_unknown: "Desconocido (HOME no está definido)"
-    reveal_config: "Mostrar en Finder"
+    reveal_config:
+      macos: "Mostrar en Finder"
+      others: "Mostrar en %{file_manager}"
   audio:
     sort_description: "Desactivado: el mezclador mantiene su orden mientras está abierto. Activado: las apps que reproducen suben arriba y luego las que tienen el volumen cambiado."
-    order_description: "Arrastrar una app por su ícono o su nombre (o presionar ⌥⇧↑ / ⌥⇧↓) para definir un orden propio; las apps sin ubicar siguen en orden automático."
+    order_description: "Arrastrar una app por su ícono o su nombre (o presionar %{alt}%{shift}↑ / %{alt}%{shift}↓) para definir un orden propio; las apps sin ubicar siguen en orden automático."
     reset_order: "Restablecer el orden automático"
     volumes_description: "Los volúmenes cambiados se recuerdan por app. Para restablecerlos, activa Audio por app en Módulos."
     reset_volumes:
@@ -249,20 +270,32 @@ settings:
   island:
     open_on_hover_description: "Desactivado: la isla solo se abre con un clic o con el atajo. La isla en sí se activa o desactiva en Módulos."
     open_delay_description: "Cuánto tiempo descansa el puntero sobre la isla antes de que se abra."
-    hover_modifier_description: "Al pasar el puntero, la isla se asoma y se abre solo mientras se mantiene esta tecla, así apuntar a la barra de menús no la abre. Un clic siempre la abre."
+    hover_modifier_description:
+      macos: "Al pasar el puntero, la isla se asoma y se abre solo mientras se mantiene esta tecla, así apuntar a la barra de menús no la abre. Un clic siempre la abre."
+      others: "Al pasar el puntero, la isla se asoma y se abre solo mientras se mantiene esta tecla, así apuntar a la %{tray} no la abre. Un clic siempre la abre."
     hover_modifier:
       none: "Ninguna"
-      option: "Opción ⌥"
-      control: "Control ⌃"
-      command: "Comando ⌘"
-      shift: "Mayúsculas ⇧"
+      option:
+        macos: "Opción ⌥"
+        others: "%{alt_key}"
+      control:
+        macos: "Control ⌃"
+        others: "%{ctrl_key}"
+      command:
+        macos: "Comando ⌘"
+        others: "Super"
+      shift:
+        macos: "Mayúsculas ⇧"
+        others: "%{shift_key}"
       fn: "Fn"
-    sections_description: "El menú de la barra de menús muestra todas las secciones; la isla, solo las activadas aquí, en el orden en que se activaron."
+    sections_description:
+      macos: "El menú de la barra de menús muestra todas las secciones; la isla, solo las activadas aquí, en el orden en que se activaron."
+      others: "El menú de la %{tray} muestra todas las secciones; la isla, solo las activadas aquí, en el orden en que se activaron."
     close_on_leave_description: "También si se abrió con un clic o con el atajo. Un clic fuera o Esc siempre la cierra."
     close_delay_description: "Cuánto tiempo puede estar fuera el puntero antes de que la isla se cierre."
     closed: "En la isla cerrada"
     notify_copy_description: "Muestra “Copiado” y el tipo (Texto, Imagen, archivos) cuando otra app copia algo, nunca el contenido."
-    notify_volume_description: "Muestra el volumen del sistema cuando cambia o se silencia. El indicador de volumen de macOS sigue apareciendo."
+    notify_volume_description: "Muestra el volumen del sistema cuando cambia o se silencia. El indicador de volumen de %{os} sigue apareciendo."
     show_activities_description: "Íconos pequeños que permanecen mientras algo está en curso, como Mantener activa."
     hotkey_none: "Ninguno"
     hotkey_description: "Abre la isla desde cualquier app. Se define como `[island] hotkey` en el archivo de configuración (por ejemplo, “ctrl+opt+cmd+i”); luego hay que reiniciar Toolcrab."
@@ -273,7 +306,9 @@ settings:
     legacy_commas_description: "rgb(30, 144, 255) en lugar de rgb(30 144 255); también RGBA y HSL."
     history_limit_description: "Los colores más antiguos se descartan; un límite menor se aplica de inmediato."
   monitor:
-    models_description: "Consulta a los ejecutores de esta Mac (127.0.0.1) qué modelos están cargados, solo mientras el monitor está en pantalla. No se carga ni se descarga nada."
+    models_description:
+      macos: "Consulta a los ejecutores de esta Mac (127.0.0.1) qué modelos están cargados, solo mientras el monitor está en pantalla. No se carga ni se descarga nada."
+      others: "Consulta a los ejecutores de esta %{computer} (127.0.0.1) qué modelos están cargados, solo mientras el monitor está en pantalla. No se carga ni se descarga nada."
   timer:
     sound_description: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."
@@ -284,7 +319,9 @@ settings:
     open_agents: "Abrir la configuración de Agentes"
   homebrew:
     check_description: "Ejecuta `brew outdated` en segundo plano (solo lectura, sin `brew update`). La lista también se lee al abrirla y con el botón de actualizar."
-    attention_description: "El ícono de advertencia en la parte superior del panel de la barra de menús las cuenta. Una comprobación fallida se muestra ahí de todos modos."
+    attention_description:
+      macos: "El ícono de advertencia en la parte superior del panel de la barra de menús las cuenta. Una comprobación fallida se muestra ahí de todos modos."
+      others: "El ícono de advertencia en la parte superior del panel de la %{tray} las cuenta. Una comprobación fallida se muestra ahí de todos modos."
     check_off: "Desactivado"
     check_hourly: "Cada hora"
     check_every:
@@ -366,7 +403,7 @@ home:
   title: "Inicio"
   version: "Toolcrab %{version}"
   facts:
-    macos: "macOS"
+    os: "%{os}"
     chip: "Chip"
     model: "Modelo"
     memory: "Memoria"
@@ -416,7 +453,9 @@ attention:
       many: "%{count} copias parecen contraseñas"
       other: "%{count} copias parecen contraseñas"
   accessibility:
-    missing: "Falta el permiso de Accesibilidad (pegar y teclas multimedia)"
+    missing:
+      macos: "Falta el permiso de Accesibilidad (pegar y teclas multimedia)"
+      others: "Toolcrab no puede enviar teclas (pegar y teclas multimedia)"
   settings:
     config_broken: "No se pudo leer config.toml, así que se usa la configuración predeterminada; el archivo se guardó como %{file}"
 
@@ -433,7 +472,9 @@ media:
     play_apps: "Reproducir — %{apps}"
     pause_apps: "Pausa — %{apps}"
     toggle_apps: "Reproducir / Pausa — %{apps}"
-  needs_access: "Permitir Accesibilidad para usar los botones multimedia"
+  needs_access:
+    macos: "Permitir Accesibilidad para usar los botones multimedia"
+    others: "Permitir que Toolcrab envíe teclas para usar los botones multimedia"
   widget:
     nothing_plays: "No se reproduce nada"
 
@@ -466,7 +507,7 @@ audio:
     mute: "Silenciar (M)"
     unmute: "Activar sonido (M)"
     reset: "Restablecer al 100% (R)"
-    slider: "Volumen (← → de 5 en 5, ⇧ de 1 en 1; ↑ ↓ seleccionar)"
+    slider: "Volumen (← → de 5 en 5, %{shift_key} de 1 en 1; ↑ ↓ seleccionar)"
     balance: "Balance: %{balance}"
   balance:
     tooltip: "Balance"
@@ -496,11 +537,19 @@ audio:
     pro_audio: "Es una app de producción musical que administra su propio audio."
     processes_gone: "Los procesos de audio de la app ya no existen."
     no_output_device: "No hay ningún dispositivo de salida de audio."
-    refused: "macOS rechazó la captura de audio (%{step}, error %{status}); probablemente falta el permiso de captura de audio: permite Toolcrab en Configuración del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema."
+    refused:
+      macos: "macOS rechazó la captura de audio (%{step}, error %{status}); probablemente falta el permiso de captura de audio: permite Toolcrab en Configuración del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema."
+      others: "%{os} rechazó la captura de audio (%{step}, error %{status}); probablemente falta el permiso de captura de audio: permite Toolcrab en %{settings_app}."
   permission:
-    text: "Toolcrab no puede cambiar el volumen de las apps. Permítelo en Configuración del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema."
-    open: "Abrir Configuración del Sistema"
-    open_tooltip: "Abrir Privacidad y seguridad → Grabación de pantalla y audio del sistema"
+    text:
+      macos: "Toolcrab no puede cambiar el volumen de las apps. Permítelo en Configuración del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema."
+      others: "Toolcrab no puede cambiar el volumen de las apps. Permítelo en %{settings_app}."
+    open:
+      macos: "Abrir Configuración del Sistema"
+      others: "Abrir %{settings_app}"
+    open_tooltip:
+      macos: "Abrir Privacidad y seguridad → Grabación de pantalla y audio del sistema"
+      others: "Abrir el permiso de captura de audio"
   quick:
     output:
       title: "Dispositivo de salida"
@@ -517,7 +566,9 @@ audio:
 
 awake:
   quick:
-    title: "Mantener activa la Mac"
+    title:
+      macos: "Mantener activa la Mac"
+      others: "Mantener activa la %{computer}"
     "on": "Mantener activa: sí"
     "off": "Mantener activa: no"
 
@@ -546,11 +597,11 @@ clipboard:
   entry:
     click_copy: "Clic para copiar (↩)"
     click_paste: "Clic para pegar (↩)"
-    copy_plain: "Copiar sin formato (⇧↩)"
-    paste_plain: "Pegar sin formato (⇧↩)"
-    pin: "Fijar (⌘P)"
-    unpin: "No fijar (⌘P)"
-    delete: "Eliminar (⌘⌫)"
+    copy_plain: "Copiar sin formato (%{shift}↩)"
+    paste_plain: "Pegar sin formato (%{shift}↩)"
+    pin: "Fijar (%{cmd}P)"
+    unpin: "No fijar (%{cmd}P)"
+    delete: "Eliminar (%{cmd}⌫)"
     open: "Abrir en la app predeterminada"
     open_missing: "El archivo ya no está"
     never_save: "Nunca guardar de %{app}"
@@ -647,7 +698,7 @@ color:
     title: "Historial"
     clear: "Borrar"
     empty: "Los colores tomados aparecen aquí."
-    swatch_tooltip: "%{color} — Clic: usar como actual · ⌥-clic: comparar con él"
+    swatch_tooltip: "%{color} — Clic: usar como actual · %{alt_key}-clic: comparar con él"
   quick:
     pick:
       title: "Tomar un color"
@@ -706,8 +757,12 @@ homebrew:
     failed: "Error"
     failed_exit: "Error (salida %{code})"
     cancel_tooltip: "Detiene brew; un paquete puede quedar actualizado a medias"
-    terminal: "Abrir Terminal"
-    terminal_tooltip: "Requiere tu contraseña. Copia “%{command}” y abre Terminal: pégalo ahí."
+    terminal:
+      macos: "Abrir Terminal"
+      others: "Abrir %{terminal}"
+    terminal_tooltip:
+      macos: "Requiere tu contraseña. Copia “%{command}” y abre Terminal: pégalo ahí."
+      others: "Requiere tu contraseña. Copia “%{command}” y abre %{terminal}: pégalo ahí."
   log:
     show: "Registro"
     hide: "Ocultar registro"
@@ -721,7 +776,9 @@ homebrew:
     not_installed: "Homebrew no está instalado. Puedes obtenerlo en brew.sh."
     busy: "Esperar a que termine la tarea de Homebrew en curso."
     bad_name: "“%{name}” no es un nombre de paquete de Homebrew."
-    pinned: "%{name} está fijado. Primero hay que liberarlo en Terminal."
+    pinned:
+      macos: "%{name} está fijado. Primero hay que liberarlo en Terminal."
+      others: "%{name} está fijado. Primero hay que liberarlo en %{terminal}."
   failure:
     not_found: "No se encontró brew."
     spawn: "No se pudo ejecutar brew: %{error}"
@@ -806,7 +863,7 @@ processes:
     ourselves: "Es el propio Toolcrab; sal de él desde su menú."
     our_parent: "Ese proceso inició Toolcrab y no se detiene desde aquí."
     not_yours: "Ese proceso pertenece a otro usuario."
-    protected: "macOS necesita %{name}; nunca se detiene desde aquí."
+    protected: "%{os} necesita %{name}; nunca se detiene desde aquí."
     ended: "Este proceso terminó."
     failed: "No se detuvo el proceso: %{error}"
     survived_force: "Sigue en ejecución después de forzar la detención."
@@ -878,3 +935,31 @@ gpui_component:
     no_results: "No hay configuraciones que coincidan"
     no_results_description: "Intenta con otra palabra clave."
     Reset All: "Restablecer todo"
+os:
+  computer:
+    mac: "Mac"
+    computer: "computadora"
+    pc: "PC"
+  tray:
+    menu_bar: "barra de menús"
+    top_bar: "barra superior"
+    system_tray: "bandeja del sistema"
+  file_manager:
+    finder: "Finder"
+    files: "Archivos"
+    explorer: "Explorador de archivos"
+  settings_app:
+    system_settings: "Configuración del Sistema"
+    settings: "Configuración"
+  terminal:
+    terminal: "Terminal"
+  keys:
+    mac:
+      command: "⌘"
+      option: "⌥"
+      control: "⌃"
+      shift: "⇧"
+    pc:
+      ctrl: "Ctrl"
+      alt: "Alt"
+      shift: "Mayús"

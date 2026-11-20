@@ -281,7 +281,7 @@ impl Feature for TimerFeature {
         #[cfg(test)]
         let dir = self.dir.clone().expect("tests give a directory");
         #[cfg(not(test))]
-        let dir = toolcrab_platform::app_dirs()?.data.join("timer");
+        let dir = toolcrab_platform::app_dirs()?.state.join("timer");
         self.waiter = Some(Waiter::start(self.shared.clone(), Store::new(dir))?);
         Ok(())
     }

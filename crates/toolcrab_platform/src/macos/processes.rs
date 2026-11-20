@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use anyhow::{Result, bail};
 
-use crate::{ListeningPort, ProcessSample};
+use crate::{ListeningPort, Pid, ProcessSample, StopMode};
 
 /// `PROC_PIDFDSOCKETINFO` (`sys/proc_info.h`).
 const PROC_PIDFDSOCKETINFO: c_int = 3;
@@ -117,7 +117,8 @@ struct SocketFdinfo {
 }
 
 /// `proc_pidinfo` into a value of `T`; `None` unless exactly `T` was filled.
-fn pid_info<T: Copy>(pid: i32, flavor: c_int) -> Option<T> {
+fn pid_info<T: Copy>(pid: Pid, flavor: c_int) -> Option<T> {
+    let pid = i32::try_from(pid).ok()?;
     let mut value = std::mem::MaybeUninit::<T>::zeroed();
     let size = size_of::<T>() as c_int;
     // SAFETY: `value` is a writable buffer of `size` bytes.
@@ -127,7 +128,7 @@ fn pid_info<T: Copy>(pid: i32, flavor: c_int) -> Option<T> {
 }
 
 /// Every pid on the system.
-fn all_pids() -> Vec<i32> {
+fn all_pids() -> Vec<Pid> {
     // SAFETY: a null buffer asks for the count only.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if count <= 0 {
@@ -138,8 +139,10 @@ fn all_pids() -> Vec<i32> {
     // SAFETY: `pids` is a writable buffer of `bytes` bytes.
     let filled = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast::<c_void>(), bytes) };
     pids.truncate(filled.max(0) as usize);
-    pids.retain(|pid| *pid > 0);
-    pids
+    pids.into_iter()
+        .filter(|&pid| pid > 0)
+        .filter_map(|pid| Pid::try_from(pid).ok())
+        .collect()
 }
 
 fn text(chars: &[libc::c_char]) -> String {
@@ -152,7 +155,8 @@ fn text(chars: &[libc::c_char]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn executable(pid: i32) -> Option<String> {
+fn executable(pid: Pid) -> Option<String> {
+    let pid = i32::try_from(pid).ok()?;
     let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: the buffer is writable for its length.
     let length =
@@ -184,14 +188,14 @@ fn timebase() -> (u64, u64) {
 
 /// One process of any user. Another user's process comes from the short record the kernel
 /// gives everyone: name, parent and owner only.
-pub(crate) fn process(pid: i32) -> Option<ProcessSample> {
+pub(crate) fn process(pid: Pid) -> Option<ProcessSample> {
     if let Some(bsd) = pid_info::<libc::proc_bsdinfo>(pid, libc::PROC_PIDTBSDINFO) {
         return Some(sample(pid, &bsd, bsd.pbi_uid == current_uid()));
     }
     let short: libc::proc_bsdshortinfo = pid_info(pid, libc::PROC_PIDT_SHORTBSDINFO)?;
     Some(ProcessSample {
         pid,
-        ppid: short.pbsi_ppid as i32,
+        ppid: Pid(short.pbsi_ppid),
         uid: short.pbsi_uid,
         name: text(&short.pbsi_comm),
         path: None,
@@ -201,7 +205,7 @@ pub(crate) fn process(pid: i32) -> Option<ProcessSample> {
     })
 }
 
-fn sample(pid: i32, bsd: &libc::proc_bsdinfo, ours: bool) -> ProcessSample {
+fn sample(pid: Pid, bsd: &libc::proc_bsdinfo, ours: bool) -> ProcessSample {
     let task: Option<libc::proc_taskinfo> = ours
         .then(|| pid_info(pid, libc::PROC_PIDTASKINFO))
         .flatten();
@@ -211,7 +215,7 @@ fn sample(pid: i32, bsd: &libc::proc_bsdinfo, ours: bool) -> ProcessSample {
         .unwrap_or_else(|| text(&bsd.pbi_comm));
     ProcessSample {
         pid,
-        ppid: bsd.pbi_ppid as i32,
+        ppid: Pid(bsd.pbi_ppid),
         uid: bsd.pbi_uid,
         name,
         path: ours.then(|| executable(pid)).flatten(),
@@ -244,7 +248,7 @@ pub(crate) fn user_processes() -> Vec<ProcessSample> {
 }
 
 /// The working directory of `pid`.
-pub(crate) fn working_dir(pid: i32) -> Option<String> {
+pub(crate) fn working_dir(pid: Pid) -> Option<String> {
     let info: libc::proc_vnodepathinfo = pid_info(pid, libc::PROC_PIDVNODEPATHINFO)?;
     // SAFETY: `vip_path` is a NUL-terminated C string inside its fixed buffer.
     let path = unsafe { CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
@@ -252,10 +256,13 @@ pub(crate) fn working_dir(pid: i32) -> Option<String> {
 }
 
 /// The listening TCP sockets of `pid` (IPv4 and IPv6 separately).
-pub(crate) fn listening_ports(pid: i32) -> Vec<ListeningPort> {
+pub(crate) fn listening_ports(pid: Pid) -> Vec<ListeningPort> {
+    let Ok(raw) = i32::try_from(pid) else {
+        return Vec::new();
+    };
     // SAFETY: a null buffer asks for the size of the descriptor list.
     let size =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+        unsafe { libc::proc_pidinfo(raw, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if size <= 0 {
         return Vec::new();
     }
@@ -269,7 +276,7 @@ pub(crate) fn listening_ports(pid: i32) -> Vec<ListeningPort> {
     ];
     // SAFETY: `fds` is a writable buffer of `size` bytes.
     let filled =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), size) };
+        unsafe { libc::proc_pidinfo(raw, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), size) };
     fds.truncate(filled.max(0) as usize / size_of::<libc::proc_fdinfo>());
     fds.iter()
         .filter(|fd| fd.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32)
@@ -278,7 +285,7 @@ pub(crate) fn listening_ports(pid: i32) -> Vec<ListeningPort> {
             // SAFETY: `info` is a writable buffer at least as large as `socket_fdinfo`.
             let filled = unsafe {
                 libc::proc_pidfdinfo(
-                    pid,
+                    raw,
                     fd.proc_fd,
                     PROC_PIDFDSOCKETINFO,
                     info.as_mut_ptr().cast(),
@@ -328,14 +335,23 @@ fn address(ini: &InSockinfo) -> String {
     }
 }
 
-/// Sends SIGTERM, or SIGKILL when `force`.
-pub(crate) fn signal(pid: i32, force: bool) -> Result<()> {
-    if pid <= 1 {
-        bail!("refusing to signal pid {pid}");
+/// The signal `mode` sends.
+fn signal_of(mode: StopMode) -> c_int {
+    match mode {
+        StopMode::AskToClose => libc::SIGTERM,
+        StopMode::Force => libc::SIGKILL,
     }
-    let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+}
+
+/// Sends `signal_of(mode)`. Refuses pid 0 and 1, and a pid that `pid_t` cannot hold (it would
+/// turn negative: a process group).
+pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
+    let raw = i32::try_from(pid).ok().filter(|&raw| raw > 1);
+    let Some(raw) = raw else {
+        bail!("refusing to signal pid {pid}");
+    };
     // SAFETY: a plain system call with a checked pid.
-    if unsafe { libc::kill(pid, signal) } != 0 {
+    if unsafe { libc::kill(raw, signal_of(mode)) } != 0 {
         bail!("{}", std::io::Error::last_os_error());
     }
     Ok(())
@@ -350,7 +366,7 @@ mod tests {
     fn our_own_process_reads_with_its_listening_ports() {
         let v4 = TcpListener::bind("127.0.0.1:0").unwrap();
         let v6 = TcpListener::bind("[::1]:0").unwrap();
-        let pid = std::process::id() as i32;
+        let pid = Pid(std::process::id());
         let ports = listening_ports(pid);
         let find = |port: u16| ports.iter().find(|listening| listening.port == port);
         let ours = find(v4.local_addr().unwrap().port()).expect("the IPv4 listener");
@@ -366,7 +382,7 @@ mod tests {
         assert!(sample.resident > 0 && sample.cpu_ns.is_some() && sample.started_us > 0);
         assert!(sample.path.is_some() && working_dir(pid).is_some());
         assert!(user_processes().iter().any(|process| process.pid == pid));
-        let launchd = process(1).unwrap();
+        let launchd = process(Pid(1)).unwrap();
         assert_eq!(launchd.uid, 0, "launchd belongs to root");
         assert!(
             launchd.path.is_none() && launchd.cpu_ns.is_none(),
@@ -378,7 +394,11 @@ mod tests {
                 .iter()
                 .all(|process| process.uid == current_uid())
         );
-        assert!(process(i32::MAX).is_none(), "no such pid");
+        assert!(process(Pid(i32::MAX as u32)).is_none(), "no such pid");
+        assert!(process(Pid(i32::MAX as u32 + 1)).is_none(), "no pid_t");
+        assert!(process(Pid(u32::MAX)).is_none(), "no pid_t");
+        assert!(listening_ports(Pid(u32::MAX)).is_empty());
+        assert_eq!(working_dir(Pid(u32::MAX)), None);
     }
 
     #[test]
@@ -387,15 +407,25 @@ mod tests {
             .arg("60")
             .spawn()
             .unwrap();
-        let pid = child.id() as i32;
-        signal(pid, false).unwrap();
+        let pid = Pid(child.id());
+        stop(pid, StopMode::AskToClose).unwrap();
         let status = child.wait().unwrap();
         assert!(!status.success());
         assert!(process(pid).is_none(), "reaped");
-        assert!(
-            signal(1, true).is_err() && signal(0, false).is_err(),
-            "never pid 0 or 1"
-        );
+        for pid in [0, 1, i32::MAX as u32 + 1, u32::MAX] {
+            for mode in [StopMode::AskToClose, StopMode::Force] {
+                let error = stop(Pid(pid), mode).unwrap_err();
+                assert_eq!(error.to_string(), format!("refusing to signal pid {pid}"));
+            }
+        }
+    }
+
+    #[test]
+    fn asking_to_close_is_sigterm_and_forcing_is_sigkill() {
+        assert_eq!(signal_of(StopMode::AskToClose), 15);
+        assert_eq!(signal_of(StopMode::Force), 9);
+        assert_eq!(signal_of(StopMode::AskToClose), libc::SIGTERM);
+        assert_eq!(signal_of(StopMode::Force), libc::SIGKILL);
     }
 
     /// Prints the listening port numbers of this user (no paths), to compare with

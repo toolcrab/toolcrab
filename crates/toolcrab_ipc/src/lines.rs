@@ -17,8 +17,8 @@ pub enum Line {
     End,
 }
 
-/// Reads up to the next newline, at most `max` bytes plus the newline. A last line without a
-/// newline still counts.
+/// Reads up to the next newline, at most `max` bytes plus the line ending ("\n" or "\r\n").
+/// A last line without a newline still counts; other carriage returns are kept.
 pub fn read_line(reader: &mut impl BufRead, max: usize) -> io::Result<Line> {
     let mut line = Vec::new();
     reader
@@ -26,6 +26,21 @@ pub fn read_line(reader: &mut impl BufRead, max: usize) -> io::Result<Line> {
         .take(max as u64 + 1)
         .read_until(b'\n', &mut line)?;
     if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        return Ok(Line::Request(line));
+    }
+    // A line of exactly `max` bytes ending in "\r\n": the cap stopped right before the "\n".
+    // A failed peek (a timed-out socket) leaves the line too long, so it is still answered.
+    if line.len() > max
+        && line.last() == Some(&b'\r')
+        && reader
+            .fill_buf()
+            .is_ok_and(|buffer| buffer.first() == Some(&b'\n'))
+    {
+        reader.consume(1);
         line.pop();
         return Ok(Line::Request(line));
     }
@@ -99,8 +114,78 @@ mod tests {
     }
 
     #[test]
-    fn carriage_return_is_kept_for_the_caller() {
-        assert_eq!(lines(b"a\r\n", 10), [request("a\r")]);
+    fn crlf_line_ending_is_stripped() {
+        assert_eq!(
+            lines(b"a\r\nb\nc\r\n\r\n", 10),
+            [request("a"), request("b"), request("c"), request("")]
+        );
+    }
+
+    #[test]
+    fn only_one_carriage_return_before_the_newline_is_stripped() {
+        assert_eq!(lines(b"a\r\r\n", 10), [request("a\r")]);
+    }
+
+    #[test]
+    fn carriage_return_elsewhere_is_kept() {
+        assert_eq!(
+            lines(b"a\rb\n\rc\nd\r", 10),
+            [request("a\rb"), request("\rc"), request("d\r")]
+        );
+    }
+
+    #[test]
+    fn crlf_line_at_the_cap_is_accepted() {
+        assert_eq!(
+            lines(b"12345\r\nok\n", 5),
+            [request("12345"), request("ok")]
+        );
+        assert_eq!(lines(b"1234\r\n", 5), [request("1234")]);
+        assert_eq!(lines(b"123456\r\nok\n", 5), [Line::TooLong, request("ok")]);
+        assert_eq!(lines(b"1234\r\r\n", 5), [request("1234\r")]);
+        assert_eq!(lines(b"12345\r", 5), [Line::TooLong], "a bare \\r counts");
+        assert_eq!(lines(b"12345\rx\n", 5), [Line::TooLong]);
+    }
+
+    /// Gives `data`, then fails every read as a timed-out socket does.
+    struct FailsAfter(Cursor<Vec<u8>>);
+
+    impl Read for FailsAfter {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            match self.0.read(buffer)? {
+                0 => Err(io::ErrorKind::TimedOut.into()),
+                read => Ok(read),
+            }
+        }
+    }
+
+    #[test]
+    fn a_carriage_return_at_the_cap_is_too_long_unless_a_newline_follows_even_when_reading_fails() {
+        let read = |input: &[u8]| {
+            let mut reader = io::BufReader::new(FailsAfter(Cursor::new(input.to_vec())));
+            read_line(&mut reader, 5).unwrap()
+        };
+        assert_eq!(read(b"12345\r\n"), request("12345"), "cap + \\r\\n");
+        assert_eq!(read(b"1234\r\n"), request("1234"), "one below + \\r\\n");
+        assert_eq!(
+            read(b"12345\r"),
+            Line::TooLong,
+            "cap + \\r, then a failed read"
+        );
+        assert_eq!(read(b"12345\rx"), Line::TooLong, "cap + \\r + another byte");
+        assert_eq!(
+            lines(b"12345\r", 5),
+            [Line::TooLong],
+            "cap + \\r, then the end"
+        );
+        let error = read_line(
+            &mut io::BufReader::new(FailsAfter(Cursor::new(b"12".to_vec()))),
+            5,
+        );
+        assert!(
+            error.is_err(),
+            "a failure inside the line is still an error"
+        );
     }
 
     #[test]

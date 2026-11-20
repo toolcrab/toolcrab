@@ -20,7 +20,7 @@ pub use commands::{
     Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, Gate, LogArgs, Rules, When,
     validate_args,
 };
-pub use files::{keep_copy, move_aside, restrict_to_owner, write_atomically};
+pub use files::{keep_copy, move_aside, write_atomically};
 pub use settings::{Settings, ThemeMode};
 pub use versioned::VersionedFile;
 
@@ -54,6 +54,11 @@ pub trait Feature {
     /// unavailable feature never starts, offers no command and shows as "not available".
     fn available(&self) -> bool {
         true
+    }
+
+    /// While available with a limit in this session: the key of the UI text that says it.
+    fn limit(&self) -> Option<&'static str> {
+        None
     }
 
     /// Whether its `[features]` switch is a privacy setting, which an agent needs the user's
@@ -91,6 +96,8 @@ pub struct FeatureInfo {
     pub private_switch: bool,
     /// `Feature::available`.
     pub available: bool,
+    /// `Feature::limit`.
+    pub limit: Option<&'static str>,
 }
 
 impl FeatureInfo {
@@ -102,6 +109,7 @@ impl FeatureInfo {
             running,
             private_switch: feature.private_switch(),
             available: feature.available(),
+            limit: feature.limit(),
         }
     }
 }

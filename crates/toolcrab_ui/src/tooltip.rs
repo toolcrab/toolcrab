@@ -331,8 +331,15 @@ mod tests {
 
     #[test]
     fn every_translated_tooltip_fits_and_keeps_its_key_hint_on_the_last_line() {
+        use toolcrab_platform::os_words::{LINUX, MACOS, WINDOWS};
+        let read = |locale, key: &str| {
+            [MACOS, LINUX, WINDOWS].map(|os| crate::i18n::text_for(locale, &os, key, &[]))
+        };
         for language in crate::i18n::LANGUAGES {
-            for (key, value) in crate::i18n::messages(language.code) {
+            let keys = crate::i18n::messages(language.code).into_keys();
+            for (key, value) in
+                keys.flat_map(|key| read(language.code, &key).map(|v| (key.clone(), v)))
+            {
                 let wrapped = text(&value);
                 let squeezed = |text: &str| -> String {
                     text.chars().filter(|c| !c.is_whitespace()).collect()

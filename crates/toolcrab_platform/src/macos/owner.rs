@@ -8,12 +8,14 @@ use std::sync::OnceLock;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
 
+use crate::Pid;
 use crate::audio::AppInfo;
 
 const MAX_DEPTH: usize = 6;
 
 /// The regular app that owns `pid`, if one can be found.
-pub(crate) fn owning_app(pid: i32) -> Option<AppInfo> {
+pub(crate) fn owning_app(pid: Pid) -> Option<AppInfo> {
+    let pid = i32::try_from(pid).ok()?;
     autoreleasepool(|_| {
         let start = responsible_pid(pid)
             .filter(|&responsible| responsible > 0)
@@ -43,8 +45,8 @@ fn regular_app(pid: i32) -> Option<AppInfo> {
         .or_else(|| bundle_id.clone())
         .unwrap_or_else(|| format!("Process {pid}"));
     Some(AppInfo {
-        pid,
-        bundle_id,
+        pid: Pid::try_from(pid).ok()?,
+        app_id: bundle_id.map(crate::AppId::bundle),
         name,
     })
 }
@@ -107,11 +109,13 @@ mod tests {
         let pid = i32::MAX;
         assert_eq!(process_name(pid), None);
         assert_eq!(parent_pid(pid), None);
-        assert_eq!(owning_app(pid), None);
+        assert_eq!(owning_app(Pid(i32::MAX as u32)), None);
+        assert_eq!(owning_app(Pid(i32::MAX as u32 + 1)), None);
+        assert_eq!(owning_app(Pid(u32::MAX)), None);
     }
 
     #[test]
     fn launchd_has_no_owning_app() {
-        assert_eq!(owning_app(1), None);
+        assert_eq!(owning_app(Pid(1)), None);
     }
 }

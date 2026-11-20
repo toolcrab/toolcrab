@@ -290,7 +290,11 @@ impl Feature for AudioFeature {
 
     /// Its own tests run it on any OS, with fakes.
     fn available(&self) -> bool {
-        cfg!(test) || toolcrab_platform::capabilities().per_app_volume
+        cfg!(test) || toolcrab_platform::capabilities().per_app_volume.usable()
+    }
+
+    fn limit(&self) -> Option<&'static str> {
+        toolcrab_platform::capabilities().per_app_volume.limit()
     }
 
     fn name(&self) -> &'static str {
@@ -302,7 +306,7 @@ impl Feature for AudioFeature {
     }
 
     fn start(&mut self) -> Result<()> {
-        let self_pid = std::process::id() as i32;
+        let self_pid = toolcrab_platform::Pid(std::process::id());
         #[cfg(test)]
         if let Some((source, owner, dir)) = &self.fake {
             let store = VolumeStore::new(dir.clone());
@@ -318,7 +322,7 @@ impl Feature for AudioFeature {
         }
         let source = toolcrab_platform::system_audio_source()?;
         let owner: OwnerLookup = Arc::new(toolcrab_platform::owning_app);
-        let store = VolumeStore::new(toolcrab_platform::app_dirs()?.data.join("audio"));
+        let store = VolumeStore::new(toolcrab_platform::app_dirs()?.state.join("audio"));
         self.service = Some(AudioService::start(
             source,
             owner,
@@ -662,10 +666,7 @@ fn list(shared: &Shared, only_playing: bool, all: bool) -> Value {
             .filter(|app| all || app.has_owner)
             .filter(|app| app.playing || !only_playing)
             .map(|app| {
-                let levels = app
-                    .bundle_id
-                    .as_deref()
-                    .and_then(|id| shared.take_levels(id));
+                let levels = app.key().and_then(|id| shared.take_levels(&id));
                 app_json(app, levels)
             })
             .collect(),
@@ -677,7 +678,7 @@ fn list(shared: &Shared, only_playing: bool, all: bool) -> Value {
 fn app_json(app: &AudioApp, levels: Option<toolcrab_platform::TapLevels>) -> Value {
     let mut value = json!({
         "name": app.name,
-        "bundle_id": app.bundle_id,
+        "bundle_id": app.key(),
         "pid": app.pid,
         "playing": app.playing,
         "audible": app.audible,
@@ -700,8 +701,8 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
     use toolcrab_core::{ErrorCode, Registry};
     use toolcrab_platform::{
-        AudioProcess, AudioSnapshot, AudioSource, AudioWatch, OnAudioUpdate, TapError, TapMeter,
-        VolumeTap,
+        AudioProcess, AudioSnapshot, AudioSource, AudioWatch, OnAudioUpdate, Pid, TapError,
+        TapMeter, VolumeTap,
     };
 
     pub(crate) use toolcrab_core::testing::TempDir;
@@ -713,17 +714,17 @@ pub(crate) mod tests {
         snapshot: AudioSnapshot,
         watches: usize,
         /// Live taps: pids → meter, and the device each plays to.
-        taps: Vec<(Vec<i32>, Arc<TapMeter>, String)>,
+        taps: Vec<(Vec<u32>, Arc<TapMeter>, String)>,
         /// The output devices the next snapshot lists.
         outputs: Vec<toolcrab_platform::OutputDevice>,
         /// Each `set_default_output` call, in order.
         default_calls: Vec<String>,
         /// Every `start_tap` call, in order, and when it came.
-        started: Vec<Vec<i32>>,
+        started: Vec<Vec<u32>>,
         started_at: Vec<std::time::Instant>,
         fail_with: Option<TapError>,
         /// Live passive meters: pids → meter.
-        meters: Vec<(Vec<i32>, Arc<TapMeter>)>,
+        meters: Vec<(Vec<u32>, Arc<TapMeter>)>,
         fail_meters: bool,
         /// Each `set_output_mute` call, in order.
         mute_calls: Vec<bool>,
@@ -835,7 +836,7 @@ pub(crate) mod tests {
         }
 
         /// Live taps as (pids, gain rounded to 4 places, to compare floats exactly).
-        fn taps(&self) -> Vec<(Vec<i32>, f32)> {
+        fn taps(&self) -> Vec<(Vec<u32>, f32)> {
             let round = |gain: f32| (gain * 10_000.0).round() / 10_000.0;
             self.0
                 .lock()
@@ -847,7 +848,7 @@ pub(crate) mod tests {
         }
 
         /// Live taps as (pids, device they play to).
-        fn tap_outputs(&self) -> Vec<(Vec<i32>, String)> {
+        fn tap_outputs(&self) -> Vec<(Vec<u32>, String)> {
             let state = self.0.lock().unwrap();
             state
                 .taps
@@ -857,13 +858,13 @@ pub(crate) mod tests {
         }
 
         /// Live passive meters as their pids.
-        fn meters(&self) -> Vec<Vec<i32>> {
+        fn meters(&self) -> Vec<Vec<u32>> {
             let state = self.0.lock().unwrap();
             state.meters.iter().map(|(pids, _)| pids.clone()).collect()
         }
 
         /// The meter of the passive tap on `pids`.
-        fn meter_on(&self, pids: &[i32]) -> Arc<TapMeter> {
+        fn meter_on(&self, pids: &[u32]) -> Arc<TapMeter> {
             let state = self.0.lock().unwrap();
             let found = state.meters.iter().find(|(on, _)| on == pids);
             found.expect("a meter on these pids").1.clone()
@@ -899,12 +900,12 @@ pub(crate) mod tests {
             self.0.lock().unwrap().fail_meters = fail;
         }
 
-        fn started(&self) -> Vec<Vec<i32>> {
+        fn started(&self) -> Vec<Vec<u32>> {
             self.0.lock().unwrap().started.clone()
         }
 
         /// When each `start_tap` call on `pids` came.
-        fn started_at(&self, pids: &[i32]) -> Vec<std::time::Instant> {
+        fn started_at(&self, pids: &[u32]) -> Vec<std::time::Instant> {
             let state = self.0.lock().unwrap();
             state
                 .started
@@ -916,7 +917,7 @@ pub(crate) mod tests {
         }
 
         /// Live taps as (pids, gain, balance), rounded.
-        fn tap_balances(&self) -> Vec<(Vec<i32>, f32, f32)> {
+        fn tap_balances(&self) -> Vec<(Vec<u32>, f32, f32)> {
             let round = |value: f32| (value * 10_000.0).round() / 10_000.0;
             let state = self.0.lock().unwrap();
             state
@@ -947,12 +948,12 @@ pub(crate) mod tests {
 
         fn start_tap(
             &self,
-            pids: &[i32],
+            pids: &[Pid],
             gain: f32,
             output: &str,
         ) -> Result<Box<dyn VolumeTap>, TapError> {
             let mut state = self.0.lock().unwrap();
-            state.started.push(pids.to_vec());
+            state.started.push(raw(pids));
             state.started_at.push(std::time::Instant::now());
             if let Some(error) = &state.fail_with {
                 return Err(error.clone());
@@ -960,7 +961,7 @@ pub(crate) mod tests {
             let meter = Arc::new(TapMeter::new(gain));
             state
                 .taps
-                .push((pids.to_vec(), meter.clone(), output.to_string()));
+                .push((raw(pids), meter.clone(), output.to_string()));
             Ok(Box::new(FakeTap {
                 state: self.0.clone(),
                 meter,
@@ -1025,7 +1026,7 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn start_meter(&self, pids: &[i32]) -> Result<Box<dyn VolumeTap>, TapError> {
+        fn start_meter(&self, pids: &[Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
             let mut state = self.0.lock().unwrap();
             if state.fail_meters {
                 return Err(TapError::Refused {
@@ -1034,7 +1035,7 @@ pub(crate) mod tests {
                 });
             }
             let meter = Arc::new(TapMeter::new(1.0));
-            state.meters.push((pids.to_vec(), meter.clone()));
+            state.meters.push((raw(pids), meter.clone()));
             Ok(Box::new(FakeMeter {
                 state: self.0.clone(),
                 meter,
@@ -1080,6 +1081,11 @@ pub(crate) mod tests {
         args: Value,
     ) -> Result<Value, toolcrab_core::CommandError> {
         registry.dispatch(Command::new(name, args))
+    }
+
+    /// The numbers of `pids`, as the fake records them.
+    fn raw(pids: &[Pid]) -> Vec<u32> {
+        pids.iter().map(|pid| pid.0).collect()
     }
 
     /// Waits until the controller thread has caught up (2 s at most).
@@ -2097,7 +2103,7 @@ pub(crate) mod tests {
             json!({ "app": "Music", "muted": false }),
         )
         .unwrap();
-        assert_eq!(setup.source.started(), Vec::<Vec<i32>>::new());
+        assert_eq!(setup.source.started(), Vec::<Vec<u32>>::new());
     }
 
     #[test]
@@ -2358,7 +2364,7 @@ pub(crate) mod tests {
         });
         let without_browser: Vec<AudioProcess> = scene()
             .into_iter()
-            .filter(|p| !(100..=103).contains(&p.pid))
+            .filter(|p| !(100..=103).contains(&p.pid.0))
             .collect();
         setup.source.emit(without_browser, Some("speakers"));
         wait_until("tap removed on quit", || setup.source.taps().is_empty());
@@ -2501,7 +2507,7 @@ pub(crate) mod tests {
         setup
     }
 
-    fn starts_on(setup: &Setup, pids: &[i32]) -> usize {
+    fn starts_on(setup: &Setup, pids: &[u32]) -> usize {
         setup
             .source
             .started()

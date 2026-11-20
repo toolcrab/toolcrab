@@ -27,7 +27,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use toolcrab_core::notice::{Glyph, Label, Notice, Notifier};
 use toolcrab_platform::{
-    BackupExclusionError, Pasteboard, PasteboardContent, PasteboardRead, RichText,
+    AppId, BackupExclusionError, Pasteboard, PasteboardContent, PasteboardRead, RichText,
 };
 
 use history::{History, Taken};
@@ -38,7 +38,7 @@ use store::Store;
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 
 /// Called after one app's rule changed (`None`: the rule was removed), on the caller's thread.
-pub type OnRuleChange = Arc<dyn Fn(&str, Option<AppRule>) + Send + Sync>;
+pub type OnRuleChange = Arc<dyn Fn(&AppId, Option<AppRule>) + Send + Sync>;
 
 /// How long a likely password from a `Passwords` app can be brought back before its files go.
 pub const PASSWORD_UNDO_WINDOW: Duration = Duration::from_secs(10);
@@ -47,7 +47,8 @@ pub const PASSWORD_UNDO_WINDOW: Duration = Duration::from_secs(10);
 /// `PasswordMode::Skip` or a `Passwords` rule), kept with its files until the undo ends.
 struct Pending {
     taken: Taken,
-    app: String,
+    /// The entry's app; always there for `Why::Rule`.
+    app: Option<AppId>,
     why: Why,
     /// A held password's formatting: in memory only, written when it is kept or brought back.
     rich: RichText,
@@ -143,7 +144,7 @@ pub struct HeldCopy {
     /// The held entry's id: a new hold gets a new one.
     pub id: String,
     /// The app it was copied in, when known.
-    pub app: Option<String>,
+    pub app: Option<AppId>,
     /// Held by `PasswordMode::Skip` (else by its app's `Passwords` rule).
     pub skipped: bool,
 }
@@ -316,11 +317,11 @@ impl Shared {
 
     /// Sets or removes (`None`) the rule of one app; applies to the next copy. Reports the
     /// change when it is one.
-    pub fn set_app_rule(&self, app: &str, rule: Option<AppRule>) {
+    pub fn set_app_rule(&self, app: &AppId, rule: Option<AppRule>) {
         let before = {
             let mut rules = lock(&self.rules);
             match rule {
-                Some(rule) => rules.insert(app.to_string(), rule),
+                Some(rule) => rules.insert(app.clone(), rule),
                 None => rules.remove(app),
             }
         };
@@ -347,26 +348,26 @@ impl Shared {
 
     /// "Never save from this app": takes entry `id` out of the history (its files stay until
     /// `finish_never_save`, so `undo_never_save` can bring it back exactly) and sets the app's
-    /// rule to `Never`. An earlier pending undo is finished first. The app's bundle id, or
-    /// `None` (nothing changed) when there is no such entry or it has no source app.
-    pub fn never_save(&self, id: &str) -> Result<Option<String>> {
+    /// rule to `Never`. An earlier pending undo is finished first. The entry's app, or `None`
+    /// (nothing changed) when there is no such entry or it has no source app.
+    pub fn never_save(&self, id: &str) -> Result<Option<AppId>> {
         self.take_with_rule(id, AppRule::Never)
     }
 
     /// "Always delete passwords from this app": like `never_save`, with the rule `Passwords`.
-    pub fn delete_passwords_from(&self, id: &str) -> Result<Option<String>> {
+    pub fn delete_passwords_from(&self, id: &str) -> Result<Option<AppId>> {
         self.take_with_rule(id, AppRule::Passwords)
     }
 
-    fn take_with_rule(&self, id: &str, rule: AppRule) -> Result<Option<String>> {
+    fn take_with_rule(&self, id: &str, rule: AppRule) -> Result<Option<AppId>> {
         let store = self.store()?;
-        let taken = {
+        let (app, taken) = {
             let mut history = lock(&self.history);
             let Some(app) = history
                 .in_copy_order()
                 .iter()
                 .find(|entry| entry.id == id)
-                .and_then(|entry| entry.app().map(str::to_string))
+                .and_then(|entry| entry.app().cloned())
             else {
                 return Ok(None);
             };
@@ -374,14 +375,14 @@ impl Shared {
                 return Ok(None);
             };
             save(self, &store, &history)?;
-            Pending {
+            let pending = Pending {
                 taken,
-                app,
+                app: Some(app.clone()),
                 why: Why::Rule,
                 rich: RichText::default(),
-            }
+            };
+            (app, pending)
         };
-        let app = taken.app.clone();
         self.hold(taken);
         self.set_app_rule(&app, Some(rule));
         self.notify();
@@ -413,7 +414,7 @@ impl Shared {
             save(self, &store, &history)?;
             restored
         };
-        if rule {
+        if rule && let Some(app) = app {
             self.set_app_rule(&app, None);
         }
         self.notify();
@@ -429,15 +430,16 @@ impl Shared {
         };
         Some(HeldCopy {
             id: pending.taken.entry.id.clone(),
-            app: pending.taken.entry.app().map(str::to_string),
+            app: pending.taken.entry.app().cloned(),
             skipped,
         })
     }
 
-    /// The app of a held likely password (empty when it names none), while its undo lasts.
+    /// The app text of a held likely password (empty when it names none), while its undo
+    /// lasts.
     pub fn held_password_app(&self) -> Option<String> {
         self.held_password()
-            .map(|held| held.app.unwrap_or_default())
+            .map(|held| held.app.map(|app| app.to_string()).unwrap_or_default())
     }
 
     /// "Keep" on a held password: it is stored on top, marked `Kept` (never flagged again),
@@ -624,7 +626,7 @@ impl ClipboardService {
     }
 
     /// Sets or removes one app's rule (see `Shared::set_app_rule`).
-    pub fn set_app_rule(&self, app: &str, rule: Option<AppRule>) {
+    pub fn set_app_rule(&self, app: &AppId, rule: Option<AppRule>) {
         self.shared.set_app_rule(app, rule);
     }
 
@@ -795,7 +797,7 @@ impl Worker {
         &self,
         own: bool,
         count: i64,
-        fronts: [Option<String>; 2],
+        fronts: [Option<AppId>; 2],
     ) -> Result<Option<(EntryKind, bool)>> {
         let read = self.pasteboard.read()?;
         if self.pasteboard.change_count() != count {
@@ -829,7 +831,7 @@ impl Worker {
         } else {
             apps::rule_for_copy(
                 &lock(&self.shared.rules),
-                &[source_app.as_deref(), other_app.as_deref()],
+                &[source_app.as_ref(), other_app.as_ref()],
                 sources_known(),
             )
         };
@@ -857,7 +859,7 @@ impl Worker {
         };
         let mut history = lock(&self.shared.history);
         if holds && !history.is_kept(&kind) {
-            let app = entry.source_app.clone().unwrap_or_default();
+            let app = entry.source_app.clone();
             let taken = history.taken_new(entry);
             drop(history);
             self.shared.hold(Pending {
@@ -966,7 +968,12 @@ fn unix_now() -> u64 {
 
 /// Whether this OS tells which app made a copy; its own tests run on any OS, with fakes.
 fn sources_known() -> bool {
-    cfg!(test) || toolcrab_platform::capabilities().source_app
+    cfg!(test) || source_known_with(toolcrab_platform::capabilities().source_app)
+}
+
+/// Only a source app the OS fully reports picks out an app; a limited one fails closed.
+fn source_known_with(support: toolcrab_platform::Support) -> bool {
+    support == toolcrab_platform::Support::Available
 }
 
 #[cfg(test)]
@@ -978,6 +985,14 @@ mod tests {
     use std::time::Instant;
 
     const POLL: Duration = Duration::from_millis(5);
+
+    #[test]
+    fn only_a_source_app_the_os_fully_reports_counts_as_known() {
+        use toolcrab_platform::Support;
+        assert!(source_known_with(Support::Available));
+        assert!(!source_known_with(Support::Limited("platform.limited.x")));
+        assert!(!source_known_with(Support::Absent));
+    }
 
     fn start(pasteboard: &FakePasteboard, dir: &std::path::Path) -> ClipboardService {
         ClipboardService::start(
@@ -1114,7 +1129,10 @@ mod tests {
         });
         let entries = wait_for(&service, |e| !e.is_empty());
         assert_eq!(texts(&entries), ["hello"]);
-        assert_eq!(entries[0].source_app.as_deref(), Some("com.apple.Notes"));
+        assert_eq!(
+            entries[0].source_app.as_ref().and_then(AppId::as_bundle),
+            Some("com.apple.Notes")
+        );
         assert!(!entries[0].pinned);
         assert!(entries[0].created_at > 1_700_000_000);
         drop(service);
@@ -1484,7 +1502,7 @@ mod tests {
     type RuleChanges = Vec<(String, Option<AppRule>)>;
 
     fn never(app: &str) -> AppRules {
-        [(app.to_string(), AppRule::Never)].into_iter().collect()
+        [(AppId::from(app), AppRule::Never)].into_iter().collect()
     }
 
     /// Copies `text` from `app` and waits (2 s at most) for `done`.
@@ -1526,7 +1544,7 @@ mod tests {
             } else {
                 PasteboardContent::Image(content::tests::png_header(2, 2))
             },
-            source_app: app.map(str::to_string),
+            source_app: app.map(AppId::from),
             rich: Default::default(),
         }
     }
@@ -1591,7 +1609,10 @@ mod tests {
         let shared = expiring();
         let service = start_with(&pasteboard, &dir, &shared);
         let entries = wait_for(&service, |e| e.len() == 3);
-        let apps: Vec<Option<&str>> = entries.iter().map(Entry::app).collect();
+        let apps: Vec<Option<&str>> = entries
+            .iter()
+            .map(|e| e.app().and_then(AppId::as_bundle))
+            .collect();
         assert_eq!(apps, [None, None, Some("com.apple.Notes")]);
         assert_eq!(shared.never_save("i").unwrap(), None);
         assert_eq!(shared.never_save("f").unwrap(), None);
@@ -1606,17 +1627,20 @@ mod tests {
         let shared = expiring();
         let service = start_with(&pasteboard, &dir, &shared);
         copy_from(&service, &pasteboard, "before", Some("com.app"));
-        shared.set_app_rule("com.app", Some(AppRule::Never));
+        shared.set_app_rule(&"com.app".into(), Some(AppRule::Never));
         pasteboard.copy(text_from("while banned", "com.app"));
         settle();
         assert_eq!(texts(&service.entries()), ["before"]);
         copy_from(&service, &pasteboard, "while banned", Some("com.allowed"));
         assert_eq!(texts(&service.entries()), ["while banned", "before"]);
         assert_eq!(
-            service.entries()[0].source_app.as_deref(),
+            service.entries()[0]
+                .source_app
+                .as_ref()
+                .and_then(AppId::as_bundle),
             Some("com.allowed")
         );
-        shared.set_app_rule("com.app", None);
+        shared.set_app_rule(&"com.app".into(), None);
         copy_from(&service, &pasteboard, "after", Some("com.app"));
         assert_eq!(
             texts(&service.entries()),
@@ -1633,11 +1657,11 @@ mod tests {
             sink.lock().unwrap().push((app.to_string(), rule));
         }));
         shared.set_app_rules(never("com.from-config"));
-        shared.set_app_rule("com.a", Some(AppRule::Never));
-        shared.set_app_rule("com.a", Some(AppRule::Never));
-        shared.set_app_rule("com.a", None);
-        shared.set_app_rule("com.a", None);
-        shared.set_app_rule("com.from-config", None);
+        shared.set_app_rule(&"com.a".into(), Some(AppRule::Never));
+        shared.set_app_rule(&"com.a".into(), Some(AppRule::Never));
+        shared.set_app_rule(&"com.a".into(), None);
+        shared.set_app_rule(&"com.a".into(), None);
+        shared.set_app_rule(&"com.from-config".into(), None);
         assert_eq!(
             *seen.lock().unwrap(),
             [
@@ -1648,7 +1672,7 @@ mod tests {
             "loading the config reports nothing; no change reports nothing"
         );
         let dir = test_dir("svc-rule-stop");
-        shared.set_app_rule("com.kept", Some(AppRule::Never));
+        shared.set_app_rule(&"com.kept".into(), Some(AppRule::Never));
         drop(start_with(&FakePasteboard::new(), &dir, &shared));
         assert_eq!(shared.app_rules(), never("com.kept"));
     }
@@ -1661,14 +1685,14 @@ mod tests {
         let service = start_with(&pasteboard, &dir, &shared);
         copy_from(&service, &pasteboard, "older", Some("com.notes"));
         copy_from(&service, &pasteboard, "newer", None);
-        shared.set_app_rule("com.banned", Some(AppRule::Never));
+        shared.set_app_rule(&"com.banned".into(), Some(AppRule::Never));
         shared.own_write(&pasteboard, || {
             pasteboard.copy(text_from("older", "com.banned"))
         });
         let entries = wait_for(&service, |e| texts(e) == ["older", "newer"]);
         assert_eq!(texts(&entries), ["older", "newer"]);
         assert_eq!(
-            entries[0].source_app.as_deref(),
+            entries[0].source_app.as_ref().and_then(AppId::as_bundle),
             Some("com.notes"),
             "the own write names no source"
         );
@@ -1758,7 +1782,7 @@ mod tests {
             let held = wait_held(&shared).expect("held back");
             assert_eq!(
                 held.app,
-                current.map(str::to_string),
+                current.map(AppId::from),
                 "named after the app in front now"
             );
             assert_eq!(texts(&service.entries()), ["first"], "not kept");
@@ -1769,7 +1793,10 @@ mod tests {
                 ["user name", "first"],
                 "other copies are saved"
             );
-            assert_eq!(entries[0].source_app.as_deref(), current);
+            assert_eq!(
+                entries[0].source_app.as_ref().and_then(AppId::as_bundle),
+                current
+            );
         }
     }
 
@@ -1786,7 +1813,11 @@ mod tests {
             copy_while_switching(&pasteboard, previous, current, plain("words"));
             let entries = wait_for(&service, |e| e.len() == 2);
             assert_eq!(texts(&entries), ["words", "first"]);
-            assert_eq!(entries[0].source_app.as_deref(), current, "{previous:?}");
+            assert_eq!(
+                entries[0].source_app.as_ref().and_then(AppId::as_bundle),
+                current,
+                "{previous:?}"
+            );
         }
     }
 
@@ -1797,7 +1828,10 @@ mod tests {
         copy_while_switching(&pasteboard, Some("com.never"), Some("com.vault"), declared);
         let entries = wait_for(&service, |e| e.len() == 2);
         assert_eq!(texts(&entries), ["declared", "first"]);
-        assert_eq!(entries[0].source_app.as_deref(), Some("com.notes"));
+        assert_eq!(
+            entries[0].source_app.as_ref().and_then(AppId::as_bundle),
+            Some("com.notes")
+        );
         let banned = text_from("banned", "com.never");
         copy_while_switching(&pasteboard, Some("com.a"), Some("com.b"), banned);
         copy_from(&service, &pasteboard, "marker", Some("com.notes"));
@@ -1871,7 +1905,14 @@ mod tests {
         let order = copy_order_ids(&shared);
         let b = before[0].clone();
         assert!(b.pinned && b.has_rich());
-        assert_eq!(shared.never_save(&b.id).unwrap().as_deref(), Some("com.x"));
+        assert_eq!(
+            shared
+                .never_save(&b.id)
+                .unwrap()
+                .as_ref()
+                .and_then(AppId::as_bundle),
+            Some("com.x")
+        );
         assert_eq!(shared.app_rules(), never("com.x"));
         let left = shared.entries();
         assert_eq!(left.len(), 3, "the other entries of com.x stay");
@@ -1898,7 +1939,7 @@ mod tests {
             "an image names no app"
         );
         let oldest = service.entries()[3].clone();
-        assert_eq!(oldest.app(), Some("com.x"));
+        assert_eq!(oldest.app().and_then(AppId::as_bundle), Some("com.x"));
         shared.never_save(&oldest.id).unwrap();
         assert_eq!(copy_order_ids(&shared).len(), 3);
         shared.undo_never_save().unwrap();
@@ -2019,7 +2060,7 @@ mod tests {
     }
 
     fn passwords_rule(app: &str) -> AppRules {
-        [(app.to_string(), AppRule::Passwords)]
+        [(AppId::from(app), AppRule::Passwords)]
             .into_iter()
             .collect()
     }
@@ -2154,7 +2195,10 @@ mod tests {
         let entries = service.entries();
         assert_eq!(texts(&entries), [PASSWORD, "user name", "older"]);
         assert_eq!(entries[0].secret, Some(SecretMark::Likely));
-        assert_eq!(entries[0].app(), Some("com.vault"));
+        assert_eq!(
+            entries[0].app().and_then(AppId::as_bundle),
+            Some("com.vault")
+        );
         assert!(entries[0].has_rich());
         assert_eq!(files_in(&dir, "rich"), 1, "written once brought back");
         assert_eq!(
@@ -2427,7 +2471,10 @@ mod tests {
         settle();
         let entries = service.entries();
         assert_eq!(texts(&entries), ["the user's words"], "recorded once");
-        assert_eq!(entries[0].source_app.as_deref(), Some("com.example.Notes"));
+        assert_eq!(
+            entries[0].source_app.as_ref().and_then(AppId::as_bundle),
+            Some("com.example.Notes")
+        );
         assert!(entries[0].rich.is_some(), "its formatting is kept");
         assert_eq!(
             texts_of(&notices),
@@ -2633,7 +2680,11 @@ mod tests {
         copy_from(&service, &pasteboard, "newer", None);
         let id = service.entries()[1].id.clone();
         assert_eq!(
-            shared.delete_passwords_from(&id).unwrap().as_deref(),
+            shared
+                .delete_passwords_from(&id)
+                .unwrap()
+                .as_ref()
+                .and_then(AppId::as_bundle),
             Some("com.site")
         );
         assert_eq!(texts(&service.entries()), ["newer", "older"]);
@@ -2730,7 +2781,10 @@ mod tests {
         copy_from(&service, &pasteboard, "older", None);
         pasteboard.copy(with_rtf(PASSWORD, "com.site"));
         let held = wait_held(&shared).unwrap();
-        assert_eq!(held.app.as_deref(), Some("com.site"));
+        assert_eq!(
+            held.app.as_ref().and_then(AppId::as_bundle),
+            Some("com.site")
+        );
         assert!(held.skipped);
         settle();
         assert_eq!(files_in(&dir, "rich"), 0, "nothing on disk while held");
@@ -2759,7 +2813,10 @@ mod tests {
         let entries = service.entries();
         assert_eq!(texts(&entries)[0], "Xk9#mP2$vL5@nQ8&");
         assert_eq!(entries[0].secret, Some(SecretMark::Kept));
-        assert_eq!(entries[0].app(), Some("com.site"));
+        assert_eq!(
+            entries[0].app().and_then(AppId::as_bundle),
+            Some("com.site")
+        );
         assert!(entries[0].has_rich());
         assert!(!shared.keep_held().unwrap(), "only once");
         assert!(saved_texts(&dir).contains(&"Xk9#mP2$vL5@nQ8&".to_string()));
@@ -2807,7 +2864,10 @@ mod tests {
         }
         let second = shared.held_password().unwrap();
         assert_ne!(second.id, first.id);
-        assert_eq!(second.app.as_deref(), Some("com.b"));
+        assert_eq!(
+            second.app.as_ref().and_then(AppId::as_bundle),
+            Some("com.b")
+        );
         assert_eq!(files_in(&dir, "rich"), 0, "nothing on disk while held");
         assert!(shared.keep_held().unwrap());
         assert_eq!(texts(&service.entries()), ["Xk9#mP2$vL5@nQ8&"]);
@@ -2833,7 +2893,10 @@ mod tests {
                 ("between".to_string(), None)
             ]
         );
-        assert_eq!(service.entries()[0].app(), Some("com.b"));
+        assert_eq!(
+            service.entries()[0].app().and_then(AppId::as_bundle),
+            Some("com.b")
+        );
     }
 
     #[test]

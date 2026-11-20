@@ -46,8 +46,7 @@ pub(crate) use backup::exclude_from_backup;
 pub(crate) use color::pick_color;
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{
-    app_icon_png, frontmost_bundle_id, installed_app, open_file, open_url, reveal_files,
-    running_apps,
+    app_icon_png, frontmost_app, installed_app, open_file, open_url, reveal_files, running_apps,
 };
 pub(crate) use media::send_media_key;
 pub(crate) use monitor::system_sample;
@@ -63,7 +62,7 @@ pub(crate) use paste::{
 };
 pub(crate) use pasteboard::MacPasteboard;
 pub(crate) use processes::{
-    current_uid, listening_ports, process, signal as signal_process, user_processes, working_dir,
+    current_uid, listening_ports, process, stop as stop_process, user_processes, working_dir,
 };
 pub(crate) use sound::play_system_sound;
 pub(crate) use thumbnail::file_thumbnail;
@@ -109,7 +108,10 @@ define_class!(
                 return;
             };
             let anchor = to_top_left(window.frame(), primary_height(mtm));
-            (ivars.on_event)(TrayEvent::Click(TrayClick { button, anchor }));
+            (ivars.on_event)(TrayEvent::Click(TrayClick {
+                button,
+                anchor: Some(anchor),
+            }));
         }
 
         // SAFETY: the signature matches an AppKit action method: `- (void)menuItemChosen:(id)sender`.

@@ -33,6 +33,7 @@ use gpui_component::{
 };
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_platform::AppId;
 
 use toolcrab_ui::{
     CloseSection, Lucide, Presentation, QuickItem, QuickShape, Section, icon_button, t, tokens,
@@ -179,7 +180,7 @@ pub struct ClipboardModel {
     /// `[clipboard] paste_on_select`, kept here by the app.
     paste_on_select: bool,
     /// By bundle id, fetched once (off the main thread) for the entries' and the rules' apps.
-    looks: HashMap<String, AppLook>,
+    looks: HashMap<AppId, AppLook>,
     /// The undo bar of "never save from <App>", in every view of the history.
     banner: Option<Banner>,
     /// Ends the undo window; dropping it cancels the timer.
@@ -278,8 +279,8 @@ impl ClipboardModel {
         self.on_privacy_change = Some(save);
     }
 
-    /// How `app` is shown: its name and icon once fetched, else the end of its bundle id.
-    pub fn app_look(&self, app: &str) -> AppLook {
+    /// How `app` is shown: its name and icon once fetched, else the end of its id.
+    pub fn app_look(&self, app: &AppId) -> AppLook {
         self.looks.get(app).cloned().unwrap_or_else(|| AppLook {
             name: app_name(app, None).into(),
             icon: None,
@@ -289,10 +290,10 @@ impl ClipboardModel {
     /// Fetches the name and icon of every entry's app and every ruled app not asked for yet.
     /// Each fetch redraws the windows, as the settings page does not observe this model.
     pub fn load_looks(&mut self, cx: &mut Context<Self>) {
-        let apps: BTreeSet<String> = self
+        let apps: BTreeSet<AppId> = self
             .entries
             .iter()
-            .filter_map(|entry| entry.app().map(str::to_string))
+            .filter_map(|entry| entry.app().cloned())
             .chain(self.handle.app_rules().into_keys())
             .collect();
         for app in apps {
@@ -369,7 +370,7 @@ impl ClipboardModel {
             AppRule::Passwords => Banner::PasswordsRule { app, name },
         };
         match taken {
-            Ok(Some(app)) => self.show_banner(banner(app), UNDO_WINDOW, cx),
+            Ok(Some(app)) => self.show_banner(banner(app.to_string()), UNDO_WINDOW, cx),
             Ok(None) => {}
             Err(error) => eprintln!("toolcrab: {error:#}"),
         }
@@ -400,11 +401,13 @@ impl ClipboardModel {
                 let banner = if held.skipped {
                     Banner::Skipped { id: held.id }
                 } else {
-                    let app = held.app.unwrap_or_default();
-                    let name = self.app_look(&app).name.to_string();
+                    let name = held
+                        .app
+                        .as_ref()
+                        .map_or_else(String::new, |app| self.app_look(app).name.to_string());
                     Banner::Held {
                         id: held.id,
-                        app,
+                        app: held.app.map(|app| app.to_string()).unwrap_or_default(),
                         name,
                     }
                 };
@@ -1178,7 +1181,8 @@ impl ClipboardSection {
         let link = theme.link;
         let selected_bg = theme.accent;
         // ⌘1 … ⌘9 copy the first nine visible rows.
-        let number_hint = (index < 9).then(|| format!("⌘{}", index + 1));
+        let number_hint =
+            (index < 9).then(|| toolcrab_ui::i18n::primary_shortcut(&(index + 1).to_string()));
 
         let warning = theme.warning;
         let likely = entry.is_likely_secret();

@@ -93,7 +93,7 @@ impl ProcessesModel {
             return icon.clone();
         }
         self.icons.insert(bundle.clone(), None);
-        let pid = row.pid;
+        let pid = toolcrab_platform::Pid::try_from(row.pid).ok()?;
         cx.spawn(async move |model, cx| {
             let png = cx
                 .background_executor()

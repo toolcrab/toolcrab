@@ -11,9 +11,9 @@ use anyhow::Result;
 /// A process that holds an audio connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioProcess {
-    pub pid: i32,
-    /// Bundle id reported by the audio system, when the process has one.
-    pub bundle_id: Option<String>,
+    pub pid: crate::Pid,
+    /// The app id the audio system reports (a bundle id on macOS), when the process has one.
+    pub app_id: Option<crate::AppId>,
     /// Short process name from the kernel, for a fallback label.
     pub name: Option<String>,
     /// True while the process has an output stream running. That is not "audible": a browser
@@ -100,8 +100,8 @@ pub fn is_listed_output(uid: &str, output_streams: usize) -> bool {
 /// A regular app (one with a Dock icon), as the owner of audio processes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppInfo {
-    pub pid: i32,
-    pub bundle_id: Option<String>,
+    pub pid: crate::Pid,
+    pub app_id: Option<crate::AppId>,
     pub name: String,
 }
 
@@ -126,7 +126,7 @@ pub trait AudioSource: Send {
     /// to the audio server.
     fn start_tap(
         &self,
-        pids: &[i32],
+        pids: &[crate::Pid],
         gain: f32,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError>;
@@ -138,7 +138,7 @@ pub trait AudioSource: Send {
     /// Starts a passive tap that only measures the level of `pids`; their sound is not changed
     /// (the tap is "unmuted" and nothing is played). The gain of its meter is unused. Same
     /// threading rules as `start_tap`.
-    fn start_meter(&self, pids: &[i32]) -> Result<Box<dyn VolumeTap>, TapError>;
+    fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError>;
 
     /// Sets the system output mute of the default output device (what the mute key does).
     /// Fails when there is no device or it has no mute control. The new state arrives through

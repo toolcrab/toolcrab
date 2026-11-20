@@ -9,6 +9,7 @@ use toolcrab_clipboard::service::PasswordMode;
 use toolcrab_clipboard::ui::secret_logic::password_mode_choices;
 use toolcrab_core::ThemeMode;
 use toolcrab_core::setting::{self, Place};
+use toolcrab_platform::os_words::MACOS;
 use toolcrab_ui::capture::CaptureMode;
 use toolcrab_ui::settings_page::{FIELD_MAX_W, STACKED_MAX_W, capped, setting_label};
 
@@ -96,7 +97,8 @@ fn every_setting_in_the_window_has_its_label_and_every_spec_text_reads_like_the_
     let registry = crate::settings_commands::tests::registry();
     let english = |name: &str, what: &str| {
         let key = format!("settings.specs.{name}.{what}");
-        let text = toolcrab_ui::i18n::text_in("en", &key, &[]);
+        // The registry speaks of macOS; other systems read their own words.
+        let text = toolcrab_ui::i18n::text_for("en", &MACOS, &key, &[]);
         (text != key).then_some(text)
     };
     for spec in &registry {
@@ -119,7 +121,8 @@ fn every_setting_in_the_window_has_its_label_and_every_spec_text_reads_like_the_
     let names: std::collections::BTreeSet<String> =
         registry.iter().map(SettingSpec::name).collect();
     for key in toolcrab_ui::i18n::messages("en").keys() {
-        let Some(rest) = key.strip_prefix("settings.specs.") else {
+        let Some(rest) = toolcrab_ui::i18n::without_os_part(key).strip_prefix("settings.specs.")
+        else {
             continue;
         };
         let (name, what) = rest.rsplit_once('.').unwrap();
@@ -132,7 +135,8 @@ fn every_setting_in_the_window_has_its_label_and_every_spec_text_reads_like_the_
 fn every_feature_has_its_texts() {
     for feature in crate::all_features().features {
         let english = |what: &str| {
-            toolcrab_ui::i18n::text_in("en", &format!("features.{}.{what}", feature.id()), &[])
+            let key = format!("features.{}.{what}", feature.id());
+            toolcrab_ui::i18n::text_for("en", &MACOS, &key, &[])
         };
         assert_eq!(english("name"), feature.name(), "{}", feature.id());
         assert_eq!(

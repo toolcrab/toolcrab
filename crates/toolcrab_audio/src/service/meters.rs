@@ -80,7 +80,7 @@ pub use toolcrab_core::lease::lease_active;
 /// at once. Without `metering`
 /// or an output device every meter goes.
 pub fn plan_meters(
-    playing: &BTreeMap<String, Vec<i32>>,
+    playing: &BTreeMap<String, Vec<toolcrab_platform::Pid>>,
     volume_taps: &BTreeSet<String>,
     current: &BTreeMap<String, TapTarget>,
     failed: &BTreeMap<String, TapTarget>,
@@ -152,21 +152,22 @@ pub fn smooth(previous: f32, peak: f32, elapsed: Duration) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_platform::Pid;
 
-    fn target(pids: &[i32]) -> TapTarget {
+    fn target(pids: &[u32]) -> TapTarget {
         TapTarget {
-            pids: pids.to_vec(),
+            pids: pids.iter().copied().map(Pid).collect(),
             output: "speakers".into(),
         }
     }
 
-    fn playing(apps: &[(&str, &[i32])]) -> BTreeMap<String, Vec<i32>> {
+    fn playing(apps: &[(&str, &[u32])]) -> BTreeMap<String, Vec<Pid>> {
         apps.iter()
-            .map(|(app, pids)| (app.to_string(), pids.to_vec()))
+            .map(|(app, pids)| (app.to_string(), target(pids).pids))
             .collect()
     }
 
-    fn create(app: &str, pids: &[i32]) -> MeterAction {
+    fn create(app: &str, pids: &[u32]) -> MeterAction {
         MeterAction::Create {
             app: app.into(),
             target: target(pids),

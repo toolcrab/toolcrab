@@ -44,8 +44,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use toolcrab_core::notice::Notifier;
 use toolcrab_platform::{
-    AudioSnapshot, AudioSource, AudioWatch, OutputDevice, TapError, TapLevels, TapMeter, Transport,
-    VolumeTap,
+    AppId, AudioSnapshot, AudioSource, AudioWatch, OutputDevice, Pid, TapError, TapLevels,
+    TapMeter, Transport, VolumeTap,
 };
 
 /// Samples older than this are not shown: the app stopped or its tap went away.
@@ -76,8 +76,8 @@ pub enum Apply {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioApp {
     pub name: String,
-    pub bundle_id: Option<String>,
-    pub pid: i32,
+    pub app_id: Option<AppId>,
+    pub pid: Pid,
     /// An output stream is running; it may be silent.
     pub playing: bool,
     /// Measured sound in the last 1.5 s; known for apps with a volume tap, and for apps with
@@ -95,6 +95,13 @@ pub struct AudioApp {
     pub has_owner: bool,
     /// The device chosen for this app (`None`: the system default).
     pub output: Option<AppOutput>,
+}
+
+impl AudioApp {
+    /// The text form of `app_id` (see `AppRow::key`).
+    pub fn key(&self) -> Option<String> {
+        self.app_id.as_ref().map(AppId::to_string)
+    }
 }
 
 /// An app's chosen output device as the mixer shows it.
@@ -229,7 +236,7 @@ impl Shared {
         let now = Instant::now();
         rows.into_iter()
             .map(|row| {
-                let key = row.bundle_id.clone().unwrap_or_default();
+                let key = row.key().unwrap_or_default();
                 let setting = settings.get(&key).copied().unwrap_or_default();
                 let denied = not_controllable_reason(&row);
                 let output = routes.get(&key).map(|route| AppOutput {
@@ -249,7 +256,7 @@ impl Shared {
                     reason: denied.or_else(|| errors.get(&key).map(|error| error.to_string())),
                     tap_error: errors.get(&key).cloned(),
                     name: row.name,
-                    bundle_id: row.bundle_id,
+                    app_id: row.app_id,
                     pid: row.pid,
                     playing: row.playing,
                     has_owner: row.has_owner,
@@ -309,9 +316,7 @@ impl Shared {
                 if let Some(reason) = not_controllable_reason(row) {
                     return Err(format!("{} cannot be routed: {reason}", row.name));
                 }
-                row.bundle_id
-                    .clone()
-                    .expect("controllable rows have a bundle id")
+                row.key().expect("controllable rows have an app id")
             }
             Err(error) if !app.contains('.') => return Err(error),
             Err(_) => app.trim().to_string(),
@@ -549,10 +554,7 @@ impl Shared {
         if let Some(reason) = not_controllable_reason(row) {
             return Err(format!("{} cannot be controlled: {reason}", row.name));
         }
-        let key = row
-            .bundle_id
-            .clone()
-            .expect("controllable rows have a bundle id");
+        let key = row.key().expect("controllable rows have an app id");
         let needs_new_tap = {
             let mut settings = lock(&self.settings);
             let entry = settings.entry(key.clone()).or_default();
@@ -577,7 +579,7 @@ impl Shared {
         Ok(self
             .apps()
             .into_iter()
-            .find(|app| app.bundle_id.as_deref() == Some(key.as_str()))
+            .find(|app| app.key().as_deref() == Some(key.as_str()))
             .expect("the app was just resolved"))
     }
 
@@ -590,7 +592,7 @@ impl Shared {
                 None => std::mem::take(&mut *settings).into_keys().collect(),
                 Some(app) => {
                     let key = match resolve(&self.rows(), app) {
-                        Ok(row) => row.bundle_id.clone().unwrap_or_default(),
+                        Ok(row) => row.key().unwrap_or_default(),
                         Err(error) => {
                             let stored = settings
                                 .keys()
@@ -694,7 +696,7 @@ impl AudioService {
     pub fn start(
         source: Box<dyn AudioSource>,
         owner: OwnerLookup,
-        self_pid: i32,
+        self_pid: Pid,
         shared: Arc<Shared>,
         store: VolumeStore,
     ) -> Result<Self> {
@@ -770,7 +772,7 @@ struct ActiveTap {
 struct Controller {
     source: Box<dyn AudioSource>,
     owner: OwnerLookup,
-    self_pid: i32,
+    self_pid: Pid,
     shared: Arc<Shared>,
     taps: BTreeMap<String, ActiveTap>,
     /// Volume taps that failed in a way that can heal, retried with a backoff.
@@ -986,10 +988,10 @@ impl Controller {
     }
 
     fn reconcile(&mut self) {
-        let apps: BTreeMap<String, Vec<i32>> = lock(&self.shared.rows)
+        let apps: BTreeMap<String, Vec<Pid>> = lock(&self.shared.rows)
             .iter()
             .filter(|row| not_controllable_reason(row).is_none())
-            .filter_map(|row| Some((row.bundle_id.clone()?, row.pids.clone())))
+            .filter_map(|row| Some((row.key()?, row.pids.clone())))
             .collect();
         let settings = lock(&self.shared.settings).clone();
         // Apps that keep or get a volume tap lose their meter before it starts, so no app has
@@ -1072,10 +1074,10 @@ impl Controller {
             // The next time the mixer opens, failed meters are tried again.
             self.meter_failed.clear();
         }
-        let playing: BTreeMap<String, Vec<i32>> = lock(&self.shared.rows)
+        let playing: BTreeMap<String, Vec<Pid>> = lock(&self.shared.rows)
             .iter()
             .filter(|row| row.playing && not_controllable_reason(row).is_none())
-            .filter_map(|row| Some((row.bundle_id.clone()?, row.pids.clone())))
+            .filter_map(|row| Some((row.key()?, row.pids.clone())))
             .collect();
         let current: BTreeMap<String, TapTarget> = self
             .meter_taps

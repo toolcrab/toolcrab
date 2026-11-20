@@ -17,7 +17,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
-use toolcrab_platform::Pasteboard;
+use toolcrab_platform::{AppId, Pasteboard};
 
 use service::{AppRule, AppRules, ClipboardService, Entry, PasswordMode, SecretSettings, Shared};
 
@@ -63,8 +63,9 @@ pub struct ClipboardSettings {
     /// Privacy mode: every history view hides the entries' content until the pointer is on
     /// one. Default off.
     pub privacy: bool,
-    /// `[clipboard.apps]`: bundle id → rule word (`"never"`, `"passwords"`). A word this
-    /// version does not know is kept here and ignored (see `app_rules`).
+    /// `[clipboard.apps]`: app → rule word (`"never"`, `"passwords"`), keyed by `AppId` text
+    /// (a bare bundle id on macOS, `desktop:…` / `aumid:…` / `exe:…` for the other kinds). A
+    /// word this version does not know is kept here and ignored (see `app_rules`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub apps: BTreeMap<String, String>,
 }
@@ -195,8 +196,9 @@ fn check_hotkey(text: &str) -> Result<(), String> {
 }
 
 /// Writes one app's rule (`None`: removes it) to `[clipboard.apps]`, keeping the others.
-pub fn save_app_rule(settings: &mut toolcrab_core::Settings, app: &str, rule: Option<AppRule>) {
-    settings.set_table_entry("clipboard", "apps", app, rule.map(AppRule::as_config));
+pub fn save_app_rule(settings: &mut toolcrab_core::Settings, app: &AppId, rule: Option<AppRule>) {
+    let key = app.to_string();
+    settings.set_table_entry("clipboard", "apps", &key, rule.map(AppRule::as_config));
 }
 
 /// How often the pasteboard is checked for a new copy.
@@ -276,25 +278,25 @@ impl ClipboardHandle {
     }
 
     /// Sets or removes (`None`) one app's rule; it applies to the next copy.
-    pub fn set_app_rule(&self, app: &str, rule: Option<AppRule>) {
+    pub fn set_app_rule(&self, app: &AppId, rule: Option<AppRule>) {
         self.shared.set_app_rule(app, rule);
     }
 
     /// Calls `callback` after a rule changed (from the UI or a command), so it can be saved.
     pub fn on_app_rule_change(
         &self,
-        callback: impl Fn(&str, Option<AppRule>) + Send + Sync + 'static,
+        callback: impl Fn(&AppId, Option<AppRule>) + Send + Sync + 'static,
     ) {
         self.shared.set_on_rule_change(Arc::new(callback));
     }
 
     /// "Never save from this entry's app": see `Shared::never_save`.
-    pub fn never_save(&self, id: &str) -> Result<Option<String>> {
+    pub fn never_save(&self, id: &str) -> Result<Option<AppId>> {
         self.shared.never_save(id)
     }
 
     /// "Always delete passwords from this entry's app": see `Shared::delete_passwords_from`.
-    pub fn delete_passwords_from(&self, id: &str) -> Result<Option<String>> {
+    pub fn delete_passwords_from(&self, id: &str) -> Result<Option<AppId>> {
         self.shared.delete_passwords_from(id)
     }
 
@@ -342,7 +344,11 @@ impl Feature for ClipboardFeature {
 
     /// Its own tests run it on any OS, with fakes.
     fn available(&self) -> bool {
-        cfg!(test) || toolcrab_platform::capabilities().pasteboard_watch
+        cfg!(test) || toolcrab_platform::capabilities().pasteboard_watch.usable()
+    }
+
+    fn limit(&self) -> Option<&'static str> {
+        toolcrab_platform::capabilities().pasteboard_watch.limit()
     }
 
     fn name(&self) -> &'static str {
@@ -1666,13 +1672,104 @@ mod tests {
 
     fn rules_of(text: &str) -> Result<Vec<(String, AppRule)>> {
         let section = settings_from(text).section::<ClipboardSettings>("clipboard")?;
-        Ok(section.app_rules().into_iter().collect())
+        Ok(section
+            .app_rules()
+            .into_iter()
+            .map(|(app, rule)| (app.to_string(), rule))
+            .collect())
+    }
+
+    /// The rules of `section` by `AppId` text.
+    fn rules(section: &ClipboardSettings) -> Vec<(String, AppRule)> {
+        section
+            .app_rules()
+            .into_iter()
+            .map(|(app, rule)| (app.to_string(), rule))
+            .collect()
     }
 
     type RuleChanges = Vec<(String, Option<AppRule>)>;
 
     fn never(app: &str) -> (String, AppRule) {
         (app.to_string(), AppRule::Never)
+    }
+
+    #[test]
+    fn a_config_table_keeps_bare_bundle_ids_and_prefixed_other_kinds() {
+        use toolcrab_platform::AppIdKind::{Desktop, Exe};
+        let old =
+            "[clipboard.apps]\n\"com.apple.Notes\" = \"never\"\n\"com.vault\" = \"passwords\"\n";
+        let section = settings_from(old)
+            .section::<ClipboardSettings>("clipboard")
+            .unwrap();
+        assert_eq!(
+            section.app_rules().into_iter().collect::<Vec<_>>(),
+            [
+                (AppId::bundle("com.apple.Notes"), AppRule::Never),
+                (AppId::bundle("com.vault"), AppRule::Passwords),
+            ],
+            "an old table reads the same apps"
+        );
+        let text =
+            "[clipboard.apps]\n\"desktop:org.b\" = \"never\"\n\"exe:/usr/bin/c\" = \"passwords\"\n";
+        assert_eq!(
+            settings_from(text)
+                .section::<ClipboardSettings>("clipboard")
+                .unwrap()
+                .app_rules()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [
+                (AppId::new(Desktop, "org.b"), AppRule::Never),
+                (AppId::new(Exe, "/usr/bin/c"), AppRule::Passwords),
+            ]
+        );
+        let tmp = test_dir("rt-app-kinds");
+        let path = tmp.join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        let mut settings = toolcrab_core::Settings::load(&path).unwrap();
+        save_app_rule(
+            &mut settings,
+            &AppId::new(Desktop, "org.b"),
+            Some(AppRule::Never),
+        );
+        save_app_rule(&mut settings, &AppId::bundle("com.vault"), None);
+        settings.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            saved.contains("\"com.apple.Notes\" = \"never\""),
+            "bare: {saved}"
+        );
+        assert!(
+            saved.contains("\"desktop:org.b\" = \"never\""),
+            "prefixed: {saved}"
+        );
+        assert!(!saved.contains("com.vault"), "{saved}");
+    }
+
+    #[test]
+    fn a_rule_for_a_bundle_id_that_looks_like_another_kind_still_applies_after_a_restart() {
+        use toolcrab_platform::AppIdKind::Desktop;
+        let tmp = test_dir("rt-app-escape");
+        let path = tmp.join("config.toml");
+        let source = AppId::bundle("desktop:x");
+        let mut settings = toolcrab_core::Settings::load(&path).unwrap();
+        save_app_rule(&mut settings, &source, Some(AppRule::Never));
+        settings.save(&path).unwrap();
+        let rules = toolcrab_core::Settings::load(&path)
+            .unwrap()
+            .section::<ClipboardSettings>("clipboard")
+            .unwrap()
+            .app_rules();
+        assert_eq!(
+            service::apps::strictest_rule(&rules, &[Some(&source)]),
+            Some(AppRule::Never)
+        );
+        assert_eq!(
+            service::apps::strictest_rule(&rules, &[Some(&AppId::new(Desktop, "x"))]),
+            None,
+            "not the desktop app"
+        );
     }
 
     #[test]
@@ -1733,31 +1830,32 @@ mod tests {
         )
         .unwrap();
         let mut settings = toolcrab_core::Settings::load(&path).unwrap();
-        save_app_rule(&mut settings, "com.a", Some(AppRule::Never));
-        save_app_rule(&mut settings, "com.b.\"quoted\" id", Some(AppRule::Never));
+        save_app_rule(&mut settings, &AppId::from("com.a"), Some(AppRule::Never));
+        save_app_rule(
+            &mut settings,
+            &AppId::from("com.b.\"quoted\" id"),
+            Some(AppRule::Never),
+        );
         settings.save(&path).unwrap();
         let reloaded = toolcrab_core::Settings::load(&path).unwrap();
         let section = reloaded.section::<ClipboardSettings>("clipboard").unwrap();
         assert_eq!(
-            section.app_rules().into_iter().collect::<Vec<_>>(),
+            rules(&section),
             [never("com.a"), never("com.b.\"quoted\" id")]
         );
         assert_eq!(section.hotkey, "cmd+shift+v");
         assert_eq!(section.apps["com.new"], "later", "an unknown word survives");
 
         let mut settings = reloaded;
-        save_app_rule(&mut settings, "com.a", None);
-        save_app_rule(&mut settings, "com.never-there", None);
+        save_app_rule(&mut settings, &AppId::from("com.a"), None);
+        save_app_rule(&mut settings, &AppId::from("com.never-there"), None);
         settings.save(&path).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
         let section = toolcrab_core::Settings::load(&path)
             .unwrap()
             .section::<ClipboardSettings>("clipboard")
             .unwrap();
-        assert_eq!(
-            section.app_rules().into_iter().collect::<Vec<_>>(),
-            [never("com.b.\"quoted\" id")]
-        );
+        assert_eq!(rules(&section), [never("com.b.\"quoted\" id")]);
         assert!(saved.contains("future = 1"), "{saved}");
         assert!(!saved.contains("com.a"), "{saved}");
     }
@@ -1767,7 +1865,9 @@ mod tests {
         let (mut registry, pasteboard, _dir, handle) = setup("feat-app-rule", true);
         let seen: Arc<std::sync::Mutex<RuleChanges>> = Arc::default();
         let sink = seen.clone();
-        handle.on_app_rule_change(move |app, rule| sink.lock().unwrap().push((app.into(), rule)));
+        handle.on_app_rule_change(move |app, rule| {
+            sink.lock().unwrap().push((app.to_string(), rule))
+        });
         assert_eq!(run(&mut registry, APPS, json!({})).unwrap(), json!([]));
         assert_eq!(
             run(

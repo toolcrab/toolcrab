@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use toolcrab_platform::TapError;
+use toolcrab_platform::{AppId, Pid, TapError};
 
 use serde::{Deserialize, Serialize};
 
@@ -151,7 +151,7 @@ pub const NEVER_CONTROLLED: &[(&str, Denial)] = &[
 
 /// Why an app cannot be controlled, or `None` when it can.
 pub fn not_controllable_reason(row: &AppRow) -> Option<String> {
-    denial(row.bundle_id.as_deref()).map(|denial| denial.to_string())
+    denial(row.app_id.as_ref()).map(|denial| denial.to_string())
 }
 
 /// Why the app `bundle_id` cannot be controlled (Toolcrab itself, the deny-list), if so.
@@ -159,9 +159,13 @@ pub fn bundle_reason(bundle_id: &str) -> Option<String> {
     bundle_denial(bundle_id).map(|denial| denial.to_string())
 }
 
-/// Why an app with `bundle_id` (`None`: it has none) is never controlled, if so.
-pub fn denial(bundle_id: Option<&str>) -> Option<Denial> {
-    bundle_id.map_or(Some(Denial::NoBundle), bundle_denial)
+/// Why an app with `app` (`None`: it has no id) is never controlled, if so. The lists are of
+/// macOS bundle ids; an app of another kind is controlled.
+pub fn denial(app: Option<&AppId>) -> Option<Denial> {
+    let Some(app) = app else {
+        return Some(Denial::NoBundle);
+    };
+    app.as_bundle().and_then(bundle_denial)
 }
 
 /// Why the app `bundle_id` is never controlled (Toolcrab itself, the deny-list), if so.
@@ -188,11 +192,7 @@ pub fn resolve<'a>(rows: &'a [AppRow], app: &str) -> Result<&'a AppRow, String> 
     let wanted = app.trim();
     let by_bundle: Vec<&AppRow> = rows
         .iter()
-        .filter(|row| {
-            row.bundle_id
-                .as_deref()
-                .is_some_and(|id| id.eq_ignore_ascii_case(wanted))
-        })
+        .filter(|row| row.key().is_some_and(|id| id.eq_ignore_ascii_case(wanted)))
         .collect();
     let matches = if by_bundle.is_empty() {
         rows.iter()
@@ -225,7 +225,7 @@ pub fn resolve<'a>(rows: &'a [AppRow], app: &str) -> Result<&'a AppRow, String> 
                     format!(
                         "{} ({})",
                         row.name,
-                        row.bundle_id.as_deref().unwrap_or("no bundle id")
+                        row.key().as_deref().unwrap_or("no bundle id")
                     )
                 })
                 .collect();
@@ -302,7 +302,7 @@ pub fn resolve_device<'a>(
 /// What a tap is for: these processes, towards this output device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TapTarget {
-    pub pids: Vec<i32>,
+    pub pids: Vec<Pid>,
     pub output: String,
 }
 
@@ -335,7 +335,7 @@ pub enum Action {
 /// `routes` (see `active_routes`) sends an app to another device; such an app is tapped even at
 /// 100 %, so its sound can go there.
 pub fn plan(
-    apps: &BTreeMap<String, Vec<i32>>,
+    apps: &BTreeMap<String, Vec<Pid>>,
     settings: &BTreeMap<String, Setting>,
     routes: &BTreeMap<String, String>,
     taps: &BTreeMap<String, TapTarget>,
@@ -412,10 +412,10 @@ mod tests {
     fn row(name: &str, bundle: Option<&str>, has_owner: bool) -> AppRow {
         AppRow {
             name: name.into(),
-            bundle_id: bundle.map(str::to_string),
-            pid: 1,
+            app_id: bundle.map(AppId::parse),
+            pid: Pid(1),
             playing: false,
-            pids: vec![1],
+            pids: vec![Pid(1)],
             has_owner,
         }
     }
@@ -577,6 +577,12 @@ mod tests {
             "near miss of no listed prefix"
         );
         assert_eq!(reason(Some("us.zoom")), None, "shorter than the listed id");
+        assert_eq!(
+            reason(Some("desktop:us.zoom.xos")),
+            None,
+            "the lists are of bundle ids"
+        );
+        assert_eq!(reason(Some("exe:/usr/bin/zoom")), None);
     }
 
     fn rows() -> Vec<AppRow> {
@@ -607,11 +613,8 @@ mod tests {
         );
         assert_eq!(resolve(&rows, "МУЗЫКА").unwrap().name, "Музыка");
         assert_eq!(
-            resolve(&rows, "com.two.Player")
-                .unwrap()
-                .bundle_id
-                .as_deref(),
-            Some("com.two.Player")
+            resolve(&rows, "com.two.Player").unwrap().app_id,
+            Some(AppId::bundle("com.two.Player"))
         );
     }
 
@@ -723,7 +726,7 @@ mod tests {
 
     #[test]
     fn a_routed_app_is_tapped_even_at_100_percent_and_to_its_device() {
-        let apps = map(&[("a", vec![1]), ("b", vec![2])]);
+        let apps = map(&[("a", pids_of(&[1])), ("b", pids_of(&[2]))]);
         let routes = map(&[("a", "desk".to_string())]);
         assert_eq!(
             plan(
@@ -760,7 +763,7 @@ mod tests {
 
     #[test]
     fn a_route_that_goes_rebuilds_to_the_default_or_removes_the_tap() {
-        let apps = map(&[("a", vec![1]), ("b", vec![2])]);
+        let apps = map(&[("a", pids_of(&[1])), ("b", pids_of(&[2]))]);
         let taps = map(&[("a", target(&[1], "desk")), ("b", target(&[2], "desk"))]);
         let settings = map(&[("b", Setting::new(50, false))]);
         let actions = plan(
@@ -785,16 +788,20 @@ mod tests {
         );
     }
 
-    fn target(pids: &[i32], output: &str) -> TapTarget {
+    fn pids_of(raw: &[u32]) -> Vec<Pid> {
+        raw.iter().copied().map(Pid).collect()
+    }
+
+    fn target(pids: &[u32], output: &str) -> TapTarget {
         TapTarget {
-            pids: pids.to_vec(),
+            pids: pids_of(pids),
             output: output.into(),
         }
     }
 
     #[test]
     fn default_settings_create_nothing() {
-        let apps = map(&[("a", vec![1])]);
+        let apps = map(&[("a", pids_of(&[1]))]);
         let settings = map(&[("a", Setting::default())]);
         assert_eq!(
             plan(
@@ -822,7 +829,7 @@ mod tests {
 
     #[test]
     fn non_default_setting_of_a_present_app_creates_a_tap() {
-        let apps = map(&[("a", vec![1, 2]), ("b", vec![3])]);
+        let apps = map(&[("a", pids_of(&[1, 2])), ("b", pids_of(&[3]))]);
         let settings = map(&[("a", Setting::new(20, false))]);
         assert_eq!(
             plan(
@@ -855,7 +862,7 @@ mod tests {
             ),
             []
         );
-        let gone = map(&[("a", Vec::<i32>::new())]);
+        let gone = map(&[("a", Vec::<Pid>::new())]);
         assert_eq!(
             plan(
                 &gone,
@@ -871,7 +878,7 @@ mod tests {
 
     #[test]
     fn no_output_device_creates_nothing_and_removes_taps() {
-        let apps = map(&[("a", vec![1])]);
+        let apps = map(&[("a", pids_of(&[1]))]);
         let settings = map(&[
             ("a", Setting::new(20, false)),
             ("b", Setting::new(30, false)),
@@ -892,7 +899,7 @@ mod tests {
 
     #[test]
     fn unchanged_tap_only_gets_its_gain() {
-        let apps = map(&[("a", vec![1])]);
+        let apps = map(&[("a", pids_of(&[1]))]);
         let settings = map(&[("a", Setting::new(150, false))]);
         let taps = map(&[("a", target(&[1], "out"))]);
         assert_eq!(
@@ -915,8 +922,8 @@ mod tests {
     fn helper_appearing_or_dying_rebuilds_the_tap() {
         let settings = map(&[("a", Setting::new(50, false))]);
         let taps = map(&[("a", target(&[1], "out"))]);
-        for pids in [vec![1, 2], vec![2]] {
-            let apps = map(&[("a", pids.clone())]);
+        for pids in [&[1, 2][..], &[2]] {
+            let apps = map(&[("a", pids_of(pids))]);
             assert_eq!(
                 plan(
                     &apps,
@@ -928,7 +935,7 @@ mod tests {
                 ),
                 [Action::Rebuild {
                     app: "a".into(),
-                    target: target(&pids, "out"),
+                    target: target(pids, "out"),
                     gain: 0.25
                 }],
                 "{pids:?}"
@@ -938,7 +945,7 @@ mod tests {
 
     #[test]
     fn output_change_rebuilds_every_tap() {
-        let apps = map(&[("a", vec![1]), ("b", vec![2])]);
+        let apps = map(&[("a", pids_of(&[1])), ("b", pids_of(&[2]))]);
         let settings = map(&[
             ("a", Setting::new(50, false)),
             ("b", Setting::new(150, true)),
@@ -987,7 +994,7 @@ mod tests {
             [Action::Destroy { app: "a".into() }],
             "quit"
         );
-        let apps = map(&[("a", vec![1])]);
+        let apps = map(&[("a", pids_of(&[1]))]);
         let reset = map(&[("a", Setting::default())]);
         assert_eq!(
             plan(
@@ -1017,7 +1024,7 @@ mod tests {
 
     #[test]
     fn a_failed_target_is_not_retried_until_it_changes() {
-        let apps = map(&[("a", vec![1])]);
+        let apps = map(&[("a", pids_of(&[1]))]);
         let settings = map(&[("a", Setting::new(20, false))]);
         let failed = map(&[("a", target(&[1], "out"))]);
         assert_eq!(
@@ -1045,7 +1052,7 @@ mod tests {
             1,
             "output changed"
         );
-        let more = map(&[("a", vec![1, 2])]);
+        let more = map(&[("a", pids_of(&[1, 2]))]);
         assert_eq!(
             plan(
                 &more,
@@ -1063,7 +1070,11 @@ mod tests {
 
     #[test]
     fn mixed_plan_in_bundle_id_order() {
-        let apps = map(&[("a", vec![1]), ("b", vec![2]), ("c", vec![3])]);
+        let apps = map(&[
+            ("a", pids_of(&[1])),
+            ("b", pids_of(&[2])),
+            ("c", pids_of(&[3])),
+        ]);
         let settings = map(&[
             ("a", Setting::new(150, false)),
             ("c", Setting::new(0, false)),

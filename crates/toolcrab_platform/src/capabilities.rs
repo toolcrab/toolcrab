@@ -3,80 +3,104 @@
 //! a UI part asks the capabilities before it offers something, so a missing function is
 //! hidden or said, never a silent no-op or an empty list that looks normal.
 
-/// The functions this OS backend implements. A function whose capability is false returns
-/// `Unsupported` (or, for a read without an error, its documented "unknown" value).
+/// How far this session offers each function. A function whose capability is `Absent` returns
+/// `Unsupported` (or, for a read without an error, its documented "unknown" value). On Linux the
+/// same OS offers different functions per session (GNOME on Wayland has no layer shell and no
+/// clipboard data control, KDE has both), so the backend probes them once at start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     /// A tray (menu-bar) icon with a menu (`create_tray`).
-    pub tray: bool,
+    pub tray: Support,
     /// Reading the clipboard and noticing its changes in the background (`system_pasteboard`).
-    pub pasteboard_watch: bool,
+    pub pasteboard_watch: Support,
     /// The app a copy came from (`PasteboardContent::source_app`), which the per-app clipboard
     /// rules need.
-    pub source_app: bool,
+    pub source_app: Support,
     /// Keeping a window out of screenshots and screen sharing (`set_window_capture_hidden`).
-    pub capture_hiding: bool,
+    pub capture_hiding: Support,
     /// Pasting into the focused app with a synthetic key press (`paste_into_frontmost`).
-    pub synthetic_paste: bool,
+    pub synthetic_paste: Support,
     /// System-wide hotkeys (`register_hotkey`).
-    pub global_hotkeys: bool,
+    pub global_hotkeys: Support,
     /// The system media keys (`send_media_key`).
-    pub media_keys: bool,
+    pub media_keys: Support,
     /// Per-app volume, level meters and output devices (`system_audio_source`).
-    pub per_app_volume: bool,
+    pub per_app_volume: Support,
     /// The screen colour picker (`pick_color`).
-    pub color_pick: bool,
+    pub color_pick: Support,
     /// Keeping the machine awake (`keep_awake`).
-    pub keep_awake: bool,
+    pub keep_awake: Support,
     /// Machine load samples (`system_sample`).
-    pub system_sample: bool,
+    pub system_sample: Support,
     /// The user's processes and listening ports, and stopping one (`user_processes`).
-    pub processes: bool,
+    pub processes: Support,
     /// Windows placed at absolute screen positions above others, the pointer watched outside
     /// them (`set_overlay_frame`, `watch_pointer`): the island.
-    pub overlay_windows: bool,
+    pub overlay_windows: Support,
 }
 
-/// This OS backend's capabilities.
+/// One capability in this session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Support {
+    Available,
+    /// Works with a limit the UI says; the key of the text that says it (`platform.limited.*`).
+    Limited(&'static str),
+    Absent,
+}
+
+impl Support {
+    /// Whether the function can be used (fully or with its limit).
+    pub fn usable(self) -> bool {
+        !matches!(self, Support::Absent)
+    }
+
+    /// The key of the text that says the limit, while `Limited`.
+    pub fn limit(self) -> Option<&'static str> {
+        match self {
+            Support::Limited(key) => Some(key),
+            Support::Available | Support::Absent => None,
+        }
+    }
+}
+
+/// This session's capabilities, probed once at the first call (macOS: every function).
 pub fn capabilities() -> Capabilities {
+    static PROBED: std::sync::OnceLock<Capabilities> = std::sync::OnceLock::new();
+    *PROBED.get_or_init(probe)
+}
+
+/// What the backend finds in this session.
+fn probe() -> Capabilities {
     #[cfg(target_os = "macos")]
-    return Capabilities {
-        tray: true,
-        pasteboard_watch: true,
-        source_app: true,
-        capture_hiding: true,
-        synthetic_paste: true,
-        global_hotkeys: true,
-        media_keys: true,
-        per_app_volume: true,
-        color_pick: true,
-        keep_awake: true,
-        system_sample: true,
-        processes: true,
-        overlay_windows: true,
-    };
+    return Capabilities::ALL;
 
     #[cfg(not(target_os = "macos"))]
     Capabilities::NONE
 }
 
 impl Capabilities {
-    /// A backend that implements none of them.
-    pub const NONE: Self = Self {
-        tray: false,
-        pasteboard_watch: false,
-        source_app: false,
-        capture_hiding: false,
-        synthetic_paste: false,
-        global_hotkeys: false,
-        media_keys: false,
-        per_app_volume: false,
-        color_pick: false,
-        keep_awake: false,
-        system_sample: false,
-        processes: false,
-        overlay_windows: false,
-    };
+    /// A backend that offers every function.
+    pub const ALL: Self = Self::every(Support::Available);
+    /// A backend that offers none of them.
+    pub const NONE: Self = Self::every(Support::Absent);
+
+    const fn every(support: Support) -> Self {
+        Self {
+            tray: support,
+            pasteboard_watch: support,
+            source_app: support,
+            capture_hiding: support,
+            synthetic_paste: support,
+            global_hotkeys: support,
+            media_keys: support,
+            per_app_volume: support,
+            color_pick: support,
+            keep_awake: support,
+            system_sample: support,
+            processes: support,
+            overlay_windows: support,
+        }
+    }
 }
 
 /// A function this OS backend does not implement; `what` names it ("hiding windows from
@@ -143,44 +167,28 @@ mod tests {
         assert!(!Permission::NotNeeded.is_missing(), "nothing to grant here");
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_implements_every_function() {
-        let all = capabilities();
-        assert_ne!(all, Capabilities::NONE);
-        let Capabilities {
-            tray,
-            pasteboard_watch,
-            source_app,
-            capture_hiding,
-            synthetic_paste,
-            global_hotkeys,
-            media_keys,
-            per_app_volume,
-            color_pick,
-            keep_awake,
-            system_sample,
-            processes,
-            overlay_windows,
-        } = all;
-        assert!(
-            [
-                tray,
-                pasteboard_watch,
-                source_app,
-                capture_hiding,
-                synthetic_paste,
-                global_hotkeys,
-                media_keys,
-                per_app_volume,
-                color_pick,
-                keep_awake,
-                system_sample,
-                processes,
-                overlay_windows,
-            ]
-            .into_iter()
-            .all(|on| on)
-        );
+    fn a_limited_function_is_usable_and_says_its_limit_an_absent_one_is_not() {
+        assert!(Support::Available.usable());
+        assert_eq!(Support::Available.limit(), None);
+        let limited = Support::Limited("platform.limited.xwayland");
+        assert!(limited.usable(), "a limit keeps the feature on");
+        assert_eq!(limited.limit(), Some("platform.limited.xwayland"));
+        assert!(!Support::Absent.usable());
+        assert_eq!(Support::Absent.limit(), None);
+    }
+
+    #[test]
+    fn the_capabilities_are_probed_once_and_stay() {
+        assert_eq!(capabilities(), capabilities());
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                capabilities(),
+                Capabilities::ALL,
+                "macOS offers every function"
+            );
+        } else {
+            assert_eq!(capabilities(), Capabilities::NONE, "no other backend yet");
+        }
     }
 }

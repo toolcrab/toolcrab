@@ -187,13 +187,26 @@ pub(crate) fn register_hotkey(
     if status != 0 {
         // SAFETY: the handler was installed above and is not used after this.
         unsafe { RemoveEventHandler(handler) };
-        bail!("the hotkey is not available, another app may use it (error {status})");
+        return Err(register_error(status));
     }
     Ok(Box::new(MacHotkey {
         hotkey: registered,
         handler,
         _callback: callback,
     }))
+}
+
+/// `eventHotKeyExistsErr`: another app (or the system) holds the combination.
+const HOTKEY_EXISTS: i32 = -9878;
+
+/// The error of a `RegisterEventHotKey` that returned `status` (not 0); only a held
+/// combination is `HotkeyTaken`. The text is the same for every status.
+fn register_error(status: i32) -> anyhow::Error {
+    if status == HOTKEY_EXISTS {
+        crate::HotkeyTaken { status }.into()
+    } else {
+        anyhow::anyhow!("the hotkey is not available, another app may use it (error {status})")
+    }
 }
 
 fn carbon_modifiers(hotkey: &Hotkey) -> u32 {
@@ -228,6 +241,22 @@ fn key_code(key: Key, layer: &[(u16, char)]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_held_combination_is_taken_and_every_status_keeps_the_old_text() {
+        for status in [HOTKEY_EXISTS, -9879, -9877, -50, 1, i32::MIN, i32::MAX] {
+            let error = register_error(status);
+            assert_eq!(
+                error.to_string(),
+                format!("the hotkey is not available, another app may use it (error {status})")
+            );
+            assert_eq!(
+                error.downcast_ref::<crate::HotkeyTaken>().is_some(),
+                status == HOTKEY_EXISTS,
+                "{status}"
+            );
+        }
+    }
 
     #[test]
     fn key_codes_of_known_keys() {

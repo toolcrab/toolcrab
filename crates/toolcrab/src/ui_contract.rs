@@ -226,7 +226,7 @@ fn the_declared_settings_pages_keep_their_groups_rows_texts_and_controls() {
             items.push(json!({ "variant": variant, "page": page.describe(&settings) }));
         }
     }
-    if toolcrab_platform::capabilities() == macos_capabilities() {
+    if toolcrab_platform::capabilities() == toolcrab_platform::Capabilities::ALL {
         check("ui_settings_pages.jsonl", &lines(&items));
         return;
     }
@@ -245,25 +245,6 @@ fn the_declared_settings_pages_keep_their_groups_rows_texts_and_controls() {
     assert_eq!(lines(&items), lines(&expected));
 }
 
-/// What macOS implements: every function.
-fn macos_capabilities() -> toolcrab_platform::Capabilities {
-    let mut all = toolcrab_platform::Capabilities::NONE;
-    all.tray = true;
-    all.pasteboard_watch = true;
-    all.source_app = true;
-    all.capture_hiding = true;
-    all.synthetic_paste = true;
-    all.global_hotkeys = true;
-    all.media_keys = true;
-    all.per_app_volume = true;
-    all.color_pick = true;
-    all.keep_awake = true;
-    all.system_sample = true;
-    all.processes = true;
-    all.overlay_windows = true;
-    all
-}
-
 /// The described page `item` as it reads with `capabilities`: the capture-mode and app-rules
 /// rows of the Clipboard page say "not available" where their function is missing.
 fn mark_unavailable(item: &mut Value, capabilities: toolcrab_platform::Capabilities) {
@@ -278,8 +259,8 @@ fn mark_unavailable(item: &mut Value, capabilities: toolcrab_platform::Capabilit
     {
         let control = &row["control"];
         let missing = (control["setting"] == "general.hide_from_capture"
-            && !capabilities.capture_hiding)
-            || (control["custom"] == "app-rules" && !capabilities.source_app);
+            && !capabilities.capture_hiding.usable())
+            || (control["custom"] == "app-rules" && !capabilities.source_app.usable());
         if missing {
             row["control"] = unavailable.clone();
         }

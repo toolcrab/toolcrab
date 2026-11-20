@@ -1013,7 +1013,8 @@ impl ClipboardCards {
                 .children(app_chip)
         });
         // The bar is narrow: a card with the Open button leaves out the ⌘N hint.
-        let hint = (index < 9).then(|| format!("⌘{}", index + 1));
+        let hint =
+            (index < 9).then(|| toolcrab_ui::i18n::primary_shortcut(&(index + 1).to_string()));
         let click: SharedString = self
             .model
             .read(cx)

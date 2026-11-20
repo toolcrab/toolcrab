@@ -7,12 +7,15 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDictionary, NSString};
 
+use crate::AppId;
 use crate::InstalledApp;
+use crate::Pid;
 use crate::audio::AppInfo;
 
 /// The icon of the running app `pid`, as PNG, in the size closest to `pixels` (at least that
 /// big when available).
-pub(crate) fn app_icon_png(pid: i32, pixels: u32) -> Option<Vec<u8>> {
+pub(crate) fn app_icon_png(pid: Pid, pixels: u32) -> Option<Vec<u8>> {
+    let pid = i32::try_from(pid).ok()?;
     autoreleasepool(|_| {
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
         let icon = app.icon()?;
@@ -62,8 +65,8 @@ pub(crate) fn running_apps() -> Vec<AppInfo> {
                     .localizedName()
                     .map_or_else(|| bundle_id.clone(), |name| name.to_string());
                 Some(AppInfo {
-                    pid: app.processIdentifier(),
-                    bundle_id: Some(bundle_id),
+                    pid: Pid::try_from(app.processIdentifier()).ok()?,
+                    app_id: Some(AppId::bundle(bundle_id)),
                     name,
                 })
             })
@@ -71,11 +74,11 @@ pub(crate) fn running_apps() -> Vec<AppInfo> {
     })
 }
 
-/// The bundle id of the active app.
-pub(crate) fn frontmost_bundle_id() -> Option<String> {
+/// The active app.
+pub(crate) fn frontmost_app() -> Option<AppId> {
     autoreleasepool(|_| {
         let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        Some(app.bundleIdentifier()?.to_string())
+        Some(AppId::bundle(app.bundleIdentifier()?.to_string()))
     })
 }
 
@@ -182,13 +185,24 @@ mod tests {
 
     #[test]
     fn unknown_pid_has_no_icon() {
-        assert_eq!(app_icon_png(i32::MAX, 48), None);
+        assert_eq!(app_icon_png(Pid(i32::MAX as u32), 48), None);
+        assert_eq!(app_icon_png(Pid(u32::MAX), 48), None);
     }
 
     #[test]
     fn an_unknown_bundle_id_is_no_installed_app() {
         assert_eq!(installed_app("org.toolcrab.test.not-installed", 32), None);
         assert_eq!(installed_app("", 32), None);
+    }
+
+    #[test]
+    fn only_a_bundle_id_names_an_installed_app_here() {
+        use crate::AppIdKind::*;
+        assert!(crate::installed_app(&AppId::bundle("com.apple.finder"), 32).is_some());
+        for kind in [Desktop, Aumid, Exe] {
+            let app = AppId::new(kind, "com.apple.finder");
+            assert_eq!(crate::installed_app(&app, 32), None, "{kind:?}");
+        }
     }
 
     #[test]
@@ -218,7 +232,8 @@ mod tests {
     #[test]
     fn running_apps_all_have_a_bundle_id_and_a_name() {
         for app in running_apps() {
-            assert!(app.bundle_id.is_some_and(|id| !id.is_empty()));
+            let id = app.app_id.expect("an app id");
+            assert!(id.as_bundle().is_some_and(|id| !id.is_empty()), "{id:?}");
             assert!(!app.name.is_empty());
         }
     }

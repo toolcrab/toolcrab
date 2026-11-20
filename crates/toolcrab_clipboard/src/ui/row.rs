@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use toolcrab_platform::AppId;
 use toolcrab_ui::i18n;
 
 use crate::commands::{one_line, preview};
@@ -19,8 +20,8 @@ pub struct Row {
     pub age: String,
     /// The entry has formatting (it offers "without formatting").
     pub rich: bool,
-    /// Bundle id of the app a text was copied in, when known (`Entry::app`).
-    pub source_app: Option<String>,
+    /// The app a text was copied in, when known (`Entry::app`).
+    pub source_app: Option<AppId>,
     /// A likely password whose text is hidden now.
     pub masked: bool,
 }
@@ -61,7 +62,7 @@ pub fn row(entry: &Entry, image_path: Option<PathBuf>, now: u64, revealed: bool)
         pinned: entry.pinned,
         age: relative_time(entry.created_at, now),
         rich: entry.has_rich(),
-        source_app: entry.app().map(str::to_string),
+        source_app: entry.app().cloned(),
         masked: entry.is_likely_secret() && !revealed,
     }
 }

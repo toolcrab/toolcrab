@@ -535,44 +535,115 @@ the platform crate too: `keep_awake`, `open_terminal`, `open_system_settings(Sys
 
 ### Portability
 
-The code is ready for another OS backend; only macOS has one. `toolcrab_platform` says what
-the backend does in one place, `capabilities() -> Capabilities` (tray, background clipboard
-watch, the app a copy came from, capture hiding, synthetic paste, global hotkeys, media keys,
-per-app volume, colour pick, keep awake, machine load, processes, overlay windows; all true on
-macOS, all false elsewhere today). A function the backend lacks returns the typed error
-`Unsupported` (inside `anyhow`, `is_unsupported`), never a silent `Ok` or a made-up value; a
-read without an error documents its "unknown" value. Permissions are a `Permission`
-(`NotNeeded`, `Granted`, `Missing { can_request }`); the attention item and the greyed media
-buttons follow only `Missing`.
+The code is ready for more OS backends; only macOS has one. What the portable API looks like:
+
+**Capabilities per session.** `toolcrab_platform::capabilities() -> Capabilities` says, for
+each function (tray, background clipboard watch, the app a copy came from, capture hiding,
+synthetic paste, global hotkeys, media keys, per-app volume, colour pick, keep awake, machine
+load, processes, overlay windows), `Support::Available`, `Limited(key)` (works, the key of
+the text that says the limit) or `Absent`. The backend probes them once, at the first call:
+on Linux the same OS offers different functions per session (GNOME on Wayland has no layer
+shell and no clipboard data control, KDE and wlroots have both; the portals differ per
+desktop). macOS is `Capabilities::ALL`, every other OS `NONE` for now. A function the
+backend lacks returns the typed error `Unsupported` (inside `anyhow`, `is_unsupported`;
+"not available on this system: <what>"), never a silent `Ok` or a made-up value; a read
+without an error documents its "unknown" value. Permissions are a `Permission`
+(`NotNeeded`, `Granted`, `Missing { can_request }`).
 
 Who asks:
 
-- Each `Feature::available` reads its capability (the clipboard: background watch; audio:
-  per-app volume; keep awake, colour pick, the monitor, processes, media keys; the island:
-  overlay windows). `Registry::sync` never starts an unavailable feature, so it offers no
-  command; MCP leaves its tools out; the Modules page shows its switch disabled with "Not
-  available on this system".
+- Each `Feature::available` reads its capability (`usable`: available or limited) and
+  `Feature::limit` its limit. `Registry::sync` never starts an unavailable feature, so it
+  offers no command; MCP leaves its tools out; the Modules page shows its switch disabled
+  with "Not available on this system", or the limit after the description.
 - Without capture hiding the Clipboard page says so in place of the mode, and the windows do
   not call the platform. Without the source app the app-rules row says so, and the rules fail
   closed: where the OS cannot tell which app made a copy, the strictest rule of the table
   applies to every copy (one "Never save" keeps every unknown copy out of the history).
 - Without a tray the app runs with its main window and its hotkeys.
-- Folders: `app_dirs() -> AppDirs { config, data, runtime }`. macOS keeps all three in
-  `~/Library/Application Support/toolcrab`; Linux takes the XDG mapping (`xdg_dirs`, pure:
-  `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_RUNTIME_DIR` for the socket, each `/toolcrab`;
-  without a runtime dir the socket stays in the data folder). Each is made owner-only at start.
-- In-app key bindings use `toolcrab_ui::primary!("q")`: `cmd-q` on macOS, `ctrl-q` elsewhere.
+- The test seam: a feature's own tests run it on any OS (`cfg!(test) || capability`).
+
+**Folders** (`app_dirs() -> AppDirs { config, data, state, cache, runtime }`):
+
+| Kind | macOS | Linux (`xdg_dirs`) | Windows (`windows_dirs`) | Holds |
+| --- | --- | --- | --- | --- |
+| config | `~/Library/Application Support/toolcrab` | `$XDG_CONFIG_HOME/toolcrab` | `%APPDATA%\toolcrab` | `config.toml`, a broken config's copy |
+| data | same | `$XDG_DATA_HOME/toolcrab` | `%LOCALAPPDATA%\toolcrab` | `clipboard/` (history, images, formatting), `color/` (picked colours) |
+| state | same | `$XDG_STATE_HOME/toolcrab` | `…\toolcrab\state` | `audio/volumes.json`, `timer/timers.json` |
+| cache | same | `$XDG_CACHE_HOME/toolcrab` | `…\toolcrab\cache` | nothing yet |
+| runtime | same | `$XDG_RUNTIME_DIR/toolcrab` (else the data folder) | none: IPC is a named pipe | `toolcrab.sock` |
+
+History and logs are data or state, never config. The mappings are pure functions of the
+environment, tested on every OS. `owner_only` is the one place that makes folders and files
+the owner's only (`create_dirs`, `create_file`, `make_owner_only`; 0700 / 0600 on Unix,
+`Unsupported` elsewhere until a backend sets access rules); `toolcrab_core::write_atomically`
+uses it, and `settings::init` calls `make_owner_only` on every folder once.
+
+**IPC endpoint.** `toolcrab_ipc::Endpoint` is `UnixPath(PathBuf)` (the socket in the runtime
+folder) or `Pipe(String)` (Windows, `\\.\pipe\toolcrab`; `Unsupported` until that backend).
+Lines end in `\n`; the reader also accepts `\r\n`.
+
+**Geometry.** A window of Toolcrab's own is placed on one display, in that display's own
+coordinates (`LocalRect`: logical points from its top-left corner, y down), and the
+`Display` says its `DisplayId` and `scale`. Only the backend and `Display::to_global` /
+`to_local` turn that into the OS's global coordinates (`ScreenRect`; on macOS points from the
+primary display's top-left, y down): Wayland has none and Windows scales each monitor on its
+own. The popover is placed this way (`popover::layout::place`; a test proves it lands on the
+same pixel as the old global maths, with displays left, right and above the primary and
+different scales). The tray anchor is an `Option`: a system that gives no click position
+(Ubuntu opens the menu on a single click) gets `fallback_anchor`, the top-right corner of the
+primary display, which is never taken for the icon: a press there closes the popover. The island still places itself on the primary display, whose own
+coordinates are the global ones on macOS.
+
+**App identity.** `toolcrab_platform::AppId { kind, value }` names an app: `Bundle` (a macOS
+bundle id), `Desktop` (a Linux desktop-file or Flatpak id), `Aumid` (a Windows
+AppUserModelID) or `Exe` (an executable path). Its text form is the bare value for a bundle id
+and `desktop:` / `aumid:` / `exe:` before the others (a bundle id that starts with one of
+those or `bundle:` is written `bundle:<id>`, so every id reads back as itself), so macOS text
+(the config's `[clipboard.apps]` keys, the CLI and MCP fields `bundle_id`, `source_app`,
+`app`) reads as before. Its JSON is that text as a string, so `audio/volumes.json` and
+`clipboard/history.json` stay version 1, byte for byte as before for bundle ids, and an older
+build reads them.
+
+**Processes.** A process id is a `Pid(u32)` (Windows ids are u32; every Unix pid fits);
+`stop_process(pid, StopMode)` asks it to close (`AskToClose`: SIGTERM on macOS, WM_CLOSE on
+Windows) or ends it (`Force`: SIGKILL, TerminateProcess). The processes feature keeps its own
+model and its JSON in i32 and converts at its source.
+
+**OS words.** A UI text that names a thing of the OS (the file manager, the settings app, the
+terminal, the menu bar, the computer, the modifier glyphs) takes `toolcrab_platform::os_words()`:
+a placeholder (`%{os}`, `%{cmd}`, `%{alt}`, `%{shift}` …) where the word keeps its form in every
+language, or a per-OS key (`<key>.macos` / `<key>.others`) where its case or article changes.
+The macOS texts are byte for byte what they were (a test renders them in all 12 languages
+against a fixture). `TOOLCRAB_OS_WORDS=linux` (or `windows`, `macos`) renders the texts with
+another OS's words; the tests that check English texts and the golden files hold the macOS
+words, so on other systems they run with `TOOLCRAB_OS_WORDS=macos` (CI sets it).
+
+**Key names.** In-app key bindings use `toolcrab_ui::primary!("q")`: `cmd-q` on macOS,
+`ctrl-q` elsewhere. In the config's hotkeys `cmd` (also `super`, `win`, `meta`) is the
+platform key (Command, Super, Windows), and `primary` is `cmd` on macOS and `ctrl` elsewhere;
+old configs read as before. A combination another app holds is the typed `HotkeyTaken`
+(on macOS only `eventHotKeyExistsErr`; any other refusal is a plain error), and the Settings
+row of that hotkey says so while its text is the one that was tried.
+
+**Linux skeleton.** `toolcrab_platform::linux` holds the module plan (`x11`, `wayland`,
+`portal`, built only on Linux) and `session::detect`, a pure function of the environment
+(`XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_CURRENT_DESKTOP` → `Session {
+protocol, desktop }`; Wayland when `WAYLAND_DISPLAY` is set, as GPUI picks).
+
+**CI** (`.github/workflows/ci.yml`): a Linux job (ubuntu-24.04) runs fmt, clippy and the
+tests on every push to main and every pull request; macOS is checked locally (a private
+repository's macOS minutes cost ten times as much).
 
 A new OS backend implements, in `src/<os>/` behind `cfg`, the functions whose capability it
-turns on (and only those), returns `Unsupported` from the rest, sets its `capabilities()`,
-`session_critical_names` and `app_dirs`, and adds its OS's target dependencies in
+turns on (and only those), returns `Unsupported` from the rest, probes its `capabilities()`,
+gives `session_critical_names`, `app_dirs` and its IPC endpoint, converts between its global
+coordinates and a display's own, and adds its OS's target dependencies in
 `toolcrab_platform/Cargo.toml`. Still needing a design before a Linux backend: the
 clipboard's change count (X11 and Wayland report changes as events, so the backend must mark
-its own writes), the bundle id as the app identity (audio volumes, clipboard rules, the
-protected-app list), global screen coordinates and pointer watching (Wayland has neither),
-the global hotkey API (the GlobalShortcuts portal lets the user pick the keys), the paste
-chord (Ctrl+V, Ctrl+Shift+V in terminals, a portal or uinput), media control through MPRIS,
-the IPC transport on Windows (a named pipe; `toolcrab_ipc` is Unix sockets), and packaging (a
+its own writes), pointer watching outside the app's windows (Wayland has none), the global
+hotkey API (the GlobalShortcuts portal lets the user pick the keys), the paste chord (Ctrl+V,
+Ctrl+Shift+V in terminals, a portal or uinput), media control through MPRIS, and packaging (a
 `.desktop` file and icon).
 
 ## 8. Polling, threads and state
@@ -633,14 +704,14 @@ socket, the data folder the rest; on macOS they are one):
 | `config.toml` | All settings; loaded once at start, saved on each change |
 | `toolcrab.sock` | The IPC socket while the app runs |
 | `clipboard/history.json`, `clipboard/images/`, `clipboard/rich/` | Clipboard history, images as PNG, formatting of text copies (RTF / HTML) |
-| `audio/volumes.json` | Remembered app volumes and balances by bundle id (apps at 100 %, not muted and centred are left out) |
+| `audio/volumes.json` | Remembered app volumes and balances by app (`AppId`) (apps at 100 %, not muted and centred are left out) |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
 
-The folder and everything in it are the owner's only: `toolcrab_core::write_atomically` and
-`keep_copy` make files 0600 and folders 0700, and at start `settings::init` takes the group's
-and others' bits off the folder and every entry inside (`restrict_to_owner`; links are never
-followed). The files are not encrypted. At every start the clipboard service makes
+The folders and everything in them are the owner's only: `toolcrab_core::write_atomically`
+and `keep_copy` make files 0600 and folders 0700 (`toolcrab_platform::owner_only`), and at
+start `settings::init` takes the group's and others' bits off each folder and every entry
+inside (`make_owner_only`; links are never followed). The files are not encrypted. At every start the clipboard service makes
 `clipboard/` if missing and asks `toolcrab_platform::exclude_from_backup` to set
 `NSURLIsExcludedFromBackupKey` on it (the flag lives in the folder's metadata, so a remade
 folder loses it); a failure is one line on stderr and the service runs anyway, and an OS

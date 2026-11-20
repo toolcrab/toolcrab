@@ -19,7 +19,7 @@ use serde_json::{Map, Value};
 use toolcrab_core::{COMMANDS_COMMAND, Command, CommandSpec};
 
 use crate::settings_commands::CAPABILITIES;
-use toolcrab_ipc::{NotRunning, Request, Response};
+use toolcrab_ipc::{Endpoint, NotRunning, Request, Response};
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_COMMAND_ERROR: i32 = 1;
@@ -38,14 +38,14 @@ pub struct Invocation {
 
 /// Runs the CLI with `args` (without the program name) and returns the exit code.
 pub fn run(args: &[String]) -> i32 {
-    let socket = match crate::ipc::socket_path() {
-        Ok(socket) => socket,
+    let endpoint = match crate::ipc::endpoint() {
+        Ok(endpoint) => endpoint,
         Err(error) => {
             eprintln!("toolcrab: {error:#}");
             return EXIT_COMMAND_ERROR;
         }
     };
-    let specs = fetch_specs(&socket);
+    let specs = fetch_specs(&endpoint);
     if let Some(topic) = help_topic(args) {
         // Help works without the app; it then explains how to get the command list.
         return print_help(&topic, specs.as_deref().ok());
@@ -61,7 +61,7 @@ pub fn run(args: &[String]) -> i32 {
             return EXIT_USAGE;
         }
     };
-    let mut run_command = |command: Command| run_one(&socket, &command);
+    let mut run_command = |command: Command| run_one(&endpoint, &command);
     let result = run_command(invocation.command.clone()).and_then(|first| {
         crate::poll::follow(first, &mut run_command, &mut std::thread::sleep, || {
             Failure {
@@ -77,8 +77,8 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// Runs one command; an error answer becomes a `Failure` with its exit code.
-fn run_one(socket: &Path, command: &Command) -> Result<Value, Failure> {
-    match send(socket, command)? {
+fn run_one(endpoint: &Endpoint, command: &Command) -> Result<Value, Failure> {
+    match send(endpoint, command)? {
         Response {
             ok: true, result, ..
         } => Ok(result.unwrap_or(Value::Null)),
@@ -107,8 +107,8 @@ struct Failure {
 }
 
 /// Sends a command to the app.
-fn send(socket: &Path, command: &Command) -> Result<Response, Failure> {
-    toolcrab_ipc::send(socket, &Request::new(&command.name, command.args.clone())).map_err(
+fn send(endpoint: &Endpoint, command: &Command) -> Result<Response, Failure> {
+    toolcrab_ipc::send(endpoint, &Request::new(&command.name, command.args.clone())).map_err(
         |error| {
             let exit = if error.is::<NotRunning>() {
                 EXIT_NOT_RUNNING
@@ -124,9 +124,9 @@ fn send(socket: &Path, command: &Command) -> Result<Response, Failure> {
 }
 
 /// The specs of every available command, asked from the running app.
-fn fetch_specs(socket: &Path) -> Result<Vec<CommandSpec>, Failure> {
+fn fetch_specs(endpoint: &Endpoint) -> Result<Vec<CommandSpec>, Failure> {
     let response = send(
-        socket,
+        endpoint,
         &Command::new(COMMANDS_COMMAND, Value::Object(Map::new())),
     )?;
     let specs = response

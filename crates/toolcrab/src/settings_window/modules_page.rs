@@ -23,7 +23,11 @@ pub(super) fn modules_page(title: String, cx: &App) -> SettingPage {
             );
             let item = SettingItem::new(t!(&format!("features.{}.name", feature.id)), field);
             if feature.available {
-                item.description(t!(&format!("features.{}.description", feature.id)))
+                let description = t!(&format!("features.{}.description", feature.id));
+                item.description(match feature.limit {
+                    Some(limit) => format!("{description} {}", t!(limit)),
+                    None => description,
+                })
             } else {
                 item.disabled(true).description(t!("settings.unavailable"))
             }

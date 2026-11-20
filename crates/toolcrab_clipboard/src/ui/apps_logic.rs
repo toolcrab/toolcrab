@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::service::apps::{fallback_name, is_own_app, is_protected};
 use crate::service::{AppRule, AppRules, EntryKind};
+use toolcrab_platform::AppId;
 use toolcrab_ui::{t, tn};
 
 /// How long the undo bar stays; then the entry's files are deleted.
@@ -75,7 +76,7 @@ pub fn banner_height(banner: Option<&Banner>, gap: f32) -> f32 {
 /// Whether an entry of `kind` from `source_app` shows the "Never save" button: only text
 /// names its app. A protected app gets its rule only from the settings page, which confirms
 /// first, so one click on a card never bans it.
-pub fn shows_never_save_button(kind: &EntryKind, source_app: Option<&str>) -> bool {
+pub fn shows_never_save_button(kind: &EntryKind, source_app: Option<&AppId>) -> bool {
     kind.is_text()
         && offers_never_save(source_app)
         && source_app.is_some_and(|app| !is_protected(app))
@@ -93,12 +94,12 @@ pub fn kind_label(kind: &EntryKind) -> Option<String> {
 }
 
 /// Whether `source_app` can get a rule at all: it is named and it is not Toolcrab.
-pub fn offers_never_save(source_app: Option<&str>) -> bool {
-    source_app.is_some_and(|app| !app.trim().is_empty() && !is_own_app(app))
+pub fn offers_never_save(source_app: Option<&AppId>) -> bool {
+    source_app.is_some_and(|app| !app.value.trim().is_empty() && !is_own_app(app))
 }
 
-/// The name shown for an app: its installed name, else the last part of its bundle id.
-pub fn app_name(app: &str, installed_name: Option<&str>) -> String {
+/// The name shown for an app: its installed name, else the last part of its id.
+pub fn app_name(app: &AppId, installed_name: Option<&str>) -> String {
     installed_name
         .filter(|name| !name.trim().is_empty())
         .map_or_else(|| fallback_name(app), str::to_string)
@@ -150,7 +151,7 @@ pub fn rule_label(rule: AppRule) -> String {
 
 /// The rule "Add app…" gives `app`: "Delete passwords" for a protected app (no confirm), else
 /// "Never save".
-pub fn added_rule(app: &str) -> AppRule {
+pub fn added_rule(app: &AppId) -> AppRule {
     if is_protected(app) {
         AppRule::Passwords
     } else {
@@ -159,7 +160,7 @@ pub fn added_rule(app: &str) -> AppRule {
 }
 
 /// Whether choosing `rule` for `app` asks first: "Never save" for a protected app.
-pub fn needs_confirm(app: &str, rule: AppRule) -> bool {
+pub fn needs_confirm(app: &AppId, rule: AppRule) -> bool {
     rule == AppRule::Never && is_protected(app)
 }
 
@@ -173,11 +174,11 @@ pub fn no_apps_text() -> String {
     t!("clipboard.settings.no_apps")
 }
 
-/// The "Add app…" choices from the running apps `(bundle id, name)`: each app once, without
-/// Toolcrab and the apps that have a rule, by name (case does not matter), then bundle id.
-pub fn add_choices(running: Vec<(String, String)>, rules: &AppRules) -> Vec<(String, String)> {
+/// The "Add app…" choices from the running apps `(app, name)`: each app once, without
+/// Toolcrab and the apps that have a rule, by name (case does not matter), then app.
+pub fn add_choices(running: Vec<(AppId, String)>, rules: &AppRules) -> Vec<(AppId, String)> {
     let mut seen = BTreeSet::new();
-    let mut choices: Vec<(String, String)> = running
+    let mut choices: Vec<(AppId, String)> = running
         .into_iter()
         .filter(|(app, _)| offers_never_save(Some(app)) && !rules.contains_key(app))
         .filter(|(app, _)| seen.insert(app.clone()))
@@ -197,6 +198,10 @@ pub fn add_choices(running: Vec<(String, String)>, rules: &AppRules) -> Vec<(Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn id(text: &str) -> AppId {
+        AppId::parse(text)
+    }
 
     fn text() -> EntryKind {
         EntryKind::Text { text: "x".into() }
@@ -227,11 +232,11 @@ mod tests {
             "com.google.Chrome.helper",
             "com.jetbrains",
         ] {
-            assert!(shows_never_save_button(&text(), Some(app)), "{app}");
-            assert!(shows_never_save_button(&link, Some(app)), "{app}");
-            assert!(!shows_never_save_button(&image(), Some(app)), "{app}");
-            assert!(!shows_never_save_button(&files(1), Some(app)), "{app}");
-            assert!(!shows_never_save_button(&files(3), Some(app)), "{app}");
+            assert!(shows_never_save_button(&text(), Some(&id(app))), "{app}");
+            assert!(shows_never_save_button(&link, Some(&id(app))), "{app}");
+            assert!(!shows_never_save_button(&image(), Some(&id(app))), "{app}");
+            assert!(!shows_never_save_button(&files(1), Some(&id(app))), "{app}");
+            assert!(!shows_never_save_button(&files(3), Some(&id(app))), "{app}");
         }
         for protected in [
             "com.google.Chrome",
@@ -241,7 +246,7 @@ mod tests {
             "com.apple.Terminal",
         ] {
             assert!(
-                !shows_never_save_button(&text(), Some(protected)),
+                !shows_never_save_button(&text(), Some(&id(protected))),
                 "{protected}"
             );
         }
@@ -252,7 +257,10 @@ mod tests {
             Some("org.toolcrab.Toolcrab"),
             Some("org.toolcrab.Toolcrab.dev"),
         ] {
-            assert!(!shows_never_save_button(&text(), other), "{other:?}");
+            assert!(
+                !shows_never_save_button(&text(), other.map(id).as_ref()),
+                "{other:?}"
+            );
         }
     }
 
@@ -274,25 +282,25 @@ mod tests {
 
     #[test]
     fn every_named_app_but_toolcrab_can_get_a_rule() {
-        assert!(offers_never_save(Some("com.apple.Notes")));
+        assert!(offers_never_save(Some(&id("com.apple.Notes"))));
         assert!(
-            offers_never_save(Some("com.apple.Safari")),
+            offers_never_save(Some(&id("com.apple.Safari"))),
             "protected: from the settings page"
         );
         assert!(!offers_never_save(None));
-        assert!(!offers_never_save(Some("")));
-        assert!(!offers_never_save(Some("  ")));
-        assert!(!offers_never_save(Some("org.toolcrab.Toolcrab")));
-        assert!(!offers_never_save(Some("org.toolcrab.Toolcrab.dev")));
+        assert!(!offers_never_save(Some(&id(""))));
+        assert!(!offers_never_save(Some(&id("  "))));
+        assert!(!offers_never_save(Some(&id("org.toolcrab.Toolcrab"))));
+        assert!(!offers_never_save(Some(&id("org.toolcrab.Toolcrab.dev"))));
     }
 
     #[test]
     fn a_missing_app_is_named_by_the_end_of_its_bundle_id() {
-        assert_eq!(app_name("com.apple.Safari", Some("Safari")), "Safari");
-        assert_eq!(app_name("com.gone.OldEditor", None), "OldEditor");
-        assert_eq!(app_name("com.gone.OldEditor", Some("")), "OldEditor");
-        assert_eq!(app_name("com.gone.OldEditor", Some("  ")), "OldEditor");
-        assert_eq!(app_name("noDots", None), "noDots");
+        assert_eq!(app_name(&id("com.apple.Safari"), Some("Safari")), "Safari");
+        assert_eq!(app_name(&id("com.gone.OldEditor"), None), "OldEditor");
+        assert_eq!(app_name(&id("com.gone.OldEditor"), Some("")), "OldEditor");
+        assert_eq!(app_name(&id("com.gone.OldEditor"), Some("  ")), "OldEditor");
+        assert_eq!(app_name(&id("noDots"), None), "noDots");
     }
 
     #[test]
@@ -341,15 +349,15 @@ mod tests {
         assert_eq!(skipped.button(), "Keep");
     }
 
-    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    fn pairs(list: &[(&str, &str)]) -> Vec<(AppId, String)> {
         list.iter()
-            .map(|(app, name)| (app.to_string(), name.to_string()))
+            .map(|(app, name)| (id(app), name.to_string()))
             .collect()
     }
 
     #[test]
     fn add_choices_are_sorted_once_each_without_toolcrab_or_ruled_apps() {
-        let rules: AppRules = [("com.ruled".to_string(), crate::service::AppRule::Never)]
+        let rules: AppRules = [(id("com.ruled"), crate::service::AppRule::Never)]
             .into_iter()
             .collect();
         let running = pairs(&[
@@ -395,14 +403,21 @@ mod tests {
             "COM.GOOGLE.CHROME",
             "com.apple.Terminal",
         ] {
-            assert_eq!(added_rule(protected), AppRule::Passwords, "{protected}");
-            assert!(needs_confirm(protected, AppRule::Never), "{protected}");
-            assert!(!needs_confirm(protected, AppRule::Passwords), "{protected}");
+            assert_eq!(
+                added_rule(&id(protected)),
+                AppRule::Passwords,
+                "{protected}"
+            );
+            assert!(needs_confirm(&id(protected), AppRule::Never), "{protected}");
+            assert!(
+                !needs_confirm(&id(protected), AppRule::Passwords),
+                "{protected}"
+            );
         }
         for ordinary in ["com.apple.Notes", "com.google.Chrome.helper"] {
-            assert_eq!(added_rule(ordinary), AppRule::Never, "{ordinary}");
-            assert!(!needs_confirm(ordinary, AppRule::Never));
-            assert!(!needs_confirm(ordinary, AppRule::Passwords));
+            assert_eq!(added_rule(&id(ordinary)), AppRule::Never, "{ordinary}");
+            assert!(!needs_confirm(&id(ordinary), AppRule::Never));
+            assert!(!needs_confirm(&id(ordinary), AppRule::Passwords));
         }
     }
 

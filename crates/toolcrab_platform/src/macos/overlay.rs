@@ -60,9 +60,12 @@ pub(crate) fn displays() -> Vec<Display> {
     let primary = primary_height(mtm);
     NSScreen::screens(mtm)
         .iter()
-        .map(|screen| Display {
+        .enumerate()
+        .map(|(index, screen)| Display {
+            id: crate::DisplayId(index as u64),
             frame: to_top_left(screen.frame(), primary),
             visible: to_top_left(screen.visibleFrame(), primary),
+            scale: screen.backingScaleFactor(),
         })
         .collect()
 }

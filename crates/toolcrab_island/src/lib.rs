@@ -320,7 +320,11 @@ impl Feature for IslandFeature {
 
     /// Its own tests run it on any OS, with fakes.
     fn available(&self) -> bool {
-        cfg!(test) || toolcrab_platform::capabilities().overlay_windows
+        cfg!(test) || toolcrab_platform::capabilities().overlay_windows.usable()
+    }
+
+    fn limit(&self) -> Option<&'static str> {
+        toolcrab_platform::capabilities().overlay_windows.limit()
     }
 
     fn name(&self) -> &'static str {

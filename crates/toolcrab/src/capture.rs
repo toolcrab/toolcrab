@@ -50,7 +50,7 @@ impl Flag {
     /// only; call it from the window's render, which runs before each frame.
     /// Does nothing where the OS cannot hide windows (the Settings row says so).
     pub fn apply(&mut self, mode: CaptureMode, clipboard_visible: bool, window: &Window) {
-        if !toolcrab_platform::capabilities().capture_hiding {
+        if !toolcrab_platform::capabilities().capture_hiding.usable() {
             return;
         }
         let hidden = mode.hides(clipboard_visible);

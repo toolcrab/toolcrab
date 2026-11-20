@@ -1,19 +1,18 @@
 //! Sends one request to the running app and reads its response.
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 
 use crate::protocol::{Request, Response};
+use crate::transport::{self, Endpoint};
 
 /// How long the client waits for an answer. Longer than the app's own main-thread timeout,
 /// so the app's error message arrives first.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The socket does not exist or nobody listens on it.
+/// The endpoint does not exist or nobody listens on it.
 #[derive(Debug)]
 pub struct NotRunning;
 
@@ -25,10 +24,10 @@ impl std::fmt::Display for NotRunning {
 
 impl std::error::Error for NotRunning {}
 
-/// Sends `request` to the server at `socket` and returns its response. When no app listens
+/// Sends `request` to the server at `endpoint` and returns its response. When no app listens
 /// there, the error is a `NotRunning` (check with `error.is::<NotRunning>()`).
-pub fn send(socket: &Path, request: &Request) -> Result<Response> {
-    let mut stream = match UnixStream::connect(socket) {
+pub fn send(endpoint: &Endpoint, request: &Request) -> Result<Response> {
+    let mut stream = match transport::connect(endpoint) {
         Ok(stream) => stream,
         Err(error)
             if matches!(
@@ -39,7 +38,7 @@ pub fn send(socket: &Path, request: &Request) -> Result<Response> {
             return Err(NotRunning.into());
         }
         Err(error) => {
-            return Err(error).with_context(|| format!("cannot connect to {}", socket.display()));
+            return Err(error).with_context(|| format!("cannot connect to {endpoint}"));
         }
     };
     stream.set_read_timeout(Some(RESPONSE_TIMEOUT))?;

@@ -6397,6 +6397,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 1.2.1+spec-1.1.0",
+ "toolcrab_platform",
 ]
 
 [[package]]
@@ -6483,6 +6484,8 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quick-look-thumbnailing",
  "raw-window-handle",
+ "serde",
+ "serde_json",
  "sys-locale",
 ]
 
@@ -6536,6 +6539,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toolcrab_core",
+ "toolcrab_platform",
 ]
 
 [[package]]

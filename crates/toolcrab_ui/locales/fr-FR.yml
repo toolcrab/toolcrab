@@ -42,7 +42,7 @@ ui:
   sortable:
     with_drag_hint: "%{tooltip} (glisser pour réordonner)"
   tabs:
-    tooltip: "%{title} (⌃⇥ suivant ; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)"
+    tooltip: "%{title} (%{ctrl}⇥ suivant ; glisser pour réordonner, ou %{alt}%{shift}← / %{alt}%{shift}→)"
 
 features:
   audio:
@@ -50,7 +50,9 @@ features:
     description: "Affiche les apps qui émettent du son et modifie leur volume."
   awake:
     name: "Garder éveillé"
-    description: "Un bouton qui garde le Mac et son écran éveillés tant qu’il est activé."
+    description:
+      macos: "Un bouton qui garde le Mac et son écran éveillés tant qu’il est activé."
+      others: "Un bouton qui garde votre %{computer} et son écran éveillés tant qu’il est activé."
   clipboard:
     name: "Historique du presse-papiers"
     description: "Mémorise le texte, les liens, les images et les fichiers copiés."
@@ -62,10 +64,14 @@ features:
     description: "Formules et casks Homebrew obsolètes, avec Mettre à niveau et Mettre à jour Homebrew."
   island:
     name: "Îlot"
-    description: "Ouvre le presse-papiers et le mélangeur depuis l’encoche (ou une capsule dans la barre des menus)."
+    description:
+      macos: "Ouvre le presse-papiers et le mélangeur depuis l’encoche (ou une capsule dans la barre des menus)."
+      others: "Ouvre le presse-papiers et le mélangeur depuis le haut de l’écran (ou une capsule dans la %{tray})."
   media:
     name: "Commandes multimédias"
-    description: "macOS ne permet pas aux apps de lire les détails des morceaux. Toolcrab peut envoyer lecture / pause, suivant et précédent comme les touches multimédias."
+    description:
+      macos: "macOS ne permet pas aux apps de lire les détails des morceaux. Toolcrab peut envoyer lecture / pause, suivant et précédent comme les touches multimédias."
+      others: "Toolcrab peut envoyer lecture / pause, suivant et précédent comme les touches multimédias."
   monitor:
     name: "Moniteur système"
     description: "Charge du GPU, du processeur, de la mémoire et du swap, et les modèles chargés par Ollama ou LM Studio."
@@ -93,7 +99,9 @@ menus:
     select_all: "Tout sélectionner"
   window:
     title: "Fenêtre"
-    minimize: "Placer dans le Dock"
+    minimize:
+      macos: "Placer dans le Dock"
+      others: "Réduire"
     close: "Fermer"
 
 
@@ -101,7 +109,7 @@ settings:
   specs:
     theme:
       label: "Thème"
-      description: "Clair, sombre ou selon l’apparence de macOS."
+      description: "Clair, sombre ou selon l’apparence de %{os}."
     general:
       hide_from_capture:
         label: "Masquer des captures d’écran"
@@ -109,7 +117,9 @@ settings:
         label: "Langue"
     popover:
       quick:
-        label: "Barre rapide dans le panneau de la barre des menus"
+        label:
+          macos: "Barre rapide dans le panneau de la barre des menus"
+          others: "Barre rapide dans le panneau de la %{tray}"
     island:
       open_on_hover:
         label: "Ouvrir au survol"
@@ -191,6 +201,7 @@ settings:
       reveal_passwords:
         label: "Les agents peuvent lire les mots de passe"
         description: "Permettre aux agents MCP de lire en entier les mots de passe probables de l’historique du presse-papiers. Une copie conservée avec « Conserver » est une entrée normale, que les agents peuvent toujours lire."
+  hotkey_taken: "une autre app utilise déjà cette combinaison."
   unavailable: "Non disponible sur ce système."
   pages:
     general: "Général"
@@ -210,7 +221,7 @@ settings:
       light: "Clair"
       dark: "Sombre"
     language:
-      description: "La langue des fenêtres de Toolcrab. Système prend la première langue de la liste de macOS que Toolcrab propose."
+      description: "La langue des fenêtres de Toolcrab. Système prend la première langue de la liste de %{os} que Toolcrab propose."
       system: "Système"
   clipboard:
     passwords_group: "Mots de passe"
@@ -222,20 +233,30 @@ settings:
     add_app: "Ajouter une app…"
     paste_description: "Sans l’autorisation ci-dessous, choisir une entrée ne fait que la copier."
     permission: "Autorisation"
-    accessibility_allowed: "Accessibilité : autorisée"
-    accessibility_why: "Le collage nécessite l’Accessibilité, afin que Toolcrab puisse appuyer sur ⌘V pour vous dans l’app active."
-    allow_accessibility: "Autoriser dans Réglages Système…"
-    allow_accessibility_tooltip: "Affiche la demande d’Accessibilité du système pour Toolcrab"
+    accessibility_allowed:
+      macos: "Accessibilité : autorisée"
+      others: "Collage : autorisé"
+    accessibility_why:
+      macos: "Le collage nécessite l’Accessibilité, afin que Toolcrab puisse appuyer sur ⌘V pour vous dans l’app active."
+      others: "Pour coller, Toolcrab peut appuyer sur %{cmd}V pour vous dans l’app active."
+    allow_accessibility:
+      macos: "Autoriser dans Réglages Système…"
+      others: "Autoriser dans %{settings_app}…"
+    allow_accessibility_tooltip:
+      macos: "Affiche la demande d’Accessibilité du système pour Toolcrab"
+      others: "Affiche la demande d’autorisation du système pour Toolcrab"
     hotkey_none: "Aucun"
     hotkey_invalid: "Section [clipboard] non valide"
     hotkey_description: "Ouvre le presse-papiers depuis n’importe quelle app. Modifiez-le avec `[clipboard] hotkey` dans le fichier de configuration, puis redémarrez Toolcrab."
     config_file: "Fichier de configuration"
     config_file_description: "Les réglages qui n’ont pas encore de commande ici se trouvent dans ce fichier."
     config_unknown: "Inconnu (HOME n’est pas défini)"
-    reveal_config: "Afficher dans le Finder"
+    reveal_config:
+      macos: "Afficher dans le Finder"
+      others: "Afficher dans %{file_manager}"
   audio:
     sort_description: "Désactivé : le mélangeur garde son ordre tant qu’il est ouvert. Activé : les apps en lecture passent en haut, puis les apps dont le volume a été modifié."
-    order_description: "Faites glisser une app par son icône ou son nom (ou appuyez sur ⌥⇧↑ / ⌥⇧↓) pour définir votre propre ordre ; les apps que vous n’avez pas placées suivent dans l’ordre automatique."
+    order_description: "Faites glisser une app par son icône ou son nom (ou appuyez sur %{alt}%{shift}↑ / %{alt}%{shift}↓) pour définir votre propre ordre ; les apps que vous n’avez pas placées suivent dans l’ordre automatique."
     reset_order: "Rétablir l’ordre automatique"
     volumes_description: "Les volumes que vous avez modifiés sont mémorisés par app. Activez Audio par app dans Modules pour les réinitialiser."
     reset_volumes:
@@ -249,20 +270,32 @@ settings:
   island:
     open_on_hover_description: "Désactivé : l’îlot s’ouvre seulement par un clic ou le raccourci clavier. Activez ou désactivez l’îlot lui-même dans Modules."
     open_delay_description: "Durée pendant laquelle le pointeur reste sur l’îlot avant son ouverture."
-    hover_modifier_description: "Le survol entrouvre et ouvre l’îlot seulement si cette touche est maintenue, pour que viser la barre des menus ne l’ouvre pas. Un clic l’ouvre toujours."
+    hover_modifier_description:
+      macos: "Le survol entrouvre et ouvre l’îlot seulement si cette touche est maintenue, pour que viser la barre des menus ne l’ouvre pas. Un clic l’ouvre toujours."
+      others: "Le survol entrouvre et ouvre l’îlot seulement si cette touche est maintenue, pour que viser la %{tray} ne l’ouvre pas. Un clic l’ouvre toujours."
     hover_modifier:
       none: "Aucune"
-      option: "Option ⌥"
-      control: "Contrôle ⌃"
-      command: "Commande ⌘"
-      shift: "Maj ⇧"
+      option:
+        macos: "Option ⌥"
+        others: "%{alt_key}"
+      control:
+        macos: "Contrôle ⌃"
+        others: "%{ctrl_key}"
+      command:
+        macos: "Commande ⌘"
+        others: "Super"
+      shift:
+        macos: "Maj ⇧"
+        others: "%{shift_key}"
       fn: "Fn"
-    sections_description: "Le menu de la barre des menus affiche toutes les sections ; l’îlot seulement celles activées ici, dans l’ordre où vous les avez activées."
+    sections_description:
+      macos: "Le menu de la barre des menus affiche toutes les sections ; l’îlot seulement celles activées ici, dans l’ordre où vous les avez activées."
+      others: "Le menu de la %{tray} affiche toutes les sections ; l’îlot seulement celles activées ici, dans l’ordre où vous les avez activées."
     close_on_leave_description: "Aussi quand il a été ouvert par un clic ou le raccourci clavier. Un clic à l’extérieur ou Échap le ferme toujours."
     close_delay_description: "Durée pendant laquelle le pointeur peut s’éloigner avant que l’îlot se ferme."
     closed: "Sur l’îlot fermé"
     notify_copy_description: "Affiche « Copié » et le type (Texte, Image, fichiers) quand une autre app copie, jamais le contenu."
-    notify_volume_description: "Affiche le volume du système quand il change ou que le son est coupé ou rétabli. L’affichage du volume de macOS apparaît quand même."
+    notify_volume_description: "Affiche le volume du système quand il change ou que le son est coupé ou rétabli. L’affichage du volume de %{os} apparaît quand même."
     show_activities_description: "De petites icônes qui restent tant qu’une activité est en cours, comme Garder éveillé."
     hotkey_none: "Aucun"
     hotkey_description: "Ouvre l’îlot depuis n’importe quelle app. Définissez-le avec `[island] hotkey` dans le fichier de configuration (par exemple « ctrl+opt+cmd+i »), puis redémarrez Toolcrab."
@@ -273,7 +306,9 @@ settings:
     legacy_commas_description: "rgb(30, 144, 255) au lieu de rgb(30 144 255) ; aussi RGBA et HSL."
     history_limit_description: "Les couleurs les plus anciennes sont supprimées ; une limite plus basse s’applique immédiatement."
   monitor:
-    models_description: "Demande aux moteurs de ce Mac (127.0.0.1) quels modèles sont chargés, seulement quand le moniteur est à l’écran. Rien n’est chargé ni déchargé."
+    models_description:
+      macos: "Demande aux moteurs de ce Mac (127.0.0.1) quels modèles sont chargés, seulement quand le moniteur est à l’écran. Rien n’est chargé ni déchargé."
+      others: "Demande aux moteurs de votre %{computer} (127.0.0.1) quels modèles sont chargés, seulement quand le moniteur est à l’écran. Rien n’est chargé ni déchargé."
   timer:
     sound_description: "Joue une fois le son système « Verre », au volume du système."
     default_minutes_description: "En minutes ; le bouton de la barre rapide démarre cette durée quand aucun minuteur n’est en cours."
@@ -284,7 +319,9 @@ settings:
     open_agents: "Ouvrir les réglages Agents"
   homebrew:
     check_description: "Exécute `brew outdated` en arrière-plan (lecture seule, sans `brew update`). La liste est aussi lue quand vous l’ouvrez et avec Actualiser."
-    attention_description: "L’icône d’avertissement en haut du panneau de la barre des menus les compte. Une vérification échouée s’y affiche dans tous les cas."
+    attention_description:
+      macos: "L’icône d’avertissement en haut du panneau de la barre des menus les compte. Une vérification échouée s’y affiche dans tous les cas."
+      others: "L’icône d’avertissement en haut du panneau de la %{tray} les compte. Une vérification échouée s’y affiche dans tous les cas."
     check_off: "Désactivé"
     check_hourly: "Toutes les heures"
     check_every:
@@ -366,7 +403,7 @@ home:
   title: "Accueil"
   version: "Toolcrab %{version}"
   facts:
-    macos: "macOS"
+    os: "%{os}"
     chip: "Puce"
     model: "Modèle"
     memory: "Mémoire"
@@ -416,7 +453,9 @@ attention:
       many: "%{count} copies ressemblent à des mots de passe"
       other: "%{count} copies ressemblent à des mots de passe"
   accessibility:
-    missing: "L’autorisation d’Accessibilité manque (collage et touches multimédias)"
+    missing:
+      macos: "L’autorisation d’Accessibilité manque (collage et touches multimédias)"
+      others: "Toolcrab ne peut pas envoyer de touches (collage et touches multimédias)"
   settings:
     config_broken: "Impossible de lire config.toml, les réglages par défaut sont donc utilisés. Le fichier a été conservé sous le nom %{file}"
 
@@ -433,7 +472,9 @@ media:
     play_apps: "Lecture — %{apps}"
     pause_apps: "Pause — %{apps}"
     toggle_apps: "Lecture / Pause — %{apps}"
-  needs_access: "Autorisez l’Accessibilité pour utiliser les boutons multimédias"
+  needs_access:
+    macos: "Autorisez l’Accessibilité pour utiliser les boutons multimédias"
+    others: "Autorisez Toolcrab à envoyer des touches pour utiliser les boutons multimédias"
   widget:
     nothing_plays: "Aucune lecture en cours"
 
@@ -466,7 +507,7 @@ audio:
     mute: "Couper le son (M)"
     unmute: "Rétablir le son (M)"
     reset: "Remettre à 100 % (R)"
-    slider: "Volume (← → par 5, ⇧ par 1 ; ↑ ↓ pour sélectionner)"
+    slider: "Volume (← → par 5, %{shift_key} par 1 ; ↑ ↓ pour sélectionner)"
     balance: "Balance : %{balance}"
   balance:
     tooltip: "Balance"
@@ -496,11 +537,19 @@ audio:
     pro_audio: "C’est une app de production musicale qui gère son propre audio."
     processes_gone: "Les processus audio de l’app ont disparu."
     no_output_device: "Il n’y a aucun périphérique de sortie audio."
-    refused: "macOS a refusé la capture audio (%{step}, erreur %{status}) ; l’autorisation de capture audio manque probablement : autorisez Toolcrab dans Réglages Système → Confidentialité et sécurité → Enregistrement de l’écran et de l’audio du système."
+    refused:
+      macos: "macOS a refusé la capture audio (%{step}, erreur %{status}) ; l’autorisation de capture audio manque probablement : autorisez Toolcrab dans Réglages Système → Confidentialité et sécurité → Enregistrement de l’écran et de l’audio du système."
+      others: "%{os} a refusé la capture audio (%{step}, erreur %{status}) ; l’autorisation de capture audio manque probablement : autorisez Toolcrab dans %{settings_app}."
   permission:
-    text: "Toolcrab ne peut pas modifier le volume des apps. Autorisez-le dans Réglages Système → Confidentialité et sécurité → Enregistrement de l’écran et de l’audio du système."
-    open: "Ouvrir Réglages Système"
-    open_tooltip: "Ouvrir Confidentialité et sécurité → Enregistrement de l’écran et de l’audio du système"
+    text:
+      macos: "Toolcrab ne peut pas modifier le volume des apps. Autorisez-le dans Réglages Système → Confidentialité et sécurité → Enregistrement de l’écran et de l’audio du système."
+      others: "Toolcrab ne peut pas modifier le volume des apps. Autorisez-le dans %{settings_app}."
+    open:
+      macos: "Ouvrir Réglages Système"
+      others: "Ouvrir %{settings_app}"
+    open_tooltip:
+      macos: "Ouvrir Confidentialité et sécurité → Enregistrement de l’écran et de l’audio du système"
+      others: "Ouvrir l’autorisation de capture audio"
   quick:
     output:
       title: "Périphérique de sortie"
@@ -517,7 +566,9 @@ audio:
 
 awake:
   quick:
-    title: "Garder le Mac éveillé"
+    title:
+      macos: "Garder le Mac éveillé"
+      others: "Garder votre %{computer} éveillé"
     "on": "Garder éveillé : oui"
     "off": "Garder éveillé : non"
 
@@ -546,11 +597,11 @@ clipboard:
   entry:
     click_copy: "Cliquez pour copier (↩)"
     click_paste: "Cliquez pour coller (↩)"
-    copy_plain: "Copier sans mise en forme (⇧↩)"
-    paste_plain: "Coller sans mise en forme (⇧↩)"
-    pin: "Épingler (⌘P)"
-    unpin: "Désépingler (⌘P)"
-    delete: "Supprimer (⌘⌫)"
+    copy_plain: "Copier sans mise en forme (%{shift}↩)"
+    paste_plain: "Coller sans mise en forme (%{shift}↩)"
+    pin: "Épingler (%{cmd}P)"
+    unpin: "Désépingler (%{cmd}P)"
+    delete: "Supprimer (%{cmd}⌫)"
     open: "Ouvrir dans l’app par défaut"
     open_missing: "Le fichier n’est plus là"
     never_save: "Ne jamais enregistrer depuis %{app}"
@@ -647,7 +698,7 @@ color:
     title: "Historique"
     clear: "Effacer"
     empty: "Les couleurs prélevées apparaissent ici."
-    swatch_tooltip: "%{color} — Clic : rendre actuelle · ⌥-clic : comparer avec elle"
+    swatch_tooltip: "%{color} — Clic : rendre actuelle · %{alt_key}-clic : comparer avec elle"
   quick:
     pick:
       title: "Prélever une couleur"
@@ -706,8 +757,12 @@ homebrew:
     failed: "Échec"
     failed_exit: "Échec (code %{code})"
     cancel_tooltip: "Arrête brew ; un paquet peut rester à moitié mis à niveau"
-    terminal: "Ouvrir Terminal"
-    terminal_tooltip: "Votre mot de passe est requis. Copie « %{command} » et ouvre Terminal : collez-la à cet endroit."
+    terminal:
+      macos: "Ouvrir Terminal"
+      others: "Ouvrir %{terminal}"
+    terminal_tooltip:
+      macos: "Votre mot de passe est requis. Copie « %{command} » et ouvre Terminal : collez-la à cet endroit."
+      others: "Votre mot de passe est requis. Copie « %{command} » et ouvre %{terminal} : collez-la à cet endroit."
   log:
     show: "Journal"
     hide: "Masquer le journal"
@@ -721,7 +776,9 @@ homebrew:
     not_installed: "Homebrew n’est pas installé. Obtenez-le sur brew.sh."
     busy: "Attendez la fin de la tâche Homebrew en cours."
     bad_name: "« %{name} » n’est pas un nom de paquet Homebrew."
-    pinned: "%{name} est épinglé. Désépinglez-le d’abord dans Terminal."
+    pinned:
+      macos: "%{name} est épinglé. Désépinglez-le d’abord dans Terminal."
+      others: "%{name} est épinglé. Désépinglez-le d’abord dans %{terminal}."
   failure:
     not_found: "brew est introuvable."
     spawn: "Impossible d’exécuter brew : %{error}"
@@ -806,7 +863,7 @@ processes:
     ourselves: "C’est Toolcrab lui-même ; quittez-le depuis son menu."
     our_parent: "Ce processus a lancé Toolcrab et ne peut pas être arrêté d’ici."
     not_yours: "Ce processus appartient à un autre utilisateur."
-    protected: "macOS a besoin de %{name} ; il n’est jamais arrêté d’ici."
+    protected: "%{os} a besoin de %{name} ; il n’est jamais arrêté d’ici."
     ended: "Ce processus est terminé."
     failed: "Le processus n’a pas été arrêté : %{error}"
     survived_force: "Il est toujours en cours d’exécution après un arrêt forcé."
@@ -878,3 +935,31 @@ gpui_component:
     no_results: "Aucun réglage correspondant"
     no_results_description: "Essayez un autre mot-clé."
     Reset All: "Tout réinitialiser"
+os:
+  computer:
+    mac: "Mac"
+    computer: "ordinateur"
+    pc: "PC"
+  tray:
+    menu_bar: "barre des menus"
+    top_bar: "barre supérieure"
+    system_tray: "zone de notification"
+  file_manager:
+    finder: "Finder"
+    files: "Fichiers"
+    explorer: "l’Explorateur de fichiers"
+  settings_app:
+    system_settings: "Réglages Système"
+    settings: "Paramètres"
+  terminal:
+    terminal: "Terminal"
+  keys:
+    mac:
+      command: "⌘"
+      option: "⌥"
+      control: "⌃"
+      shift: "⇧"
+    pc:
+      ctrl: "Ctrl"
+      alt: "Alt"
+      shift: "Maj"

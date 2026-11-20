@@ -89,7 +89,7 @@ fn refused(step: &'static str, status: i32) -> TapError {
 
 /// `output`: the device UID to play to; `None` for the current default (meters).
 pub(crate) fn start(
-    pids: &[i32],
+    pids: &[crate::Pid],
     gain: f32,
     kind: Kind,
     output: Option<&str>,

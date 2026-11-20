@@ -30,7 +30,7 @@ ui:
   sortable:
     with_drag_hint: "%{tooltip}（ドラッグで並べ替え）"
   tabs:
-    tooltip: "%{title}（⌃⇥で次へ。ドラッグ、または⌥⇧← / ⌥⇧→で並べ替え）"
+    tooltip: "%{title}（%{ctrl}⇥で次へ。ドラッグ、または%{alt}%{shift}← / %{alt}%{shift}→で並べ替え）"
 
 features:
   audio:
@@ -38,7 +38,9 @@ features:
     description: "サウンドを再生しているアプリを表示し、その音量を変更します。"
   awake:
     name: "スリープさせない"
-    description: "オンの間、Macとディスプレイをスリープさせないボタンです。"
+    description:
+      macos: "オンの間、Macとディスプレイをスリープさせないボタンです。"
+      others: "オンの間、%{computer}とディスプレイをスリープさせないボタンです。"
   clipboard:
     name: "クリップボード履歴"
     description: "コピーしたテキスト、リンク、画像、ファイルを記憶します。"
@@ -50,10 +52,14 @@ features:
     description: "古くなったHomebrewのフォーミュラとカスク。アップグレードとHomebrewのアップデートも行えます。"
   island:
     name: "アイランド"
-    description: "ノッチ（またはメニューバーのカプセル）からクリップボードとミキサーを開きます。"
+    description:
+      macos: "ノッチ（またはメニューバーのカプセル）からクリップボードとミキサーを開きます。"
+      others: "画面上端（または%{tray}のカプセル）からクリップボードとミキサーを開きます。"
   media:
     name: "メディアコントロール"
-    description: "macOSではアプリが曲の詳細を読み取れません。Toolcrabはメディアキーと同様に、再生／一時停止、次へ、前へを送信できます。"
+    description:
+      macos: "macOSではアプリが曲の詳細を読み取れません。Toolcrabはメディアキーと同様に、再生／一時停止、次へ、前へを送信できます。"
+      others: "Toolcrabはメディアキーと同様に、再生／一時停止、次へ、前へを送信できます。"
   monitor:
     name: "システムモニタ"
     description: "GPU、CPU、メモリ、スワップの負荷と、OllamaやLM Studioが読み込んでいるモデル。"
@@ -81,7 +87,9 @@ menus:
     select_all: "すべてを選択"
   window:
     title: "ウインドウ"
-    minimize: "しまう"
+    minimize:
+      macos: "しまう"
+      others: "最小化"
     close: "閉じる"
 
 
@@ -89,7 +97,7 @@ settings:
   specs:
     theme:
       label: "テーマ"
-      description: "ライト、ダーク、またはmacOSの外観に合わせます。"
+      description: "ライト、ダーク、または%{os}の外観に合わせます。"
     general:
       hide_from_capture:
         label: "画面のキャプチャから隠す"
@@ -97,7 +105,9 @@ settings:
         label: "言語"
     popover:
       quick:
-        label: "メニューバーパネルのクイックバー"
+        label:
+          macos: "メニューバーパネルのクイックバー"
+          others: "%{tray}パネルのクイックバー"
     island:
       open_on_hover:
         label: "ポインタを重ねて開く"
@@ -179,6 +189,7 @@ settings:
       reveal_passwords:
         label: "エージェントによるパスワードの読み取りを許可"
         description: "MCPエージェントに、クリップボード履歴内のパスワードと思われる項目を全文読み取ることを許可します。「残す」で残したコピーは通常の項目となり、エージェントはいつでも読み取れます。"
+  hotkey_taken: "別のアプリがこの組み合わせを使っています。"
   unavailable: "このシステムでは使用できません。"
   pages:
     general: "一般"
@@ -198,7 +209,7 @@ settings:
       light: "ライト"
       dark: "ダーク"
     language:
-      description: "Toolcrabのウインドウの言語です。「システム」を選ぶと、macOSの言語リストのうちToolcrabが対応している最初の言語を使います。"
+      description: "Toolcrabのウインドウの言語です。「システム」を選ぶと、%{os}の言語リストのうちToolcrabが対応している最初の言語を使います。"
       system: "システム"
   clipboard:
     passwords_group: "パスワード"
@@ -210,20 +221,30 @@ settings:
     add_app: "アプリを追加…"
     paste_description: "下の許可がない場合、項目を選んでもコピーするだけです。"
     permission: "許可"
-    accessibility_allowed: "アクセシビリティ：許可済み"
-    accessibility_why: "ペーストにはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリで代わりに⌘Vを押せるようになります。"
-    allow_accessibility: "システム設定で許可…"
-    allow_accessibility_tooltip: "Toolcrabに対するシステムのアクセシビリティの確認画面を表示します"
+    accessibility_allowed:
+      macos: "アクセシビリティ：許可済み"
+      others: "ペースト：許可済み"
+    accessibility_why:
+      macos: "ペーストにはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリで代わりに⌘Vを押せるようになります。"
+      others: "ペーストするため、Toolcrabが作業中のアプリで代わりに%{cmd}Vを押せます。"
+    allow_accessibility:
+      macos: "システム設定で許可…"
+      others: "%{settings_app}で許可…"
+    allow_accessibility_tooltip:
+      macos: "Toolcrabに対するシステムのアクセシビリティの確認画面を表示します"
+      others: "Toolcrabに対するシステムの許可の確認画面を表示します"
     hotkey_none: "なし"
     hotkey_invalid: "[clipboard]セクションが無効です"
     hotkey_description: "どのアプリからでもクリップボードを開きます。設定ファイルの`[clipboard] hotkey`で変更してから、Toolcrabを再起動してください。"
     config_file: "設定ファイル"
     config_file_description: "ここにまだ項目がない設定は、このファイルにあります。"
     config_unknown: "不明（HOMEが設定されていません）"
-    reveal_config: "Finderに表示"
+    reveal_config:
+      macos: "Finderに表示"
+      others: "%{file_manager}に表示"
   audio:
     sort_description: "オフ：ミキサーを開いている間は順序を保ちます。オン：再生中のアプリが先頭に移動し、その次に音量を変更したアプリが並びます。"
-    order_description: "アプリのアイコンまたは名前をドラッグして（または⌥⇧↑ / ⌥⇧↓を押して）独自の順序を設定します。配置していないアプリは、その後に自動の順序で並びます。"
+    order_description: "アプリのアイコンまたは名前をドラッグして（または%{alt}%{shift}↑ / %{alt}%{shift}↓を押して）独自の順序を設定します。配置していないアプリは、その後に自動の順序で並びます。"
     reset_order: "自動の順序に戻す"
     volumes_description: "変更した音量はアプリごとに記憶されます。リセットするには、「モジュール」で「アプリ別の音量」をオンにしてください。"
     reset_volumes:
@@ -235,20 +256,32 @@ settings:
   island:
     open_on_hover_description: "オフ：アイランドはクリックかホットキーでのみ開きます。アイランド自体のオン／オフは「モジュール」で切り替えます。"
     open_delay_description: "ポインタがアイランド上に留まってから開くまでの時間です。"
-    hover_modifier_description: "このキーを押している間だけ、ポインタを重ねるとプレビューして開きます。メニューバーを狙ったときに開かないようにするためです。クリックすれば常に開きます。"
+    hover_modifier_description:
+      macos: "このキーを押している間だけ、ポインタを重ねるとプレビューして開きます。メニューバーを狙ったときに開かないようにするためです。クリックすれば常に開きます。"
+      others: "このキーを押している間だけ、ポインタを重ねるとプレビューして開きます。%{tray}を狙ったときに開かないようにするためです。クリックすれば常に開きます。"
     hover_modifier:
       none: "なし"
-      option: "Option ⌥"
-      control: "Control ⌃"
-      command: "Command ⌘"
-      shift: "Shift ⇧"
+      option:
+        macos: "Option ⌥"
+        others: "%{alt_key}"
+      control:
+        macos: "Control ⌃"
+        others: "%{ctrl_key}"
+      command:
+        macos: "Command ⌘"
+        others: "Super"
+      shift:
+        macos: "Shift ⇧"
+        others: "%{shift_key}"
       fn: "Fn"
-    sections_description: "メニューバーのメニューにはすべてのセクションが表示されます。アイランドには、ここでオンにしたものだけが、オンにした順に表示されます。"
+    sections_description:
+      macos: "メニューバーのメニューにはすべてのセクションが表示されます。アイランドには、ここでオンにしたものだけが、オンにした順に表示されます。"
+      others: "%{tray}のメニューにはすべてのセクションが表示されます。アイランドには、ここでオンにしたものだけが、オンにした順に表示されます。"
     close_on_leave_description: "クリックやホットキーで開いた場合も閉じます。外側をクリックするかEscを押せば、常に閉じます。"
     close_delay_description: "ポインタが離れてからアイランドが閉じるまでの時間です。"
     closed: "閉じたアイランドに表示"
     notify_copy_description: "ほかのアプリがコピーしたときに、「コピー済み」と種類（テキスト、画像、ファイル）を表示します。内容は表示しません。"
-    notify_volume_description: "システムの音量や消音が変わったときに、その音量を表示します。macOSの音量表示も引き続き表示されます。"
+    notify_volume_description: "システムの音量や消音が変わったときに、その音量を表示します。%{os}の音量表示も引き続き表示されます。"
     show_activities_description: "何かが動作している間表示される小さなアイコンです（「スリープさせない」など）。"
     hotkey_none: "なし"
     hotkey_description: "どのアプリからでもアイランドを開きます。設定ファイルの`[island] hotkey`で設定してから（例：「ctrl+opt+cmd+i」）、Toolcrabを再起動してください。"
@@ -259,7 +292,9 @@ settings:
     legacy_commas_description: "rgb(30 144 255)ではなくrgb(30, 144, 255)。RGBAとHSLも同様です。"
     history_limit_description: "古い色から削除されます。上限を下げるとすぐに反映されます。"
   monitor:
-    models_description: "モニタが画面に表示されている間だけ、このMac（127.0.0.1）上のランナーにどのモデルが読み込まれているかを問い合わせます。モデルの読み込みや解放は行いません。"
+    models_description:
+      macos: "モニタが画面に表示されている間だけ、このMac（127.0.0.1）上のランナーにどのモデルが読み込まれているかを問い合わせます。モデルの読み込みや解放は行いません。"
+      others: "モニタが画面に表示されている間だけ、この%{computer}（127.0.0.1）上のランナーにどのモデルが読み込まれているかを問い合わせます。モデルの読み込みや解放は行いません。"
   timer:
     sound_description: "システムサウンド「Glass」を、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"
@@ -270,7 +305,9 @@ settings:
     open_agents: "エージェントの設定を開く"
   homebrew:
     check_description: "バックグラウンドで`brew outdated`を実行します（読み取りのみで、`brew update`は実行しません）。リストを開いたときと再読み込みしたときにも読み込みます。"
-    attention_description: "メニューバーパネル上部の警告アイコンにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
+    attention_description:
+      macos: "メニューバーパネル上部の警告アイコンにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
+      others: "%{tray}パネル上部の警告アイコンにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
     check_off: "オフ"
     check_hourly: "1時間ごと"
     check_every:
@@ -338,7 +375,7 @@ home:
   title: "ホーム"
   version: "Toolcrab %{version}"
   facts:
-    macos: "macOS"
+    os: "%{os}"
     chip: "チップ"
     model: "モデル"
     memory: "メモリ"
@@ -376,7 +413,9 @@ attention:
     likely_passwords:
       other: "パスワードと思われるコピーが%{count}件あります"
   accessibility:
-    missing: "アクセシビリティの許可がありません（ペーストとメディアキー）"
+    missing:
+      macos: "アクセシビリティの許可がありません（ペーストとメディアキー）"
+      others: "Toolcrabはキー入力を送信できません（ペーストとメディアキー）"
   settings:
     config_broken: "config.toml を読み込めなかったため、既定の設定を使用しています。ファイルは %{file} として保存されました"
 
@@ -393,7 +432,9 @@ media:
     play_apps: "再生 — %{apps}"
     pause_apps: "一時停止 — %{apps}"
     toggle_apps: "再生／一時停止 — %{apps}"
-  needs_access: "メディアボタンを使うにはアクセシビリティを許可してください"
+  needs_access:
+    macos: "メディアボタンを使うにはアクセシビリティを許可してください"
+    others: "メディアボタンを使うには、Toolcrabにキー入力の送信を許可してください"
   widget:
     nothing_plays: "再生中の項目はありません"
 
@@ -426,7 +467,7 @@ audio:
     mute: "消音（M）"
     unmute: "消音解除（M）"
     reset: "100 %に戻す（R）"
-    slider: "音量（← →で5ずつ、⇧で1ずつ。↑ ↓で選択）"
+    slider: "音量（← →で5ずつ、%{shift_key}で1ずつ。↑ ↓で選択）"
     balance: "バランス：%{balance}"
   balance:
     tooltip: "バランス"
@@ -456,11 +497,19 @@ audio:
     pro_audio: "独自にオーディオを管理する音楽制作アプリです。"
     processes_gone: "アプリのオーディオプロセスが終了しました。"
     no_output_device: "オーディオ出力装置がありません。"
-    refused: "macOSがオーディオタップを拒否しました（%{step}、エラー %{status}）。オーディオ収録の許可がない可能性があります。「システム設定」→「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」でToolcrabを許可してください。"
+    refused:
+      macos: "macOSがオーディオタップを拒否しました（%{step}、エラー %{status}）。オーディオ収録の許可がない可能性があります。「システム設定」→「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」でToolcrabを許可してください。"
+      others: "%{os}がオーディオキャプチャを拒否しました（%{step}、エラー %{status}）。オーディオ収録の許可がない可能性があります。%{settings_app}でToolcrabを許可してください。"
   permission:
-    text: "Toolcrabはアプリの音量を変更できません。「システム設定」→「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」で許可してください。"
-    open: "システム設定を開く"
-    open_tooltip: "「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」を開く"
+    text:
+      macos: "Toolcrabはアプリの音量を変更できません。「システム設定」→「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」で許可してください。"
+      others: "Toolcrabはアプリの音量を変更できません。%{settings_app}で許可してください。"
+    open:
+      macos: "システム設定を開く"
+      others: "%{settings_app}を開く"
+    open_tooltip:
+      macos: "「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」を開く"
+      others: "オーディオ収録の許可を開く"
   quick:
     output:
       title: "出力装置"
@@ -477,7 +526,9 @@ audio:
 
 awake:
   quick:
-    title: "Macをスリープさせない"
+    title:
+      macos: "Macをスリープさせない"
+      others: "%{computer}をスリープさせない"
     "on": "スリープさせない：オン"
     "off": "スリープさせない：オフ"
 
@@ -504,11 +555,11 @@ clipboard:
   entry:
     click_copy: "クリックしてコピー（↩）"
     click_paste: "クリックしてペースト（↩）"
-    copy_plain: "フォーマットなしでコピー（⇧↩）"
-    paste_plain: "フォーマットなしでペースト（⇧↩）"
-    pin: "ピン留め（⌘P）"
-    unpin: "ピン留めを解除（⌘P）"
-    delete: "削除（⌘⌫）"
+    copy_plain: "フォーマットなしでコピー（%{shift}↩）"
+    paste_plain: "フォーマットなしでペースト（%{shift}↩）"
+    pin: "ピン留め（%{cmd}P）"
+    unpin: "ピン留めを解除（%{cmd}P）"
+    delete: "削除（%{cmd}⌫）"
     open: "デフォルトのアプリで開く"
     open_missing: "ファイルがもう存在しません"
     never_save: "%{app}からは保存しない"
@@ -601,7 +652,7 @@ color:
     title: "履歴"
     clear: "消去"
     empty: "取得した色がここに表示されます。"
-    swatch_tooltip: "%{color} — クリック：現在の色にする · ⌥クリック：この色と比較"
+    swatch_tooltip: "%{color} — クリック：現在の色にする · %{alt_key}クリック：この色と比較"
   quick:
     pick:
       title: "色を取得"
@@ -658,8 +709,12 @@ homebrew:
     failed: "失敗"
     failed_exit: "失敗（終了コード %{code}）"
     cancel_tooltip: "brewを停止します。パッケージがアップグレード途中のまま残ることがあります"
-    terminal: "ターミナルを開く"
-    terminal_tooltip: "パスワードが必要です。「%{command}」をコピーしてターミナルを開きます。そこにペーストしてください。"
+    terminal:
+      macos: "ターミナルを開く"
+      others: "%{terminal}を開く"
+    terminal_tooltip:
+      macos: "パスワードが必要です。「%{command}」をコピーしてターミナルを開きます。そこにペーストしてください。"
+      others: "パスワードが必要です。「%{command}」をコピーして%{terminal}を開きます。そこにペーストしてください。"
   log:
     show: "ログ"
     hide: "ログを隠す"
@@ -671,7 +726,9 @@ homebrew:
     not_installed: "Homebrewがインストールされていません。brew.shで入手してください。"
     busy: "実行中のHomebrewのタスクが終わるまでお待ちください。"
     bad_name: "「%{name}」はHomebrewのパッケージ名ではありません。"
-    pinned: "%{name}はピン留めされています。先にターミナルでピン留めを解除してください。"
+    pinned:
+      macos: "%{name}はピン留めされています。先にターミナルでピン留めを解除してください。"
+      others: "%{name}はピン留めされています。先に%{terminal}でピン留めを解除してください。"
   failure:
     not_found: "brewが見つかりません。"
     spawn: "brewを実行できませんでした：%{error}"
@@ -754,7 +811,7 @@ processes:
     ourselves: "これはToolcrab自体です。Toolcrabのメニューから終了してください。"
     our_parent: "このプロセスはToolcrabを起動したプロセスのため、ここからは停止しません。"
     not_yours: "このプロセスはほかのユーザのものです。"
-    protected: "%{name}はmacOSに必要なため、ここから停止することはありません。"
+    protected: "%{name}は%{os}に必要なため、ここから停止することはありません。"
     ended: "このプロセスは終了しました。"
     failed: "プロセスを停止できませんでした：%{error}"
     survived_force: "強制停止後もまだ実行中です。"
@@ -822,3 +879,31 @@ gpui_component:
     no_results: "一致する設定はありません"
     no_results_description: "別のキーワードをお試しください。"
     Reset All: "すべてリセット"
+os:
+  computer:
+    mac: "Mac"
+    computer: "コンピュータ"
+    pc: "PC"
+  tray:
+    menu_bar: "メニューバー"
+    top_bar: "トップバー"
+    system_tray: "システムトレイ"
+  file_manager:
+    finder: "Finder"
+    files: "ファイル"
+    explorer: "エクスプローラー"
+  settings_app:
+    system_settings: "システム設定"
+    settings: "設定"
+  terminal:
+    terminal: "ターミナル"
+  keys:
+    mac:
+      command: "⌘"
+      option: "⌥"
+      control: "⌃"
+      shift: "⇧"
+    pc:
+      ctrl: "Ctrl"
+      alt: "Alt"
+      shift: "Shift"

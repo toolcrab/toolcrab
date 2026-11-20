@@ -44,14 +44,14 @@ impl AudioSource for MacAudioSource {
 
     fn start_tap(
         &self,
-        pids: &[i32],
+        pids: &[crate::Pid],
         gain: f32,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         super::tap::start(pids, gain, super::tap::Kind::Volume, Some(output))
     }
 
-    fn start_meter(&self, pids: &[i32]) -> Result<Box<dyn VolumeTap>, TapError> {
+    fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
         super::tap::start(pids, 1.0, super::tap::Kind::Meter, None)
     }
 
@@ -331,7 +331,8 @@ pub(crate) fn default_output() -> Option<(AudioObjectID, String)> {
 }
 
 /// The process object of `pid`, if the process has one.
-pub(crate) fn process_object(pid: i32) -> Option<AudioObjectID> {
+pub(crate) fn process_object(pid: crate::Pid) -> Option<AudioObjectID> {
+    let pid = i32::try_from(pid).ok()?;
     let address = address(kAudioHardwarePropertyTranslatePIDToProcessObject);
     let mut object: AudioObjectID = 0;
     let mut size = size_of::<AudioObjectID>() as u32;
@@ -443,8 +444,9 @@ fn read_processes(objects: &[AudioObjectID]) -> Result<Vec<AudioProcess>> {
         .filter_map(|&object| {
             let pid = read_value::<i32>(object, kAudioProcessPropertyPID).ok()?;
             Some(AudioProcess {
-                pid,
-                bundle_id: read_string(object, kAudioProcessPropertyBundleID),
+                pid: crate::Pid::try_from(pid).ok()?,
+                app_id: read_string(object, kAudioProcessPropertyBundleID)
+                    .map(crate::AppId::bundle),
                 name: super::owner::process_name(pid),
                 is_playing: read_value::<u32>(object, kAudioProcessPropertyIsRunningOutput)
                     .unwrap_or(0)

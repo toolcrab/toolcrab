@@ -94,7 +94,7 @@ fn nothing(_: &mut App) {}
 fn watch_app_rules(clipboard: &ClipboardHandle, cx: &mut App) {
     let (sender, mut changes) = mpsc::unbounded();
     clipboard.on_app_rule_change(move |app, rule| {
-        let _ = sender.unbounded_send((app.to_string(), rule));
+        let _ = sender.unbounded_send((app.clone(), rule));
     });
     cx.spawn(async move |cx| {
         while let Some((app, rule)) = changes.next().await {
@@ -247,6 +247,18 @@ impl FeatureUi for ClipboardFeatureUi {
     }
 }
 
+/// The hotkey `text` as the Settings row shows it, with what went wrong registering it.
+pub(crate) fn hotkey_text(
+    text: &str,
+    problem: Option<toolcrab_ui::hotkeys::HotkeyProblem>,
+) -> gpui::Div {
+    let shown = match problem {
+        Some(problem) => format!("{text} — {}", t!(problem.text_key())),
+        None => text.to_string(),
+    };
+    div().text_sm().child(shown)
+}
+
 /// The `[clipboard]` settings: paste on choose (a switch) and the rest read-only, which are
 /// edited in `config.toml`.
 fn page_groups(settings: &Settings) -> Vec<Group> {
@@ -257,13 +269,17 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
 /// so instead of offering a control that would do nothing (capture hiding) or a protection
 /// that does not hold (the app rules, which need the app a copy came from).
 fn page_groups_with(settings: &Settings, capabilities: Capabilities) -> Vec<Group> {
-    let hotkey = match settings.section::<ClipboardSettings>(ID) {
+    let section = settings.section::<ClipboardSettings>(ID);
+    let current = section
+        .as_ref()
+        .map_or_else(|_| String::new(), |section| section.hotkey.clone());
+    let hotkey = match section {
         Ok(section) if section.hotkey.trim().is_empty() => t!("settings.clipboard.hotkey_none"),
         Ok(section) => section.hotkey,
         Err(_) => t!("settings.clipboard.hotkey_invalid"),
     };
-    let hotkey_field = Control::custom("hotkey", move |_, _, _| {
-        div().text_sm().child(hotkey.clone()).into_any_element()
+    let hotkey_field = Control::custom("hotkey", move |_, _, cx| {
+        hotkey_text(&hotkey, toolcrab_ui::hotkeys::problem(cx, ID, &current)).into_any_element()
     });
     let file_field = Control::custom("config-file", |options, _, cx| {
         let path = host::config_path(cx);
@@ -365,14 +381,14 @@ fn page_groups_with(settings: &Settings, capabilities: Capabilities) -> Vec<Grou
             )
         })
         .collect();
-    let capture_field = if capabilities.capture_hiding {
+    let capture_field = if capabilities.capture_hiding.usable() {
         Control::words("general.hide_from_capture", capture_options, |cx| {
             SharedString::from(mode_of(host::settings(cx)).as_config())
         })
     } else {
         Control::unavailable()
     };
-    let rules_field = if capabilities.source_app {
+    let rules_field = if capabilities.source_app.usable() {
         Control::custom("app-rules", |_, _, cx| rules_list(cx).into_any_element())
     } else {
         Control::unavailable()

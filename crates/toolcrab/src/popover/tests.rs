@@ -1,3 +1,4 @@
+use super::layout::origin;
 use super::*;
 use toolcrab_clipboard::ui::section_height;
 use toolcrab_ui::QuickShape;
@@ -72,12 +73,14 @@ fn display(x: f64, y: f64, width: f64, height: f64) -> toolcrab_platform::Displa
         height,
     };
     toolcrab_platform::Display {
+        id: toolcrab_platform::DisplayId(x.to_bits() ^ y.to_bits()),
         frame,
         visible: ScreenRect {
             y: y + 24.0,
             height: height - 24.0,
             ..frame
         },
+        scale: 2.0,
     }
 }
 
@@ -151,7 +154,7 @@ fn reordered_or_unchanged_tabs_are_no_change() {
 #[test]
 fn the_display_is_the_one_under_the_icon() {
     let desk = desk();
-    let pick = |icon| display_for(icon, &desk).copied();
+    let pick = |icon| toolcrab_platform::display_under(icon, &desk).copied();
     assert_eq!(pick(icon_on(1000.0, 0.0)), Some(desk[0]), "primary");
     assert_eq!(pick(icon_on(3000.0, 0.0)), Some(desk[1]), "right");
     assert_eq!(pick(icon_on(-200.0, 0.0)), Some(desk[2]), "left");
@@ -168,27 +171,39 @@ fn an_icon_centred_on_a_shared_edge_belongs_to_the_display_after_it() {
     let desk = desk();
     // Centre exactly at x 1728: the right display's left edge.
     let icon = icon_on(1713.0, 0.0);
-    assert_eq!(display_for(icon, &desk).copied(), Some(desk[1]));
+    assert_eq!(
+        toolcrab_platform::display_under(icon, &desk).copied(),
+        Some(desk[1])
+    );
     // One point to the left: still the primary.
     let icon = icon_on(1712.0, 0.0);
-    assert_eq!(display_for(icon, &desk).copied(), Some(desk[0]));
+    assert_eq!(
+        toolcrab_platform::display_under(icon, &desk).copied(),
+        Some(desk[0])
+    );
     // Centre at y 0 between the display above and the primary: the primary.
     let icon = icon_on(500.0, -12.0);
-    assert_eq!(display_for(icon, &desk).copied(), Some(desk[0]));
+    assert_eq!(
+        toolcrab_platform::display_under(icon, &desk).copied(),
+        Some(desk[0])
+    );
 }
 
 #[test]
 fn an_icon_off_every_display_falls_back_to_the_primary() {
     let desk = desk();
     assert_eq!(
-        display_for(icon_on(9000.0, 0.0), &desk).copied(),
+        toolcrab_platform::display_under(icon_on(9000.0, 0.0), &desk).copied(),
         Some(desk[0])
     );
     assert_eq!(
-        display_for(icon_on(100.0, 5000.0), &desk).copied(),
+        toolcrab_platform::display_under(icon_on(100.0, 5000.0), &desk).copied(),
         Some(desk[0])
     );
-    assert_eq!(display_for(icon_on(100.0, 0.0), &[]), None);
+    assert_eq!(
+        toolcrab_platform::display_under(icon_on(100.0, 0.0), &[]),
+        None
+    );
 }
 
 #[test]
@@ -230,7 +245,10 @@ fn the_height_cap_is_half_of_the_display_under_the_icon() {
     let on = |icon| {
         popover_height(
             tall,
-            display_for(icon, &desk).unwrap().visible.height as f32,
+            toolcrab_platform::display_under(icon, &desk)
+                .unwrap()
+                .visible
+                .height as f32,
         )
     };
     assert_eq!(on(icon_on(1000.0, 0.0)), (1117.0 - 24.0) / 2.0, "primary");
@@ -257,7 +275,7 @@ fn press_frames() -> (ScreenRect, ScreenRect) {
 #[test]
 fn a_press_in_the_menu_bar_beside_the_icon_closes_and_one_on_the_icon_does_not() {
     let (popover, icon) = press_frames();
-    let closes = |x: f64, y: f64| press_closes(x, y, popover, icon);
+    let closes = |x: f64, y: f64| press_closes(x, y, popover, Some(icon));
     assert!(
         !closes(1015.0, 12.0),
         "the icon's middle: its own click toggles"
@@ -280,7 +298,7 @@ fn a_press_in_the_menu_bar_beside_the_icon_closes_and_one_on_the_icon_does_not()
 #[test]
 fn a_press_inside_the_popover_up_to_its_edges_keeps_it_and_one_past_them_closes() {
     let (popover, icon) = press_frames();
-    let closes = |x: f64, y: f64| press_closes(x, y, popover, icon);
+    let closes = |x: f64, y: f64| press_closes(x, y, popover, Some(icon));
     let (left, top) = (popover.x, popover.y);
     let (right, bottom) = (left + popover.width, top + popover.height);
     let middle = left + popover.width / 2.0;
@@ -305,22 +323,29 @@ fn a_press_inside_the_popover_up_to_its_edges_keeps_it_and_one_past_them_closes(
 }
 
 #[test]
-fn with_the_icon_hidden_only_the_popover_keeps_it_open() {
-    // The hotkey's anchor for a hidden icon: far right, no width.
-    let icon = ScreenRect {
-        x: f64::from(u32::MAX),
-        y: 0.0,
-        width: 0.0,
-        height: 24.0,
+fn with_the_icon_hidden_only_the_popover_keeps_it_open_also_under_the_fallback_anchor() {
+    let desk = desk();
+    let fallback = toolcrab_platform::fallback_anchor(&desk[0]);
+    let (x, y) = place(fallback, toolcrab_platform::display_under(fallback, &desk));
+    let popover = ScreenRect {
+        x: f64::from(x),
+        y: f64::from(y),
+        width: f64::from(WIDTH),
+        height: 400.0,
     };
-    let (popover, _) = press_frames();
-    assert!(press_closes(1015.0, 12.0, popover, icon));
-    assert!(!press_closes(
-        popover.x + 1.0,
-        popover.y + 1.0,
-        popover,
-        icon
-    ));
+    let closes = |x: f64, y: f64| press_closes(x, y, popover, None);
+    assert!(closes(fallback.x, 12.0), "the menu bar's right-most column");
+    assert!(closes(fallback.x, 0.0), "its top");
+    assert!(
+        closes(fallback.x, fallback.y + fallback.height - 0.5),
+        "just above the popover"
+    );
+    assert!(closes(1015.0, 12.0), "where an icon could be");
+    assert!(!closes(popover.x + 1.0, popover.y + 1.0), "inside");
+    assert!(
+        !closes(popover.x + popover.width, popover.y + popover.height),
+        "its far corner"
+    );
 }
 
 const SCREEN: f32 = 1080.0;
@@ -714,4 +739,71 @@ fn an_unknown_id_has_no_section_and_only_the_clipboard_shows_clipboard_content()
         .filter(|id| crate::capture::shows_clipboard(Some(id)))
         .collect();
     assert_eq!(clipboard, ["clipboard"]);
+}
+
+/// The placement before displays had their own coordinates: global maths with the display's
+/// left edge and width.
+fn old_place(anchor: ScreenRect, display: Option<&toolcrab_platform::Display>) -> (f32, f32) {
+    let (left, width) = display.map_or((0.0, f32::MAX), |display| {
+        (display.frame.x as f32, display.frame.width as f32)
+    });
+    origin(anchor, left, width)
+}
+
+#[test]
+fn placing_on_the_display_lands_on_the_same_pixel_as_before() {
+    let mut desk = desk();
+    for (index, scale) in [2.0, 1.0, 1.5, 1.0].into_iter().enumerate() {
+        desk[index].scale = scale;
+    }
+    let anchors = [
+        icon_on(1000.0, 0.0),
+        icon_on(0.0, 0.0),
+        icon_on(1698.0, 0.0),
+        icon_on(1712.5, 0.0),
+        icon_on(1713.0, 0.0),
+        icon_on(3000.0, 0.0),
+        icon_on(4270.0, 0.0),
+        icon_on(1728.0, 0.0),
+        icon_on(-200.0, 0.0),
+        icon_on(-1920.0, 0.0),
+        icon_on(-15.0, 0.0),
+        icon_on(500.0, -1080.0),
+        icon_on(1800.5, -1080.0),
+        icon_on(4000.0, 1200.0),
+        icon_on(9000.0, 0.0),
+        crate::tray::anchor_or_fallback(Some(icon_on(1000.25, 3.0))),
+        toolcrab_platform::fallback_anchor(&desk[0]),
+    ];
+    for anchor in anchors {
+        for displays in [&desk[..], &desk[..1], &[][..]] {
+            let display = toolcrab_platform::display_under(anchor, displays);
+            assert_eq!(
+                place(anchor, display),
+                old_place(anchor, display),
+                "{anchor:?} on {display:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_fallback_anchor_places_the_popover_where_the_far_right_anchor_did() {
+    let desk = desk();
+    let old = ScreenRect {
+        x: f64::from(u32::MAX),
+        y: 0.0,
+        width: 0.0,
+        height: 24.0,
+    };
+    let new = toolcrab_platform::fallback_anchor(&desk[0]);
+    assert_eq!(
+        place(new, toolcrab_platform::display_under(new, &desk)),
+        old_place(old, toolcrab_platform::display_under(old, &desk)),
+        "the hidden-icon case stays at the primary's top-right"
+    );
+    assert_eq!(
+        place(new, toolcrab_platform::display_under(new, &desk)),
+        (1728.0 - WIDTH, 24.0)
+    );
 }

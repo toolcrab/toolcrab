@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use toolcrab_core::lease::{Lease, SamplerThread};
-use toolcrab_platform::{ListeningPort, ProcessSample};
+use toolcrab_platform::{ListeningPort, Pid, ProcessSample, StopMode};
 
 use list::{Port, Process, cpu_percent, merge_ports};
 use stop::{Me, Reason, Stopper, Target, may_stop};
@@ -31,10 +31,10 @@ pub trait Source: Send + Sync {
     /// The current user's processes.
     fn processes(&self) -> Vec<ProcessSample>;
     /// One process of any user.
-    fn process(&self, pid: i32) -> Option<ProcessSample>;
-    fn sockets(&self, pid: i32) -> Vec<ListeningPort>;
-    fn working_dir(&self, pid: i32) -> Option<String>;
-    fn signal(&self, pid: i32, force: bool) -> Result<()>;
+    fn process(&self, pid: Pid) -> Option<ProcessSample>;
+    fn sockets(&self, pid: Pid) -> Vec<ListeningPort>;
+    fn working_dir(&self, pid: Pid) -> Option<String>;
+    fn stop(&self, pid: Pid, mode: StopMode) -> Result<()>;
     /// This app's pid and user id.
     fn me(&self) -> (i32, u32);
     /// The process names the session needs (`Me::protected`).
@@ -48,20 +48,20 @@ impl Source for SystemSource {
         toolcrab_platform::user_processes()
     }
 
-    fn process(&self, pid: i32) -> Option<ProcessSample> {
+    fn process(&self, pid: Pid) -> Option<ProcessSample> {
         toolcrab_platform::process_info(pid)
     }
 
-    fn sockets(&self, pid: i32) -> Vec<ListeningPort> {
+    fn sockets(&self, pid: Pid) -> Vec<ListeningPort> {
         toolcrab_platform::listening_ports(pid)
     }
 
-    fn working_dir(&self, pid: i32) -> Option<String> {
+    fn working_dir(&self, pid: Pid) -> Option<String> {
         toolcrab_platform::working_dir(pid)
     }
 
-    fn signal(&self, pid: i32, force: bool) -> Result<()> {
-        toolcrab_platform::signal_process(pid, force)
+    fn stop(&self, pid: Pid, mode: StopMode) -> Result<()> {
+        toolcrab_platform::stop_process(pid, mode)
     }
 
     fn me(&self) -> (i32, u32) {
@@ -182,14 +182,15 @@ impl Shared {
         let mut times = HashMap::new();
         let processes: Vec<Process> = samples
             .iter()
-            .map(|sample| {
-                let key = (sample.pid, sample.started_us);
+            .filter_map(|sample| {
+                let pid = i32::try_from(sample.pid).ok()?;
+                let key = (pid, sample.started_us);
                 if let Some(ns) = sample.cpu_ns {
                     times.insert(key, ns);
                 }
-                Process {
-                    pid: sample.pid,
-                    ppid: sample.ppid,
+                Some(Process {
+                    pid,
+                    ppid: i32::try_from(sample.ppid).ok()?,
                     name: sample.name.clone(),
                     path: sample.path.clone(),
                     started_us: sample.started_us,
@@ -199,7 +200,7 @@ impl Shared {
                         elapsed,
                     ),
                     resident: sample.resident,
-                }
+                })
             })
             .collect();
         let sockets: Vec<ListeningPort> = samples
@@ -219,7 +220,7 @@ impl Shared {
                     started_us: process.started_us,
                     cwd: cwd
                         .entry(pid)
-                        .or_insert_with(|| self.source.working_dir(pid))
+                        .or_insert_with(|| self.working_dir(pid))
                         .clone(),
                 })
             })
@@ -246,7 +247,10 @@ impl Shared {
             let mut ancestors = Vec::new();
             let mut current = pid;
             while ancestors.len() < MAX_ANCESTORS {
-                let Some(parent) = self.source.process(current).map(|process| process.ppid) else {
+                let Some(parent) = self
+                    .process(current)
+                    .and_then(|process| i32::try_from(process.ppid).ok())
+                else {
                     break;
                 };
                 if parent <= 1 || ancestors.contains(&parent) {
@@ -281,10 +285,21 @@ impl Shared {
 
     /// Whether `pid` listens on TCP `port` now (read from the system, not the snapshot).
     pub fn listens(&self, pid: i32, port: u16) -> bool {
-        self.source
-            .sockets(pid)
-            .iter()
-            .any(|socket| socket.port == port)
+        Pid::try_from(pid).is_ok_and(|pid| {
+            self.source
+                .sockets(pid)
+                .iter()
+                .any(|socket| socket.port == port)
+        })
+    }
+
+    /// The source's process for a pid of the model.
+    fn process(&self, pid: i32) -> Option<ProcessSample> {
+        self.source.process(Pid::try_from(pid).ok()?)
+    }
+
+    fn working_dir(&self, pid: i32) -> Option<String> {
+        self.source.working_dir(Pid::try_from(pid).ok()?)
     }
 
     /// The sampler loop: sleeps without a lease; with one, reads every `EVERY`.
@@ -309,7 +324,7 @@ impl Shared {
 
 impl Stopper for Shared {
     fn stop(&self, pid: i32, started_us: Option<i64>, force: bool) -> Result<String, Reason> {
-        let process = self.source.process(pid).ok_or(Reason::Ended)?;
+        let process = self.process(pid).ok_or(Reason::Ended)?;
         if started_us.is_some_and(|started| started != process.started_us) {
             return Err(Reason::Ended);
         }
@@ -321,15 +336,19 @@ impl Stopper for Shared {
             },
             &self.me(),
         )?;
+        let mode = if force {
+            StopMode::Force
+        } else {
+            StopMode::AskToClose
+        };
         self.source
-            .signal(pid, force)
+            .stop(process.pid, mode)
             .map_err(|error| Reason::Failed(format!("{error:#}")))?;
         Ok(process.name)
     }
 
     fn alive(&self, pid: i32, started_us: i64) -> bool {
-        self.source
-            .process(pid)
+        self.process(pid)
             .is_some_and(|process| process.started_us == started_us)
     }
 }
@@ -373,7 +392,7 @@ pub(crate) mod tests {
     pub(crate) struct FakeSource {
         pub processes: Mutex<Vec<ProcessSample>>,
         pub sockets: Mutex<Vec<ListeningPort>>,
-        pub signals: Mutex<Vec<(i32, bool)>>,
+        pub signals: Mutex<Vec<(Pid, StopMode)>>,
         pub reads: AtomicUsize,
         pub step: u64,
     }
@@ -383,8 +402,8 @@ pub(crate) mod tests {
 
     pub(crate) fn sample(pid: i32, ppid: i32, name: &str, cpu_ns: u64) -> ProcessSample {
         ProcessSample {
-            pid,
-            ppid,
+            pid: Pid::try_from(pid).unwrap(),
+            ppid: Pid::try_from(ppid).unwrap(),
             uid: UID,
             name: name.into(),
             path: Some(format!("/usr/local/bin/{name}")),
@@ -408,17 +427,17 @@ pub(crate) mod tests {
                     ListeningPort {
                         port: 3000,
                         address: "127.0.0.1".into(),
-                        pid: 11,
+                        pid: Pid(11),
                     },
                     ListeningPort {
                         port: 3000,
                         address: "::1".into(),
-                        pid: 11,
+                        pid: Pid(11),
                     },
                     ListeningPort {
                         port: 8080,
                         address: "*".into(),
-                        pid: 12,
+                        pid: Pid(12),
                     },
                 ]),
                 signals: Mutex::new(Vec::new()),
@@ -440,8 +459,8 @@ pub(crate) mod tests {
                 .collect()
         }
 
-        fn process(&self, pid: i32) -> Option<ProcessSample> {
-            if pid == 1 {
+        fn process(&self, pid: Pid) -> Option<ProcessSample> {
+            if pid == Pid(1) {
                 return Some(ProcessSample {
                     uid: 0,
                     ..sample(1, 0, "launchd", 0)
@@ -453,7 +472,7 @@ pub(crate) mod tests {
                 .cloned()
         }
 
-        fn sockets(&self, pid: i32) -> Vec<ListeningPort> {
+        fn sockets(&self, pid: Pid) -> Vec<ListeningPort> {
             lock(&self.sockets)
                 .iter()
                 .filter(|socket| socket.pid == pid)
@@ -461,12 +480,12 @@ pub(crate) mod tests {
                 .collect()
         }
 
-        fn working_dir(&self, pid: i32) -> Option<String> {
-            (pid == 11).then(|| "/work/shop".to_string())
+        fn working_dir(&self, pid: Pid) -> Option<String> {
+            (pid == Pid(11)).then(|| "/work/shop".to_string())
         }
 
-        fn signal(&self, pid: i32, force: bool) -> Result<()> {
-            lock(&self.signals).push((pid, force));
+        fn stop(&self, pid: Pid, mode: StopMode) -> Result<()> {
+            lock(&self.signals).push((pid, mode));
             Ok(())
         }
 
@@ -504,17 +523,17 @@ pub(crate) mod tests {
             }
             self.inner.processes()
         }
-        fn process(&self, pid: i32) -> Option<ProcessSample> {
+        fn process(&self, pid: Pid) -> Option<ProcessSample> {
             self.inner.process(pid)
         }
-        fn sockets(&self, pid: i32) -> Vec<ListeningPort> {
+        fn sockets(&self, pid: Pid) -> Vec<ListeningPort> {
             self.inner.sockets(pid)
         }
-        fn working_dir(&self, pid: i32) -> Option<String> {
+        fn working_dir(&self, pid: Pid) -> Option<String> {
             self.inner.working_dir(pid)
         }
-        fn signal(&self, pid: i32, force: bool) -> Result<()> {
-            self.inner.signal(pid, force)
+        fn stop(&self, pid: Pid, mode: StopMode) -> Result<()> {
+            self.inner.stop(pid, mode)
         }
         fn me(&self) -> (i32, u32) {
             self.inner.me()
@@ -581,11 +600,11 @@ pub(crate) mod tests {
         shared.read();
         {
             let mut processes = lock(&source.processes);
-            processes.retain(|process| process.pid != 12);
+            processes.retain(|process| process.pid != Pid(12));
             // pid 11 reused by another run.
             processes
                 .iter_mut()
-                .find(|process| process.pid == 11)
+                .find(|process| process.pid == Pid(11))
                 .unwrap()
                 .started_us = 99;
         }
@@ -657,10 +676,53 @@ pub(crate) mod tests {
         );
         assert_eq!(shared.stop(1, None, false), Err(Reason::System(1)));
         assert_eq!(shared.stop(ME, None, false), Err(Reason::Ourselves));
-        assert_eq!(*lock(&source.signals), [(11, false), (12, true)]);
+        assert_eq!(
+            *lock(&source.signals),
+            [(Pid(11), StopMode::AskToClose), (Pid(12), StopMode::Force)]
+        );
         assert!(shared.alive(11, 1_011));
         assert!(!shared.alive(11, 1_012));
         assert!(!shared.alive(77, 0));
+    }
+
+    #[test]
+    fn pids_up_to_i32_max_reach_the_model_and_bigger_ones_drop_out() {
+        let (shared, source) = shared();
+        for (pid, ppid) in [
+            (i32::MAX as u32, 1),
+            (i32::MAX as u32 + 1, 1),
+            (70, u32::MAX),
+        ] {
+            lock(&source.processes).push(ProcessSample {
+                pid: Pid(pid),
+                ppid: Pid(ppid),
+                ..sample(70, 1, "big", 0)
+            });
+            lock(&source.sockets).push(ListeningPort {
+                port: 9000,
+                address: "*".into(),
+                pid: Pid(pid),
+            });
+        }
+        let snapshot = shared.read();
+        let pids = |port: Option<u16>| -> Vec<i32> {
+            let mut pids: Vec<i32> = match port {
+                None => snapshot.processes.iter().map(|p| p.pid).collect(),
+                Some(port) => (snapshot.ports.iter())
+                    .filter(|p| p.port == port)
+                    .map(|p| p.pid)
+                    .collect(),
+            };
+            pids.sort_unstable();
+            pids
+        };
+        assert_eq!(pids(None), [11, 12, 13, 400, ME, i32::MAX]);
+        assert_eq!(pids(Some(9000)), [i32::MAX]);
+        assert_eq!(shared.stop(i32::MAX, None, true), Ok("big".into()));
+        assert_eq!(
+            *lock(&source.signals),
+            [(Pid(i32::MAX as u32), StopMode::Force)]
+        );
     }
 
     #[test]

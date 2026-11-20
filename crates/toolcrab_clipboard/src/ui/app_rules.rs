@@ -1,5 +1,5 @@
 //! The app-rules list of the clipboard's settings page: the apps with a rule (icon, name,
-//! bundle id, the rule's select, a remove button) and "Add app…".
+//! app id, the rule's select, a remove button) and "Add app…".
 
 use gpui::prelude::*;
 use gpui::{App, ObjectFit, PromptLevel, SharedString, Window, div, img, px};
@@ -15,6 +15,7 @@ use super::apps_logic::{
 use super::contract::ClipboardUi;
 use crate::ClipboardHandle;
 use crate::service::AppRule;
+use toolcrab_platform::AppId;
 
 /// The list as the page's `app-rules` control draws it, from the app's `ClipboardUi`.
 pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
@@ -72,7 +73,7 @@ pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
                                 .text_xs()
                                 .text_color(muted)
                                 .truncate()
-                                .child(app.clone()),
+                                .child(app.to_string()),
                         ),
                 )
                 .child(select)
@@ -93,7 +94,7 @@ pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
         .dropdown_menu(move |menu, _, _| {
             let running = toolcrab_platform::running_apps()
                 .into_iter()
-                .filter_map(|app| Some((app.bundle_id?, app.name)))
+                .filter_map(|app| Some((app.app_id?, app.name)))
                 .collect();
             let choices = add_choices(running, &add.app_rules());
             if choices.is_empty() {
@@ -122,7 +123,7 @@ pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
 /// Gives `app` the rule `rule`; "Never save" for a protected app is confirmed first.
 fn set_rule(
     handle: &ClipboardHandle,
-    app: &str,
+    app: &AppId,
     name: &str,
     rule: AppRule,
     window: &mut Window,
@@ -141,7 +142,7 @@ fn set_rule(
         &answers,
         cx,
     );
-    let (handle, app) = (handle.clone(), app.to_string());
+    let (handle, app) = (handle.clone(), app.clone());
     cx.spawn(async move |_| {
         if answer.await == Ok(0) {
             handle.set_app_rule(&app, Some(AppRule::Never));

@@ -1,7 +1,6 @@
 //! Connects the IPC socket server to the feature registry and the settings commands on the
 //! main thread.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc as std_mpsc;
@@ -12,14 +11,18 @@ use futures::channel::mpsc;
 use gpui::{App, Global};
 use serde_json::Value;
 use toolcrab_core::{Caller, Command, CommandError, ErrorCode};
-use toolcrab_ipc::{Handler, Server};
+use toolcrab_ipc::{Endpoint, Handler, Server};
 
 /// How long a socket thread waits for the main thread to run a command.
 const MAIN_THREAD_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Where the app listens: `<runtime dir>/toolcrab.sock`.
-pub fn socket_path() -> anyhow::Result<PathBuf> {
-    Ok(toolcrab_platform::app_dirs()?.runtime.join("toolcrab.sock"))
+/// Where the app listens: the socket `<runtime dir>/toolcrab.sock`, or the named pipe
+/// `\\.\pipe\toolcrab` where there is no runtime dir.
+pub fn endpoint() -> anyhow::Result<Endpoint> {
+    Ok(match toolcrab_platform::app_dirs()?.runtime {
+        Some(dir) => Endpoint::UnixPath(dir.join("toolcrab.sock")),
+        None => Endpoint::Pipe(r"\\.\pipe\toolcrab".into()),
+    })
 }
 
 /// The running server; taken out (and so stopped) when the app quits.
@@ -89,7 +92,7 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
             }
         }
     });
-    let server = Server::start(&socket_path()?, handler)?;
+    let server = Server::start(&endpoint()?, handler)?;
 
     cx.spawn(async move |cx| {
         while let Some((command, caller, reply, ticket)) = requests.next().await {

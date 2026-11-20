@@ -58,7 +58,7 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
     // available, so they travel to a GPUI task through a channel.
     let (sender, mut events) = mpsc::unbounded::<AppEvent>();
     // Without a tray the app runs with its main window (which every start opens) and hotkeys.
-    if toolcrab_platform::capabilities().tray {
+    if toolcrab_platform::capabilities().tray.usable() {
         let tray_sender = sender.clone();
         let tray = toolcrab_platform::create_tray(
             tray_menu(),
@@ -69,11 +69,13 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
         cx.set_global(TrayIcon(tray));
     }
     let mut hotkeys: Vec<Box<dyn HotkeyRegistration>> = Vec::new();
+    let island_hotkey = island::island_settings(cx).hotkey;
     hotkeys.extend(register(
-        &island::island_settings(cx).hotkey,
+        &island_hotkey,
         "island",
         || AppEvent::IslandHotkey,
         sender.clone(),
+        cx,
     ));
     let wanted: Vec<(&'static str, String)> = cx
         .global::<UiRegistry>()
@@ -86,6 +88,7 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
             id,
             move || AppEvent::Hotkey(id),
             sender.clone(),
+            cx,
         ));
     }
 
@@ -123,29 +126,42 @@ struct TrayIcon(Box<dyn toolcrab_platform::Tray>);
 
 impl Global for TrayIcon {}
 
-/// Where a popover opened without a click goes: under the tray icon. With the icon hidden
-/// (full menu bar), a far-right anchor puts it at the right edge of the screen under the
-/// menu bar.
-pub fn tray_anchor(cx: &App) -> ScreenRect {
-    cx.try_global::<TrayIcon>()
-        .and_then(|tray| tray.0.anchor())
-        .unwrap_or(ScreenRect {
-            x: f64::from(u32::MAX),
-            y: 0.0,
-            width: 0.0,
-            height: 24.0,
-        })
+/// The tray icon's frame, for placing a popover opened without a click under it; `None` with
+/// the icon hidden (full menu bar), no tray, or a system that gives no position.
+pub fn tray_anchor(cx: &App) -> Option<ScreenRect> {
+    cx.try_global::<TrayIcon>().and_then(|tray| tray.0.anchor())
 }
+
+/// Where the popover goes: under `anchor`, else at the top-right corner of the primary display
+/// under its menu bar (`toolcrab_platform::fallback_anchor`); without any display, at a
+/// far-right anchor, which no screen shows.
+pub fn anchor_or_fallback(anchor: Option<ScreenRect>) -> ScreenRect {
+    anchor.unwrap_or_else(|| {
+        toolcrab_platform::displays()
+            .first()
+            .map_or(FAR_RIGHT, toolcrab_platform::fallback_anchor)
+    })
+}
+
+/// An anchor right of every display, at the top.
+const FAR_RIGHT: ScreenRect = ScreenRect {
+    x: u32::MAX as f64,
+    y: 0.0,
+    width: 0.0,
+    height: toolcrab_platform::FALLBACK_ANCHOR_HEIGHT,
+};
 
 /// Registers hotkey `text` of `what` (the island or a feature id) to send what `event` makes.
 /// An empty text means no hotkey; a bad or taken one is reported in one line and the app runs
 /// without it.
 fn register(
     text: &str,
-    what: &str,
+    what: &'static str,
     event: impl Fn() -> AppEvent + Send + 'static,
     sender: UnboundedSender<AppEvent>,
+    cx: &mut App,
 ) -> Option<Box<dyn HotkeyRegistration>> {
+    toolcrab_ui::hotkeys::set_problem(cx, what, text, None);
     let hotkey = match Hotkey::parse(text) {
         Ok(Some(hotkey)) => hotkey,
         Ok(None) => return None,
@@ -161,6 +177,13 @@ fn register(
         Ok(registration) => Some(registration),
         Err(error) => {
             eprintln!("toolcrab: no {what} hotkey `{text}`: {error:#}");
+            if error
+                .downcast_ref::<toolcrab_platform::HotkeyTaken>()
+                .is_some()
+            {
+                let taken = Some(toolcrab_ui::hotkeys::HotkeyProblem::Taken);
+                toolcrab_ui::hotkeys::set_problem(cx, what, text, taken);
+            }
             None
         }
     }
