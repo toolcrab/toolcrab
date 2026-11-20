@@ -15,6 +15,7 @@ use toolcrab_core::{
 };
 use toolcrab_platform::Capability;
 use toolcrab_ui::feature::UiRegistry;
+use toolcrab_ui::sortable::merge_shown;
 
 use crate::{Features, island, settings};
 
@@ -191,7 +192,7 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
         let mut commands = registry.commands();
         commands.extend(app_specs_on(&offered));
         let lacks = crate::settings_window::setting_lacks(&offered);
-        let settings = list(&all_now(cx), None, settings::get(cx), &lacks)?;
+        let settings = list(&all_now(cx), None, settings::get(cx), &lacks, &offered)?;
         return Ok(capabilities(
             &registry.features(),
             &offered,
@@ -207,6 +208,9 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
     }
     if crate::ui_commands::handles(&command.name) {
         return crate::ui_commands::run(command, caller, cx);
+    }
+    if let Some(error) = unsupported(&command.name, &toolcrab_platform::capabilities()) {
+        return Err(error);
     }
     let spec = declared(&command.name);
     let clipboard = cx
@@ -231,6 +235,27 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
     )
     .map_err(failed)?;
     cx.global_mut::<Features>().0.dispatch(command)
+}
+
+/// Why feature command `name` cannot run where the session offers `capabilities`: its feature
+/// or the command needs what the session lacks (the registry's own answer, given before the
+/// agent guard so it never names a switch this system hides); `None` otherwise.
+fn unsupported(name: &str, capabilities: &toolcrab_platform::Capabilities) -> Option<CommandError> {
+    let (feature, _) = name.split_once('.')?;
+    let lacking = |needs: Option<toolcrab_platform::Capability>| {
+        needs.filter(|capability| !capabilities.offers(Some(*capability)))
+    };
+    if let Some(capability) = lacking(crate::features::needs(feature)) {
+        return Some(CommandError::unsupported(
+            &format!("feature `{feature}`"),
+            capability,
+        ));
+    }
+    let capability = lacking(declared(name)?.rules.needs)?;
+    Some(CommandError::unsupported(
+        &format!("command `{name}`"),
+        capability,
+    ))
 }
 
 /// The spec of `name` among every feature's commands, running or not, and the app's.
@@ -388,21 +413,29 @@ fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandE
     };
     validate_args(&spec, &command.args).map_err(invalid)?;
     let specs = all_now(cx);
-    let lacks = crate::settings_window::setting_lacks(&toolcrab_platform::capabilities());
+    let capabilities = toolcrab_platform::capabilities();
+    let lacks = crate::settings_window::setting_lacks(&capabilities);
     let text = |key: &str| command.args[key].as_str().unwrap_or_default().to_string();
     if command.name == LIST {
         let section = command.args["section"].as_str();
-        return list(&specs, section, settings::get(cx), &lacks);
+        return list(&specs, section, settings::get(cx), &lacks, &capabilities);
     }
     let found = offered(&specs, &text("key"), &lacks)?;
-    match command.name.as_str() {
-        GET => Ok(setting::describe(found, settings::get(cx))),
+    let name = found.name();
+    let mut answer = match command.name.as_str() {
+        GET => return Ok(shown(found, settings::get(cx), &capabilities)),
         SET => {
             let value = set_value(found, &command.args["value"]).map_err(invalid)?;
-            change(found, value, caller, cx)
+            let stored = setting::read(settings::get(cx), found);
+            let value = with_hidden_words(found, value, &stored, &capabilities)?;
+            guarded_store(found, value, caller, cx)?
         }
-        _ => change(found, found.default.clone(), caller, cx),
+        _ => change(found, found.default.clone(), caller, cx)?,
+    };
+    for field in ["value", "previous"] {
+        answer[field] = offered_words(&name, &answer[field], &capabilities);
     }
+    Ok(answer)
 }
 
 /// The value `settings.set` stores for `given`: text is read like the CLI's text, a boolean,
@@ -442,18 +475,19 @@ fn offered<'a>(
     }
 }
 
-/// `settings.list`: every setting this system offers (`lacks`), or those of `section`. A
-/// section with none of them offered is `unsupported`.
+/// `settings.list`: every setting this system offers (`lacks`), or those of `section`, each as
+/// `shown` with `capabilities`. A section with none of them offered is `unsupported`.
 fn list(
     specs: &[SettingSpec],
     section: Option<&str>,
     settings: &Settings,
     lacks: Lacks,
+    capabilities: &toolcrab_platform::Capabilities,
 ) -> Result<Value, CommandError> {
-    let (shown, hidden): (Vec<&SettingSpec>, Vec<&SettingSpec>) =
+    let (listed, hidden): (Vec<&SettingSpec>, Vec<&SettingSpec>) =
         specs.iter().partition(|spec| lacks(spec).is_none());
     if let Some(section) = section
-        && !shown.iter().any(|spec| spec.section == section)
+        && !listed.iter().any(|spec| spec.section == section)
     {
         if let Some(capability) = hidden
             .iter()
@@ -464,7 +498,7 @@ fn list(
             return Err(CommandError::unsupported(&what, capability));
         }
         let mut known: Vec<&str> = Vec::new();
-        for spec in &shown {
+        for spec in &listed {
             if !spec.section.is_empty() && !known.contains(&spec.section) {
                 known.push(spec.section);
             }
@@ -474,11 +508,133 @@ fn list(
             known.join(", ")
         )));
     }
-    Ok(shown
+    Ok(listed
         .iter()
         .filter(|spec| section.is_none_or(|section| spec.section == section))
-        .map(|spec| setting::describe(spec, settings))
+        .map(|spec| shown(spec, settings, capabilities))
         .collect())
+}
+
+/// The feature a word of list setting `name` stands for, in the lists whose words come and go
+/// with a feature: a tab (`general.tab_order`, `island.sections`), a quick-strip item, a
+/// widget; `None` for a word of any other list.
+fn word_feature(name: &str, word: &str) -> Option<&'static str> {
+    use crate::widgets::{Place, Widget};
+    let named = |section: &str, key: &str| name == format!("{section}.{key}");
+    let tabs =
+        named(crate::tabs::SECTION, crate::tabs::KEY) || named(toolcrab_island::ID, "sections");
+    if tabs {
+        return crate::popover::section_ids()
+            .into_iter()
+            .find(|id| *id == word);
+    }
+    let quick = [crate::quick::Place::Popover, crate::quick::Place::Island]
+        .iter()
+        .any(|place| named(place.section(), crate::quick::KEY));
+    if quick {
+        let uis = crate::features::uis();
+        return uis.owner_of_quick(word).map(|ui| ui.id());
+    }
+    let widgets = [Place::Island, Place::Home].iter().any(|place| {
+        named(place.section(), place.list_key()) || named(place.section(), place.wide_key())
+    });
+    if widgets {
+        return Widget::from_name(word).map(Widget::feature);
+    }
+    None
+}
+
+/// The capability word `word` of list setting `name` needs that `capabilities` lacks.
+fn word_lacks(
+    name: &str,
+    word: &str,
+    capabilities: &toolcrab_platform::Capabilities,
+) -> Option<Capability> {
+    crate::features::needs(word_feature(name, word)?)
+        .filter(|capability| !capabilities.offers(Some(*capability)))
+}
+
+/// `list` without the words of list setting `name` this system lacks.
+fn offered_words(
+    name: &str,
+    list: &Value,
+    capabilities: &toolcrab_platform::Capabilities,
+) -> Value {
+    match list {
+        Value::Array(words) => Value::Array(
+            words
+                .iter()
+                .filter(|word| {
+                    word.as_str()
+                        .is_none_or(|word| word_lacks(name, word, capabilities).is_none())
+                })
+                .cloned()
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// `spec` as this system offers it: a list's members and default without the words of what
+/// `capabilities` lacks. Every other setting is as declared.
+fn narrowed(spec: &SettingSpec, capabilities: &toolcrab_platform::Capabilities) -> SettingSpec {
+    let mut spec = spec.clone();
+    let name = spec.name();
+    if let Kind::List {
+        members: Some(members),
+    } = &mut spec.kind
+    {
+        members.retain(|word| word_lacks(&name, word, capabilities).is_none());
+    }
+    spec.default = offered_words(&name, &spec.default, capabilities);
+    spec
+}
+
+/// What `settings.list` and `settings.get` show of `spec` with `settings`: a stored list
+/// without the words of what `capabilities` lacks (they stay in the file, for a system that
+/// has them).
+fn shown(
+    spec: &SettingSpec,
+    settings: &Settings,
+    capabilities: &toolcrab_platform::Capabilities,
+) -> Value {
+    let mut described = setting::describe(&narrowed(spec, capabilities), settings);
+    described["value"] = offered_words(&spec.name(), &described["value"], capabilities);
+    described
+}
+
+/// The value `given` for `spec` checked as the caller sent it (a word of a list this system
+/// lacks is `unsupported`, then `validate`), with the words of `stored` this system lacks kept
+/// as they are, in their places (`merge_shown`).
+fn with_hidden_words(
+    spec: &SettingSpec,
+    given: Value,
+    stored: &Value,
+    capabilities: &toolcrab_platform::Capabilities,
+) -> Result<Value, CommandError> {
+    let name = spec.name();
+    let hidden = |word: &Value| {
+        word.as_str()
+            .is_some_and(|word| word_lacks(&name, word, capabilities).is_some())
+    };
+    for word in given
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if let Some(capability) = word_lacks(&name, word, capabilities) {
+            let what = format!("`{word}` in setting `{name}`");
+            return Err(CommandError::unsupported(&what, capability));
+        }
+    }
+    setting::validate(spec, &given).map_err(invalid)?;
+    match (&given, stored) {
+        (Value::Array(words), Value::Array(kept)) => {
+            Ok(Value::Array(merge_shown(kept, words, hidden)))
+        }
+        _ => Ok(given),
+    }
 }
 
 /// Checks, guards, stores and applies one value, then redraws every window.
@@ -489,6 +645,16 @@ pub(crate) fn change(
     cx: &mut App,
 ) -> Result<Value, CommandError> {
     setting::validate(spec, &value).map_err(invalid)?;
+    guarded_store(spec, value, caller, cx)
+}
+
+/// `change` of a value already checked: the agent guard, then `store`.
+fn guarded_store(
+    spec: &SettingSpec,
+    value: Value,
+    caller: Caller,
+    cx: &mut App,
+) -> Result<Value, CommandError> {
     let privacy_write = setting::privacy_write(settings::get(cx));
     setting::check_write(spec, caller, privacy_write).map_err(failed)?;
     store(spec, value, cx)
@@ -507,7 +673,8 @@ pub(crate) fn change_by_user(
     store(spec, value, cx)
 }
 
-/// Stores and applies a checked value, then redraws every window.
+/// Stores and applies a checked value (not checked again: hidden words kept as stored stay),
+/// then redraws every window.
 fn store(spec: &SettingSpec, value: Value, cx: &mut App) -> Result<Value, CommandError> {
     let previous = setting::read(settings::get(cx), spec);
     if spec.section == FEATURES {
@@ -526,9 +693,7 @@ fn store(spec: &SettingSpec, value: Value, cx: &mut App) -> Result<Value, Comman
             ))
         })?;
         let mut stored = Ok(());
-        settings::update(cx, |settings| {
-            stored = setting::write(settings, spec, &value)
-        });
+        settings::update(cx, |settings| stored = setting::put(settings, spec, &value));
         stored.map_err(failed)?;
         apply(cx);
     }
@@ -1397,9 +1562,23 @@ pub(crate) mod tests {
     fn list_shows_everything_or_one_section_and_refuses_an_unknown_one() {
         let specs = registry();
         let settings = Settings::default();
-        let everything = list(&specs, None, &settings, &|_| None).unwrap();
+        let everything = list(
+            &specs,
+            None,
+            &settings,
+            &|_| None,
+            &toolcrab_platform::Capabilities::ALL,
+        )
+        .unwrap();
         assert_eq!(everything.as_array().unwrap().len(), specs.len());
-        let clipboard = list(&specs, Some("clipboard"), &settings, &|_| None).unwrap();
+        let clipboard = list(
+            &specs,
+            Some("clipboard"),
+            &settings,
+            &|_| None,
+            &toolcrab_platform::Capabilities::ALL,
+        )
+        .unwrap();
         let shown: Vec<&str> = clipboard
             .as_array()
             .unwrap()
@@ -1419,7 +1598,14 @@ pub(crate) mod tests {
         );
         assert_eq!(clipboard[2]["agent_writable"], false);
         assert_eq!(clipboard[1]["agent_writable"], true);
-        let top = list(&specs, Some(""), &settings, &|_| None).unwrap();
+        let top = list(
+            &specs,
+            Some(""),
+            &settings,
+            &|_| None,
+            &toolcrab_platform::Capabilities::ALL,
+        )
+        .unwrap();
         assert_eq!(
             top.as_array().unwrap().len(),
             1,
@@ -1427,7 +1613,14 @@ pub(crate) mod tests {
         );
         assert_eq!(top[0]["name"], "theme");
         for section in ["nope", " ", "Clipboard"] {
-            let error = list(&specs, Some(section), &settings, &|_| None).unwrap_err();
+            let error = list(
+                &specs,
+                Some(section),
+                &settings,
+                &|_| None,
+                &toolcrab_platform::Capabilities::ALL,
+            )
+            .unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidArgs);
             assert!(
                 error
@@ -1455,15 +1648,16 @@ pub(crate) mod tests {
                 .map(|item| item["name"].as_str().unwrap().to_string())
                 .collect()
         };
-        let everything = names(list(&specs, None, &settings, &lacks).unwrap());
+        let everything = names(list(&specs, None, &settings, &lacks, &session).unwrap());
         assert_eq!(everything.len(), specs.len() - 6, "{everything:?}");
         assert!(!everything.iter().any(|name| name.starts_with("audio.")));
         assert!(!everything.contains(&"clipboard.paste_on_select".to_string()));
         assert!(everything.contains(&"clipboard.privacy".to_string()));
-        let clipboard = names(list(&specs, Some("clipboard"), &settings, &lacks).unwrap());
+        let clipboard =
+            names(list(&specs, Some("clipboard"), &settings, &lacks, &session).unwrap());
         assert!(!clipboard.contains(&"clipboard.paste_on_select".to_string()));
         assert_eq!(clipboard.len(), 5, "{clipboard:?}");
-        let error = list(&specs, Some("audio"), &settings, &lacks).unwrap_err();
+        let error = list(&specs, Some("audio"), &settings, &lacks, &session).unwrap_err();
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert_eq!(
             error.message,
@@ -1915,6 +2109,283 @@ pub(crate) mod tests {
         }
     }
 
+    /// The list settings whose words stand for a feature's tab, quick item or widget.
+    const FEATURE_LISTS: [&str; 8] = [
+        "general.tab_order",
+        "island.sections",
+        "popover.quick",
+        "island.quick",
+        "island.widgets",
+        "island.wide_widgets",
+        "window.home_widgets",
+        "window.home_wide_widgets",
+    ];
+
+    fn sessions() -> Vec<toolcrab_platform::Capabilities> {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let mut sessions = vec![Capabilities::NONE, Capabilities::ALL];
+        sessions.extend(
+            Capability::ALL.map(|capability| Capabilities::ALL.with(capability, Support::Absent)),
+        );
+        sessions
+    }
+
+    fn members(spec: &SettingSpec) -> Vec<&'static str> {
+        match &spec.kind {
+            Kind::List {
+                members: Some(members),
+            } => members.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_list_offers_only_the_words_of_what_this_system_has() {
+        use toolcrab_platform::Capabilities;
+        let specs = registry();
+        for name in FEATURE_LISTS {
+            let spec = setting::find(&specs, name).unwrap();
+            assert!(!members(spec).is_empty(), "{name}");
+            for word in members(spec) {
+                assert!(word_feature(name, word).is_some(), "{name}: {word}");
+            }
+        }
+        for spec in &specs {
+            let all = narrowed(spec, &Capabilities::ALL);
+            assert_eq!(members(&all), members(spec), "{}", spec.name());
+            assert_eq!(all.default, spec.default, "{}", spec.name());
+        }
+        let mut narrowed_somewhere = 0;
+        for capabilities in sessions() {
+            for spec in &specs {
+                let name = spec.name();
+                let offered = narrowed(spec, &capabilities);
+                for word in members(&offered) {
+                    assert_eq!(
+                        word_lacks(&name, word, &capabilities),
+                        None,
+                        "{name}: {word}"
+                    );
+                }
+                for word in offered.default.as_array().into_iter().flatten() {
+                    let word = word.as_str().unwrap_or_default();
+                    assert_eq!(
+                        word_lacks(&name, word, &capabilities),
+                        None,
+                        "{name}: {word}"
+                    );
+                }
+                let dropped: Vec<_> = members(spec)
+                    .into_iter()
+                    .filter(|word| !members(&offered).contains(word))
+                    .collect();
+                for word in &dropped {
+                    assert!(
+                        word_lacks(&name, word, &capabilities).is_some(),
+                        "{name}: {word}"
+                    );
+                }
+                narrowed_somewhere += dropped.len();
+                if !FEATURE_LISTS.contains(&name.as_str()) {
+                    assert!(dropped.is_empty(), "{name}");
+                }
+            }
+        }
+        assert!(narrowed_somewhere > 0);
+    }
+
+    #[test]
+    fn a_word_of_an_absent_feature_is_refused_and_a_stored_one_kept_in_place() {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let specs = registry();
+        let spec = |name: &str| setting::find(&specs, name).unwrap();
+        let no_audio = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
+        let order = spec("general.tab_order");
+        let set = |given: Value, stored: Value| with_hidden_words(order, given, &stored, &no_audio);
+        let error = set(json!(["timer", "audio"]), json!([])).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unsupported);
+        assert_eq!(
+            error.message,
+            "`audio` in setting `general.tab_order` is not available on this system: it needs \
+             the `per_app_volume` capability"
+        );
+        let stored = json!(["clipboard", "audio", "timer"]);
+        assert_eq!(
+            set(json!(["clipboard", "timer"]), stored.clone()),
+            Ok(stored.clone()),
+            "the same order keeps it second"
+        );
+        assert_eq!(
+            set(json!(["timer", "clipboard"]), stored.clone()),
+            Ok(json!(["timer", "audio", "clipboard"]))
+        );
+        assert_eq!(
+            set(json!(["clipboard", "color", "timer"]), stored.clone()),
+            Ok(json!(["clipboard", "audio", "color", "timer"])),
+            "a new word takes the place given"
+        );
+        assert_eq!(
+            set(json!([]), json!(["audio"])),
+            Ok(json!(["audio"])),
+            "an emptied list still keeps it"
+        );
+        assert_eq!(
+            set(json!(["nope"]), stored.clone()).unwrap_err().code,
+            ErrorCode::InvalidArgs,
+            "the caller's words are validated"
+        );
+        assert_eq!(
+            set(json!(["timer", "timer"]), stored.clone())
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidArgs
+        );
+        assert_eq!(
+            with_hidden_words(order, json!(["timer"]), &stored, &Capabilities::ALL),
+            Ok(json!(["timer"])),
+            "with every capability the given list is the list"
+        );
+        assert_eq!(
+            with_hidden_words(spec("theme"), json!("dark"), &json!("light"), &no_audio),
+            Ok(json!("dark"))
+        );
+        let widgets = spec("window.home_widgets");
+        let no_sample = Capabilities::ALL.with(Capability::SystemSample, Support::Absent);
+        assert_eq!(
+            with_hidden_words(
+                widgets,
+                json!(["timer"]),
+                &json!(["GPU", "timer"]),
+                &no_sample
+            ),
+            Ok(json!(["GPU", "timer"])),
+            "a stored hidden word is kept as it is, not validated again"
+        );
+        assert_eq!(
+            with_hidden_words(widgets, json!(["GPU"]), &json!([]), &no_sample)
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported,
+            "a widget's word in any case"
+        );
+        assert_eq!(
+            with_hidden_words(widgets, json!(["GPU"]), &json!([]), &Capabilities::ALL)
+                .unwrap_err()
+                .message,
+            "`window.home_widgets`: unknown `GPU`; known: cpu, gpu, memory, media, timer, output",
+            "a caller's word is matched exactly"
+        );
+    }
+
+    #[test]
+    fn a_missing_list_starts_from_its_default_like_the_widget_commands() {
+        use crate::widgets::{Edit, Place, Widget};
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let specs = registry();
+        let home = setting::find(&specs, "window.home_widgets").unwrap();
+        let no_sample = Capabilities::ALL.with(Capability::SystemSample, Support::Absent);
+        let settings = Settings::default();
+        let stored = setting::read(&settings, home);
+        assert_eq!(stored, json!(["cpu", "gpu", "memory"]));
+        let set = with_hidden_words(home, json!(["timer"]), &stored, &no_sample).unwrap();
+        assert_eq!(set, json!(["cpu", "gpu", "memory", "timer"]));
+        let timer = Widget::from_name("timer").unwrap();
+        let available: Vec<Widget> = Widget::all()
+            .into_iter()
+            .filter(|widget| no_sample.offers(crate::features::needs(widget.feature())))
+            .collect();
+        let (list, _) = crate::ui_commands::edited_keeping(
+            Place::Home,
+            &Place::Home.list(None),
+            &[],
+            &available,
+            Edit::Add(timer),
+            &no_sample,
+        )
+        .unwrap();
+        assert_eq!(
+            json!(crate::widgets::names(&list)),
+            set,
+            "as `widgets.add home timer`"
+        );
+    }
+
+    #[test]
+    fn a_stored_word_of_an_absent_feature_is_not_shown() {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let specs = registry();
+        let order = setting::find(&specs, "general.tab_order").unwrap();
+        let settings = settings_with("[general]\ntab_order = [\"audio\", \"timer\", \"nope\"]\n");
+        let no_audio = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
+        let described = shown(order, &settings, &no_audio);
+        assert_eq!(described["value"], json!(["timer", "nope"]));
+        assert!(
+            !described["default"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("audio"))
+        );
+        assert_eq!(
+            setting::read(&settings, order),
+            json!(["audio", "timer", "nope"]),
+            "the file keeps it"
+        );
+        assert_eq!(
+            shown(order, &settings, &Capabilities::ALL),
+            setting::describe(order, &settings),
+            "with every capability as before"
+        );
+    }
+
+    #[test]
+    fn a_command_of_an_absent_feature_is_unsupported_before_the_agent_guard() {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let stop = toolcrab_processes::STOP;
+        let without = Capabilities::ALL.with(Capability::Processes, Support::Absent);
+        let error = unsupported(stop, &without).expect("processes need a capability");
+        assert_eq!(error.code, ErrorCode::Unsupported);
+        assert_eq!(
+            error.message,
+            "feature `processes` is not available on this system: it needs the `processes` \
+             capability"
+        );
+        assert!(
+            !error.message.contains("Settings"),
+            "no hidden switch named"
+        );
+        assert_eq!(
+            unsupported(stop, &Capabilities::NONE).map(|error| error.code),
+            Some(ErrorCode::Unsupported)
+        );
+        let others = Capabilities::NONE.with(Capability::Processes, Support::Available);
+        for capabilities in [Capabilities::ALL, others] {
+            assert_eq!(unsupported(stop, &capabilities), None);
+            let refusal = guard(stop, json!({ "port": 3000 }), Caller::Mcp, "").unwrap_err();
+            assert!(
+                refusal.starts_with("Refused: agents may not stop processes"),
+                "{refusal}"
+            );
+        }
+        let apps = toolcrab_clipboard::APPS;
+        let no_source = Capabilities::ALL.with(Capability::SourceApp, Support::Absent);
+        assert_eq!(
+            unsupported(apps, &no_source).map(|error| error.message),
+            Some(format!(
+                "command `{apps}` is not available on this system: it needs the `source_app` \
+                 capability"
+            )),
+            "a command's own need"
+        );
+        assert_eq!(unsupported(apps, &Capabilities::ALL), None);
+        for name in ["settings.set", "nope", "nope.nothing", "processes.nope", ""] {
+            assert_eq!(unsupported(name, &Capabilities::ALL), None, "{name}");
+        }
+        assert!(
+            unsupported("processes.nope", &without).is_some(),
+            "the feature decides first"
+        );
+    }
+
     #[test]
     fn an_agent_stops_a_process_only_with_the_switch_on() {
         let stop = toolcrab_processes::STOP;
@@ -2138,7 +2609,14 @@ pub(crate) mod tests {
             &feature_infos(),
             &toolcrab_platform::Capabilities::ALL,
             &every_command(),
-            list(&registry(), None, &settings, &|_| None).unwrap(),
+            list(
+                &registry(),
+                None,
+                &settings,
+                &|_| None,
+                &toolcrab_platform::Capabilities::ALL,
+            )
+            .unwrap(),
         );
         assert_eq!(shown["app"], "Toolcrab");
         assert_eq!(shown["version"], env!("CARGO_PKG_VERSION"));
@@ -2215,7 +2693,14 @@ pub(crate) mod tests {
             &feature_infos(),
             &toolcrab_platform::Capabilities::ALL,
             &every_command(),
-            list(&registry(), None, &settings, &|_| None).unwrap(),
+            list(
+                &registry(),
+                None,
+                &settings,
+                &|_| None,
+                &toolcrab_platform::Capabilities::ALL,
+            )
+            .unwrap(),
         );
         let text = shown.to_string();
         assert!(!text.contains(secret), "only registry keys are read");
@@ -2232,7 +2717,14 @@ pub(crate) mod tests {
 
     #[test]
     fn settings_list_and_capabilities_stay_byte_for_byte() {
-        let listed = list(&registry(), None, &Settings::default(), &|_| None).unwrap();
+        let listed = list(
+            &registry(),
+            None,
+            &Settings::default(),
+            &|_| None,
+            &toolcrab_platform::Capabilities::ALL,
+        )
+        .unwrap();
         let items = listed.as_array().unwrap();
         crate::snapshot::check("settings_list.jsonl", &crate::snapshot::lines(items));
         let mut shown = capabilities(

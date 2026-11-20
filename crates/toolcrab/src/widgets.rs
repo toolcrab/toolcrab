@@ -20,6 +20,7 @@ use toolcrab_ui::sortable::{Sortable, merge_subset};
 use toolcrab_ui::{Lucide, QuickItem, QuickShape, ShowSection, tokens};
 
 use crate::{Features, settings};
+use toolcrab_core::Settings;
 
 /// Where a panel sits; each place has its own config keys and its own row limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -446,8 +447,8 @@ pub fn listing(
 }
 
 /// The names under `key` in the section of `place`; `None` when absent or not a list.
-fn configured(place: Place, key: &str, cx: &App) -> Option<Vec<String>> {
-    settings::get(cx)
+fn configured(place: Place, key: &str, settings: &Settings) -> Option<Vec<String>> {
+    settings
         .other
         .get(place.section())
         .and_then(|section| section.get(key))
@@ -460,29 +461,53 @@ fn configured(place: Place, key: &str, cx: &App) -> Option<Vec<String>> {
 }
 
 pub(crate) fn list_now(place: Place, cx: &App) -> Vec<Widget> {
-    place.list(configured(place, place.list_key(), cx).as_deref())
+    list_in(place, settings::get(cx))
+}
+
+/// The list of `place` with `settings`.
+pub(crate) fn list_in(place: Place, settings: &Settings) -> Vec<Widget> {
+    place.list(configured(place, place.list_key(), settings).as_deref())
 }
 
 pub(crate) fn wide_now(place: Place, cx: &App) -> Vec<Widget> {
-    parse(configured(place, place.wide_key(), cx).as_deref())
+    wide_in(place, settings::get(cx))
+}
+
+/// The wide list of `place` with `settings`.
+pub(crate) fn wide_in(place: Place, settings: &Settings) -> Vec<Widget> {
+    parse(configured(place, place.wide_key(), settings).as_deref())
 }
 
 /// The widgets whose feature runs now.
 pub(crate) fn available(cx: &App) -> Vec<Widget> {
     let features = &cx.global::<Features>().0;
+    available_in(|id| features.is_running(id))
+}
+
+/// The widgets whose feature `is_running`.
+pub(crate) fn available_in(is_running: impl Fn(&str) -> bool) -> Vec<Widget> {
     Widget::all()
         .into_iter()
-        .filter(|widget| features.is_running(widget.feature()))
+        .filter(|widget| is_running(widget.feature()))
         .collect()
 }
 
 /// What the panel of `place` shows now.
 pub fn shown_now(place: Place, cx: &App) -> Vec<(Widget, Span)> {
+    shown_in(place, settings::get(cx), &available(cx))
+}
+
+/// What the panel of `place` shows with `settings` while the widgets `available` run.
+pub(crate) fn shown_in(
+    place: Place,
+    settings: &Settings,
+    available: &[Widget],
+) -> Vec<(Widget, Span)> {
     shown(
         place,
-        &list_now(place, cx),
-        &wide_now(place, cx),
-        &available(cx),
+        &list_in(place, settings),
+        &wide_in(place, settings),
+        available,
     )
 }
 

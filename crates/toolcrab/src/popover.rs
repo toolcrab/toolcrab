@@ -41,6 +41,8 @@ mod tests;
 pub(crate) use layout::cycle;
 use layout::{Request, body_height, pick_section, place, popover_height, press_closes, request};
 use sections::first_section_height;
+#[cfg(test)]
+pub(crate) use sections::running_sections_in;
 pub(crate) use sections::{build_sections, running_section_ids, section_changes};
 pub use sections::{section_ids, sections};
 

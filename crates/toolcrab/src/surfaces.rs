@@ -1,0 +1,247 @@
+//! What the popover, the island and the main window show, without a window: the tabs, the
+//! tools, the quick strips, the island's sections and the widget panels, computed by the pure
+//! functions the UI itself calls over a session's running features. The contract tests check
+//! that no shown item belongs to a feature whose capability the session lacks.
+
+use toolcrab_core::Settings;
+use toolcrab_island::IslandSettings;
+use toolcrab_platform::{Capabilities, Capability, Support};
+use toolcrab_ui::feature::Automatic;
+use toolcrab_ui::host::read_section;
+
+use crate::widgets::{self, Widget};
+
+/// Every surface's shown ids, in order.
+#[derive(Debug, PartialEq)]
+struct Shown {
+    tabs: Vec<&'static str>,
+    tools: Vec<&'static str>,
+    popover_quick: Vec<&'static str>,
+    island_quick: Vec<&'static str>,
+    island_sections: Vec<&'static str>,
+    island_widgets: Vec<&'static str>,
+    home_widgets: Vec<&'static str>,
+}
+
+/// What shows with `settings` where the session offers `capabilities`. The running features
+/// are those `Registry::sync` starts: on (the app's `feature_enabled`) and available (its
+/// capability offered; `toolcrab_core`'s tests pin that). `automatic`: every quick item shows
+/// by itself too (a timer exists, something plays).
+fn shown(settings: &Settings, capabilities: &Capabilities, automatic: bool) -> Shown {
+    let running = |id: &str| {
+        crate::island::feature_enabled(settings, id, true)
+            && capabilities.offers(crate::features::needs(id))
+    };
+    let uis = crate::features::uis();
+    let tabs = crate::popover::running_sections_in(settings, running);
+    let tools = crate::main_window::tool_ids(&tabs);
+    let quick_available = crate::quick::available_in(&uis, running);
+    let widgets_available = widgets::available_in(running);
+    let panel = |place: widgets::Place| -> Vec<Widget> {
+        widgets::shown_in(place, settings, &widgets_available)
+            .into_iter()
+            .map(|(widget, _)| widget)
+            .collect()
+    };
+    let island_panel = panel(widgets::Place::Island);
+    let quick = |place: crate::quick::Place, panel: &[Widget]| {
+        let automatic: Vec<Automatic> = if automatic {
+            crate::quick::items()
+                .into_iter()
+                .map(|item| Automatic {
+                    id: item.id,
+                    widget: None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        crate::quick::shown_in(
+            place,
+            settings,
+            &uis,
+            &quick_available,
+            automatic,
+            panel,
+            false,
+        )
+    };
+    let names = |list: &[Widget]| list.iter().map(|widget| widget.name()).collect();
+    let island = running(toolcrab_island::ID);
+    let sections = read_section::<IslandSettings>(settings, toolcrab_island::ID)
+        .0
+        .sections;
+    Shown {
+        island_sections: if island {
+            toolcrab_island::shown_sections(sections.as_deref(), &tabs)
+        } else {
+            Vec::new()
+        },
+        island_quick: if island {
+            quick(crate::quick::Place::Island, &island_panel)
+        } else {
+            Vec::new()
+        },
+        island_widgets: if island {
+            names(&island_panel)
+        } else {
+            Vec::new()
+        },
+        popover_quick: quick(crate::quick::Place::Popover, &[]),
+        home_widgets: names(&panel(widgets::Place::Home)),
+        tabs,
+        tools,
+    }
+}
+
+/// Settings from another system: every list names every word it knows, and every feature is on.
+fn everything_stored() -> Settings {
+    let mut settings = Settings::default();
+    let words = |words: Vec<&str>| -> Vec<String> { words.into_iter().map(String::from).collect() };
+    let sections = words(crate::popover::section_ids());
+    let quick = words(
+        crate::quick::items()
+            .into_iter()
+            .map(|item| item.id)
+            .collect(),
+    );
+    let all_widgets = words(Widget::all().into_iter().map(Widget::name).collect());
+    settings.set_key(crate::tabs::SECTION, crate::tabs::KEY, sections.clone());
+    settings.set_key(toolcrab_island::ID, "sections", sections);
+    for place in [crate::quick::Place::Popover, crate::quick::Place::Island] {
+        settings.set_key(place.section(), crate::quick::KEY, quick.clone());
+    }
+    for place in [widgets::Place::Island, widgets::Place::Home] {
+        settings.set_key(place.section(), place.list_key(), all_widgets.clone());
+    }
+    for (id, _) in crate::features::needs_by_feature() {
+        settings.features.insert(id.to_string(), true);
+    }
+    settings
+}
+
+/// The feature an id shown on a surface belongs to.
+fn owner(id: &str) -> Option<&'static str> {
+    let uis = crate::features::uis();
+    if let Some(ui) = uis.owner_of_quick(id) {
+        return Some(ui.id());
+    }
+    if let Some(widget) = Widget::from_name(id) {
+        return Some(widget.feature());
+    }
+    crate::popover::section_ids()
+        .into_iter()
+        .find(|section| *section == id)
+}
+
+fn sessions() -> Vec<Capabilities> {
+    let mut sessions = vec![Capabilities::NONE];
+    sessions.extend(
+        Capability::ALL.map(|capability| Capabilities::ALL.with(capability, Support::Absent)),
+    );
+    sessions
+}
+
+#[test]
+fn no_surface_shows_an_item_of_an_absent_feature() {
+    let mut checked = 0;
+    for capabilities in sessions() {
+        for settings in [Settings::default(), everything_stored()] {
+            for automatic in [false, true] {
+                let shown = shown(&settings, &capabilities, automatic);
+                let all = [
+                    &shown.tabs,
+                    &shown.tools,
+                    &shown.popover_quick,
+                    &shown.island_quick,
+                    &shown.island_sections,
+                    &shown.island_widgets,
+                    &shown.home_widgets,
+                ];
+                for id in all.into_iter().flatten() {
+                    if *id == crate::home::ID {
+                        continue;
+                    }
+                    let feature = owner(id).unwrap_or_else(|| panic!("`{id}` has no feature"));
+                    assert!(
+                        capabilities.offers(crate::features::needs(feature)),
+                        "`{id}` of `{feature}` shows without its capability"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 0);
+    let none = shown(&everything_stored(), &Capabilities::NONE, true);
+    assert!(
+        none.island_sections.is_empty(),
+        "no island without overlay windows"
+    );
+    assert!(
+        !none.tabs.is_empty(),
+        "a feature that needs nothing still shows"
+    );
+}
+
+#[test]
+fn an_absent_capability_hides_only_its_features_items() {
+    let all = shown(&everything_stored(), &Capabilities::ALL, true);
+    for capability in Capability::ALL {
+        let without = Capabilities::ALL.with(capability, Support::Absent);
+        let lacking = shown(&everything_stored(), &without, true);
+        let kept = |full: &[&'static str], part: &[&'static str]| {
+            let expected: Vec<&'static str> = full
+                .iter()
+                .copied()
+                .filter(|id| {
+                    *id == crate::home::ID
+                        || owner(id)
+                            .is_none_or(|feature| without.offers(crate::features::needs(feature)))
+                })
+                .collect();
+            assert_eq!(part, expected, "without {capability:?}");
+        };
+        kept(&all.tabs, &lacking.tabs);
+        kept(&all.tools, &lacking.tools);
+        kept(&all.popover_quick, &lacking.popover_quick);
+        if without.offers(Some(Capability::OverlayWindows)) {
+            kept(&all.island_quick, &lacking.island_quick);
+            kept(&all.island_sections, &lacking.island_sections);
+        }
+        kept(&all.home_widgets, &lacking.home_widgets);
+    }
+}
+
+const TABS: [&str; 7] = [
+    "clipboard",
+    "audio",
+    "color",
+    "monitor",
+    "processes",
+    "homebrew",
+    "timer",
+];
+const QUICK: [&str; 4] = [
+    "audio.output_mute",
+    "audio.mic_mute",
+    "awake.keep",
+    "clipboard.privacy",
+];
+
+#[test]
+fn with_every_capability_the_surfaces_are_as_before() {
+    let shown = shown(&Settings::default(), &Capabilities::ALL, false);
+    assert_eq!(
+        shown,
+        Shown {
+            tabs: TABS.to_vec(),
+            tools: [&["home"][..], &TABS].concat(),
+            popover_quick: QUICK.to_vec(),
+            island_quick: QUICK.to_vec(),
+            island_sections: vec!["audio"],
+            island_widgets: vec![],
+            home_widgets: vec!["cpu", "gpu", "memory"],
+        }
+    );
+}

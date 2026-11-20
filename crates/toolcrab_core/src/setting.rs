@@ -432,6 +432,12 @@ fn to_json(value: &toml::Value) -> Option<Value> {
 /// Validates `value` and stores it in `settings`, keeping every other key.
 pub fn write(settings: &mut Settings, spec: &SettingSpec, value: &Value) -> Result<(), String> {
     validate(spec, value)?;
+    put(settings, spec, value)
+}
+
+/// Stores `value`, which the caller has checked, in `settings`, keeping every other key; fails
+/// only when it cannot be stored as TOML.
+pub fn put(settings: &mut Settings, spec: &SettingSpec, value: &Value) -> Result<(), String> {
     let stored = |value: &Value| {
         toml::Value::try_from(value)
             .map_err(|error| format!("cannot store `{}`: {error}", spec.name()))

@@ -83,6 +83,25 @@ pub fn merge_subset<T: PartialEq + Clone>(full: &[T], reordered: &[T]) -> Vec<T>
     merged
 }
 
+/// The new full list after the shown items of `full` were replaced by `shown` (reordered, some
+/// left out, new ones added): the items `hidden` names stay where they were among the shown
+/// ones, as `merge_subset` keeps them; a shown item left out of `shown` goes; a new one takes
+/// the place `shown` gives it. With nothing hidden in `full` this is `shown`.
+pub fn merge_shown<T: PartialEq + Clone>(
+    full: &[T],
+    shown: &[T],
+    hidden: impl Fn(&T) -> bool,
+) -> Vec<T> {
+    let mut slots: Vec<T> = Vec::new();
+    for item in full {
+        if hidden(item) || (shown.contains(item) && !slots.contains(item)) {
+            slots.push(item.clone());
+        }
+    }
+    slots.extend(shown.iter().filter(|item| !full.contains(item)).cloned());
+    merge_subset(&slots, shown)
+}
+
 /// `items` put in `order` (by `id_of`); items not named in `order` keep their place after
 /// the named ones, in their old order.
 pub fn arrange<T>(items: Vec<T>, order: &[SharedString], id_of: impl Fn(&T) -> &str) -> Vec<T> {
@@ -436,5 +455,56 @@ mod tests {
             ids(&["b", "a", "new"]),
             "unknown items go at the end"
         );
+    }
+
+    #[test]
+    fn a_new_shown_list_keeps_the_hidden_items_in_their_places() {
+        let full = ids(&["clipboard", "audio", "timer"]);
+        let audio = |id: &&str| *id == "audio";
+        let merged = |shown: &[&'static str]| merge_shown(&full, &ids(shown), audio);
+        assert_eq!(merged(&["clipboard", "timer"]), full, "the same order");
+        assert_eq!(
+            merged(&["timer", "clipboard"]),
+            ids(&["timer", "audio", "clipboard"]),
+            "reordered around it"
+        );
+        assert_eq!(
+            merged(&["timer"]),
+            ids(&["audio", "timer"]),
+            "the first left out"
+        );
+        assert_eq!(
+            merged(&["clipboard"]),
+            ids(&["clipboard", "audio"]),
+            "the last left out"
+        );
+        assert_eq!(merged(&[]), ids(&["audio"]), "every shown one left out");
+        assert_eq!(
+            merged(&["clipboard", "color", "timer"]),
+            ids(&["clipboard", "audio", "color", "timer"]),
+            "a new one takes the place it is given"
+        );
+        assert_eq!(
+            merged(&["color", "clipboard", "timer"]),
+            ids(&["color", "audio", "clipboard", "timer"])
+        );
+        assert_eq!(
+            merge_shown(&[], &ids(&["a", "b"]), audio),
+            ids(&["a", "b"]),
+            "nothing before"
+        );
+        assert_eq!(
+            merge_shown(&ids(&["audio", "audio"]), &ids(&["a"]), audio),
+            ids(&["audio", "audio", "a"]),
+            "hidden items are kept as they are"
+        );
+        let none = |_: &&str| false;
+        for shown in [&["b", "a"][..], &["a"], &[], &["c", "a"]] {
+            assert_eq!(
+                merge_shown(&ids(&["a", "b", "a"]), &ids(shown), none),
+                ids(shown),
+                "nothing hidden: {shown:?}"
+            );
+        }
     }
 }

@@ -26,7 +26,15 @@ pub fn section_ids() -> Vec<&'static str> {
 /// The ids of the sections whose features run, in the shared tab order.
 pub(crate) fn running_section_ids(cx: &App) -> Vec<&'static str> {
     let features = &cx.global::<Features>().0;
-    crate::tabs::running(&crate::tabs::order(cx), |id| features.is_running(id))
+    running_sections_in(crate::settings::get(cx), |id| features.is_running(id))
+}
+
+/// `running_section_ids` with `settings` where the features that `is_running` run.
+pub(crate) fn running_sections_in(
+    settings: &toolcrab_core::Settings,
+    is_running: impl Fn(&str) -> bool,
+) -> Vec<&'static str> {
+    crate::tabs::running(&crate::tabs::order_in(settings), is_running)
 }
 
 /// How built sections `built` differ from the running ones `running`: the ids to drop (their

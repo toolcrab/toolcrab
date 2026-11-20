@@ -13,6 +13,7 @@ use toolcrab_core::{
 };
 use toolcrab_island::service::machine::Phase;
 use toolcrab_platform::{Capabilities, Capability};
+use toolcrab_ui::sortable::merge_shown;
 
 use crate::settings_window::SettingsPage;
 use crate::widgets::{self, Edit, Place, Widget};
@@ -63,9 +64,8 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
     });
     let widget = json!({
         "type": "string",
-        "enum": Widget::all()
+        "enum": offered_widgets(Widget::all(), capabilities)
             .into_iter()
-            .filter(|widget| capabilities.offers(crate::features::needs(widget.feature())))
             .map(Widget::name)
             .collect::<Vec<_>>(),
         "description": "The widget's id.",
@@ -270,8 +270,8 @@ pub fn handles(name: &str) -> bool {
 
 /// Runs one of these commands (`handles` is true for its name).
 pub fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandError> {
-    let spec = offered_spec(&command.name, &toolcrab_platform::capabilities())?;
-    validate_args(&spec, &command.args).map_err(invalid)?;
+    let capabilities = toolcrab_platform::capabilities();
+    checked(&command, crate::settings::get(cx), &capabilities)?;
     let text = |key: &str| command.args[key].as_str();
     match command.name.as_str() {
         ISLAND_OPEN => {
@@ -440,6 +440,25 @@ fn window_open(
     }
 }
 
+/// What `run` checks of `command` before it acts, with `settings` where the session offers
+/// `capabilities`: the command is offered, a named real settings page is listed (one this
+/// system hides is `unsupported`, which the schema's enum of listed pages would call invalid)
+/// and the arguments fit the schema (an id of no page gets the schema's list of pages).
+fn checked(
+    command: &Command,
+    settings: &toolcrab_core::Settings,
+    capabilities: &Capabilities,
+) -> Result<(), CommandError> {
+    let spec = offered_spec(&command.name, capabilities)?;
+    if command.name == WINDOW_OPEN
+        && let Some(page) = command.args["page"].as_str()
+        && SettingsPage::all().iter().any(|known| known.id() == page)
+    {
+        listed_page(page, settings, capabilities)?;
+    }
+    validate_args(&spec, &command.args).map_err(invalid)
+}
+
 /// The spec of command `name` where the session offers `capabilities`; one it lacks what the
 /// command needs is `unsupported`.
 fn offered_spec(name: &str, capabilities: &Capabilities) -> Result<CommandSpec, CommandError> {
@@ -462,26 +481,43 @@ fn offered_spec(name: &str, capabilities: &Capabilities) -> Result<CommandSpec, 
     })
 }
 
-/// The settings page `id` among those listed with `settings` and `capabilities`; a page this
-/// system cannot show is `unsupported`, naming the capability it needs.
+/// The settings page `id` among those listed with `settings` and `capabilities`.
 fn listed_page(
     id: &str,
     settings: &toolcrab_core::Settings,
     capabilities: &toolcrab_platform::Capabilities,
 ) -> Result<SettingsPage, CommandError> {
-    if let Some(page) = SettingsPage::listed(settings, capabilities)
-        .into_iter()
-        .find(|page| page.id() == id)
-    {
-        return Ok(page);
+    page_among(
+        id,
+        &SettingsPage::listed(settings, capabilities),
+        capabilities,
+    )
+}
+
+/// The settings page `id` among the `listed` ones; a page this system hides is `unsupported`,
+/// naming the capability it needs that `capabilities` lacks or, with none to name, saying it has
+/// nothing to show here; an id of no page is `invalid_args`.
+fn page_among(
+    id: &str,
+    listed: &[SettingsPage],
+    capabilities: &toolcrab_platform::Capabilities,
+) -> Result<SettingsPage, CommandError> {
+    if let Some(page) = listed.iter().find(|page| page.id() == id) {
+        return Ok(*page);
     }
-    let known = SettingsPage::all().into_iter().find(|page| page.id() == id);
-    match known.and_then(|page| crate::features::needs(page.id())) {
-        Some(capability) if !capabilities.offers(Some(capability)) => Err(
-            CommandError::unsupported(&format!("settings page `{id}`"), capability),
+    if !SettingsPage::all().iter().any(|page| page.id() == id) {
+        return Err(invalid(format!("unknown settings page `{id}`")));
+    }
+    let what = format!("settings page `{id}`");
+    Err(match crate::features::needs(id) {
+        Some(capability) if !capabilities.offers(Some(capability)) => {
+            CommandError::unsupported(&what, capability)
+        }
+        _ => CommandError::new(
+            ErrorCode::Unsupported,
+            format!("{what} has nothing to show on this system"),
         ),
-        _ => Err(invalid(format!("unknown settings page `{id}`"))),
-    }
+    })
 }
 
 /// The `widgets.*` commands.
@@ -489,11 +525,12 @@ fn widget_command(command: &Command, caller: Caller, cx: &mut App) -> Result<Val
     let args = &command.args;
     let place = Place::from_name(args["place"].as_str().unwrap_or_default())
         .ok_or_else(|| invalid("unknown place".into()))?;
+    let capabilities = toolcrab_platform::capabilities();
     let listing = |cx: &App| {
         widgets::listing(
             place,
-            &widgets::list_now(place, cx),
-            &widgets::wide_now(place, cx),
+            &offered_widgets(widgets::list_now(place, cx), &capabilities),
+            &offered_widgets(widgets::wide_now(place, cx), &capabilities),
             &widgets::available(cx),
         )
     };
@@ -511,12 +548,13 @@ fn widget_command(command: &Command, caller: Caller, cx: &mut App) -> Result<Val
         }
         _ => Edit::Wide(widget, args["on"].as_bool().unwrap_or(false)),
     };
-    let (list, wide) = widgets::edited(
+    let (list, wide) = edited_keeping(
         place,
         &widgets::list_now(place, cx),
         &widgets::wide_now(place, cx),
         &widgets::available(cx),
         edit,
+        &capabilities,
     )
     .map_err(failed)?;
     let specs = settings_commands::all_now(cx);
@@ -526,6 +564,42 @@ fn widget_command(command: &Command, caller: Caller, cx: &mut App) -> Result<Val
         settings_commands::change(spec, json!(widgets::names(value)), caller, cx)?;
     }
     Ok(listing(cx))
+}
+
+/// The widgets of `list` that `capabilities` offers; the `widgets.*` commands neither show nor
+/// count the others.
+fn offered_widgets(list: Vec<Widget>, capabilities: &Capabilities) -> Vec<Widget> {
+    list.into_iter()
+        .filter(|widget| widget_offered(*widget, capabilities))
+        .collect()
+}
+
+fn widget_offered(widget: Widget, capabilities: &Capabilities) -> bool {
+    capabilities.offers(crate::features::needs(widget.feature()))
+}
+
+/// `widgets::edited` of the offered widgets of the stored `list` and `wide`, with the widgets
+/// `capabilities` lacks kept in their places (`merge_shown`, the rule `settings.set` keeps).
+pub(crate) fn edited_keeping(
+    place: Place,
+    list: &[Widget],
+    wide: &[Widget],
+    available: &[Widget],
+    edit: Edit,
+    capabilities: &Capabilities,
+) -> Result<(Vec<Widget>, Vec<Widget>), String> {
+    let (new_list, new_wide) = widgets::edited(
+        place,
+        &offered_widgets(list.to_vec(), capabilities),
+        &offered_widgets(wide.to_vec(), capabilities),
+        available,
+        edit,
+    )?;
+    let hidden = |widget: &Widget| !widget_offered(*widget, capabilities);
+    Ok((
+        merge_shown(list, &new_list, hidden),
+        merge_shown(wide, &new_wide, hidden),
+    ))
 }
 
 fn invalid(message: String) -> CommandError {
@@ -541,50 +615,187 @@ mod tests {
     use super::*;
     use toolcrab_platform::{Capabilities, Capability, Support};
 
+    /// What `run` answers `window.open --page id` before it acts.
+    fn open_page(id: &str, capabilities: &Capabilities) -> Result<(), CommandError> {
+        let command = Command::new(WINDOW_OPEN, json!({ "page": id }));
+        checked(&command, &toolcrab_core::Settings::default(), capabilities)
+    }
+
     #[test]
-    fn window_open_finds_only_the_pages_listed_on_this_system() {
+    fn window_open_opens_a_listed_page_and_says_why_another_is_not() {
         let settings = toolcrab_core::Settings::default();
         let every = SettingsPage::all();
         for page in &every {
             assert_eq!(
-                listed_page(page.id(), &settings, &Capabilities::ALL),
-                Ok(*page),
-                "with every capability every page opens"
+                open_page(page.id(), &Capabilities::ALL),
+                Ok(()),
+                "{}",
+                page.id()
             );
         }
-        let gated: Vec<(SettingsPage, Capability)> = every
-            .iter()
-            .filter_map(|page| Some((*page, crate::features::needs(page.id())?)))
-            .collect();
-        assert!(gated.len() >= 2, "{gated:?}");
-        for capability in Capability::ALL {
-            let without = Capabilities::ALL.with(capability, Support::Absent);
+        let mut sessions = vec![Capabilities::NONE];
+        sessions.extend(
+            Capability::ALL.map(|capability| Capabilities::ALL.with(capability, Support::Absent)),
+        );
+        let mut lacking = 0;
+        for capabilities in sessions {
+            let listed = SettingsPage::listed(&settings, &capabilities);
             for page in &every {
-                let answer = listed_page(page.id(), &settings, &without);
-                match gated.iter().find(|(gated, _)| gated == page) {
-                    Some((_, needs)) if *needs == capability => {
-                        let error = answer.unwrap_err();
-                        assert_eq!(error.code, ErrorCode::Unsupported, "{}", page.id());
-                        assert!(
-                            error.message.contains(&format!("`{}`", capability.name())),
-                            "{}",
-                            error.message
-                        );
-                    }
-                    _ => assert_eq!(answer, Ok(*page), "{} without {capability:?}", page.id()),
+                let answer = open_page(page.id(), &capabilities);
+                if listed.contains(page) {
+                    assert_eq!(answer, Ok(()), "{}", page.id());
+                    continue;
                 }
+                let error = answer.unwrap_err();
+                assert_eq!(error.code, ErrorCode::Unsupported, "{}", page.id());
+                let needs = crate::features::needs(page.id()).expect("only a gated page hides");
+                assert!(!capabilities.offers(Some(needs)), "{}", page.id());
+                assert!(
+                    error
+                        .message
+                        .contains(&format!("`{}` capability", needs.name())),
+                    "{}",
+                    error.message
+                );
+                lacking += 1;
             }
         }
+        assert!(lacking >= 2, "{lacking}");
         assert_eq!(
-            listed_page(SettingsPage::GENERAL.id(), &settings, &Capabilities::NONE),
-            Ok(SettingsPage::GENERAL)
+            open_page(SettingsPage::GENERAL.id(), &Capabilities::NONE),
+            Ok(())
         );
-        for id in ["nope", "", "General"] {
+        for id in ["nope", "", "General", "home"] {
             for capabilities in [Capabilities::ALL, Capabilities::NONE] {
-                let error = listed_page(id, &settings, &capabilities).unwrap_err();
+                let error = open_page(id, &capabilities).unwrap_err();
                 assert_eq!(error.code, ErrorCode::InvalidArgs, "{id:?}");
             }
         }
+        let both = Command::new(WINDOW_OPEN, json!({ "page": "general", "x": 1 }));
+        assert_eq!(
+            checked(&both, &settings, &Capabilities::ALL)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidArgs,
+            "a listed page still goes through the schema"
+        );
+    }
+
+    #[test]
+    fn an_id_of_no_page_gets_the_schemas_list_of_pages() {
+        let pages: Vec<&str> = SettingsPage::listed(&Default::default(), &Capabilities::ALL)
+            .into_iter()
+            .map(SettingsPage::id)
+            .collect();
+        for id in ["nope", "", "General", "home"] {
+            let error = open_page(id, &Capabilities::ALL).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgs, "{id:?}");
+            assert_eq!(
+                error.message,
+                format!("`page` must be one of: {}", pages.join(", ")),
+                "{id:?}"
+            );
+        }
+        assert_eq!(
+            open_page("nope", &Capabilities::ALL).unwrap_err().message,
+            "`page` must be one of: general, modules, agents, clipboard, audio, island, color, \
+             monitor, timer, processes, homebrew"
+        );
+    }
+
+    #[test]
+    fn a_page_hidden_with_nothing_to_show_says_so() {
+        let general = SettingsPage::GENERAL;
+        let timer = SettingsPage(toolcrab_timer::ID);
+        let listed = [SettingsPage::MODULES];
+        for (page, capabilities) in [
+            (general, Capabilities::ALL),
+            (general, Capabilities::NONE),
+            (timer, Capabilities::NONE),
+        ] {
+            let error = page_among(page.id(), &listed, &capabilities).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Unsupported);
+            assert_eq!(
+                error.message,
+                format!(
+                    "settings page `{}` has nothing to show on this system",
+                    page.id()
+                )
+            );
+        }
+        let audio = SettingsPage("audio");
+        let without = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
+        assert!(
+            page_among(audio.id(), &listed, &without)
+                .unwrap_err()
+                .message
+                .contains("`per_app_volume` capability"),
+            "a capability to name wins over the empty page"
+        );
+        assert_eq!(
+            page_among(audio.id(), &[audio], &without),
+            Ok(audio),
+            "listed is listed"
+        );
+        assert_eq!(
+            page_among("nope", &listed, &Capabilities::ALL)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidArgs
+        );
+    }
+
+    #[test]
+    fn the_widget_commands_keep_a_widget_of_an_absent_feature_in_its_place() {
+        let named = |names: &[&str]| -> Vec<Widget> {
+            names
+                .iter()
+                .map(|name| Widget::from_name(name).unwrap())
+                .collect()
+        };
+        let list = named(&["timer", "gpu", "media", "cpu"]);
+        assert_eq!(offered_widgets(list.clone(), &Capabilities::ALL), list);
+        let no_sample = Capabilities::ALL.with(Capability::SystemSample, Support::Absent);
+        assert_eq!(
+            offered_widgets(list.clone(), &no_sample),
+            named(&["timer", "media"])
+        );
+        assert_eq!(
+            offered_widgets(list.clone(), &Capabilities::NONE),
+            named(&["timer"])
+        );
+        let available = offered_widgets(Widget::all(), &no_sample);
+        let edit = |edit: Edit, capabilities: &Capabilities| {
+            edited_keeping(Place::Home, &list, &[], &available, edit, capabilities)
+        };
+        let [timer, media] = [named(&["timer"])[0], named(&["media"])[0]];
+        assert_eq!(
+            edit(Edit::Move(timer, 0), &no_sample),
+            Ok((list.clone(), Vec::new())),
+            "a move to where it is rewrites nothing"
+        );
+        assert_eq!(
+            edit(Edit::Move(media, 0), &no_sample),
+            Ok((named(&["media", "gpu", "timer", "cpu"]), Vec::new())),
+            "the hidden ones keep their places"
+        );
+        assert_eq!(
+            edit(Edit::Remove(timer), &no_sample),
+            Ok((named(&["gpu", "media", "cpu"]), Vec::new()))
+        );
+        assert_eq!(
+            edit(Edit::Wide(media, true), &no_sample),
+            Ok((list.clone(), named(&["media"])))
+        );
+        assert!(
+            edit(Edit::Move(timer, 2), &no_sample).is_err(),
+            "positions count only the offered widgets"
+        );
+        assert_eq!(
+            edit(Edit::Move(timer, 2), &Capabilities::ALL),
+            Ok((named(&["gpu", "media", "timer", "cpu"]), Vec::new())),
+            "with every capability as `widgets::edited`"
+        );
     }
 
     fn spec(name: &str) -> CommandSpec {

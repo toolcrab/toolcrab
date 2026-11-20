@@ -56,7 +56,7 @@ fn clipboard_visible(mode: Mode, tool: Option<&str>) -> bool {
 }
 
 /// The Tools list for the running tools `running`: Home first, always.
-fn tool_ids(running: &[&'static str]) -> Vec<&'static str> {
+pub(crate) fn tool_ids(running: &[&'static str]) -> Vec<&'static str> {
     std::iter::once(home::ID)
         .chain(running.iter().copied().filter(|id| *id != home::ID))
         .collect()

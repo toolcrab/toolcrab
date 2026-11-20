@@ -447,6 +447,90 @@ mod tests {
         assert!(!log.borrow().iter().any(|line| line.starts_with("missing")));
     }
 
+    /// A feature that needs `needs` (or nothing) of the session `session`, through the default
+    /// `available`.
+    struct Gated {
+        id: &'static str,
+        needs: Option<Capability>,
+        session: Rc<Cell<toolcrab_platform::Capabilities>>,
+        log: Log,
+    }
+
+    impl Feature for Gated {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+
+        fn needs(&self) -> Option<Capability> {
+            self.needs
+        }
+
+        fn offers(&self, capability: Option<Capability>) -> bool {
+            self.session.get().offers(capability)
+        }
+
+        fn start(&mut self) -> Result<()> {
+            self.log.borrow_mut().push(format!("{}:start", self.id));
+            Ok(())
+        }
+
+        fn stop(&mut self) {
+            self.log.borrow_mut().push(format!("{}:stop", self.id));
+        }
+    }
+
+    #[test]
+    fn a_feature_whose_capability_is_absent_never_starts_nor_is_reported_running() {
+        use toolcrab_platform::{Capabilities, Support};
+        for absent in Capability::ALL {
+            let session = Rc::new(Cell::new(Capabilities::ALL.with(absent, Support::Absent)));
+            let log = Log::default();
+            let mut registry = Registry::default();
+            registry.register(Box::new(Gated {
+                id: "free",
+                needs: None,
+                session: session.clone(),
+                log: log.clone(),
+            }));
+            for needs in Capability::ALL {
+                registry.register(Box::new(Gated {
+                    id: needs.name(),
+                    needs: Some(needs),
+                    session: session.clone(),
+                    log: log.clone(),
+                }));
+            }
+            let check = |registry: &Registry| {
+                assert!(!registry.is_running(absent.name()), "{absent:?}");
+                for info in registry.features() {
+                    let lacking = info.id == absent.name();
+                    assert_eq!(info.running, !lacking, "{} without {absent:?}", info.id);
+                    assert_eq!(info.available, !lacking, "{} without {absent:?}", info.id);
+                }
+            };
+            assert!(registry.sync(&|_| true).is_empty());
+            check(&registry);
+            let started = format!("{}:start", absent.name());
+            assert!(!log.borrow().contains(&started), "{absent:?}");
+            assert_eq!(
+                log.borrow().len(),
+                Capability::ALL.len(),
+                "the others start"
+            );
+            session.set(Capabilities::ALL);
+            registry.sync(&|_| true);
+            assert!(
+                registry.is_running(absent.name()),
+                "offered again: it starts"
+            );
+            session.set(Capabilities::ALL.with(absent, Support::Absent));
+            registry.sync(&|_| true);
+            check(&registry);
+            let stopped = format!("{}:stop", absent.name());
+            assert_eq!(log.borrow().last(), Some(&stopped), "taken away: it stops");
+        }
+    }
+
     #[test]
     fn registered_feature_is_not_started_before_sync() {
         let (_registry, log, _) = registry(&["a"]);

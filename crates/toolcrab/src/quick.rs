@@ -7,6 +7,7 @@
 
 use gpui::App;
 use serde_json::json;
+use toolcrab_core::Settings;
 use toolcrab_core::choice::{chosen, toggled};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_ui::feature::{Automatic, QuickSpec, UiRegistry};
@@ -71,20 +72,27 @@ pub fn setting(place: Place) -> SettingSpec {
 /// The ids whose feature runs now, in rank order.
 fn available(cx: &App) -> Vec<&'static str> {
     let features = &cx.global::<Features>().0;
-    let uis = cx.global::<UiRegistry>();
+    available_in(cx.global::<UiRegistry>(), |id| features.is_running(id))
+}
+
+/// The quick items of `uis` whose feature `is_running`.
+pub(crate) fn available_in(
+    uis: &UiRegistry,
+    is_running: impl Fn(&str) -> bool,
+) -> Vec<&'static str> {
     uis.quick_items()
         .into_iter()
         .filter(|item| {
             uis.owner_of_quick(item.id)
-                .is_some_and(|ui| features.is_running(ui.id()))
+                .is_some_and(|ui| is_running(ui.id()))
         })
         .map(|item| item.id)
         .collect()
 }
 
 /// `[<place>] quick`, `None` when absent (a list that is not a list counts as absent).
-fn configured(place: Place, cx: &App) -> Option<Vec<String>> {
-    let section = settings::get(cx).other.get(place.section())?;
+fn configured(place: Place, settings: &Settings) -> Option<Vec<String>> {
+    let section = settings.other.get(place.section())?;
     let list = section.get(KEY)?.as_array()?;
     Some(
         list.iter()
@@ -115,21 +123,6 @@ pub fn decide(
     ids
 }
 
-/// The quick items that show by themselves now at `place`, in rank order; in the island, not
-/// those whose widget its panel shows.
-fn automatic(place: Place, cx: &App) -> Vec<&'static str> {
-    let uis = cx.global::<UiRegistry>();
-    let panel: Vec<&'static str> = match place {
-        Place::Island => crate::widgets::shown_now(crate::widgets::Place::Island, cx)
-            .iter()
-            .map(|(widget, _)| widget.name())
-            .collect(),
-        Place::Popover => Vec::new(),
-    };
-    let automatic: Vec<Automatic> = uis.iter().flat_map(|ui| ui.automatic_quick(cx)).collect();
-    outside_panel(automatic, &panel, &uis.quick_items())
-}
-
 /// The ids of `automatic` whose widget is not among `panel`, in the rank order of `items`.
 fn outside_panel(
     automatic: Vec<Automatic>,
@@ -153,30 +146,73 @@ fn outside_panel(
 
 /// The ids shown at `place`, in order.
 pub fn shown(place: Place, cx: &App) -> Vec<&'static str> {
+    let uis = cx.global::<UiRegistry>();
     let attention = place == Place::Island && crate::attention::current(cx).count() > 0;
-    decide(
-        configured(place, cx).as_deref(),
-        &defaults(),
+    let panel: Vec<crate::widgets::Widget> = match place {
+        Place::Island => crate::widgets::shown_now(crate::widgets::Place::Island, cx)
+            .into_iter()
+            .map(|(widget, _)| widget)
+            .collect(),
+        Place::Popover => Vec::new(),
+    };
+    let automatic: Vec<Automatic> = uis.iter().flat_map(|ui| ui.automatic_quick(cx)).collect();
+    shown_in(
+        place,
+        settings::get(cx),
+        uis,
         &available(cx),
-        &automatic(place, cx),
+        automatic,
+        &panel,
+        attention,
+    )
+}
+
+/// The ids shown at `place` with `settings`: the `available` items chosen there, then those of
+/// `automatic` (the items that show by themselves now) whose widget is not on `panel` (the
+/// island's shown widgets), in rank order, then the attention indicator when `attention`.
+pub(crate) fn shown_in(
+    place: Place,
+    settings: &Settings,
+    uis: &UiRegistry,
+    available: &[&'static str],
+    automatic: Vec<Automatic>,
+    panel: &[crate::widgets::Widget],
+    attention: bool,
+) -> Vec<&'static str> {
+    let panel: Vec<&'static str> = panel.iter().map(|widget| widget.name()).collect();
+    decide(
+        configured(place, settings).as_deref(),
+        &defaults(),
+        available,
+        &outside_panel(automatic, &panel, &uis.quick_items()),
         attention,
     )
 }
 
 /// Whether `id` is chosen for `place` (its feature may be off).
 pub fn is_chosen(place: Place, id: &str, cx: &App) -> bool {
-    chosen(configured(place, cx).as_deref(), &defaults(), &[id]).contains(&id)
+    chosen(
+        configured(place, settings::get(cx)).as_deref(),
+        &defaults(),
+        &[id],
+    )
+    .contains(&id)
 }
 
 /// `[<place>] quick` with `id` shown (`on`) or hidden.
 pub fn chosen_after(place: Place, id: &str, on: bool, cx: &App) -> Vec<String> {
-    toggled(configured(place, cx).as_deref(), &defaults(), id, on)
+    toggled(
+        configured(place, settings::get(cx)).as_deref(),
+        &defaults(),
+        id,
+        on,
+    )
 }
 
 /// Saves the order after a drag of the shown items `shown` at `place` (nothing is written
 /// when nothing changed). Chosen but hidden ids (their feature is off) keep their places.
 pub fn set_order(place: Place, shown: &[gpui::SharedString], cx: &mut App) {
-    let current: Vec<String> = configured(place, cx)
+    let current: Vec<String> = configured(place, settings::get(cx))
         .unwrap_or_else(|| defaults().iter().map(|id| id.to_string()).collect());
     let list = saved_order(&current, shown);
     if list != current {

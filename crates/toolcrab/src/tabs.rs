@@ -4,6 +4,7 @@
 
 use gpui::{App, SharedString};
 use serde_json::json;
+use toolcrab_core::Settings;
 use toolcrab_core::choice::ordered;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_ui::sortable::merge_subset;
@@ -30,13 +31,8 @@ pub fn setting() -> SettingSpec {
     .elsewhere("drag the tabs in the menu-bar panel or the island")
 }
 
-fn configured(cx: &App) -> Option<Vec<String>> {
-    let list = settings::get(cx)
-        .other
-        .get(SECTION)?
-        .get(KEY)?
-        .as_array()?
-        .clone();
+fn configured(settings: &Settings) -> Option<Vec<String>> {
+    let list = settings.other.get(SECTION)?.get(KEY)?.as_array()?.clone();
     Some(
         list.iter()
             .filter_map(|id| id.as_str().map(str::to_string))
@@ -46,7 +42,12 @@ fn configured(cx: &App) -> Option<Vec<String>> {
 
 /// Every section id in the user's order (unknown ids dropped, missing ones appended).
 pub fn order(cx: &App) -> Vec<&'static str> {
-    ordered(configured(cx).as_deref(), &section_ids())
+    order_in(settings::get(cx))
+}
+
+/// `order` with `settings`.
+pub(crate) fn order_in(settings: &Settings) -> Vec<&'static str> {
+    ordered(configured(settings).as_deref(), &section_ids())
 }
 
 /// The ids of `order` whose feature `is_running`, in that order: the popover's tabs and the

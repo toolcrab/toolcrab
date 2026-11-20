@@ -23,6 +23,8 @@ mod settings_commands;
 mod settings_window;
 #[cfg(test)]
 mod snapshot;
+#[cfg(test)]
+mod surfaces;
 mod tabs;
 mod theme;
 mod tray;
