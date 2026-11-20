@@ -226,13 +226,13 @@ impl Feature for ColorFeature {
         ID
     }
 
-    /// Its own tests run it on any OS, with fakes.
-    fn available(&self) -> bool {
-        cfg!(test) || toolcrab_platform::capabilities().color_pick.usable()
+    fn needs(&self) -> Option<toolcrab_platform::Capability> {
+        Some(toolcrab_platform::Capability::ColorPick)
     }
 
-    fn limit(&self) -> Option<&'static str> {
-        toolcrab_platform::capabilities().color_pick.limit()
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().offers(self.needs())
     }
 
     fn name(&self) -> &'static str {

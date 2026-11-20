@@ -8,6 +8,7 @@ use gpui::{SharedString, div};
 use serde_json::json;
 use toolcrab_core::{Settings, ThemeMode};
 use toolcrab_island::IslandSettings;
+use toolcrab_platform::Capability;
 use toolcrab_ui::host::read_section;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, key, t};
@@ -16,7 +17,15 @@ use super::known_words;
 use crate::quick::Place;
 use crate::settings;
 
-/// The checkboxes of the quick items for the strip at `place`; a change applies at once.
+/// The capability the feature that owns quick item `id` needs.
+fn quick_needs(id: &str) -> Option<Capability> {
+    crate::features::uis()
+        .owner_of_quick(id)
+        .and_then(|ui| crate::features::needs(ui.id()))
+}
+
+/// The checkboxes of the quick items for the strip at `place`, each shown where its feature
+/// is; a change applies at once.
 fn quick_group(place: Place, title: Text) -> Group {
     let setting = match place {
         Place::Popover => "popover.quick",
@@ -39,6 +48,7 @@ fn quick_group(place: Place, title: Text) -> Group {
                     }),
                 },
             )
+            .needs(quick_needs(id))
         }))
 }
 
@@ -167,7 +177,8 @@ pub fn island_page() -> PageSpec {
                         div().text_sm().child(shown).into_any_element()
                     }),
                 )
-                .description(Text::Key(key!("settings.island.hotkey_description"))),
+                .description(Text::Key(key!("settings.island.hotkey_description")))
+                .needs(Some(Capability::GlobalHotkeys)),
             );
             let shown = Group::new()
                 .title(Text::SettingLabel("island.sections"))
@@ -189,32 +200,40 @@ pub fn island_page() -> PageSpec {
                                 },
                             )
                             .description(Text::Key(key!("settings.island.sections_description")))
+                            .needs(crate::features::needs(id))
                         }),
                 );
-            let closed_switch =
-                |name: &'static str, read: fn(&IslandSettings) -> bool, description| {
-                    Row::new(
-                        Text::SettingLabel(name),
-                        Control::switch(name, move |cx| read(&crate::island::island_settings(cx))),
-                    )
-                    .description(Text::Key(description))
-                };
+            // `feature`: the one whose notices the switch lets through (none: any).
+            let closed_switch = |name: &'static str,
+                                 read: fn(&IslandSettings) -> bool,
+                                 description,
+                                 feature: Option<&str>| {
+                Row::new(
+                    Text::SettingLabel(name),
+                    Control::switch(name, move |cx| read(&crate::island::island_settings(cx))),
+                )
+                .description(Text::Key(description))
+                .needs(feature.and_then(crate::features::needs))
+            };
             let closed = Group::new()
                 .title(Text::Key(key!("settings.island.closed")))
                 .row(closed_switch(
                     "island.notify_copy",
                     |settings| settings.notify_copy,
                     key!("settings.island.notify_copy_description"),
+                    Some("clipboard"),
                 ))
                 .row(closed_switch(
                     "island.notify_volume",
                     |settings| settings.notify_volume,
                     key!("settings.island.notify_volume_description"),
+                    Some("audio"),
                 ))
                 .row(closed_switch(
                     "island.show_activities",
                     |settings| settings.show_activities,
                     key!("settings.island.show_activities_description"),
+                    None,
                 ));
             let mut behaviour = Group::new().row(
                 Row::new(

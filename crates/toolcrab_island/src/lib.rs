@@ -318,13 +318,13 @@ impl Feature for IslandFeature {
         ID
     }
 
-    /// Its own tests run it on any OS, with fakes.
-    fn available(&self) -> bool {
-        cfg!(test) || toolcrab_platform::capabilities().overlay_windows.usable()
+    fn needs(&self) -> Option<toolcrab_platform::Capability> {
+        Some(toolcrab_platform::Capability::OverlayWindows)
     }
 
-    fn limit(&self) -> Option<&'static str> {
-        toolcrab_platform::capabilities().overlay_windows.limit()
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().offers(self.needs())
     }
 
     fn name(&self) -> &'static str {

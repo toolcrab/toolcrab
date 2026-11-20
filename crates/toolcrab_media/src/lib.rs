@@ -52,13 +52,13 @@ impl Feature for MediaFeature {
         ID
     }
 
-    /// Its own tests run it on any OS, with fakes.
-    fn available(&self) -> bool {
-        cfg!(test) || toolcrab_platform::capabilities().media_keys.usable()
+    fn needs(&self) -> Option<toolcrab_platform::Capability> {
+        Some(toolcrab_platform::Capability::MediaKeys)
     }
 
-    fn limit(&self) -> Option<&'static str> {
-        toolcrab_platform::capabilities().media_keys.limit()
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().offers(self.needs())
     }
 
     fn name(&self) -> &'static str {

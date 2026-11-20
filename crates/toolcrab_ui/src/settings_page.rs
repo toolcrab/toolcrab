@@ -4,13 +4,13 @@
 
 use std::rc::Rc;
 
-use gpui::prelude::*;
 use gpui::{AnyElement, App, Axis, Pixels, SharedString, Styled, Window, px};
 use gpui_component::setting::{
     NumberFieldOptions, RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
 };
 use serde_json::{Value, json};
 use toolcrab_core::Settings;
+use toolcrab_platform::{Capabilities, Capability};
 
 use crate::{Lucide, host, t};
 
@@ -192,16 +192,6 @@ impl Control {
         }
     }
 
-    /// In place of a control whose function this OS lacks: says so, read-only.
-    pub fn unavailable() -> Self {
-        Self::custom("unavailable", |_, _, _| {
-            gpui::div()
-                .text_sm()
-                .child(t!("settings.unavailable"))
-                .into_any_element()
-        })
-    }
-
     fn describe(&self) -> Value {
         match self {
             Control::Switch { setting, .. } => json!({ "kind": "switch", "setting": setting }),
@@ -236,13 +226,14 @@ impl Control {
 }
 
 /// One row: its label, an optional description under it, the control; `vertical` stacks it
-/// whatever the width.
+/// whatever the width. A row that `needs` a capability the session lacks is not shown.
 #[derive(Clone)]
 pub struct Row {
     pub label: Text,
     pub description: Option<Text>,
     pub control: Control,
     pub vertical: bool,
+    pub needs: Option<Capability>,
 }
 
 impl Row {
@@ -252,12 +243,30 @@ impl Row {
             description: None,
             control,
             vertical: false,
+            needs: None,
         }
+    }
+
+    /// Shown only where the session offers `capability` (beyond what its page needs).
+    pub fn needs(mut self, capability: Option<Capability>) -> Self {
+        self.needs = capability;
+        self
     }
 
     pub fn description(mut self, description: Text) -> Self {
         self.description = Some(description);
         self
+    }
+
+    /// The row for the golden file, with what it needs.
+    pub fn describe(&self) -> Value {
+        json!({
+            "label": self.label.describe(),
+            "description": self.description.as_ref().map(Text::describe),
+            "control": self.control.describe(),
+            "vertical": self.vertical,
+            "needs": self.needs.map(Capability::name),
+        })
     }
 
     pub fn vertical(mut self) -> Self {
@@ -294,6 +303,18 @@ impl Group {
     }
 }
 
+/// The groups as shown with `capabilities`: without the rows it does not offer, and without a
+/// group left with no row.
+pub fn offered(groups: Vec<Group>, capabilities: &Capabilities) -> Vec<Group> {
+    groups
+        .into_iter()
+        .filter_map(|mut group| {
+            group.rows.retain(|row| capabilities.offers(row.needs));
+            (!group.rows.is_empty()).then_some(group)
+        })
+        .collect()
+}
+
 /// A page of the Settings window. `groups` reads the settings it depends on (a row that shows
 /// only while another setting is on).
 #[derive(Clone)]
@@ -313,16 +334,28 @@ impl PageSpec {
         t!(self.label_key)
     }
 
+    /// The groups shown with `settings` and `capabilities` (`offered`); none: the page is
+    /// not listed.
+    pub fn offered(&self, settings: &Settings, capabilities: &Capabilities) -> Vec<Group> {
+        offered((self.groups)(settings), capabilities)
+    }
+
     /// The page as gpui-component draws it, its controls capped for `layout`.
-    pub fn render(&self, layout: Axis, settings: &Settings) -> SettingPage {
-        (self.groups)(settings)
+    pub fn render(
+        &self,
+        layout: Axis,
+        settings: &Settings,
+        capabilities: &Capabilities,
+    ) -> SettingPage {
+        self.offered(settings, capabilities)
             .into_iter()
             .fold(SettingPage::new(self.label()), |page, group| {
                 page.group(render_group(group, layout))
             })
     }
 
-    /// What the page shows with `settings`, for the golden file.
+    /// What the page shows with `settings` where every capability is offered, with what each
+    /// row needs, for the golden file.
     pub fn describe(&self, settings: &Settings) -> Value {
         let groups: Vec<Value> = (self.groups)(settings)
             .iter()
@@ -330,12 +363,7 @@ impl PageSpec {
                 json!({
                     "title": group.title.as_ref().map(Text::describe),
                     "description": group.description.as_ref().map(Text::describe),
-                    "rows": group.rows.iter().map(|row| json!({
-                        "label": row.label.describe(),
-                        "description": row.description.as_ref().map(Text::describe),
-                        "control": row.control.describe(),
-                        "vertical": row.vertical,
-                    })).collect::<Vec<_>>(),
+                    "rows": group.rows.iter().map(Row::describe).collect::<Vec<_>>(),
                 })
             })
             .collect();

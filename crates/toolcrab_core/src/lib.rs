@@ -26,6 +26,7 @@ pub use versioned::VersionedFile;
 
 use anyhow::Result;
 use serde_json::Value;
+use toolcrab_platform::Capability;
 
 /// Name of the built-in command that lists all available commands.
 pub const COMMANDS_COMMAND: &str = "commands";
@@ -50,15 +51,22 @@ pub trait Feature {
         ""
     }
 
-    /// Whether this OS offers what the feature needs (the platform's capabilities). An
-    /// unavailable feature never starts, offers no command and shows as "not available".
+    /// The capability the feature needs (`None`: none). Where the session lacks it, the
+    /// feature, its settings page and its options are not shown at all.
+    fn needs(&self) -> Option<Capability> {
+        None
+    }
+
+    /// Whether this session offers what the feature `needs`. An unavailable feature never
+    /// starts and offers no command.
     fn available(&self) -> bool {
-        true
+        toolcrab_platform::capabilities().offers(self.needs())
     }
 
     /// While available with a limit in this session: the key of the UI text that says it.
     fn limit(&self) -> Option<&'static str> {
-        None
+        self.needs()
+            .and_then(|capability| toolcrab_platform::capabilities().get(capability).limit())
     }
 
     /// Whether its `[features]` switch is a privacy setting, which an agent needs the user's
@@ -94,6 +102,8 @@ pub struct FeatureInfo {
     pub running: bool,
     /// `Feature::private_switch`.
     pub private_switch: bool,
+    /// `Feature::needs`.
+    pub needs: Option<Capability>,
     /// `Feature::available`.
     pub available: bool,
     /// `Feature::limit`.
@@ -108,6 +118,7 @@ impl FeatureInfo {
             description: feature.description(),
             running,
             private_switch: feature.private_switch(),
+            needs: feature.needs(),
             available: feature.available(),
             limit: feature.limit(),
         }

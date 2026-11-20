@@ -203,7 +203,6 @@ settings:
         label: "Agentes podem ler senhas"
         description: "Permitir que agentes MCP leiam por completo as prováveis senhas no histórico da Área de Transferência. Uma cópia mantida com “Manter” é um item normal, e os agentes sempre podem lê-la."
   hotkey_taken: "outro app já usa esta combinação."
-  unavailable: "Não disponível neste sistema."
   pages:
     general: "Geral"
     modules: "Módulos"

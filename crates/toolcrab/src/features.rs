@@ -5,6 +5,7 @@
 use gpui::{App, Global};
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::{Command, Feature, Registry};
+use toolcrab_platform::Capability;
 use toolcrab_ui::feature::{HasUi, UiRegistry};
 use toolcrab_ui::host::Host;
 use toolcrab_ui::{Presentation, t};
@@ -59,6 +60,26 @@ pub fn all_features() -> AppFeatures {
 
 thread_local! {
     static UIS: UiRegistry = all_features().uis;
+    static NEEDS: Vec<(&'static str, Option<Capability>)> = all_features()
+        .features
+        .iter()
+        .map(|feature| (feature.id(), feature.needs()))
+        .collect();
+}
+
+/// Every feature id with the capability it needs (`Feature::needs`), in registration order.
+pub fn needs_by_feature() -> Vec<(&'static str, Option<Capability>)> {
+    NEEDS.with(Clone::clone)
+}
+
+/// The capability feature `id` needs; `None` when it needs none or is no feature.
+pub fn needs(id: &str) -> Option<Capability> {
+    NEEDS.with(|needs| {
+        needs
+            .iter()
+            .find(|(feature, _)| *feature == id)
+            .and_then(|(_, capability)| *capability)
+    })
 }
 
 /// The features' UI declarations, for what is decided without a running app (the settings

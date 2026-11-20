@@ -203,7 +203,6 @@ settings:
         label: "Los agentes pueden leer contraseñas"
         description: "Permitir que los agentes MCP lean completas las posibles contraseñas del historial del portapapeles. Una copia conservada con “Conservar” es una entrada normal que los agentes siempre pueden leer."
   hotkey_taken: "otra app ya usa esta combinación."
-  unavailable: "No está disponible en este sistema."
   pages:
     general: "General"
     modules: "Módulos"

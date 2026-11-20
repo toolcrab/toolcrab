@@ -20,7 +20,7 @@ use super::app_rules::rules_list;
 use super::secret_logic::{password_mode_choices, password_mode_texts};
 use super::{ClipboardModel, PRIVACY_QUICK_ID, privacy_quick_item, section, section_height};
 use crate::service::PasswordMode;
-use toolcrab_platform::Capabilities;
+use toolcrab_platform::Capability;
 
 use crate::{ClipboardFeature, ClipboardHandle, ClipboardSettings};
 
@@ -260,15 +260,10 @@ pub(crate) fn hotkey_text(
 }
 
 /// The `[clipboard]` settings: paste on choose (a switch) and the rest read-only, which are
-/// edited in `config.toml`.
+/// edited in `config.toml`. A row names the capability it needs beyond the page's, so it is
+/// not shown where the session lacks it (capture hiding, the app rules that need the app a
+/// copy came from, the synthetic paste and its permission, the hotkey).
 fn page_groups(settings: &Settings) -> Vec<Group> {
-    page_groups_with(settings, toolcrab_platform::capabilities())
-}
-
-/// `page_groups` on a system with `capabilities`: a row whose function the system lacks says
-/// so instead of offering a control that would do nothing (capture hiding) or a protection
-/// that does not hold (the app rules, which need the app a copy came from).
-fn page_groups_with(settings: &Settings, capabilities: Capabilities) -> Vec<Group> {
     let section = settings.section::<ClipboardSettings>(ID);
     let current = section
         .as_ref()
@@ -381,18 +376,10 @@ fn page_groups_with(settings: &Settings, capabilities: Capabilities) -> Vec<Grou
             )
         })
         .collect();
-    let capture_field = if capabilities.capture_hiding.usable() {
-        Control::words("general.hide_from_capture", capture_options, |cx| {
-            SharedString::from(mode_of(host::settings(cx)).as_config())
-        })
-    } else {
-        Control::unavailable()
-    };
-    let rules_field = if capabilities.source_app.usable() {
-        Control::custom("app-rules", |_, _, cx| rules_list(cx).into_any_element())
-    } else {
-        Control::unavailable()
-    };
+    let capture_field = Control::words("general.hide_from_capture", capture_options, |cx| {
+        SharedString::from(mode_of(host::settings(cx)).as_config())
+    });
+    let rules_field = Control::custom("app-rules", |_, _, cx| rules_list(cx).into_any_element());
     let privacy_field = Control::switch("clipboard.privacy", |cx| clipboard_settings(cx).privacy);
     vec![
         passwords,
@@ -402,7 +389,8 @@ fn page_groups_with(settings: &Settings, capabilities: Capabilities) -> Vec<Grou
                     Text::SettingLabel("general.hide_from_capture"),
                     capture_field,
                 )
-                .description(Text::Key(key!("settings.clipboard.capture_description"))),
+                .description(Text::Key(key!("settings.clipboard.capture_description")))
+                .needs(Some(Capability::CaptureHiding)),
             )
             .row(
                 Row::new(Text::SettingLabel("clipboard.privacy"), privacy_field)
@@ -411,20 +399,26 @@ fn page_groups_with(settings: &Settings, capabilities: Capabilities) -> Vec<Grou
         Group::new().row(
             Row::new(Text::SettingLabel("clipboard.apps"), rules_field)
                 .vertical()
-                .description(Text::Key(key!("settings.clipboard.apps_description"))),
+                .description(Text::Key(key!("settings.clipboard.apps_description")))
+                .needs(Some(Capability::SourceApp)),
         ),
         Group::new()
             .row(
                 Row::new(Text::SettingLabel("clipboard.paste_on_select"), paste_field)
-                    .description(Text::Key(key!("settings.clipboard.paste_description"))),
+                    .description(Text::Key(key!("settings.clipboard.paste_description")))
+                    .needs(Some(Capability::SyntheticPaste)),
             )
-            .row(Row::new(
-                Text::Key(key!("settings.clipboard.permission")),
-                access_field,
-            ))
+            .row(
+                Row::new(
+                    Text::Key(key!("settings.clipboard.permission")),
+                    access_field,
+                )
+                .needs(Some(Capability::SyntheticPaste)),
+            )
             .row(
                 Row::new(Text::SettingLabel("clipboard.hotkey"), hotkey_field)
-                    .description(Text::Key(key!("settings.clipboard.hotkey_description"))),
+                    .description(Text::Key(key!("settings.clipboard.hotkey_description")))
+                    .needs(Some(Capability::GlobalHotkeys)),
             )
             .row(
                 Row::new(
@@ -644,33 +638,56 @@ mod tests {
     }
 
     #[test]
-    fn a_system_without_capture_hiding_or_the_source_app_says_so_on_their_rows() {
+    fn a_row_whose_capability_is_absent_is_not_shown_and_an_emptied_group_goes() {
+        use toolcrab_platform::{Capabilities, Support};
+        use toolcrab_ui::settings_page::offered;
         let settings = Settings::default();
-        let all = kinds(&page_groups_with(
-            &settings,
-            toolcrab_platform::capabilities(),
-        ));
-        let none = kinds(&page_groups_with(&settings, Capabilities::NONE));
-        assert_eq!(all.len(), none.len(), "the same rows");
-        let at = |kinds: &[String], label: usize| kinds[label].clone();
-        if cfg!(target_os = "macos") {
-            assert_eq!(at(&all, 2), "general.hide_from_capture");
-            assert_eq!(at(&all, 4), "app-rules");
-        }
+        let all = kinds(&offered(page_groups(&settings), &Capabilities::ALL));
         assert_eq!(
-            at(&none, 2),
-            "unavailable",
-            "not a dropdown that does nothing"
+            all,
+            kinds(&page_groups(&settings)),
+            "every row where all is offered"
         );
-        assert_eq!(
-            at(&none, 4),
-            "unavailable",
-            "no rules list that cannot hold"
+        let without = |capability| {
+            offered(
+                page_groups(&settings),
+                &Capabilities::ALL.with(capability, Support::Absent),
+            )
+        };
+        let no_capture = kinds(&without(Capability::CaptureHiding));
+        assert!(!no_capture.contains(&"general.hide_from_capture".to_string()));
+        assert!(
+            no_capture.contains(&"clipboard.privacy".to_string()),
+            "its group stays"
         );
+        let no_source = without(Capability::SourceApp);
+        assert_eq!(no_source.len(), 3, "the app rules' own group goes");
+        assert!(!kinds(&no_source).contains(&"app-rules".to_string()));
+        let no_paste = kinds(&without(Capability::SyntheticPaste));
+        assert!(!no_paste.contains(&"clipboard.paste_on_select".to_string()));
+        assert!(
+            !no_paste.contains(&"accessibility".to_string()),
+            "nothing to permit"
+        );
+        assert!(no_paste.contains(&"hotkey".to_string()));
+        let no_hotkeys = kinds(&without(Capability::GlobalHotkeys));
+        assert!(!no_hotkeys.contains(&"hotkey".to_string()));
+        assert_eq!(no_hotkeys.len(), all.len() - 1, "only the hotkey row");
+        let limited = offered(
+            page_groups(&settings),
+            &Capabilities::ALL.with(Capability::CaptureHiding, Support::Limited("platform.x")),
+        );
+        assert_eq!(kinds(&limited), all, "a limit keeps the row");
+        let none = kinds(&offered(page_groups(&settings), &Capabilities::NONE));
         assert_eq!(
-            none.iter().filter(|kind| *kind == "unavailable").count(),
-            2,
-            "the other rows stay"
+            none,
+            [
+                "clipboard.passwords",
+                "clipboard.password_signal",
+                "clipboard.privacy",
+                "config-file"
+            ],
+            "only rows of no narrower capability"
         );
     }
 }

@@ -10,6 +10,7 @@ use gpui_component::setting::{SettingField, SettingGroup, SettingItem, SettingPa
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::setting::{self, Place, SettingSpec};
+use toolcrab_platform::{Capabilities, Capability};
 use toolcrab_ui::settings_page::{setting_description, setting_label, setting_restart};
 use toolcrab_ui::t;
 
@@ -20,11 +21,11 @@ const RECENT_ROWS: usize = 5;
 
 /// The Agents page: how to connect an MCP client, the switches about agents and the newest
 /// rows of the agent log.
-pub(super) fn agents_page(title: String, cx: &App) -> SettingPage {
+pub(super) fn agents_page(title: String, capabilities: &Capabilities, cx: &App) -> SettingPage {
     let cli = cli_path();
     let command = SharedString::from(claude_code_command(cli));
     let config = SharedString::from(desktop_config(cli));
-    let switches = agent_switches().into_iter().map(|spec| {
+    let switches = offered_switches(capabilities).into_iter().map(|spec| {
         let description = switch_description(&spec);
         let (read, name) = (spec.clone(), spec.name());
         let field = SettingField::switch(
@@ -138,6 +139,23 @@ pub(super) fn agent_switches() -> Vec<SettingSpec> {
         .collect();
     specs.sort_by_key(|spec| spec.section != setting::AGENTS);
     specs
+}
+
+/// The agent switches shown where the session offers `capabilities`.
+pub(super) fn offered_switches(capabilities: &Capabilities) -> Vec<SettingSpec> {
+    agent_switches()
+        .into_iter()
+        .filter(|spec| capabilities.offers(switch_needs(spec)))
+        .collect()
+}
+
+/// The capability agent switch `spec` needs: that of the feature whose data or actions it opens
+/// to agents (the passwords are the clipboard's), none for a switch of no one feature.
+pub(super) fn switch_needs(spec: &SettingSpec) -> Option<Capability> {
+    match (spec.section, spec.key) {
+        (setting::AGENTS, setting::REVEAL_PASSWORDS) => crate::features::needs("clipboard"),
+        (section, _) => crate::features::needs(section),
+    }
 }
 
 /// Whether the agent switch `spec` is on as the agent guard reads it: a broken `[agents]` or

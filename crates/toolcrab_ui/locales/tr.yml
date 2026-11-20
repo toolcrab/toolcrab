@@ -197,7 +197,6 @@ settings:
         label: "Ajanlar parolaları okuyabilir"
         description: "MCP ajanları pano geçmişindeki olası parolaları tam olarak okuyabilir. “Tut” ile tutulan bir kopya normal bir kayıttır ve ajanlar onu her zaman okuyabilir."
   hotkey_taken: "bu kombinasyonu başka bir uygulama kullanıyor."
-  unavailable: "Bu sistemde kullanılamaz."
   pages:
     general: "Genel"
     modules: "Modüller"

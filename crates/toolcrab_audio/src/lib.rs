@@ -288,13 +288,13 @@ impl Feature for AudioFeature {
         "audio"
     }
 
-    /// Its own tests run it on any OS, with fakes.
-    fn available(&self) -> bool {
-        cfg!(test) || toolcrab_platform::capabilities().per_app_volume.usable()
+    fn needs(&self) -> Option<toolcrab_platform::Capability> {
+        Some(toolcrab_platform::Capability::PerAppVolume)
     }
 
-    fn limit(&self) -> Option<&'static str> {
-        toolcrab_platform::capabilities().per_app_volume.limit()
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().offers(self.needs())
     }
 
     fn name(&self) -> &'static str {

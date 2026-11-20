@@ -92,13 +92,13 @@ impl Feature for AwakeFeature {
         "awake"
     }
 
-    /// Its own tests run it on any OS, with fakes.
-    fn available(&self) -> bool {
-        cfg!(test) || toolcrab_platform::capabilities().keep_awake.usable()
+    fn needs(&self) -> Option<toolcrab_platform::Capability> {
+        Some(toolcrab_platform::Capability::KeepAwake)
     }
 
-    fn limit(&self) -> Option<&'static str> {
-        toolcrab_platform::capabilities().keep_awake.limit()
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().offers(self.needs())
     }
 
     fn name(&self) -> &'static str {

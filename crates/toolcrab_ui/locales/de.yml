@@ -197,7 +197,6 @@ settings:
         label: "Agenten dürfen Passwörter lesen"
         description: "MCP-Agenten dürfen wahrscheinliche Passwörter im Zwischenablage-Verlauf vollständig lesen. Eine mit „Behalten“ behaltene Kopie ist ein normaler Eintrag, den Agenten immer lesen können."
   hotkey_taken: "eine andere App verwendet diese Kombination bereits."
-  unavailable: "Auf diesem System nicht verfügbar."
   pages:
     general: "Allgemein"
     modules: "Module"

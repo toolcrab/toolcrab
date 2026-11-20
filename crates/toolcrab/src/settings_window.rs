@@ -16,7 +16,9 @@ use gpui::{App, Pixels, SharedString, div};
 use gpui_component::Icon;
 use gpui_component::setting::{SelectIndex, SettingPage, Settings};
 use serde_json::Value;
+use toolcrab_core::Settings as Config;
 use toolcrab_core::setting::{Kind, SettingSpec};
+use toolcrab_platform::Capabilities;
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::settings_page::{PageSpec, row_layout};
 use toolcrab_ui::{Lucide, key, t};
@@ -46,9 +48,9 @@ impl SettingsPage {
         self.0
     }
 
-    /// Position in the sidebar.
-    fn index(self, uis: &UiRegistry) -> usize {
-        pages(uis)
+    /// Position among the `listed` pages; the first when it is not listed.
+    fn index(self, listed: &[Page]) -> usize {
+        listed
             .iter()
             .position(|page| page.id == self.0)
             .unwrap_or(0)
@@ -124,6 +126,68 @@ fn pages(uis: &UiRegistry) -> Vec<Page> {
     pages
 }
 
+/// The pages the sidebar lists with `settings` where the session offers `capabilities`: not a
+/// page whose feature needs what the session lacks, nor one left with nothing to show.
+fn listed(uis: &UiRegistry, settings: &Config, capabilities: &Capabilities) -> Vec<Page> {
+    pages(uis)
+        .into_iter()
+        .filter(|page| {
+            capabilities.offers(crate::features::needs(page.id))
+                && match &page.body {
+                    Body::Declared(spec) => !spec.offered(settings, capabilities).is_empty(),
+                    Body::Modules => crate::features::needs_by_feature()
+                        .iter()
+                        .any(|(_, needs)| capabilities.offers(*needs)),
+                    Body::Agents => true,
+                }
+        })
+        .collect()
+}
+
+/// What the sidebar lists with `settings` and `capabilities`, without a window: each listed
+/// page with what it needs and its items (declared rows, modules, agent switches) with theirs.
+#[cfg(test)]
+pub(crate) fn outline(settings: &Config, capabilities: &Capabilities) -> Vec<OutlinePage> {
+    listed(&crate::features::uis(), settings, capabilities)
+        .into_iter()
+        .map(|page| OutlinePage {
+            id: page.id,
+            needs: crate::features::needs(page.id),
+            items: match &page.body {
+                Body::Declared(spec) => spec
+                    .offered(settings, capabilities)
+                    .iter()
+                    .flat_map(|group| &group.rows)
+                    .map(|row| (row.describe().to_string(), row.needs))
+                    .collect(),
+                Body::Modules => crate::features::needs_by_feature()
+                    .into_iter()
+                    .filter(|(_, needs)| capabilities.offers(*needs))
+                    .map(|(id, needs)| (format!("module {id}"), needs))
+                    .collect(),
+                Body::Agents => agents_page::offered_switches(capabilities)
+                    .iter()
+                    .map(|spec| {
+                        (
+                            format!("agent switch {}", spec.name()),
+                            agents_page::switch_needs(spec),
+                        )
+                    })
+                    .collect(),
+            },
+        })
+        .collect()
+}
+
+/// One page of `outline`.
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OutlinePage {
+    pub id: &'static str,
+    pub needs: Option<toolcrab_platform::Capability>,
+    pub items: Vec<(String, Option<toolcrab_platform::Capability>)>,
+}
+
 /// The declared pages (all but Modules and Agents), in sidebar order.
 #[cfg(test)]
 pub(crate) fn declared_pages() -> Vec<PageSpec> {
@@ -162,18 +226,20 @@ pub fn settings(
     let layout = row_layout(content_width);
     let uis = cx.global::<UiRegistry>();
     let now = settings::get(cx);
+    let capabilities = toolcrab_platform::capabilities();
+    let listed = listed(uis, now, &capabilities);
     Settings::new(id.into())
         .default_selected_index(SelectIndex {
-            page_ix: page.index(uis),
+            page_ix: page.index(&listed),
             group_ix: None,
         })
-        .pages(pages(uis).into_iter().map(|which| {
+        .pages(listed.into_iter().map(|which| {
             let shown = shown.clone();
             let page = SettingsPage(which.id);
             let built: SettingPage = match which.body {
-                Body::Declared(spec) => spec.render(layout, now),
-                Body::Modules => modules_page::modules_page(t!(which.label_key), cx),
-                Body::Agents => agents_page::agents_page(t!(which.label_key), cx),
+                Body::Declared(spec) => spec.render(layout, now, &capabilities),
+                Body::Modules => modules_page::modules_page(t!(which.label_key), &capabilities, cx),
+                Body::Agents => agents_page::agents_page(t!(which.label_key), &capabilities, cx),
             };
             built
                 .icon(Icon::from(which.icon))

@@ -226,45 +226,8 @@ fn the_declared_settings_pages_keep_their_groups_rows_texts_and_controls() {
             items.push(json!({ "variant": variant, "page": page.describe(&settings) }));
         }
     }
-    if toolcrab_platform::capabilities() == toolcrab_platform::Capabilities::ALL {
-        check("ui_settings_pages.jsonl", &lines(&items));
-        return;
-    }
-    // The file holds the macOS pages; elsewhere the rows of a missing function say so.
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/snapshots/ui_settings_pages.jsonl");
-    let expected: Vec<Value> = std::fs::read_to_string(file)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .map(|mut item: Value| {
-            mark_unavailable(&mut item, toolcrab_platform::capabilities());
-            item
-        })
-        .collect();
-    assert_eq!(lines(&items), lines(&expected));
-}
-
-/// The described page `item` as it reads with `capabilities`: the capture-mode and app-rules
-/// rows of the Clipboard page say "not available" where their function is missing.
-fn mark_unavailable(item: &mut Value, capabilities: toolcrab_platform::Capabilities) {
-    let unavailable = json!({ "kind": "custom", "custom": "unavailable" });
-    let Some(groups) = item["page"]["groups"].as_array_mut() else {
-        return;
-    };
-    for row in groups
-        .iter_mut()
-        .filter_map(|group| group["rows"].as_array_mut())
-        .flatten()
-    {
-        let control = &row["control"];
-        let missing = (control["setting"] == "general.hide_from_capture"
-            && !capabilities.capture_hiding.usable())
-            || (control["custom"] == "app-rules" && !capabilities.source_app.usable());
-        if missing {
-            row["control"] = unavailable.clone();
-        }
-    }
+    // Every row as declared, with what it needs: the same file on every system.
+    check("ui_settings_pages.jsonl", &lines(&items));
 }
 
 #[test]

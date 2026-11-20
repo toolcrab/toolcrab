@@ -203,7 +203,6 @@ settings:
         label: "Les agents peuvent lire les mots de passe"
         description: "Permettre aux agents MCP de lire en entier les mots de passe probables de l’historique du presse-papiers. Une copie conservée avec « Conserver » est une entrée normale, que les agents peuvent toujours lire."
   hotkey_taken: "une autre app utilise déjà cette combinaison."
-  unavailable: "Non offert sur ce système."
   pages:
     general: "Général"
     modules: "Modules"

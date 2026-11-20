@@ -33,7 +33,7 @@ pub use audio::{
 };
 
 pub use capabilities::{
-    Capabilities, Permission, Support, Unsupported, capabilities, is_unsupported,
+    Capabilities, Capability, Permission, Support, Unsupported, capabilities, is_unsupported,
 };
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
 pub use geometry::{

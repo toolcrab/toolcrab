@@ -203,7 +203,6 @@ settings:
         label: "Gli agenti possono leggere le password"
         description: "Consenti agli agenti MCP di leggere per intero le probabili password nella cronologia appunti. Una copia conservata con “Mantieni” è una voce normale, che gli agenti possono sempre leggere."
   hotkey_taken: "un'altra app usa già questa combinazione."
-  unavailable: "Non disponibile su questo sistema."
   pages:
     general: Generali
     modules: Moduli

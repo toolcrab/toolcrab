@@ -39,6 +39,63 @@ pub struct Capabilities {
     pub overlay_windows: Support,
 }
 
+/// One field of `Capabilities` by name: what a feature, a settings page or a single option
+/// needs, so it shows exactly where this session offers it (`Capabilities::offers`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capability {
+    Tray,
+    PasteboardWatch,
+    SourceApp,
+    CaptureHiding,
+    SyntheticPaste,
+    GlobalHotkeys,
+    MediaKeys,
+    PerAppVolume,
+    ColorPick,
+    KeepAwake,
+    SystemSample,
+    Processes,
+    OverlayWindows,
+}
+
+impl Capability {
+    /// Every capability, in the order of the fields.
+    pub const ALL: [Capability; 13] = [
+        Capability::Tray,
+        Capability::PasteboardWatch,
+        Capability::SourceApp,
+        Capability::CaptureHiding,
+        Capability::SyntheticPaste,
+        Capability::GlobalHotkeys,
+        Capability::MediaKeys,
+        Capability::PerAppVolume,
+        Capability::ColorPick,
+        Capability::KeepAwake,
+        Capability::SystemSample,
+        Capability::Processes,
+        Capability::OverlayWindows,
+    ];
+
+    /// The name of its field (`capture_hiding`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Capability::Tray => "tray",
+            Capability::PasteboardWatch => "pasteboard_watch",
+            Capability::SourceApp => "source_app",
+            Capability::CaptureHiding => "capture_hiding",
+            Capability::SyntheticPaste => "synthetic_paste",
+            Capability::GlobalHotkeys => "global_hotkeys",
+            Capability::MediaKeys => "media_keys",
+            Capability::PerAppVolume => "per_app_volume",
+            Capability::ColorPick => "color_pick",
+            Capability::KeepAwake => "keep_awake",
+            Capability::SystemSample => "system_sample",
+            Capability::Processes => "processes",
+            Capability::OverlayWindows => "overlay_windows",
+        }
+    }
+}
+
 /// One capability in this session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Support {
@@ -106,6 +163,52 @@ impl Capabilities {
             processes: support,
             overlay_windows: support,
         }
+    }
+
+    /// The support of `capability`.
+    pub fn get(&self, capability: Capability) -> Support {
+        match capability {
+            Capability::Tray => self.tray,
+            Capability::PasteboardWatch => self.pasteboard_watch,
+            Capability::SourceApp => self.source_app,
+            Capability::CaptureHiding => self.capture_hiding,
+            Capability::SyntheticPaste => self.synthetic_paste,
+            Capability::GlobalHotkeys => self.global_hotkeys,
+            Capability::MediaKeys => self.media_keys,
+            Capability::PerAppVolume => self.per_app_volume,
+            Capability::ColorPick => self.color_pick,
+            Capability::KeepAwake => self.keep_awake,
+            Capability::SystemSample => self.system_sample,
+            Capability::Processes => self.processes,
+            Capability::OverlayWindows => self.overlay_windows,
+        }
+    }
+
+    /// Whether something that `needs` a capability (`None`: none) is offered: shown and
+    /// usable, though perhaps with its limit. What it is not offered is not shown at all.
+    pub fn offers(&self, needs: Option<Capability>) -> bool {
+        needs.is_none_or(|capability| self.get(capability).usable())
+    }
+
+    /// `self` with `capability` set to `support`.
+    pub fn with(mut self, capability: Capability, support: Support) -> Self {
+        let field = match capability {
+            Capability::Tray => &mut self.tray,
+            Capability::PasteboardWatch => &mut self.pasteboard_watch,
+            Capability::SourceApp => &mut self.source_app,
+            Capability::CaptureHiding => &mut self.capture_hiding,
+            Capability::SyntheticPaste => &mut self.synthetic_paste,
+            Capability::GlobalHotkeys => &mut self.global_hotkeys,
+            Capability::MediaKeys => &mut self.media_keys,
+            Capability::PerAppVolume => &mut self.per_app_volume,
+            Capability::ColorPick => &mut self.color_pick,
+            Capability::KeepAwake => &mut self.keep_awake,
+            Capability::SystemSample => &mut self.system_sample,
+            Capability::Processes => &mut self.processes,
+            Capability::OverlayWindows => &mut self.overlay_windows,
+        };
+        *field = support;
+        self
     }
 
     /// Every capability with its field name, in declaration order.
@@ -239,6 +342,41 @@ mod tests {
             entries[11],
             ("processes", Support::Limited("platform.limited.x"))
         );
+    }
+
+    #[test]
+    fn each_capability_names_its_own_field_and_reads_and_sets_only_it() {
+        let names: Vec<&str> = Capability::ALL.iter().map(|c| c.name()).collect();
+        let fields: Vec<&str> = Capabilities::NONE.entries().map(|(name, _)| name).to_vec();
+        assert_eq!(names, fields, "one variant per field, in field order");
+        for capability in Capability::ALL {
+            let alone = Capabilities::NONE.with(capability, Support::Available);
+            for (name, support) in alone.entries() {
+                let expected = if name == capability.name() {
+                    Support::Available
+                } else {
+                    Support::Absent
+                };
+                assert_eq!(support, expected, "{name} with {capability:?} set");
+            }
+            assert_eq!(alone.get(capability), Support::Available);
+            let without = Capabilities::ALL.with(capability, Support::Absent);
+            assert_eq!(without.get(capability), Support::Absent);
+            assert!(!without.offers(Some(capability)));
+            assert!(alone.offers(Some(capability)));
+        }
+    }
+
+    #[test]
+    fn needing_nothing_is_offered_everywhere_and_a_limit_still_offers() {
+        assert!(Capabilities::NONE.offers(None));
+        assert!(Capabilities::ALL.offers(None));
+        let limited = Capabilities::NONE.with(Capability::Tray, Support::Limited("platform.x"));
+        assert!(
+            limited.offers(Some(Capability::Tray)),
+            "shown with its limit"
+        );
+        assert!(!limited.offers(Some(Capability::Processes)));
     }
 
     #[test]

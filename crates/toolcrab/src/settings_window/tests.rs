@@ -9,6 +9,7 @@ use toolcrab_clipboard::service::PasswordMode;
 use toolcrab_clipboard::ui::secret_logic::password_mode_choices;
 use toolcrab_core::ThemeMode;
 use toolcrab_core::setting::{self, Place};
+use toolcrab_platform::Capabilities;
 use toolcrab_platform::os_words::MACOS;
 use toolcrab_ui::capture::CaptureMode;
 use toolcrab_ui::settings_page::{FIELD_MAX_W, STACKED_MAX_W, capped, setting_label};
@@ -150,28 +151,211 @@ fn every_feature_has_its_texts() {
 
 #[test]
 fn every_page_has_its_own_sidebar_position_in_order() {
+    let all = pages(&crate::features::uis());
     let positions = SettingsPage::all()
         .into_iter()
-        .map(|page| page.index(&crate::features::uis()))
+        .map(|page| page.index(&all))
         .collect::<Vec<_>>();
     assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(SettingsPage::GENERAL.index(&all), 0, "the first page");
+    assert_eq!(SettingsPage::MODULES.index(&all), 1);
     assert_eq!(
-        SettingsPage::GENERAL.index(&crate::features::uis()),
-        0,
-        "the first page"
-    );
-    assert_eq!(SettingsPage::MODULES.index(&crate::features::uis()), 1);
-    assert_eq!(
-        SettingsPage::AGENTS.index(&crate::features::uis()),
+        SettingsPage::AGENTS.index(&all),
         2,
         "with the app-wide pages"
     );
-    assert_eq!(SettingsPage("processes").index(&crate::features::uis()), 9);
-    assert_eq!(
-        SettingsPage("homebrew").index(&crate::features::uis()),
-        10,
-        "the last page"
+    assert_eq!(SettingsPage("processes").index(&all), 9);
+    assert_eq!(SettingsPage("homebrew").index(&all), 10, "the last page");
+    let none = listed(
+        &crate::features::uis(),
+        &Config::default(),
+        &Capabilities::NONE,
     );
+    assert_eq!(
+        SettingsPage("audio").index(&none),
+        0,
+        "a page not listed opens the first"
+    );
+    let homebrew = none.iter().position(|page| page.id == "homebrew");
+    assert_eq!(SettingsPage("homebrew").index(&none), homebrew.unwrap());
+}
+
+/// The settings the golden file describes: the defaults and every conditional row flipped.
+fn variants() -> [Config; 2] {
+    let island = toolcrab_island::IslandSettings::default();
+    let mut flipped = Config::default();
+    flipped.set_key("clipboard", "passwords", "off");
+    flipped.set_key("island", "open_on_hover", !island.open_on_hover);
+    flipped.set_key("island", "close_on_leave", !island.close_on_leave);
+    [Config::default(), flipped]
+}
+
+/// Every session to check: all absent, all available, each capability absent alone, each one
+/// available alone, and one limited.
+fn sessions() -> Vec<(String, Capabilities)> {
+    use toolcrab_platform::{Capability, Support};
+    let mut sessions = vec![
+        ("none".to_string(), Capabilities::NONE),
+        ("all".to_string(), Capabilities::ALL),
+    ];
+    for capability in Capability::ALL {
+        sessions.push((
+            format!("all but {}", capability.name()),
+            Capabilities::ALL.with(capability, Support::Absent),
+        ));
+        sessions.push((
+            format!("only {}", capability.name()),
+            Capabilities::NONE.with(capability, Support::Available),
+        ));
+    }
+    sessions.push((
+        "clipboard limited".to_string(),
+        Capabilities::NONE.with(
+            Capability::PasteboardWatch,
+            Support::Limited("platform.limited.x"),
+        ),
+    ));
+    sessions
+}
+
+#[test]
+fn no_listed_page_or_item_needs_a_capability_the_session_lacks_and_no_listed_page_is_empty() {
+    for settings in variants() {
+        for (name, capabilities) in sessions() {
+            for page in outline(&settings, &capabilities) {
+                assert!(capabilities.offers(page.needs), "{name}: page {}", page.id);
+                assert!(!page.items.is_empty(), "{name}: page {} is empty", page.id);
+                for (item, needs) in &page.items {
+                    assert!(
+                        capabilities.offers(*needs),
+                        "{name}: {} lists {item}, which needs {needs:?}",
+                        page.id
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
+    let uis = crate::features::uis();
+    for settings in variants() {
+        let all = outline(&settings, &Capabilities::ALL);
+        let ids: Vec<&str> = all.iter().map(|page| page.id).collect();
+        let every: Vec<&str> = SettingsPage::all().iter().map(|page| page.id()).collect();
+        assert_eq!(ids, every, "every page, in order");
+        for page in &all {
+            let declared: Vec<String> = match pages(&uis)
+                .into_iter()
+                .find(|which| which.id == page.id)
+                .map(|which| which.body)
+            {
+                Some(Body::Declared(spec)) => (spec.groups)(&settings)
+                    .iter()
+                    .flat_map(|group| &group.rows)
+                    .map(|row| row.describe().to_string())
+                    .collect(),
+                Some(Body::Modules) => crate::features::needs_by_feature()
+                    .iter()
+                    .map(|(id, _)| format!("module {id}"))
+                    .collect(),
+                Some(Body::Agents) => agent_switches()
+                    .iter()
+                    .map(|spec| format!("agent switch {}", spec.name()))
+                    .collect(),
+                None => unreachable!(),
+            };
+            let listed: Vec<String> = page.items.iter().map(|(item, _)| item.clone()).collect();
+            assert_eq!(listed, declared, "page {}: nothing hidden", page.id);
+        }
+    }
+    // The macOS window as it is today; a change here is a change users see.
+    let all = outline(&Config::default(), &Capabilities::ALL);
+    let counts: Vec<(&str, usize)> = all.iter().map(|page| (page.id, page.items.len())).collect();
+    assert_eq!(
+        counts,
+        [
+            ("general", 12),
+            ("modules", 10),
+            ("agents", 3),
+            ("clipboard", 9),
+            ("audio", 4),
+            ("island", 26),
+            ("color", 12),
+            ("monitor", 1),
+            ("timer", 3),
+            ("processes", 1),
+            ("homebrew", 2),
+        ]
+    );
+}
+
+#[test]
+fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_it() {
+    use toolcrab_platform::{Capability, Support};
+    let settings = Config::default();
+    let ids = |capabilities: &Capabilities| -> Vec<&'static str> {
+        outline(&settings, capabilities)
+            .iter()
+            .map(|page| page.id)
+            .collect()
+    };
+    let none = outline(&settings, &Capabilities::NONE);
+    assert_eq!(
+        none.iter().map(|page| page.id).collect::<Vec<_>>(),
+        ["general", "modules", "agents", "timer", "homebrew"],
+        "only what works without any capability"
+    );
+    let modules = &none[1].items;
+    assert_eq!(
+        modules
+            .iter()
+            .map(|(item, _)| item.as_str())
+            .collect::<Vec<_>>(),
+        ["module homebrew", "module timer"]
+    );
+    let agents = &none[2].items;
+    assert_eq!(
+        agents
+            .iter()
+            .map(|(item, _)| item.as_str())
+            .collect::<Vec<_>>(),
+        ["agent switch agents.privacy_write"],
+        "no password or process switch without their features"
+    );
+    let general = &none[0].items;
+    assert!(
+        general.iter().all(|(_, needs)| needs.is_none()),
+        "only quick items of features that need nothing: {general:?}"
+    );
+    let without = |capability| ids(&Capabilities::ALL.with(capability, Support::Absent));
+    assert!(!without(Capability::PerAppVolume).contains(&"audio"));
+    assert!(!without(Capability::OverlayWindows).contains(&"island"));
+    assert!(!without(Capability::PasteboardWatch).contains(&"clipboard"));
+    assert_eq!(
+        without(Capability::CaptureHiding).len(),
+        SettingsPage::all().len(),
+        "an option's capability hides the option, not its page"
+    );
+    let limited = Capabilities::NONE.with(
+        Capability::PerAppVolume,
+        Support::Limited("platform.limited.x"),
+    );
+    assert!(ids(&limited).contains(&"audio"), "a limit keeps the page");
+    let hotkeys = outline(
+        &settings,
+        &Capabilities::ALL.with(Capability::GlobalHotkeys, Support::Absent),
+    );
+    for page in &hotkeys {
+        assert!(
+            page.items
+                .iter()
+                .all(|(item, _)| !item.contains("\"hotkey\"")),
+            "{}: a hotkey row without hotkeys",
+            page.id
+        );
+    }
 }
 
 #[test]
