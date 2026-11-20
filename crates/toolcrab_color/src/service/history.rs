@@ -119,7 +119,7 @@ impl Store {
 mod tests {
     use super::*;
     use std::fs;
-    use toolcrab_core::testing::TempDir;
+    use toolcrab_core::testing::{TempDir, assert_mode};
 
     fn grey(level: u8) -> Rgb {
         Rgb::new(level, level, level)
@@ -215,11 +215,6 @@ mod tests {
     const FIXTURE: &str =
         "{\n  \"version\": 1,\n  \"colors\": [\n    \"#1e90ff\",\n    \"#000000\"\n  ]\n}";
 
-    fn mode(path: &std::path::Path) -> u32 {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
     #[test]
     fn the_file_is_written_byte_for_byte_as_before_and_is_the_owners_only() {
         let dir = TempDir::new("color-fixture");
@@ -227,8 +222,8 @@ mod tests {
         let colors = vec![Rgb::new(30, 144, 255), Rgb::BLACK];
         store.save(&colors).unwrap();
         assert_eq!(fs::read_to_string(store.path()).unwrap(), FIXTURE);
-        assert_eq!(mode(&store.path()), 0o600);
-        assert_eq!(mode(&dir.path().join("color")), 0o700);
+        assert_mode(&store.path(), 0o600);
+        assert_mode(&dir.path().join("color"), 0o700);
         store.save(&[]).unwrap();
         assert_eq!(
             fs::read_to_string(store.path()).unwrap(),

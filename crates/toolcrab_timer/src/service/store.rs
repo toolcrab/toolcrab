@@ -58,7 +58,7 @@ mod tests {
     use super::*;
     use crate::service::timers::tests::at;
     use std::time::Duration;
-    use toolcrab_core::testing::TempDir;
+    use toolcrab_core::testing::{TempDir, assert_mode};
 
     #[test]
     fn timers_round_trip_in_every_state() {
@@ -132,19 +132,14 @@ mod tests {
         timers
     }
 
-    fn mode(path: &std::path::Path) -> u32 {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
     #[test]
     fn the_file_is_written_byte_for_byte_as_before_and_is_the_owners_only() {
         let dir = TempDir::new("timer-fixture");
         let store = Store::new(dir.path().join("timer"));
         store.save(&fixture_timers()).unwrap();
         assert_eq!(std::fs::read_to_string(store.path()).unwrap(), FIXTURE);
-        assert_eq!(mode(&store.path()), 0o600);
-        assert_eq!(mode(&dir.path().join("timer")), 0o700);
+        assert_mode(&store.path(), 0o600);
+        assert_mode(&dir.path().join("timer"), 0o700);
         std::fs::write(store.path(), FIXTURE).unwrap();
         assert_eq!(store.load().unwrap(), fixture_timers());
     }

@@ -195,6 +195,9 @@ mod tests {
     use crate::service::history::tests::{image, text};
     use crate::test_dir;
     use std::path::Path;
+    use toolcrab_core::testing::assert_mode;
+    #[cfg(unix)]
+    use toolcrab_core::testing::{set_mode, symlink};
 
     /// A store in a fresh directory; keep the guard alive while the store is used.
     fn store(name: &str) -> (toolcrab_core::testing::TempDir, Store) {
@@ -524,19 +527,14 @@ mod tests {
         vec![pinned, image("img", "h")]
     }
 
-    fn mode(path: &Path) -> u32 {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
     #[test]
     fn the_file_is_written_byte_for_byte_as_before_and_is_the_owners_only() {
         let tmp = test_dir("store-fixture");
         let store = Store::new(tmp.join("clipboard"));
         store.save(&fixture_entries()).unwrap();
         assert_eq!(fs::read_to_string(store.history_path()).unwrap(), FIXTURE);
-        assert_eq!(mode(&store.history_path()), 0o600);
-        assert_eq!(mode(store.dir()), 0o700);
+        assert_mode(&store.history_path(), 0o600);
+        assert_mode(store.dir(), 0o700);
         store.write_image("img.png", b"png").unwrap();
         store.write_rich("a.rtf", b"rtf").unwrap();
         store.write_rich("orphan.html", b"x").unwrap();
@@ -587,6 +585,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_history_that_cannot_be_moved_aside_stays_and_says_so() {
         let (_dir, store) = store("store-fixture-stuck");
@@ -604,11 +603,6 @@ mod tests {
             "{error}"
         );
         assert!(store.has_history_file());
-    }
-
-    fn set_mode(path: &Path, mode: u32) {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 
     #[test]
@@ -701,10 +695,9 @@ mod tests {
         fn image_path_refuses_a_symlink_that_resolves_outside() {
             let (_dir, store, outside) = store_with_outside_file("store-image-path-link");
             let images = store.images_dir();
-            std::os::unix::fs::symlink(&outside, images.join("evil.png")).unwrap();
-            std::os::unix::fs::symlink(images.join("nowhere.png"), images.join("dangling.png"))
-                .unwrap();
-            std::os::unix::fs::symlink(images.join("a.png"), images.join("alias.png")).unwrap();
+            symlink(&outside, images.join("evil.png"));
+            symlink(images.join("nowhere.png"), images.join("dangling.png"));
+            symlink(images.join("a.png"), images.join("alias.png"));
             assert_eq!(store.image_path("evil.png"), None);
             assert_eq!(store.image_path("dangling.png"), None);
             assert_eq!(
@@ -748,8 +741,8 @@ mod tests {
         fn stored_image_refuses_a_symlink_that_resolves_outside() {
             let (_dir, store, outside) = store_with_outside_file("store-is-stored-image-link");
             let images = store.images_dir();
-            std::os::unix::fs::symlink(&outside, images.join("evil.png")).unwrap();
-            std::os::unix::fs::symlink(images.join("a.png"), images.join("alias.png")).unwrap();
+            symlink(&outside, images.join("evil.png"));
+            symlink(images.join("a.png"), images.join("alias.png"));
             assert!(!is_stored_image(&images, &images.join("evil.png")));
             assert!(is_stored_image(&images, &images.join("alias.png")));
         }

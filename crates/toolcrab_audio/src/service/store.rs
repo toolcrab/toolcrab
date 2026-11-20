@@ -108,6 +108,9 @@ mod tests {
     use super::*;
     use crate::tests::TempDir;
     use std::fs;
+    use toolcrab_core::testing::assert_mode;
+    #[cfg(unix)]
+    use toolcrab_core::testing::set_mode;
 
     fn settings(pairs: &[(&str, u16, bool)]) -> BTreeMap<String, Setting> {
         pairs
@@ -351,11 +354,6 @@ mod tests {
         (apps, outputs)
     }
 
-    fn mode(path: &std::path::Path) -> u32 {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
     #[test]
     fn the_file_is_written_byte_for_byte_as_before_and_is_the_owners_only() {
         let dir = TempDir::new("vol-fixture");
@@ -363,8 +361,8 @@ mod tests {
         let (apps, outputs) = fixture();
         store.save_all(&apps, &outputs).unwrap();
         assert_eq!(fs::read_to_string(store.path()).unwrap(), FIXTURE);
-        assert_eq!(mode(&store.path()), 0o600);
-        assert_eq!(mode(&dir.path().join("audio")), 0o700);
+        assert_mode(&store.path(), 0o600);
+        assert_mode(&dir.path().join("audio"), 0o700);
         store.save(&BTreeMap::new()).unwrap();
         assert_eq!(
             fs::read_to_string(store.path()).unwrap(),
@@ -412,6 +410,7 @@ mod tests {
         assert_eq!(store.load_all().unwrap(), Saved::default());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_file_that_cannot_be_moved_aside_says_so_and_stays() {
         let dir = TempDir::new("vol-fixture-stuck");
@@ -431,11 +430,11 @@ mod tests {
     }
 
     /// Runs `body` with `dir` read-only, so nothing in it can be renamed.
+    #[cfg(unix)]
     fn with_read_only<T>(dir: &std::path::Path, body: impl FnOnce() -> T) -> T {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+        set_mode(dir, 0o500);
         let result = body();
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        set_mode(dir, 0o700);
         result
     }
 

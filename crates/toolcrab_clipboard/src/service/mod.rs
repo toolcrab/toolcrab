@@ -15,8 +15,6 @@ pub use history::{
 pub use search::{matches, matches_shown};
 pub use store::{images_dir, is_stored_image};
 
-use std::fs::DirBuilder;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -903,10 +901,7 @@ fn keep_out_of_backups(
     dir: &Path,
     exclude: impl FnOnce(&Path) -> Result<(), BackupExclusionError>,
 ) {
-    let result = DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    let result = toolcrab_platform::owner_only::create_dirs(dir)
         .map_err(|error| {
             BackupExclusionError::Failed(format!("cannot create {}: {error}", dir.display()))
         })

@@ -1277,7 +1277,7 @@ mod tests {
         std::fs::create_dir(dir.join("sub")).unwrap();
         std::fs::write(dir.join("sub").join("b.png"), b"png").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&images.outside, dir.join("evil.png")).unwrap();
+        toolcrab_core::testing::symlink(&images.outside, dir.join("evil.png"));
         for path in [
             dir.join("..").join("..").join("secret.png"),
             images.outside.clone(),

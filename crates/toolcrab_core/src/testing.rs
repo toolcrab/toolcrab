@@ -77,6 +77,57 @@ pub fn field_names<T: serde::de::DeserializeOwned>() -> &'static [&'static str] 
     fields.expect("a struct with named fields")
 }
 
+/// Asserts that `path` (its target, when it is a link) has the permission bits `mode`, such as
+/// `0o600`. Unix only: elsewhere a no-op, so the rest of a test still runs.
+#[track_caller]
+pub fn assert_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    check_mode(path, std::fs::metadata(path), mode);
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
+/// Like [`assert_mode`], but of `path` itself when it is a link.
+#[track_caller]
+pub fn assert_mode_no_follow(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    check_mode(path, std::fs::symlink_metadata(path), mode);
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
+#[cfg(unix)]
+#[track_caller]
+fn check_mode(path: &Path, meta: std::io::Result<std::fs::Metadata>, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = meta.unwrap_or_else(|error| panic!("cannot stat {}: {error}", path.display()));
+    let actual = meta.permissions().mode() & 0o777;
+    assert!(
+        actual == mode,
+        "{} has mode {actual:o}, not {mode:o}",
+        path.display()
+    );
+}
+
+/// Sets the permission bits of `path` to `mode`. Unix only: elsewhere a no-op.
+#[track_caller]
+pub fn set_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
+/// Creates the symbolic link `link` pointing at `target`.
+#[cfg(unix)]
+#[track_caller]
+pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

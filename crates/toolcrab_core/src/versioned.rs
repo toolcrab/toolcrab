@@ -74,8 +74,8 @@ impl VersionedFile {
 mod tests {
     use super::*;
     use crate::test_dir;
+    use crate::testing::assert_mode;
     use serde::Deserialize;
-    use std::os::unix::fs::PermissionsExt;
 
     const NOTES: VersionedFile = VersionedFile {
         version: 3,
@@ -94,10 +94,6 @@ mod tests {
         NOTES.load(&dir.join("notes.json"), |file: NotesFile| Ok(file.notes))
     }
 
-    fn mode(path: &Path) -> u32 {
-        fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
     #[test]
     fn a_saved_file_is_pretty_json_for_the_owner_only_and_loads_back() {
         let tmp = test_dir("versioned-round-trip");
@@ -111,8 +107,8 @@ mod tests {
             fs::read_to_string(dir.join("notes.json")).unwrap(),
             "{\n  \"version\": 3,\n  \"notes\": [\n    \"a ✓\"\n  ]\n}"
         );
-        assert_eq!(mode(&dir.join("notes.json")), 0o600);
-        assert_eq!(mode(&dir), 0o700);
+        assert_mode(&dir.join("notes.json"), 0o600);
+        assert_mode(&dir, 0o700);
         assert_eq!(notes(&dir).unwrap(), Some(vec!["a ✓".to_string()]));
     }
 
@@ -222,14 +218,15 @@ mod tests {
         assert!(tmp.join("notes.json.broken").is_dir());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_file_that_cannot_be_moved_stays_and_the_error_says_why() {
         let tmp = test_dir("versioned-stuck");
         let path = tmp.join("notes.json");
         fs::write(&path, b"x").unwrap();
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o500)).unwrap();
+        crate::testing::set_mode(&tmp, 0o500);
         let loaded = notes(&tmp).map_err(|error| format!("{error:#}"));
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::testing::set_mode(&tmp, 0o700);
         let start = format!(
             "cannot move it aside: Permission denied (os error 13): broken {}: not a notes file: ",
             path.display()

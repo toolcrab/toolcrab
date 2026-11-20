@@ -106,6 +106,7 @@ pub fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
     use crate::test_dir;
+    use crate::testing::{assert_mode_no_follow as assert_mode, set_mode};
 
     #[test]
     fn creates_missing_parent_directories() {
@@ -309,12 +310,13 @@ mod tests {
         assert_eq!(fs::read(dir.join("data.json.broken.2")).unwrap(), b"two");
     }
 
+    #[cfg(unix)]
     #[test]
     fn move_aside_fills_a_gap_and_counts_folders_and_dangling_links_as_taken() {
         let dir = test_dir("aside-gap");
         let path = dir.join("data.json");
         fs::create_dir(dir.join("data.json.broken")).unwrap();
-        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("data.json.broken.1")).unwrap();
+        crate::testing::symlink(dir.join("nowhere"), dir.join("data.json.broken.1"));
         fs::write(dir.join("data.json.broken.3"), "older").unwrap();
         fs::write(&path, "new").unwrap();
         assert_eq!(move_aside(&path).unwrap(), dir.join("data.json.broken.2"));
@@ -334,26 +336,17 @@ mod tests {
         assert_eq!(names(&dir), ["data.json.broken"]);
     }
 
-    use std::os::unix::fs::{PermissionsExt, symlink};
-
-    fn mode(path: &Path) -> u32 {
-        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
-    fn set_mode(path: &Path, mode: u32) {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    }
-
     #[test]
     fn a_written_file_is_the_owners_only_and_so_are_the_folders_it_creates() {
         let dir = test_dir("private-write");
         set_mode(&dir, 0o755);
         let path = dir.join("a").join("b").join("history.json");
         write_atomically(&path, b"secret").unwrap();
-        assert_eq!(mode(&path), 0o600);
-        assert_eq!(mode(&dir.join("a")), 0o700);
-        assert_eq!(mode(&dir.join("a").join("b")), 0o700);
-        assert_eq!(mode(&dir), 0o755, "a folder that was there is left alone");
+        assert_mode(&path, 0o600);
+        assert_mode(&dir.join("a"), 0o700);
+        assert_mode(&dir.join("a").join("b"), 0o700);
+        // A folder that was there is left alone.
+        assert_mode(&dir, 0o755);
     }
 
     #[test]
@@ -363,24 +356,23 @@ mod tests {
         fs::write(&path, b"old").unwrap();
         set_mode(&path, 0o644);
         write_atomically(&path, b"new").unwrap();
-        assert_eq!(mode(&path), 0o600);
+        assert_mode(&path, 0o600);
         let temp = dir.join("history.json.tmp");
         fs::write(&temp, b"left by a crash").unwrap();
         set_mode(&temp, 0o666);
         write_atomically(&path, b"newer").unwrap();
-        assert_eq!(
-            (fs::read(&path).unwrap(), mode(&path)),
-            (b"newer".to_vec(), 0o600)
-        );
+        assert_eq!(fs::read(&path).unwrap(), b"newer");
+        assert_mode(&path, 0o600);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_stale_temp_that_is_a_link_is_replaced_and_its_target_is_not_written() {
         let dir = test_dir("private-temp-link");
         let elsewhere = test_dir("private-temp-link-outside");
         let outside = elsewhere.join("target");
         fs::write(&outside, b"untouched").unwrap();
-        symlink(&outside, dir.join("history.json.tmp")).unwrap();
+        crate::testing::symlink(&outside, dir.join("history.json.tmp"));
         write_atomically(&dir.join("history.json"), b"new").unwrap();
         assert_eq!(fs::read(&outside).unwrap(), b"untouched");
         assert_eq!(fs::read(dir.join("history.json")).unwrap(), b"new");
@@ -393,6 +385,6 @@ mod tests {
         fs::write(&path, b"theme = 1").unwrap();
         set_mode(&path, 0o644);
         let copy = keep_copy(&path).unwrap();
-        assert_eq!(mode(&copy), 0o600);
+        assert_mode(&copy, 0o600);
     }
 }

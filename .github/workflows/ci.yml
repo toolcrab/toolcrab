@@ -1,5 +1,5 @@
-# Linux only, on purpose: macOS minutes on a private repo cost ten times as much, and macOS is
-# checked locally before each push.
+# No macOS job, on purpose: macOS minutes on a private repo cost ten times as much, and macOS is
+# checked locally before each push. Windows is only compiled, not tested.
 name: CI
 
 on:
@@ -14,7 +14,7 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install the system libraries GPUI links against
         run: |
@@ -43,3 +43,16 @@ jobs:
       - run: cargo test --workspace
         env:
           TOOLCRAB_OS_WORDS: macos
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo check --workspace --all-targets
