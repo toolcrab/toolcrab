@@ -72,13 +72,30 @@ pub(super) fn origin(anchor: ScreenRect, screen_left: f32, screen_width: f32) ->
     (x, y)
 }
 
-/// The popover's top-left corner, in global coordinates, for an icon at `anchor`: placed in
-/// the coordinates of `display` (the one under the icon) and handed back to the backend's.
-/// Without a display: only kept right of 0.
-pub(super) fn place(anchor: ScreenRect, display: Option<&Display>) -> (f32, f32) {
-    let Some(display) = display else {
-        return origin(anchor, 0.0, f32::MAX);
+/// The popover's top-left corner, in global coordinates. Under the tray icon's frame `anchor`:
+/// placed in the coordinates of `display` (the one under the icon) and handed back to the
+/// backend's. Without an anchor (the system gives no frame): at the top-right corner of the
+/// visible area of `display`, right under its menu bar or top panel, pinned to the area's left
+/// edge where it is narrower than the popover. Without a display: an anchor is only kept right
+/// of 0, and no anchor goes to the global origin.
+pub(super) fn place(anchor: Option<ScreenRect>, display: Option<&Display>) -> (f32, f32) {
+    let (local, display) = match (anchor, display) {
+        (Some(anchor), Some(display)) => (under(anchor, display), display),
+        (None, Some(display)) => (corner(display), display),
+        (Some(anchor), None) => return origin(anchor, 0.0, f32::MAX),
+        (None, None) => return (0.0, 0.0),
     };
+    let global = display.to_global(LocalRect {
+        x: f64::from(local.0),
+        y: f64::from(local.1),
+        width: 0.0,
+        height: 0.0,
+    });
+    (global.x as f32, global.y as f32)
+}
+
+/// `place` under `anchor`, in the coordinates of `display`.
+fn under(anchor: ScreenRect, display: &Display) -> (f32, f32) {
     let local = display.to_local(anchor);
     let local_anchor = ScreenRect {
         x: local.x,
@@ -86,14 +103,41 @@ pub(super) fn place(anchor: ScreenRect, display: Option<&Display>) -> (f32, f32)
         width: local.width,
         height: local.height,
     };
-    let (x, y) = origin(local_anchor, 0.0, display.frame.width as f32);
-    let global = display.to_global(LocalRect {
-        x: f64::from(x),
-        y: f64::from(y),
-        width: 0.0,
-        height: 0.0,
-    });
-    (global.x as f32, global.y as f32)
+    origin(local_anchor, 0.0, display.frame.width as f32)
+}
+
+/// `place` without an anchor, in the coordinates of `display`.
+fn corner(display: &Display) -> (f32, f32) {
+    let visible = display.visible_local();
+    let x = (visible.x + visible.width - f64::from(WIDTH)).max(visible.x);
+    (x as f32, visible.y as f32)
+}
+
+/// The popover's focus losses, so a close delayed by the focus-loss grace acts only if focus
+/// stayed away since the loss that started it.
+#[derive(Debug, Default)]
+pub(super) struct FocusLoss {
+    /// Counts losses; a token is the count when its loss began.
+    losses: u64,
+    lost: bool,
+}
+
+impl FocusLoss {
+    /// Focus went away: the token for this loss.
+    pub(super) fn lost(&mut self) -> u64 {
+        self.losses += 1;
+        self.lost = true;
+        self.losses
+    }
+
+    pub(super) fn regained(&mut self) {
+        self.lost = false;
+    }
+
+    /// Whether focus has been away without a break since the loss `token` came from.
+    pub(super) fn still_lost(&self, token: u64) -> bool {
+        self.lost && self.losses == token
+    }
 }
 
 /// Whether a mouse press at `(x, y)` (top-left screen points) closes the popover: anywhere off

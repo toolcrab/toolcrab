@@ -36,9 +36,7 @@ pub use capabilities::{
     Capabilities, Capability, Permission, Support, Unsupported, capabilities, is_unsupported,
 };
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
-pub use geometry::{
-    Display, DisplayId, FALLBACK_ANCHOR_HEIGHT, LocalRect, display_under, fallback_anchor,
-};
+pub use geometry::{Display, DisplayId, LocalRect, display_under};
 pub use hotkey::{Hotkey, HotkeyTaken, Key, ModifierKey, Modifiers, pick_key_code};
 pub use launch::{ChildGuard, RevealTarget, reveal_target, spawn_and_reap};
 pub use os_words::{OsWords, os_words};
@@ -107,7 +105,7 @@ pub fn same_menu_layout(old: &[TrayMenuItem], new: &[TrayMenuItem]) -> bool {
 pub struct TrayClick {
     pub button: TrayButton,
     /// Frame of the tray icon, for placing a popover under it; `None` where the system gives
-    /// no position for the click (`fallback_anchor`).
+    /// no position for the click.
     pub anchor: Option<ScreenRect>,
 }
 
@@ -497,13 +495,62 @@ pub struct TopOfScreen {
     pub notch: Option<NotchSize>,
 }
 
-/// Every display, the primary one (with the menu bar) first. Main thread only; empty off macOS.
+/// Every display, the primary one (with the menu bar) first, in the logical points GPUI places
+/// windows in. Main thread only; empty where the backend cannot tell (Wayland, Windows).
 pub fn displays() -> Vec<Display> {
     #[cfg(target_os = "macos")]
     return macos::displays();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::displays();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Vec::new()
+}
+
+/// How the window of a panel opened from the tray (the popover) is created on this backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelWindow {
+    /// A pop-up window, which the system keeps above others and focuses as it is created.
+    PopUp,
+    /// An ordinary managed window, which `finish_panel` makes a panel.
+    Managed,
+}
+
+/// The kind of window a panel is created as here (`PanelWindow`).
+pub fn panel_window() -> PanelWindow {
+    #[cfg(target_os = "linux")]
+    return linux::panel_window();
+
+    #[cfg(not(target_os = "linux"))]
+    PanelWindow::PopUp
+}
+
+/// How long a panel may be without keyboard focus before it counts as lost: X11 reports a
+/// focus-out for a passing keyboard grab, and focus comes back right after. Zero: at once.
+pub fn focus_loss_grace() -> std::time::Duration {
+    #[cfg(target_os = "linux")]
+    return linux::focus_loss_grace_for(linux::panel_window());
+
+    #[cfg(not(target_os = "linux"))]
+    std::time::Duration::ZERO
+}
+
+/// Finishes a panel window just created as `panel_window()` says: at `frame` (global points),
+/// without decorations, above other windows, out of the taskbar, with keyboard focus. Does
+/// nothing where the pop-up window is all that is needed. Main thread only.
+pub fn finish_panel(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    frame: ScreenRect,
+) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::finish_panel(window, frame);
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (window, frame);
+        Ok(())
+    }
 }
 
 /// The primary screen's top: frame, menu bar height and notch. Main thread only.

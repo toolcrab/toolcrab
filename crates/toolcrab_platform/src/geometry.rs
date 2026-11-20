@@ -76,22 +76,6 @@ pub fn display_under(rect: ScreenRect, displays: &[Display]) -> Option<&Display>
         .or(displays.first())
 }
 
-/// The height of the strip at the top of a display that an anchor of unknown size covers
-/// (a menu bar's usual height).
-pub const FALLBACK_ANCHOR_HEIGHT: f64 = 24.0;
-
-/// Where a panel opened from the tray goes when the system gives no position for the click
-/// (the tray icon is hidden, or the desktop delivers none): a zero-wide anchor at the top-right
-/// corner of `display` (the one under the pointer, else the primary one).
-pub fn fallback_anchor(display: &Display) -> ScreenRect {
-    display.to_global(LocalRect {
-        x: display.frame.width - 1.0,
-        y: 0.0,
-        width: 0.0,
-        height: FALLBACK_ANCHOR_HEIGHT,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,27 +149,5 @@ mod tests {
             "off every display: the primary"
         );
         assert_eq!(display_under(desk[0].frame, &[]), None);
-    }
-
-    #[test]
-    fn the_fallback_anchor_sits_at_the_top_right_of_its_display() {
-        let primary = display(1, 0.0, 0.0, 1512.0, 982.0, 2.0);
-        assert_eq!(
-            fallback_anchor(&primary),
-            ScreenRect {
-                x: 1511.0,
-                y: 0.0,
-                width: 0.0,
-                height: FALLBACK_ANCHOR_HEIGHT,
-            }
-        );
-        let left = display(2, -1920.0, -200.0, 1920.0, 1080.0, 1.0);
-        let anchor = fallback_anchor(&left);
-        assert_eq!((anchor.x, anchor.y), (-1.0, -200.0));
-        assert_eq!(
-            display_under(anchor, &[primary, left]).map(|display| display.id),
-            Some(DisplayId(2)),
-            "the anchor stays on its own display"
-        );
     }
 }

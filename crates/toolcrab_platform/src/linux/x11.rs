@@ -1,2 +1,284 @@
-//! X11 backend, also used under XWayland: clipboard watching through XFixes selection events,
-//! override-redirect overlay windows, and global hotkeys through XGrabKey.
+//! X11 backend, also used under XWayland: the displays (RandR monitors, `_NET_WORKAREA`) and
+//! the popover's window made a panel, each through its own short x11rb connection.
+
+use anyhow::{Context, Result, bail};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use x11rb::connection::Connection;
+use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
+use x11rb::protocol::Event;
+use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::xproto::{
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
+    ConnectionExt as _, EventMask, PropMode, Window,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+use super::screens::{self, Monitor, PixelRect};
+use crate::{Display, ScreenRect};
+
+x11rb::atom_manager! {
+    Atoms: AtomsCookie {
+        _NET_WORKAREA,
+        _NET_WM_STATE,
+        _NET_WM_STATE_ABOVE,
+        _NET_WM_STATE_SKIP_TASKBAR,
+        _NET_WM_STATE_SKIP_PAGER,
+        _NET_ACTIVE_WINDOW,
+        _MOTIF_WM_HINTS,
+        WM_STATE,
+        _NET_WM_USER_TIME,
+        _TOOLCRAB_TIME,
+    }
+}
+
+/// How long `finish_panel` waits for the server's time and for the window manager to take the
+/// new window on, each.
+const MANAGE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// `_NET_WM_STATE` client message action.
+const STATE_ADD: u32 = 1;
+/// `_NET_ACTIVE_WINDOW` source: a pager, which window managers obey without focus-stealing checks.
+const SOURCE_PAGER: u32 = 2;
+/// `_MOTIF_WM_HINTS`: the decorations field is set, and it asks for none.
+const NO_DECORATIONS: [u32; 5] = [1 << 1, 0, 0, 0, 0];
+
+struct Screen {
+    conn: RustConnection,
+    root: Window,
+    atoms: Atoms,
+    monitors: Vec<Monitor>,
+    scale: f64,
+}
+
+fn connect() -> Result<Screen> {
+    let (conn, number) = x11rb::connect(None).context("no X11 display")?;
+    let setup_screen = &conn.setup().roots[number];
+    let root = setup_screen.root;
+    let whole = screens::root_monitor(
+        setup_screen.width_in_pixels,
+        setup_screen.height_in_pixels,
+        setup_screen.width_in_millimeters,
+        setup_screen.height_in_millimeters,
+    );
+    let atoms = Atoms::new(&conn)?.reply()?;
+    let mut monitors = randr_monitors(&conn, root).unwrap_or_else(|error| {
+        eprintln!("toolcrab: no RandR monitors, using the whole screen: {error:#}");
+        Vec::new()
+    });
+    if monitors.is_empty() {
+        monitors.push(whole);
+    }
+    let xft_dpi = x11rb::resource_manager::new_from_default(&conn)
+        .ok()
+        .and_then(|database| {
+            database
+                .get_value::<f32>("Xft.dpi", "Xft.dpi")
+                .ok()
+                .flatten()
+        });
+    let env = std::env::var("GPUI_X11_SCALE_FACTOR").ok();
+    let scale = screens::gpui_scale(env.as_deref(), xft_dpi, &monitors);
+    Ok(Screen {
+        conn,
+        root,
+        atoms,
+        monitors,
+        scale,
+    })
+}
+
+/// The active RandR 1.5 monitors; an error where the server lacks `GetMonitors`.
+fn randr_monitors(conn: &RustConnection, root: Window) -> Result<Vec<Monitor>> {
+    let reply = conn
+        .randr_get_monitors(root, true)?
+        .reply()
+        .context("RandR monitors")?;
+    Ok(reply
+        .monitors
+        .into_iter()
+        .map(|monitor| Monitor {
+            id: monitor.name,
+            rect: PixelRect {
+                x: i32::from(monitor.x),
+                y: i32::from(monitor.y),
+                width: u32::from(monitor.width),
+                height: u32::from(monitor.height),
+            },
+            width_mm: monitor.width_in_millimeters,
+            height_mm: monitor.height_in_millimeters,
+            primary: monitor.primary,
+        })
+        .collect())
+}
+
+/// Every monitor as a display, the primary one first; empty when the X server cannot be asked.
+pub(crate) fn displays() -> Vec<Display> {
+    match connect().and_then(|screen| {
+        let workarea = workarea(&screen)?;
+        Ok(screens::displays_from(
+            &screen.monitors,
+            workarea,
+            screen.scale,
+        ))
+    }) {
+        Ok(displays) => displays,
+        Err(error) => {
+            eprintln!("toolcrab: cannot read the displays: {error:#}");
+            Vec::new()
+        }
+    }
+}
+
+/// The first desktop's work area (`_NET_WORKAREA`), if the window manager sets one.
+fn workarea(screen: &Screen) -> Result<Option<PixelRect>> {
+    let reply = screen
+        .conn
+        .get_property(
+            false,
+            screen.root,
+            screen.atoms._NET_WORKAREA,
+            AtomEnum::CARDINAL,
+            0,
+            4,
+        )?
+        .reply()?;
+    let values: Vec<u32> = reply.value32().map(Iterator::collect).unwrap_or_default();
+    Ok(match values[..] {
+        [x, y, width, height] => Some(PixelRect {
+            x: x as i32,
+            y: y as i32,
+            width,
+            height,
+        }),
+        _ => None,
+    })
+}
+
+/// Makes the managed `window` a panel at `frame` (global points): no decorations, its place
+/// asked for by the user (so the window manager keeps it), above other windows, out of the
+/// taskbar and the pager, and active.
+pub(crate) fn finish_panel(window: &dyn HasWindowHandle, frame: ScreenRect) -> Result<()> {
+    let id = x_window(window)?;
+    let screen = connect()?;
+    let conn = &screen.conn;
+    let atoms = &screen.atoms;
+    let place = screens::pixels(frame, screen.scale);
+    let (width, height) = (place.width as i32, place.height as i32);
+
+    conn.change_property32(
+        PropMode::REPLACE,
+        id,
+        atoms._MOTIF_WM_HINTS,
+        atoms._MOTIF_WM_HINTS,
+        &NO_DECORATIONS,
+    )?;
+    let mut hints = WmSizeHints::get_normal_hints(conn, id)?
+        .reply()
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    hints.position = Some((WmSizeHintsSpecification::UserSpecified, place.x, place.y));
+    hints.size = Some((WmSizeHintsSpecification::UserSpecified, width, height));
+    hints.set_normal_hints(conn, id)?;
+    let states = [
+        atoms._NET_WM_STATE_ABOVE,
+        atoms._NET_WM_STATE_SKIP_TASKBAR,
+        atoms._NET_WM_STATE_SKIP_PAGER,
+    ];
+    // Read by the window manager if it has not managed the window yet; the messages below
+    // change it if it has.
+    conn.change_property32(
+        PropMode::REPLACE,
+        id,
+        atoms._NET_WM_STATE,
+        AtomEnum::ATOM,
+        &states,
+    )?;
+    // The size too: a window that loses its title bar after mapping keeps its outer size.
+    let place_and_size = ConfigureWindowAux::new()
+        .x(place.x)
+        .y(place.y)
+        .width(place.width)
+        .height(place.height);
+    conn.configure_window(id, &place_and_size)?;
+    // A user time newer than the focused window's lets the window manager focus this one
+    // when it shows it (after its first frame), instead of giving focus back.
+    let now = server_time(conn, id, atoms._TOOLCRAB_TIME).unwrap_or_else(|error| {
+        eprintln!("toolcrab: no X server time, using CurrentTime: {error:#}");
+        x11rb::CURRENT_TIME
+    });
+    conn.change_property32(
+        PropMode::REPLACE,
+        id,
+        atoms._NET_WM_USER_TIME,
+        AtomEnum::CARDINAL,
+        &[now],
+    )?;
+    // A window manager ignores messages about a window it has not taken on yet.
+    wait_until_managed(conn, id, atoms.WM_STATE)?;
+    let to_root = |kind, data: [u32; 5]| {
+        let message = ClientMessageEvent::new(32, id, kind, data);
+        conn.send_event(
+            false,
+            screen.root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            message,
+        )
+    };
+    to_root(
+        atoms._NET_WM_STATE,
+        [STATE_ADD, states[0], states[1], SOURCE_PAGER, 0],
+    )?;
+    to_root(
+        atoms._NET_WM_STATE,
+        [STATE_ADD, states[2], 0, SOURCE_PAGER, 0],
+    )?;
+    to_root(atoms._NET_ACTIVE_WINDOW, [SOURCE_PAGER, now, 0, 0, 0])?;
+    conn.sync().context("X11 panel requests")?;
+    Ok(())
+}
+
+/// The X server's time now, read from the property change it reports for `atom` on `id`; an
+/// error on an X error or when no report comes within `MANAGE_WAIT`.
+fn server_time(conn: &RustConnection, id: Window, atom: u32) -> Result<u32> {
+    let watch = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+    conn.change_window_attributes(id, &watch)?;
+    conn.change_property8(PropMode::APPEND, id, atom, AtomEnum::STRING, &[])?;
+    conn.flush()?;
+    let start = std::time::Instant::now();
+    while start.elapsed() < MANAGE_WAIT {
+        match conn.poll_for_event()? {
+            Some(Event::PropertyNotify(event)) if event.window == id && event.atom == atom => {
+                return Ok(event.time);
+            }
+            Some(Event::Error(error)) => bail!("X11 error: {error:?}"),
+            Some(_) => {}
+            None => std::thread::sleep(std::time::Duration::from_millis(5)),
+        }
+    }
+    bail!("no property change within {MANAGE_WAIT:?}")
+}
+
+/// Waits up to `MANAGE_WAIT` until the window manager has set `WM_STATE` on `id`.
+fn wait_until_managed(conn: &RustConnection, id: Window, wm_state: u32) -> Result<()> {
+    let start = std::time::Instant::now();
+    while start.elapsed() < MANAGE_WAIT {
+        let reply = conn
+            .get_property(false, id, wm_state, AtomEnum::ANY, 0, 1)?
+            .reply()?;
+        if reply.type_ != u32::from(AtomEnum::NONE) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+fn x_window(window: &dyn HasWindowHandle) -> Result<Window> {
+    match window.window_handle()?.as_raw() {
+        RawWindowHandle::Xcb(handle) => Ok(handle.window.get()),
+        RawWindowHandle::Xlib(handle) => Ok(handle.window as Window),
+        other => bail!("not an X11 window: {other:?}"),
+    }
+}

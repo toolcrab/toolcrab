@@ -6795,6 +6795,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sys-locale",
+ "x11rb",
  "zbus 5.19.0",
 ]
 

@@ -27,8 +27,8 @@ const MENU_OPEN: &str = "open";
 const MENU_SETTINGS: &str = "settings";
 const MENU_QUIT: &str = "quit";
 
-/// The tray icon's menu. `with_open` adds an entry that opens the app, for a tray whose clicks
-/// do not reach the app (`toolcrab_platform::tray_reports_clicks`).
+/// The tray icon's menu. `with_open` adds an entry that toggles the popover as a click does, for
+/// a tray whose clicks do not reach the app (`toolcrab_platform::tray_reports_clicks`).
 fn tray_menu(with_open: bool) -> Vec<TrayMenuItem> {
     let open = with_open.then(|| TrayMenuItem::Action {
         id: MENU_OPEN.into(),
@@ -123,7 +123,7 @@ pub fn start(cx: &mut App) {
                 }
                 AppEvent::Tray(TrayEvent::Menu(id)) => {
                     cx.update(|cx| match id.as_str() {
-                        MENU_OPEN => main_window::raise_or_open(cx),
+                        MENU_OPEN => popover::toggle_app(None, None, cx),
                         MENU_SETTINGS => main_window::show_settings(SettingsPage::GENERAL, cx),
                         MENU_QUIT => cx.quit(),
                         _ => {}
@@ -148,25 +148,6 @@ impl Global for TrayIcon {}
 pub fn tray_anchor(cx: &App) -> Option<ScreenRect> {
     cx.try_global::<TrayIcon>().and_then(|tray| tray.0.anchor())
 }
-
-/// Where the popover goes: under `anchor`, else at the top-right corner of the primary display
-/// under its menu bar (`toolcrab_platform::fallback_anchor`); without any display, at a
-/// far-right anchor, which no screen shows.
-pub fn anchor_or_fallback(anchor: Option<ScreenRect>) -> ScreenRect {
-    anchor.unwrap_or_else(|| {
-        toolcrab_platform::displays()
-            .first()
-            .map_or(FAR_RIGHT, toolcrab_platform::fallback_anchor)
-    })
-}
-
-/// An anchor right of every display, at the top.
-const FAR_RIGHT: ScreenRect = ScreenRect {
-    x: u32::MAX as f64,
-    y: 0.0,
-    width: 0.0,
-    height: toolcrab_platform::FALLBACK_ANCHOR_HEIGHT,
-};
 
 /// Registers hotkey `text` of `what` (the island or a feature id) to send what `event` makes.
 /// An empty text, or a session without `global_hotkeys`, means no hotkey (and no report); a

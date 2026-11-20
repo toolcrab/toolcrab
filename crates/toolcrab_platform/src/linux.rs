@@ -1,10 +1,15 @@
-//! Linux backend. Session detection and the os-release reader are plain Rust, so they build and
-//! are tested on every OS. The tray is a StatusNotifierItem; the X11, Wayland and portal modules
-//! are placeholders.
+//! Linux backend. Session detection, the os-release reader and the X11 screen arithmetic are
+//! plain Rust, so they build and are tested on every OS. The tray is a StatusNotifierItem; X11
+//! gives the displays and the popover's panel window; the Wayland and portal modules are
+//! placeholders.
+
+use crate::PanelWindow;
+use session::Protocol;
 
 pub mod os_release;
 #[cfg(target_os = "linux")]
 mod portal;
+pub mod screens;
 pub mod session;
 #[cfg(target_os = "linux")]
 pub(crate) mod tray;
@@ -25,5 +30,95 @@ pub(crate) fn choose_display_backend() {
     {
         // SAFETY: `main` calls this before GPUI or any other thread starts.
         unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
+    }
+}
+
+/// How the popover's window is made where the app's windows use `backend`: X11 window managers
+/// give an override-redirect pop-up no keyboard focus, so there it is a managed window that
+/// `finish_panel` makes a panel.
+pub fn panel_window_for(backend: Protocol) -> PanelWindow {
+    match backend {
+        Protocol::X11 => PanelWindow::Managed,
+        Protocol::Wayland | Protocol::Unknown => PanelWindow::PopUp,
+    }
+}
+
+/// How long a `panel` window may be without keyboard focus before it counts as lost: a managed
+/// X11 window gets a focus-out for a passing grab of the window manager, which GPUI does not
+/// tell from a real one.
+pub fn focus_loss_grace_for(panel: PanelWindow) -> std::time::Duration {
+    match panel {
+        PanelWindow::Managed => std::time::Duration::from_millis(150),
+        PanelWindow::PopUp => std::time::Duration::ZERO,
+    }
+}
+
+/// The protocol GPUI's windows use in this process.
+#[cfg(target_os = "linux")]
+fn window_protocol() -> Protocol {
+    session::current().map_or(Protocol::Unknown, |session| session::backend(&session))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn panel_window() -> PanelWindow {
+    panel_window_for(window_protocol())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn finish_panel(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    frame: crate::ScreenRect,
+) -> anyhow::Result<()> {
+    match panel_window() {
+        PanelWindow::Managed => x11::finish_panel(window, frame),
+        PanelWindow::PopUp => Ok(()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn displays() -> Vec<crate::Display> {
+    match window_protocol() {
+        Protocol::X11 => x11::displays(),
+        Protocol::Wayland | Protocol::Unknown => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_x11_windows_are_made_panels_after_creation() {
+        assert_eq!(panel_window_for(Protocol::X11), PanelWindow::Managed);
+        assert_eq!(panel_window_for(Protocol::Wayland), PanelWindow::PopUp);
+        assert_eq!(panel_window_for(Protocol::Unknown), PanelWindow::PopUp);
+    }
+
+    #[test]
+    fn only_a_managed_panel_waits_before_focus_counts_as_lost() {
+        let managed = focus_loss_grace_for(PanelWindow::Managed);
+        assert!(managed > std::time::Duration::ZERO);
+        assert!(
+            managed < std::time::Duration::from_millis(300),
+            "short enough to feel immediate: {managed:?}"
+        );
+        assert_eq!(
+            focus_loss_grace_for(PanelWindow::PopUp),
+            std::time::Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn gnome_on_wayland_gets_the_x11_panel() {
+        let gnome = session::detect(|name| match name {
+            "WAYLAND_DISPLAY" => Some("wayland-0".into()),
+            "DISPLAY" => Some(":0".into()),
+            "XDG_CURRENT_DESKTOP" => Some("ubuntu:GNOME".into()),
+            _ => None,
+        });
+        assert_eq!(
+            panel_window_for(session::backend(&gnome)),
+            PanelWindow::Managed
+        );
     }
 }

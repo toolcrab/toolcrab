@@ -5,6 +5,7 @@
 //! rows in the same window, and longer lists scroll.
 //! Resizing an open window showed one stretched frame (see `open`).
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -18,7 +19,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Root, Sizable, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
-use toolcrab_platform::{PointerEvent, PointerWatch, ScreenRect};
+use toolcrab_platform::{PanelWindow, PointerEvent, PointerWatch, ScreenRect};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, Lucide, Presentation, QuickItem, Section, ShowSection, quick_strip_height, tokens,
@@ -39,7 +40,9 @@ mod sections;
 mod tests;
 
 pub(crate) use layout::cycle;
-use layout::{Request, body_height, pick_section, place, popover_height, press_closes, request};
+use layout::{
+    FocusLoss, Request, body_height, pick_section, place, popover_height, press_closes, request,
+};
 use sections::first_section_height;
 #[cfg(test)]
 pub(crate) use sections::running_sections_in;
@@ -108,9 +111,9 @@ fn settings_page_for(section: Option<&str>) -> SettingsPage {
         .unwrap_or(SettingsPage::GENERAL)
 }
 
-/// Opens the popover under the tray icon's frame `icon` (else where `tray::anchor_or_fallback`
-/// puts it) on the `wanted` section (else the last one shown), closes it, or switches it to
-/// `wanted` (see `request`). `popover` may hold an already closed one.
+/// Opens the popover under the tray icon's frame `icon` (else where `layout::place` puts it)
+/// on the `wanted` section (else the last one shown), closes it, or switches it to `wanted`
+/// (see `request`). `popover` may hold an already closed one.
 pub fn toggle(
     popover: &mut Option<OpenPopover>,
     icon: Option<ScreenRect>,
@@ -221,12 +224,14 @@ fn open(
     wanted: Option<&str>,
     cx: &mut App,
 ) -> anyhow::Result<OpenPopover> {
-    let anchor = crate::tray::anchor_or_fallback(icon);
     let displays = toolcrab_platform::displays();
-    let display = toolcrab_platform::display_under(anchor, &displays);
+    let display = match icon {
+        Some(icon) => toolcrab_platform::display_under(icon, &displays),
+        None => displays.first(),
+    };
     // GPUI places the window in the backend's global coordinates (on macOS relative to the
     // primary display), so the placement made on the display is handed back in those.
-    let (x, y) = place(anchor, display);
+    let (x, y) = place(icon, display);
     let ids = running_section_ids(cx);
     let saved = saved_section(cx);
     let active = pick_section(&ids, wanted.or(saved.as_deref()));
@@ -247,7 +252,7 @@ fn open(
             size(px(WIDTH), px(height)),
         ))),
         titlebar: None,
-        kind: WindowKind::PopUp,
+        kind: window_kind(toolcrab_platform::panel_window()),
         focus: true,
         is_movable: false,
         is_resizable: false,
@@ -268,10 +273,24 @@ fn open(
         cx.new(|cx| Root::new(view, window, cx))
     })?;
     let view = created.ok_or_else(|| anyhow::anyhow!("the popover view was not created"))?;
+    let finished = window.update(cx, |_, window, _| {
+        toolcrab_platform::finish_panel(window, frame)
+    })?;
+    if let Err(error) = finished {
+        eprintln!("toolcrab: the popover is an ordinary window: {error:#}");
+    }
     Ok(OpenPopover {
         window,
         view: view.downgrade(),
     })
+}
+
+/// The GPUI window kind for the backend's `PanelWindow`.
+fn window_kind(panel: PanelWindow) -> WindowKind {
+    match panel {
+        PanelWindow::PopUp => WindowKind::PopUp,
+        PanelWindow::Managed => WindowKind::Normal,
+    }
 }
 
 pub struct Popover {
@@ -319,10 +338,27 @@ impl Popover {
         });
         let quick = quick::build(quick_ids, show_section, cx);
         // Losing key status closes it (another app or window comes forward) …
-        let activation = cx.observe_window_activation(window, |_, window, _| {
-            if !window.is_window_active() {
-                window.remove_window();
+        let grace = toolcrab_platform::focus_loss_grace();
+        let focus_loss = Rc::new(RefCell::new(FocusLoss::default()));
+        let activation = cx.observe_window_activation(window, move |_, window, cx| {
+            if window.is_window_active() {
+                focus_loss.borrow_mut().regained();
+                return;
             }
+            if grace.is_zero() {
+                window.remove_window();
+                return;
+            }
+            let token = focus_loss.borrow_mut().lost();
+            let focus_loss = focus_loss.clone();
+            let handle = window.window_handle();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(grace).await;
+                if focus_loss.borrow().still_lost(token) {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+            })
+            .detach();
         });
         // … and so does any press outside it: a click in the menu bar takes no key status.
         let (sender, mut presses) = mpsc::unbounded::<(f64, f64)>();

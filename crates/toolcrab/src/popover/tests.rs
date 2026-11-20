@@ -323,10 +323,15 @@ fn a_press_inside_the_popover_up_to_its_edges_keeps_it_and_one_past_them_closes(
 }
 
 #[test]
-fn with_the_icon_hidden_only_the_popover_keeps_it_open_also_under_the_fallback_anchor() {
+fn with_the_icon_hidden_only_the_popover_keeps_it_open_also_in_the_corner() {
     let desk = desk();
-    let fallback = toolcrab_platform::fallback_anchor(&desk[0]);
-    let (x, y) = place(fallback, toolcrab_platform::display_under(fallback, &desk));
+    let fallback = ScreenRect {
+        x: 1727.0,
+        y: 0.0,
+        width: 0.0,
+        height: 24.0,
+    };
+    let (x, y) = place(None, desk.first());
     let popover = ScreenRect {
         x: f64::from(x),
         y: f64::from(y),
@@ -772,14 +777,13 @@ fn placing_on_the_display_lands_on_the_same_pixel_as_before() {
         icon_on(1800.5, -1080.0),
         icon_on(4000.0, 1200.0),
         icon_on(9000.0, 0.0),
-        crate::tray::anchor_or_fallback(Some(icon_on(1000.25, 3.0))),
-        toolcrab_platform::fallback_anchor(&desk[0]),
+        icon_on(1000.25, 3.0),
     ];
     for anchor in anchors {
         for displays in [&desk[..], &desk[..1], &[][..]] {
             let display = toolcrab_platform::display_under(anchor, displays);
             assert_eq!(
-                place(anchor, display),
+                place(Some(anchor), display),
                 old_place(anchor, display),
                 "{anchor:?} on {display:?}"
             );
@@ -788,22 +792,132 @@ fn placing_on_the_display_lands_on_the_same_pixel_as_before() {
 }
 
 #[test]
-fn the_fallback_anchor_places_the_popover_where_the_far_right_anchor_did() {
+fn without_an_icon_it_sits_in_the_top_right_corner_of_the_visible_area() {
     let desk = desk();
-    let old = ScreenRect {
-        x: f64::from(u32::MAX),
-        y: 0.0,
-        width: 0.0,
-        height: 24.0,
+    assert_eq!(
+        place(None, desk.first()),
+        (1728.0 - WIDTH, 24.0),
+        "flush with the right edge, right under the menu bar"
+    );
+    let mut panel = display(0.0, 0.0, 1280.0, 800.0);
+    panel.visible = ScreenRect {
+        x: 0.0,
+        y: 32.0,
+        width: 1280.0,
+        height: 768.0,
     };
-    let new = toolcrab_platform::fallback_anchor(&desk[0]);
     assert_eq!(
-        place(new, toolcrab_platform::display_under(new, &desk)),
-        old_place(old, toolcrab_platform::display_under(old, &desk)),
-        "the hidden-icon case stays at the primary's top-right"
+        place(None, Some(&panel)),
+        (1280.0 - WIDTH, 32.0),
+        "a taller top panel"
+    );
+    panel.visible.width = 1200.0;
+    assert_eq!(
+        place(None, Some(&panel)),
+        (1200.0 - WIDTH, 32.0),
+        "a panel on the right: left of it"
+    );
+}
+
+#[test]
+fn without_an_icon_on_a_second_display_it_stays_on_that_display() {
+    let desk = desk();
+    assert_eq!(place(None, Some(&desk[1])), (1728.0 + 2560.0 - WIDTH, 24.0));
+    assert_eq!(
+        place(None, Some(&desk[2])),
+        (-WIDTH, 24.0),
+        "left of the primary"
     );
     assert_eq!(
-        place(new, toolcrab_platform::display_under(new, &desk)),
-        (1728.0 - WIDTH, 24.0)
+        place(None, Some(&desk[3])),
+        (1920.0 - WIDTH, -1080.0 + 24.0),
+        "above the primary"
     );
+}
+
+#[test]
+fn without_an_icon_a_display_narrower_than_the_popover_pins_it_to_the_left_edge() {
+    for width in [f64::from(WIDTH) - 1.0, 10.0, 0.0] {
+        let narrow = display(-500.0, 100.0, width, 800.0);
+        assert_eq!(place(None, Some(&narrow)), (-500.0, 124.0), "{width}");
+    }
+    let exact = display(-500.0, 100.0, f64::from(WIDTH), 800.0);
+    assert_eq!(
+        place(None, Some(&exact)),
+        (-500.0, 124.0),
+        "exactly as wide"
+    );
+}
+
+#[test]
+fn without_an_icon_a_short_visible_area_still_starts_at_its_top() {
+    let mut short = display(0.0, 0.0, 1280.0, 300.0);
+    short.visible.height = 200.0;
+    let (_, y) = place(None, Some(&short));
+    assert_eq!(y, 24.0);
+    let height = popover_height(2000.0, short.visible.height as f32);
+    assert!(
+        f64::from(y + height) <= short.visible.y + short.visible.height,
+        "a popover taller than the area is cut to fit under its top: {height}"
+    );
+}
+
+#[test]
+fn without_an_icon_or_a_display_it_goes_to_the_origin() {
+    assert_eq!(place(None, None), (0.0, 0.0));
+    let icon = icon_on(1000.0, 0.0);
+    assert_eq!(place(Some(icon), None), origin(icon, 0.0, f32::MAX));
+    let left_of_zero = icon_on(-500.0, 0.0);
+    assert_eq!(place(Some(left_of_zero), None).0, 0.0, "kept right of 0");
+}
+
+#[test]
+fn each_panel_window_is_created_as_its_gpui_kind() {
+    assert_eq!(window_kind(PanelWindow::PopUp), WindowKind::PopUp);
+    assert_eq!(window_kind(PanelWindow::Managed), WindowKind::Normal);
+}
+
+#[test]
+fn one_long_focus_loss_closes() {
+    let mut focus = FocusLoss::default();
+    let token = focus.lost();
+    assert!(focus.still_lost(token));
+}
+
+#[test]
+fn a_short_loss_then_another_does_not_close_on_the_first_timer() {
+    let mut focus = FocusLoss::default();
+    let first = focus.lost();
+    focus.regained();
+    let second = focus.lost();
+    assert!(
+        !focus.still_lost(first),
+        "focus came back since the first loss"
+    );
+    focus.regained();
+    assert!(!focus.still_lost(first));
+    assert!(
+        !focus.still_lost(second),
+        "regained before the second timer"
+    );
+}
+
+#[test]
+fn the_second_timer_closes_when_the_second_loss_lasts() {
+    let mut focus = FocusLoss::default();
+    let first = focus.lost();
+    focus.regained();
+    let second = focus.lost();
+    assert!(!focus.still_lost(first));
+    assert!(focus.still_lost(second));
+}
+
+#[test]
+fn a_regain_alone_never_closes() {
+    let mut focus = FocusLoss::default();
+    focus.regained();
+    let token = focus.lost();
+    focus.regained();
+    focus.regained();
+    assert!(!focus.still_lost(token));
 }
