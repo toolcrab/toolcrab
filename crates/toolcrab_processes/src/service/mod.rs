@@ -69,7 +69,7 @@ impl Source for SystemSource {
     }
 
     fn protected(&self) -> &'static [&'static str] {
-        toolcrab_platform::session_critical_names()
+        toolcrab_platform::os_words().session_critical
     }
 }
 
@@ -494,7 +494,7 @@ pub(crate) mod tests {
         }
 
         fn protected(&self) -> &'static [&'static str] {
-            &toolcrab_platform::MACOS_SESSION_CRITICAL
+            toolcrab_platform::os_words::MACOS.session_critical
         }
     }
 

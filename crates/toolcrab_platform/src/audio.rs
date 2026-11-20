@@ -2,7 +2,6 @@
 //! types and pure sample math only; the macOS backend talks to the Core Audio HAL.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-#[cfg(any(target_os = "macos", test))]
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -53,31 +52,6 @@ pub enum Transport {
     Aggregate,
     #[default]
     Other,
-}
-
-impl Transport {
-    /// From `kAudioDevicePropertyTransportType` and, for built-in devices, the output data
-    /// source (`'hdpn'`: headphones).
-    pub fn from_codes(transport: u32, data_source: Option<u32>) -> Transport {
-        const fn code(text: &[u8; 4]) -> u32 {
-            u32::from_be_bytes(*text)
-        }
-        match transport {
-            t if t == code(b"bltn") => match data_source {
-                Some(source) if source == code(b"hdpn") => Transport::Headphones,
-                _ => Transport::BuiltInSpeakers,
-            },
-            t if t == code(b"blue") || t == code(b"blea") => Transport::Bluetooth,
-            t if t == code(b"usb ") => Transport::Usb,
-            t if t == code(b"hdmi") || t == code(b"dprt") || t == code(b"thun") => {
-                Transport::Display
-            }
-            t if t == code(b"airp") => Transport::AirPlay,
-            t if t == code(b"virt") => Transport::Virtual,
-            t if t == code(b"grup") || t == code(b"agrp") => Transport::Aggregate,
-            _ => Transport::Other,
-        }
-    }
 }
 
 /// A device that can play sound.
@@ -183,12 +157,14 @@ impl std::fmt::Display for TapError {
         match self {
             TapError::ProcessesGone => f.write_str("the app's audio processes are gone"),
             TapError::NoOutputDevice => f.write_str("there is no audio output device"),
-            TapError::Refused { step, status } => write!(
-                f,
-                "macOS refused the audio tap ({step}, error {status}); the audio capture permission is \
-                 probably missing: allow Toolcrab in System Settings > Privacy & Security > Screen & \
-                 System Audio Recording"
-            ),
+            TapError::Refused { step, status } => {
+                let words = crate::os_words();
+                write!(
+                    f,
+                    "{} refused the audio tap ({step}, error {status}); {}",
+                    words.name, words.audio_capture_hint
+                )
+            }
         }
     }
 }
@@ -528,16 +504,13 @@ impl Mixdown {
 pub trait AudioWatch: Send {}
 
 /// How long a burst of change notifications is merged.
-#[cfg(target_os = "macos")]
 pub const MERGE_WINDOW: Duration = Duration::from_millis(200);
 
 /// A burst never delays an update longer than this, even if notifications keep coming.
-#[cfg(target_os = "macos")]
 pub const MAX_MERGE: Duration = Duration::from_secs(1);
 
 /// After a first notification, swallows further ones until `window` passes without any (or
 /// `max` in total). False when the channel closed.
-#[cfg(any(target_os = "macos", test))]
 pub fn merge_burst(notifications: &Receiver<()>, window: Duration, max: Duration) -> bool {
     let deadline = Instant::now() + max;
     loop {
@@ -648,58 +621,6 @@ mod tests {
             left: gain,
             right: gain,
         }
-    }
-
-    #[test]
-    fn transports_from_the_hal_codes() {
-        let code = |text: &[u8; 4]| u32::from_be_bytes(*text);
-        assert_eq!(
-            Transport::from_codes(code(b"bltn"), None),
-            Transport::BuiltInSpeakers
-        );
-        assert_eq!(
-            Transport::from_codes(code(b"bltn"), Some(code(b"ispk"))),
-            Transport::BuiltInSpeakers
-        );
-        assert_eq!(
-            Transport::from_codes(code(b"bltn"), Some(code(b"hdpn"))),
-            Transport::Headphones
-        );
-        assert_eq!(
-            Transport::from_codes(code(b"blue"), None),
-            Transport::Bluetooth
-        );
-        assert_eq!(
-            Transport::from_codes(code(b"blea"), None),
-            Transport::Bluetooth
-        );
-        assert_eq!(Transport::from_codes(code(b"usb "), None), Transport::Usb);
-        assert_eq!(
-            Transport::from_codes(code(b"hdmi"), None),
-            Transport::Display
-        );
-        assert_eq!(
-            Transport::from_codes(code(b"dprt"), None),
-            Transport::Display
-        );
-        assert_eq!(
-            Transport::from_codes(code(b"airp"), None),
-            Transport::AirPlay
-        );
-        assert_eq!(
-            Transport::from_codes(code(b"virt"), None),
-            Transport::Virtual
-        );
-        assert_eq!(
-            Transport::from_codes(code(b"grup"), None),
-            Transport::Aggregate
-        );
-        assert_eq!(Transport::from_codes(0, None), Transport::Other);
-        assert_eq!(
-            Transport::from_codes(code(b"hdpn"), None),
-            Transport::Other,
-            "not a transport"
-        );
     }
 
     #[test]
@@ -1178,9 +1099,13 @@ mod tests {
             refused.contains("create the tap, error 560947818"),
             "{refused}"
         );
-        assert!(
-            refused.contains("Screen & System Audio Recording"),
-            "{refused}"
+        let words = crate::os_words();
+        assert_eq!(
+            refused,
+            format!(
+                "{} refused the audio tap (create the tap, error 560947818); {}",
+                words.name, words.audio_capture_hint
+            )
         );
     }
 }

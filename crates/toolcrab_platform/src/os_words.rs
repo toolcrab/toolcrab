@@ -1,8 +1,9 @@
 //! The words the UI uses for the OS's own things: its name, its file manager, settings app,
-//! terminal, tray area, the computer itself, and the modifier keys of a shortcut. A word that
+//! terminal, tray area, the computer itself, the modifier keys of a shortcut, and the processes
+//! its session needs. A word that
 //! depends on the language is the key of its text in the UI's locale files (`os.*`).
 
-/// The OS's words; every `&str` but `name`, `texts` and `key_join` is a locale key.
+/// The OS's words; every `&str` but `name`, `texts`, `key_join` and the `*_hint`s is a locale key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OsWords {
     /// The OS's name, never translated: `macOS`.
@@ -30,7 +31,48 @@ pub struct OsWords {
     pub shift: &'static str,
     /// What joins a modifier to the next key in a shortcut: nothing in `⌘P`, `+` in `Ctrl+P`.
     pub key_join: &'static str,
+    /// The processes of this user that the session needs (stopping one ends the session or its
+    /// sound); never stopped from Toolcrab. Process names, not locale keys.
+    pub session_critical: &'static [&'static str],
+    /// What the CLI and MCP say after "refused the audio tap (…); ", never translated.
+    pub audio_capture_hint: &'static str,
+    /// What the CLI and MCP say when the media keys need a permission, never translated.
+    pub media_keys_hint: &'static str,
 }
+
+/// The processes macOS needs for the session.
+const MACOS_SESSION_CRITICAL: &[&str] = &[
+    "loginwindow",
+    "WindowServer",
+    "Finder",
+    "Dock",
+    "SystemUIServer",
+    "launchd",
+    "kernel_task",
+];
+
+/// The processes a Linux desktop session needs: the shells and compositors of GNOME and KDE,
+/// the X servers, the sound server, the message bus and the user's service manager.
+const LINUX_SESSION_CRITICAL: &[&str] = &[
+    "gnome-shell",
+    "gnome-session-binary",
+    "mutter",
+    "kwin_wayland",
+    "kwin_x11",
+    "plasmashell",
+    "ksmserver",
+    "Xwayland",
+    "Xorg",
+    "pipewire",
+    "pipewire-pulse",
+    "wireplumber",
+    "pulseaudio",
+    "dbus-daemon",
+    "dbus-broker",
+    "systemd",
+    "gdm-wayland-session",
+    "sddm",
+];
 
 pub const MACOS: OsWords = OsWords {
     name: "macOS",
@@ -45,6 +87,11 @@ pub const MACOS: OsWords = OsWords {
     control: "os.keys.mac.control",
     shift: "os.keys.mac.shift",
     key_join: "",
+    session_critical: MACOS_SESSION_CRITICAL,
+    audio_capture_hint: "the audio capture permission is probably missing: allow Toolcrab in \
+                         System Settings > Privacy & Security > Screen & System Audio Recording",
+    media_keys_hint: "allow Toolcrab in System Settings > Privacy & Security > Accessibility to \
+                      use the media buttons",
 };
 
 pub const LINUX: OsWords = OsWords {
@@ -60,6 +107,9 @@ pub const LINUX: OsWords = OsWords {
     control: "os.keys.pc.ctrl",
     shift: "os.keys.pc.shift",
     key_join: "+",
+    session_critical: LINUX_SESSION_CRITICAL,
+    audio_capture_hint: "the audio capture permission is probably missing",
+    media_keys_hint: "allow Toolcrab to send key events to use the media buttons",
 };
 
 pub const WINDOWS: OsWords = OsWords {
@@ -67,6 +117,7 @@ pub const WINDOWS: OsWords = OsWords {
     computer: "os.computer.pc",
     tray: "os.tray.system_tray",
     file_manager: "os.file_manager.explorer",
+    session_critical: &[],
     ..LINUX
 };
 
@@ -97,8 +148,68 @@ mod tests {
         assert_ne!(LINUX.file_manager, WINDOWS.file_manager);
         assert_ne!(LINUX.computer, WINDOWS.computer);
         assert_ne!(MACOS.command, MACOS.control);
+        assert!(MACOS.session_critical.contains(&"WindowServer"));
+        assert!(LINUX.session_critical.contains(&"gnome-shell"));
+        assert!(
+            WINDOWS.session_critical.is_empty(),
+            "not inherited from Linux"
+        );
+        assert_eq!(
+            MACOS.audio_capture_hint,
+            "the audio capture permission is probably missing: allow Toolcrab in System Settings > \
+             Privacy & Security > Screen & System Audio Recording"
+        );
+        assert_eq!(
+            MACOS.media_keys_hint,
+            "allow Toolcrab in System Settings > Privacy & Security > Accessibility to use the \
+             media buttons"
+        );
+        for other in [LINUX, WINDOWS] {
+            assert!(!other.audio_capture_hint.contains("System Settings"));
+            assert!(!other.media_keys_hint.contains("System Settings"));
+        }
         let current = os_words();
         assert_eq!(current.name == "macOS", cfg!(target_os = "macos"));
         assert_eq!(current.texts == "macos", cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn session_critical_lists_are_pinned_in_full() {
+        assert_eq!(
+            MACOS.session_critical,
+            [
+                "loginwindow",
+                "WindowServer",
+                "Finder",
+                "Dock",
+                "SystemUIServer",
+                "launchd",
+                "kernel_task",
+            ]
+        );
+        assert_eq!(
+            LINUX.session_critical,
+            [
+                "gnome-shell",
+                "gnome-session-binary",
+                "mutter",
+                "kwin_wayland",
+                "kwin_x11",
+                "plasmashell",
+                "ksmserver",
+                "Xwayland",
+                "Xorg",
+                "pipewire",
+                "pipewire-pulse",
+                "wireplumber",
+                "pulseaudio",
+                "dbus-daemon",
+                "dbus-broker",
+                "systemd",
+                "gdm-wayland-session",
+                "sddm",
+            ]
+        );
+        assert!(WINDOWS.session_critical.is_empty());
     }
 }

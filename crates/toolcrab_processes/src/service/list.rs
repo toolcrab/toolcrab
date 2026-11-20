@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use serde::Serialize;
-use toolcrab_platform::ListeningPort;
+use toolcrab_platform::{AppGroup, ListeningPort, app_group_of};
 
 /// One process of the current user, as the section shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -171,24 +171,20 @@ pub struct Row {
     pub path: Option<String>,
 }
 
-/// The outermost `.app` bundle a path lies in (`/Applications/X.app`).
-pub fn bundle_of(path: &str) -> Option<&str> {
-    let end = path.find(".app/")? + ".app".len();
-    Some(&path[..end])
-}
-
-/// Whether `path` is the bundle's own executable (`<bundle>/Contents/MacOS/<name>`).
-fn is_main(path: &str, bundle: &str) -> bool {
-    path.strip_prefix(bundle)
-        .and_then(|rest| rest.strip_prefix("/Contents/MacOS/"))
-        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
-}
-
-/// The rows of `processes`. With `grouped`, the processes inside one app bundle become one
-/// row named after the bundle, led by its main process: the one bundle executable not started
-/// by another member, else the one member not started by another. Without a single leader
-/// they stay separate. Order: as given.
+/// The rows of `processes`, grouped by this OS's app layout (see `rows_with`).
 pub fn rows(processes: &[Process], grouped: bool) -> Vec<Row> {
+    rows_with(processes, grouped, app_group_of)
+}
+
+/// The rows of `processes`. With `grouped`, the processes `group_of` puts in one app become one
+/// row named after the app, led by its main process: the one main executable not started by
+/// another member, else the one member not started by another. Without a single leader they
+/// stay separate. Order: as given.
+pub fn rows_with(
+    processes: &[Process],
+    grouped: bool,
+    group_of: impl Fn(&str) -> Option<AppGroup<'_>>,
+) -> Vec<Row> {
     let single = |process: &Process| Row {
         pid: process.pid,
         started_us: process.started_us,
@@ -201,66 +197,60 @@ pub fn rows(processes: &[Process], grouped: bool) -> Vec<Row> {
     if !grouped {
         return processes.iter().map(single).collect();
     }
-    let mut members: HashMap<&str, Vec<&Process>> = HashMap::new();
+    let mut members: HashMap<&str, Vec<(&Process, AppGroup)>> = HashMap::new();
     for process in processes {
-        if let Some(bundle) = process.path.as_deref().and_then(bundle_of) {
-            members.entry(bundle).or_default().push(process);
+        if let Some(group) = process.path.as_deref().and_then(&group_of) {
+            members.entry(group.key).or_default().push((process, group));
         }
     }
-    let leader_of = |bundle: &str| -> Option<i32> {
-        let group = members.get(bundle)?;
+    let leader_of = |key: &str| -> Option<i32> {
+        let group = members.get(key)?;
         if group.len() < 2 {
             return None;
         }
-        let roots: Vec<&&Process> = group
+        let roots: Vec<&(&Process, AppGroup)> = group
             .iter()
-            .filter(|process| !group.iter().any(|other| other.pid == process.ppid))
+            .filter(|(process, _)| !group.iter().any(|(other, _)| other.pid == process.ppid))
             .collect();
-        let main: Vec<&&&Process> = roots
-            .iter()
-            .filter(|process| {
-                process
-                    .path
-                    .as_deref()
-                    .is_some_and(|path| is_main(path, bundle))
-            })
-            .collect();
+        let main: Vec<&&(&Process, AppGroup)> =
+            roots.iter().filter(|(_, group)| group.is_main).collect();
         match (main.as_slice(), roots.as_slice()) {
-            ([main], _) => Some(main.pid),
-            (_, [root]) => Some(root.pid),
+            ([(main, _)], _) => Some(main.pid),
+            (_, [(root, _)]) => Some(root.pid),
             _ => None,
         }
     };
     let mut done: Vec<&str> = Vec::new();
     let mut result = Vec::new();
     for process in processes {
-        let bundle = process.path.as_deref().and_then(bundle_of);
-        let Some((bundle, leader)) = bundle.and_then(|bundle| Some((bundle, leader_of(bundle)?)))
+        let Some((key, leader)) = process
+            .path
+            .as_deref()
+            .and_then(&group_of)
+            .and_then(|group| Some((group.key, leader_of(group.key)?)))
         else {
             result.push(single(process));
             continue;
         };
-        if done.contains(&bundle) {
+        if done.contains(&key) {
             continue;
         }
-        done.push(bundle);
-        let group = &members[bundle];
-        let main = group
+        done.push(key);
+        let group = &members[key];
+        let (main, main_group) = group
             .iter()
-            .find(|member| member.pid == leader)
+            .find(|(member, _)| member.pid == leader)
             .expect("a member");
         let cpu: Vec<f64> = group
             .iter()
-            .filter_map(|member| member.cpu_percent)
+            .filter_map(|(member, _)| member.cpu_percent)
             .collect();
         result.push(Row {
             pid: main.pid,
             started_us: main.started_us,
-            name: folder_of(bundle)
-                .map(|name| name.trim_end_matches(".app").to_string())
-                .unwrap_or_else(|| main.name.clone()),
+            name: main_group.name.to_string(),
             cpu_percent: (!cpu.is_empty()).then(|| cpu.iter().sum()),
-            resident: group.iter().map(|member| member.resident).sum(),
+            resident: group.iter().map(|(member, _)| member.resident).sum(),
             count: group.len(),
             path: main.path.clone(),
         });
@@ -490,6 +480,11 @@ pub(crate) mod tests {
         assert_eq!(by_pid, [9]);
     }
 
+    /// Grouped by the macOS bundle rule, on every OS.
+    fn macos_rows(processes: &[Process], grouped: bool) -> Vec<Row> {
+        rows_with(processes, grouped, toolcrab_platform::macos_app_group)
+    }
+
     fn in_app(pid: i32, ppid: i32, path: &str, cpu: Option<f64>, resident: u64) -> Process {
         Process {
             ppid,
@@ -527,7 +522,7 @@ pub(crate) mod tests {
             ),
             process(7, "node", Some(1.0), 10),
         ];
-        let grouped = rows(&processes, true);
+        let grouped = macos_rows(&processes, true);
         assert_eq!(grouped.len(), 2);
         assert_eq!(
             (grouped[0].pid, grouped[0].name.as_str(), grouped[0].count),
@@ -540,16 +535,20 @@ pub(crate) mod tests {
         );
         assert_eq!(grouped[0].resident, 175);
         assert_eq!((grouped[1].pid, grouped[1].count), (7, 1));
-        assert_eq!(rows(&processes, false).len(), 4, "flat");
+        assert_eq!(macos_rows(&processes, false).len(), 4, "flat");
     }
 
     #[test]
     fn two_instances_of_one_app_or_a_lone_process_stay_separate() {
         let path = "/Applications/Editor.app/Contents/MacOS/Editor";
         let two = [in_app(1, 50, path, None, 1), in_app(2, 60, path, None, 1)];
-        assert_eq!(rows(&two, true).len(), 2, "two main processes: not grouped");
+        assert_eq!(
+            macos_rows(&two, true).len(),
+            2,
+            "two main processes: not grouped"
+        );
         let lone = [in_app(1, 50, path, Some(1.0), 1)];
-        let row = &rows(&lone, true)[0];
+        let row = &macos_rows(&lone, true)[0];
         assert_eq!(
             (row.name.as_str(), row.count),
             ("Editor", 1),
@@ -557,7 +556,7 @@ pub(crate) mod tests {
         );
         let service = "/Applications/Editor.app/Contents/XPCServices/S.xpc/Contents/MacOS/S";
         let launched = [in_app(1, 50, path, None, 1), in_app(3, 1, service, None, 1)];
-        let launched = rows(&launched, true);
+        let launched = macos_rows(&launched, true);
         assert_eq!(
             (launched.len(), launched[0].pid),
             (1, 1),
@@ -568,31 +567,17 @@ pub(crate) mod tests {
             in_app(4, 1, service, None, 1),
         ];
         assert_eq!(
-            rows(&two_services, true).len(),
+            macos_rows(&two_services, true).len(),
             2,
             "no main process, two roots"
         );
         let no_cpu = [in_app(1, 50, path, None, 1), in_app(2, 1, path, None, 1)];
-        let no_cpu = rows(&no_cpu, true);
+        let no_cpu = macos_rows(&no_cpu, true);
         assert_eq!(
             (no_cpu.len(), no_cpu[0].count),
             (1, 2),
             "2 was started by 1"
         );
         assert_eq!(no_cpu[0].cpu_percent, None, "no member has a value yet");
-    }
-
-    #[test]
-    fn the_bundle_is_the_outermost_app() {
-        assert_eq!(
-            bundle_of("/Applications/A.app/Contents/B.app/Contents/MacOS/B"),
-            Some("/Applications/A.app")
-        );
-        assert_eq!(bundle_of("/usr/bin/node"), None);
-        assert_eq!(
-            bundle_of("/Applications/A.app"),
-            None,
-            "the bundle itself is no member"
-        );
     }
 }

@@ -144,7 +144,8 @@ mod tests {
     fn without_accessibility_the_command_says_so() {
         let (mut feature, _) = feature(Err(MediaKeyError::NeedsAccessibility));
         let error = feature.handle(Command::new(NEXT, json!({}))).unwrap_err();
-        assert!(format!("{error}").contains("Accessibility"), "{error}");
+        let hint = toolcrab_platform::os_words().media_keys_hint;
+        assert!(format!("{error}").contains(hint), "{error}");
     }
 
     #[test]

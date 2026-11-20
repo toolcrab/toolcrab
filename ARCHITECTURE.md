@@ -531,7 +531,8 @@ shell, stdin closed, `HOMEBREW_NO_AUTO_UPDATE=1` and `HOMEBREW_NO_ANALYTICS=1`, 
 checked against brew's characters; it looks in `/opt/homebrew`, `/usr/local` and
 `/home/linuxbrew/.linuxbrew`, then `PATH`). OS paths, tools, names and settings URLs live in
 the platform crate too: `keep_awake`, `open_terminal`, `open_system_settings(SystemSetting)`,
-`session_critical_names` (the processes Toolcrab never stops) and `OS_NAME` for messages.
+`os_words()` (the OS's name for messages and `session_critical`, the processes Toolcrab never
+stops).
 
 ### Portability
 
@@ -637,7 +638,7 @@ repository's macOS minutes cost ten times as much).
 
 A new OS backend implements, in `src/<os>/` behind `cfg`, the functions whose capability it
 turns on (and only those), returns `Unsupported` from the rest, probes its `capabilities()`,
-gives `session_critical_names`, `app_dirs` and its IPC endpoint, converts between its global
+gives its `OsWords` (with `session_critical`), `app_dirs` and its IPC endpoint, converts between its global
 coordinates and a display's own, and adds its OS's target dependencies in
 `toolcrab_platform/Cargo.toml`. Still needing a design before a Linux backend: the
 clipboard's change count (X11 and Wayland report changes as events, so the backend must mark

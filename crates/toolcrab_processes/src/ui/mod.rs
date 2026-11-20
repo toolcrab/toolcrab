@@ -23,7 +23,7 @@ use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use toolcrab_ui::{Lucide, Section, icon_button, t, tokens};
 
 use crate::ProcessesHandle;
-use crate::service::list::{Filter, Port, Row, Sort, bundle_of, filter_ports, rows, top};
+use crate::service::list::{Filter, Port, Row, Sort, filter_ports, rows, top};
 use crate::service::stop::{Phase, StopFlow};
 use logic::*;
 
@@ -88,7 +88,9 @@ impl ProcessesModel {
     }
 
     fn icon(&mut self, row: &Row, cx: &mut Context<Self>) -> Option<Arc<Image>> {
-        let bundle = row.path.as_deref().and_then(bundle_of)?.to_string();
+        let bundle = toolcrab_platform::app_group_of(row.path.as_deref()?)?
+            .key
+            .to_string();
         if let Some(icon) = self.icons.get(&bundle) {
             return icon.clone();
         }

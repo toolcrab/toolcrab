@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use anyhow::{Result, bail};
 use objc2_core_foundation::CFString;
 
-use crate::{CpuTicks, SystemSample};
+use crate::{CpuTicks, MemoryPressure, SystemSample};
 
 type CfTypeRef = *const c_void;
 
@@ -53,11 +53,22 @@ pub(crate) fn system_sample() -> Result<SystemSample> {
         cpu: cpu_ticks()?,
         memory_used: memory_used()?,
         memory_total: sysctl_value::<u64>(c"hw.memsize").unwrap_or(0),
-        pressure_level: sysctl_value::<i32>(c"kern.memorystatus_vm_pressure_level"),
+        memory_pressure: pressure_of(sysctl_value::<i32>(c"kern.memorystatus_vm_pressure_level")),
         swap: sysctl_value::<libc::xsw_usage>(c"vm.swapusage")
             .map(|swap| (swap.xsu_used, swap.xsu_total)),
         gpu_percent: gpu_utilisation(),
     })
+}
+
+/// From `kern.memorystatus_vm_pressure_level` (1 normal, 2 warning, 4 critical); `None` for
+/// anything else.
+fn pressure_of(level: Option<i32>) -> Option<MemoryPressure> {
+    match level? {
+        1 => Some(MemoryPressure::Normal),
+        2 => Some(MemoryPressure::Warning),
+        4 => Some(MemoryPressure::Critical),
+        _ => None,
+    }
 }
 
 /// The host port, asked for once (each call of `mach_host_self` adds a port reference).
@@ -202,6 +213,16 @@ fn number(dictionary: CfTypeRef, key: CfTypeRef) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pressure_levels_and_unknown_values() {
+        assert_eq!(pressure_of(Some(1)), Some(MemoryPressure::Normal));
+        assert_eq!(pressure_of(Some(2)), Some(MemoryPressure::Warning));
+        assert_eq!(pressure_of(Some(4)), Some(MemoryPressure::Critical));
+        for unknown in [None, Some(0), Some(3), Some(8), Some(-1)] {
+            assert_eq!(pressure_of(unknown), None, "{unknown:?}");
+        }
+    }
 
     #[test]
     fn a_sample_has_sane_numbers() {

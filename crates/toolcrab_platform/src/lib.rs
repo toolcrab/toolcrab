@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
+mod app_group;
 mod app_id;
 mod audio;
 mod capabilities;
@@ -19,11 +20,12 @@ pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
 
+pub use app_group::{AppGroup, app_group_of, macos_app_group};
 pub use app_id::{AppId, AppIdKind};
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSnapshot, AudioSource, AudioWatch, ChannelGains,
-    Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice, TapError, TapLevels, TapMeter,
-    Transport, VolumeTap, audible_within, is_listed_output,
+    MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice, TapError,
+    TapLevels, TapMeter, Transport, VolumeTap, audible_within, is_listed_output, merge_burst,
 };
 
 pub use capabilities::{
@@ -625,6 +627,14 @@ pub struct CpuTicks {
     pub total: u64,
 }
 
+/// How hard the OS is pressed for memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryPressure {
+    Normal,
+    Warning,
+    Critical,
+}
+
 /// One reading of the machine's load (see `system_sample`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SystemSample {
@@ -632,8 +642,8 @@ pub struct SystemSample {
     /// Bytes, as Activity Monitor's "Memory Used" (app + wired + compressed).
     pub memory_used: u64,
     pub memory_total: u64,
-    /// `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical.
-    pub pressure_level: Option<i32>,
+    /// The OS's memory pressure, when it reports one.
+    pub memory_pressure: Option<MemoryPressure>,
     /// Swap bytes (used, total).
     pub swap: Option<(u64, u64)>,
     /// The GPU's utilisation in percent, when the GPU reports it.
@@ -732,7 +742,7 @@ pub enum MediaKey {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaKeyError {
-    /// Posting key events needs the Accessibility permission (not asked for here).
+    /// Posting key events needs a permission (Accessibility on macOS; not asked for here).
     NeedsAccessibility,
     Failed(String),
 }
@@ -740,9 +750,7 @@ pub enum MediaKeyError {
 impl std::fmt::Display for MediaKeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MediaKeyError::NeedsAccessibility => {
-                f.write_str("allow Toolcrab in System Settings > Privacy & Security > Accessibility to use the media buttons")
-            }
+            MediaKeyError::NeedsAccessibility => f.write_str(os_words().media_keys_hint),
             MediaKeyError::Failed(reason) => write!(f, "the media key was not sent: {reason}"),
         }
     }
@@ -852,63 +860,6 @@ pub fn open_system_settings(setting: SystemSetting) -> Result<()> {
     {
         let _ = (setting, AUDIO_CAPTURE_SETTINGS_URL);
         Err(Unsupported("opening the system's settings").into())
-    }
-}
-
-/// The OS's name as messages give it ("macOS needs Dock").
-pub const OS_NAME: &str = if cfg!(target_os = "macos") {
-    "macOS"
-} else if cfg!(target_os = "linux") {
-    "Linux"
-} else if cfg!(target_os = "windows") {
-    "Windows"
-} else {
-    "The system"
-};
-
-/// The processes macOS needs for the session.
-pub const MACOS_SESSION_CRITICAL: [&str; 7] = [
-    "loginwindow",
-    "WindowServer",
-    "Finder",
-    "Dock",
-    "SystemUIServer",
-    "launchd",
-    "kernel_task",
-];
-
-/// The processes a Linux desktop session needs: the shells and compositors of GNOME and KDE,
-/// the X servers, the sound server, the message bus and the user's service manager.
-pub const LINUX_SESSION_CRITICAL: [&str; 18] = [
-    "gnome-shell",
-    "gnome-session-binary",
-    "mutter",
-    "kwin_wayland",
-    "kwin_x11",
-    "plasmashell",
-    "ksmserver",
-    "Xwayland",
-    "Xorg",
-    "pipewire",
-    "pipewire-pulse",
-    "wireplumber",
-    "pulseaudio",
-    "dbus-daemon",
-    "dbus-broker",
-    "systemd",
-    "gdm-wayland-session",
-    "sddm",
-];
-
-/// The processes of this user that the session needs (stopping one ends the session or its
-/// sound); never stopped from Toolcrab.
-pub fn session_critical_names() -> &'static [&'static str] {
-    if cfg!(target_os = "macos") {
-        &MACOS_SESSION_CRITICAL
-    } else if cfg!(target_os = "linux") {
-        &LINUX_SESSION_CRITICAL
-    } else {
-        &[]
     }
 }
 

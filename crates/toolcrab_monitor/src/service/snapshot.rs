@@ -2,7 +2,7 @@
 //! that turn the platform's raw numbers into it.
 
 use serde::Serialize;
-use toolcrab_platform::CpuTicks;
+use toolcrab_platform::{CpuTicks, MemoryPressure};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -14,12 +14,12 @@ pub enum Pressure {
 }
 
 impl Pressure {
-    /// From `kern.memorystatus_vm_pressure_level` (1, 2, 4); anything else counts as normal.
-    pub fn from_level(level: Option<i32>) -> Pressure {
-        match level {
-            Some(2) => Pressure::Warning,
-            Some(4) => Pressure::Critical,
-            _ => Pressure::Normal,
+    /// From the platform's reading; none counts as normal.
+    pub fn from_platform(pressure: Option<MemoryPressure>) -> Pressure {
+        match pressure {
+            None | Some(MemoryPressure::Normal) => Pressure::Normal,
+            Some(MemoryPressure::Warning) => Pressure::Warning,
+            Some(MemoryPressure::Critical) => Pressure::Critical,
         }
     }
 }
@@ -102,17 +102,20 @@ mod tests {
     const GIB: u64 = 1024 * 1024 * 1024;
 
     #[test]
-    fn pressure_levels_and_unknown_values() {
-        assert_eq!(Pressure::from_level(Some(1)), Pressure::Normal);
-        assert_eq!(Pressure::from_level(Some(2)), Pressure::Warning);
-        assert_eq!(Pressure::from_level(Some(4)), Pressure::Critical);
-        for unknown in [None, Some(0), Some(3), Some(8), Some(-1)] {
-            assert_eq!(
-                Pressure::from_level(unknown),
-                Pressure::Normal,
-                "{unknown:?}"
-            );
-        }
+    fn platform_pressure_and_none_as_normal() {
+        assert_eq!(Pressure::from_platform(None), Pressure::Normal);
+        assert_eq!(
+            Pressure::from_platform(Some(MemoryPressure::Normal)),
+            Pressure::Normal
+        );
+        assert_eq!(
+            Pressure::from_platform(Some(MemoryPressure::Warning)),
+            Pressure::Warning
+        );
+        assert_eq!(
+            Pressure::from_platform(Some(MemoryPressure::Critical)),
+            Pressure::Critical
+        );
     }
 
     #[test]

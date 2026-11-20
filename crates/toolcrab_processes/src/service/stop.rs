@@ -24,7 +24,7 @@ pub struct Me {
     pub pid: i32,
     pub uid: u32,
     pub ancestors: Vec<i32>,
-    /// The names the session needs, never stopped (`toolcrab_platform::session_critical_names`).
+    /// The names the session needs, never stopped (`OsWords::session_critical`).
     pub protected: &'static [&'static str],
 }
 
@@ -60,7 +60,7 @@ impl std::fmt::Display for Reason {
                 write!(
                     f,
                     "{} needs {name}; it is never stopped from here",
-                    toolcrab_platform::OS_NAME
+                    toolcrab_platform::os_words().name
                 )
             }
             Reason::Ended => f.write_str("this process has ended"),
@@ -234,7 +234,7 @@ mod tests {
             pid: 500,
             uid: 501,
             ancestors: vec![400, 300],
-            protected: &toolcrab_platform::MACOS_SESSION_CRITICAL,
+            protected: toolcrab_platform::os_words::MACOS.session_critical,
         }
     }
 
@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn protected_names_are_refused_by_exact_name() {
-        for name in toolcrab_platform::MACOS_SESSION_CRITICAL {
+        for &name in toolcrab_platform::os_words::MACOS.session_critical {
             assert_eq!(
                 may_stop(&target(77, 501, name), &me()),
                 Err(Reason::Protected(name.into()))
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn the_names_a_linux_session_needs_are_refused_where_the_backend_lists_them() {
         let linux = Me {
-            protected: &toolcrab_platform::LINUX_SESSION_CRITICAL,
+            protected: toolcrab_platform::os_words::LINUX.session_critical,
             ..me()
         };
         for name in [

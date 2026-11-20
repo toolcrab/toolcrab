@@ -96,6 +96,27 @@ fn output_u32(device: AudioObjectID, selector: AudioObjectPropertySelector) -> O
     (status == 0).then_some(value)
 }
 
+/// The transport from `kAudioDevicePropertyTransportType` and, for built-in devices, the output
+/// data source (`'hdpn'`: headphones).
+fn transport_of(transport: u32, data_source: Option<u32>) -> Transport {
+    const fn code(text: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*text)
+    }
+    match transport {
+        t if t == code(b"bltn") => match data_source {
+            Some(source) if source == code(b"hdpn") => Transport::Headphones,
+            _ => Transport::BuiltInSpeakers,
+        },
+        t if t == code(b"blue") || t == code(b"blea") => Transport::Bluetooth,
+        t if t == code(b"usb ") => Transport::Usb,
+        t if t == code(b"hdmi") || t == code(b"dprt") || t == code(b"thun") => Transport::Display,
+        t if t == code(b"airp") => Transport::AirPlay,
+        t if t == code(b"virt") => Transport::Virtual,
+        t if t == code(b"grup") || t == code(b"agrp") => Transport::Aggregate,
+        _ => Transport::Other,
+    }
+}
+
 /// The devices that can play sound, without Toolcrab's own tap devices.
 pub(crate) fn output_devices() -> Vec<OutputDevice> {
     device_ids()
@@ -113,7 +134,7 @@ pub(crate) fn output_devices() -> Vec<OutputDevice> {
             Some(OutputDevice {
                 name: read_string(device, kAudioObjectPropertyName).unwrap_or_else(|| uid.clone()),
                 uid,
-                transport: Transport::from_codes(transport, source),
+                transport: transport_of(transport, source),
             })
         })
         .collect()
@@ -151,6 +172,37 @@ pub(crate) fn set_default_output(uid: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transports_from_the_hal_codes() {
+        let code = |text: &[u8; 4]| u32::from_be_bytes(*text);
+        assert_eq!(
+            transport_of(code(b"bltn"), None),
+            Transport::BuiltInSpeakers
+        );
+        assert_eq!(
+            transport_of(code(b"bltn"), Some(code(b"ispk"))),
+            Transport::BuiltInSpeakers
+        );
+        assert_eq!(
+            transport_of(code(b"bltn"), Some(code(b"hdpn"))),
+            Transport::Headphones
+        );
+        assert_eq!(transport_of(code(b"blue"), None), Transport::Bluetooth);
+        assert_eq!(transport_of(code(b"blea"), None), Transport::Bluetooth);
+        assert_eq!(transport_of(code(b"usb "), None), Transport::Usb);
+        assert_eq!(transport_of(code(b"hdmi"), None), Transport::Display);
+        assert_eq!(transport_of(code(b"dprt"), None), Transport::Display);
+        assert_eq!(transport_of(code(b"airp"), None), Transport::AirPlay);
+        assert_eq!(transport_of(code(b"virt"), None), Transport::Virtual);
+        assert_eq!(transport_of(code(b"grup"), None), Transport::Aggregate);
+        assert_eq!(transport_of(0, None), Transport::Other);
+        assert_eq!(
+            transport_of(code(b"hdpn"), None),
+            Transport::Other,
+            "not a transport"
+        );
+    }
 
     #[test]
     fn listing_the_devices_reads_only() {

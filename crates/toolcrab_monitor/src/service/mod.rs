@@ -55,7 +55,7 @@ pub fn snapshot_of(before: CpuTicks, sample: &SystemSample, models: Vec<Model>) 
         gpu_percent: sample.gpu_percent.map(clamp_percent),
         memory_used: sample.memory_used.min(sample.memory_total),
         memory_total: sample.memory_total,
-        pressure: Pressure::from_level(sample.pressure_level),
+        pressure: Pressure::from_platform(sample.memory_pressure),
         swap_used,
         swap_total,
         models,
@@ -274,7 +274,7 @@ pub(crate) mod tests {
                 },
                 memory_used: 6,
                 memory_total: 8,
-                pressure_level: Some(2),
+                memory_pressure: Some(toolcrab_platform::MemoryPressure::Warning),
                 swap: Some((0, 0)),
                 gpu_percent: Some(37.0),
             })
