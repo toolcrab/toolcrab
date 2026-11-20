@@ -13,6 +13,7 @@ use toolcrab_core::{
     COMMANDS_COMMAND, Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, FeatureInfo,
     LogArgs, Settings, When, validate_args,
 };
+use toolcrab_ui::feature::UiRegistry;
 
 use crate::{Features, island, settings};
 
@@ -39,9 +40,7 @@ pub fn all(features: &[FeatureInfo], has_notch: bool) -> Vec<SettingSpec> {
             feature.description,
         )
         .page("Modules");
-        // The clipboard switch decides whether copies are kept at all; the island shows the
-        // user what agents do, so an agent must not hide it.
-        specs.push(if matches!(feature.id, "clipboard" | toolcrab_island::ID) {
+        specs.push(if feature.private_switch {
             spec.privacy()
         } else {
             spec
@@ -52,19 +51,21 @@ pub fn all(features: &[FeatureInfo], has_notch: bool) -> Vec<SettingSpec> {
     specs.push(crate::language::setting());
     specs.push(crate::quick::setting(crate::quick::Place::Popover));
     specs.push(crate::popover::setting());
-    specs.extend(toolcrab_island::settings(&crate::popover::SECTION_IDS));
+    specs.extend(toolcrab_island::settings(&crate::popover::section_ids()));
     specs.push(crate::quick::setting(crate::quick::Place::Island));
     specs.extend(crate::widgets::settings(crate::widgets::Place::Island));
     specs.extend(crate::widgets::settings(crate::widgets::Place::Home));
-    specs.extend(toolcrab_clipboard::settings());
-    specs.extend(toolcrab_audio::settings());
-    specs.extend(toolcrab_color::settings());
-    specs.extend(toolcrab_monitor::settings());
-    specs.extend(toolcrab_timer::settings());
-    specs.extend(toolcrab_processes::settings());
-    specs.extend(toolcrab_homebrew::settings());
+    specs.extend(feature_settings(&crate::features::uis()));
     specs.extend(setting::agent_settings());
     specs
+}
+
+/// The features' own settings, in the order of their settings pages (a feature without a page
+/// last).
+fn feature_settings(uis: &UiRegistry) -> Vec<SettingSpec> {
+    let mut uis: Vec<_> = uis.iter().collect();
+    uis.sort_by_key(|ui| ui.settings_page().map_or(u32::MAX, |page| page.rank));
+    uis.iter().flat_map(|ui| ui.settings()).collect()
 }
 
 /// The settings commands and `toolcrab.capabilities`, for the command list and the MCP tools.
@@ -193,7 +194,7 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
     }
     let spec = declared(&command.name);
     let clipboard = cx
-        .try_global::<crate::ClipboardUi>()
+        .try_global::<toolcrab_clipboard::ui::contract::ClipboardUi>()
         .map(|ui| ui.0.read(cx).handle().clone());
     let command = match (&clipboard, names_entry(spec)) {
         (Some(clipboard), Some(arg)) => by_lasting_name(command, arg, &clipboard.entries())?,
@@ -487,22 +488,18 @@ fn store(spec: &SettingSpec, value: Value, cx: &mut App) -> Result<Value, Comman
 }
 
 /// What applies a stored change of `[section] key` live, for a command and the Settings window
-/// alike. `None`: no apply function is known (a new setting
-/// without one; a test keeps this from happening). `[features]` goes through
-/// `set_feature_enabled` instead.
+/// alike: the app's own sections here, a feature's section by its `FeatureUi::live`. `None`: no
+/// apply function is known (a new setting without one; a test keeps this from happening).
+/// `[features]` goes through `set_feature_enabled` instead.
 fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
     let nothing: fn(&mut App) = |_| {};
     Some(match (section, key) {
         // `settings::update` applies a new theme; every window is redrawn after a change,
-        // which applies the capture mode, the tab order and the attention switch.
-        ("", "theme")
-        | ("general", "hide_from_capture" | "tab_order")
-        | ("homebrew", "attention") => nothing,
+        // which applies the capture mode and the tab order.
+        ("", "theme") | ("general", "hide_from_capture" | "tab_order") => nothing,
         // Read when the popover opens, at each notice, at each request, or at a (MCP) start.
         ("popover", "quick" | "section")
         | ("island", "notify_copy" | "notify_volume" | "hotkey")
-        | ("clipboard", "hotkey")
-        | ("processes", "agent_stop")
         | ("agents", _) => nothing,
         ("general", "language") => crate::language::apply,
         ("island", "open_on_hover" | "open_delay_ms") => island::apply_open_on_hover,
@@ -516,18 +513,7 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("window", "home_widgets" | "home_wide_widgets") => {
             |cx| crate::widgets::apply(crate::widgets::Place::Home, cx)
         }
-        ("clipboard", "paste_on_select") => crate::apply_paste_on_select,
-        ("clipboard", "passwords" | "password_signal") => crate::apply_secret_settings,
-        ("clipboard", "privacy") => crate::apply_privacy,
-        ("audio", "sort") => crate::apply_sort_mode,
-        ("audio", "order") => crate::apply_mixer_order,
-        // These modules apply their whole section from the settings.
-        ("timer", _) => crate::timer::apply,
-        ("color", _) => crate::color::apply,
-        ("monitor", _) => crate::monitor::apply,
-        ("processes", "view" | "sort") => crate::processes::apply,
-        ("homebrew", "check_every_hours") => crate::homebrew::apply,
-        _ => return None,
+        (feature, key) => return crate::features::uis().get(feature)?.live(key),
     })
 }
 
@@ -542,12 +528,7 @@ pub(crate) mod tests {
         crate::all_features()
             .features
             .iter()
-            .map(|feature| FeatureInfo {
-                id: feature.id(),
-                name: feature.name(),
-                description: feature.description(),
-                running: false,
-            })
+            .map(|feature| FeatureInfo::of(feature.as_ref(), false))
             .collect()
     }
 
@@ -779,7 +760,7 @@ pub(crate) mod tests {
         let sections = |settings: &toolcrab_island::IslandSettings| {
             toolcrab_island::shown_sections(
                 settings.sections.as_deref(),
-                &crate::popover::SECTION_IDS,
+                &crate::popover::section_ids(),
             )
         };
         assert_eq!(sections(&island), sections(&default));
@@ -825,12 +806,12 @@ pub(crate) mod tests {
     fn the_defaults_of_hand_read_and_app_keys_match_their_readers() {
         let list =
             |name: &str| -> Vec<String> { serde_json::from_value(named(name).default).unwrap() };
-        assert_eq!(list("popover.quick"), crate::quick::DEFAULT);
-        assert_eq!(list("island.quick"), crate::quick::DEFAULT);
+        assert_eq!(list("popover.quick"), crate::quick::defaults());
+        assert_eq!(list("island.quick"), crate::quick::defaults());
         let tabs = list("general.tab_order");
         assert_eq!(
-            toolcrab_core::choice::ordered(Some(&tabs), &crate::popover::SECTION_IDS),
-            toolcrab_core::choice::ordered(None, &crate::popover::SECTION_IDS)
+            toolcrab_core::choice::ordered(Some(&tabs), &crate::popover::section_ids()),
+            toolcrab_core::choice::ordered(None, &crate::popover::section_ids())
         );
         for (place, key) in [
             (crate::widgets::Place::Island, "island"),
@@ -855,7 +836,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             named("popover.section").default,
-            crate::popover::SECTION_IDS[0],
+            crate::popover::section_ids()[0],
             "absent, the popover opens on the first tab of the default order"
         );
         for feature in feature_infos() {
@@ -906,7 +887,7 @@ pub(crate) mod tests {
                             || resolve(chosen, &no_system, &available()) == chosen)
                             .then(|| chosen.to_string())
                     }
-                    "popover.section" => crate::popover::SECTION_IDS
+                    "popover.section" => crate::popover::section_ids()
                         .contains(word)
                         .then(|| word.to_string()),
                     "island.hover_modifier" => {
@@ -951,10 +932,10 @@ pub(crate) mod tests {
             for member in members {
                 let known = match name.as_str() {
                     "general.tab_order" | "island.sections" => {
-                        crate::popover::SECTION_IDS.contains(member)
+                        crate::popover::section_ids().contains(member)
                     }
                     "popover.quick" | "island.quick" => {
-                        crate::quick::ITEMS.iter().any(|(id, _)| id == member)
+                        crate::quick::items().iter().any(|item| item.id == *member)
                     }
                     "island.widgets"
                     | "island.wide_widgets"
@@ -988,9 +969,10 @@ pub(crate) mod tests {
 
     /// The English names of the Settings window's pages: the `page` its settings name.
     fn window_pages() -> Vec<String> {
-        crate::settings_window::SettingsPage::ALL
+        crate::settings_window::SettingsPage::all()
+            .into_iter()
             .map(|page| page.label())
-            .to_vec()
+            .collect()
     }
 
     #[test]
@@ -1002,6 +984,58 @@ pub(crate) mod tests {
             .map(|spec| spec.name())
             .collect();
         assert_eq!(without, NO_SETTINGS_CONTROL.map(String::from).into());
+    }
+
+    /// The settings a row of the Settings window shows or changes: its control's setting or a
+    /// setting label (a read-only or hand-drawn row), on every declared page with the given
+    /// settings and their opposite, plus the Modules and Agents switches.
+    fn shown_by_a_row() -> BTreeSet<String> {
+        let island = toolcrab_island::IslandSettings::default();
+        let mut flipped = Settings::default();
+        flipped.set_key("island", "open_on_hover", !island.open_on_hover);
+        flipped.set_key("island", "close_on_leave", !island.close_on_leave);
+        let mut names = BTreeSet::new();
+        for settings in [Settings::default(), flipped] {
+            for page in crate::settings_window::declared_pages() {
+                let described = page.describe(&settings);
+                for group in described["groups"].as_array().unwrap() {
+                    for row in group["rows"].as_array().unwrap() {
+                        for name in [&row["control"]["setting"], &row["label"]["setting_label"]] {
+                            if let Some(name) = name.as_str() {
+                                names.insert(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        names.extend(
+            registry()
+                .into_iter()
+                .filter(|spec| {
+                    spec.section == FEATURES
+                        || matches!(spec.place, Place::Settings { page } if page == setting::AGENTS_PAGE)
+                })
+                .map(|spec| spec.name()),
+        );
+        names
+    }
+
+    #[test]
+    fn every_setting_has_a_declared_row_or_is_listed_as_having_none() {
+        let registry = names(&registry());
+        let shown = shown_by_a_row();
+        let unknown: Vec<&String> = shown.difference(&registry).collect();
+        assert!(
+            unknown.is_empty(),
+            "rows of no registry setting: {unknown:?}"
+        );
+        let without: BTreeSet<String> = registry.difference(&shown).cloned().collect();
+        assert_eq!(
+            without,
+            NO_SETTINGS_CONTROL.map(String::from).into(),
+            "a new setting needs a row on its feature's page, or a place in NO_SETTINGS_CONTROL"
+        );
     }
 
     #[test]
@@ -1896,32 +1930,10 @@ pub(crate) mod tests {
         commands
     }
 
-    /// What an agent uses for each quick-strip item's action: commands or `settings.*` keys.
-    /// The attention item only leads to other places (`window.open`) and Accessibility,
-    /// which only the user can grant.
-    const QUICK_ACTIONS: [(&str, &[&str]); 12] = [
-        ("audio.output_mute", &["audio.mute_all", "audio.status"]),
-        ("audio.mic_mute", &["audio.mic_mute", "audio.status"]),
-        ("awake.keep", &["awake.set", "awake.status"]),
-        ("clipboard.privacy", &["clipboard.privacy"]),
-        ("color.pick", &["color.pick", "color.pick_status"]),
-        ("monitor.gpu", &["monitor.status"]),
-        ("monitor.memory", &["monitor.status"]),
-        (
-            "timer",
-            &[
-                "timer.start",
-                "timer.pause",
-                "timer.resume",
-                "timer.cancel",
-                "timer.dismiss",
-            ],
-        ),
-        (
-            "media",
-            &["media.play_pause", "media.next", "media.previous"],
-        ),
-        ("audio.output", &["audio.outputs", "audio.set_output"]),
+    /// What an agent uses for the app's own quick-strip items (the features declare theirs in
+    /// `QuickSpec::actions`). The attention item only leads to other places (`window.open`) and
+    /// Accessibility, which only the user can grant.
+    const APP_QUICK_ACTIONS: [(&str, &[&str]); 2] = [
         ("widgets.add", &["widgets.add"]),
         (
             "attention",
@@ -1935,11 +1947,15 @@ pub(crate) mod tests {
         let settings = names(&registry());
         let known =
             |name: &str| commands.iter().any(|spec| spec.name == name) || settings.contains(name);
-        let mut quick: Vec<&str> = crate::quick::ITEMS.iter().map(|(id, _)| *id).collect();
-        quick.extend([crate::widgets::ADD_ID, crate::attention::QUICK_ID]);
-        let listed: Vec<&str> = QUICK_ACTIONS.iter().map(|(id, _)| *id).collect();
-        assert_eq!(listed, quick, "a new quick item needs its command here");
-        for (id, actions) in QUICK_ACTIONS {
+        let listed: Vec<&str> = APP_QUICK_ACTIONS.iter().map(|(id, _)| *id).collect();
+        assert_eq!(listed, [crate::widgets::ADD_ID, crate::attention::QUICK_ID]);
+        let declared: Vec<(&str, &[&str])> = crate::quick::items()
+            .into_iter()
+            .map(|item| (item.id, item.actions))
+            .chain(APP_QUICK_ACTIONS)
+            .collect();
+        for (id, actions) in declared {
+            assert!(!actions.is_empty(), "{id}: no command does what it does");
             for action in actions {
                 assert!(known(action), "{id}: `{action}` is no command or setting");
             }
@@ -1948,7 +1964,7 @@ pub(crate) mod tests {
         let words = |name: &str, key: &str| -> Vec<String> {
             serde_json::from_value(spec(name).params["properties"][key]["enum"].clone()).unwrap()
         };
-        for section in crate::popover::SECTION_IDS {
+        for section in crate::popover::section_ids() {
             for (command, key) in [
                 (crate::ui_commands::ISLAND_OPEN, "section"),
                 (crate::ui_commands::POPOVER_OPEN, "section"),
@@ -1967,14 +1983,14 @@ pub(crate) mod tests {
             );
         }
         assert!(words(crate::ui_commands::WINDOW_OPEN, "tool").contains(&crate::home::ID.into()));
-        for page in crate::settings_window::SettingsPage::ALL {
+        for page in crate::settings_window::SettingsPage::all() {
             assert!(
                 words(crate::ui_commands::WINDOW_OPEN, "page").contains(&page.id().into()),
                 "{}",
                 page.id()
             );
         }
-        for widget in crate::widgets::Widget::ALL {
+        for widget in crate::widgets::Widget::all() {
             for command in [
                 crate::ui_commands::WIDGETS_ADD,
                 crate::ui_commands::WIDGETS_REMOVE,

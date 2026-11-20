@@ -1,0 +1,286 @@
+//! The colour picker's `FeatureUi`: its `[color]` settings, its section, its quick button and
+//! its settings page.
+
+use std::rc::Rc;
+
+use gpui::{App, Entity, Global, SharedString, Window};
+use serde_json::json;
+use toolcrab_core::choice::toggled;
+use toolcrab_ui::feature::{FeatureUi, HasUi, QuickSpec, SectionContext, SectionSpec};
+use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
+use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key};
+
+use super::ColorModel;
+use crate::service::format::Format;
+use crate::service::settings::{DEFAULT_FORMATS, HISTORY_LIMIT_CHOICES};
+use crate::{ColorFeature, ColorHandle, ColorSettings, ID};
+
+/// The colour state as a GPUI entity, for the section and the quick strip.
+pub struct ColorUi(pub Entity<ColorModel>);
+
+impl Global for ColorUi {}
+
+/// The `[color]` section, or its defaults when it is broken.
+pub fn color_settings(cx: &App) -> ColorSettings {
+    host::section(cx, ID)
+}
+
+/// Gives the feature the saved settings (at start and after every change).
+pub fn apply(cx: &mut App) {
+    let settings = color_settings(cx);
+    if let Some(ui) = cx.try_global::<ColorUi>() {
+        ui.0.read(cx).handle().set_settings(settings);
+    }
+}
+
+fn default_names() -> Vec<&'static str> {
+    DEFAULT_FORMATS.iter().map(|format| format.name()).collect()
+}
+
+/// Whether the section lists `format` now.
+pub fn shows_format(format: Format, cx: &App) -> bool {
+    color_settings(cx).formats().contains(&format)
+}
+
+/// `[color] formats` with `format` listed (`on`) or not.
+pub fn formats_after(format: Format, on: bool, cx: &App) -> Vec<String> {
+    formats_toggled(&color_settings(cx), format, on)
+}
+
+/// `[color] formats` of `settings` with `format` listed (`on`) or not.
+fn formats_toggled(settings: &ColorSettings, format: Format, on: bool) -> Vec<String> {
+    // Start from what is shown, so unchecking a default format keeps the other defaults.
+    let shown: Vec<String> = settings
+        .formats()
+        .iter()
+        .map(|format| format.name().to_string())
+        .collect();
+    let configured = settings.formats.as_ref().map(|_| shown.as_slice());
+    toggled(configured, &default_names(), format.name(), on)
+}
+
+/// The colour picker's UI, holding the feature's handle.
+pub struct ColorFeatureUi {
+    handle: ColorHandle,
+}
+
+impl HasUi for ColorFeature {
+    fn ui(&self) -> Rc<dyn FeatureUi> {
+        Rc::new(ColorFeatureUi {
+            handle: self.color_handle(),
+        })
+    }
+}
+
+impl FeatureUi for ColorFeatureUi {
+    fn id(&self) -> &'static str {
+        ID
+    }
+
+    fn install(&self, cx: &mut App) {
+        let model = ColorModel::new(self.handle.clone(), cx);
+        cx.set_global(ColorUi(model));
+        apply(cx);
+    }
+
+    fn section(&self) -> Option<SectionSpec> {
+        Some(SectionSpec {
+            title_key: key!("color.section.title"),
+            shows_clipboard: false,
+        })
+    }
+
+    fn first_height(&self, cx: &App) -> f32 {
+        cx.global::<ColorUi>().0.read(cx).wanted_height()
+    }
+
+    fn build_section(
+        &self,
+        at: &SectionContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Section> {
+        let model = cx.global::<ColorUi>().0.clone();
+        Some(super::section(
+            model,
+            Rc::new(host::dispatch),
+            at.close.clone(),
+            window,
+            cx,
+        ))
+    }
+
+    fn quick_items(&self) -> Vec<QuickSpec> {
+        vec![QuickSpec {
+            id: super::QUICK_ID,
+            title_key: key!("color.quick.pick.title"),
+            rank: 50,
+            default: false,
+            actions: &["color.pick", "color.pick_status"],
+        }]
+    }
+
+    fn build_quick(
+        &self,
+        ids: &[&str],
+        _show_section: &ShowSection,
+        cx: &mut App,
+    ) -> Vec<QuickItem> {
+        if !ids.contains(&super::QUICK_ID) {
+            return Vec::new();
+        }
+        vec![super::quick_item(
+            Rc::new(host::dispatch),
+            Rc::new(host::close_panels),
+            cx,
+        )]
+    }
+
+    fn settings(&self) -> Vec<toolcrab_core::setting::SettingSpec> {
+        crate::settings()
+    }
+
+    fn settings_page(&self) -> Option<PageSpec> {
+        Some(PageSpec {
+            id: ID,
+            label_key: key!("settings.pages.color"),
+            icon: Lucide::Pipette,
+            rank: 60,
+            groups: Rc::new(|_| page_groups()),
+        })
+    }
+
+    fn live(&self, _key: &str) -> Option<fn(&mut App)> {
+        Some(apply)
+    }
+}
+
+/// Which formats the section lists, how they are written, what a pick copies and how many
+/// colours the history keeps.
+fn page_groups() -> Vec<Group> {
+    let formats = Group::new()
+        .title(Text::SettingLabel("color.formats"))
+        .rows(Format::ALL.into_iter().map(|format| {
+            Row::new(
+                Text::Plain(super::logic::format_label(format)),
+                Control::Checkbox {
+                    setting: "color.formats",
+                    read: Rc::new(move |cx| shows_format(format, cx)),
+                    write: Rc::new(move |on, cx| json!(formats_after(format, on, cx))),
+                },
+            )
+        }));
+    let copy_options = Format::ALL
+        .into_iter()
+        .map(|format| {
+            (
+                SharedString::from(format.name()),
+                SharedString::from(super::logic::format_label(format)),
+            )
+        })
+        .collect();
+    let copy = Control::Dropdown {
+        setting: "color.copy_format",
+        options: copy_options,
+        read: Rc::new(|cx| SharedString::from(color_settings(cx).copy_format().name())),
+        write: Rc::new(|value, _| Format::from_name(value).map(|format| json!(format.name()))),
+    };
+    let limit_options = HISTORY_LIMIT_CHOICES
+        .into_iter()
+        .map(|limit| {
+            (
+                SharedString::from(limit.to_string()),
+                SharedString::from(limit.to_string()),
+            )
+        })
+        .collect();
+    let limit = Control::integers("color.history_limit", limit_options, |cx| {
+        SharedString::from(color_settings(cx).history_limit().to_string())
+    });
+    let options = Group::new()
+        .row(
+            Row::new(Text::SettingLabel("color.copy_format"), copy)
+                .description(Text::Key(key!("settings.color.copy_format_description"))),
+        )
+        .row(
+            Row::new(
+                Text::SettingLabel("color.uppercase_hex"),
+                Control::switch("color.uppercase_hex", |cx| color_settings(cx).uppercase_hex),
+            )
+            .description(Text::Key(key!("settings.color.uppercase_hex_description"))),
+        )
+        .row(
+            Row::new(
+                Text::SettingLabel("color.legacy_commas"),
+                Control::switch("color.legacy_commas", |cx| color_settings(cx).legacy_commas),
+            )
+            .description(Text::Key(key!("settings.color.legacy_commas_description"))),
+        )
+        .row(
+            Row::new(Text::SettingLabel("color.history_limit"), limit)
+                .description(Text::Key(key!("settings.color.history_limit_description"))),
+        );
+    vec![formats, options]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_formats(formats: Option<&[&str]>) -> ColorSettings {
+        ColorSettings {
+            formats: formats.map(|list| list.iter().map(|name| name.to_string()).collect()),
+            ..ColorSettings::default()
+        }
+    }
+
+    #[test]
+    fn default_names_are_the_default_formats_in_order() {
+        assert_eq!(default_names(), ["hex", "rgb", "hsl"]);
+    }
+
+    #[test]
+    fn toggling_without_a_saved_list_starts_from_the_defaults() {
+        let settings = with_formats(None);
+        assert_eq!(
+            formats_toggled(&settings, Format::Hsl, false),
+            ["hex", "rgb"]
+        );
+        let added = formats_toggled(&settings, Format::Oklch, true);
+        assert_eq!(added.first().map(String::as_str), Some("hex"));
+        assert_eq!(added.last().map(String::as_str), Some(Format::Oklch.name()));
+        assert_eq!(added.len(), 4);
+    }
+
+    #[test]
+    fn toggling_a_saved_list_keeps_its_order_and_drops_unknown_words() {
+        let settings = with_formats(Some(&["rgb", "nonsense", "hex"]));
+        assert_eq!(formats_toggled(&settings, Format::Rgb, false), ["hex"]);
+        assert_eq!(
+            formats_toggled(&settings, Format::Hsl, true),
+            ["rgb", "hex", "hsl"]
+        );
+    }
+
+    #[test]
+    fn turning_on_a_shown_format_or_off_a_hidden_one_changes_nothing() {
+        let settings = with_formats(Some(&["hex"]));
+        assert_eq!(formats_toggled(&settings, Format::Hex, true), ["hex"]);
+        assert_eq!(formats_toggled(&settings, Format::Rgb, false), ["hex"]);
+    }
+
+    #[test]
+    fn a_saved_empty_list_toggles_from_the_shown_defaults() {
+        let settings = with_formats(Some(&[]));
+        assert_eq!(
+            formats_toggled(&settings, Format::Rgb, false),
+            ["hex", "hsl"]
+        );
+    }
+
+    #[test]
+    fn unchecking_the_last_format_saves_an_empty_list() {
+        let settings = with_formats(Some(&["tuple"]));
+        assert!(formats_toggled(&settings, Format::Tuple, false).is_empty());
+    }
+}

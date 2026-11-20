@@ -348,6 +348,11 @@ impl Feature for ClipboardFeature {
         "Remembers copied text, links, images and files."
     }
 
+    /// The switch decides whether copies are kept at all.
+    fn private_switch(&self) -> bool {
+        true
+    }
+
     fn start(&mut self) -> Result<()> {
         #[cfg(test)]
         if let Some((pasteboard, dir)) = &self.fake {

@@ -1,0 +1,264 @@
+//! The UI side of a feature (`FeatureUi`): what it shows in the popover, the island and the
+//! main window, its quick items and widgets, its attention items and its settings page. Each
+//! feature crate implements it next to its `Feature`; the app keeps them in a `UiRegistry` and
+//! names no feature itself. Declarations (ids, keys, ranks) are plain data; the builders run
+//! with a `cx` once `install` made the feature's models.
+
+use std::rc::Rc;
+
+use gpui::{AnyView, App, Global, Subscription, Window};
+use toolcrab_core::setting::SettingSpec;
+
+use crate::attention::Item;
+use crate::settings_page::PageSpec;
+use crate::{CloseSection, Presentation, QuickItem, QuickShape, Section, ShowSection};
+
+/// A feature's section: its tab in the popover and the island, its tool in the main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SectionSpec {
+    /// The key of its title (`key!(…)`).
+    pub title_key: &'static str,
+    /// Whether it shows clipboard content (windows that draw it may hide from screen capture).
+    pub shows_clipboard: bool,
+}
+
+/// Where a section is built and how it closes its window.
+#[derive(Clone)]
+pub struct SectionContext {
+    pub presentation: Presentation,
+    pub close: CloseSection,
+}
+
+/// A quick item the user can choose for a strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuickSpec {
+    /// Stable id in `[popover] quick` and `[island] quick`, `<feature>.<what>`.
+    pub id: &'static str,
+    /// The key of its title (`key!(…)`).
+    pub title_key: &'static str,
+    /// Its place in the Settings list and in a strip without a saved list (lower first).
+    pub rank: u32,
+    /// Shown when the config does not say.
+    pub default: bool,
+    /// The commands that do what the item does, so an agent can too.
+    pub actions: &'static [&'static str],
+}
+
+/// A quick item that shows by itself now, unless the island's widget panel shows `widget`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Automatic {
+    pub id: &'static str,
+    pub widget: Option<&'static str>,
+}
+
+/// A widget of the island's panel and of Home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WidgetSpec {
+    /// Its id in the config and in commands.
+    pub name: &'static str,
+    /// Its English title, for the commands' answers (`widgets.list`).
+    pub title: &'static str,
+    /// The key of its title in the "+" menu and the tooltips.
+    pub title_key: &'static str,
+    /// Its place in the "+" menu (lower first).
+    pub rank: u32,
+    /// On Home when `[window] home_widgets` is absent.
+    pub home_default: bool,
+}
+
+/// Redraws or rebuilds what depends on a feature's state.
+pub type OnChange = Rc<dyn Fn(&mut App)>;
+
+/// The UI of one feature. Every method has a default, so a feature declares only what it shows.
+pub trait FeatureUi {
+    /// The feature id (`Feature::id`).
+    fn id(&self) -> &'static str;
+
+    /// Registers the feature's key bindings; once, at app start, after gpui-component's own (so
+    /// the feature's win), before any window.
+    fn init(&self, _cx: &mut App) {}
+
+    /// The global hotkey that opens the menu-bar panel on this feature's section, as its
+    /// settings say (`None` or an empty text: none).
+    fn hotkey(&self, _cx: &App) -> Option<String> {
+        None
+    }
+
+    /// Creates the feature's models and applies its saved settings; once, at app start,
+    /// before any window and before the features start.
+    fn install(&self, _cx: &mut App) {}
+
+    fn section(&self) -> Option<SectionSpec> {
+        None
+    }
+
+    /// The section's height before its view exists (a new popover starts with an empty search).
+    fn first_height(&self, _cx: &App) -> f32 {
+        0.0
+    }
+
+    fn build_section(
+        &self,
+        _at: &SectionContext,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<Section> {
+        None
+    }
+
+    fn quick_items(&self) -> Vec<QuickSpec> {
+        Vec::new()
+    }
+
+    /// The shape of item `id` while the feature is idle.
+    fn quick_shape(&self, _id: &str) -> QuickShape {
+        QuickShape::TOGGLE
+    }
+
+    /// The shape `build_quick` gives item `id` now (it may change with the feature's state).
+    fn quick_shape_now(&self, id: &str, _cx: &App) -> QuickShape {
+        self.quick_shape(id)
+    }
+
+    /// The views of those of `ids` that are this feature's, in any order. `show_section` opens
+    /// a tab of the panel they sit in.
+    fn build_quick(
+        &self,
+        _ids: &[&str],
+        _show_section: &ShowSection,
+        _cx: &mut App,
+    ) -> Vec<QuickItem> {
+        Vec::new()
+    }
+
+    /// The quick items that show by themselves now.
+    fn automatic_quick(&self, _cx: &App) -> Vec<Automatic> {
+        Vec::new()
+    }
+
+    fn widgets(&self) -> Vec<WidgetSpec> {
+        Vec::new()
+    }
+
+    /// The compact view of widget `name`.
+    fn build_widget(
+        &self,
+        _name: &str,
+        _show_section: &ShowSection,
+        _cx: &mut App,
+    ) -> Option<AnyView> {
+        None
+    }
+
+    /// Its place among the attention sources (lower first).
+    fn attention_rank(&self) -> u32 {
+        u32::MAX
+    }
+
+    /// The feature's attention items now (`Item::source` is the feature id).
+    fn attention(&self, _cx: &App) -> Vec<Item> {
+        Vec::new()
+    }
+
+    /// Calls `on_change` when the feature's attention items or sidebar badge may have changed.
+    fn observe_attention(&self, _on_change: OnChange, _cx: &mut App) -> Option<Subscription> {
+        None
+    }
+
+    /// Calls `on_change` when its automatic quick items or their shapes may have changed.
+    fn observe_quick(&self, _on_change: OnChange, _cx: &mut App) -> Option<Subscription> {
+        None
+    }
+
+    /// Whether the running feature needs the Accessibility permission now.
+    fn needs_accessibility(&self, _cx: &App) -> bool {
+        false
+    }
+
+    /// Whether its tool's row in the main window's sidebar ends with a `badge`.
+    fn has_badge(&self) -> bool {
+        false
+    }
+
+    /// The count after its tool's name in the main window's sidebar (shown when above 0).
+    fn badge(&self, _cx: &App) -> Option<usize> {
+        None
+    }
+
+    /// The feature's settings for the registry (`settings.list`, `settings.set`).
+    fn settings(&self) -> Vec<SettingSpec> {
+        Vec::new()
+    }
+
+    fn settings_page(&self) -> Option<PageSpec> {
+        None
+    }
+
+    /// What applies a stored change of `[<id>] key` at once; `Some(nothing)` when nothing
+    /// needs to, `None` for a key it does not know.
+    fn live(&self, _key: &str) -> Option<fn(&mut App)> {
+        None
+    }
+}
+
+/// Builds the UI of a feature (implemented by each feature next to its `Feature`).
+pub trait HasUi {
+    fn ui(&self) -> Rc<dyn FeatureUi>;
+}
+
+/// The UI of every feature, in registration order.
+#[derive(Clone, Default)]
+pub struct UiRegistry(pub Vec<Rc<dyn FeatureUi>>);
+
+impl Global for UiRegistry {}
+
+impl UiRegistry {
+    pub fn get(&self, id: &str) -> Option<&Rc<dyn FeatureUi>> {
+        self.0.iter().find(|ui| ui.id() == id)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Rc<dyn FeatureUi>> {
+        self.0.iter()
+    }
+
+    /// The features with a section, in registration order (the default tab order).
+    pub fn section_ids(&self) -> Vec<&'static str> {
+        self.0
+            .iter()
+            .filter(|ui| ui.section().is_some())
+            .map(|ui| ui.id())
+            .collect()
+    }
+
+    /// Every choosable quick item, by rank.
+    pub fn quick_items(&self) -> Vec<QuickSpec> {
+        let mut items: Vec<QuickSpec> = self.0.iter().flat_map(|ui| ui.quick_items()).collect();
+        items.sort_by_key(|item| item.rank);
+        items
+    }
+
+    /// Every widget with the feature it needs, by rank.
+    pub fn widgets(&self) -> Vec<(WidgetSpec, &'static str)> {
+        let mut widgets: Vec<(WidgetSpec, &'static str)> = self
+            .0
+            .iter()
+            .flat_map(|ui| ui.widgets().into_iter().map(|widget| (widget, ui.id())))
+            .collect();
+        widgets.sort_by_key(|(widget, _)| widget.rank);
+        widgets
+    }
+
+    /// The features' settings pages, by rank.
+    pub fn pages(&self) -> Vec<PageSpec> {
+        let mut pages: Vec<PageSpec> = self.0.iter().filter_map(|ui| ui.settings_page()).collect();
+        pages.sort_by_key(|page| page.rank);
+        pages
+    }
+
+    /// The feature that owns quick item `id` (`<feature>.<what>`, or the feature id).
+    pub fn owner_of_quick(&self, id: &str) -> Option<&Rc<dyn FeatureUi>> {
+        self.0
+            .iter()
+            .find(|ui| ui.quick_items().iter().any(|item| item.id == id))
+    }
+}

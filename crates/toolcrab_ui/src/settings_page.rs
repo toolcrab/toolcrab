@@ -1,0 +1,438 @@
+//! A settings page as data (`PageSpec`: groups of controls, each bound to a registry setting)
+//! and the one renderer that turns it into gpui-component's `SettingPage`. Every control writes
+//! through `host::store`, so a change is checked, stored and applied like `settings.set`.
+
+use std::rc::Rc;
+
+use gpui::{AnyElement, App, Axis, Pixels, SharedString, Styled, Window, px};
+use gpui_component::setting::{
+    NumberFieldOptions, RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
+};
+use serde_json::{Value, json};
+use toolcrab_core::Settings;
+
+use crate::{Lucide, host, t};
+
+/// Content width at or below which every row is stacked; mirrors gpui-component's private
+/// `STACKED_LAYOUT_MAX_WIDTH`, which it does not expose.
+pub const STACKED_MAX_W: Pixels = px(480.);
+
+/// Widest control in a horizontal row: past [`STACKED_MAX_W`] the row is at least 448 px
+/// (page padding 2 × 16), the title column may take 60 % of it, the gap is 12 px.
+pub const FIELD_MAX_W: Pixels = px(167.);
+
+/// The row layout gpui-component picks for a settings page `content_width` wide.
+pub fn row_layout(content_width: Pixels) -> Axis {
+    if content_width <= STACKED_MAX_W {
+        Axis::Vertical
+    } else {
+        Axis::Horizontal
+    }
+}
+
+/// Caps a control at [`FIELD_MAX_W`] in a horizontal row; a stacked row keeps its full width.
+pub fn capped<E: Styled>(element: E, layout: Axis) -> E {
+    match layout {
+        Axis::Horizontal => element.max_w(FIELD_MAX_W),
+        Axis::Vertical => element,
+    }
+}
+
+/// The label of registry setting `name` (`section.key`, or `theme`) in the user's language.
+/// Its English is the registry's label, which `settings.list` prints; a test keeps them equal.
+pub fn setting_label(name: &str) -> String {
+    t!(&format!("settings.specs.{name}.label"))
+}
+
+/// The registry description of setting `name` in the user's language (only for settings
+/// whose description the window shows).
+pub fn setting_description(name: &str) -> String {
+    t!(&format!("settings.specs.{name}.description"))
+}
+
+/// "Takes effect …" for setting `name` whose change does not apply at once, in the user's
+/// language; its English is built from the registry's `restart`.
+pub fn setting_restart(name: &str) -> String {
+    t!(&format!("settings.specs.{name}.restart"))
+}
+
+/// A text of the page, looked up when the page is built.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Text {
+    /// A key of the locale files (`key!(…)`).
+    Key(&'static str),
+    /// The label of a registry setting (`setting_label`).
+    SettingLabel(&'static str),
+    /// The description of a registry setting (`setting_description`).
+    SettingDescription(&'static str),
+    /// Already in the user's language.
+    Plain(String),
+}
+
+impl Text {
+    pub fn text(&self) -> String {
+        match self {
+            Text::Key(key) => t!(key),
+            Text::SettingLabel(name) => setting_label(name),
+            Text::SettingDescription(name) => setting_description(name),
+            Text::Plain(text) => text.clone(),
+        }
+    }
+
+    fn describe(&self) -> Value {
+        match self {
+            Text::Key(key) => json!({ "key": key, "en": self.text() }),
+            Text::SettingLabel(name) => json!({ "setting_label": name, "en": self.text() }),
+            Text::SettingDescription(name) => {
+                json!({ "setting_description": name, "en": self.text() })
+            }
+            Text::Plain(text) => json!({ "plain": text }),
+        }
+    }
+}
+
+pub type ReadBool = Rc<dyn Fn(&App) -> bool>;
+pub type ReadText = Rc<dyn Fn(&App) -> SharedString>;
+pub type ReadNumber = Rc<dyn Fn(&App) -> f64>;
+/// The value to store for a new bool, number or text; `WriteChoice` may store nothing.
+pub type WriteBool = Rc<dyn Fn(bool, &App) -> Value>;
+pub type WriteNumber = Rc<dyn Fn(f64, &App) -> Value>;
+pub type WriteText = Rc<dyn Fn(&str, &App) -> Value>;
+pub type WriteChoice = Rc<dyn Fn(&str, &App) -> Option<Value>>;
+/// Builds a page's groups from the current settings.
+pub type Groups = Rc<dyn Fn(&Settings) -> Vec<Group>>;
+/// Draws a control the declared kinds cannot express (a read-only text, a button, a list).
+pub type Draw = Rc<dyn Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement>;
+
+/// A control and the registry setting it writes (`section.key`). Each `write` gives the value
+/// to store; `None` stores nothing.
+#[derive(Clone)]
+pub enum Control {
+    Switch {
+        setting: &'static str,
+        read: ReadBool,
+        write: WriteBool,
+    },
+    Checkbox {
+        setting: &'static str,
+        read: ReadBool,
+        write: WriteBool,
+    },
+    /// A dropdown of `(value, label)`; capped in a horizontal row.
+    Dropdown {
+        setting: &'static str,
+        options: Vec<(SharedString, SharedString)>,
+        read: ReadText,
+        write: WriteChoice,
+    },
+    Number {
+        setting: &'static str,
+        min: f64,
+        max: f64,
+        step: f64,
+        read: ReadNumber,
+        write: WriteNumber,
+    },
+    /// A text field; capped in a horizontal row.
+    Input {
+        setting: &'static str,
+        read: ReadText,
+        write: WriteText,
+    },
+    /// Drawn by the feature; `kind` names it in the golden file.
+    Custom { kind: &'static str, draw: Draw },
+}
+
+impl Control {
+    /// A switch that stores what it shows.
+    pub fn switch(setting: &'static str, read: impl Fn(&App) -> bool + 'static) -> Self {
+        Control::Switch {
+            setting,
+            read: Rc::new(read),
+            write: Rc::new(|on, _| json!(on)),
+        }
+    }
+
+    /// A dropdown that stores the chosen value as text.
+    pub fn words(
+        setting: &'static str,
+        options: Vec<(SharedString, SharedString)>,
+        read: impl Fn(&App) -> SharedString + 'static,
+    ) -> Self {
+        Control::Dropdown {
+            setting,
+            options,
+            read: Rc::new(read),
+            write: Rc::new(|value, _| Some(json!(value))),
+        }
+    }
+
+    /// A dropdown of whole numbers that stores the chosen one as a number.
+    pub fn integers(
+        setting: &'static str,
+        options: Vec<(SharedString, SharedString)>,
+        read: impl Fn(&App) -> SharedString + 'static,
+    ) -> Self {
+        Control::Dropdown {
+            setting,
+            options,
+            read: Rc::new(read),
+            write: Rc::new(|value, _| value.parse::<i64>().ok().map(|number| json!(number))),
+        }
+    }
+
+    pub fn custom(
+        kind: &'static str,
+        draw: impl Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        Control::Custom {
+            kind,
+            draw: Rc::new(draw),
+        }
+    }
+
+    fn describe(&self) -> Value {
+        match self {
+            Control::Switch { setting, .. } => json!({ "kind": "switch", "setting": setting }),
+            Control::Checkbox { setting, .. } => json!({ "kind": "checkbox", "setting": setting }),
+            Control::Dropdown {
+                setting, options, ..
+            } => json!({
+                "kind": "dropdown",
+                "setting": setting,
+                "options": options
+                    .iter()
+                    .map(|(value, label)| [value.to_string(), label.to_string()])
+                    .collect::<Vec<_>>(),
+            }),
+            Control::Number {
+                setting,
+                min,
+                max,
+                step,
+                ..
+            } => json!({
+                "kind": "number",
+                "setting": setting,
+                "min": min,
+                "max": max,
+                "step": step,
+            }),
+            Control::Input { setting, .. } => json!({ "kind": "input", "setting": setting }),
+            Control::Custom { kind, .. } => json!({ "kind": "custom", "custom": kind }),
+        }
+    }
+}
+
+/// One row: its label, an optional description under it, the control; `vertical` stacks it
+/// whatever the width.
+#[derive(Clone)]
+pub struct Row {
+    pub label: Text,
+    pub description: Option<Text>,
+    pub control: Control,
+    pub vertical: bool,
+}
+
+impl Row {
+    pub fn new(label: Text, control: Control) -> Self {
+        Self {
+            label,
+            description: None,
+            control,
+            vertical: false,
+        }
+    }
+
+    pub fn description(mut self, description: Text) -> Self {
+        self.description = Some(description);
+        self
+    }
+
+    pub fn vertical(mut self) -> Self {
+        self.vertical = true;
+        self
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Group {
+    pub title: Option<Text>,
+    pub description: Option<Text>,
+    pub rows: Vec<Row>,
+}
+
+impl Group {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn title(mut self, title: Text) -> Self {
+        self.title = Some(title);
+        self
+    }
+
+    pub fn row(mut self, row: Row) -> Self {
+        self.rows.push(row);
+        self
+    }
+
+    pub fn rows(mut self, rows: impl IntoIterator<Item = Row>) -> Self {
+        self.rows.extend(rows);
+        self
+    }
+}
+
+/// A page of the Settings window. `groups` reads the settings it depends on (a row that shows
+/// only while another setting is on).
+#[derive(Clone)]
+pub struct PageSpec {
+    /// Its word for commands (`window.open --page`): a feature's page uses the feature id.
+    pub id: &'static str,
+    /// The key of its name in the sidebar.
+    pub label_key: &'static str,
+    pub icon: Lucide,
+    /// Its place in the sidebar among the feature pages (lower first).
+    pub rank: u32,
+    pub groups: Groups,
+}
+
+impl PageSpec {
+    pub fn label(&self) -> String {
+        t!(self.label_key)
+    }
+
+    /// The page as gpui-component draws it, its controls capped for `layout`.
+    pub fn render(&self, layout: Axis, settings: &Settings) -> SettingPage {
+        (self.groups)(settings)
+            .into_iter()
+            .fold(SettingPage::new(self.label()), |page, group| {
+                page.group(render_group(group, layout))
+            })
+    }
+
+    /// What the page shows with `settings`, for the golden file.
+    pub fn describe(&self, settings: &Settings) -> Value {
+        let groups: Vec<Value> = (self.groups)(settings)
+            .iter()
+            .map(|group| {
+                json!({
+                    "title": group.title.as_ref().map(Text::describe),
+                    "description": group.description.as_ref().map(Text::describe),
+                    "rows": group.rows.iter().map(|row| json!({
+                        "label": row.label.describe(),
+                        "description": row.description.as_ref().map(Text::describe),
+                        "control": row.control.describe(),
+                        "vertical": row.vertical,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        json!({
+            "page": self.id,
+            "label_key": self.label_key,
+            "label": self.label(),
+            "icon": format!("{:?}", self.icon),
+            "groups": groups,
+        })
+    }
+}
+
+fn render_group(group: Group, layout: Axis) -> SettingGroup {
+    let mut rendered = SettingGroup::new();
+    if let Some(title) = group.title {
+        rendered = rendered.title(title.text());
+    }
+    if let Some(description) = group.description {
+        rendered = rendered.description(description.text());
+    }
+    rendered.items(group.rows.into_iter().map(|row| render_row(row, layout)))
+}
+
+fn render_row(row: Row, layout: Axis) -> SettingItem {
+    let label = row.label.text();
+    let mut item = match row.control {
+        Control::Switch {
+            setting,
+            read,
+            write,
+        } => SettingItem::new(
+            label,
+            SettingField::switch(
+                move |cx| read(cx),
+                move |on, cx| host::store(setting, write(on, cx), cx),
+            ),
+        ),
+        Control::Checkbox {
+            setting,
+            read,
+            write,
+        } => SettingItem::new(
+            label,
+            SettingField::checkbox(
+                move |cx| read(cx),
+                move |on, cx| host::store(setting, write(on, cx), cx),
+            ),
+        ),
+        Control::Dropdown {
+            setting,
+            options,
+            read,
+            write,
+        } => SettingItem::new(
+            label,
+            capped(
+                SettingField::dropdown(
+                    options,
+                    move |cx| read(cx),
+                    move |value, cx| {
+                        if let Some(value) = write(&value, cx) {
+                            host::store(setting, value, cx);
+                        }
+                    },
+                ),
+                layout,
+            ),
+        ),
+        Control::Number {
+            setting,
+            min,
+            max,
+            step,
+            read,
+            write,
+        } => SettingItem::new(
+            label,
+            SettingField::number_input(
+                NumberFieldOptions { min, max, step },
+                move |cx| read(cx),
+                move |number, cx| host::store(setting, write(number, cx), cx),
+            ),
+        ),
+        Control::Input {
+            setting,
+            read,
+            write,
+        } => SettingItem::new(
+            label,
+            capped(
+                SettingField::input(
+                    move |cx| read(cx),
+                    move |text, cx| host::store(setting, write(&text, cx), cx),
+                ),
+                layout,
+            ),
+        ),
+        Control::Custom { draw, .. } => SettingItem::new(
+            label,
+            SettingField::render(move |options, window, cx| draw(options, window, cx)),
+        ),
+    };
+    if row.vertical {
+        item = item.layout(Axis::Vertical);
+    }
+    if let Some(description) = row.description {
+        item = item.description(description.text());
+    }
+    item
+}

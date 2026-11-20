@@ -326,6 +326,11 @@ impl Feature for IslandFeature {
         "Opens the clipboard and the mixer from the notch (or a capsule in the menu bar)."
     }
 
+    /// The island shows the user what agents do, so an agent must not hide it.
+    fn private_switch(&self) -> bool {
+        true
+    }
+
     fn start(&mut self) -> Result<()> {
         Ok(())
     }

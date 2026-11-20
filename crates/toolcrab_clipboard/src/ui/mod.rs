@@ -4,9 +4,11 @@
 //! which go through the handle. Keys are GPUI actions bound to the section's key context (see
 //! `init`).
 
+pub mod app_rules;
 pub mod apps_logic;
 pub mod cards;
 pub mod cards_logic;
+pub mod contract;
 pub mod paste;
 pub mod row;
 pub mod secret_logic;

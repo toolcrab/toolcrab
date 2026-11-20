@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use gpui::{App, Global};
 use serde::de::DeserializeOwned;
 use toolcrab_core::Settings;
+use toolcrab_ui::host::read_section;
 
 use crate::{language, theme};
 
@@ -132,51 +133,12 @@ pub fn get(cx: &App) -> &Settings {
 /// problem changes.
 pub fn section<T: DeserializeOwned + Default>(cx: &App, id: &str) -> T {
     let (value, problems) = read_section(get(cx), id);
-    log_once(cx, id, problems);
+    log_problems(cx, id, problems);
     value
 }
 
-/// Like `section`, but a key that does not fit takes its default alone
-/// (`Settings::section_by_key`), so one bad key does not drop the section's other keys.
-pub fn section_by_key<T: DeserializeOwned + Default>(cx: &App, id: &str) -> T {
-    let (value, problems) = read_section_by_key(get(cx), id);
-    log_once(cx, id, problems);
-    value
-}
-
-/// `[id]` as `T` or its defaults, with the line to log when it does not fit.
-fn read_section<T: DeserializeOwned + Default>(settings: &Settings, id: &str) -> (T, Vec<String>) {
-    match settings.section(id) {
-        Ok(value) => (value, Vec::new()),
-        Err(error) => (
-            T::default(),
-            vec![format!("{}; using the [{id}] defaults", one_line(&error))],
-        ),
-    }
-}
-
-/// `[id]` as `T` key by key, with one line to log per key that does not fit.
-fn read_section_by_key<T: DeserializeOwned + Default>(
-    settings: &Settings,
-    id: &str,
-) -> (T, Vec<String>) {
-    let (value, errors) = settings.section_by_key(id);
-    let problems = errors
-        .iter()
-        .map(|error| format!("{}; using its default", one_line(error)))
-        .collect();
-    (value, problems)
-}
-
-/// TOML errors span several lines; a log line keeps them on one.
-fn one_line(error: &anyhow::Error) -> String {
-    format!("{error:#}")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn log_once(cx: &App, id: &str, problems: Vec<String>) {
+/// Logs the problems of a section read with its defaults, once until they change.
+pub fn log_problems(cx: &App, id: &str, problems: Vec<String>) {
     let lines = unlogged(
         &mut cx.global::<AppSettings>().logged.borrow_mut(),
         id,
@@ -224,6 +186,8 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
 #[cfg(test)]
 mod tests {
     use std::fs;
+
+    use toolcrab_ui::host::read_section_by_key;
 
     use toolcrab_core::ThemeMode;
     use toolcrab_core::testing::TempDir;

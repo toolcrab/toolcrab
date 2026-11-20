@@ -26,6 +26,7 @@ use gpui::{
 use gpui_component::sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem};
 use gpui_component::tag::Tag;
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, StyledExt, h_flex, v_flex};
+use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::{
     APP_ICON_IMAGE, APP_ICON_TILE, CloseSection, Lucide, Presentation, Section, icon_button, tokens,
 };
@@ -117,7 +118,7 @@ impl Default for Nav {
         Self {
             mode: Mode::Tools,
             tool: None,
-            page: SettingsPage::General,
+            page: SettingsPage::GENERAL,
         }
     }
 }
@@ -332,22 +333,13 @@ pub struct MainWindow {
 
 impl MainWindow {
     fn new(nav: Nav, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             theme::follow_system(window),
             // The Accessibility state is read on every redraw; coming back from System Settings
             // activates this window, which redraws it.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             // Visibility decides `in_use`: the redraw pauses or resumes the tool.
             cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()),
-            // The Homebrew badge in the sidebar, also while another tool is shown.
-            cx.observe(
-                &cx.global::<crate::homebrew::HomebrewUi>().0.clone(),
-                |_, _, cx| cx.notify(),
-            ),
-            // The attention items on Home follow the clipboard's likely passwords.
-            cx.observe(&cx.global::<crate::ClipboardUi>().0.clone(), |_, _, cx| {
-                cx.notify()
-            }),
             cx.observe_window_bounds(window, |this, window, _| {
                 this.bounds = window.window_bounds();
             }),
@@ -362,6 +354,8 @@ impl MainWindow {
                 });
             }),
         ];
+        // The sidebar badges and the attention items on Home, also while another tool is shown.
+        subscriptions.extend(crate::attention::observe(cx));
         let mut view = Self {
             nav,
             tools: Vec::new(),
@@ -480,10 +474,10 @@ impl MainWindow {
                     .icon(section.icon.clone())
                     .active(Some(section.id) == shown)
                     .on_click(self.on_go(Request::Tools(Some(section.id)), cx));
-                if section.id == toolcrab_homebrew::ID {
-                    row.suffix(|_, cx| updates_badge(crate::homebrew::upgradable(cx)))
-                } else {
-                    row
+                let ui = cx.global::<UiRegistry>().get(section.id).cloned();
+                match ui.filter(|ui| ui.has_badge()) {
+                    Some(ui) => row.suffix(move |_, cx| updates_badge(ui.badge(cx))),
+                    None => row,
                 }
             }))
             .collect();
@@ -912,17 +906,20 @@ mod tests {
     #[test]
     fn a_request_picks_the_mode_and_its_item() {
         let mut nav = Nav::default();
-        nav.apply(Request::Settings(Some(SettingsPage::Audio)));
-        assert_eq!((nav.mode, nav.page), (Mode::Settings, SettingsPage::Audio));
+        nav.apply(Request::Settings(Some(SettingsPage("audio"))));
+        assert_eq!(
+            (nav.mode, nav.page),
+            (Mode::Settings, SettingsPage("audio"))
+        );
         nav.apply(Request::Tools(Some("timer")));
         assert_eq!((nav.mode, nav.tool), (Mode::Tools, Some("timer")));
         nav.apply(Request::Tools(Some("audio")));
         assert_eq!(nav.tool, Some("audio"), "another tool while in Tools");
-        nav.apply(Request::Settings(Some(SettingsPage::Modules)));
-        nav.apply(Request::Settings(Some(SettingsPage::General)));
+        nav.apply(Request::Settings(Some(SettingsPage::MODULES)));
+        nav.apply(Request::Settings(Some(SettingsPage::GENERAL)));
         assert_eq!(
             nav.page,
-            SettingsPage::General,
+            SettingsPage::GENERAL,
             "another page while in Settings"
         );
     }
@@ -930,25 +927,28 @@ mod tests {
     #[test]
     fn switching_modes_keeps_the_last_tool_and_the_last_settings_page() {
         let mut nav = on("processes");
-        nav.apply(Request::Settings(Some(SettingsPage::Timer)));
+        nav.apply(Request::Settings(Some(SettingsPage("timer"))));
         assert_eq!(nav.tool, Some("processes"), "kept while in Settings");
         nav.apply(Request::Tools(None));
         assert_eq!((nav.mode, nav.tool), (Mode::Tools, Some("processes")));
-        assert_eq!(nav.page, SettingsPage::Timer, "kept while in Tools");
+        assert_eq!(nav.page, SettingsPage("timer"), "kept while in Tools");
         nav.apply(Request::Settings(None));
-        assert_eq!((nav.mode, nav.page), (Mode::Settings, SettingsPage::Timer));
+        assert_eq!(
+            (nav.mode, nav.page),
+            (Mode::Settings, SettingsPage("timer"))
+        );
         nav.apply(Request::Settings(None));
-        assert_eq!(nav.page, SettingsPage::Timer, "the Settings row again");
+        assert_eq!(nav.page, SettingsPage("timer"), "the Settings row again");
     }
 
     #[test]
     fn a_reopened_window_asks_for_what_it_showed_last() {
         let mut nav = on("color");
         assert_eq!(Request::from(nav), Request::Tools(Some("color")));
-        nav.apply(Request::Settings(Some(SettingsPage::Island)));
+        nav.apply(Request::Settings(Some(SettingsPage::ISLAND)));
         assert_eq!(
             Request::from(nav),
-            Request::Settings(Some(SettingsPage::Island))
+            Request::Settings(Some(SettingsPage::ISLAND))
         );
         assert_eq!(Request::from(Nav::default()), Request::Tools(None));
     }

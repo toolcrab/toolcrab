@@ -2,6 +2,7 @@
 //! rows with an inline Stop confirm (gpui + gpui-component). A drawn section renews the
 //! sampler's lease; rows hold their places while the pointer is over the list or a stop runs.
 
+pub mod contract;
 pub mod logic;
 
 use std::collections::HashMap;

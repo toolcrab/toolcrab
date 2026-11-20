@@ -6320,6 +6320,7 @@ dependencies = [
  "toolcrab_homebrew",
  "toolcrab_ipc",
  "toolcrab_island",
+ "toolcrab_media",
  "toolcrab_monitor",
  "toolcrab_platform",
  "toolcrab_processes",
@@ -6438,6 +6439,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "toolcrab_media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui-component",
+ "gpui-pre",
+ "serde_json",
+ "toolcrab_core",
+ "toolcrab_platform",
+ "toolcrab_ui",
+]
+
+[[package]]
 name = "toolcrab_monitor"
 version = "0.1.0"
 dependencies = [
@@ -6518,6 +6532,9 @@ dependencies = [
  "gpui-pre",
  "icu_plurals",
  "rust-i18n",
+ "serde",
+ "serde_json",
+ "toolcrab_core",
 ]
 
 [[package]]

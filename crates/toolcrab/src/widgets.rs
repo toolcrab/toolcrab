@@ -14,7 +14,8 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use toolcrab_island::ui::Panel;
-use toolcrab_monitor::service::layout::{CardId, Row, Span, rows};
+use toolcrab_ui::feature::{UiRegistry, WidgetSpec};
+use toolcrab_ui::layout::{Row, Span, rows};
 use toolcrab_ui::sortable::{Sortable, merge_subset};
 use toolcrab_ui::{Lucide, QuickItem, QuickShape, ShowSection, tokens};
 
@@ -61,7 +62,12 @@ impl Place {
     /// absent). An absent key gives the place's default; a present one, even empty, is kept.
     pub fn list(self, configured: Option<&[String]>) -> Vec<Widget> {
         match (self, configured) {
-            (Place::Home, None) => vec![Widget::Cpu, Widget::Gpu, Widget::Memory],
+            (Place::Home, None) => crate::features::uis()
+                .widgets()
+                .into_iter()
+                .filter(|(spec, _)| spec.home_default)
+                .map(|(spec, _)| Widget(spec.name))
+                .collect(),
             (_, configured) => parse(configured),
         }
     }
@@ -100,7 +106,7 @@ impl Place {
 pub fn settings(place: Place) -> Vec<toolcrab_core::setting::SettingSpec> {
     use toolcrab_core::setting::{Kind, SettingSpec};
     let members = || Kind::List {
-        members: Some(Widget::ALL.map(Widget::name).to_vec()),
+        members: Some(Widget::all().into_iter().map(Widget::name).collect()),
     };
     let place_text = match place {
         Place::Island => "the island's widget panel: + and each widget's menu",
@@ -134,67 +140,46 @@ pub fn settings(place: Place) -> Vec<toolcrab_core::setting::SettingSpec> {
 /// The quick-strip id of the "+" that adds the first widget.
 pub const ADD_ID: &str = "widgets.add";
 
+/// A widget a feature declares (`FeatureUi::widgets`), by its config name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Widget {
-    Cpu,
-    Gpu,
-    Memory,
-    Media,
-    Timer,
-    Output,
-}
+pub struct Widget(&'static str);
 
 impl Widget {
-    /// Every widget, in the order the "+" menu lists them.
-    pub const ALL: [Widget; 6] = [
-        Widget::Cpu,
-        Widget::Gpu,
-        Widget::Memory,
-        Widget::Media,
-        Widget::Timer,
-        Widget::Output,
-    ];
+    /// Every widget, in the order the "+" menu lists them (the features' ranks).
+    pub fn all() -> Vec<Widget> {
+        crate::features::uis()
+            .widgets()
+            .into_iter()
+            .map(|(spec, _)| Widget(spec.name))
+            .collect()
+    }
+
+    fn spec(self) -> Option<(WidgetSpec, &'static str)> {
+        crate::features::uis()
+            .widgets()
+            .into_iter()
+            .find(|(spec, _)| spec.name == self.0)
+    }
 
     /// Its id in the config.
     pub fn name(self) -> &'static str {
-        match self {
-            Widget::Cpu => "cpu",
-            Widget::Gpu => "gpu",
-            Widget::Memory => "memory",
-            Widget::Media => "media",
-            Widget::Timer => "timer",
-            Widget::Output => "output",
-        }
+        self.0
     }
 
     pub fn from_name(name: &str) -> Option<Widget> {
-        Widget::ALL
+        Widget::all()
             .into_iter()
             .find(|widget| widget.name().eq_ignore_ascii_case(name.trim()))
     }
 
     /// Its English title, for the commands' answers (`widgets.list`); the UI shows `label`.
     pub fn title(self) -> &'static str {
-        match self {
-            Widget::Cpu => "CPU load",
-            Widget::Gpu => "GPU load",
-            Widget::Memory => "Memory use",
-            Widget::Media => "Media controls",
-            Widget::Timer => "Timer",
-            Widget::Output => "Output device",
-        }
+        self.spec().map_or(self.0, |(spec, _)| spec.title)
     }
 
     /// The key of the title shown in the "+" menu and the tooltips.
-    fn title_key(self) -> &'static str {
-        match self {
-            Widget::Cpu => toolcrab_ui::key!("widgets.title.cpu"),
-            Widget::Gpu => toolcrab_ui::key!("widgets.title.gpu"),
-            Widget::Memory => toolcrab_ui::key!("widgets.title.memory"),
-            Widget::Media => toolcrab_ui::key!("widgets.title.media"),
-            Widget::Timer => toolcrab_ui::key!("widgets.title.timer"),
-            Widget::Output => toolcrab_ui::key!("widgets.title.output"),
-        }
+    pub(crate) fn title_key(self) -> &'static str {
+        self.spec().map_or("", |(spec, _)| spec.title_key)
     }
 
     /// Its title in the current language.
@@ -203,13 +188,8 @@ impl Widget {
     }
 
     /// The feature that must run for it to show.
-    fn feature(self) -> &'static str {
-        match self {
-            Widget::Cpu | Widget::Gpu | Widget::Memory => toolcrab_monitor::ID,
-            Widget::Media => crate::media::ID,
-            Widget::Timer => toolcrab_timer::ID,
-            Widget::Output => "audio",
-        }
+    pub(crate) fn feature(self) -> &'static str {
+        self.spec().map_or("", |(_, feature)| feature)
     }
 }
 
@@ -285,7 +265,7 @@ pub fn has_room(place: Place, shown: &[(Widget, Span)]) -> bool {
 
 /// What the "+" menu offers: the widgets whose feature runs and that are not in `list`.
 pub fn addable(list: &[Widget], available: &[Widget]) -> Vec<Widget> {
-    Widget::ALL
+    Widget::all()
         .into_iter()
         .filter(|widget| available.contains(widget) && !list.contains(widget))
         .collect()
@@ -319,9 +299,9 @@ pub fn order_fits(place: Place, shown: &[(Widget, Span)], order: &[Widget]) -> b
     fits(place, &spans)
 }
 
-/// The `wide` list after making `widget` full (`full`) or half width, in `Widget::ALL` order.
+/// The `wide` list after making `widget` full (`full`) or half width, in `Widget::all()` order.
 pub fn toggled_wide(wide: &[Widget], widget: Widget, full: bool) -> Vec<Widget> {
-    Widget::ALL
+    Widget::all()
         .into_iter()
         .filter(|candidate| {
             if *candidate == widget {
@@ -490,7 +470,7 @@ pub(crate) fn wide_now(place: Place, cx: &App) -> Vec<Widget> {
 /// The widgets whose feature runs now.
 pub(crate) fn available(cx: &App) -> Vec<Widget> {
     let features = &cx.global::<Features>().0;
-    Widget::ALL
+    Widget::all()
         .into_iter()
         .filter(|widget| features.is_running(widget.feature()))
         .collect()
@@ -664,25 +644,20 @@ pub fn panel_view(
     .into()
 }
 
-/// The compact view of `widget`.
+/// The compact view of `widget`, built by its feature.
 fn view(widget: Widget, show_section: ShowSection, cx: &mut App) -> AnyView {
-    let card = |id: CardId, cx: &mut App| {
-        let model = cx.global::<crate::monitor::MonitorUi>().0.clone();
-        toolcrab_monitor::ui::widget(model, id, cx)
-    };
-    match widget {
-        Widget::Cpu => card(CardId::Cpu, cx),
-        Widget::Gpu => card(CardId::Gpu, cx),
-        Widget::Memory => card(CardId::Memory, cx),
-        Widget::Media => crate::media::widget(cx),
-        Widget::Timer => {
-            let model = cx.global::<crate::timer::TimerUi>().0.clone();
-            toolcrab_timer::ui::widget(model, Rc::new(crate::dispatch), show_section, cx)
-        }
-        Widget::Output => {
-            let model = cx.global::<crate::AudioUi>().0.clone();
-            toolcrab_audio::ui::output_widget(model, show_section, cx)
-        }
+    let ui = cx.global::<UiRegistry>().get(widget.feature()).cloned();
+    ui.and_then(|ui| ui.build_widget(widget.name(), &show_section, cx))
+        .unwrap_or_else(|| cx.new(|_| Unknown).into())
+}
+
+/// The view of a widget no feature builds (a config from another version); never drawn, as
+/// `available` leaves such widgets out.
+struct Unknown;
+
+impl Render for Unknown {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
     }
 }
 
@@ -846,13 +821,30 @@ impl Render for PanelView {
 mod tests {
     use super::*;
     use Span::*;
-    use Widget::*;
+
+    #[allow(non_upper_case_globals)]
+    const Cpu: Widget = Widget("cpu");
+    #[allow(non_upper_case_globals)]
+    const Gpu: Widget = Widget("gpu");
+    #[allow(non_upper_case_globals)]
+    const Memory: Widget = Widget("memory");
+    #[allow(non_upper_case_globals)]
+    const Media: Widget = Widget("media");
+    #[allow(non_upper_case_globals)]
+    const Timer: Widget = Widget("timer");
+    #[allow(non_upper_case_globals)]
+    const Output: Widget = Widget("output");
 
     fn list(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|id| id.to_string()).collect()
     }
 
-    const ALL: [Widget; 6] = Widget::ALL;
+    const ALL: [Widget; 6] = [Cpu, Gpu, Memory, Media, Timer, Output];
+
+    #[test]
+    fn the_features_declare_every_widget_in_menu_order() {
+        assert_eq!(Widget::all(), ALL);
+    }
 
     #[test]
     fn the_config_skips_unknown_and_repeated_ids_and_defaults_to_none() {

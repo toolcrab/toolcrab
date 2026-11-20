@@ -1,0 +1,145 @@
+//! What the app gives the feature crates' UI: its settings, the command dispatch, its windows.
+//! The app installs one `Host` before any feature UI runs; the free functions here read it.
+
+use std::path::PathBuf;
+
+use gpui::{App, Global};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use toolcrab_core::{Command, Settings};
+
+use crate::Presentation;
+
+/// Runs a change on the settings.
+pub type Update = fn(&mut App, &mut dyn FnMut(&mut Settings));
+
+/// The app's side, as plain functions so the feature crates never name the app.
+pub struct Host {
+    /// The current settings.
+    pub settings: fn(&App) -> &Settings,
+    /// Logs the problems of a section read with its defaults, once until they change.
+    pub log_problems: fn(&App, &str, Vec<String>),
+    /// Changes the settings and saves them (no check, no apply: the caller applies).
+    pub update: Update,
+    /// The user's change of registry setting `name` from the Settings window: checked, stored
+    /// and applied like `settings.set`; a refusal is logged.
+    pub store: fn(&str, Value, &mut App),
+    /// Runs a command through the feature registry; false (logged) when it fails.
+    pub dispatch: fn(Command, &mut App) -> bool,
+    pub is_running: fn(&App, &str) -> bool,
+    /// Opens a tool (a feature id) in the main window.
+    pub show_tool: fn(&'static str, &mut App),
+    /// Opens a settings page (its id) in the main window.
+    pub show_settings: fn(&'static str, &mut App),
+    /// Closes the popover and collapses the island (before the screen is sampled).
+    pub close_panels: fn(&mut App),
+    /// Where the config file is; `None` when unknown.
+    pub config_path: fn(&App) -> Option<PathBuf>,
+    /// A section's width before it is first measured, at `presentation`; `island` is the
+    /// width it asks for in the island (`None`: the island's usual width).
+    pub expected_width: fn(Presentation, Option<f32>) -> f32,
+}
+
+impl Global for Host {}
+
+fn host(cx: &App) -> &Host {
+    cx.global::<Host>()
+}
+
+pub fn settings(cx: &App) -> &Settings {
+    (host(cx).settings)(cx)
+}
+
+/// Section `[id]` as `T`; one that does not fit gives `T::default()`, logged once until its
+/// problem changes.
+pub fn section<T: DeserializeOwned + Default>(cx: &App, id: &str) -> T {
+    let (value, problems) = read_section(settings(cx), id);
+    (host(cx).log_problems)(cx, id, problems);
+    value
+}
+
+/// Like `section`, but a key that does not fit takes its default alone
+/// (`Settings::section_by_key`), so one bad key does not drop the section's other keys.
+pub fn section_by_key<T: DeserializeOwned + Default>(cx: &App, id: &str) -> T {
+    let (value, problems) = read_section_by_key(settings(cx), id);
+    (host(cx).log_problems)(cx, id, problems);
+    value
+}
+
+/// `[id]` as `T` or its defaults, with the line to log when it does not fit.
+pub fn read_section<T: DeserializeOwned + Default>(
+    settings: &Settings,
+    id: &str,
+) -> (T, Vec<String>) {
+    match settings.section(id) {
+        Ok(value) => (value, Vec::new()),
+        Err(error) => (
+            T::default(),
+            vec![format!("{}; using the [{id}] defaults", one_line(&error))],
+        ),
+    }
+}
+
+/// `[id]` as `T` key by key, with one line to log per key that does not fit.
+pub fn read_section_by_key<T: DeserializeOwned + Default>(
+    settings: &Settings,
+    id: &str,
+) -> (T, Vec<String>) {
+    let (value, errors) = settings.section_by_key(id);
+    let problems = errors
+        .iter()
+        .map(|error| format!("{}; using its default", one_line(error)))
+        .collect();
+    (value, problems)
+}
+
+/// TOML errors span several lines; a log line keeps them on one.
+fn one_line(error: &anyhow::Error) -> String {
+    format!("{error:#}")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Changes the settings with `change` and saves them; the caller applies the change.
+pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
+    let mut change = Some(change);
+    let update = host(cx).update;
+    update(cx, &mut |settings| {
+        if let Some(change) = change.take() {
+            change(settings);
+        }
+    });
+}
+
+pub fn store(name: &str, value: Value, cx: &mut App) {
+    (host(cx).store)(name, value, cx)
+}
+
+pub fn dispatch(command: Command, cx: &mut App) -> bool {
+    (host(cx).dispatch)(command, cx)
+}
+
+pub fn is_running(cx: &App, id: &str) -> bool {
+    (host(cx).is_running)(cx, id)
+}
+
+pub fn show_tool(id: &'static str, cx: &mut App) {
+    (host(cx).show_tool)(id, cx)
+}
+
+pub fn show_settings(page: &'static str, cx: &mut App) {
+    (host(cx).show_settings)(page, cx)
+}
+
+pub fn close_panels(cx: &mut App) {
+    (host(cx).close_panels)(cx)
+}
+
+pub fn config_path(cx: &App) -> Option<PathBuf> {
+    (host(cx).config_path)(cx)
+}
+
+pub fn expected_width(cx: &App, presentation: Presentation, island: Option<f32>) -> f32 {
+    (host(cx).expected_width)(presentation, island)
+}

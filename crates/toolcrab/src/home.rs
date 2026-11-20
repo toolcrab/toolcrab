@@ -10,8 +10,8 @@ use gpui::prelude::*;
 use gpui::{AnyView, App, Context, SharedString, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
-use toolcrab_monitor::service::layout::Span;
 use toolcrab_platform::MachineFacts;
+use toolcrab_ui::layout::Span;
 use toolcrab_ui::{ShowSection, t, tn, tokens};
 
 use crate::attention::{self, Severity};

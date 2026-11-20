@@ -1,0 +1,16 @@
+{"order":["homebrew","clipboard","settings","accessibility"]}
+{"homebrew":[null,false,true],"items":[]}
+{"homebrew":[null,true,true],"items":[]}
+{"homebrew":[0,false,true],"items":[]}
+{"homebrew":[1,false,true],"items":[{"source":"homebrew","id":"homebrew.updates","count":1,"file":null,"severity":"Warning","target":"Tool(\"homebrew\")","text":"1 Homebrew update"}]}
+{"homebrew":[7,false,false],"items":[]}
+{"homebrew":[7,true,false],"items":[{"source":"homebrew","id":"homebrew.check_failed","count":null,"file":null,"severity":"Error","target":"Tool(\"homebrew\")","text":"The Homebrew check failed"}]}
+{"clipboard":[0,true],"items":[]}
+{"clipboard":[2,false],"items":[]}
+{"clipboard":[2,true],"items":[{"source":"clipboard","id":"clipboard.likely_passwords","count":2,"file":null,"severity":"Warning","target":"Tool(\"clipboard\")","text":"2 copies look like passwords"}]}
+{"accessibility":[true,true],"items":[]}
+{"accessibility":[false,false],"items":[]}
+{"accessibility":[false,true],"items":[{"source":"accessibility","id":"accessibility.missing","count":null,"file":null,"severity":"Warning","target":"RequestAccessibility","text":"Accessibility permission is missing (paste and media keys)"}]}
+{"config":false,"items":[]}
+{"config":true,"items":[{"source":"settings","id":"settings.config_broken","count":null,"file":"config.toml.broken-1","severity":"Error","target":"RevealConfigCopy","text":"config.toml could not be read, so the defaults are in use; it was kept as config.toml.broken-1"}]}
+{"listing":{"count":4,"items":[{"id":"homebrew.updates","source":"homebrew","severity":"warning","count":3,"text":"3 Homebrew updates"},{"id":"clipboard.likely_passwords","source":"clipboard","severity":"warning","count":1,"text":"1 copy looks like a password"},{"id":"settings.config_broken","source":"settings","severity":"error","count":null,"text":"config.toml could not be read, so the defaults are in use; it was kept as config.toml.broken-1"},{"id":"accessibility.missing","source":"accessibility","severity":"warning","count":null,"text":"Accessibility permission is missing (paste and media keys)"}]}}

@@ -1,0 +1,7 @@
+{"section":"clipboard","title_key":"clipboard.section.title","title":"Clipboard history","page":"clipboard","shows_clipboard":true}
+{"section":"audio","title_key":"audio.section.title","title":"Volume mixer","page":"audio","shows_clipboard":false}
+{"section":"color","title_key":"color.section.title","title":"Colour picker","page":"color","shows_clipboard":false}
+{"section":"monitor","title_key":"monitor.section.title","title":"System monitor","page":"monitor","shows_clipboard":false}
+{"section":"processes","title_key":"processes.section.title","title":"Processes","page":"processes","shows_clipboard":false}
+{"section":"homebrew","title_key":"homebrew.section.title","title":"Homebrew","page":"homebrew","shows_clipboard":false}
+{"section":"timer","title_key":"timer.section.title","title":"Timer","page":"timer","shows_clipboard":false}

@@ -50,6 +50,12 @@ pub trait Feature {
         ""
     }
 
+    /// Whether its `[features]` switch is a privacy setting, which an agent needs the user's
+    /// leave to change (turning the feature off would hide or drop what the user relies on).
+    fn private_switch(&self) -> bool {
+        false
+    }
+
     /// Starts the feature. On error the feature counts as stopped.
     fn start(&mut self) -> Result<()>;
 
@@ -75,6 +81,20 @@ pub struct FeatureInfo {
     pub name: &'static str,
     pub description: &'static str,
     pub running: bool,
+    /// `Feature::private_switch`.
+    pub private_switch: bool,
+}
+
+impl FeatureInfo {
+    pub fn of(feature: &dyn Feature, running: bool) -> Self {
+        Self {
+            id: feature.id(),
+            name: feature.name(),
+            description: feature.description(),
+            running,
+            private_switch: feature.private_switch(),
+        }
+    }
 }
 
 /// Holds all registered features and whether each one is running.
@@ -127,12 +147,7 @@ impl Registry {
     pub fn features(&self) -> Vec<FeatureInfo> {
         self.entries
             .iter()
-            .map(|entry| FeatureInfo {
-                id: entry.feature.id(),
-                name: entry.feature.name(),
-                description: entry.feature.description(),
-                running: entry.running,
-            })
+            .map(|entry| FeatureInfo::of(entry.feature.as_ref(), entry.running))
             .collect()
     }
 

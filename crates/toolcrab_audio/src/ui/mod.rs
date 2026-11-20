@@ -4,6 +4,7 @@
 //! (the same service calls the commands use), which returns at once; the new state comes back
 //! through the handle's change notification.
 
+pub mod contract;
 pub mod logic;
 
 use std::cell::Cell;

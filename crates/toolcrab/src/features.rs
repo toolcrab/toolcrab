@@ -1,0 +1,223 @@
+//! The one place that names the features: each is registered here with its UI
+//! (`toolcrab_ui::feature::FeatureUi`), then started, synced with `[features]` and given the
+//! app's side (`toolcrab_ui::host::Host`).
+
+use gpui::{App, Global};
+use toolcrab_core::notice::Notifier;
+use toolcrab_core::{Command, Feature, Registry};
+use toolcrab_ui::feature::{HasUi, UiRegistry};
+use toolcrab_ui::host::Host;
+use toolcrab_ui::{Presentation, t};
+
+use crate::settings_window::SettingsPage;
+use crate::{island, main_window, popover, settings};
+
+/// Features registered without a UI of their own: the island is the app's own surface
+/// (`island.rs`, its page in `settings_window`).
+#[cfg(test)]
+const HEADLESS: [&str; 1] = [toolcrab_island::ID];
+
+/// Every feature of the app, constructed but not started (constructing one is cheap), with
+/// the UI of each. The app registers these; `toolcrab mcp` reads their command specs.
+pub struct AppFeatures {
+    pub features: Vec<Box<dyn Feature>>,
+    pub uis: UiRegistry,
+    /// Where the features post closed-island notices and activities.
+    pub notifier: Notifier,
+}
+
+impl AppFeatures {
+    fn add<F: Feature + HasUi + 'static>(&mut self, feature: F) {
+        self.uis.0.push(feature.ui());
+        self.features.push(Box::new(feature));
+    }
+
+    fn add_headless<F: Feature + 'static>(&mut self, feature: F) {
+        self.features.push(Box::new(feature));
+    }
+}
+
+pub fn all_features() -> AppFeatures {
+    let notifier = Notifier::default();
+    let mut app = AppFeatures {
+        features: Vec::new(),
+        uis: UiRegistry::default(),
+        notifier: notifier.clone(),
+    };
+    app.add(toolcrab_clipboard::ClipboardFeature::default().with_notifier(notifier.clone()));
+    app.add(toolcrab_audio::AudioFeature::default().with_notifier(notifier.clone()));
+    app.add_headless(toolcrab_island::IslandFeature::new(notifier.clone()));
+    app.add(toolcrab_awake::AwakeFeature::default().with_notifier(notifier.clone()));
+    app.add(toolcrab_color::ColorFeature::default().with_notifier(notifier.clone()));
+    app.add(toolcrab_monitor::MonitorFeature::default());
+    app.add(toolcrab_processes::ProcessesFeature::default());
+    app.add(toolcrab_homebrew::HomebrewFeature::default());
+    app.add(toolcrab_timer::TimerFeature::default().with_notifier(notifier));
+    app.add(toolcrab_media::MediaFeature::default());
+    app
+}
+
+thread_local! {
+    static UIS: UiRegistry = all_features().uis;
+}
+
+/// The features' UI declarations, for what is decided without a running app (the settings
+/// registry, the command specs, tests). The running app uses its `UiRegistry` global.
+pub fn uis() -> UiRegistry {
+    UIS.with(UiRegistry::clone)
+}
+
+/// All features, kept for the app's lifetime so a settings change can re-sync them.
+pub struct Features(pub Registry);
+
+impl Global for Features {}
+
+/// Gives the feature UIs the app's side.
+fn install_host(cx: &mut App) {
+    cx.set_global(Host {
+        settings: settings::get,
+        log_problems: settings::log_problems,
+        update: |cx, change| settings::update(cx, |settings| change(settings)),
+        store: crate::settings_window::store,
+        dispatch,
+        is_running: |cx, id| cx.global::<Features>().0.is_running(id),
+        show_tool: main_window::show_tool,
+        show_settings: |page, cx| main_window::show_settings(SettingsPage(page), cx),
+        close_panels,
+        config_path: settings::config_path,
+        expected_width,
+    });
+}
+
+/// A section's width before it is measured: the popover's content width, the island's inner
+/// width (of `island`, else its usual width), the main window's tool width.
+pub(crate) fn expected_width(presentation: Presentation, island: Option<f32>) -> f32 {
+    match presentation {
+        Presentation::Popover => popover::CONTENT_WIDTH,
+        Presentation::Island => toolcrab_island::ui::island_inner_width(
+            island.unwrap_or(toolcrab_island::service::tuning::EXPANDED_WIDTH),
+        ),
+        Presentation::Window => main_window::TOOL_WIDTH,
+    }
+}
+
+/// Closes the popover and the island, so a screen sample (the colour loupe) does not see them.
+pub fn close_panels(cx: &mut App) {
+    if popover::is_open(cx) {
+        popover::close(cx);
+    }
+    island::collapse(cx);
+}
+
+/// Registers every feature, makes their UI, starts the enabled ones and stops them all when the
+/// app quits.
+pub fn start_features(cx: &mut App) {
+    let AppFeatures {
+        features,
+        uis,
+        notifier,
+    } = all_features();
+    install_host(cx);
+    cx.set_global(island::Notices(notifier));
+    // Before the first sync, so the models also hear about the initial load.
+    for ui in uis.iter() {
+        ui.install(cx);
+    }
+    cx.set_global(uis);
+    let mut registry = Registry::default();
+    for feature in features {
+        registry.register(feature);
+    }
+    let settings = settings::get(cx);
+    let notch = island::has_notch();
+    for (_, error) in registry.sync(&|id| island::feature_enabled(settings, id, notch)) {
+        eprintln!("toolcrab: {error:#}");
+    }
+    cx.set_global(Features(registry));
+    island::sync(cx);
+    cx.on_app_quit(|cx| {
+        cx.global_mut::<Features>().0.sync(&|_| false);
+        async {}
+    })
+    .detach();
+}
+
+/// Runs a command for the UI through the registry. Errors are printed; true on success.
+pub fn dispatch(command: Command, cx: &mut App) -> bool {
+    match cx.global_mut::<Features>().0.dispatch(command) {
+        Ok(_) => true,
+        Err(error) => {
+            eprintln!("toolcrab: {}", error.message);
+            false
+        }
+    }
+}
+
+/// Turns a feature on or off (the Modules page, `settings.set features.<id>`): saves
+/// `[features]`, re-syncs the registry and redraws. When `id` fails to start it is saved as
+/// off and the error says why; other features the sync retried and that failed again are only
+/// logged.
+pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), String> {
+    settings::update(cx, |settings| {
+        settings.features.insert(id.to_string(), enabled);
+    });
+    let settings = settings::get(cx).clone();
+    let notch = island::has_notch();
+    let errors = cx
+        .global_mut::<Features>()
+        .0
+        .sync(&|feature| island::feature_enabled(&settings, feature, notch));
+    let mut own = None;
+    for (feature, error) in errors {
+        if feature == id {
+            own = Some(error);
+        } else {
+            eprintln!("toolcrab: {error:#}");
+        }
+    }
+    let result = match own {
+        Some(error) => {
+            settings::update(cx, |settings| {
+                settings.features.insert(id.to_string(), false);
+            });
+            Err(format!("{error:#}"))
+        }
+        None => Ok(()),
+    };
+    island::sync(cx);
+    cx.refresh_windows();
+    result
+}
+
+/// The Modules page's switch: `set_feature_enabled`, with an alert when the feature fails.
+pub fn toggle_feature(id: &'static str, enabled: bool, cx: &mut App) {
+    if let Err(detail) = set_feature_enabled(id, enabled, cx) {
+        // The switch is changed inside the main window's own event handling; the alert
+        // needs that window, so it waits until the handling is over.
+        cx.defer(move |cx| {
+            main_window::show_error(&t!("main_window.error.feature_start"), &detail, cx)
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_feature_has_its_ui_unless_it_is_listed_as_headless() {
+        let app = all_features();
+        let features: Vec<&str> = app.features.iter().map(|feature| feature.id()).collect();
+        let uis: Vec<&str> = app.uis.iter().map(|ui| ui.id()).collect();
+        let with_ui: Vec<&str> = features
+            .iter()
+            .copied()
+            .filter(|id| !HEADLESS.contains(id))
+            .collect();
+        assert_eq!(uis, with_ui, "one UI per feature, in registration order");
+        for id in HEADLESS {
+            assert!(features.contains(&id), "{id}: headless but not registered");
+            assert!(!uis.contains(&id), "{id}: headless but has a UI");
+        }
+    }
+}

@@ -424,12 +424,7 @@ mod tests {
         let features: Vec<FeatureInfo> = crate::all_features()
             .features
             .iter()
-            .map(|feature| FeatureInfo {
-                id: feature.id(),
-                name: feature.name(),
-                description: feature.description(),
-                running: false,
-            })
+            .map(|feature| FeatureInfo::of(feature.as_ref(), false))
             .collect();
         settings_commands::all(&features, false)
     }

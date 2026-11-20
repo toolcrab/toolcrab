@@ -1,0 +1,13 @@
+{"item":"audio.output_mute","title_key":"audio.quick.output_mute.title","title":"Mute all sound","default":0,"shape":{"kind":"Toggle","width":26.0},"shape_with_timers":{"kind":"Toggle","width":26.0}}
+{"item":"audio.mic_mute","title_key":"audio.quick.mic_mute.title","title":"Mute the microphone","default":1,"shape":{"kind":"Toggle","width":26.0},"shape_with_timers":{"kind":"Toggle","width":26.0}}
+{"item":"awake.keep","title_key":"awake.quick.title","title":"Keep the Mac awake","default":2,"shape":{"kind":"Toggle","width":26.0},"shape_with_timers":{"kind":"Toggle","width":26.0}}
+{"item":"clipboard.privacy","title_key":"clipboard.quick.privacy.title","title":"Privacy mode","default":3,"shape":{"kind":"Toggle","width":26.0},"shape_with_timers":{"kind":"Toggle","width":26.0}}
+{"item":"color.pick","title_key":"color.quick.pick.title","title":"Pick a colour","default":null,"shape":{"kind":"Toggle","width":26.0},"shape_with_timers":{"kind":"Toggle","width":26.0}}
+{"item":"monitor.gpu","title_key":"monitor.quick.gpu.title","title":"GPU load","default":null,"shape":{"kind":"Indicator","width":86.0},"shape_with_timers":{"kind":"Indicator","width":86.0}}
+{"item":"monitor.memory","title_key":"monitor.quick.memory.title","title":"Memory use","default":null,"shape":{"kind":"Indicator","width":86.0},"shape_with_timers":{"kind":"Indicator","width":86.0}}
+{"item":"timer","title_key":"timer.quick.title","title":"Timer","default":null,"shape":{"kind":"Toggle","width":86.0},"shape_with_timers":{"kind":"Group","width":150.0}}
+{"item":"media","title_key":"media.quick.title","title":"Media controls","default":null,"shape":{"kind":"Group","width":90.0},"shape_with_timers":{"kind":"Group","width":90.0}}
+{"item":"audio.output","title_key":"audio.quick.output.title","title":"Output device","default":null,"shape":{"kind":"Toggle","width":26.0},"shape_with_timers":{"kind":"Toggle","width":26.0}}
+{"item":"attention","shape":{"kind":"Group","width":52.0}}
+{"item":"widgets.add","shape":{"kind":"Toggle","width":26.0}}
+{"media_hold_secs":600}

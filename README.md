@@ -327,11 +327,11 @@ Text the password check did not mark, and a copy you kept, is plain for agents t
 
 | Crate | What it holds |
 | --- | --- |
-| `toolcrab` | The app binary: wiring, popover, island glue, main window, CLI, MCP, media controls |
+| `toolcrab` | The app binary: the list of features, tray, popover, island glue, main window, CLI, MCP |
 | `toolcrab_core` | `Feature`, `Registry`, commands, settings, notices; no UI, no OS |
 | `toolcrab_platform` | All macOS calls (Core Audio, AppKit, pasteboard, libproc, …) |
 | `toolcrab_ipc` | JSON lines over a Unix socket between the app and its CLI / MCP server |
-| `toolcrab_ui` | Shared UI pieces: size tokens, sections, quick items, drag to reorder |
+| `toolcrab_ui` | The UI contract each feature implements (`FeatureUi`), shared UI pieces: size tokens, sections, quick items, settings pages, drag to reorder |
 | `toolcrab_clipboard` | Clipboard history |
 | `toolcrab_audio` | Per-app volume, output devices, mute |
 | `toolcrab_awake` | Keep awake |
@@ -340,10 +340,12 @@ Text the password check did not mark, and a copy you kept, is plain for agents t
 | `toolcrab_processes` | Processes and listening ports |
 | `toolcrab_homebrew` | Homebrew packages, upgrades and updates |
 | `toolcrab_timer` | Timers |
+| `toolcrab_media` | Media controls |
 | `toolcrab_island` | The island window and its pure state machine |
 | `toolcrab_secret` | The "likely password" check of copied text |
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together and how to add a
+feature.
 
 ## License
 

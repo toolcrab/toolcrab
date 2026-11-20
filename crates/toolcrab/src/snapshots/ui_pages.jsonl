@@ -1,0 +1,11 @@
+{"page":"general","title":"General","icon":"Settings2"}
+{"page":"modules","title":"Modules","icon":"LayoutDashboard"}
+{"page":"agents","title":"Agents","icon":"Bot"}
+{"page":"clipboard","title":"Clipboard","icon":"Clipboard"}
+{"page":"audio","title":"Audio","icon":"Volume2"}
+{"page":"island","title":"Island","icon":"PanelsTopLeft"}
+{"page":"color","title":"Colour","icon":"Pipette"}
+{"page":"monitor","title":"Monitor","icon":"Gauge"}
+{"page":"timer","title":"Timer","icon":"Timer"}
+{"page":"processes","title":"Processes","icon":"Cpu"}
+{"page":"homebrew","title":"Homebrew","icon":"Package"}

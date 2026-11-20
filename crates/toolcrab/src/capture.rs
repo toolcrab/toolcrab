@@ -4,14 +4,11 @@
 
 use gpui::{App, Window};
 use serde_json::json;
-use toolcrab_core::Settings;
 use toolcrab_core::setting::{Kind, SettingSpec};
 
-use crate::popover::CLIPBOARD_SECTION;
 use crate::settings;
 
-pub(crate) const SECTION: &str = "general";
-pub(crate) const KEY: &str = "hide_from_capture";
+pub(crate) use toolcrab_ui::capture::{KEY, SECTION};
 
 /// `[general] hide_from_capture` for the settings registry; every window applies it when drawn.
 pub fn setting() -> SettingSpec {
@@ -28,69 +25,20 @@ pub fn setting() -> SettingSpec {
     .privacy()
 }
 
-/// When a window is hidden from screen capture.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum CaptureMode {
-    /// While the window shows clipboard history.
-    #[default]
-    Clipboard,
-    Always,
-    Never,
-}
-
-impl CaptureMode {
-    pub const ALL: [Self; 3] = [Self::Clipboard, Self::Always, Self::Never];
-
-    /// The mode for a config word; `None` for a word this version does not know.
-    pub fn parse(word: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|mode| mode.as_config() == word)
-    }
-
-    pub fn as_config(self) -> &'static str {
-        match self {
-            Self::Clipboard => "clipboard",
-            Self::Always => "always",
-            Self::Never => "never",
-        }
-    }
-
-    /// The label in Settings, in the user's language.
-    pub fn label(self) -> String {
-        match self {
-            Self::Clipboard => toolcrab_ui::t!("capture.mode.clipboard"),
-            Self::Always => toolcrab_ui::t!("capture.mode.always"),
-            Self::Never => toolcrab_ui::t!("capture.mode.never"),
-        }
-    }
-
-    /// Whether a window that shows clipboard content (`clipboard_visible`) is hidden.
-    pub fn hides(self, clipboard_visible: bool) -> bool {
-        match self {
-            Self::Always => true,
-            Self::Never => false,
-            Self::Clipboard => clipboard_visible,
-        }
-    }
-}
-
-/// `[general] hide_from_capture`; a missing, unknown or non-text value is `Clipboard`.
-pub fn mode_of(settings: &Settings) -> CaptureMode {
-    settings
-        .other
-        .get(SECTION)
-        .and_then(|section| section.get(KEY))
-        .and_then(|value| value.as_str())
-        .and_then(CaptureMode::parse)
-        .unwrap_or_default()
-}
+pub use toolcrab_ui::capture::{CaptureMode, mode_of};
 
 pub fn mode(cx: &App) -> CaptureMode {
     mode_of(settings::get(cx))
 }
 
-/// Whether the shown section (`None`: none) is the clipboard history.
+/// Whether the shown section (`None`: none) shows clipboard content (its feature declares so).
 pub fn shows_clipboard(section: Option<&str>) -> bool {
-    section == Some(CLIPBOARD_SECTION)
+    section.is_some_and(|id| {
+        crate::features::uis()
+            .get(id)
+            .and_then(|ui| ui.section())
+            .is_some_and(|section| section.shows_clipboard)
+    })
 }
 
 /// The capture flag last given to one window; the platform is called only on a change.
@@ -155,7 +103,7 @@ mod tests {
 
     #[test]
     fn the_config_value_falls_back_to_clipboard() {
-        let mut settings = Settings::default();
+        let mut settings = toolcrab_core::Settings::default();
         assert_eq!(mode_of(&settings), CaptureMode::Clipboard, "no [general]");
         settings.set_key(SECTION, "tab_order", vec!["audio".to_string()]);
         assert_eq!(mode_of(&settings), CaptureMode::Clipboard, "no key");
@@ -167,7 +115,7 @@ mod tests {
         assert_eq!(mode_of(&settings), CaptureMode::Clipboard, "unknown word");
         settings.set_key(SECTION, KEY, true);
         assert_eq!(mode_of(&settings), CaptureMode::Clipboard, "not text");
-        let mut not_a_table = Settings::default();
+        let mut not_a_table = toolcrab_core::Settings::default();
         not_a_table.other.insert(SECTION.into(), 1_i64.into());
         assert_eq!(
             mode_of(&not_a_table),

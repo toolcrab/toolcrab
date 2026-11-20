@@ -3,6 +3,7 @@
 //! gpui-component). Every view that is drawn renews the sampler's lease, so the sampler runs
 //! exactly while something shows its numbers; each new snapshot redraws the views.
 
+pub mod contract;
 pub mod logic;
 
 use std::cell::Cell;

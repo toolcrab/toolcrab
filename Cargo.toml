@@ -22,6 +22,7 @@ toolcrab_processes = { path = "crates/toolcrab_processes" }
 toolcrab_secret = { path = "crates/toolcrab_secret" }
 toolcrab_timer = { path = "crates/toolcrab_timer" }
 toolcrab_island = { path = "crates/toolcrab_island" }
+toolcrab_media = { path = "crates/toolcrab_media" }
 toolcrab_ui = { path = "crates/toolcrab_ui" }
 anyhow = "1"
 base64 = "0.22"

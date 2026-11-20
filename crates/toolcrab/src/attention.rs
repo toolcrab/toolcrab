@@ -1,153 +1,30 @@
-//! Things that want the user's attention, from several features: a pure model (`Attention`:
-//! items by source, replaced as a whole), the producers (Homebrew updates or a failed check,
-//! clipboard copies that look like passwords, a missing Accessibility permission, a config file that
-//! could not be read), and the small warning button with a count that lists
-//! them in a menu (in the popover's header row and the island's quick strip). Unlike the
-//! island's `notice` channel, these stay until their cause is gone and lead somewhere.
+//! Things that want the user's attention: the features' items (`FeatureUi::attention`, by
+//! `attention_rank`) and the app's own (a config file that could not be read, a missing
+//! Accessibility permission), merged into the model `toolcrab_ui::attention::Attention`, and
+//! the small warning button with a count that lists them in a menu (in the popover's header
+//! row and the island's quick strip).
 
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{Anchor, App, Context, Window, px};
+use gpui::{Anchor, App, Context, Subscription, Window, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, IconName, Sizable};
+use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::{QuickItem, QuickKind, QuickShape, i18n, t, tn, tokens};
 
-pub const HOMEBREW: &str = toolcrab_homebrew::ID;
 pub const ACCESSIBILITY: &str = "accessibility";
-pub const CLIPBOARD: &str = "clipboard";
 pub const SETTINGS: &str = "settings";
+/// The places of the app's own sources among the features' (`FeatureUi::attention_rank`).
+const SETTINGS_RANK: u32 = 30;
+const ACCESSIBILITY_RANK: u32 = 40;
 /// The id of the island's quick-strip item.
 pub const QUICK_ID: &str = "attention";
 /// The popover's header row while there are items.
 pub const ROW_HEIGHT: f32 = tokens::ICON_BUTTON;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Severity {
-    Warning,
-    Error,
-}
-
-/// What choosing an item does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    /// Opens a tool (a feature id) in the main window.
-    Tool(&'static str),
-    /// Shows the system's Accessibility prompt.
-    RequestAccessibility,
-    /// Shows the copy of the config file that failed to load in Finder; the item goes away.
-    RevealConfigCopy,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Item {
-    /// The feature (or app part) that produced it.
-    pub source: &'static str,
-    /// Stable for `attention.list`: what the item says, such as `homebrew.updates`; its text
-    /// is the key `attention.<id>`.
-    pub id: &'static str,
-    /// How many of the thing there are (updates, copies), for an item that counts.
-    pub count: Option<u64>,
-    /// A file name the text names (`%{file}`).
-    pub file: Option<String>,
-    pub severity: Severity,
-    /// In the current language; the items are made again for each draw (`current`).
-    pub text: String,
-    pub target: Target,
-}
-
-/// The items of every source, in the order the sources first gave some.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Attention {
-    items: Vec<Item>,
-}
-
-impl Attention {
-    /// Replaces every item of `source` with `items` (none: the source has nothing now). A
-    /// source keeps its place; a new one goes last. Items of another source in `items` are
-    /// ignored.
-    pub fn set(&mut self, source: &'static str, items: Vec<Item>) {
-        let items: Vec<Item> = items.into_iter().filter(|i| i.source == source).collect();
-        match self.items.iter().position(|item| item.source == source) {
-            Some(at) => {
-                self.items.retain(|item| item.source != source);
-                let at = at.min(self.items.len());
-                self.items.splice(at..at, items);
-            }
-            None => self.items.extend(items),
-        }
-    }
-
-    pub fn items(&self) -> &[Item] {
-        &self.items
-    }
-
-    pub fn count(&self) -> usize {
-        self.items.len()
-    }
-
-    /// The highest severity, `None` without items.
-    pub fn worst(&self) -> Option<Severity> {
-        self.items.iter().map(|item| item.severity).max()
-    }
-}
-
-/// Homebrew's items: an error when the last check failed, else "N Homebrew updates" when
-/// `show_updates` and there are any. `upgradable` is `None` while the feature is off.
-pub fn homebrew_items(
-    upgradable: Option<usize>,
-    check_failed: bool,
-    show_updates: bool,
-) -> Vec<Item> {
-    let Some(count) = upgradable else {
-        return Vec::new();
-    };
-    let item = |id, count, severity, text: String| Item {
-        source: HOMEBREW,
-        id,
-        count,
-        file: None,
-        severity,
-        text,
-        target: Target::Tool(HOMEBREW),
-    };
-    if check_failed {
-        return vec![item(
-            "homebrew.check_failed",
-            None,
-            Severity::Error,
-            t!("attention.homebrew.check_failed"),
-        )];
-    }
-    match count {
-        0 => Vec::new(),
-        _ if !show_updates => Vec::new(),
-        count => vec![item(
-            "homebrew.updates",
-            Some(count as u64),
-            Severity::Warning,
-            tn!("attention.homebrew.updates", count as u64),
-        )],
-    }
-}
-
-/// The clipboard's item while `likely` entries are marked as likely passwords and `signal`
-/// (`SecretSettings::signals_attention`): a count, never their text.
-pub fn clipboard_items(likely: usize, signal: bool) -> Vec<Item> {
-    if !signal || likely == 0 {
-        return Vec::new();
-    }
-    vec![Item {
-        source: CLIPBOARD,
-        id: "clipboard.likely_passwords",
-        count: Some(likely as u64),
-        file: None,
-        severity: Severity::Warning,
-        text: tn!("attention.clipboard.likely_passwords", likely as u64),
-        target: Target::Tool(CLIPBOARD),
-    }]
-}
+pub use toolcrab_ui::attention::{Attention, Item, Severity, Target};
 
 /// The Accessibility item: while it is not granted and a feature that needs it is on.
 pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
@@ -186,52 +63,49 @@ pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     }]
 }
 
-/// Whether a running feature needs Accessibility: pasting a clipboard entry, or the media keys.
-fn needs_accessibility(cx: &App) -> bool {
-    let features = &cx.global::<crate::Features>().0;
-    (features.is_running("clipboard") && crate::clipboard_settings(cx).paste_on_select)
-        || features.is_running(crate::media::ID)
-}
-
-/// Every item now.
+/// Every item now: each source in rank order, the features' and the app's.
 pub fn current(cx: &App) -> Attention {
-    let mut attention = Attention::default();
-    let homebrew = cx
-        .try_global::<crate::homebrew::HomebrewUi>()
-        .map(|ui| ui.0.read(cx).handle().shared().state());
-    let failed = homebrew.is_some_and(|state| state.check_error.is_some());
-    attention.set(
-        HOMEBREW,
-        homebrew_items(
-            crate::homebrew::upgradable(cx),
-            failed,
-            crate::homebrew::homebrew_settings(cx).attention,
-        ),
-    );
-    let likely = cx
-        .try_global::<crate::ClipboardUi>()
-        .map_or(0, |ui| ui.0.read(cx).likely_count());
-    attention.set(
-        CLIPBOARD,
-        clipboard_items(
-            likely,
-            crate::clipboard_settings(cx)
-                .secret_settings()
-                .signals_attention(),
-        ),
-    );
-    attention.set(
+    let uis = cx.global::<UiRegistry>();
+    let mut sources: Vec<(u32, &'static str, Vec<Item>)> = uis
+        .iter()
+        .map(|ui| (ui.attention_rank(), ui.id(), ui.attention(cx)))
+        .collect();
+    sources.push((
+        SETTINGS_RANK,
         SETTINGS,
         config_items(crate::settings::broken_copy(cx).as_deref()),
-    );
-    attention.set(
+    ));
+    sources.push((
+        ACCESSIBILITY_RANK,
         ACCESSIBILITY,
         accessibility_items(
             toolcrab_platform::accessibility_granted(),
-            needs_accessibility(cx),
+            uis.iter().any(|ui| ui.needs_accessibility(cx)),
         ),
-    );
+    ));
+    sources.sort_by_key(|(rank, _, _)| *rank);
+    let mut attention = Attention::default();
+    for (_, source, items) in sources {
+        attention.set(source, items);
+    }
     attention
+}
+
+/// Redraws the view of `cx` whenever a feature's attention items may have changed.
+pub fn observe<V: 'static>(cx: &mut Context<V>) -> Vec<Subscription> {
+    let uis = cx.global::<UiRegistry>().clone();
+    let view = cx.weak_entity();
+    uis.iter()
+        .filter_map(|ui| {
+            let view = view.clone();
+            ui.observe_attention(
+                Rc::new(move |cx| {
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                }),
+                cx,
+            )
+        })
+        .collect()
 }
 
 /// The text of `item` in `locale`, from its id and count; `attention.list` gives the English.
@@ -382,6 +256,11 @@ impl Render for QuickButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_clipboard::ui::contract::clipboard_items;
+    use toolcrab_homebrew::ui::contract::homebrew_items;
+
+    const HOMEBREW: &str = toolcrab_homebrew::ID;
+    const CLIPBOARD: &str = "clipboard";
 
     #[test]
     fn the_listing_is_empty_without_items_and_counts_in_english() {
@@ -657,9 +536,8 @@ mod tests {
                 format!("{count} copies look like passwords")
             );
         }
-        assert_eq!(
-            CLIPBOARD,
-            crate::popover::CLIPBOARD_SECTION,
+        assert!(
+            crate::capture::shows_clipboard(Some(CLIPBOARD)),
             "opens the clipboard tool"
         );
     }

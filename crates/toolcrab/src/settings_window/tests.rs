@@ -1,0 +1,836 @@
+use super::agents_page::*;
+use super::app_pages::{
+    delay_label, hover_modifier_label, theme_from_value, theme_label, theme_value,
+};
+use super::*;
+use gpui::{Axis, Styled, px};
+use serde_json::json;
+use toolcrab_clipboard::service::PasswordMode;
+use toolcrab_clipboard::ui::secret_logic::password_mode_choices;
+use toolcrab_core::ThemeMode;
+use toolcrab_core::setting::{self, Place};
+use toolcrab_ui::capture::CaptureMode;
+use toolcrab_ui::settings_page::{FIELD_MAX_W, STACKED_MAX_W, capped, setting_label};
+
+#[test]
+fn every_page_id_is_distinct_and_a_feature_page_uses_the_feature_id() {
+    let ids: std::collections::BTreeSet<&str> =
+        SettingsPage::all().iter().map(|page| page.id()).collect();
+    assert_eq!(ids.len(), SettingsPage::all().len());
+    for page in SettingsPage::all() {
+        if let Some(feature_page) = page_for_feature(page.id()) {
+            assert_eq!(feature_page, page, "{}", page.id());
+        }
+    }
+    assert_eq!(page_for_feature(SettingsPage::GENERAL.id()), None);
+    assert_eq!(page_for_feature(SettingsPage::MODULES.id()), None);
+    assert_eq!(page_for_feature(SettingsPage::AGENTS.id()), None);
+}
+
+#[test]
+fn every_theme_mode_round_trips_through_its_dropdown_value() {
+    for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
+        assert_eq!(theme_from_value(&theme_value(mode)), mode, "{mode:?}");
+    }
+}
+
+#[test]
+fn dropdown_values_are_distinct_and_match_the_config_words() {
+    let values: Vec<_> = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark]
+        .map(theme_value)
+        .into_iter()
+        .collect();
+    assert_eq!(values, ["system", "light", "dark"]);
+}
+
+#[test]
+fn delay_labels_read_in_seconds() {
+    assert_eq!(delay_label(300), "0.3 s");
+    assert_eq!(delay_label(600), "0.6 s");
+    assert_eq!(delay_label(1000), "1 s");
+    assert_eq!(delay_label(2000), "2 s");
+    assert_eq!(delay_label(250), "0.25 s");
+    assert_eq!(delay_label(500), "0.5 s");
+    assert_eq!(delay_label(800), "0.8 s");
+    assert_eq!(delay_label(1200), "1.2 s");
+    assert_eq!(delay_label(100), "0.1 s");
+    assert_eq!(delay_label(3000), "3 s");
+}
+
+#[test]
+fn every_hover_key_reads_as_the_island_names_it() {
+    for (word, label) in toolcrab_island::HOVER_MODIFIER_CHOICES {
+        assert_eq!(hover_modifier_label(word), label, "{word}");
+    }
+    for unknown in ["", "hyper", "Option"] {
+        assert_eq!(hover_modifier_label(unknown), "None", "{unknown:?}");
+    }
+}
+
+#[test]
+fn every_theme_mode_has_its_english_label() {
+    let labels = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark].map(theme_label);
+    assert_eq!(labels, ["System", "Light", "Dark"]);
+}
+
+#[test]
+fn an_agent_switch_reads_its_registry_label_description_and_restart() {
+    for spec in agent_switches() {
+        let name = spec.name();
+        assert_eq!(setting_label(&name), spec.label, "{name}");
+        let want = match spec.restart {
+            Some(when) => format!("{} Takes effect {when}.", spec.description),
+            None => spec.description.to_string(),
+        };
+        assert_eq!(switch_description(&spec), want, "{name}");
+    }
+    let restarts = agent_switches()
+        .iter()
+        .filter(|spec| spec.restart.is_some())
+        .count();
+    assert_eq!(restarts, 1, "both forms are covered");
+}
+
+#[test]
+fn every_setting_in_the_window_has_its_label_and_every_spec_text_reads_like_the_registry() {
+    let registry = crate::settings_commands::tests::registry();
+    let english = |name: &str, what: &str| {
+        let key = format!("settings.specs.{name}.{what}");
+        let text = toolcrab_ui::i18n::text_in("en", &key, &[]);
+        (text != key).then_some(text)
+    };
+    for spec in &registry {
+        let shown = matches!(spec.place, Place::Settings { .. }) && spec.section != "features";
+        let name = spec.name();
+        match english(&name, "label") {
+            Some(label) => assert_eq!(label, spec.label, "{name}"),
+            None => assert!(!shown, "{name} is shown but has no label key"),
+        }
+        if let Some(description) = english(&name, "description") {
+            assert_eq!(description, spec.description, "{name}");
+        }
+        if let Some(restart) = english(&name, "restart") {
+            let when = spec
+                .restart
+                .unwrap_or_else(|| panic!("{name} applies at once"));
+            assert_eq!(restart, format!("Takes effect {when}."), "{name}");
+        }
+    }
+    let names: std::collections::BTreeSet<String> =
+        registry.iter().map(SettingSpec::name).collect();
+    for key in toolcrab_ui::i18n::messages("en").keys() {
+        let Some(rest) = key.strip_prefix("settings.specs.") else {
+            continue;
+        };
+        let (name, what) = rest.rsplit_once('.').unwrap();
+        assert!(names.contains(name), "{key}: no such setting");
+        assert!(["label", "description", "restart"].contains(&what), "{key}");
+    }
+}
+
+#[test]
+fn every_feature_has_its_texts() {
+    for feature in crate::all_features().features {
+        let english = |what: &str| {
+            toolcrab_ui::i18n::text_in("en", &format!("features.{}.{what}", feature.id()), &[])
+        };
+        assert_eq!(english("name"), feature.name(), "{}", feature.id());
+        assert_eq!(
+            english("description"),
+            feature.description(),
+            "{}",
+            feature.id()
+        );
+    }
+}
+
+#[test]
+fn every_page_has_its_own_sidebar_position_in_order() {
+    let positions = SettingsPage::all()
+        .into_iter()
+        .map(|page| page.index(&crate::features::uis()))
+        .collect::<Vec<_>>();
+    assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(
+        SettingsPage::GENERAL.index(&crate::features::uis()),
+        0,
+        "the first page"
+    );
+    assert_eq!(SettingsPage::MODULES.index(&crate::features::uis()), 1);
+    assert_eq!(
+        SettingsPage::AGENTS.index(&crate::features::uis()),
+        2,
+        "with the app-wide pages"
+    );
+    assert_eq!(SettingsPage("processes").index(&crate::features::uis()), 9);
+    assert_eq!(
+        SettingsPage("homebrew").index(&crate::features::uis()),
+        10,
+        "the last page"
+    );
+}
+
+#[test]
+fn each_feature_with_settings_reaches_its_page() {
+    let pairs = [
+        ("clipboard", SettingsPage("clipboard")),
+        ("audio", SettingsPage("audio")),
+        ("island", SettingsPage::ISLAND),
+        ("color", SettingsPage("color")),
+        ("monitor", SettingsPage("monitor")),
+        ("timer", SettingsPage("timer")),
+        ("processes", SettingsPage("processes")),
+        ("homebrew", SettingsPage("homebrew")),
+    ];
+    for (id, page) in pairs {
+        assert_eq!(page_for_feature(id), Some(page), "{id}");
+    }
+    let reached: Vec<SettingsPage> = pairs.iter().map(|(_, page)| *page).collect();
+    let unreached: Vec<SettingsPage> = SettingsPage::all()
+        .into_iter()
+        .filter(|page| !reached.contains(page))
+        .collect();
+    assert_eq!(
+        unreached,
+        [
+            SettingsPage::GENERAL,
+            SettingsPage::MODULES,
+            SettingsPage::AGENTS
+        ],
+        "only the app-wide pages belong to no feature"
+    );
+}
+
+#[test]
+fn every_tool_has_a_settings_page() {
+    for id in crate::popover::section_ids() {
+        assert!(page_for_feature(id).is_some(), "{id}");
+    }
+}
+
+#[test]
+fn features_without_settings_and_unknown_ids_have_no_page() {
+    for id in [
+        "awake",
+        "media",
+        "",
+        "Clipboard",
+        "general",
+        "modules",
+        "clipboard ",
+        "Homebrew",
+        "brew",
+        "agents",
+    ] {
+        assert_eq!(page_for_feature(id), None, "{id:?}");
+    }
+}
+
+const BUNDLE: &str = "/Applications/Toolcrab.app/Contents/MacOS/toolcrab";
+
+#[test]
+fn a_plain_path_stays_bare_and_anything_else_is_single_quoted() {
+    assert_eq!(shell_quoted(BUNDLE), BUNDLE);
+    assert_eq!(shell_quoted("toolcrab"), "toolcrab");
+    assert_eq!(
+        shell_quoted("/opt/tc-1.2/bin/tool_crab+x"),
+        "/opt/tc-1.2/bin/tool_crab+x"
+    );
+    assert_eq!(
+        shell_quoted("/Volumes/My Disk/Toolcrab.app/Contents/MacOS/toolcrab"),
+        "'/Volumes/My Disk/Toolcrab.app/Contents/MacOS/toolcrab'"
+    );
+    assert_eq!(
+        shell_quoted("/Apps/Bob's/toolcrab"),
+        r"'/Apps/Bob'\''s/toolcrab'"
+    );
+    assert_eq!(shell_quoted("'"), r"''\'''");
+    assert_eq!(shell_quoted(""), "''", "an empty word still counts");
+    for special in [
+        "/a\"b", "/a$HOME", "/a`id`", "/a\\b", "/a;b", "/a*b", "/a~", "/é",
+    ] {
+        let quoted = shell_quoted(special);
+        assert!(
+            quoted.starts_with('\'') && quoted.ends_with('\''),
+            "{special}: {quoted}"
+        );
+    }
+}
+
+#[test]
+fn a_quoted_path_reaches_the_program_unchanged_through_a_shell() {
+    let paths = [
+        BUNDLE,
+        "/Volumes/My Disk/Toolcrab.app/Contents/MacOS/toolcrab",
+        "/Apps/Bob's \"tools\"/toolcrab",
+        "/a $HOME `id` \\ ; * ~ ''/toolcrab",
+        "",
+    ];
+    for path in paths {
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("printf %s {}", shell_quoted(path)))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), path, "{path:?}");
+    }
+}
+
+#[test]
+fn the_claude_code_command_names_the_binary_and_its_mcp_argument() {
+    assert_eq!(
+        claude_code_command(BUNDLE),
+        "claude mcp add --scope user toolcrab -- \
+         /Applications/Toolcrab.app/Contents/MacOS/toolcrab mcp"
+    );
+    assert_eq!(
+        claude_code_command("/Volumes/My Disk/toolcrab"),
+        "claude mcp add --scope user toolcrab -- '/Volumes/My Disk/toolcrab' mcp"
+    );
+    assert_eq!(
+        claude_code_command("toolcrab"),
+        "claude mcp add --scope user toolcrab -- toolcrab mcp",
+        "the fallback"
+    );
+}
+
+#[test]
+fn the_desktop_config_is_pretty_json_that_gives_the_path_back() {
+    assert_eq!(
+        desktop_config(BUNDLE),
+        r#"{
+  "mcpServers": {
+    "toolcrab": {
+      "command": "/Applications/Toolcrab.app/Contents/MacOS/toolcrab",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}"#
+    );
+    assert!(
+        desktop_config(r#"/Apps/a"b\c"#).contains(r#""/Apps/a\"b\\c""#),
+        "a quote and a backslash are escaped"
+    );
+    for path in [
+        BUNDLE,
+        "/Volumes/My Disk/toolcrab",
+        "/Apps/Bob's \"tools\"/tool\\crab",
+        "/tab\there/é/toolcrab",
+        "",
+    ] {
+        let parsed: serde_json::Value = serde_json::from_str(&desktop_config(path)).unwrap();
+        assert_eq!(
+            parsed,
+            json!({ "mcpServers": { "toolcrab": { "command": path, "args": ["mcp"] } } }),
+            "{path:?}"
+        );
+    }
+}
+
+#[test]
+fn the_agents_page_shows_the_three_agent_switches_agents_section_first() {
+    let switches = agent_switches();
+    let names: Vec<String> = switches.iter().map(SettingSpec::name).collect();
+    assert_eq!(
+        names,
+        [
+            "agents.privacy_write",
+            "agents.reveal_passwords",
+            "processes.agent_stop"
+        ]
+    );
+    for spec in &switches {
+        assert!(matches!(spec.kind, setting::Kind::Bool), "{}", spec.name());
+        assert_eq!(
+            spec.default,
+            json!(false),
+            "{}: off by default",
+            spec.name()
+        );
+        assert_eq!(
+            spec.place_text(),
+            format!(
+                "Settings → {} → {}",
+                SettingsPage::AGENTS.label(),
+                spec.label
+            ),
+            "the refusal texts name this page"
+        );
+    }
+}
+
+fn parsed(config: &str) -> toolcrab_core::Settings {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let name = format!("agents-page-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let dir = toolcrab_core::testing::TempDir::new(&name);
+    let path = dir.join("config.toml");
+    std::fs::write(&path, config).unwrap();
+    toolcrab_core::Settings::load(&path).unwrap()
+}
+
+#[test]
+fn an_agent_switch_shows_what_the_agent_guard_reads() {
+    let switches = agent_switches();
+    let on = |config: &str| -> Vec<bool> {
+        let settings = parsed(config);
+        switches
+            .iter()
+            .map(|spec| agent_switch_on(spec, &settings))
+            .collect()
+    };
+    assert_eq!(on(""), [false, false, false], "the defaults");
+    assert_eq!(on("[agents]\nprivacy_write = true\n"), [true, false, false]);
+    assert_eq!(
+        on("[agents]\nreveal_passwords = true\n"),
+        [false, true, false]
+    );
+    assert_eq!(on("[processes]\nagent_stop = true\n"), [false, false, true]);
+    assert_eq!(
+        on("[agents]\nprivacy_write = true\nreveal_passwords = true\n\
+            [processes]\nagent_stop = true\n"),
+        [true, true, true]
+    );
+    assert_eq!(
+        on("[agents]\nprivacy_write = \"yes\"\nreveal_passwords = true\n"),
+        [false, false, false],
+        "a broken key turns its section's switches off for the guard, so here too"
+    );
+    assert_eq!(on("[processes]\nagent_stop = 1\n"), [false, false, false]);
+    assert_eq!(
+        on("[agents]\nprivacy_write = false\n"),
+        [false, false, false]
+    );
+}
+
+#[test]
+fn a_switch_written_like_the_page_does_is_read_back_by_the_guard() {
+    for spec in agent_switches() {
+        let mut settings = parsed("[processes]\nview = \"ports\"\n");
+        setting::write(&mut settings, &spec, &json!(true)).unwrap();
+        assert!(agent_switch_on(&spec, &settings), "{}", spec.name());
+        let others_on = agent_switches()
+            .iter()
+            .filter(|other| other.name() != spec.name())
+            .any(|other| agent_switch_on(other, &settings));
+        assert!(!others_on, "{} turns on nothing else", spec.name());
+        setting::write(&mut settings, &spec, &json!(false)).unwrap();
+        assert!(!agent_switch_on(&spec, &settings), "{}", spec.name());
+        assert_eq!(
+            settings.other["processes"]["view"].as_str(),
+            Some("ports"),
+            "other keys stay"
+        );
+    }
+}
+
+#[test]
+fn unknown_dropdown_value_falls_back_to_system() {
+    for value in ["", "Dark", "purple", " light"] {
+        assert_eq!(theme_from_value(value), ThemeMode::System, "{value:?}");
+    }
+}
+
+#[test]
+fn rows_stack_up_to_and_at_the_breakpoint_and_lie_flat_past_it() {
+    for width in [0., 200., 479., 479.9, 480.] {
+        assert_eq!(row_layout(px(width)), Axis::Vertical, "{width}");
+    }
+    for width in [480.1, 481., 700., 2000.] {
+        assert_eq!(row_layout(px(width)), Axis::Horizontal, "{width}");
+    }
+}
+
+#[test]
+fn a_horizontal_row_caps_the_control_and_a_stacked_row_does_not() {
+    let horizontal = capped(div(), Axis::Horizontal);
+    let stacked = capped(div(), Axis::Vertical);
+    let max_w = |mut element: gpui::Div| element.style().max_size.width;
+    assert_eq!(max_w(horizontal), Some(FIELD_MAX_W.into()));
+    assert_eq!(max_w(stacked), None);
+}
+
+#[test]
+fn the_cap_fits_the_narrowest_horizontal_row() {
+    // Page padding 2 × 16, title column up to 60 %, gap 12, just past the breakpoint.
+    let room = (f32::from(STACKED_MAX_W) - 32.) * 0.4 - 12.;
+    assert!(f32::from(FIELD_MAX_W) <= room, "{room}");
+    assert!(
+        room - f32::from(FIELD_MAX_W) < 1.,
+        "the cap wastes room: {room}"
+    );
+}
+
+/// The CLI text `settings.set` takes for `value`.
+fn cli_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items.iter().map(cli_text).collect::<Vec<_>>().join(","),
+        other => other.to_string(),
+    }
+}
+
+fn saved(settings: &toolcrab_core::Settings) -> Vec<u8> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let name = format!("window-write-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let dir = toolcrab_core::testing::TempDir::new(&name);
+    let path = dir.join("config.toml");
+    settings.save(&path).unwrap();
+    std::fs::read(&path).unwrap()
+}
+
+type OldWrite = Box<dyn Fn(&mut toolcrab_core::Settings)>;
+
+/// What an old setter did: `set_key(section, key, value)`. A macro, as the binary has no
+/// `toml` to name `set_key`'s value type with.
+macro_rules! old_key {
+    ($section:expr, $key:expr, $value:expr) => {{
+        let value = $value;
+        Box::new(move |settings: &mut toolcrab_core::Settings| {
+            settings.set_key($section, $key, value.clone())
+        }) as OldWrite
+    }};
+}
+
+#[test]
+fn every_window_write_stores_what_its_old_setter_and_settings_set_store() {
+    use toolcrab_audio::SortMode;
+    use toolcrab_color::service::format::Format;
+    use toolcrab_color::service::settings::HISTORY_LIMIT_CHOICES;
+    use toolcrab_island::service::tuning::{CLOSE_DELAY_CHOICES, OPEN_DELAY_CHOICES};
+    let base = parsed(
+        "[clipboard]\nhistory_size = 7\n[island]\nfuture = \"x\"\n[timer]\nsound = false\n\
+         [color]\nhistory_limit = 25\n",
+    );
+    let quick: Vec<String> = known_words(
+        "popover.quick",
+        vec![
+            crate::quick::items()[2].id.into(),
+            crate::quick::items()[0].id.into(),
+        ],
+    );
+    let sections = known_words("island.sections", vec!["timer".into(), "clipboard".into()]);
+    let formats: Vec<String> = vec![Format::ALL[1].name().into(), Format::ALL[0].name().into()];
+    let presets = toolcrab_timer::ui::contract::presets_value("5, 10,25");
+    let minutes: i64 = 25;
+    let cases: Vec<(&str, Value, OldWrite)> = vec![
+        (
+            "theme",
+            json!(theme_value(ThemeMode::Dark).as_ref()),
+            Box::new(|settings| settings.theme = ThemeMode::Dark),
+        ),
+        (
+            "general.language",
+            json!("en"),
+            old_key!("general", "language", "en"),
+        ),
+        (
+            "general.hide_from_capture",
+            json!(CaptureMode::Never.as_config()),
+            old_key!(
+                "general",
+                "hide_from_capture",
+                CaptureMode::Never.as_config()
+            ),
+        ),
+        (
+            "popover.quick",
+            json!(quick),
+            old_key!("popover", "quick", quick.clone()),
+        ),
+        (
+            "island.quick",
+            json!(quick),
+            old_key!("island", "quick", quick.clone()),
+        ),
+        (
+            "clipboard.paste_on_select",
+            json!(false),
+            old_key!("clipboard", "paste_on_select", false),
+        ),
+        (
+            "clipboard.passwords",
+            json!(PasswordMode::Mark.as_config()),
+            old_key!("clipboard", "passwords", PasswordMode::Mark.as_config()),
+        ),
+        (
+            "clipboard.password_signal",
+            json!(true),
+            old_key!("clipboard", "password_signal", true),
+        ),
+        (
+            "clipboard.privacy",
+            json!(true),
+            old_key!("clipboard", "privacy", true),
+        ),
+        (
+            "audio.sort",
+            json!(SortMode::Fixed.as_config()),
+            old_key!("audio", "sort", SortMode::Fixed.as_config()),
+        ),
+        (
+            "audio.order",
+            json!([]),
+            old_key!("audio", "order", Vec::<String>::new()),
+        ),
+        (
+            "island.open_on_hover",
+            json!(true),
+            old_key!("island", "open_on_hover", true),
+        ),
+        (
+            "island.open_delay_ms",
+            json!(OPEN_DELAY_CHOICES[0]),
+            old_key!("island", "open_delay_ms", OPEN_DELAY_CHOICES[0]),
+        ),
+        (
+            "island.hover_modifier",
+            json!("option"),
+            old_key!("island", "hover_modifier", "option"),
+        ),
+        (
+            "island.sections",
+            json!(sections),
+            old_key!("island", "sections", sections.clone()),
+        ),
+        (
+            "island.close_on_leave",
+            json!(false),
+            old_key!("island", "close_on_leave", false),
+        ),
+        (
+            "island.close_delay_ms",
+            json!(CLOSE_DELAY_CHOICES[3]),
+            old_key!("island", "close_delay_ms", CLOSE_DELAY_CHOICES[3]),
+        ),
+        (
+            "island.notify_copy",
+            json!(false),
+            old_key!("island", "notify_copy", false),
+        ),
+        (
+            "island.notify_volume",
+            json!(false),
+            old_key!("island", "notify_volume", false),
+        ),
+        (
+            "island.show_activities",
+            json!(false),
+            old_key!("island", "show_activities", false),
+        ),
+        ("timer.sound", json!(true), old_key!("timer", "sound", true)),
+        (
+            "timer.default_minutes",
+            json!(minutes),
+            old_key!(
+                "timer",
+                "default_minutes",
+                24.6f64.round().clamp(1.0, 1440.0) as i64
+            ),
+        ),
+        (
+            "timer.presets",
+            json!(presets),
+            old_key!(
+                "timer",
+                "presets",
+                toolcrab_timer::ui::contract::parse_presets("5, 10,25")
+            ),
+        ),
+        (
+            "homebrew.check_every_hours",
+            json!(6u32),
+            old_key!("homebrew", "check_every_hours", i64::from(6u32)),
+        ),
+        (
+            "homebrew.attention",
+            json!(false),
+            old_key!("homebrew", "attention", false),
+        ),
+        (
+            "monitor.models",
+            json!(false),
+            old_key!("monitor", "models", false),
+        ),
+        (
+            "color.formats",
+            json!(formats),
+            old_key!("color", "formats", formats.clone()),
+        ),
+        (
+            "color.copy_format",
+            json!(Format::ALL[2].name()),
+            old_key!("color", "copy_format", Format::ALL[2].name()),
+        ),
+        (
+            "color.uppercase_hex",
+            json!(true),
+            old_key!("color", "uppercase_hex", true),
+        ),
+        (
+            "color.legacy_commas",
+            json!(true),
+            old_key!("color", "legacy_commas", true),
+        ),
+        (
+            "color.history_limit",
+            json!(HISTORY_LIMIT_CHOICES[4]),
+            old_key!("color", "history_limit", HISTORY_LIMIT_CHOICES[4]),
+        ),
+    ];
+    let mut agent_cases: Vec<(String, Value, OldWrite)> = agent_switches()
+        .into_iter()
+        .map(|spec| {
+            let old = spec.clone();
+            let write: OldWrite =
+                Box::new(move |settings| setting::write(settings, &old, &json!(true)).unwrap());
+            (spec.name(), json!(true), write)
+        })
+        .collect();
+    assert_eq!(agent_cases.len(), 3);
+    let mut all: Vec<(String, Value, OldWrite)> = cases
+        .into_iter()
+        .map(|(name, value, old)| (name.to_string(), value, old))
+        .collect();
+    all.append(&mut agent_cases);
+    for (name, value, old_write) in all {
+        let spec = registry_spec(&name);
+        let mut old = base.clone();
+        old_write(&mut old);
+        let mut window = base.clone();
+        setting::write(&mut window, &spec, &value).unwrap_or_else(|error| panic!("{error}"));
+        let cli_value = setting::parse_text(&spec, &cli_text(&value)).unwrap();
+        let mut cli = base.clone();
+        setting::write(&mut cli, &spec, &cli_value).unwrap();
+        assert_eq!(
+            window, old,
+            "{name}: the window writes what its setter wrote"
+        );
+        assert_eq!(window, cli, "{name}: and what `settings.set` writes");
+        assert_eq!(saved(&window), saved(&old), "{name}: byte for byte");
+        assert_ne!(window, base, "{name}: the case changes something");
+    }
+}
+
+#[test]
+fn every_choice_a_window_control_offers_passes_the_registry_check() {
+    use toolcrab_color::service::format::Format;
+    use toolcrab_color::service::settings::HISTORY_LIMIT_CHOICES;
+    use toolcrab_island::service::tuning::{CLOSE_DELAY_CHOICES, OPEN_DELAY_CHOICES};
+    let valid = |name: &str, value: Value| {
+        let spec = registry_spec(name);
+        assert_eq!(setting::validate(&spec, &value), Ok(()), "{name} = {value}");
+    };
+    for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
+        valid("theme", json!(theme_value(mode).as_ref()));
+    }
+    for (word, _) in crate::language::choices() {
+        valid("general.language", json!(word));
+    }
+    for mode in CaptureMode::ALL {
+        valid("general.hide_from_capture", json!(mode.as_config()));
+    }
+    for (mode, _, _) in password_mode_choices() {
+        valid("clipboard.passwords", json!(mode.as_config()));
+    }
+    for mode in [
+        toolcrab_audio::SortMode::ActiveFirst,
+        toolcrab_audio::SortMode::Fixed,
+    ] {
+        valid("audio.sort", json!(mode.as_config()));
+    }
+    valid("audio.order", json!([]));
+    for ms in OPEN_DELAY_CHOICES {
+        valid("island.open_delay_ms", json!(ms));
+    }
+    for ms in CLOSE_DELAY_CHOICES {
+        valid("island.close_delay_ms", json!(ms));
+    }
+    for (word, _) in toolcrab_island::HOVER_MODIFIER_CHOICES {
+        valid("island.hover_modifier", json!(word));
+    }
+    for hours in toolcrab_homebrew::CHECK_CHOICES {
+        valid("homebrew.check_every_hours", json!(hours));
+    }
+    for format in Format::ALL {
+        valid("color.copy_format", json!(format.name()));
+    }
+    valid(
+        "color.formats",
+        json!(Format::ALL.map(|format| format.name())),
+    );
+    for limit in HISTORY_LIMIT_CHOICES {
+        valid("color.history_limit", json!(limit));
+    }
+    let every_item: Vec<String> = crate::quick::items()
+        .iter()
+        .map(|item| item.id.to_string())
+        .collect();
+    valid(
+        "popover.quick",
+        json!(known_words("popover.quick", every_item.clone())),
+    );
+    valid(
+        "island.quick",
+        json!(known_words("island.quick", every_item)),
+    );
+    let every_section: Vec<String> = crate::popover::section_ids()
+        .iter()
+        .map(|id| id.to_string())
+        .collect();
+    valid(
+        "island.sections",
+        json!(known_words("island.sections", every_section)),
+    );
+}
+
+#[test]
+fn the_presets_field_stores_the_presets_the_timer_uses_so_nothing_typed_is_refused() {
+    let spec = registry_spec("timer.presets");
+    let defaults = toolcrab_timer::TimerSettings::default().presets();
+    for (typed, stored) in [
+        ("5, 10, 25", vec![5, 10, 25]),
+        ("5 10,15  25", vec![5, 10, 15, 25]),
+        ("1, 1440", vec![1, 1440]),
+        ("0, 5, 1441, -3", vec![5]),
+        ("5, 5, 10", vec![5, 10]),
+        ("5m, x, 7", vec![7]),
+        ("1,2,3,4,5,6,7,8,9,10", vec![1, 2, 3, 4, 5, 6, 7, 8]),
+        ("", defaults.clone()),
+        ("0, 2000, words", defaults.clone()),
+    ] {
+        let value = toolcrab_timer::ui::contract::presets_value(typed);
+        assert_eq!(value, stored, "{typed:?}");
+        assert_eq!(setting::validate(&spec, &json!(value)), Ok(()), "{typed:?}");
+    }
+}
+
+#[test]
+fn a_list_keeps_only_the_words_its_setting_knows_each_once_in_order() {
+    let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    let (a, b) = (
+        crate::popover::section_ids()[0],
+        crate::popover::section_ids()[1],
+    );
+    assert_eq!(
+        known_words("island.sections", ids(&[b, "from-a-newer-version", a, b])),
+        ids(&[b, a])
+    );
+    assert_eq!(
+        known_words("island.sections", Vec::new()),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        known_words("island.sections", ids(&["x"])),
+        Vec::<String>::new()
+    );
+    let numbers = ids(&["anything"]);
+    assert_eq!(
+        known_words("timer.presets", numbers.clone()),
+        numbers,
+        "not a word list"
+    );
+}

@@ -8,7 +8,7 @@ use toolcrab_core::choice::ordered;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_ui::sortable::merge_subset;
 
-use crate::popover::SECTION_IDS;
+use crate::popover::section_ids;
 use crate::settings;
 
 pub(crate) const SECTION: &str = "general";
@@ -21,9 +21,9 @@ pub fn setting() -> SettingSpec {
         KEY,
         "Tab order",
         Kind::List {
-            members: Some(SECTION_IDS.to_vec()),
+            members: Some(section_ids()),
         },
-        json!(SECTION_IDS),
+        json!(section_ids()),
         "The order of the tabs in the menu-bar panel and the island, and of the tools in the \
          main window; missing ones follow.",
     )
@@ -46,7 +46,7 @@ fn configured(cx: &App) -> Option<Vec<String>> {
 
 /// Every section id in the user's order (unknown ids dropped, missing ones appended).
 pub fn order(cx: &App) -> Vec<&'static str> {
-    ordered(configured(cx).as_deref(), &SECTION_IDS)
+    ordered(configured(cx).as_deref(), &section_ids())
 }
 
 /// The ids of `order` whose feature `is_running`, in that order: the popover's tabs and the

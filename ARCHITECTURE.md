@@ -37,6 +37,7 @@ flowchart TD
         processes[toolcrab_processes]
         homebrew[toolcrab_homebrew]
         timer[toolcrab_timer]
+        media[toolcrab_media]
         island[toolcrab_island]
     end
     secret[toolcrab_secret]
@@ -51,14 +52,18 @@ flowchart TD
     app --> platform
     app --> ui
     ipc --> core
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & island --> core
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & island --> ui
-    clipboard & audio & color & monitor & processes & homebrew & timer & island --> platform
+    ui --> core
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island --> core
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island --> ui
+    clipboard & audio & color & monitor & processes & homebrew & timer & media & island --> platform
     clipboard --> secret
 ```
 
-`toolcrab_core`, `toolcrab_platform`, `toolcrab_ui` and `toolcrab_secret` depend on no other
-Toolcrab crate.
+`toolcrab_core`, `toolcrab_platform` and `toolcrab_secret` depend on no other Toolcrab crate;
+`toolcrab_ui` depends on `toolcrab_core` only (for `Command` and `Settings` in the UI
+contract). A feature crate never depends on another feature crate or on the binary: what one
+feature needs of another goes through `toolcrab_ui` (the media controls read the mixer's apps
+through `toolcrab_ui::playback`).
 `toolcrab_awake` does not use `toolcrab_platform`: it runs `/usr/bin/caffeinate` as a child
 process.
 `toolcrab_homebrew` uses `toolcrab_platform` only to open a URL or Terminal and to send
@@ -68,11 +73,11 @@ SIGTERM to the `brew` child it started.
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point; app wiring, popover, island glue, widget panels, quick strip, main window with its Home (`home.rs`) and settings pages, attention indicator (`attention.rs`), the settings commands (`settings_commands.rs`), the window and widget commands (`ui_commands.rs`), CLI client, MCP server, and the media-controls feature (`media.rs`) |
+| `toolcrab` | Entry point (`main.rs`: menus), the one list of features (`features.rs`), tray and hotkeys (`tray.rs`), popover (`popover.rs`, `popover/`), island glue (`island.rs`), widget panels, quick strip, main window with its Home (`home.rs`) and the Settings window (`settings_window.rs`, `settings_window/`), attention indicator (`attention.rs`), the settings commands (`settings_commands.rs`), the window and widget commands (`ui_commands.rs`), CLI client, MCP server. It names no feature outside `features.rs`; the surfaces iterate the `UiRegistry` |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting`), atomic file writes, a feature's versioned JSON file (`VersionedFile`), the sampler lease (`lease`), the `notice` channel; knows nothing about UI or the OS |
 | `toolcrab_platform` | Portable access to OS services; the macOS backend in `src/macos/` |
 | `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
-| `toolcrab_ui` | Size tokens, `Section`, `QuickItem`, `ShowSection`, the quick-strip layout, drag to reorder (`sortable`), extra icons, the UI texts in the user's language (`i18n`, `locales/`) |
+| `toolcrab_ui` | The UI contract (`feature`: `FeatureUi`, `UiRegistry`; `host`: the app's side; `settings_page`: declared pages and their renderer; `attention`: the model; `playback`; `capture`: the capture mode), size tokens, `Section`, `QuickItem`, `ShowSection`, the quick-strip layout, the two-column layout (`layout`), drag to reorder (`sortable`), extra icons, the UI texts in the user's language (`i18n`, `locales/`) |
 | `toolcrab_clipboard` | Clipboard history: watcher thread, history, password modes and holds, store, popover and island views |
 | `toolcrab_audio` | Apps that use audio, per-app volume taps, level meters, output devices and balance, mute |
 | `toolcrab_awake` | Keep awake through a `caffeinate` child process |
@@ -81,6 +86,7 @@ SIGTERM to the `brew` child it started.
 | `toolcrab_processes` | The current user's processes and listening ports, safe stop |
 | `toolcrab_homebrew` | Installed and outdated Homebrew packages; upgrade one, upgrade all, update, one at a time, with a log |
 | `toolcrab_timer` | Countdown timers on wall-clock time |
+| `toolcrab_media` | Media controls: play / pause, next, previous sent like the media keys; a quick item and a widget that read the mixer's apps through `toolcrab_ui::playback` |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_secret` | The one "likely password" check of a copied text: PEM keys, token shapes (alone or inside text), credential lines and flags, random mixes, zxcvbn; pure, no UI or OS |
 
@@ -106,8 +112,10 @@ All of this is in `toolcrab_core` (`src/lib.rs`, `src/commands.rs`, `src/setting
 - `sync(enabled)` starts every enabled feature that is not running and stops every running one
   that is disabled. It is idempotent and returns the start errors; the other features are still
   synced.
-- `features()` returns a `FeatureInfo` (`id`, `name`, `description`, `running`) per feature,
-  which the Modules settings page turns into one switch each.
+- `features()` returns a `FeatureInfo` (`id`, `name`, `description`, `running`,
+  `private_switch`) per feature, which the Modules settings page turns into one switch each.
+  `Feature::private_switch` makes the `[features]` switch a `Privacy` setting (the clipboard,
+  the island).
 - `commands()` returns the built-in `commands` spec plus the specs of the running features.
 - `dispatch(Command)` routes by the part of the name before the first dot, checks that the
   feature runs and knows the command, validates the arguments against the spec, then calls
@@ -153,9 +161,12 @@ optional check, a list of words from a known set, a list of numbers, or a table 
 own command changes), the default, a one-line description, its label and place (a Settings
 page, somewhere else in the app, or only the config file), a `Protection` and, when a change
 does not apply at once, when it does. Each feature crate declares its settings next to its
-settings struct (`toolcrab_clipboard::settings()` …); the binary collects them with its own
-(`theme`, one `[features]` switch per feature, `[general]`, the quick strips, the widget
-panels) in `settings_commands::all`, and the core adds the `[agents]` switches. Pure
+settings struct (`toolcrab_clipboard::settings()` …) and hands them over in
+`FeatureUi::settings`; the binary collects them in the order of the features' settings pages
+with its own (`theme`, one `[features]` switch per feature, `[general]`, the quick strips, the
+widget panels) in `settings_commands::all`, and the core adds the `[agents]` switches. What
+applies a stored change at once is `settings_commands::live` for the app's sections and
+`FeatureUi::live(key)` for a feature's. Pure
 functions do the rest: `find` (a `section.key` name, with errors that list what exists),
 `parse_text` (CLI text to the JSON type), `validate` (the one check every writer uses),
 `read`, `write`, `describe` and the agent guard `check_write`. Tests in the binary compare
@@ -176,6 +187,48 @@ it and reads each switch the way the guard does (a broken section reads as off t
 `island::feature_enabled`, which is `[features]` plus one special case: the island defaults to
 on only on a screen with a notch. The Modules page calls `set_feature_enabled`, which saves
 `[features]`, syncs again, and saves the feature as off when it fails to start.
+
+**The UI contract** (`toolcrab_ui::feature`). Each feature crate implements `FeatureUi` next
+to its `Feature` (in `src/ui/contract.rs`) and `HasUi` on the `Feature` type, so
+`features.rs` registers both with one line per feature (`app.add(…)`; a feature without UI:
+`add_headless`, today only the island, which is the app's own surface). Every method has a
+default; a feature declares only what it shows:
+
+| Method | What the app does with it |
+|---|---|
+| `init`, `install` | key bindings at start; models (its `<Name>Ui` global) and the saved settings applied, before the features start |
+| `section`, `first_height`, `build_section` | its tab in the popover and the island and its tool in the main window (`SectionSpec`: title key, whether it shows clipboard content, which decides hiding from capture) |
+| `quick_items`, `quick_shape`, `quick_shape_now`, `build_quick`, `automatic_quick` | its quick items (`QuickSpec`: id, title key, rank, default, the commands that do the same for agents) and those that show by themselves now |
+| `widgets`, `build_widget` | its widgets (`WidgetSpec`: name, English title, title key, rank, on Home by default) |
+| `attention`, `attention_rank`, `needs_accessibility` | its attention items and their place; whether it needs Accessibility now |
+| `observe_attention`, `observe_quick` | when the attention row, the sidebar badges or the island's strip are rebuilt |
+| `has_badge`, `badge` | the count after its tool's name in the sidebar |
+| `hotkey` | a global hotkey that opens the popover on its section |
+| `settings`, `settings_page`, `live` | its registry settings, its declared Settings page, what applies a change |
+
+Ranks are plain numbers in the declarations (quick items 10–100, widgets 10–60, pages 30–100,
+attention 10–20) that keep the order the app had; a new feature picks a free one. The
+running app keeps the instances in a `UiRegistry` global; `features::uis()` gives the same
+declarations without a running app (the settings registry, the command specs, tests).
+
+**The host** (`toolcrab_ui::host`). The binary installs one `Host` before any feature UI runs:
+plain functions for the settings (read a section or its defaults, logged once; change and
+save), the user's store of a registry setting (`settings.set`'s check, store and apply), the
+command dispatch, whether a feature runs, opening a tool or a settings page, closing the
+panels before a screen sample, the config path, and a section's width before it is measured.
+A feature crate reaches the app only through these.
+
+**Declared settings pages** (`toolcrab_ui::settings_page`). A `PageSpec` has an id (the
+feature id), the key of its name, an icon, a rank and `groups(&Settings)`, which builds the
+groups and rows from the current settings (a row that shows only while another setting is
+on). A row has a label and a description (`Text`: a key, a setting's registry label or
+description, or a text already in the user's language) and a `Control`: switch, checkbox,
+dropdown, number, input (each bound to its registry setting; dropdowns and inputs are capped
+in a horizontal row) or `Custom` (a read-only text, a button, the clipboard's app-rules list),
+drawn by the feature. One renderer (`PageSpec::render`) draws every declared page; every
+control writes through `host::store`. The Modules and Agents pages stay hand-written
+(`settings_window/modules_page.rs`, `agents_page.rs`); General and Island are declared by the
+app (`settings_window/app_pages.rs`).
 
 ## 5. Command flow
 
@@ -317,7 +370,7 @@ matching command uses.
 
 ```mermaid
 flowchart LR
-    tray["Tray icon (toolcrab_platform)"] -->|left click or clipboard hotkey| popover
+    tray["Tray icon (tray.rs)"] -->|left click or a feature's hotkey| popover
     tray -->|right click menu| mainWin
     subgraph popover["Popover (popover.rs)"]
         pq["Quick strip (quick.rs)"]
@@ -334,14 +387,15 @@ flowchart LR
         mt["Tools mode: one section"]
         ms["Settings mode (settings_window.rs)"]
     end
-    build["popover::build_sections"] --> pt
+    build["popover::build_sections (FeatureUi::build_section)"] --> pt
     build --> it
     build --> mt
     pf --> mainWin
     islandWin -->|open settings or open in window| mainWin
 ```
 
-- **Popover** (`crates/toolcrab/src/popover.rs`): a pop-up window under the tray icon with the
+- **Popover** (`crates/toolcrab/src/popover.rs`; `popover/layout.rs` holds its pure placement
+  and height decisions, `popover/sections.rs` the section list): a pop-up window under the tray icon with the
   quick strip, a tab strip (when more than one section runs) and a footer with Settings, Quit
   and "Open in window". It opens on the display under the icon (else the primary one). Its height
   is fixed when it opens: the tallest section, at most half of that display's visible area;
@@ -361,7 +415,8 @@ flowchart LR
   version, chip, model identifier, memory, read once when Home is made; the uptime is worked
   out from the boot time at each draw), the attention items as buttons, a divider and the Home
   widget panel. Settings mode shows the settings pages from
-  `settings_window.rs` (General, Modules, Agents, then one page per feature). Agents shows
+  `settings_window.rs` (General, Modules, Agents, then the Island page and the features'
+  declared pages by rank). Agents shows
   how to connect an MCP client, built from the running binary's own path
   (`std::env::current_exe`, the bundle's `Contents/MacOS/toolcrab`): the `claude mcp add`
   command (shell-quoted) and the `claude_desktop_config.json` entry (serde_json), each with
@@ -376,13 +431,12 @@ flowchart LR
   opening them never brings the main window forward; the island stays on screen when the app
   is hidden.
 
-**Sections.** A feature's `ui` module offers a `toolcrab_ui::Section`: `id`, `title_key` (a
-UI text key, looked up when drawn), `icon`,
-a view, a height function, a focus function and an optional preferred island width.
-`popover::build_sections(ids, presentation, close, …)` builds them for the popover, the island
-and the main window; it maps each id to its builder through one exhaustive match
-(`section_kind`), and an id it does not know is left out with a message, never shown as
-another section. `Presentation` (`Popover`, `Island`, `Window`) lets a section choose
+**Sections.** A feature's `FeatureUi::build_section` gives a `toolcrab_ui::Section`: `id`,
+`title_key` (a UI text key, looked up when drawn), `icon`, a view, a height function, a focus
+function and an optional preferred island width. `popover::build_sections(ids, presentation,
+close, …)` builds them for the popover, the island and the main window through the
+`UiRegistry`; an id with no section is left out with a message, never shown as another
+section. The sections are the features with a `SectionSpec`, in registration order. `Presentation` (`Popover`, `Island`, `Window`) lets a section choose
 another view (the clipboard shows cards in the island); `Window` is the popover's view at the
 window's width. The tab order is one list for both,
 `[general] tab_order`; the island shows only the sections that `[island] sections` names
@@ -390,18 +444,21 @@ window's width. The tab order is one list for both,
 
 **Quick strip** (`crates/toolcrab/src/quick.rs`). A `QuickItem` is a toggle, a small
 indicator or a group of buttons, with a `QuickShape` (kind and width) known before it is drawn.
-Consecutive items of one kind share a container. `quick::decide` picks the ids to show: the
-user's choice from `[popover] quick` or `[island] quick` (default: output mute, mic mute, keep
-awake, privacy mode; a saved list is kept as saved), only for running features, then two automatic items that are not chosen: the timer
-while a timer exists, and the media controls while something plays or played in the last ten
-minutes. In the island, neither is added while the widget panel already shows it.
+Consecutive items of one kind share a container. The items are the features' `QuickSpec`s by
+rank. `quick::decide` picks the ids to show: the user's choice from `[popover] quick` or
+`[island] quick` (default: the items declared `default`, today output mute, mic mute, keep
+awake, privacy mode; a saved list is kept as saved), only for running features, then the
+automatic items that are not chosen (`FeatureUi::automatic_quick`: the timer while a timer
+exists, the media controls while something plays or played in the last ten minutes), by rank.
+In the island, an automatic item is not added while the widget panel shows its widget.
 
 **`ShowSection`** is a callback a quick item gets to open a tab of the panel it sits in (the
 timer item opens the timer section). It returns false when that panel does not show the
 section.
 
-**Widget panels** (`crates/toolcrab/src/widgets.rs`): compact views of the CPU, GPU and memory
-cards, the media controls, the timer and the output device, in two columns, with "+", remove,
+**Widget panels** (`crates/toolcrab/src/widgets.rs`): compact views the features declare
+(`WidgetSpec`, built by `FeatureUi::build_widget`; today the CPU, GPU and memory cards, the
+media controls, the timer and the output device), in two columns (`toolcrab_ui::layout`), with "+", remove,
 half / full width and drag to reorder. One widget set and one panel view serve two places
 (`Place`): the island (at most two rows; `[island] widgets` lists them in order and
 `[island] wide_widgets` the full-width ones; absent means none; while the panel is empty, a
@@ -421,19 +478,21 @@ the island crate nor its glue knows another feature's notice kinds. A notice wit
 (the agent notice, the password notices) always shows.
 
 **Attention** (`crates/toolcrab/src/attention.rs`). Things the user should act on, which,
-unlike notices, stay until their cause is gone and lead somewhere. The model is pure: items
+unlike notices, stay until their cause is gone and lead somewhere. The model is pure
+(`toolcrab_ui::attention`): items
 (`source`, `severity` Warning or Error, `text`, `target`: open a tool, ask for
 Accessibility, or show a file), set per source, each source replacing its own items. Producers
-are computed when drawn: Homebrew (the update count of top-level packages, unless
+are computed when drawn, each source in rank order: the features' (`FeatureUi::attention`):
+Homebrew (the update count of top-level packages, unless
 `[homebrew] attention = false`, or an error when the last check failed), the clipboard (the
 count of entries marked as likely passwords while `SecretSettings::signals_attention`, never
-their text; it opens the clipboard tool), Accessibility
-(missing while pasting or the media keys are on) and a `config.toml` that failed to load at start
+their text; it opens the clipboard tool); then the app's own: Accessibility
+(missing while a feature needs it: pasting, or the media keys) and a `config.toml` that failed to load at start
 (`settings.config_broken`, an error naming the kept copy; choosing it shows the copy in Finder
 and removes the item, a later save does not). The popover shows a warning icon with the
 count in a header row that exists only while there are items (its height is counted when the
 popover opens); the island adds it as an automatic quick-strip item; a click lists the items.
-The main window's sidebar shows the same Homebrew count next to its row. Outdated
+The main window's sidebar shows the same Homebrew count next to its row (`FeatureUi::badge`). Outdated
 dependencies (a formula whose newest keg says `installed_on_request: false`) count in
 neither and are listed only with "Show dependencies". Warning uses the theme's warning
 colour, Error the
@@ -590,9 +649,9 @@ only when its problem changes (or after it was read fine), not at every draw.
   backend from any crate. A key kept as data is written `key!("…")` and looked up when drawn:
   `Section::title_key`, `QuickItem::title_key`, monitor card titles. `Feature::name` and
   `description` stay English (the commands print them); the Modules page looks up
-  `features.<id>.name` / `.description`, and `SettingsPage::label` the page names. Setting
+  `features.<id>.name` / `.description`, and each page's `label_key` (`settings.pages.<id>`) its name. Setting
   specs stay English too (`settings.list`); the Settings window takes a setting's row title
-  from `settings.specs.<name>.label` (`settings_window::setting_label`, also `_description`
+  from `settings.specs.<name>.label` (`toolcrab_ui::settings_page::setting_label`, also `_description`
   and `_restart` where it shows those), and a test keeps each such English text equal to the
   registry's. `Widget::title` (the `widgets.list` JSON) and the agent log's command lines stay
   English beside UI functions (`Widget::label`, `agent_log::recent_labels`). `rust-i18n` also holds the current locale, which gpui-component's
@@ -663,7 +722,43 @@ only when its problem changes (or after it was read fine), not at every draw.
   window titles. Still English: the details of an error a feature returns when it fails to
   start (shown under a translated title).
 
-## 12. Conventions
+## 12. How to add a feature
+
+Say the feature is "snippets" (saved texts to paste).
+
+1. Make the crate `crates/toolcrab_snippets` (the workspace takes every `crates/*`) and add
+   `toolcrab_snippets = { path = "crates/toolcrab_snippets" }` to the root `Cargo.toml`'s
+   `[workspace.dependencies]` and `toolcrab_snippets.workspace = true` to
+   `crates/toolcrab/Cargo.toml`. It may depend on `toolcrab_core`, `toolcrab_ui` and
+   `toolcrab_platform`, never on another feature crate or the binary.
+2. In `src/lib.rs`: `pub const ID: &str = "snippets";`, the `Feature` (id, English name and
+   description, `start` / `stop`, `commands` with their `effect` and `Rules`, `handle`), the
+   settings struct and `pub fn settings() -> Vec<SettingSpec>` (each with its page
+   `"Snippets"`), and the service on its own thread if it does slow work.
+3. In `src/ui/contract.rs`: a `SnippetsUi(pub Entity<SnippetsModel>)` global, a
+   `SnippetsFeatureUi { handle }` implementing `FeatureUi` with what the feature shows
+   (`install`, `section` + `first_height` + `build_section`, `quick_items` with free ranks
+   and their `actions`, `widgets`, `attention`, `settings` returning `crate::settings()`,
+   `settings_page` with its rows and a free rank, `live` for each key), and
+   `impl HasUi for SnippetsFeature`.
+4. In `crates/toolcrab/src/features.rs`, `all_features`: one line,
+   `app.add(toolcrab_snippets::SnippetsFeature::default());` (its place is its place in the
+   Modules page, the tab order and the command list).
+5. UI texts: `features.snippets.name` / `.description`, the section and quick item titles,
+   `settings.pages.snippets` and the `settings.specs.snippets.*` labels, in all 12 files of
+   `crates/toolcrab_ui/locales/` (`i18n::check` and the scan tests say what is missing).
+6. Bless the golden files that list it, after reading the diff: `TOOLCRAB_BLESS=1 cargo test`
+   rewrites `crates/toolcrab/src/snapshots/` (`ui_features.jsonl`, `ui_sections.jsonl`,
+   `ui_quick.jsonl`, `ui_widgets.jsonl`, `ui_pages.jsonl`, `ui_settings_pages.jsonl`, and
+   `settings_list.jsonl`, `capabilities_commands.jsonl`, `mcp_tools.jsonl` for its settings
+   and commands).
+
+The tests then check the rest: a registered feature without a `FeatureUi` fails unless it is in
+`features::HEADLESS`; a registry setting without a row on a declared page fails unless it is in
+`NO_SETTINGS_CONTROL`; a quick item without commands, a logged command without `LogArgs`, or a
+setting without a live apply fail too. Nothing else in the binary names the feature.
+
+## 13. Conventions
 
 - Commit messages follow Conventional Commits (`feat(scope): …`, `fix(scope): …`).
 - The code is kept free of clippy warnings (`cargo clippy --workspace --all-targets -- -D

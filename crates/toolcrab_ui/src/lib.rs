@@ -3,7 +3,14 @@
 //! description of a popover section, reorder by drag (`sortable`), and the UI texts in the
 //! user's language (`i18n`, with the `t!` and `tn!` macros).
 
+pub mod attention;
+pub mod capture;
+pub mod feature;
+pub mod host;
 pub mod i18n;
+pub mod layout;
+pub mod playback;
+pub mod settings_page;
 pub mod sortable;
 pub mod tooltip;
 

@@ -3,6 +3,7 @@
 
 pub mod service;
 pub mod ui;
+pub mod ui_contract;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 

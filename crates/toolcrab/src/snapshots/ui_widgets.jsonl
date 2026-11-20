@@ -1,0 +1,8 @@
+{"widget":"cpu","title":"CPU load","title_key":"widgets.title.cpu","label":"CPU load","feature":"monitor"}
+{"widget":"gpu","title":"GPU load","title_key":"widgets.title.gpu","label":"GPU load","feature":"monitor"}
+{"widget":"memory","title":"Memory use","title_key":"widgets.title.memory","label":"Memory use","feature":"monitor"}
+{"widget":"media","title":"Media controls","title_key":"widgets.title.media","label":"Media controls","feature":"media"}
+{"widget":"timer","title":"Timer","title_key":"widgets.title.timer","label":"Timer","feature":"timer"}
+{"widget":"output","title":"Output device","title_key":"widgets.title.output","label":"Output device","feature":"audio"}
+{"home_default":["cpu","gpu","memory"]}
+{"island_default":[]}

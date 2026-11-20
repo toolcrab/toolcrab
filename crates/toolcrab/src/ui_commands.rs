@@ -39,7 +39,7 @@ pub fn specs() -> Vec<CommandSpec> {
     let section = |what: &str| {
         json!({
             "type": "string",
-            "enum": popover::SECTION_IDS,
+            "enum": popover::section_ids(),
             "description": what,
         })
     };
@@ -50,7 +50,7 @@ pub fn specs() -> Vec<CommandSpec> {
     });
     let widget = json!({
         "type": "string",
-        "enum": Widget::ALL.map(Widget::name),
+        "enum": Widget::all().into_iter().map(Widget::name).collect::<Vec<_>>(),
         "description": "The widget's id.",
     });
     let widget_spec = |name: &str, description: &str, effect, extra: Option<(&str, Value)>| {
@@ -81,7 +81,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .logs(LogArgs::All)
     };
     let mut tools = vec!["home"];
-    tools.extend(popover::SECTION_IDS);
+    tools.extend(popover::section_ids());
     vec![
         CommandSpec {
             name: ISLAND_OPEN.into(),
@@ -140,7 +140,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     "tool": { "type": "string", "enum": tools, "description": "The tool to show." },
                     "page": {
                         "type": "string",
-                        "enum": SettingsPage::ALL.map(SettingsPage::id),
+                        "enum": SettingsPage::all().into_iter().map(SettingsPage::id).collect::<Vec<_>>(),
                         "description": "The settings page to show (instead of a tool).",
                     },
                 },
@@ -274,7 +274,7 @@ pub fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, Comm
             let open = popover::is_open(cx);
             // The tray click toggles: it only runs when it opens or switches the tab.
             if !open || wanted.is_some_and(|wanted| shown != Some(wanted)) {
-                popover::toggle_app(crate::tray_anchor(cx), wanted, cx);
+                popover::toggle_app(crate::tray::tray_anchor(cx), wanted, cx);
             }
             Ok(json!({ "open": popover::is_open(cx), "section": popover::shown_section(cx) }))
         }
@@ -402,7 +402,7 @@ fn window_open(
             Ok(json!({ "mode": "tools", "tool": tool }))
         }
         (None, Some(page)) => {
-            let page = SettingsPage::ALL
+            let page = SettingsPage::all()
                 .into_iter()
                 .find(|known| known.id() == page)
                 .ok_or_else(|| invalid(format!("unknown settings page `{page}`")))?;

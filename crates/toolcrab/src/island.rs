@@ -9,6 +9,7 @@ use toolcrab_core::Settings;
 use toolcrab_core::notice::Notifier;
 use toolcrab_island::ui::{BuildSections, CaptureHidden, Island, OpenSettings};
 use toolcrab_island::{ID, IslandSettings, default_enabled, shown_sections, toggle_section};
+use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::{Presentation, QuickShape};
 
 use crate::capture::{self, CaptureMode};
@@ -72,7 +73,7 @@ pub fn sync(cx: &mut App) {
                 popover::build_sections(&ids, Presentation::Island, close, window, cx)
             });
             let open_settings: OpenSettings =
-                Rc::new(|cx| main_window::show_settings(SettingsPage::Island, cx));
+                Rc::new(|cx| main_window::show_settings(SettingsPage::ISLAND, cx));
             let open_on_hover = island_settings(cx).open_on_hover;
             // Reads the mode at each frame, so a change shows at the next redraw.
             let hidden: CaptureHidden =
@@ -164,9 +165,8 @@ fn strip_ids(cx: &App) -> Vec<&'static str> {
     ids
 }
 
-/// Rebuilds the open island's quick strip when a timer, playback, Homebrew or clipboard change
-/// alters its items (a timer starts or goes, something starts playing, updates or a likely
-/// password appear); other changes cost a comparison.
+/// Rebuilds the open island's quick strip when a feature's change may alter its items (its
+/// automatic items or their shapes, its attention items); other changes cost a comparison.
 fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription> {
     let check = Rc::new(move |cx: &mut App| {
         let ids = strip_ids(cx);
@@ -175,19 +175,15 @@ fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription>
             island.reload_quick(cx);
         }
     });
-    let timers = cx.global::<crate::timer::TimerUi>().0.clone();
-    let audio = cx.global::<crate::AudioUi>().0.clone();
-    let homebrew = cx.global::<crate::homebrew::HomebrewUi>().0.clone();
-    let clipboard = cx.global::<crate::ClipboardUi>().0.clone();
-    let on_audio = check.clone();
-    let on_homebrew = check.clone();
-    let on_clipboard = check.clone();
-    vec![
-        cx.observe(&timers, move |_, cx| check(cx)),
-        cx.observe(&audio, move |_, cx| on_audio(cx)),
-        cx.observe(&homebrew, move |_, cx| on_homebrew(cx)),
-        cx.observe(&clipboard, move |_, cx| on_clipboard(cx)),
-    ]
+    let uis = cx.global::<UiRegistry>().clone();
+    let mut follow = Vec::new();
+    for ui in uis.iter() {
+        let on_quick = check.clone();
+        follow.extend(ui.observe_quick(Rc::new(move |cx| on_quick(cx)), cx));
+        let on_attention = check.clone();
+        follow.extend(ui.observe_attention(Rc::new(move |cx| on_attention(cx)), cx));
+    }
+    follow
 }
 
 /// Rebuilds the island's sections when a feature with a section starts or stops; `built_for` is

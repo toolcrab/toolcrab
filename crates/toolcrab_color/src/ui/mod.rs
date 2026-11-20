@@ -1,6 +1,7 @@
 //! The colour section (popover and island) and the quick-strip button (gpui + gpui-component).
 //! Every change goes through a command (`Dispatch`); the view reads the shared state.
 
+pub mod contract;
 pub mod logic;
 
 use std::rc::Rc;

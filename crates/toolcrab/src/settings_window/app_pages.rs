@@ -1,0 +1,295 @@
+//! The app's own declared pages: General (the menu-bar panel's quick strip, theme, language)
+//! and Island (its quick strip, the sections it shows, its notices and its behaviour).
+
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{SharedString, div};
+use serde_json::json;
+use toolcrab_core::{Settings, ThemeMode};
+use toolcrab_island::IslandSettings;
+use toolcrab_ui::host::read_section;
+use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
+use toolcrab_ui::{Lucide, key, t};
+
+use super::known_words;
+use crate::quick::Place;
+use crate::settings;
+
+/// The checkboxes of the quick items for the strip at `place`; a change applies at once.
+fn quick_group(place: Place, title: Text) -> Group {
+    let setting = match place {
+        Place::Popover => "popover.quick",
+        Place::Island => "island.quick",
+    };
+    Group::new()
+        .title(title)
+        .rows(crate::quick::items().into_iter().map(move |item| {
+            let id = item.id;
+            Row::new(
+                Text::Key(item.title_key),
+                Control::Checkbox {
+                    setting,
+                    read: Rc::new(move |cx| crate::quick::is_chosen(place, id, cx)),
+                    write: Rc::new(move |on, cx| {
+                        json!(known_words(
+                            setting,
+                            crate::quick::chosen_after(place, id, on, cx)
+                        ))
+                    }),
+                },
+            )
+        }))
+}
+
+pub fn general_page() -> PageSpec {
+    PageSpec {
+        id: "general",
+        label_key: key!("settings.pages.general"),
+        icon: Lucide::Settings2,
+        rank: 0,
+        groups: Rc::new(|_| {
+            let theme_options = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark]
+                .into_iter()
+                .map(|mode| (theme_value(mode), theme_label(mode)))
+                .collect();
+            let language_options = crate::language::choices()
+                .into_iter()
+                .map(|(word, label)| (SharedString::from(word), SharedString::from(label)))
+                .collect();
+            vec![
+                quick_group(Place::Popover, Text::SettingLabel("popover.quick")),
+                Group::new()
+                    .row(
+                        Row::new(
+                            Text::SettingLabel("theme"),
+                            Control::Dropdown {
+                                setting: "theme",
+                                options: theme_options,
+                                read: Rc::new(|cx| theme_value(settings::get(cx).theme)),
+                                write: Rc::new(|value, _| {
+                                    Some(json!(theme_value(theme_from_value(value)).as_ref()))
+                                }),
+                            },
+                        )
+                        .description(Text::SettingDescription("theme")),
+                    )
+                    .row(
+                        Row::new(
+                            Text::SettingLabel("general.language"),
+                            Control::words("general.language", language_options, |cx| {
+                                SharedString::from(crate::language::chosen(cx))
+                            }),
+                        )
+                        .description(Text::Key(key!("settings.general.language.description"))),
+                    ),
+            ]
+        }),
+    }
+}
+
+fn island(settings: &Settings) -> IslandSettings {
+    read_section(settings, toolcrab_island::ID).0
+}
+
+pub fn island_page() -> PageSpec {
+    PageSpec {
+        id: toolcrab_island::ID,
+        label_key: key!("settings.pages.island"),
+        icon: Lucide::PanelsTopLeft,
+        rank: 50,
+        groups: Rc::new(|settings| {
+            let now = island(settings);
+            let mut hover = Group::new().row(
+                Row::new(
+                    Text::SettingLabel("island.open_on_hover"),
+                    Control::switch("island.open_on_hover", |cx| {
+                        crate::island::island_settings(cx).open_on_hover
+                    }),
+                )
+                .description(Text::Key(key!("settings.island.open_on_hover_description"))),
+            );
+            if now.open_on_hover {
+                let delays = toolcrab_island::service::tuning::OPEN_DELAY_CHOICES
+                    .into_iter()
+                    .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))
+                    .collect();
+                let keys = toolcrab_island::HOVER_MODIFIER_CHOICES
+                    .into_iter()
+                    .map(|(value, _)| {
+                        (
+                            SharedString::from(value),
+                            SharedString::from(hover_modifier_label(value)),
+                        )
+                    })
+                    .collect();
+                hover = hover
+                    .row(
+                        Row::new(
+                            Text::SettingLabel("island.open_delay_ms"),
+                            Control::integers("island.open_delay_ms", delays, |cx| {
+                                SharedString::from(
+                                    crate::island::island_settings(cx).open_delay_ms.to_string(),
+                                )
+                            }),
+                        )
+                        .description(Text::Key(key!("settings.island.open_delay_description"))),
+                    )
+                    .row(
+                        Row::new(
+                            Text::SettingLabel("island.hover_modifier"),
+                            Control::words("island.hover_modifier", keys, |cx| {
+                                let value = crate::island::island_settings(cx).hover_modifier;
+                                let known = toolcrab_island::HOVER_MODIFIER_CHOICES
+                                    .iter()
+                                    .any(|(choice, _)| *choice == value);
+                                SharedString::from(if known { value } else { "none".into() })
+                            }),
+                        )
+                        .description(Text::Key(key!(
+                            "settings.island.hover_modifier_description"
+                        ))),
+                    );
+            }
+            let hotkey = match now.hotkey.trim() {
+                "" => t!("settings.island.hotkey_none"),
+                text => text.to_string(),
+            };
+            let hover = hover.row(
+                Row::new(
+                    Text::SettingLabel("island.hotkey"),
+                    Control::custom("hotkey", move |_, _, _| {
+                        div().text_sm().child(hotkey.clone()).into_any_element()
+                    }),
+                )
+                .description(Text::Key(key!("settings.island.hotkey_description"))),
+            );
+            let shown = Group::new()
+                .title(Text::SettingLabel("island.sections"))
+                .rows(
+                    crate::popover::sections()
+                        .into_iter()
+                        .map(|(id, title_key)| {
+                            Row::new(
+                                Text::Key(title_key),
+                                Control::Switch {
+                                    setting: "island.sections",
+                                    read: Rc::new(move |cx| crate::island::shows_section(id, cx)),
+                                    write: Rc::new(move |on, cx| {
+                                        json!(known_words(
+                                            "island.sections",
+                                            crate::island::sections_after(id, on, cx)
+                                        ))
+                                    }),
+                                },
+                            )
+                            .description(Text::Key(key!("settings.island.sections_description")))
+                        }),
+                );
+            let closed_switch =
+                |name: &'static str, read: fn(&IslandSettings) -> bool, description| {
+                    Row::new(
+                        Text::SettingLabel(name),
+                        Control::switch(name, move |cx| read(&crate::island::island_settings(cx))),
+                    )
+                    .description(Text::Key(description))
+                };
+            let closed = Group::new()
+                .title(Text::Key(key!("settings.island.closed")))
+                .row(closed_switch(
+                    "island.notify_copy",
+                    |settings| settings.notify_copy,
+                    key!("settings.island.notify_copy_description"),
+                ))
+                .row(closed_switch(
+                    "island.notify_volume",
+                    |settings| settings.notify_volume,
+                    key!("settings.island.notify_volume_description"),
+                ))
+                .row(closed_switch(
+                    "island.show_activities",
+                    |settings| settings.show_activities,
+                    key!("settings.island.show_activities_description"),
+                ));
+            let mut behaviour = Group::new().row(
+                Row::new(
+                    Text::SettingLabel("island.close_on_leave"),
+                    Control::switch("island.close_on_leave", |cx| {
+                        crate::island::island_settings(cx).close_on_leave
+                    }),
+                )
+                .description(Text::Key(key!(
+                    "settings.island.close_on_leave_description"
+                ))),
+            );
+            if now.close_on_leave {
+                let delays = toolcrab_island::service::tuning::CLOSE_DELAY_CHOICES
+                    .into_iter()
+                    .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))
+                    .collect();
+                behaviour = behaviour.row(
+                    Row::new(
+                        Text::SettingLabel("island.close_delay_ms"),
+                        Control::integers("island.close_delay_ms", delays, |cx| {
+                            SharedString::from(
+                                crate::island::island_settings(cx)
+                                    .close_delay_ms
+                                    .to_string(),
+                            )
+                        }),
+                    )
+                    .description(Text::Key(key!("settings.island.close_delay_description"))),
+                );
+            }
+            vec![
+                quick_group(Place::Island, Text::SettingLabel("island.quick")),
+                shown,
+                closed,
+                behaviour,
+                hover,
+            ]
+        }),
+    }
+}
+
+/// "0.3 s", "1 s", "2 s" for a delay in milliseconds.
+pub(super) fn delay_label(ms: i64) -> SharedString {
+    t!("settings.island.delay", seconds = ms as f64 / 1000.0).into()
+}
+
+/// The label of `[island] hover_modifier` word `word` (one of `HOVER_MODIFIER_CHOICES`).
+pub(super) fn hover_modifier_label(word: &str) -> String {
+    match word {
+        "option" => t!("settings.island.hover_modifier.option"),
+        "control" => t!("settings.island.hover_modifier.control"),
+        "command" => t!("settings.island.hover_modifier.command"),
+        "shift" => t!("settings.island.hover_modifier.shift"),
+        "fn" => t!("settings.island.hover_modifier.fn"),
+        _ => t!("settings.island.hover_modifier.none"),
+    }
+}
+
+/// Dropdown value of a theme mode; matches the word in the config file.
+pub(super) fn theme_value(mode: ThemeMode) -> SharedString {
+    match mode {
+        ThemeMode::System => "system".into(),
+        ThemeMode::Light => "light".into(),
+        ThemeMode::Dark => "dark".into(),
+    }
+}
+
+pub(super) fn theme_label(mode: ThemeMode) -> SharedString {
+    match mode {
+        ThemeMode::System => t!("settings.general.theme.system").into(),
+        ThemeMode::Light => t!("settings.general.theme.light").into(),
+        ThemeMode::Dark => t!("settings.general.theme.dark").into(),
+    }
+}
+
+pub(super) fn theme_from_value(value: &str) -> ThemeMode {
+    match value {
+        "light" => ThemeMode::Light,
+        "dark" => ThemeMode::Dark,
+        _ => ThemeMode::System,
+    }
+}

@@ -97,7 +97,7 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
                 continue;
             }
             if let Some(delay) = clear_screen_delay(&command.name) {
-                cx.update(crate::color::close_panels);
+                cx.update(crate::features::close_panels);
                 cx.background_executor().timer(delay).await;
             }
             let result = cx.update(|cx| crate::agent_log::dispatch(command, caller, cx));

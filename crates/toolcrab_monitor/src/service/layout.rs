@@ -29,11 +29,7 @@ impl CardId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Span {
-    Half,
-    Full,
-}
+pub use toolcrab_ui::layout::{Span, rows};
 
 /// The card order from `[monitor] cards`: unknown and repeated ids dropped, missing ones
 /// appended in their default order.
@@ -92,32 +88,8 @@ pub fn columns(width: f32) -> usize {
     if width >= TWO_COLUMNS_FROM { 2 } else { 1 }
 }
 
-/// One row of cards (or of other items laid out the same way, such as the island's widgets):
-/// one across the row, or two halves side by side.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Row<T = CardId> {
-    Full(T),
-    Pair(T, T),
-}
-
-/// The rows for `cards` in `columns` columns. With one column every card is full width; with
-/// two, neighbouring half cards share a row and a half card without a partner fills its row.
-pub fn rows<T: Copy>(cards: &[(T, Span)], columns: usize) -> Vec<Row<T>> {
-    let mut rows = Vec::new();
-    let mut waiting: Option<T> = None;
-    for (card, span) in cards {
-        match (columns >= 2, span, waiting.take()) {
-            (true, Span::Half, Some(left)) => rows.push(Row::Pair(left, *card)),
-            (true, Span::Half, None) => waiting = Some(*card),
-            (_, _, left) => {
-                rows.extend(left.map(Row::Full));
-                rows.push(Row::Full(*card));
-            }
-        }
-    }
-    rows.extend(waiting.map(Row::Full));
-    rows
-}
+/// One row of cards: one across the row, or two halves side by side.
+pub type Row<T = CardId> = toolcrab_ui::layout::Row<T>;
 
 #[cfg(test)]
 mod tests {

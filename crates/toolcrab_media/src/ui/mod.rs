@@ -1,97 +1,21 @@
-//! Media controls: play / pause, next and previous, sent like the keyboard's media keys to
-//! whatever macOS treats as the current player. macOS gives apps no track information, so
-//! there is none here. A feature (commands, CLI, MCP) and one quick-strip item of three buttons.
+//! The media buttons: the quick-strip group and the island panel's widget. Whether something
+//! plays comes from the installed `toolcrab_ui::playback` source; without one the state is
+//! unknown, as with the audio feature off.
 
+pub mod contract;
+
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Subscription, Task, Window, div, px};
 use gpui_component::ActiveTheme;
-use serde_json::{Value, json};
-use toolcrab_audio::service::AudioApp;
-use toolcrab_audio::ui::AudioModel;
-use toolcrab_audio::ui::logic::{LEVEL_REFRESH, SHOWN_WITHIN, on_screen};
-use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
-use toolcrab_platform::{MediaKey, MediaKeyError};
+use serde_json::json;
+use toolcrab_core::Command;
+use toolcrab_ui::playback::{PlaybackSource, PlayingApp};
 use toolcrab_ui::{Lucide, QuickItem, QuickKind, QuickShape, t, tokens};
 
-pub const ID: &str = "media";
-pub const PLAY_PAUSE: &str = "media.play_pause";
-pub const NEXT: &str = "media.next";
-pub const PREVIOUS: &str = "media.previous";
-pub const QUICK_ID: &str = "media";
-
-const ACTS_ON: &str = "Acts on whatever macOS treats as the current player, like the keyboard's \
-                       media keys; returns no track information.";
-
-/// Sends a media key (the system in the app, a fake in tests).
-pub type SendKey = Box<dyn Fn(MediaKey) -> Result<(), MediaKeyError>>;
-
-pub struct MediaFeature {
-    send: SendKey,
-}
-
-impl Default for MediaFeature {
-    fn default() -> Self {
-        Self {
-            send: Box::new(toolcrab_platform::send_media_key),
-        }
-    }
-}
-
-/// The key a command sends.
-pub fn key_for(command: &str) -> Option<MediaKey> {
-    match command {
-        PLAY_PAUSE => Some(MediaKey::PlayPause),
-        NEXT => Some(MediaKey::Next),
-        PREVIOUS => Some(MediaKey::Previous),
-        _ => None,
-    }
-}
-
-impl Feature for MediaFeature {
-    fn id(&self) -> &'static str {
-        ID
-    }
-
-    fn name(&self) -> &'static str {
-        "Media controls"
-    }
-
-    fn description(&self) -> &'static str {
-        "macOS does not let apps read track details. Toolcrab can send play / pause, next and \
-         previous like the media keys."
-    }
-
-    fn start(&mut self) -> Result<()> {
-        Ok(())
-    }
-
-    fn stop(&mut self) {}
-
-    fn commands(&self) -> Vec<CommandSpec> {
-        [
-            (PLAY_PAUSE, "Play or pause."),
-            (NEXT, "Skip to the next track."),
-            (PREVIOUS, "Go to the previous track."),
-        ]
-        .into_iter()
-        .map(|(name, what)| {
-            CommandSpec::without_params(name, &format!("{what} {ACTS_ON}"), Effect::Changes)
-                .logs(LogArgs::All)
-        })
-        .collect()
-    }
-
-    fn handle(&mut self, command: Command) -> Result<Value> {
-        let Some(key) = key_for(&command.name) else {
-            bail!("unknown command `{}`", command.name);
-        };
-        (self.send)(key).map_err(|error| anyhow::anyhow!("{error}"))?;
-        Ok(json!({ "sent": command.name.trim_start_matches("media.") }))
-    }
-}
+use crate::{NEXT, PLAY_PAUSE, PREVIOUS, QUICK_ID};
 
 /// One of the three buttons: id, icon, the key of its tooltip and the command it runs (the
 /// play button's tooltip comes from `play_action`).
@@ -138,7 +62,7 @@ pub fn tooltip(action: &str, allowed: bool) -> String {
     }
 }
 
-/// How long a click's guess at the play state holds without news from the audio model.
+/// How long a click's guess at the play state holds without news from the playback source.
 pub const OPTIMISTIC_FOR: Duration = Duration::from_secs(5);
 
 /// How long the middle button keeps Pause after the last app stopped sounding, so a quiet
@@ -147,7 +71,7 @@ pub const QUIET_FOR: Duration = Duration::from_secs(3);
 
 /// Whether an app sounds: measured sound when it is known, else an open output stream (which
 /// a browser keeps open for a while after a pause).
-pub fn sounds(app: &AudioApp) -> bool {
+pub fn sounds(app: &PlayingApp) -> bool {
     app.audible.unwrap_or(app.playing)
 }
 
@@ -159,7 +83,7 @@ pub fn plays(last_sounded: Option<Instant>, now: Instant) -> bool {
 
 /// Whether the audio counts as playing at `now` given `apps`; moves `last_sounded` to `now`
 /// when one of them sounds.
-pub fn hear(last_sounded: &mut Option<Instant>, apps: &[AudioApp], now: Instant) -> bool {
+pub fn hear(last_sounded: &mut Option<Instant>, apps: &[PlayingApp], now: Instant) -> bool {
     if apps.iter().any(sounds) {
         *last_sounded = Some(now);
     }
@@ -167,8 +91,8 @@ pub fn hear(last_sounded: &mut Option<Instant>, apps: &[AudioApp], now: Instant)
 }
 
 /// The apps the play button's tooltip names: those that sound, else those with an open stream.
-pub fn tooltip_apps(apps: &[AudioApp]) -> Vec<&str> {
-    let names = |keep: fn(&AudioApp) -> bool| -> Vec<&str> {
+pub fn tooltip_apps(apps: &[PlayingApp]) -> Vec<&str> {
+    let names = |keep: fn(&PlayingApp) -> bool| -> Vec<&str> {
         apps.iter()
             .filter(|app| keep(app))
             .map(|app| app.name.as_str())
@@ -193,14 +117,14 @@ fn each_once<'a>(names: &[&'a str]) -> Vec<&'a str> {
     once
 }
 
-/// A click's guess at the play state, shown until the audio model catches up.
+/// A click's guess at the play state, shown until the playback source catches up.
 #[derive(Clone, Copy, Debug)]
 pub struct Optimistic {
     /// Whether something plays after the click.
     pub playing: bool,
     /// When the click happened.
     pub at: Instant,
-    /// Whether the audio model said something plays at the click.
+    /// Whether the source said something plays at the click.
     pub seen: bool,
 }
 
@@ -272,25 +196,36 @@ pub fn widget_text(apps: &[&str]) -> String {
 }
 
 fn buttons(named: bool, cx: &mut App) -> Entity<MediaButtons> {
-    let audio = cx.global::<crate::AudioUi>().0.clone();
+    let source = toolcrab_ui::playback::source(cx);
     cx.new(|cx| {
+        let view = cx.weak_entity();
+        let observed = source.as_ref().and_then(|source| {
+            source.observe(
+                Rc::new(move |cx: &mut App| {
+                    let _ = view.update(cx, |this: &mut MediaButtons, cx| {
+                        if let Some(plays) = this.audio_playing(cx)
+                            && this.optimistic.is_some_and(|guess| guess.seen != plays)
+                        {
+                            this.optimistic = None;
+                        }
+                        cx.notify();
+                    });
+                }),
+                cx,
+            )
+        });
+        // Not drawn yet: an item created while the strip hides it must not hold the lease.
+        let drawn_at = source
+            .as_ref()
+            .and_then(|source| Instant::now().checked_sub(source.shown_within()))
+            .unwrap_or_else(Instant::now);
         MediaButtons {
-            _audio: cx.observe(&audio, |this: &mut MediaButtons, _, cx| {
-                if let Some(plays) = this.audio_playing(cx)
-                    && this.optimistic.is_some_and(|guess| guess.seen != plays)
-                {
-                    this.optimistic = None;
-                }
-                cx.notify();
-            }),
-            audio,
+            _source: observed,
+            source,
             optimistic: None,
             _expire: None,
             last_sounded: None,
-            // Not drawn yet: an item created while the strip hides it must not hold the lease.
-            drawn_at: Instant::now()
-                .checked_sub(SHOWN_WITHIN)
-                .unwrap_or_else(Instant::now),
+            drawn_at,
             hear_task: None,
             named,
         }
@@ -298,9 +233,9 @@ fn buttons(named: bool, cx: &mut App) -> Entity<MediaButtons> {
 }
 
 struct MediaButtons {
-    /// For the names of the playing apps.
-    audio: Entity<AudioModel>,
-    _audio: Subscription,
+    /// What plays; `None` while no feature installed a source.
+    source: Option<Rc<dyn PlaybackSource>>,
+    _source: Option<Subscription>,
     /// The last click's guess, cleared when the audio state changes.
     optimistic: Option<Optimistic>,
     /// Redraws when the guess runs out.
@@ -316,18 +251,21 @@ struct MediaButtons {
 }
 
 impl MediaButtons {
-    /// `audible` is measured, not reported: re-read on the mixer's timer while drawn.
+    /// `audible` is measured, not reported: re-read on the source's timer while drawn.
     fn hear_while_shown(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.source.clone() else {
+            return;
+        };
         if self.hear_task.is_some() {
             return;
         }
         self.hear_task = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(LEVEL_REFRESH).await;
+                cx.background_executor().timer(source.refresh_every()).await;
                 let shown = this.update(cx, |this: &mut MediaButtons, cx| {
-                    let shown = on_screen(this.drawn_at.elapsed());
+                    let shown = source.on_screen(this.drawn_at.elapsed());
                     if shown {
-                        this.audio.update(cx, |audio, cx| audio.refresh(cx));
+                        source.refresh(cx);
                     } else {
                         this.hear_task = None;
                     }
@@ -340,19 +278,28 @@ impl MediaButtons {
         }));
     }
 
-    /// Whether the audio counts as playing (`plays`), `None` with the audio feature off.
+    /// The apps the source sees now; none without a source.
+    fn apps(&self, cx: &App) -> Vec<PlayingApp> {
+        self.source
+            .as_ref()
+            .map(|source| source.apps(cx))
+            .unwrap_or_default()
+    }
+
+    /// Whether the audio counts as playing (`plays`), `None` while the source does not run.
     fn audio_playing(&mut self, cx: &App) -> Option<bool> {
-        if !cx.global::<crate::Features>().0.is_running("audio") {
+        let source = self.source.as_ref()?;
+        if !source.running(cx) {
             return None;
         }
         Some(hear(
             &mut self.last_sounded,
-            self.audio.read(cx).apps(),
+            &source.apps(cx),
             Instant::now(),
         ))
     }
 
-    /// The play / pause key went out: show the opposite at once, the audio model reports late.
+    /// The play / pause key went out: show the opposite at once, the source reports late.
     fn clicked(&mut self, cx: &mut Context<Self>) {
         let audio = self.audio_playing(cx);
         let now = Instant::now();
@@ -379,16 +326,19 @@ impl Render for MediaButtons {
         self.drawn_at = Instant::now();
         self.hear_while_shown(cx);
         let audio = self.audio_playing(cx);
-        if audio.is_some() {
+        if audio.is_some()
+            && let Some(source) = &self.source
+        {
             // Renews the meters' lease while drawn, so `audible` is known for every open stream.
-            self.audio.read(cx).handle().keep_metering();
+            source.keep_metering(cx);
         }
         let (play_icon, verb) = match shows_pause(audio, self.optimistic, Instant::now()) {
             Some(true) => (Lucide::Pause, PlayVerb::Pause),
             Some(false) => (Lucide::Play, PlayVerb::Play),
             None => (Lucide::Play, PlayVerb::Toggle),
         };
-        let apps = tooltip_apps(self.audio.read(cx).apps());
+        let all = self.apps(cx);
+        let apps = tooltip_apps(&all);
         let play = play_action(verb, &apps);
         let name = self.named.then(|| {
             div()
@@ -420,7 +370,7 @@ impl Render for MediaButtons {
                     .tooltip(toolcrab_ui::tooltip::text(tooltip(&action, allowed)))
                     .on_click(move |_, _, cx| {
                         if allowed {
-                            if crate::dispatch(Command::new(command, json!({})), cx)
+                            if toolcrab_ui::host::dispatch(Command::new(command, json!({})), cx)
                                 && command == PLAY_PAUSE
                             {
                                 let _ = view.update(cx, |this, cx| this.clicked(cx));
@@ -436,59 +386,8 @@ impl Render for MediaButtons {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
     const NEEDS_ACCESS: &str = "Allow Accessibility to use the media buttons";
-    use std::rc::Rc;
-
-    fn feature(result: Result<(), MediaKeyError>) -> (MediaFeature, Rc<RefCell<Vec<MediaKey>>>) {
-        let sent: Rc<RefCell<Vec<MediaKey>>> = Rc::default();
-        let log = sent.clone();
-        let feature = MediaFeature {
-            send: Box::new(move |key| {
-                log.borrow_mut().push(key);
-                result.clone()
-            }),
-        };
-        (feature, sent)
-    }
-
-    #[test]
-    fn each_command_sends_its_key() {
-        let (mut feature, sent) = feature(Ok(()));
-        for name in [PLAY_PAUSE, NEXT, PREVIOUS] {
-            feature.handle(Command::new(name, json!({}))).unwrap();
-        }
-        assert_eq!(
-            *sent.borrow(),
-            [MediaKey::PlayPause, MediaKey::Next, MediaKey::Previous]
-        );
-        assert!(
-            feature
-                .handle(Command::new("media.stop", json!({})))
-                .is_err()
-        );
-        assert_eq!(key_for("media.stop"), None);
-    }
-
-    #[test]
-    fn without_accessibility_the_command_says_so() {
-        let (mut feature, _) = feature(Err(MediaKeyError::NeedsAccessibility));
-        let error = feature.handle(Command::new(NEXT, json!({}))).unwrap_err();
-        assert!(format!("{error}").contains("Accessibility"), "{error}");
-    }
-
-    #[test]
-    fn the_descriptions_say_what_the_commands_do_not_do() {
-        let (feature, _) = feature(Ok(()));
-        let specs = feature.commands();
-        assert_eq!(specs.len(), 3);
-        assert!(
-            specs
-                .iter()
-                .all(|spec| spec.description.contains("no track information"))
-        );
-    }
 
     #[test]
     fn the_group_has_three_buttons_and_dims_without_permission() {
@@ -498,6 +397,8 @@ mod tests {
             group_width(),
             3.0 * tokens::QUICK_TOGGLE_WIDTH + 2.0 * tokens::QUICK_GAP
         );
+        assert_eq!(quick_shape().kind, QuickKind::Group);
+        assert_eq!(quick_shape().width, group_width());
         assert_eq!(tooltip("Next", false), NEEDS_ACCESS);
         assert!(tooltip("Next", true).starts_with("Next"));
     }
@@ -628,21 +529,11 @@ mod tests {
         );
     }
 
-    fn app(name: &str, playing: bool, audible: Option<bool>) -> AudioApp {
-        AudioApp {
+    fn app(name: &str, playing: bool, audible: Option<bool>) -> PlayingApp {
+        PlayingApp {
             name: name.into(),
-            bundle_id: None,
-            pid: 1,
             playing,
             audible,
-            volume: 100,
-            muted: false,
-            balance: 0,
-            controllable: true,
-            reason: None,
-            tap_error: None,
-            has_owner: true,
-            output: None,
         }
     }
 
@@ -703,7 +594,7 @@ mod tests {
     }
 
     /// The icon without a click: Pause (`Some(true)`) or Play.
-    fn look(last: &mut Option<Instant>, apps: &[AudioApp], now: Instant) -> Option<bool> {
+    fn look(last: &mut Option<Instant>, apps: &[PlayingApp], now: Instant) -> Option<bool> {
         shows_pause(Some(hear(last, apps, now)), None, now)
     }
 

@@ -2,6 +2,7 @@
 //! Every change goes through a command; the views redraw once a second only while drawn and a
 //! timer runs. The model keeps the island activity's time current while a timer runs.
 
+pub mod contract;
 pub mod logic;
 
 use std::rc::Rc;

@@ -4,6 +4,7 @@
 //! island (narrow): the outdated top-level packages only and a compact card. Every action
 //! asks first, inline, in the card's place.
 
+pub mod contract;
 pub mod logic;
 
 use std::rc::Rc;

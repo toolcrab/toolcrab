@@ -1,0 +1,487 @@
+//! The audio feature's `FeatureUi`: the mixer section, the mute and output quick items, the
+//! output-device widget, the Audio settings page, and the playback source the media controls
+//! read.
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::prelude::*;
+use gpui::{AnyView, App, Entity, Global, Subscription, Window, div};
+use gpui_component::button::Button;
+use gpui_component::{Disableable, Sizable, v_flex};
+use serde_json::json;
+use toolcrab_ui::feature::{FeatureUi, HasUi, QuickSpec, SectionContext, SectionSpec, WidgetSpec};
+use toolcrab_ui::playback::{PlaybackSource, PlayingApp};
+use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
+use toolcrab_ui::{Lucide, Presentation, QuickItem, Section, ShowSection, host, key, t};
+
+use super::{AudioModel, MIC_MUTE_ID, OUTPUT_ID, OUTPUT_MUTE_ID, logic};
+use crate::service::{Denial, NEVER_CONTROLLED};
+use crate::{AudioFeature, AudioHandle, AudioSettings, SortMode};
+
+const ID: &str = "audio";
+const OUTPUT_WIDGET: &str = "output";
+
+/// The app list of the audio feature as a GPUI entity, for the mixer section and settings.
+pub struct AudioUi(pub Entity<AudioModel>);
+
+impl Global for AudioUi {}
+
+fn model(cx: &App) -> Entity<AudioModel> {
+    cx.global::<AudioUi>().0.clone()
+}
+
+/// The `[audio]` section, or its defaults when it is broken.
+fn audio_settings(cx: &App) -> AudioSettings {
+    host::section(cx, ID)
+}
+
+/// Saves `[audio] sort` (keeping the section's other keys).
+fn save_sort_mode(mode: SortMode, cx: &mut App) {
+    host::update(cx, |settings| {
+        settings.set_key(ID, "sort", mode.as_config())
+    });
+}
+
+fn save_mixer_order(order: Vec<String>, cx: &mut App) {
+    host::update(cx, |settings| settings.set_key(ID, "order", order));
+}
+
+/// Gives the mixer the saved `[audio] order`.
+fn apply_mixer_order(cx: &mut App) {
+    let order = audio_settings(cx).order;
+    model(cx).update(cx, |model, cx| model.set_manual_order(order, cx));
+}
+
+/// Gives the mixer the saved `[audio] sort`.
+fn apply_sort_mode(cx: &mut App) {
+    let mode = audio_settings(cx).sort_mode();
+    model(cx).update(cx, |model, cx| model.set_sort_mode(mode, cx));
+}
+
+/// The reset button's label with the number of saved entries.
+fn reset_label(saved: usize) -> String {
+    toolcrab_ui::tn!("settings.audio.reset_volumes", saved as u64)
+}
+
+/// A line of the "Never controlled" row: the bundle id prefix and why it is left alone.
+fn never_line(bundle_id: &str, denial: Denial) -> String {
+    let reason = match denial {
+        Denial::NoBundle => t!("audio.reason.no_bundle"),
+        Denial::Toolcrab => t!("audio.reason.toolcrab"),
+        Denial::CallApp => t!("audio.reason.call_app"),
+        Denial::ProAudio => t!("audio.reason.pro_audio"),
+    };
+    t!(
+        "settings.audio.never_line",
+        bundle_id = bundle_id,
+        reason = reason
+    )
+}
+
+/// The mixer's apps for the media controls.
+pub struct Playback;
+
+impl PlaybackSource for Playback {
+    fn running(&self, cx: &App) -> bool {
+        host::is_running(cx, ID)
+    }
+
+    fn apps(&self, cx: &App) -> Vec<PlayingApp> {
+        model(cx)
+            .read(cx)
+            .apps()
+            .iter()
+            .map(|app| PlayingApp {
+                name: app.name.clone(),
+                playing: app.playing,
+                audible: app.audible,
+            })
+            .collect()
+    }
+
+    fn played_at(&self, cx: &App) -> Option<Instant> {
+        model(cx).read(cx).played_at()
+    }
+
+    fn refresh(&self, cx: &mut App) {
+        model(cx).update(cx, |model, cx| model.refresh(cx));
+    }
+
+    fn keep_metering(&self, cx: &App) {
+        model(cx).read(cx).handle().keep_metering();
+    }
+
+    fn refresh_every(&self) -> Duration {
+        logic::LEVEL_REFRESH
+    }
+
+    fn on_screen(&self, since: Duration) -> bool {
+        logic::on_screen(since)
+    }
+
+    fn shown_within(&self) -> Duration {
+        logic::SHOWN_WITHIN
+    }
+
+    fn observe(&self, on_change: Rc<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription> {
+        let model = model(cx);
+        Some(cx.observe(&model, move |_, cx| on_change(cx)))
+    }
+}
+
+/// The audio feature's UI.
+pub struct AudioFeatureUi {
+    handle: AudioHandle,
+}
+
+impl HasUi for AudioFeature {
+    fn ui(&self) -> Rc<dyn FeatureUi> {
+        Rc::new(AudioFeatureUi {
+            handle: self.audio_handle(),
+        })
+    }
+}
+
+impl FeatureUi for AudioFeatureUi {
+    fn id(&self) -> &'static str {
+        ID
+    }
+
+    fn init(&self, cx: &mut App) {
+        super::init(cx);
+    }
+
+    fn install(&self, cx: &mut App) {
+        let model = AudioModel::new(self.handle.clone(), cx);
+        let audio_config = audio_settings(cx);
+        model.update(cx, |model, cx| {
+            model.set_sort_mode(audio_config.sort_mode(), cx);
+            model.set_on_sort_change(Rc::new(save_sort_mode));
+            model.set_manual_order(audio_config.order, cx);
+            model.set_on_order_change(Rc::new(save_mixer_order));
+        });
+        cx.set_global(AudioUi(model));
+        cx.set_global(toolcrab_ui::playback::Playback(Rc::new(Playback)));
+    }
+
+    fn section(&self) -> Option<SectionSpec> {
+        Some(SectionSpec {
+            title_key: key!("audio.section.title"),
+            shows_clipboard: false,
+        })
+    }
+
+    fn first_height(&self, cx: &App) -> f32 {
+        let width = host::expected_width(cx, Presentation::Popover, None);
+        cx.global::<AudioUi>().0.read(cx).wanted_height(width)
+    }
+
+    fn build_section(
+        &self,
+        at: &SectionContext,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Section> {
+        let model = model(cx);
+        let expected = host::expected_width(cx, at.presentation, None);
+        Some(super::section(model, expected, window, cx))
+    }
+
+    fn quick_items(&self) -> Vec<QuickSpec> {
+        vec![
+            QuickSpec {
+                id: OUTPUT_MUTE_ID,
+                title_key: key!("audio.quick.output_mute.title"),
+                rank: 10,
+                default: true,
+                actions: &["audio.mute_all", "audio.status"],
+            },
+            QuickSpec {
+                id: MIC_MUTE_ID,
+                title_key: key!("audio.quick.mic_mute.title"),
+                rank: 20,
+                default: true,
+                actions: &["audio.mic_mute", "audio.status"],
+            },
+            QuickSpec {
+                id: OUTPUT_ID,
+                title_key: key!("audio.quick.output.title"),
+                rank: 100,
+                default: false,
+                actions: &["audio.outputs", "audio.set_output"],
+            },
+        ]
+    }
+
+    fn build_quick(&self, ids: &[&str], _: &ShowSection, cx: &mut App) -> Vec<QuickItem> {
+        let mut items = Vec::new();
+        if asks_audio(ids) {
+            let model = model(cx);
+            items.extend(super::quick_items(model.clone(), cx));
+            items.push(super::output_quick_item(model, cx));
+        }
+        items
+    }
+
+    fn widgets(&self) -> Vec<WidgetSpec> {
+        vec![WidgetSpec {
+            name: OUTPUT_WIDGET,
+            title: "Output device",
+            title_key: key!("widgets.title.output"),
+            rank: 60,
+            home_default: false,
+        }]
+    }
+
+    fn build_widget(
+        &self,
+        name: &str,
+        show_section: &ShowSection,
+        cx: &mut App,
+    ) -> Option<AnyView> {
+        (name == OUTPUT_WIDGET).then(|| super::output_widget(model(cx), show_section.clone(), cx))
+    }
+
+    fn settings(&self) -> Vec<toolcrab_core::setting::SettingSpec> {
+        crate::settings()
+    }
+
+    fn settings_page(&self) -> Option<PageSpec> {
+        Some(PageSpec {
+            id: ID,
+            label_key: key!("settings.pages.audio"),
+            icon: Lucide::Volume2,
+            rank: 40,
+            groups: Rc::new(|_| vec![audio_group()]),
+        })
+    }
+
+    fn live(&self, key: &str) -> Option<fn(&mut App)> {
+        live(key)
+    }
+}
+
+/// Whether any of `ids` is an audio quick item (or the feature id itself).
+fn asks_audio(ids: &[&str]) -> bool {
+    ids.iter()
+        .any(|id| id.split('.').next().unwrap_or(id) == ID)
+}
+
+fn live(key: &str) -> Option<fn(&mut App)> {
+    match key {
+        "sort" => Some(apply_sort_mode),
+        "order" => Some(apply_mixer_order),
+        _ => None,
+    }
+}
+
+/// The sort mode the "active first" switch stores when set to `on`.
+fn sort_for(on: bool) -> SortMode {
+    if on {
+        SortMode::ActiveFirst
+    } else {
+        SortMode::Fixed
+    }
+}
+
+/// The apps whose volume Toolcrab never changes, and a reset of every remembered volume.
+fn audio_group() -> Group {
+    let never: Vec<String> = NEVER_CONTROLLED
+        .iter()
+        .map(|(bundle_id, denial)| never_line(bundle_id, *denial))
+        .collect();
+    let never_field = Control::custom("never-controlled", move |options, _, _| {
+        capped(v_flex(), options.layout())
+            .gap_1()
+            .text_xs()
+            .children(never.iter().map(|line| div().child(line.clone())))
+            .into_any_element()
+    });
+    let reset_field = Control::custom("reset-volumes", |options, _, cx| {
+        let running = host::is_running(cx, ID);
+        let saved = cx.global::<AudioUi>().0.read(cx).handle().saved_count();
+        capped(Button::new("reset-volumes"), options.layout())
+            .label(reset_label(saved))
+            .small()
+            .disabled(!running || saved == 0)
+            .tooltip(toolcrab_ui::tooltip::text(t!(
+                "settings.audio.reset_volumes_tooltip"
+            )))
+            .on_click(|_, window, cx| {
+                let handle = cx.global::<AudioUi>().0.read(cx).handle().clone();
+                if let Err(error) = handle.reset(None) {
+                    eprintln!("toolcrab: {error}");
+                }
+                window.refresh();
+            })
+            .into_any_element()
+    });
+    let sort_field = Control::Switch {
+        setting: "audio.sort",
+        read: Rc::new(|cx| cx.global::<AudioUi>().0.read(cx).sort_mode() == SortMode::ActiveFirst),
+        write: Rc::new(|on, _| json!(sort_for(on).as_config())),
+    };
+    let order_field = Control::custom("reset-mixer-order", |options, _, cx| {
+        let manual = !audio_settings(cx).order.is_empty();
+        capped(Button::new("reset-mixer-order"), options.layout())
+            .label(t!("settings.audio.reset_order"))
+            .small()
+            .disabled(!manual)
+            .on_click(|_, window, cx| {
+                host::store("audio.order", json!([]), cx);
+                window.refresh();
+            })
+            .into_any_element()
+    });
+    Group::new()
+        .row(
+            Row::new(Text::SettingLabel("audio.sort"), sort_field)
+                .description(Text::Key(key!("settings.audio.sort_description"))),
+        )
+        .row(
+            Row::new(Text::SettingLabel("audio.order"), order_field)
+                .description(Text::Key(key!("settings.audio.order_description"))),
+        )
+        .row(
+            Row::new(Text::SettingLabel("audio.volumes"), reset_field)
+                .description(Text::Key(key!("settings.audio.volumes_description"))),
+        )
+        .row(
+            Row::new(Text::Key(key!("settings.audio.never")), never_field)
+                .description(Text::Key(key!("settings.audio.never_description"))),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use toolcrab_core::Settings;
+
+    fn ui() -> Rc<dyn FeatureUi> {
+        AudioFeature::default().ui()
+    }
+
+    #[test]
+    fn reset_label_counts_the_saved_entries() {
+        assert_eq!(reset_label(0), "Reset all volumes (0 saved)");
+        assert_eq!(reset_label(1), "Reset all volumes (1 saved)");
+        assert_eq!(reset_label(2), "Reset all volumes (2 saved)");
+        assert_eq!(reset_label(5), "Reset all volumes (5 saved)");
+        assert_eq!(reset_label(12), "Reset all volumes (12 saved)");
+        assert_eq!(reset_label(21), "Reset all volumes (21 saved)");
+    }
+
+    #[test]
+    fn every_never_controlled_app_reads_with_its_reason() {
+        assert!(!NEVER_CONTROLLED.is_empty());
+        for (bundle_id, denial) in NEVER_CONTROLLED {
+            let line = never_line(bundle_id, *denial);
+            let (id, reason) = line.split_once(": ").unwrap();
+            assert_eq!(id, *bundle_id);
+            assert!(
+                reason.ends_with('.') && !reason.contains("audio.reason."),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            never_line("us.zoom.xos", Denial::CallApp),
+            "us.zoom.xos: It is a call app; changing its audio can break calls."
+        );
+        assert_eq!(never_line("", Denial::Toolcrab), ": It is Toolcrab itself.");
+    }
+
+    #[test]
+    fn any_audio_id_asks_for_the_audio_items_and_nothing_else_does() {
+        assert!(asks_audio(&[OUTPUT_MUTE_ID]));
+        assert!(asks_audio(&["awake.keep", OUTPUT_ID]));
+        assert!(asks_audio(&["audio"]), "the bare feature id is audio's");
+        assert!(asks_audio(&["audio.unknown"]));
+        assert!(!asks_audio(&[]));
+        assert!(!asks_audio(&["awake.keep", "media", "timer"]));
+        assert!(!asks_audio(&["audiobook.play", "xaudio", ""]));
+    }
+
+    #[test]
+    fn only_sort_and_order_apply_live() {
+        assert!(live("sort").is_some());
+        assert!(live("order").is_some());
+        for key in ["volumes", "", "Sort", "sort ", "order.x"] {
+            assert!(live(key).is_none(), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn quick_items_are_the_mutes_by_default_and_the_output_last() {
+        let items = ui().quick_items();
+        let ids: Vec<_> = items
+            .iter()
+            .map(|item| (item.id, item.rank, item.default))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("audio.output_mute", 10, true),
+                ("audio.mic_mute", 20, true),
+                ("audio.output", 100, false)
+            ]
+        );
+        assert!(items.iter().all(|item| item.id.starts_with("audio.")));
+    }
+
+    #[test]
+    fn the_output_widget_is_the_only_one() {
+        let widgets = ui().widgets();
+        assert_eq!(widgets.len(), 1);
+        assert_eq!(widgets[0].name, "output");
+        assert_eq!(widgets[0].title, "Output device");
+        assert_eq!(widgets[0].rank, 60);
+        assert!(!widgets[0].home_default);
+    }
+
+    #[test]
+    fn the_page_lists_sort_order_volumes_then_the_never_controlled_apps() {
+        let page = ui().settings_page().unwrap();
+        assert_eq!(
+            (page.id, page.rank, page.icon),
+            ("audio", 40, Lucide::Volume2)
+        );
+        let groups = (page.groups)(&Settings::default());
+        assert_eq!(groups.len(), 1);
+        let rows: Vec<_> = groups[0].rows.iter().map(|row| row.label.clone()).collect();
+        assert_eq!(
+            rows,
+            [
+                Text::SettingLabel("audio.sort"),
+                Text::SettingLabel("audio.order"),
+                Text::SettingLabel("audio.volumes"),
+                Text::Key("settings.audio.never"),
+            ]
+        );
+        assert!(
+            groups[0]
+                .rows
+                .iter()
+                .all(|row| row.description.is_some() && !row.vertical)
+        );
+        assert!(matches!(
+            groups[0].rows[0].control,
+            Control::Switch {
+                setting: "audio.sort",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn the_sort_switch_stores_the_config_word_that_reads_back() {
+        assert_eq!(sort_for(true).as_config(), "active_first");
+        assert_eq!(sort_for(false).as_config(), "fixed");
+        for on in [true, false] {
+            assert_eq!(
+                SortMode::from_config(sort_for(on).as_config()),
+                sort_for(on)
+            );
+        }
+    }
+}
