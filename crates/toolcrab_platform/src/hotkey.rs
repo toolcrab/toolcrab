@@ -130,6 +130,18 @@ fn parse_key(part: &str) -> Option<Key> {
     (1..=20).contains(&number).then_some(Key::Function(number))
 }
 
+/// The key code that types `letter` in `layer` (key code → character, one layout layer).
+/// Several keys typing it: `standard` when it is one of them, else the lowest code. No key
+/// typing it (or an empty layer): `standard`.
+pub fn pick_key_code<C: Copy + Ord>(layer: &[(C, char)], letter: char, standard: C) -> C {
+    layer
+        .iter()
+        .filter(|&&(_, typed)| typed == letter)
+        .map(|&(code, _)| code)
+        .min_by_key(|&code| (code != standard, code))
+        .unwrap_or(standard)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +316,102 @@ mod tests {
         ] {
             assert_eq!(Hotkey::parse(text), Err(message.to_string()), "{text}");
         }
+    }
+
+    #[rustfmt::skip]
+    const US: &[(u16, char)] = &[
+        (0, 'a'), (1, 's'), (2, 'd'), (3, 'f'), (4, 'h'), (5, 'g'), (6, 'z'), (7, 'x'), (8, 'c'),
+        (9, 'v'), (11, 'b'), (12, 'q'), (13, 'w'), (14, 'e'), (15, 'r'), (16, 'y'), (17, 't'),
+        (31, 'o'), (32, 'u'), (34, 'i'), (35, 'p'), (37, 'l'), (38, 'j'), (40, 'k'), (45, 'n'),
+        (46, 'm'), (49, ' '),
+    ];
+    #[rustfmt::skip]
+    const DVORAK: &[(u16, char)] = &[
+        (0, 'a'), (1, 'o'), (2, 'e'), (3, 'u'), (4, 'd'), (5, 'i'), (7, 'q'), (8, 'j'), (9, 'k'),
+        (11, 'x'), (15, 'p'), (16, 'f'), (17, 'y'), (31, 'r'), (32, 'g'), (34, 'c'), (35, 'l'),
+        (37, 'n'), (38, 'h'), (40, 't'), (41, 's'), (43, 'w'), (44, 'z'), (45, 'b'), (46, 'm'),
+        (47, 'v'), (49, ' '),
+    ];
+    #[rustfmt::skip]
+    const AZERTY: &[(u16, char)] = &[
+        (0, 'q'), (1, 's'), (2, 'd'), (3, 'f'), (4, 'h'), (5, 'g'), (6, 'w'), (7, 'x'), (8, 'c'),
+        (9, 'v'), (11, 'b'), (12, 'a'), (13, 'z'), (14, 'e'), (15, 'r'), (16, 'y'), (17, 't'),
+        (31, 'o'), (32, 'u'), (34, 'i'), (35, 'p'), (37, 'l'), (38, 'j'), (40, 'k'), (41, 'm'),
+        (45, 'n'), (49, ' '),
+    ];
+    /// Russian without ⌘: no Latin letters at all.
+    #[rustfmt::skip]
+    const CYRILLIC: &[(u16, char)] = &[
+        (0, 'ф'), (1, 'ы'), (2, 'в'), (3, 'а'), (4, 'р'), (5, 'п'), (6, 'я'), (7, 'ч'), (8, 'с'),
+        (9, 'м'), (11, 'и'), (12, 'й'), (13, 'ц'), (14, 'у'), (15, 'к'), (16, 'н'), (17, 'е'),
+        (31, 'щ'), (32, 'г'), (34, 'ш'), (35, 'з'), (37, 'д'), (38, 'о'), (40, 'л'), (45, 'т'),
+        (46, 'ь'), (47, 'ю'), (49, ' '),
+    ];
+
+    #[test]
+    fn qwerty_keeps_the_standard_keys() {
+        assert_eq!(pick_key_code(US, 'v', 9), 9);
+        assert_eq!(pick_key_code(US, 'a', 0), 0);
+        assert_eq!(pick_key_code(US, 'z', 6), 6);
+    }
+
+    #[test]
+    fn dvorak_moves_the_letters() {
+        assert_eq!(pick_key_code(DVORAK, 'v', 9), 47);
+        assert_eq!(pick_key_code(DVORAK, 'k', 40), 9);
+        assert_eq!(pick_key_code(DVORAK, 's', 1), 41);
+        assert_eq!(pick_key_code(DVORAK, 'a', 0), 0, "a stays");
+    }
+
+    #[test]
+    fn azerty_moves_only_some_letters() {
+        assert_eq!(pick_key_code(AZERTY, 'v', 9), 9);
+        assert_eq!(pick_key_code(AZERTY, 'a', 0), 12);
+        assert_eq!(pick_key_code(AZERTY, 'q', 12), 0);
+        assert_eq!(pick_key_code(AZERTY, 'm', 46), 41);
+    }
+
+    #[test]
+    fn a_layer_without_the_letter_falls_back_to_the_standard_key() {
+        assert_eq!(pick_key_code(CYRILLIC, 'v', 9), 9);
+        assert_eq!(pick_key_code(CYRILLIC, 'z', 6), 6);
+        let without_w: Vec<_> = AZERTY.iter().copied().filter(|&(_, c)| c != 'w').collect();
+        assert_eq!(pick_key_code(&without_w, 'w', 13), 13);
+    }
+
+    #[test]
+    fn an_empty_layer_falls_back_to_the_standard_key() {
+        assert_eq!(pick_key_code(&[], 'v', 9), 9);
+        assert_eq!(pick_key_code(&[], 'a', 0), 0);
+        assert_eq!(pick_key_code(&[], 'z', 6), 6);
+    }
+
+    #[test]
+    fn two_keys_typing_the_letter() {
+        assert_eq!(
+            pick_key_code(&[(47, 'v'), (9, 'v')], 'v', 9),
+            9,
+            "the standard key wins"
+        );
+        assert_eq!(
+            pick_key_code(&[(47, 'v'), (30, 'v')], 'v', 9),
+            30,
+            "else the lowest"
+        );
+        assert_eq!(
+            pick_key_code(&[(127, 'v'), (0, 'v')], 'v', 9),
+            0,
+            "boundaries"
+        );
+    }
+
+    #[test]
+    fn only_the_exact_letter_counts() {
+        assert_eq!(
+            pick_key_code(&[(47, 'V')], 'v', 9),
+            9,
+            "uppercase is ⌘⇧, not ⌘"
+        );
+        assert_eq!(pick_key_code(&[(47, 'м')], 'v', 9), 9);
     }
 }

@@ -52,21 +52,13 @@ const ANSI_LETTERS: [u16; 26] = [
 ];
 
 /// The key code of `letter` (`a`..=`z`) at its US position.
-pub(crate) fn ansi_letter(letter: char) -> u16 {
+fn ansi_letter(letter: char) -> u16 {
     ANSI_LETTERS[(letter as u8 - b'a') as usize]
 }
 
-/// The key code that types `letter` (`a`..=`z`) in `layer` (key code → character, one layout
-/// layer). Several keys typing it: the ANSI key when it is one of them, else the lowest code.
-/// No key typing it (or an empty layer): the ANSI key.
+/// The key code that types `letter` (`a`..=`z`) in `layer`, with the ANSI key as the standard.
 pub(crate) fn letter_key_code(layer: &[(u16, char)], letter: char) -> u16 {
-    let ansi = ansi_letter(letter);
-    layer
-        .iter()
-        .filter(|&&(_, typed)| typed == letter)
-        .map(|&(code, _)| code)
-        .min_by_key(|&code| (code != ansi, code))
-        .unwrap_or(ansi)
+    crate::pick_key_code(layer, letter, ansi_letter(letter))
 }
 
 /// The current keyboard layout's ⌘ layer: each key code with the one character it types under
@@ -126,91 +118,17 @@ fn typed_char(layout: *const c_void, keyboard: u32, code: u16) -> Option<char> {
 mod tests {
     use super::*;
 
-    #[rustfmt::skip]
-    const US: &[(u16, char)] = &[
-        (0, 'a'), (1, 's'), (2, 'd'), (3, 'f'), (4, 'h'), (5, 'g'), (6, 'z'), (7, 'x'), (8, 'c'),
-        (9, 'v'), (11, 'b'), (12, 'q'), (13, 'w'), (14, 'e'), (15, 'r'), (16, 'y'), (17, 't'),
-        (31, 'o'), (32, 'u'), (34, 'i'), (35, 'p'), (37, 'l'), (38, 'j'), (40, 'k'), (45, 'n'),
-        (46, 'm'), (49, ' '),
-    ];
-    #[rustfmt::skip]
-    const DVORAK: &[(u16, char)] = &[
-        (0, 'a'), (1, 'o'), (2, 'e'), (3, 'u'), (4, 'd'), (5, 'i'), (7, 'q'), (8, 'j'), (9, 'k'),
-        (11, 'x'), (15, 'p'), (16, 'f'), (17, 'y'), (31, 'r'), (32, 'g'), (34, 'c'), (35, 'l'),
-        (37, 'n'), (38, 'h'), (40, 't'), (41, 's'), (43, 'w'), (44, 'z'), (45, 'b'), (46, 'm'),
-        (47, 'v'), (49, ' '),
-    ];
-    #[rustfmt::skip]
-    const AZERTY: &[(u16, char)] = &[
-        (0, 'q'), (1, 's'), (2, 'd'), (3, 'f'), (4, 'h'), (5, 'g'), (6, 'w'), (7, 'x'), (8, 'c'),
-        (9, 'v'), (11, 'b'), (12, 'a'), (13, 'z'), (14, 'e'), (15, 'r'), (16, 'y'), (17, 't'),
-        (31, 'o'), (32, 'u'), (34, 'i'), (35, 'p'), (37, 'l'), (38, 'j'), (40, 'k'), (41, 'm'),
-        (45, 'n'), (49, ' '),
-    ];
-    /// Russian without ⌘: no Latin letters at all.
-    #[rustfmt::skip]
-    const CYRILLIC: &[(u16, char)] = &[
-        (0, 'ф'), (1, 'ы'), (2, 'в'), (3, 'а'), (4, 'р'), (5, 'п'), (6, 'я'), (7, 'ч'), (8, 'с'),
-        (9, 'м'), (11, 'и'), (12, 'й'), (13, 'ц'), (14, 'у'), (15, 'к'), (16, 'н'), (17, 'е'),
-        (31, 'щ'), (32, 'г'), (34, 'ш'), (35, 'з'), (37, 'д'), (38, 'о'), (40, 'л'), (45, 'т'),
-        (46, 'ь'), (47, 'ю'), (49, ' '),
-    ];
-
     #[test]
-    fn qwerty_keeps_the_ansi_keys() {
-        assert_eq!(letter_key_code(US, 'v'), 9);
-        assert_eq!(letter_key_code(US, 'a'), 0);
-        assert_eq!(letter_key_code(US, 'z'), 6);
-    }
-
-    #[test]
-    fn dvorak_moves_the_letters() {
-        assert_eq!(letter_key_code(DVORAK, 'v'), 47);
-        assert_eq!(letter_key_code(DVORAK, 'k'), 9);
-        assert_eq!(letter_key_code(DVORAK, 's'), 41);
-        assert_eq!(letter_key_code(DVORAK, 'a'), 0, "a stays");
-    }
-
-    #[test]
-    fn azerty_moves_only_some_letters() {
-        assert_eq!(letter_key_code(AZERTY, 'v'), 9);
-        assert_eq!(letter_key_code(AZERTY, 'a'), 12);
-        assert_eq!(letter_key_code(AZERTY, 'q'), 0);
-        assert_eq!(letter_key_code(AZERTY, 'm'), 41);
-    }
-
-    #[test]
-    fn a_layer_without_the_letter_falls_back_to_ansi() {
-        assert_eq!(letter_key_code(CYRILLIC, 'v'), 9);
-        assert_eq!(letter_key_code(CYRILLIC, 'z'), 6);
-        let without_w: Vec<_> = AZERTY.iter().copied().filter(|&(_, c)| c != 'w').collect();
-        assert_eq!(letter_key_code(&without_w, 'w'), 13);
-    }
-
-    #[test]
-    fn an_empty_layer_falls_back_to_ansi() {
+    fn letters_fall_back_to_their_us_keys() {
+        assert_eq!(ansi_letter('a'), 0);
+        assert_eq!(ansi_letter('v'), 9);
+        assert_eq!(ansi_letter('z'), 6);
+        assert_eq!(ansi_letter('k'), 40);
+        assert_eq!(ansi_letter('s'), 1);
+        assert_eq!(ansi_letter('w'), 13);
+        assert_eq!(ansi_letter('q'), 12);
         assert_eq!(letter_key_code(&[], 'v'), 9);
-        assert_eq!(letter_key_code(&[], 'a'), 0);
-        assert_eq!(letter_key_code(&[], 'z'), 6);
-    }
-
-    #[test]
-    fn two_keys_typing_the_letter() {
-        assert_eq!(
-            letter_key_code(&[(47, 'v'), (9, 'v')], 'v'),
-            9,
-            "the ANSI key wins"
-        );
-        assert_eq!(
-            letter_key_code(&[(47, 'v'), (30, 'v')], 'v'),
-            30,
-            "else the lowest"
-        );
-        assert_eq!(
-            letter_key_code(&[(127, 'v'), (0, 'v')], 'v'),
-            0,
-            "boundaries"
-        );
+        assert_eq!(letter_key_code(&[(47, 'v')], 'v'), 47);
     }
 
     #[test]
@@ -222,15 +140,5 @@ mod tests {
             layer.windows(2).all(|pair| pair[0].0 < pair[1].0),
             "one entry per key"
         );
-    }
-
-    #[test]
-    fn only_the_exact_letter_counts() {
-        assert_eq!(
-            letter_key_code(&[(47, 'V')], 'v'),
-            9,
-            "uppercase is ⌘⇧, not ⌘"
-        );
-        assert_eq!(letter_key_code(&[(47, 'м')], 'v'), 9);
     }
 }

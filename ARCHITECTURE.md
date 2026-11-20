@@ -520,7 +520,7 @@ danger colour; the icon and the count carry the meaning too.
 | Preferred languages | `lib.rs` | the `sys-locale` crate (the macOS language list, in order) |
 | Keeping the Mac awake | `awake.rs` | a `/usr/bin/caffeinate -di -w <pid>` child (`keep_awake`) |
 | Machine facts, user name | `about.rs` | sysctl (`kern.osproductversion`, `hw.model`, `machdep.cpu.brand_string`, `hw.memsize`, `kern.boottime`), `NSFullUserName`, `NSUserName` |
-| Processes and ports | `processes.rs` | libproc, signals |
+| Processes and ports | `processes.rs`, `../unix.rs` | libproc; `getuid` and signals in the shared Unix module |
 | Island window support, hiding from capture | `overlay.rs` | notch geometry, Reduce Motion, pointer and screen watches, window level, `NSWindow.sharingType` (none hides any Toolcrab window from screen capture) |
 | File previews, app icons, sounds | `thumbnail.rs`, `icon.rs`, `sound.rs` | Quick Look, app icons, `NSSound` |
 

@@ -19,6 +19,8 @@ pub mod os_words;
 pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
+#[cfg(unix)]
+mod unix;
 
 pub use app_group::{AppGroup, app_group_of, macos_app_group};
 pub use app_id::{AppId, AppIdKind};
@@ -35,9 +37,9 @@ pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
 pub use geometry::{
     Display, DisplayId, FALLBACK_ANCHOR_HEIGHT, LocalRect, display_under, fallback_anchor,
 };
-pub use hotkey::{Hotkey, HotkeyTaken, Key, ModifierKey, Modifiers};
+pub use hotkey::{Hotkey, HotkeyTaken, Key, ModifierKey, Modifiers, pick_key_code};
 pub use os_words::{OsWords, os_words};
-pub use process::{Pid, StopMode};
+pub use process::{Pid, StopMode, app_label, listen_address, walk_to_app};
 
 /// Mouse button that clicked the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,6 +338,24 @@ pub fn app_icon_png(pid: Pid, pixels: u32) -> Option<Vec<u8>> {
         let _ = (pid, pixels);
         None
     }
+}
+
+/// Of the sizes an icon comes in, the index of the smallest that is at least `wanted`, else of
+/// the largest; `None` without sizes.
+pub fn best_size(sizes: &[i64], wanted: i64) -> Option<usize> {
+    let big_enough = sizes
+        .iter()
+        .enumerate()
+        .filter(|(_, size)| **size >= wanted)
+        .min_by_key(|(_, size)| **size)
+        .map(|(index, _)| index);
+    big_enough.or_else(|| {
+        sizes
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, size)| **size)
+            .map(|(index, _)| index)
+    })
 }
 
 /// An installed app found by its `AppId`.
@@ -943,12 +963,8 @@ pub struct ListeningPort {
 
 /// The real user id of this process.
 pub fn current_uid() -> u32 {
-    #[cfg(target_os = "macos")]
-    return macos::current_uid();
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    // SAFETY: getuid has no preconditions and cannot fail.
-    return unsafe { libc::getuid() };
+    #[cfg(unix)]
+    return unix::current_uid();
 
     #[cfg(not(unix))]
     u32::MAX
@@ -1003,14 +1019,12 @@ pub fn working_dir(pid: Pid) -> Option<String> {
 /// Ends `pid` the way `mode` says (on macOS SIGTERM or SIGKILL). Refuses pid 0 and 1; every
 /// other check (owner, protected names, pid reuse) is the caller's.
 pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    return macos::stop_process(pid, mode);
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (pid, mode);
-        Err(Unsupported("stopping processes").into())
+    #[cfg(unix)]
+    if capabilities().processes.usable() {
+        return unix::stop(pid, mode);
     }
+    let _ = (pid, mode);
+    Err(Unsupported("stopping processes").into())
 }
 
 #[cfg(test)]
@@ -1029,6 +1043,26 @@ mod tests {
                 title: "Quit Toolcrab".into(),
             },
         ]
+    }
+
+    #[test]
+    fn best_size_picks_the_smallest_big_enough_one() {
+        let sizes = [16, 32, 64, 128, 256];
+        assert_eq!(best_size(&sizes, 48), Some(2));
+        assert_eq!(best_size(&sizes, 64), Some(2), "exact size");
+        assert_eq!(best_size(&sizes, 65), Some(3), "one above");
+        assert_eq!(best_size(&sizes, 1), Some(0));
+    }
+
+    #[test]
+    fn best_size_falls_back_to_the_largest() {
+        assert_eq!(best_size(&[16, 32], 64), Some(1));
+        assert_eq!(best_size(&[32, 16], 64), Some(0), "order does not matter");
+    }
+
+    #[test]
+    fn best_size_of_no_sizes() {
+        assert_eq!(best_size(&[], 64), None);
     }
 
     #[test]

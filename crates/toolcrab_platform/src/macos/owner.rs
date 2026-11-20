@@ -15,37 +15,30 @@ const MAX_DEPTH: usize = 6;
 
 /// The regular app that owns `pid`, if one can be found.
 pub(crate) fn owning_app(pid: Pid) -> Option<AppInfo> {
-    let pid = i32::try_from(pid).ok()?;
+    let raw = i32::try_from(pid).ok()?;
     autoreleasepool(|_| {
-        let start = responsible_pid(pid)
-            .filter(|&responsible| responsible > 0)
+        let start = responsible_pid(raw)
+            .and_then(|responsible| Pid::try_from(responsible).ok())
+            .filter(|responsible| responsible.0 > 0)
             .unwrap_or(pid);
-        let mut current = start;
-        for _ in 0..MAX_DEPTH {
-            if let Some(app) = regular_app(current) {
-                return Some(app);
-            }
-            current = parent_pid(current).filter(|&parent| parent > 1)?;
-        }
-        None
+        crate::walk_to_app(start, MAX_DEPTH, regular_app, |pid| {
+            parent_pid(i32::try_from(pid).ok()?).and_then(|parent| Pid::try_from(parent).ok())
+        })
     })
 }
 
 /// The running app with this pid, when it is a regular app (has a Dock icon).
-fn regular_app(pid: i32) -> Option<AppInfo> {
-    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+fn regular_app(pid: Pid) -> Option<AppInfo> {
+    let raw = i32::try_from(pid).ok()?;
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(raw)?;
     if app.activationPolicy() != NSApplicationActivationPolicy::Regular {
         return None;
     }
     let bundle_id = app.bundleIdentifier().map(|id| id.to_string());
-    let name = app
-        .localizedName()
-        .map(|name| name.to_string())
-        .or_else(|| process_name(pid))
-        .or_else(|| bundle_id.clone())
-        .unwrap_or_else(|| format!("Process {pid}"));
+    let localized = app.localizedName().map(|name| name.to_string());
+    let name = crate::app_label(pid, localized, || process_name(raw), bundle_id.as_deref());
     Some(AppInfo {
-        pid: Pid::try_from(pid).ok()?,
+        pid,
         app_id: bundle_id.map(crate::AppId::bundle),
         name,
     })

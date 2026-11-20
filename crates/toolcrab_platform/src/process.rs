@@ -1,4 +1,4 @@
-//! Portable process ids and how to stop a process.
+//! Portable process ids, how to stop a process, and the OS-neutral steps of reading one.
 
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +39,47 @@ pub enum StopMode {
     AskToClose,
     /// Ends it at once, with no chance to clean up.
     Force,
+}
+
+/// Walks from `start` up the parents until `app_of` finds an app: at most `max_depth` processes
+/// are asked, and the walk ends at a parent of pid 0 or 1 (`start` itself is always asked).
+pub fn walk_to_app<T>(
+    start: Pid,
+    max_depth: usize,
+    app_of: impl Fn(Pid) -> Option<T>,
+    parent_of: impl Fn(Pid) -> Option<Pid>,
+) -> Option<T> {
+    let mut current = start;
+    for _ in 0..max_depth {
+        if let Some(app) = app_of(current) {
+            return Some(app);
+        }
+        current = parent_of(current).filter(|parent| parent.0 > 1)?;
+    }
+    None
+}
+
+/// The name an app is shown with: its localized name, else its process name (only read when
+/// there is no localized name), else its bundle id, else `Process <pid>`. An empty name counts.
+pub fn app_label(
+    pid: Pid,
+    localized: Option<String>,
+    process_name: impl FnOnce() -> Option<String>,
+    bundle_id: Option<&str>,
+) -> String {
+    localized
+        .or_else(process_name)
+        .or_else(|| bundle_id.map(str::to_owned))
+        .unwrap_or_else(|| format!("Process {pid}"))
+}
+
+/// A listening address as text: `*` for the unspecified IPv4 or IPv6 address, else the address.
+pub fn listen_address(ip: std::net::IpAddr) -> String {
+    if ip.is_unspecified() {
+        "*".into()
+    } else {
+        ip.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -104,6 +145,144 @@ mod tests {
                 Pid(i32::MAX as u32 + 1),
                 Pid(u32::MAX)
             ]
+        );
+    }
+
+    /// A process tree as (pid, parent); `apps` are the pids that are apps.
+    fn walk(start: u32, depth: usize, tree: &[(u32, u32)], apps: &[u32]) -> (Option<u32>, usize) {
+        let asked = std::cell::Cell::new(0);
+        let found = walk_to_app(
+            Pid(start),
+            depth,
+            |pid| {
+                asked.set(asked.get() + 1);
+                apps.contains(&pid.0).then_some(pid.0)
+            },
+            |pid| {
+                tree.iter()
+                    .find(|&&(child, _)| child == pid.0)
+                    .map(|&(_, parent)| Pid(parent))
+            },
+        );
+        (found, asked.get())
+    }
+
+    const CHAIN: &[(u32, u32)] = &[(50, 40), (40, 30), (30, 20), (20, 10), (10, 1)];
+
+    #[test]
+    fn the_walk_finds_the_start_or_a_parent() {
+        assert_eq!(
+            walk(50, 6, CHAIN, &[50, 40]),
+            (Some(50), 1),
+            "the start itself"
+        );
+        assert_eq!(walk(50, 6, CHAIN, &[30]), (Some(30), 3), "two parents up");
+        assert_eq!(walk(50, 6, CHAIN, &[]), (None, 5), "no app below pid 1");
+    }
+
+    #[test]
+    fn the_walk_asks_at_most_max_depth_processes() {
+        assert_eq!(
+            walk(50, 3, CHAIN, &[30]),
+            (Some(30), 3),
+            "exactly at the limit"
+        );
+        assert_eq!(walk(50, 2, CHAIN, &[30]), (None, 2), "one too many");
+        assert_eq!(walk(50, 1, CHAIN, &[50]), (Some(50), 1));
+        assert_eq!(walk(50, 0, CHAIN, &[50]), (None, 0));
+    }
+
+    #[test]
+    fn the_walk_stops_at_pid_1_and_pid_0() {
+        assert_eq!(walk(10, 6, CHAIN, &[1]), (None, 1), "pid 1 is never asked");
+        assert_eq!(walk(10, 6, &[(10, 0)], &[0]), (None, 1), "nor pid 0");
+        assert_eq!(
+            walk(1, 6, CHAIN, &[1]),
+            (Some(1), 1),
+            "unless it is the start"
+        );
+        assert_eq!(walk(10, 6, &[], &[]), (None, 1), "no parent");
+    }
+
+    #[test]
+    fn a_parent_loop_ends_at_the_depth_limit() {
+        assert_eq!(walk(7, 6, &[(7, 7)], &[]), (None, 6));
+        assert_eq!(walk(7, 6, &[(7, 8), (8, 7)], &[]), (None, 6));
+    }
+
+    #[test]
+    fn the_label_falls_back_in_order() {
+        let pid = Pid(42);
+        let label = |localized: Option<&str>, process: Option<&str>, bundle: Option<&str>| {
+            app_label(
+                pid,
+                localized.map(str::to_owned),
+                || process.map(str::to_owned),
+                bundle,
+            )
+        };
+        assert_eq!(label(Some("Safari"), Some("proc"), Some("com.x")), "Safari");
+        assert_eq!(label(None, Some("proc"), Some("com.x")), "proc");
+        assert_eq!(label(None, None, Some("com.x")), "com.x");
+        assert_eq!(label(None, None, None), "Process 42");
+        assert_eq!(
+            label(Some(""), Some("proc"), Some("com.x")),
+            "",
+            "an empty name counts"
+        );
+        assert_eq!(label(None, Some(""), Some("com.x")), "");
+        assert_eq!(label(None, None, Some("")), "");
+        assert_eq!(
+            app_label(Pid(u32::MAX), None, || None, None),
+            "Process 4294967295"
+        );
+    }
+
+    #[test]
+    fn the_process_name_is_read_only_without_a_localized_name() {
+        let read = std::cell::Cell::new(0);
+        let process = || {
+            read.set(read.get() + 1);
+            Some("proc".to_string())
+        };
+        assert_eq!(app_label(Pid(1), Some("App".into()), process, None), "App");
+        assert_eq!(read.get(), 0);
+        assert_eq!(app_label(Pid(1), None, process, None), "proc");
+        assert_eq!(read.get(), 1);
+    }
+
+    #[test]
+    fn any_address_shows_as_a_star() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        assert_eq!(listen_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)), "*");
+        assert_eq!(listen_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED)), "*");
+        assert_eq!(listen_address(IpAddr::V4(Ipv4Addr::LOCALHOST)), "127.0.0.1");
+        assert_eq!(listen_address(IpAddr::V6(Ipv6Addr::LOCALHOST)), "::1");
+        assert_eq!(
+            listen_address("192.168.1.20".parse().unwrap()),
+            "192.168.1.20"
+        );
+        assert_eq!(
+            listen_address("255.255.255.255".parse().unwrap()),
+            "255.255.255.255"
+        );
+        assert_eq!(listen_address("fe80::1:2".parse().unwrap()), "fe80::1:2");
+        assert_eq!(
+            listen_address("2001:db8::ff00:42:8329".parse().unwrap()),
+            "2001:db8::ff00:42:8329"
+        );
+    }
+
+    #[test]
+    fn a_mapped_ipv4_address_stays_ipv6() {
+        assert_eq!(
+            listen_address("::ffff:127.0.0.1".parse().unwrap()),
+            "::ffff:127.0.0.1"
+        );
+        assert_eq!(
+            listen_address("::ffff:0.0.0.0".parse().unwrap()),
+            "::ffff:0.0.0.0",
+            "not *"
         );
     }
 }

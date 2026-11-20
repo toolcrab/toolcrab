@@ -1,12 +1,12 @@
 //! The current user's processes and their listening TCP ports, through libproc (no `ps` or
-//! `lsof`), and sending them a signal. Another user's processes cannot be read here.
+//! `lsof`). Another user's processes cannot be read here.
 
 use std::ffi::{CStr, c_int, c_void};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::OnceLock;
 
-use anyhow::{Result, bail};
-
-use crate::{ListeningPort, Pid, ProcessSample, StopMode};
+use crate::unix::current_uid;
+use crate::{ListeningPort, Pid, ProcessSample};
 
 /// `PROC_PIDFDSOCKETINFO` (`sys/proc_info.h`).
 const PROC_PIDFDSOCKETINFO: c_int = 3;
@@ -229,12 +229,6 @@ fn sample(pid: Pid, bsd: &libc::proc_bsdinfo, ours: bool) -> ProcessSample {
     }
 }
 
-/// The real user id of this process.
-pub(crate) fn current_uid() -> u32 {
-    // SAFETY: no arguments; it cannot fail.
-    unsafe { libc::getuid() }
-}
-
 /// Every readable process of the current user.
 pub(crate) fn user_processes() -> Vec<ProcessSample> {
     let uid = current_uid();
@@ -315,46 +309,16 @@ pub(crate) fn listening_ports(pid: Pid) -> Vec<ListeningPort> {
         .collect()
 }
 
-/// `*` for any address, else the IPv4 or IPv6 address.
+/// The local address of `ini` (`*` for any address).
 fn address(ini: &InSockinfo) -> String {
     // The words hold the address bytes in network order, as the kernel stored them.
     let bytes: [u8; 16] = std::array::from_fn(|i| ini.laddr[i / 4].to_ne_bytes()[i % 4]);
-    if ini.vflag & INI_IPV4 != 0 {
-        let v4 = std::net::Ipv4Addr::new(bytes[12], bytes[13], bytes[14], bytes[15]);
-        return if v4.is_unspecified() {
-            "*".into()
-        } else {
-            v4.to_string()
-        };
-    }
-    let v6 = std::net::Ipv6Addr::from(bytes);
-    if v6.is_unspecified() {
-        "*".into()
+    let ip = if ini.vflag & INI_IPV4 != 0 {
+        IpAddr::V4(Ipv4Addr::new(bytes[12], bytes[13], bytes[14], bytes[15]))
     } else {
-        v6.to_string()
-    }
-}
-
-/// The signal `mode` sends.
-fn signal_of(mode: StopMode) -> c_int {
-    match mode {
-        StopMode::AskToClose => libc::SIGTERM,
-        StopMode::Force => libc::SIGKILL,
-    }
-}
-
-/// Sends `signal_of(mode)`. Refuses pid 0 and 1, and a pid that `pid_t` cannot hold (it would
-/// turn negative: a process group).
-pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
-    let raw = i32::try_from(pid).ok().filter(|&raw| raw > 1);
-    let Some(raw) = raw else {
-        bail!("refusing to signal pid {pid}");
+        IpAddr::V6(Ipv6Addr::from(bytes))
     };
-    // SAFETY: a plain system call with a checked pid.
-    if unsafe { libc::kill(raw, signal_of(mode)) } != 0 {
-        bail!("{}", std::io::Error::last_os_error());
-    }
-    Ok(())
+    crate::listen_address(ip)
 }
 
 #[cfg(test)]
@@ -399,33 +363,6 @@ mod tests {
         assert!(process(Pid(u32::MAX)).is_none(), "no pid_t");
         assert!(listening_ports(Pid(u32::MAX)).is_empty());
         assert_eq!(working_dir(Pid(u32::MAX)), None);
-    }
-
-    #[test]
-    fn a_child_we_started_can_be_stopped() {
-        let mut child = std::process::Command::new("/bin/sleep")
-            .arg("60")
-            .spawn()
-            .unwrap();
-        let pid = Pid(child.id());
-        stop(pid, StopMode::AskToClose).unwrap();
-        let status = child.wait().unwrap();
-        assert!(!status.success());
-        assert!(process(pid).is_none(), "reaped");
-        for pid in [0, 1, i32::MAX as u32 + 1, u32::MAX] {
-            for mode in [StopMode::AskToClose, StopMode::Force] {
-                let error = stop(Pid(pid), mode).unwrap_err();
-                assert_eq!(error.to_string(), format!("refusing to signal pid {pid}"));
-            }
-        }
-    }
-
-    #[test]
-    fn asking_to_close_is_sigterm_and_forcing_is_sigkill() {
-        assert_eq!(signal_of(StopMode::AskToClose), 15);
-        assert_eq!(signal_of(StopMode::Force), 9);
-        assert_eq!(signal_of(StopMode::AskToClose), libc::SIGTERM);
-        assert_eq!(signal_of(StopMode::Force), libc::SIGKILL);
     }
 
     /// Prints the listening port numbers of this user (no paths), to compare with

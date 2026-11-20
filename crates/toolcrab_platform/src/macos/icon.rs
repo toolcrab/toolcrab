@@ -90,7 +90,7 @@ pub(crate) fn image_png(image: &objc2_app_kit::NSImage, pixels: u32) -> Option<V
         // The TIFF holds one bitmap per icon size; pick the best fit instead of scaling.
         let reps = NSBitmapImageRep::imageRepsWithData(&tiff);
         let sizes: Vec<i64> = reps.iter().map(|rep| rep.pixelsWide() as i64).collect();
-        let index = best_size(&sizes, i64::from(pixels))?;
+        let index = crate::best_size(&sizes, i64::from(pixels))?;
         let rep = reps
             .objectAtIndex(index)
             .downcast::<NSBitmapImageRep>()
@@ -100,23 +100,6 @@ pub(crate) fn image_png(image: &objc2_app_kit::NSImage, pixels: u32) -> Option<V
             rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
         }?;
         Some(png.to_vec())
-    })
-}
-
-/// The index of the smallest size that is at least `wanted`, else of the largest size.
-pub(crate) fn best_size(sizes: &[i64], wanted: i64) -> Option<usize> {
-    let big_enough = sizes
-        .iter()
-        .enumerate()
-        .filter(|(_, size)| **size >= wanted)
-        .min_by_key(|(_, size)| **size)
-        .map(|(index, _)| index);
-    big_enough.or_else(|| {
-        sizes
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, size)| **size)
-            .map(|(index, _)| index)
     })
 }
 
@@ -162,26 +145,6 @@ fn spawn_and_reap(mut command: std::process::Command) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn best_size_picks_the_smallest_big_enough_one() {
-        let sizes = [16, 32, 64, 128, 256];
-        assert_eq!(best_size(&sizes, 48), Some(2));
-        assert_eq!(best_size(&sizes, 64), Some(2), "exact size");
-        assert_eq!(best_size(&sizes, 65), Some(3), "one above");
-        assert_eq!(best_size(&sizes, 1), Some(0));
-    }
-
-    #[test]
-    fn best_size_falls_back_to_the_largest() {
-        assert_eq!(best_size(&[16, 32], 64), Some(1));
-        assert_eq!(best_size(&[32, 16], 64), Some(0), "order does not matter");
-    }
-
-    #[test]
-    fn best_size_of_no_sizes() {
-        assert_eq!(best_size(&[], 64), None);
-    }
 
     #[test]
     fn unknown_pid_has_no_icon() {

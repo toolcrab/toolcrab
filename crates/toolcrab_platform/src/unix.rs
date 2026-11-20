@@ -1,0 +1,70 @@
+//! POSIX calls every Unix backend shares: the user id and signalling a process.
+
+use std::ffi::c_int;
+
+use anyhow::{Result, bail};
+
+use crate::{Pid, StopMode};
+
+/// The real user id of this process.
+pub(crate) fn current_uid() -> u32 {
+    // SAFETY: no arguments; it cannot fail.
+    unsafe { libc::getuid() }
+}
+
+/// The signal `mode` sends.
+fn signal_of(mode: StopMode) -> c_int {
+    match mode {
+        StopMode::AskToClose => libc::SIGTERM,
+        StopMode::Force => libc::SIGKILL,
+    }
+}
+
+/// Sends `signal_of(mode)`. Refuses pid 0 and 1, and a pid that `pid_t` cannot hold (it would
+/// turn negative: a process group).
+pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
+    let raw = i32::try_from(pid).ok().filter(|&raw| raw > 1);
+    let Some(raw) = raw else {
+        bail!("refusing to signal pid {pid}");
+    };
+    // SAFETY: a plain system call with a checked pid.
+    if unsafe { libc::kill(raw, signal_of(mode)) } != 0 {
+        bail!("{}", std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_we_started_can_be_stopped() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = Pid(child.id());
+        stop(pid, StopMode::AskToClose).unwrap();
+        let status = child.wait().unwrap();
+        assert!(!status.success());
+        let raw = i32::try_from(pid).unwrap();
+        // SAFETY: signal 0 only checks that the pid exists; it sends nothing.
+        let alive = unsafe { libc::kill(raw, 0) } == 0;
+        assert!(!alive, "reaped");
+        for pid in [0, 1, i32::MAX as u32 + 1, u32::MAX] {
+            for mode in [StopMode::AskToClose, StopMode::Force] {
+                let error = stop(Pid(pid), mode).unwrap_err();
+                assert_eq!(error.to_string(), format!("refusing to signal pid {pid}"));
+            }
+        }
+    }
+
+    #[test]
+    fn asking_to_close_is_sigterm_and_forcing_is_sigkill() {
+        assert_eq!(signal_of(StopMode::AskToClose), 15);
+        assert_eq!(signal_of(StopMode::Force), 9);
+        assert_eq!(signal_of(StopMode::AskToClose), libc::SIGTERM);
+        assert_eq!(signal_of(StopMode::Force), libc::SIGKILL);
+    }
+}
