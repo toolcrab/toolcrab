@@ -14,7 +14,8 @@ use crate::{ScreenRect, Support, Tray, TrayButton, TrayClick, TrayEvent, TrayMen
 /// The well-known bus name of the watcher that shows StatusNotifierItems.
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 
-/// The crab icon as ARGB32 pixels in network byte order (`scripts/make-icon.sh`).
+/// The white wrench-and-screwdriver glyph as ARGB32 pixels in network byte order
+/// (`scripts/make-icon.sh`).
 const ICON_32: &[u8] = include_bytes!("tray-32.argb");
 const ICON_64: &[u8] = include_bytes!("tray-64.argb");
 
@@ -295,7 +296,7 @@ mod tests {
             assert_eq!(icon.width, icon.height);
             assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
         }
-        // The tile reaches the edges, so the icon is not lost in a transparent margin.
+        // The two tools cross at the centre, so a blank or misdrawn pixmap shows up here.
         let centre = (16 * 32 + 16) * 4;
         assert_eq!(ICON_32[centre], 255, "the centre is opaque");
     }
