@@ -60,4 +60,4 @@ pub use tagstruct::{
     ChannelMap, ChannelVolume, FormatInfo, Proplist, SampleFormat, SampleSpec, Volume,
 };
 #[cfg(unix)]
-pub use unix::connect;
+pub use unix::{connect, connect_timeout};

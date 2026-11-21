@@ -28,7 +28,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::connection::{COOKIE_LEN, Connection, ReadTimeout};
+use crate::connection::{COOKIE_LEN, Connection, MIN_TIMEOUT, ReadTimeout};
 use crate::error::{Error, Result};
 
 /// Existing socket and cookie candidates, best first.
@@ -115,9 +115,35 @@ pub fn connect_any(
     cookie: Option<&[u8]>,
     app_name: &str,
 ) -> Result<Connection<UnixStream>> {
+    connect_any_within(sockets, cookie, app_name, None)
+}
+
+/// Like [`connect`], but every read and write of the handshake waits at most `timeout`
+/// (raised to [`MIN_TIMEOUT`]), so a server that accepts and then stays silent gives
+/// [`Error::Io`] of a timeout kind instead of blocking. The connection returned has no
+/// read or write timeout.
+pub fn connect_timeout(app_name: &str, timeout: Duration) -> Result<Connection<UnixStream>> {
+    let found = discover(|name| std::env::var_os(name), Path::exists);
+    let cookie = load_cookie(&found.cookies, |p| std::fs::read(p));
+    connect_any_within(&found.sockets, cookie.as_deref(), app_name, Some(timeout))
+}
+
+/// [`connect_any`] with the handshake limit of [`connect_timeout`].
+pub fn connect_any_within(
+    sockets: &[PathBuf],
+    cookie: Option<&[u8]>,
+    app_name: &str,
+    timeout: Option<Duration>,
+) -> Result<Connection<UnixStream>> {
+    let timeout = timeout.map(|t| t.max(MIN_TIMEOUT));
     for path in sockets {
         if let Ok(stream) = UnixStream::connect(path) {
-            return Connection::handshake(stream, app_name, cookie);
+            stream.set_read_timeout(timeout)?;
+            stream.set_write_timeout(timeout)?;
+            let conn = Connection::handshake(stream, app_name, cookie)?;
+            conn.get_ref().set_read_timeout(None)?;
+            conn.get_ref().set_write_timeout(None)?;
+            return Ok(conn);
         }
     }
     Err(Error::NoServer(sockets.to_vec()))
@@ -323,6 +349,54 @@ mod tests {
         drop(conn);
         let first = server.join().unwrap();
         assert_eq!(&first[20..25], &[b'L', 0, 0, 0, 8]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_silent_server_times_out_the_handshake_and_a_live_one_leaves_no_timeout() {
+        use crate::test_util::*;
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        use std::time::Instant;
+
+        let dir = temp_dir("within");
+        let silent = dir.join("silent");
+        let listener = UnixListener::bind(&silent).unwrap();
+        let started = Instant::now();
+        let e = connect_any_within(
+            std::slice::from_ref(&silent),
+            None,
+            "x",
+            Some(Duration::from_millis(50)),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(e, Error::Io(ref io) if matches!(io.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)),
+            "{e:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(listener);
+
+        let live = dir.join("live");
+        let listener = UnixListener::bind(&live).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut first = [0u8; 40];
+            s.read_exact(&mut first).unwrap();
+            s.write_all(&auth_reply(35)).unwrap();
+            s.write_all(&reply(1, |w| {
+                w.put_u32(3);
+            }))
+            .unwrap();
+            let mut rest = Vec::new();
+            s.read_to_end(&mut rest).unwrap();
+        });
+        let conn = connect_any_within(&[live], None, "x", Some(Duration::ZERO)).unwrap();
+        assert_eq!(conn.client_index(), 3);
+        assert_eq!(conn.get_ref().read_timeout().unwrap(), None);
+        assert_eq!(conn.get_ref().write_timeout().unwrap(), None);
+        drop(conn);
+        server.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

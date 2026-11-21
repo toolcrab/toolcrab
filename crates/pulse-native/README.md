@@ -6,7 +6,7 @@ no `unsafe`. It talks to PulseAudio and to PipeWire's `pipewire-pulse` without `
 ## Features
 
 - connect over the local Unix socket (`$PULSE_SERVER`, `$PULSE_RUNTIME_PATH`,
-  `$XDG_RUNTIME_DIR`) with cookie authentication;
+  `$XDG_RUNTIME_DIR`) with cookie authentication, optionally with a handshake timeout;
 - read the server info, sinks, sources (including monitors), sink inputs, source outputs and
   clients, or a single sink, source or sink input;
 - set the volume (per channel) and mute of sinks, sources and sink inputs, by index or name;
