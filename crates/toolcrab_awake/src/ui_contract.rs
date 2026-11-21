@@ -43,6 +43,7 @@ impl FeatureUi for AwakeFeatureUi {
             rank: 30,
             default: true,
             actions: &["awake.set", "awake.status"],
+            needs: None,
         }]
     }
 
@@ -80,6 +81,7 @@ mod tests {
                 rank: 30,
                 default: true,
                 actions: &["awake.set", "awake.status"],
+                needs: None,
             }]
         );
         assert!(ui.section().is_none());

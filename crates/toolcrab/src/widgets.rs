@@ -192,6 +192,17 @@ impl Widget {
     pub(crate) fn feature(self) -> &'static str {
         self.spec().map_or("", |(_, feature)| feature)
     }
+
+    /// The capability it needs besides its feature's (`WidgetSpec::needs`).
+    pub(crate) fn needs(self) -> Option<toolcrab_platform::Capability> {
+        self.spec().and_then(|(spec, _)| spec.needs)
+    }
+
+    /// Whether `capabilities` offers both what its feature needs and its own need.
+    pub(crate) fn offered_on(self, capabilities: &toolcrab_platform::Capabilities) -> bool {
+        capabilities.offers(crate::features::needs(self.feature()))
+            && capabilities.offers(self.needs())
+    }
 }
 
 /// The widgets `configured` names, each once, in their order; unknown ids are skipped.
@@ -481,14 +492,20 @@ pub(crate) fn wide_in(place: Place, settings: &Settings) -> Vec<Widget> {
 /// The widgets whose feature runs now.
 pub(crate) fn available(cx: &App) -> Vec<Widget> {
     let features = &cx.global::<Features>().0;
-    available_in(|id| features.is_running(id))
+    available_in(
+        |id| features.is_running(id),
+        &toolcrab_platform::capabilities(),
+    )
 }
 
-/// The widgets whose feature `is_running`.
-pub(crate) fn available_in(is_running: impl Fn(&str) -> bool) -> Vec<Widget> {
+/// The widgets whose feature `is_running` and whose own need `capabilities` offers.
+pub(crate) fn available_in(
+    is_running: impl Fn(&str) -> bool,
+    capabilities: &toolcrab_platform::Capabilities,
+) -> Vec<Widget> {
     Widget::all()
         .into_iter()
-        .filter(|widget| is_running(widget.feature()))
+        .filter(|widget| is_running(widget.feature()) && capabilities.offers(widget.needs()))
         .collect()
 }
 

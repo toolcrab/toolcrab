@@ -117,6 +117,7 @@ impl FeatureUi for ColorFeatureUi {
             rank: 50,
             default: false,
             actions: &["color.pick", "color.pick_status"],
+            needs: None,
         }]
     }
 

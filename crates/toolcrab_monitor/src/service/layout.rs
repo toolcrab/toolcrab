@@ -1,6 +1,8 @@
 //! The monitor's cards: their order and width from the config, and how they fill one or two
 //! columns. Pure.
 
+use toolcrab_platform::{Capabilities, Capability};
+
 /// The cards, in their default order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardId {
@@ -27,6 +29,22 @@ impl CardId {
             .into_iter()
             .find(|card| card.name().eq_ignore_ascii_case(name.trim()))
     }
+
+    /// The capability the card needs besides the monitor's.
+    pub fn needs(self) -> Option<Capability> {
+        match self {
+            CardId::Gpu => Some(Capability::GpuSample),
+            CardId::Cpu | CardId::Memory => None,
+        }
+    }
+}
+
+/// The cards of `order` that `capabilities` offers, in that order.
+pub fn offered(order: Vec<CardId>, capabilities: &Capabilities) -> Vec<CardId> {
+    order
+        .into_iter()
+        .filter(|card| capabilities.offers(card.needs()))
+        .collect()
 }
 
 pub use toolcrab_ui::layout::{Span, rows};
@@ -114,6 +132,20 @@ mod tests {
             [Cpu, Memory, Gpu],
             "empty: the default"
         );
+    }
+
+    #[test]
+    fn a_session_without_gpu_load_drops_only_the_gpu_card_and_keeps_the_order() {
+        use toolcrab_platform::Support;
+        let order = card_order(Some(&names(&["gpu", "memory"])));
+        assert_eq!(
+            offered(order.clone(), &Capabilities::ALL),
+            [Gpu, Memory, Cpu]
+        );
+        let linux = Capabilities::NONE.with(Capability::SystemSample, Support::Available);
+        assert_eq!(offered(order.clone(), &linux), [Memory, Cpu]);
+        assert_eq!(offered(vec![Gpu], &linux), [], "only the GPU");
+        assert_eq!(offered(Vec::new(), &Capabilities::ALL), []);
     }
 
     #[test]

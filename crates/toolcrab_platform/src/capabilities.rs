@@ -33,6 +33,9 @@ pub struct Capabilities {
     pub keep_awake: Support,
     /// Machine load samples (`system_sample`).
     pub system_sample: Support,
+    /// The GPU's load in those samples (`SystemSample::gpu_percent`); offered only with
+    /// `system_sample`.
+    pub gpu_sample: Support,
     /// The user's processes and listening ports, and stopping one (`user_processes`).
     pub processes: Support,
     /// Windows placed at absolute screen positions above others that take the pointer only
@@ -58,6 +61,7 @@ pub enum Capability {
     ColorPick,
     KeepAwake,
     SystemSample,
+    GpuSample,
     Processes,
     OverlayWindows,
     GlobalPointer,
@@ -65,7 +69,7 @@ pub enum Capability {
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 14] = [
+    pub const ALL: [Capability; 15] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -77,6 +81,7 @@ impl Capability {
         Capability::ColorPick,
         Capability::KeepAwake,
         Capability::SystemSample,
+        Capability::GpuSample,
         Capability::Processes,
         Capability::OverlayWindows,
         Capability::GlobalPointer,
@@ -96,9 +101,18 @@ impl Capability {
             Capability::ColorPick => "color_pick",
             Capability::KeepAwake => "keep_awake",
             Capability::SystemSample => "system_sample",
+            Capability::GpuSample => "gpu_sample",
             Capability::Processes => "processes",
             Capability::OverlayWindows => "overlay_windows",
             Capability::GlobalPointer => "global_pointer",
+        }
+    }
+
+    /// The capability this one is part of, which must be offered too.
+    pub fn requires(self) -> Option<Capability> {
+        match self {
+            Capability::GpuSample => Some(Capability::SystemSample),
+            _ => None,
         }
     }
 }
@@ -147,6 +161,7 @@ fn probe() -> Capabilities {
             synthetic_paste: bus.paste,
             pasteboard_watch: crate::linux::pasteboard_support(),
             overlay_windows: crate::linux::overlay_support(),
+            system_sample: crate::linux::monitor::support(),
             ..Capabilities::NONE
         }
     };
@@ -174,6 +189,7 @@ impl Capabilities {
             color_pick: support,
             keep_awake: support,
             system_sample: support,
+            gpu_sample: support,
             processes: support,
             overlay_windows: support,
             global_pointer: support,
@@ -194,6 +210,7 @@ impl Capabilities {
             Capability::ColorPick => self.color_pick,
             Capability::KeepAwake => self.keep_awake,
             Capability::SystemSample => self.system_sample,
+            Capability::GpuSample => self.gpu_sample,
             Capability::Processes => self.processes,
             Capability::OverlayWindows => self.overlay_windows,
             Capability::GlobalPointer => self.global_pointer,
@@ -201,9 +218,12 @@ impl Capabilities {
     }
 
     /// Whether something that `needs` a capability (`None`: none) is offered: shown and
-    /// usable, though perhaps with its limit. What it is not offered is not shown at all.
+    /// usable, though perhaps with its limit, and so is what it `requires`. What it is not
+    /// offered is not shown at all.
     pub fn offers(&self, needs: Option<Capability>) -> bool {
-        needs.is_none_or(|capability| self.get(capability).usable())
+        needs.is_none_or(|capability| {
+            self.get(capability).usable() && self.offers(capability.requires())
+        })
     }
 
     /// `self` with `capability` set to `support`.
@@ -220,6 +240,7 @@ impl Capabilities {
             Capability::ColorPick => &mut self.color_pick,
             Capability::KeepAwake => &mut self.keep_awake,
             Capability::SystemSample => &mut self.system_sample,
+            Capability::GpuSample => &mut self.gpu_sample,
             Capability::Processes => &mut self.processes,
             Capability::OverlayWindows => &mut self.overlay_windows,
             Capability::GlobalPointer => &mut self.global_pointer,
@@ -229,7 +250,7 @@ impl Capabilities {
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 14] {
+    pub fn entries(&self) -> [(&'static str, Support); 15] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -243,6 +264,7 @@ impl Capabilities {
             color_pick,
             keep_awake,
             system_sample,
+            gpu_sample,
             processes,
             overlay_windows,
             global_pointer,
@@ -259,6 +281,7 @@ impl Capabilities {
             ("color_pick", color_pick),
             ("keep_awake", keep_awake),
             ("system_sample", system_sample),
+            ("gpu_sample", gpu_sample),
             ("processes", processes),
             ("overlay_windows", overlay_windows),
             ("global_pointer", global_pointer),
@@ -358,7 +381,7 @@ mod tests {
         );
         assert_eq!(entries[0], ("tray", Support::Available));
         assert_eq!(
-            entries[11],
+            entries[12],
             ("processes", Support::Limited("platform.limited.x"))
         );
     }
@@ -382,7 +405,30 @@ mod tests {
             let without = Capabilities::ALL.with(capability, Support::Absent);
             assert_eq!(without.get(capability), Support::Absent);
             assert!(!without.offers(Some(capability)));
-            assert!(alone.offers(Some(capability)));
+            assert_eq!(
+                alone.offers(Some(capability)),
+                capability.requires().is_none(),
+                "{capability:?} alone"
+            );
+        }
+    }
+
+    #[test]
+    fn a_capability_is_offered_only_with_the_one_it_requires() {
+        let gpu = Some(Capability::GpuSample);
+        assert!(Capabilities::ALL.offers(gpu));
+        let samples = Capabilities::NONE.with(Capability::SystemSample, Support::Available);
+        assert!(
+            !samples.offers(gpu),
+            "a Linux session: samples without the GPU"
+        );
+        assert!(samples.offers(Some(Capability::SystemSample)));
+        let no_samples = Capabilities::ALL.with(Capability::SystemSample, Support::Absent);
+        assert!(!no_samples.offers(gpu), "no GPU load without samples");
+        let limited = samples.with(Capability::GpuSample, Support::Limited("platform.x"));
+        assert!(limited.offers(gpu));
+        for capability in Capability::ALL {
+            assert_ne!(capability.requires(), Some(capability));
         }
     }
 
@@ -409,8 +455,9 @@ mod tests {
             );
         } else {
             // The tray, the hotkeys and pasting depend on the session bus, the clipboard and
-            // the overlay windows on an X server.
+            // the overlay windows on an X server, the samples on procfs.
             let rest = Capabilities {
+                system_sample: Support::Absent,
                 tray: Support::Absent,
                 global_hotkeys: Support::Absent,
                 synthetic_paste: Support::Absent,

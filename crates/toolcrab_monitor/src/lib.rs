@@ -122,7 +122,10 @@ impl MonitorHandle {
     pub fn apply(&self, settings: &MonitorSettings) {
         self.shared.set_models(settings.models);
         self.shared.set_layout(
-            service::layout::card_order(settings.cards.as_deref()),
+            service::layout::offered(
+                service::layout::card_order(settings.cards.as_deref()),
+                &session(),
+            ),
             service::layout::wide_cards(settings.wide.as_deref()),
         );
     }
@@ -132,11 +135,28 @@ impl MonitorHandle {
     }
 }
 
-/// The status answer: the snapshot, plus `text`, the table the CLI prints.
-fn status_value(snapshot: &service::snapshot::Snapshot) -> Value {
+/// This session's capabilities; every one in its own tests, which run on any OS with fakes.
+fn session() -> toolcrab_platform::Capabilities {
+    if cfg!(test) {
+        toolcrab_platform::Capabilities::ALL
+    } else {
+        toolcrab_platform::capabilities()
+    }
+}
+
+/// The status answer: the snapshot, plus `text`, the table the CLI prints; without
+/// `gpu_percent` where `capabilities` lacks the GPU load.
+fn status_value(
+    snapshot: &service::snapshot::Snapshot,
+    capabilities: &toolcrab_platform::Capabilities,
+) -> Value {
     let mut value = serde_json::to_value(snapshot).expect("the snapshot is plain data");
     value["memory_percent"] = Value::from((snapshot.memory_percent() * 10.0).round() / 10.0);
-    value["text"] = Value::String(ui::logic::table(snapshot));
+    let gpu = capabilities.offers(service::layout::CardId::Gpu.needs());
+    if !gpu && let Some(fields) = value.as_object_mut() {
+        fields.remove("gpu_percent");
+    }
+    value["text"] = Value::String(ui::logic::table(snapshot, gpu));
     value
 }
 
@@ -191,7 +211,7 @@ impl Feature for MonitorFeature {
                     Some(snapshot) => snapshot,
                     None => self.shared.sample_now()?,
                 };
-                Ok(status_value(&snapshot))
+                Ok(status_value(&snapshot, &session()))
             }
             other => bail!("unknown command `{other}`"),
         }
@@ -224,6 +244,31 @@ mod tests {
             "{text}"
         );
         assert!(shared.is_sampling(), "the command renews the lease");
+    }
+
+    #[test]
+    fn without_gpu_load_the_status_has_no_gpu_field_and_no_gpu_row() {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let snapshot = service::snapshot::Snapshot {
+            cpu_percent: 12.0,
+            memory_used: 1 << 30,
+            memory_total: 4 << 30,
+            ..Default::default()
+        };
+        let linux = Capabilities::NONE.with(Capability::SystemSample, Support::Available);
+        let status = status_value(&snapshot, &linux);
+        assert!(status.get("gpu_percent").is_none(), "{status}");
+        assert_eq!(status["cpu_percent"], 12.0);
+        assert_eq!(status["memory_percent"], 25.0);
+        let text = status["text"].as_str().unwrap();
+        assert!(!text.contains("GPU") && text.starts_with("CPU"), "{text}");
+        let full = status_value(&snapshot, &Capabilities::ALL);
+        assert_eq!(
+            full["gpu_percent"],
+            Value::Null,
+            "no reading yet, but the GPU is there"
+        );
+        assert!(full["text"].as_str().unwrap().starts_with("GPU"));
     }
 
     #[test]

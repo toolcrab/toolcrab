@@ -45,6 +45,7 @@ impl FeatureUi for MediaUi {
             rank: 90,
             default: false,
             actions: &["media.play_pause", "media.next", "media.previous"],
+            needs: None,
         }]
     }
 
@@ -91,6 +92,7 @@ impl FeatureUi for MediaUi {
             title_key: toolcrab_ui::key!("widgets.title.media"),
             rank: 40,
             home_default: false,
+            needs: None,
         }]
     }
 
@@ -192,6 +194,7 @@ mod tests {
                 rank: 90,
                 default: false,
                 actions: &["media.play_pause", "media.next", "media.previous"],
+                needs: None,
             }]
         );
         assert_eq!(
@@ -202,6 +205,7 @@ mod tests {
                 title_key: "widgets.title.media",
                 rank: 40,
                 home_default: false,
+                needs: None,
             }]
         );
         assert!(ui.section().is_none());

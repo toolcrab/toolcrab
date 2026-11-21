@@ -120,6 +120,7 @@ impl FeatureUi for MonitorFeatureUi {
                 rank: 60,
                 default: false,
                 actions: &["monitor.status"],
+                needs: Some(toolcrab_platform::Capability::GpuSample),
             },
             QuickSpec {
                 id: MEMORY_QUICK_ID,
@@ -127,6 +128,7 @@ impl FeatureUi for MonitorFeatureUi {
                 rank: 70,
                 default: false,
                 actions: &["monitor.status"],
+                needs: None,
             },
         ]
     }
@@ -161,6 +163,7 @@ impl FeatureUi for MonitorFeatureUi {
                 title_key: key!("widgets.title.cpu"),
                 rank: 10,
                 home_default: true,
+                needs: None,
             },
             WidgetSpec {
                 name: "gpu",
@@ -168,6 +171,7 @@ impl FeatureUi for MonitorFeatureUi {
                 title_key: key!("widgets.title.gpu"),
                 rank: 20,
                 home_default: true,
+                needs: Some(toolcrab_platform::Capability::GpuSample),
             },
             WidgetSpec {
                 name: "memory",
@@ -175,6 +179,7 @@ impl FeatureUi for MonitorFeatureUi {
                 title_key: key!("widgets.title.memory"),
                 rank: 30,
                 home_default: true,
+                needs: None,
             },
         ]
     }
@@ -245,6 +250,12 @@ mod tests {
         let quick: Vec<_> = ui.quick_items().iter().map(|q| (q.id, q.rank)).collect();
         assert_eq!(quick, [("monitor.gpu", 60), ("monitor.memory", 70)]);
         assert!(ui.quick_items().iter().all(|q| !q.default));
+        let gpu = Some(toolcrab_platform::Capability::GpuSample);
+        let needs: Vec<_> = ui.quick_items().iter().map(|q| q.needs).collect();
+        assert_eq!(needs, [gpu, None], "only the GPU needs the GPU load");
+        let needs: Vec<_> = ui.widgets().iter().map(|w| w.needs).collect();
+        assert_eq!(needs, [None, gpu, None]);
+        assert_eq!(CardId::Gpu.needs(), gpu, "as the GPU card");
         let widgets: Vec<_> = ui.widgets().iter().map(|w| (w.name, w.rank)).collect();
         assert_eq!(widgets, [("cpu", 10), ("gpu", 20), ("memory", 30)]);
         assert!(ui.widgets().iter().all(|w| w.home_default));

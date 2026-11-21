@@ -151,6 +151,7 @@ impl FeatureUi for TimerFeatureUi {
                 "timer.cancel",
                 "timer.dismiss",
             ],
+            needs: None,
         }]
     }
 
@@ -203,6 +204,7 @@ impl FeatureUi for TimerFeatureUi {
             title_key: key!("widgets.title.timer"),
             rank: 50,
             home_default: false,
+            needs: None,
         }]
     }
 

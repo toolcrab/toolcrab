@@ -66,15 +66,17 @@ fn fill(percent: f64) -> f32 {
     (clamp_percent(percent) / 100.0) as f32
 }
 
-/// GPU, CPU, memory and (when there is swap) swap, in English.
-pub fn rows(snapshot: &Snapshot) -> Vec<Row> {
-    let mut rows = vec![
-        Row {
-            label: "GPU",
-            value: snapshot.gpu_percent.map_or("—".into(), percent_text),
-            fill: snapshot.gpu_percent.map(fill),
-            tone: Tone::Normal,
-        },
+/// GPU (when `gpu`: the session has GPU load), CPU, memory and (when there is swap) swap, in
+/// English.
+pub fn rows(snapshot: &Snapshot, gpu: bool) -> Vec<Row> {
+    let gpu_row = Row {
+        label: "GPU",
+        value: snapshot.gpu_percent.map_or("—".into(), percent_text),
+        fill: snapshot.gpu_percent.map(fill),
+        tone: Tone::Normal,
+    };
+    let mut rows: Vec<Row> = gpu.then_some(gpu_row).into_iter().collect();
+    rows.extend([
         Row {
             label: "CPU",
             value: percent_text(snapshot.cpu_percent),
@@ -91,7 +93,7 @@ pub fn rows(snapshot: &Snapshot) -> Vec<Row> {
             fill: Some(fill(snapshot.memory_percent())),
             tone: Tone::of(snapshot.pressure),
         },
-    ];
+    ]);
     if snapshot.swap_total > 0 {
         rows.push(Row {
             label: "Swap",
@@ -318,17 +320,20 @@ pub fn section_height(rows: &[LayoutRow], height_of: impl Fn(CardId) -> f32) -> 
     rows_height + (rows.len() - 1) as f32 * CARD_GAP
 }
 
-/// The status as a small text table, for the CLI.
-pub fn table(snapshot: &Snapshot) -> String {
-    let mut lines: Vec<String> = rows(snapshot)
-        .into_iter()
-        .map(|row| format!("{:<7} {}", row.label, row.value))
-        .collect();
-    lines[2].push_str(match snapshot.pressure {
+/// The status as a small text table, for the CLI (the GPU row when `gpu`, as `rows`).
+pub fn table(snapshot: &Snapshot, gpu: bool) -> String {
+    let pressure = match snapshot.pressure {
         Pressure::Normal => "",
         Pressure::Warning => "  (memory pressure: warning)",
         Pressure::Critical => "  (memory pressure: critical)",
-    });
+    };
+    let mut lines: Vec<String> = rows(snapshot, gpu)
+        .into_iter()
+        .map(|row| {
+            let note = if row.label == "Memory" { pressure } else { "" };
+            format!("{:<7} {}{note}", row.label, row.value)
+        })
+        .collect();
     for line in model_lines(snapshot, true) {
         let size = line
             .size
@@ -366,7 +371,7 @@ mod tests {
     #[test]
     fn rows_hide_swap_at_zero_and_show_it_otherwise() {
         let labels = |snapshot: &Snapshot| {
-            rows(snapshot)
+            rows(snapshot, true)
                 .iter()
                 .map(|row| row.label)
                 .collect::<Vec<_>>()
@@ -378,12 +383,50 @@ mod tests {
             ..snapshot()
         };
         assert_eq!(labels(&swapping), ["GPU", "CPU", "Memory", "Swap"]);
-        assert_eq!(rows(&swapping)[3].fill, Some(0.5));
+        assert_eq!(rows(&swapping, true)[3].fill, Some(0.5));
+    }
+
+    #[test]
+    fn a_session_without_gpu_load_has_no_gpu_row_and_keeps_the_rest() {
+        let labels = |snapshot: &Snapshot| {
+            rows(snapshot, false)
+                .iter()
+                .map(|row| row.label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(&snapshot()),
+            ["CPU", "Memory"],
+            "even with a reading"
+        );
+        let swapping = Snapshot {
+            swap_used: GIB,
+            swap_total: 2 * GIB,
+            gpu_percent: None,
+            ..snapshot()
+        };
+        assert_eq!(labels(&swapping), ["CPU", "Memory", "Swap"]);
+        let text = table(
+            &Snapshot {
+                pressure: Pressure::Critical,
+                ..swapping
+            },
+            false,
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "CPU     12%");
+        assert!(
+            lines[1].ends_with("(memory pressure: critical)"),
+            "{}",
+            lines[1]
+        );
+        assert!(lines[2].starts_with("Swap"), "{}", lines[2]);
+        assert!(!text.contains("GPU"));
     }
 
     #[test]
     fn row_values_bars_and_the_pressure_colour() {
-        let rows = rows(&snapshot());
+        let rows = rows(&snapshot(), true);
         assert_eq!(rows[0].value, "38%", "rounded");
         assert_eq!(rows[0].fill, Some(0.375));
         assert_eq!(rows[1].value, "12%");
@@ -394,7 +437,7 @@ mod tests {
             pressure: Pressure::Critical,
             ..snapshot()
         };
-        let rows = super::rows(&no_gpu);
+        let rows = super::rows(&no_gpu, true);
         assert_eq!((rows[0].value.as_str(), rows[0].fill), ("—", None));
         assert_eq!(rows[2].tone, Tone::Danger);
         assert_eq!(Tone::of(Pressure::Warning), Tone::Warning);
@@ -549,7 +592,7 @@ mod tests {
             "100%",
             "clamped like the CLI row"
         );
-        assert_eq!(rows(&over)[1].value, "100%");
+        assert_eq!(rows(&over, true)[1].value, "100%");
         assert_eq!(memory.value_tone, Tone::Danger);
     }
 
@@ -599,10 +642,13 @@ mod tests {
 
     #[test]
     fn the_table_lists_rows_pressure_and_models() {
-        let text = table(&Snapshot {
-            pressure: Pressure::Warning,
-            ..snapshot()
-        });
+        let text = table(
+            &Snapshot {
+                pressure: Pressure::Warning,
+                ..snapshot()
+            },
+            true,
+        );
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "GPU     38%");
         assert!(

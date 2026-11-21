@@ -44,6 +44,8 @@ pub struct QuickSpec {
     pub default: bool,
     /// The commands that do what the item does, so an agent can too.
     pub actions: &'static [&'static str],
+    /// A capability it needs besides its feature's (`None`: only that one).
+    pub needs: Option<toolcrab_platform::Capability>,
 }
 
 /// A quick item that shows by itself now, unless the island's widget panel shows `widget`.
@@ -66,6 +68,8 @@ pub struct WidgetSpec {
     pub rank: u32,
     /// On Home when `[window] home_widgets` is absent.
     pub home_default: bool,
+    /// A capability it needs besides its feature's (`None`: only that one).
+    pub needs: Option<toolcrab_platform::Capability>,
 }
 
 /// Redraws or rebuilds what depends on a feature's state.

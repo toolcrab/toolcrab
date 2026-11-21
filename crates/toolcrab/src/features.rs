@@ -82,6 +82,21 @@ pub fn needs(id: &str) -> Option<Capability> {
     })
 }
 
+/// The capability quick item or widget `id` needs besides its feature's (`QuickSpec::needs`,
+/// `WidgetSpec::needs`); `None` for any other id.
+pub fn item_needs(id: &str) -> Option<Capability> {
+    let uis = uis();
+    let quick = uis.quick_items().into_iter().find(|item| item.id == id);
+    match quick {
+        Some(item) => item.needs,
+        None => uis
+            .widgets()
+            .into_iter()
+            .find(|(widget, _)| widget.name == id)
+            .and_then(|(widget, _)| widget.needs),
+    }
+}
+
 /// The features' UI declarations, for what is decided without a running app (the settings
 /// registry, the command specs, tests). The running app uses its `UiRegistry` global.
 pub fn uis() -> UiRegistry {

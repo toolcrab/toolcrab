@@ -16,11 +16,14 @@ use super::known_words;
 use crate::quick::Place;
 use crate::settings;
 
-/// The capability the feature that owns quick item `id` needs.
+/// The capability quick item `id` needs: its own (which `requires` its feature's), else its
+/// feature's.
 fn quick_needs(id: &str) -> Option<Capability> {
-    crate::features::uis()
-        .owner_of_quick(id)
-        .and_then(|ui| crate::features::needs(ui.id()))
+    crate::features::item_needs(id).or_else(|| {
+        crate::features::uis()
+            .owner_of_quick(id)
+            .and_then(|ui| crate::features::needs(ui.id()))
+    })
 }
 
 /// The checkboxes of the quick items for the strip at `place`, each shown where its feature

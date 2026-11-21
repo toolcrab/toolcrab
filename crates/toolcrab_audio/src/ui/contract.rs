@@ -196,6 +196,7 @@ impl FeatureUi for AudioFeatureUi {
                 rank: 10,
                 default: true,
                 actions: &["audio.mute_all", "audio.status"],
+                needs: None,
             },
             QuickSpec {
                 id: MIC_MUTE_ID,
@@ -203,6 +204,7 @@ impl FeatureUi for AudioFeatureUi {
                 rank: 20,
                 default: true,
                 actions: &["audio.mic_mute", "audio.status"],
+                needs: None,
             },
             QuickSpec {
                 id: OUTPUT_ID,
@@ -210,6 +212,7 @@ impl FeatureUi for AudioFeatureUi {
                 rank: 100,
                 default: false,
                 actions: &["audio.outputs", "audio.set_output"],
+                needs: None,
             },
         ]
     }
@@ -231,6 +234,7 @@ impl FeatureUi for AudioFeatureUi {
             title_key: key!("widgets.title.output"),
             rank: 60,
             home_default: false,
+            needs: None,
         }]
     }
 

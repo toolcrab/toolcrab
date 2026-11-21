@@ -143,6 +143,11 @@ mod tests {
             0.0,
             "counters went back"
         );
+        assert_eq!(
+            cpu_percent(at(0, 100), at(150, 200)),
+            100.0,
+            "more busy than total time (Linux iowait can go back) is clamped"
+        );
     }
 
     #[test]

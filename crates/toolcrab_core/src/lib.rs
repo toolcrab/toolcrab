@@ -483,7 +483,15 @@ mod tests {
     fn a_feature_whose_capability_is_absent_never_starts_nor_is_reported_running() {
         use toolcrab_platform::{Capabilities, Support};
         for absent in Capability::ALL {
-            let session = Rc::new(Cell::new(Capabilities::ALL.with(absent, Support::Absent)));
+            let without = Capabilities::ALL.with(absent, Support::Absent);
+            let session = Rc::new(Cell::new(without));
+            // What requires the absent one is not offered either.
+            let lacks = |id: &str| {
+                Capability::ALL
+                    .into_iter()
+                    .find(|capability| capability.name() == id)
+                    .is_some_and(|capability| !without.offers(Some(capability)))
+            };
             let log = Log::default();
             let mut registry = Registry::default();
             registry.register(Box::new(Gated {
@@ -503,7 +511,7 @@ mod tests {
             let check = |registry: &Registry| {
                 assert!(!registry.is_running(absent.name()), "{absent:?}");
                 for info in registry.features() {
-                    let lacking = info.id == absent.name();
+                    let lacking = lacks(info.id);
                     assert_eq!(info.running, !lacking, "{} without {absent:?}", info.id);
                     assert_eq!(info.available, !lacking, "{} without {absent:?}", info.id);
                 }
@@ -512,9 +520,10 @@ mod tests {
             check(&registry);
             let started = format!("{}:start", absent.name());
             assert!(!log.borrow().contains(&started), "{absent:?}");
+            let lacking = Capability::ALL.iter().filter(|c| lacks(c.name())).count();
             assert_eq!(
                 log.borrow().len(),
-                Capability::ALL.len(),
+                Capability::ALL.len() + 1 - lacking,
                 "the others start"
             );
             session.set(Capabilities::ALL);
@@ -527,7 +536,11 @@ mod tests {
             registry.sync(&|_| true);
             check(&registry);
             let stopped = format!("{}:stop", absent.name());
-            assert_eq!(log.borrow().last(), Some(&stopped), "taken away: it stops");
+            let log = log.borrow();
+            assert!(
+                log[log.len() - lacking..].contains(&stopped),
+                "taken away: it stops"
+            );
         }
     }
 

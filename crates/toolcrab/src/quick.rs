@@ -72,19 +72,27 @@ pub fn setting(place: Place) -> SettingSpec {
 /// The ids whose feature runs now, in rank order.
 fn available(cx: &App) -> Vec<&'static str> {
     let features = &cx.global::<Features>().0;
-    available_in(cx.global::<UiRegistry>(), |id| features.is_running(id))
+    available_in(
+        cx.global::<UiRegistry>(),
+        |id| features.is_running(id),
+        &toolcrab_platform::capabilities(),
+    )
 }
 
-/// The quick items of `uis` whose feature `is_running`.
+/// The quick items of `uis` whose feature `is_running` and whose own need `capabilities`
+/// offers.
 pub(crate) fn available_in(
     uis: &UiRegistry,
     is_running: impl Fn(&str) -> bool,
+    capabilities: &toolcrab_platform::Capabilities,
 ) -> Vec<&'static str> {
     uis.quick_items()
         .into_iter()
         .filter(|item| {
-            uis.owner_of_quick(item.id)
-                .is_some_and(|ui| is_running(ui.id()))
+            capabilities.offers(item.needs)
+                && uis
+                    .owner_of_quick(item.id)
+                    .is_some_and(|ui| is_running(ui.id()))
         })
         .map(|item| item.id)
         .collect()

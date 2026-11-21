@@ -555,8 +555,11 @@ fn word_lacks(
     word: &str,
     capabilities: &toolcrab_platform::Capabilities,
 ) -> Option<Capability> {
-    crate::features::needs(word_feature(name, word)?)
-        .filter(|capability| !capabilities.offers(Some(*capability)))
+    let feature = crate::features::needs(word_feature(name, word)?);
+    [feature, crate::features::item_needs(word)]
+        .into_iter()
+        .flatten()
+        .find(|capability| !capabilities.offers(Some(*capability)))
 }
 
 /// `list` without the words of list setting `name` this system lacks.
@@ -2152,6 +2155,35 @@ pub(crate) mod tests {
             } => members.clone(),
             _ => Vec::new(),
         }
+    }
+
+    #[test]
+    fn samples_without_gpu_load_drop_only_the_gpu_words() {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let specs = registry();
+        let linux = Capabilities::ALL.with(Capability::GpuSample, Support::Absent);
+        let words = |name: &str| members(&narrowed(setting::find(&specs, name).unwrap(), &linux));
+        for name in ["window.home_widgets", "island.widgets"] {
+            let offered = words(name);
+            assert!(
+                offered.contains(&"cpu") && offered.contains(&"memory"),
+                "{name}"
+            );
+            assert!(!offered.contains(&"gpu"), "{name}");
+            assert_eq!(word_lacks(name, "gpu", &linux), Some(Capability::GpuSample));
+            assert_eq!(word_lacks(name, "cpu", &linux), None);
+        }
+        for name in ["popover.quick", "island.quick"] {
+            let offered = words(name);
+            assert!(offered.contains(&"monitor.memory"), "{name}");
+            assert!(!offered.contains(&"monitor.gpu"), "{name}");
+        }
+        let no_samples = Capabilities::ALL.with(Capability::SystemSample, Support::Absent);
+        assert_eq!(
+            word_lacks("window.home_widgets", "gpu", &no_samples),
+            Some(Capability::SystemSample),
+            "the feature's need is named first"
+        );
     }
 
     #[test]

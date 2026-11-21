@@ -862,23 +862,28 @@ pub enum MemoryPressure {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SystemSample {
     pub cpu: CpuTicks,
-    /// Bytes, as Activity Monitor's "Memory Used" (app + wired + compressed).
+    /// Bytes in use: on macOS Activity Monitor's "Memory Used" (app + wired + compressed), on
+    /// Linux `MemTotal` − `MemAvailable`.
     pub memory_used: u64,
     pub memory_total: u64,
     /// The OS's memory pressure, when it reports one.
     pub memory_pressure: Option<MemoryPressure>,
     /// Swap bytes (used, total).
     pub swap: Option<(u64, u64)>,
-    /// The GPU's utilisation in percent, when the GPU reports it.
+    /// The GPU's utilisation in percent, when the GPU reports it; always `None` where the
+    /// `gpu_sample` capability is absent.
     pub gpu_percent: Option<f64>,
 }
 
-/// Reads CPU, memory, swap and GPU load. Needs no permission; takes well under a millisecond.
+/// Reads CPU, memory, swap and (where offered) GPU load. Needs no permission; takes well under a millisecond.
 pub fn system_sample() -> Result<SystemSample> {
     #[cfg(target_os = "macos")]
     return macos::system_sample();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::monitor::system_sample();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Err(Unsupported("the system monitor").into())
 }
 

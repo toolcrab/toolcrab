@@ -3,6 +3,7 @@
 //! selection rules are plain Rust, so they build and are tested on every OS. The tray is a
 //! StatusNotifierItem; X11 gives the displays, the popover's panel window, the clipboard, the
 //! focused window and the keyboard layout; the portal gives the hotkeys and the paste keys;
+//! procfs gives the machine load;
 //! `xdg-open` and the file manager open and show files; file previews come from the shared
 //! thumbnail cache; the Wayland module is a placeholder.
 
@@ -12,6 +13,7 @@ use session::Protocol;
 #[cfg(target_os = "linux")]
 mod clipboard;
 pub mod files;
+pub mod monitor;
 pub mod os_release;
 #[cfg(target_os = "linux")]
 pub(crate) mod paste;

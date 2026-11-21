@@ -35,8 +35,8 @@ fn shown(settings: &Settings, capabilities: &Capabilities, automatic: bool) -> S
     let uis = crate::features::uis();
     let tabs = crate::popover::running_sections_in(settings, running);
     let tools = crate::main_window::tool_ids(&tabs);
-    let quick_available = crate::quick::available_in(&uis, running);
-    let widgets_available = widgets::available_in(running);
+    let quick_available = crate::quick::available_in(&uis, running, capabilities);
+    let widgets_available = widgets::available_in(running, capabilities);
     let panel = |place: widgets::Place| -> Vec<Widget> {
         widgets::shown_in(place, settings, &widgets_available)
             .into_iter()
@@ -164,7 +164,8 @@ fn no_surface_shows_an_item_of_an_absent_feature() {
                     }
                     let feature = owner(id).unwrap_or_else(|| panic!("`{id}` has no feature"));
                     assert!(
-                        capabilities.offers(crate::features::needs(feature)),
+                        capabilities.offers(crate::features::needs(feature))
+                            && capabilities.offers(crate::features::item_needs(id)),
                         "`{id}` of `{feature}` shows without its capability"
                     );
                     checked += 1;
@@ -196,8 +197,10 @@ fn an_absent_capability_hides_only_its_features_items() {
                 .copied()
                 .filter(|id| {
                     *id == crate::home::ID
-                        || owner(id)
-                            .is_none_or(|feature| without.offers(crate::features::needs(feature)))
+                        || (without.offers(crate::features::item_needs(id))
+                            && owner(id).is_none_or(|feature| {
+                                without.offers(crate::features::needs(feature))
+                            }))
                 })
                 .collect();
             assert_eq!(part, expected, "without {capability:?}");
@@ -265,4 +268,51 @@ fn an_island_without_audio_still_shows_a_section_by_default() {
         shown(&empty, &no_audio, false).island_sections.is_empty(),
         "an explicit empty list stays empty"
     );
+}
+
+#[test]
+fn an_item_of_its_own_need_requires_its_features_need() {
+    let uis = crate::features::uis();
+    let mut own = 0;
+    let items = uis
+        .quick_items()
+        .into_iter()
+        .map(|item| (item.id, uis.owner_of_quick(item.id).unwrap().id()))
+        .chain(
+            Widget::all()
+                .into_iter()
+                .map(|widget| (widget.name(), widget.feature())),
+        );
+    for (id, feature) in items {
+        if let Some(needs) = crate::features::item_needs(id) {
+            assert_eq!(needs.requires(), crate::features::needs(feature), "{id}");
+            own += 1;
+        }
+    }
+    assert_eq!(own, 2, "the GPU quick item and widget");
+}
+
+#[test]
+fn samples_without_gpu_load_show_the_monitor_with_cpu_and_memory_and_no_gpu_item() {
+    let linux = Capabilities::ALL.with(Capability::GpuSample, Support::Absent);
+    let defaults = shown(&Settings::default(), &linux, false);
+    assert!(defaults.tabs.contains(&toolcrab_monitor::ID));
+    assert!(defaults.tools.contains(&toolcrab_monitor::ID));
+    assert_eq!(defaults.home_widgets, ["cpu", "memory"]);
+    let stored = shown(&everything_stored(), &linux, true);
+    assert!(stored.island_sections.contains(&toolcrab_monitor::ID));
+    for quick in [&stored.popover_quick, &stored.island_quick] {
+        assert!(quick.contains(&"monitor.memory"), "{quick:?}");
+        assert!(!quick.contains(&"monitor.gpu"), "{quick:?}");
+    }
+    for widgets in [&stored.island_widgets, &stored.home_widgets] {
+        assert!(
+            widgets.contains(&"cpu") && widgets.contains(&"memory"),
+            "{widgets:?}"
+        );
+        assert!(!widgets.contains(&"gpu"), "{widgets:?}");
+    }
+    let full = shown(&everything_stored(), &Capabilities::ALL, true);
+    assert!(full.popover_quick.contains(&"monitor.gpu"));
+    assert!(full.home_widgets.contains(&"gpu"));
 }

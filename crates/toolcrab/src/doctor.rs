@@ -305,6 +305,7 @@ Capabilities:
   color_pick        available
   keep_awake        available
   system_sample     available
+  gpu_sample        available
   processes         available
   overlay_windows   available
   global_pointer    available
@@ -348,6 +349,7 @@ Directories:
                     "color_pick": "available",
                     "keep_awake": "available",
                     "system_sample": "available",
+                    "gpu_sample": "available",
                     "processes": "available",
                     "overlay_windows": "available",
                     "global_pointer": "available",

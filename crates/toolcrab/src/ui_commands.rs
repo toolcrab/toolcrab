@@ -570,12 +570,8 @@ fn widget_command(command: &Command, caller: Caller, cx: &mut App) -> Result<Val
 /// count the others.
 fn offered_widgets(list: Vec<Widget>, capabilities: &Capabilities) -> Vec<Widget> {
     list.into_iter()
-        .filter(|widget| widget_offered(*widget, capabilities))
+        .filter(|widget| widget.offered_on(capabilities))
         .collect()
-}
-
-fn widget_offered(widget: Widget, capabilities: &Capabilities) -> bool {
-    capabilities.offers(crate::features::needs(widget.feature()))
 }
 
 /// `widgets::edited` of the offered widgets of the stored `list` and `wide`, with the widgets
@@ -595,7 +591,7 @@ pub(crate) fn edited_keeping(
         available,
         edit,
     )?;
-    let hidden = |widget: &Widget| !widget_offered(*widget, capabilities);
+    let hidden = |widget: &Widget| !widget.offered_on(capabilities);
     Ok((
         merge_shown(list, &new_list, hidden),
         merge_shown(wide, &new_wide, hidden),
