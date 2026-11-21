@@ -596,34 +596,52 @@ impl HomebrewSection {
             Some(desc) => format!("{}\n{desc}", package.full_name),
             None => package.full_name.clone(),
         };
-        h_flex()
+        let name = div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(tokens::TEXT_BODY))
+            .child(package.name.clone());
+        let version = div()
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(tokens::TEXT_SMALL))
+            .text_color(theme.muted_foreground)
+            .child(version_text(package));
+        let row = h_flex()
             .id(SharedString::from(format!("homebrew-row-{key}")))
-            .h(px(ROW_HEIGHT))
+            .h(px(if self.wide {
+                ROW_HEIGHT
+            } else {
+                NARROW_ROW_HEIGHT
+            }))
             .flex_none()
             .px_2()
             .gap(px(tokens::GAP))
             .items_center()
             .rounded(px(tokens::RADIUS_CONTROL))
-            .hover(|this| this.bg(theme.secondary))
-            .child(
-                div()
+            .hover(|this| this.bg(theme.secondary));
+        let row = if self.wide {
+            row.child(name.flex_1())
+                .children(dependency)
+                .child(kind)
+                .child(version.flex_none())
+        } else {
+            // A long "old → new" version gets its own line so the name and the action keep room.
+            row.child(
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(tokens::TEXT_BODY))
-                    .child(package.name.clone()),
+                    .child(
+                        h_flex()
+                            .gap(px(tokens::GAP))
+                            .items_center()
+                            .child(name)
+                            .child(kind.flex_none())
+                            .children(dependency.map(|tag| tag.flex_none())),
+                    )
+                    .child(version.truncate()),
             )
-            .children(dependency)
-            .child(kind)
-            .child(
-                div()
-                    .flex_none()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(tokens::TEXT_SMALL))
-                    .text_color(theme.muted_foreground)
-                    .child(version_text(package)),
-            )
-            .child(action)
+        };
+        row.child(action)
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(tooltip.clone())).build(window, cx)
             })

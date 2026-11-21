@@ -52,6 +52,8 @@ pub const UP_TO_DATE: &str = "Everything is up to date.";
 pub const BREW_URL: &str = "https://brew.sh";
 
 pub const ROW_HEIGHT: f32 = 30.0;
+/// The narrow row: the name and tags on one line, the version under them.
+pub const NARROW_ROW_HEIGHT: f32 = 40.0;
 pub const HEADER_HEIGHT: f32 = 24.0;
 /// The compact status card in the popover and the island.
 pub const CARD_HEIGHT: f32 = 30.0;
@@ -242,9 +244,11 @@ pub fn dropped_text(dropped: usize) -> String {
 /// The narrow section's height: the header, the status card when there is one, then
 /// `rows` rows (at least one, at most `VISIBLE_ROWS`; more scroll).
 pub fn section_height(rows: usize, card: bool) -> f32 {
-    let gap = toolcrab_ui::tokens::GAP;
+    use toolcrab_ui::tokens;
+    let gap = tokens::GAP;
     let card = if card { CARD_HEIGHT + gap } else { 0.0 };
-    HEADER_HEIGHT + gap + card + rows.clamp(1, VISIBLE_ROWS) as f32 * ROW_HEIGHT
+    let rows = rows.clamp(1, VISIBLE_ROWS) as f32;
+    HEADER_HEIGHT + gap + card + rows * NARROW_ROW_HEIGHT + (rows - 1.0) * tokens::ROW_GAP
 }
 
 #[cfg(test)]
@@ -667,7 +671,14 @@ mod tests {
     #[test]
     fn the_narrow_height_counts_one_to_six_rows_and_the_card() {
         assert_eq!(section_height(0, false), section_height(1, false));
-        assert!(section_height(2, false) > section_height(1, false));
+        assert_eq!(
+            section_height(2, false) - section_height(1, false),
+            NARROW_ROW_HEIGHT + toolcrab_ui::tokens::ROW_GAP
+        );
+        assert_eq!(
+            section_height(1, false),
+            HEADER_HEIGHT + toolcrab_ui::tokens::GAP + NARROW_ROW_HEIGHT
+        );
         assert_eq!(
             section_height(VISIBLE_ROWS, false),
             section_height(VISIBLE_ROWS + 30, false)
