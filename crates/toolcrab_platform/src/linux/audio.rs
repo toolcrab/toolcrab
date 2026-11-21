@@ -1,14 +1,18 @@
 //! Audio over the PulseAudio protocol (real PulseAudio or pipewire-pulse) through the `pactl`
 //! command: devices, mutes, balance, the default output and the playing processes. Everything
 //! but starting `pactl` (`system`) is plain Rust, so it is tested on every OS with a fake.
-//! Volume taps and meters are not built yet: they fail, and the capability stays absent.
+//! Volume taps and level meters (`tap`) change and record the apps' streams; what they
+//! changed is given back when they end (`restore`).
 
 pub mod balance;
+pub mod meter;
 pub mod pactl;
+pub mod restore;
 pub mod snapshot;
 pub mod source;
 #[cfg(target_os = "linux")]
 pub(crate) mod system;
+pub mod tap;
 
 use crate::Support;
 

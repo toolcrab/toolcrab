@@ -9,7 +9,9 @@
 //! thumbnail cache; processes come from procfs (its reader is plain Rust too); apps come from
 //! the desktop entries and their icons from the icon theme; the Wayland module is a placeholder.
 //! The portal's Settings give reduce motion; the password database the user's names; sysfs and
-//! procfs the machine facts; programs on `PATH` the terminal and the system sounds.
+//! procfs the machine facts; programs on `PATH` the terminal and the system sounds. Audio
+//! (devices, mutes, balance, per-app volume and level meters) goes over the PulseAudio
+//! protocol through `pactl` and `parec`; their parsers and the tap logic are plain Rust.
 
 use crate::PanelWindow;
 use session::Protocol;

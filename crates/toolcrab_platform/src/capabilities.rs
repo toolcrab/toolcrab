@@ -175,6 +175,7 @@ fn probe() -> Capabilities {
             gpu_sample: crate::linux::gpu::support(),
             processes: crate::linux::processes::support(),
             terminal: crate::linux::programs::terminal_support(),
+            per_app_volume: crate::linux::audio::system::support(),
             ..Capabilities::NONE
         }
     };
@@ -475,12 +476,13 @@ mod tests {
             // The tray, the hotkeys, pasting, the media keys, keep awake and the colour picker
             // depend on the session bus, the clipboard and the overlay windows on an X server,
             // the samples and the processes on procfs, the GPU load on sysfs or `nvidia-smi`,
-            // the terminal on `PATH`.
+            // the terminal on `PATH`, the audio on `pactl` and its server.
             let rest = Capabilities {
                 terminal: Support::Absent,
                 system_sample: Support::Absent,
                 gpu_sample: Support::Absent,
                 processes: Support::Absent,
+                per_app_volume: Support::Absent,
                 tray: Support::Absent,
                 global_hotkeys: Support::Absent,
                 synthetic_paste: Support::Absent,

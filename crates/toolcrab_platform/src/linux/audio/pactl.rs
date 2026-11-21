@@ -31,6 +31,8 @@ pub struct Port {
 /// A sink (an output device).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Sink {
+    /// The server's index of the sink (it names the sink of a stream).
+    pub index: Option<u32>,
     pub name: String,
     pub description: Option<String>,
     pub mute: Option<bool>,
@@ -54,8 +56,27 @@ pub struct Source {
 /// A sink input (one playback stream of an app).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Stream {
+    /// The server's index of the stream; streams without one cannot be changed.
+    pub index: Option<u32>,
+    /// The index of the sink it plays on.
+    pub sink: Option<u32>,
     pub corked: bool,
+    /// As [`Sink::channels`].
+    pub channels: Vec<Channel>,
+    pub ordered: bool,
     pub properties: HashMap<String, String>,
+}
+
+impl Stream {
+    /// The process that plays it: `application.process.id`, a positive number.
+    pub fn pid(&self) -> Option<u32> {
+        self.properties
+            .get("application.process.id")?
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|pid| *pid > 0)
+    }
 }
 
 /// The default devices from `info`.
@@ -63,6 +84,20 @@ pub struct Stream {
 pub struct ServerInfo {
     pub default_sink: Option<String>,
     pub default_source: Option<String>,
+    /// The server's random cookie, new at every server start.
+    pub cookie: Option<String>,
+    pub server_name: Option<String>,
+}
+
+impl ServerInfo {
+    /// What tells this server run from the next one; `None` without a cookie.
+    pub fn identity(&self) -> Option<String> {
+        let cookie = self.cookie.as_deref()?;
+        Some(format!(
+            "{}|{cookie}",
+            self.server_name.as_deref().unwrap_or("")
+        ))
+    }
 }
 
 fn json(text: &str) -> Result<Value> {
@@ -91,6 +126,14 @@ fn list(text: &str) -> Result<Vec<Map<String, Value>>> {
 fn text(map: &Map<String, Value>, key: &str) -> Option<String> {
     match map.get(key)? {
         Value::String(text) if !text.is_empty() && text != "n/a" => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn index(map: &Map<String, Value>, key: &str) -> Option<u32> {
+    match map.get(key)? {
+        Value::Number(number) => u32::try_from(number.as_u64()?).ok(),
+        Value::String(text) => text.trim().parse().ok(),
         _ => None,
     }
 }
@@ -208,6 +251,7 @@ pub fn parse_sinks(text_in: &str) -> Result<Vec<Sink>> {
         .filter_map(|map| {
             let (channels, ordered) = channels(map);
             Some(Sink {
+                index: index(map, "index"),
                 name: text(map, "name")?,
                 description: text(map, "description"),
                 mute: flag(map, "mute"),
@@ -240,9 +284,16 @@ pub fn parse_sources(text_in: &str) -> Result<Vec<Source>> {
 pub fn parse_streams(text_in: &str) -> Result<Vec<Stream>> {
     Ok(list(text_in)?
         .iter()
-        .map(|map| Stream {
-            corked: flag(map, "corked").unwrap_or(false),
-            properties: properties(map),
+        .map(|map| {
+            let (channels, ordered) = channels(map);
+            Stream {
+                index: index(map, "index"),
+                sink: index(map, "sink"),
+                corked: flag(map, "corked").unwrap_or(false),
+                channels,
+                ordered,
+                properties: properties(map),
+            }
         })
         .collect())
 }
@@ -255,6 +306,8 @@ pub fn parse_info(text_in: &str) -> Result<ServerInfo> {
     Ok(ServerInfo {
         default_sink: text(&map, "default_sink_name"),
         default_source: text(&map, "default_source_name"),
+        cookie: text(&map, "cookie"),
+        server_name: text(&map, "server_name"),
     })
 }
 
@@ -529,6 +582,51 @@ pub(crate) mod tests {
         assert!(!streams[2].corked);
         assert!(streams[2].properties.is_empty());
         assert!(parse_streams("[]").unwrap().is_empty());
+        assert_eq!((streams[0].index, streams[0].sink), (Some(80), Some(53)));
+        assert_eq!((streams[1].index, streams[1].sink), (Some(81), None));
+        assert_eq!(streams[0].pid(), Some(4242));
+        assert_eq!(streams[1].pid(), Some(77));
+        assert_eq!(streams[2].pid(), None);
+    }
+
+    #[test]
+    fn stream_indexes_volumes_and_pids_must_be_plain_numbers() {
+        let streams = parse_streams(
+            r#"[{"index":7,"channel_map":"front-left,front-right",
+                 "volume":{"front-left":{"value":65536},"front-right":{"value":32768}},
+                 "properties":{"application.process.id":"0"}},
+                {"index":-1,"sink":4294967296,"properties":{"application.process.id":"-5"}},
+                {"index":"12; rm","properties":{"application.process.id":"9 9"}},
+                {"index":1.5,"volume":{"mono":{"value":100}}}]"#,
+        )
+        .unwrap();
+        assert_eq!(streams[0].index, Some(7));
+        assert!(streams[0].ordered);
+        let volumes: Vec<u32> = streams[0].channels.iter().map(|c| c.volume).collect();
+        assert_eq!(volumes, [65536, 32768]);
+        assert_eq!(streams[0].pid(), None, "pid 0 is no process");
+        assert_eq!((streams[1].index, streams[1].sink), (None, None));
+        assert_eq!(streams[1].pid(), None);
+        assert_eq!(streams[2].index, None);
+        assert_eq!(streams[2].pid(), None);
+        assert_eq!(streams[3].index, None);
+        assert!(!streams[3].ordered, "no channel map");
+        assert_eq!(streams[3].channels.len(), 1);
+    }
+
+    #[test]
+    fn the_server_identity_needs_its_cookie() {
+        let info = parse_info(r#"{"server_name":"pulseaudio","cookie":"ab:cd"}"#).unwrap();
+        assert_eq!(info.identity().as_deref(), Some("pulseaudio|ab:cd"));
+        let other = parse_info(r#"{"server_name":"pulseaudio","cookie":"ab:ce"}"#).unwrap();
+        assert_ne!(info.identity(), other.identity());
+        let nameless = parse_info(r#"{"cookie":"1:2"}"#).unwrap();
+        assert_eq!(nameless.identity().as_deref(), Some("|1:2"));
+        assert_eq!(
+            parse_info(r#"{"server_name":"x"}"#).unwrap().identity(),
+            None
+        );
+        assert_eq!(parse_info(r#"{"cookie":""}"#).unwrap().identity(), None);
     }
 
     #[test]

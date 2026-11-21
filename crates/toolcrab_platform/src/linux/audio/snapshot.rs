@@ -196,6 +196,7 @@ mod tests {
                 .iter()
                 .map(|(key, value)| ((*key).into(), (*value).into()))
                 .collect::<HashMap<_, _>>(),
+            ..Stream::default()
         }
     }
 
@@ -403,6 +404,7 @@ mod tests {
             info: ServerInfo {
                 default_sink: Some("alsa_output.pci-0000_00_1f.3.analog-stereo".into()),
                 default_source: Some("mic".into()),
+                ..ServerInfo::default()
             },
             sinks: parse_sinks(PIPEWIRE_SINKS).unwrap(),
             sources: vec![Source {
@@ -430,6 +432,7 @@ mod tests {
             info: ServerInfo {
                 default_sink: Some("gone".into()),
                 default_source: Some("speakers.monitor".into()),
+                ..ServerInfo::default()
             },
             sinks: parse_sinks(PIPEWIRE_SINKS).unwrap(),
             sources: vec![Source {

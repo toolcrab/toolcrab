@@ -14,8 +14,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use super::balance;
-use super::pactl::{self, Sink};
+use super::meter::Recording;
+use super::pactl::{self, EventKind, Facility, Sink};
+use super::restore::StateFile;
 use super::snapshot::{self, Lists};
+use super::tap::{self, Hub};
 use crate::audio::{
     AudioProcess, AudioSnapshot, AudioSource, AudioWatch, MAX_MERGE, MERGE_WINDOW, OnAudioUpdate,
     TapError, VolumeTap,
@@ -27,6 +30,10 @@ pub trait Pactl: Send + Sync + 'static {
     fn run(&self, args: &[&str]) -> Result<String>;
     /// Starts `pactl subscribe`.
     fn subscribe(&self) -> Result<Subscription>;
+    /// Starts recording the stream `index` (`parec`, see `meter::parec_args`).
+    fn record(&self, index: u32) -> Result<Recording>;
+    /// Whether streams can be recorded at all (`parec` is there).
+    fn can_record(&self) -> bool;
 }
 
 /// A running `pactl subscribe`.
@@ -69,11 +76,6 @@ pub fn checked_name(name: &str) -> Result<&str> {
     }
     Ok(name)
 }
-
-const UNSUPPORTED_TAP: TapError = TapError::Refused {
-    step: "volume taps are not available here yet",
-    status: 0,
-};
 
 #[derive(Clone)]
 struct Reader {
@@ -125,17 +127,25 @@ impl Reader {
 pub struct PactlAudioSource {
     reader: Reader,
     backoff: Backoff,
+    taps: Arc<Hub>,
 }
 
 impl PactlAudioSource {
-    pub fn new(pactl: Arc<dyn Pactl>, backoff: Backoff) -> Self {
+    /// `state` keeps the streams the taps changed (see `restore`).
+    pub fn new(pactl: Arc<dyn Pactl>, backoff: Backoff, state: Box<dyn StateFile>) -> Self {
         Self {
+            taps: Arc::new(Hub::new(pactl.clone(), state)),
             reader: Reader {
                 pactl,
                 known: Arc::default(),
             },
             backoff,
         }
+    }
+
+    /// The taps' shared state, for giving back what a crashed run changed.
+    pub fn hub(&self) -> Arc<Hub> {
+        self.taps.clone()
     }
 
     /// The mute of the default output device; `None` when there is none or it cannot be read.
@@ -166,15 +176,16 @@ impl AudioSource for PactlAudioSource {
         let (halt, halted) = mpsc::channel();
         let shared = Arc::new(Shared::default());
         let subscriber = {
-            let (pactl, notify, shared, backoff) = (
+            let (pactl, notify, shared, backoff, taps) = (
                 self.reader.pactl.clone(),
                 notify.clone(),
                 shared.clone(),
                 self.backoff,
+                self.taps.clone(),
             );
             thread::Builder::new()
                 .name("toolcrab-audio-events".into())
-                .spawn(move || subscribe_loop(&*pactl, &notify, &shared, &halted, backoff))
+                .spawn(move || subscribe_loop(&*pactl, &notify, &shared, &halted, backoff, &taps))
                 .context("cannot start the audio event thread")?
         };
         let (reader, watched) = (self.reader.clone(), shared.clone());
@@ -195,15 +206,15 @@ impl AudioSource for PactlAudioSource {
 
     fn start_tap(
         &self,
-        _pids: &[crate::Pid],
-        _gain: f32,
-        _output: &str,
+        pids: &[crate::Pid],
+        gain: f32,
+        output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
-        Err(UNSUPPORTED_TAP)
+        tap::start_volume(&self.taps, pids, gain, output)
     }
 
-    fn start_meter(&self, _pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
-        Err(UNSUPPORTED_TAP)
+    fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
+        tap::start_meter(&self.taps, pids)
     }
 
     fn set_default_output(&self, uid: &str) -> Result<()> {
@@ -294,6 +305,7 @@ fn subscribe_loop(
     shared: &Shared,
     halted: &Receiver<()>,
     backoff: Backoff,
+    taps: &Hub,
 ) {
     let mut pause = None;
     loop {
@@ -313,9 +325,13 @@ fn subscribe_loop(
                 return;
             }
             for line in subscription.lines {
-                if pactl::parse_event(&line).is_some_and(pactl::wakes_watch)
-                    && notify.send(()).is_err()
-                {
+                let Some(event) = pactl::parse_event(&line) else {
+                    continue;
+                };
+                if event.facility == Facility::SinkInput && event.kind != EventKind::Change {
+                    taps.wake();
+                }
+                if pactl::wakes_watch(event) && notify.send(()).is_err() {
                     break;
                 }
             }
@@ -361,9 +377,10 @@ mod tests {
     use super::*;
     use crate::Transport;
     use crate::linux::audio::pactl::tests::PIPEWIRE_SINKS;
+    use crate::linux::audio::restore::tests::MemoryFile;
 
     const INFO: &str = r#"{"default_sink_name":"alsa_output.pci-0000_00_1f.3.analog-stereo",
-                           "default_source_name":"mic"}"#;
+                           "default_source_name":"mic","server_name":"pw","cookie":"1:2"}"#;
     const SOURCES: &str = r#"[{"name":"mic","mute":false},
         {"name":"alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
          "monitor_of_sink":"alsa_output.pci-0000_00_1f.3.analog-stereo","mute":false}]"#;
@@ -382,6 +399,10 @@ mod tests {
         /// The line feed of the current subscription.
         lines: Lines,
         stops: Arc<AtomicUsize>,
+        no_parec: AtomicBool,
+        /// The PCM feeds of the running recordings, by stream.
+        feeds: Arc<Mutex<HashMap<u32, Sender<Vec<u8>>>>>,
+        recorded: Mutex<Vec<u32>>,
     }
 
     impl FakePactl {
@@ -437,6 +458,26 @@ mod tests {
             }
         }
 
+        fn record(&self, index: u32) -> Result<Recording> {
+            if self.no_parec.load(Ordering::SeqCst) {
+                bail!("parec is not installed");
+            }
+            lock(&self.recorded).push(index);
+            let (sender, receiver) = mpsc::channel();
+            lock(&self.feeds).insert(index, sender);
+            let feeds = self.feeds.clone();
+            Ok(Recording {
+                pcm: Box::new(Feed(receiver, Vec::new())),
+                stop: Box::new(move || {
+                    lock(&feeds).remove(&index);
+                }),
+            })
+        }
+
+        fn can_record(&self) -> bool {
+            !self.no_parec.load(Ordering::SeqCst)
+        }
+
         fn subscribe(&self) -> Result<Subscription> {
             self.subscribes.fetch_add(1, Ordering::SeqCst);
             if self.subscribe_fails.load(Ordering::SeqCst) {
@@ -455,7 +496,29 @@ mod tests {
         }
     }
 
+    /// PCM bytes handed over chunk by chunk; it ends when its sender goes.
+    struct Feed(Receiver<Vec<u8>>, Vec<u8>);
+
+    impl std::io::Read for Feed {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.1.is_empty() {
+                match self.0.recv() {
+                    Ok(bytes) => self.1 = bytes,
+                    Err(_) => return Ok(0),
+                }
+            }
+            let count = out.len().min(self.1.len());
+            out[..count].copy_from_slice(&self.1[..count]);
+            self.1.drain(..count);
+            Ok(count)
+        }
+    }
+
     fn source(fake: &Arc<FakePactl>) -> PactlAudioSource {
+        source_with(fake, MemoryFile::default())
+    }
+
+    fn source_with(fake: &Arc<FakePactl>, file: MemoryFile) -> PactlAudioSource {
         PactlAudioSource::new(
             fake.clone(),
             Backoff {
@@ -463,6 +526,7 @@ mod tests {
                 max: Duration::from_millis(40),
                 healthy: Duration::from_secs(10),
             },
+            Box::new(file),
         )
     }
 
@@ -626,13 +690,286 @@ mod tests {
         assert!(fake.setters().is_empty());
     }
 
-    #[test]
-    fn taps_and_meters_are_not_available_yet() {
+    const TAP_STREAMS: &str = r#"[
+        {"index":80,"sink":53,"corked":false,"channel_map":"front-left,front-right",
+         "volume":{"front-left":{"value":65536},"front-right":{"value":60000}},
+         "properties":{"application.process.id":"42"}},
+        {"index":81,"sink":53,"corked":true,"channel_map":"mono",
+         "volume":{"mono":{"value":50000}},"properties":{"application.process.id":"42"}},
+        {"index":90,"sink":53,"corked":false,"channel_map":"front-left,front-right",
+         "volume":{"front-left":{"value":65536},"front-right":{"value":65536}},
+         "properties":{"application.process.id":"7"}}]"#;
+
+    /// `TAP_STREAMS` with a third stream of pid 42 and without stream 81.
+    const LATER_STREAMS: &str = r#"[
+        {"index":80,"sink":53,"channel_map":"front-left,front-right",
+         "volume":{"front-left":{"value":52016},"front-right":{"value":52016}},
+         "properties":{"application.process.id":"42"}},
+        {"index":82,"sink":53,"channel_map":"front-left,front-right",
+         "volume":{"front-left":{"value":40000},"front-right":{"value":40000}},
+         "properties":{"application.process.id":"42"}}]"#;
+
+    const SPEAKERS: &str = "alsa_output.pci-0000_00_1f.3.analog-stereo";
+
+    fn tap_fake() -> Arc<FakePactl> {
         let fake = FakePactl::standard();
+        fake.answer("-f json list sink-inputs", TAP_STREAMS);
+        fake
+    }
+
+    fn wait_for_setter(fake: &FakePactl, call: &str) {
+        wait_for(|| fake.setters().iter().any(|setter| setter == call));
+    }
+
+    #[test]
+    fn a_tap_sets_every_stream_of_its_process_and_gives_them_back() {
+        let fake = tap_fake();
         let source = source(&fake);
-        assert!(source.start_tap(&[crate::Pid(1)], 1.0, "x").is_err());
-        assert!(source.start_meter(&[crate::Pid(1)]).is_err());
+        let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
+        assert_eq!(
+            fake.setters(),
+            [
+                "set-sink-input-volume 80 52016 52016",
+                "set-sink-input-volume 81 52016"
+            ],
+            "half the amplitude on both streams of 42, none on 7's"
+        );
+        assert_eq!(*lock(&fake.recorded), [80, 81]);
+        drop(tap);
+        assert_eq!(
+            fake.setters()[2..],
+            [
+                "set-sink-input-volume 80 65536 60000",
+                "set-sink-input-volume 81 50000"
+            ]
+        );
+        assert!(lock(&fake.feeds).is_empty(), "the recordings ended");
+    }
+
+    #[test]
+    fn a_new_gain_or_balance_reaches_the_streams() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
+        let meter = tap.meter();
+        meter.set_gain(2.0);
+        wait_for_setter(&fake, "set-sink-input-volume 80 82570 82570");
+        wait_for_setter(&fake, "set-sink-input-volume 81 82570");
+        meter.set_gain(1.0);
+        meter.set_balance(1.0);
+        wait_for_setter(&fake, "set-sink-input-volume 80 0 65536");
+        wait_for_setter(&fake, "set-sink-input-volume 81 65536");
+        let before = fake.setters().len();
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(
+            fake.setters().len(),
+            before,
+            "nothing changed: nothing sent"
+        );
+    }
+
+    #[test]
+    fn a_new_stream_of_a_tapped_process_gets_the_volume_and_an_ended_one_is_let_go() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let (on_update, _updates) = collect_updates();
+        let _watch = source.watch(on_update).unwrap();
+        wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
+        let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
+        fake.answer("-f json list sink-inputs", LATER_STREAMS);
+        assert!(fake.send_line("Event 'change' on sink-input #82"));
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(fake.setters().len(), 2, "a change is no new stream");
+        assert!(fake.send_line("Event 'new' on sink-input #82"));
+        wait_for_setter(&fake, "set-sink-input-volume 82 52016 52016");
+        wait_for(|| !lock(&fake.feeds).contains_key(&81));
+        drop(tap);
+        assert_eq!(
+            fake.setters()[3..],
+            [
+                "set-sink-input-volume 80 65536 60000",
+                "set-sink-input-volume 82 40000 40000"
+            ],
+            "81 ended before: nothing to give back"
+        );
+    }
+
+    #[test]
+    fn a_stream_that_is_gone_at_the_end_does_not_stop_the_others_from_being_given_back() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
+        fake.fail("set-sink-input-volume 80 65536 60000", "No such entity");
+        drop(tap);
+        assert_eq!(
+            fake.setters().last().unwrap(),
+            "set-sink-input-volume 81 50000"
+        );
+    }
+
+    #[test]
+    fn a_tap_towards_another_device_moves_the_streams_there_and_back() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let changes = |calls: &[String]| -> Vec<String> {
+            calls
+                .iter()
+                .filter(|call| call.starts_with("move-") || call.starts_with("set-"))
+                .cloned()
+                .collect()
+        };
+        let tap = source
+            .start_tap(&[crate::Pid(42)], 1.0, "bluez_output.00_1B_66_AA_BB_CC.1")
+            .unwrap();
+        assert_eq!(
+            changes(&fake.calls()),
+            [
+                "move-sink-input 80 bluez_output.00_1B_66_AA_BB_CC.1",
+                "set-sink-input-volume 80 65536 65536",
+                "move-sink-input 81 bluez_output.00_1B_66_AA_BB_CC.1",
+                "set-sink-input-volume 81 65536",
+            ]
+        );
+        let before = fake.calls().len();
+        drop(tap);
+        assert_eq!(
+            changes(&fake.calls()[before..]),
+            [
+                "move-sink-input 80 alsa_output.pci-0000_00_1f.3.analog-stereo",
+                "set-sink-input-volume 80 65536 60000",
+                "move-sink-input 81 alsa_output.pci-0000_00_1f.3.analog-stereo",
+                "set-sink-input-volume 81 50000",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tap_fails_without_streams_device_or_server_and_changes_nothing() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let error = |result: Result<Box<dyn VolumeTap>, TapError>| result.err().unwrap();
+        assert_eq!(
+            error(source.start_tap(&[crate::Pid(5)], 0.5, SPEAKERS)),
+            TapError::ProcessesGone
+        );
+        assert_eq!(
+            error(source.start_tap(&[], 0.5, SPEAKERS)),
+            TapError::ProcessesGone
+        );
+        for output in ["not-there", "--server=x", ""] {
+            assert_eq!(
+                error(source.start_tap(&[crate::Pid(42)], 0.5, output)),
+                TapError::NoOutputDevice
+            );
+        }
+        fake.fail("-f json list sink-inputs", "Connection refused");
+        assert_eq!(
+            error(source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS)),
+            TapError::ProcessesGone
+        );
+        assert!(fake.setters().is_empty());
+        assert!(lock(&fake.feeds).is_empty());
+    }
+
+    #[test]
+    fn a_tap_without_parec_still_sets_the_volume() {
+        let fake = tap_fake();
+        fake.no_parec.store(true, Ordering::SeqCst);
+        let source = source(&fake);
+        let tap = source.start_tap(&[crate::Pid(42)], 0.0, SPEAKERS).unwrap();
+        assert_eq!(fake.setters()[0], "set-sink-input-volume 80 0 0");
+        assert!(lock(&fake.recorded).is_empty());
+        drop(tap);
+    }
+
+    #[test]
+    fn the_changed_streams_are_in_the_state_file_while_a_tap_runs() {
+        let fake = tap_fake();
+        let file = MemoryFile::default();
+        let source = source_with(&fake, file.clone());
+        let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
+        let left = crate::linux::audio::restore::decode(&file.read().unwrap()).unwrap();
+        assert_eq!(left.server, "pw|1:2");
+        assert_eq!(left.streams.keys().copied().collect::<Vec<_>>(), [80, 81]);
+        drop(tap);
+        assert_eq!(file.read(), None);
+    }
+
+    fn crashed(server: &str) -> MemoryFile {
+        let file = MemoryFile::default();
+        *lock(&file.text) = Some(format!(
+            r#"{{"server":"{server}","streams":[
+                {{"index":80,"pid":42,"volumes":[1000,2000],"sink":null}},
+                {{"index":90,"pid":99,"volumes":[3000,3000],"sink":null}}]}}"#
+        ));
+        file
+    }
+
+    #[test]
+    fn what_a_crashed_run_changed_is_given_back_once_on_the_same_server() {
+        let fake = tap_fake();
+        let file = crashed("pw|1:2");
+        let source = source_with(&fake, file.clone());
+        source.hub().recover();
+        source.hub().recover();
+        assert_eq!(
+            fake.setters(),
+            ["set-sink-input-volume 80 1000 2000"],
+            "90 belongs to another process now"
+        );
+        assert_eq!(file.read(), None);
+    }
+
+    #[test]
+    fn what_a_crashed_run_changed_on_another_server_run_is_dropped() {
+        let fake = tap_fake();
+        let file = crashed("pw|9:9");
+        let source = source_with(&fake, file.clone());
+        let tap = source.start_tap(&[crate::Pid(7)], 1.0, SPEAKERS).unwrap();
+        assert_eq!(fake.setters(), ["set-sink-input-volume 90 65536 65536"]);
+        drop(tap);
+        let file = MemoryFile::default();
+        *lock(&file.text) = Some("{not json".into());
+        source_with(&fake, file.clone()).hub().recover();
+        assert_eq!(file.read(), None, "a corrupt file is removed");
+    }
+
+    #[test]
+    fn a_meter_measures_its_streams_and_never_changes_them() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let meter_tap = source.start_meter(&[crate::Pid(42)]).unwrap();
+        let meter = meter_tap.meter();
+        assert_eq!(meter.sample_rate(), Some(32_000.0));
+        assert_eq!(*lock(&fake.recorded), [80, 81]);
+        let full: Vec<u8> = [i16::MIN, 0, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        lock(&fake.feeds)[&80].send(full).unwrap();
+        wait_for(|| meter.take_display_peak() == 1.0);
+        lock(&fake.feeds).remove(&80);
+        lock(&fake.feeds)[&81].send(vec![0, 0, 0]).unwrap();
+        drop(meter_tap);
+        assert!(fake.setters().is_empty());
+        assert!(lock(&fake.feeds).is_empty());
+    }
+
+    #[test]
+    fn without_parec_there_is_no_meter() {
+        let fake = tap_fake();
+        fake.no_parec.store(true, Ordering::SeqCst);
+        let source = source(&fake);
+        assert_eq!(
+            source.start_meter(&[crate::Pid(42)]).err(),
+            Some(tap::NO_RECORDER)
+        );
         assert!(fake.calls().is_empty());
+        fake.no_parec.store(false, Ordering::SeqCst);
+        assert_eq!(
+            source.start_meter(&[crate::Pid(5)]).err(),
+            Some(TapError::ProcessesGone)
+        );
     }
 
     fn collect_updates() -> (OnAudioUpdate, Receiver<Result<AudioSnapshot, String>>) {
