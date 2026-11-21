@@ -241,7 +241,7 @@ impl FeatureUi for ClipboardFeatureUi {
             label_key: key!("settings.pages.clipboard"),
             icon: Lucide::Clipboard,
             rank: 30,
-            groups: Rc::new(page_groups),
+            groups: Rc::new(|settings, _| page_groups(settings)),
         })
     }
 

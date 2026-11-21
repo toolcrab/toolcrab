@@ -371,7 +371,7 @@ impl Popover {
         // … and so does any press outside it: a click in the menu bar takes no key status.
         let (sender, mut presses) = mpsc::unbounded::<(f64, f64)>();
         let watch = toolcrab_platform::capabilities()
-            .overlay_windows
+            .global_pointer
             .usable()
             .then(|| {
                 toolcrab_platform::watch_pointer(Box::new(move |event| {

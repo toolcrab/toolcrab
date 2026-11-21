@@ -67,6 +67,20 @@ impl IslandSettings {
         service::tuning::clamp_open_delay(self.open_delay_ms)
     }
 
+    /// Whether the open island closes when the pointer stays away: as set, and always where
+    /// the system reports no pointer outside the island (no `GlobalPointer`), since no click
+    /// outside could close it there.
+    pub fn closes_on_leave(&self, capabilities: &toolcrab_platform::Capabilities) -> bool {
+        self.close_on_leave || !capabilities.global_pointer.usable()
+    }
+
+    /// The key hover needs in this session: none where held keys cannot be read system-wide
+    /// (no `GlobalPointer`).
+    pub fn hover_key(&self, capabilities: &toolcrab_platform::Capabilities) -> Option<ModifierKey> {
+        self.hover_modifier()
+            .filter(|_| capabilities.global_pointer.usable())
+    }
+
     /// The key hover needs; `None` for none (also for an unknown value).
     pub fn hover_modifier(&self) -> Option<ModifierKey> {
         match self.hover_modifier.as_str() {
@@ -622,6 +636,35 @@ mod tests {
             read(&settings).is_err(),
             "a wrong type: the app uses the defaults"
         );
+    }
+
+    #[test]
+    fn without_a_global_pointer_the_island_closes_on_leave_and_needs_no_hover_key() {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let global = Capabilities::ALL;
+        let local = Capabilities::ALL.with(Capability::GlobalPointer, Support::Absent);
+        let limited = Capabilities::NONE.with(
+            Capability::GlobalPointer,
+            Support::Limited("platform.limited.x"),
+        );
+        let settings = |close_on_leave: bool, hover_modifier: &str| IslandSettings {
+            close_on_leave,
+            hover_modifier: hover_modifier.into(),
+            ..IslandSettings::default()
+        };
+        let off = settings(false, "option");
+        assert!(!off.closes_on_leave(&global), "as set");
+        assert!(!off.closes_on_leave(&limited), "a limit keeps the watch");
+        assert!(
+            off.closes_on_leave(&local),
+            "no click outside could close it"
+        );
+        assert!(settings(true, "none").closes_on_leave(&local));
+        assert!(settings(true, "none").closes_on_leave(&global));
+        assert_eq!(off.hover_key(&global), Some(ModifierKey::Option));
+        assert_eq!(off.hover_key(&limited), Some(ModifierKey::Option));
+        assert_eq!(off.hover_key(&local), None, "held keys cannot be read");
+        assert_eq!(settings(true, "none").hover_key(&global), None);
     }
 
     #[test]

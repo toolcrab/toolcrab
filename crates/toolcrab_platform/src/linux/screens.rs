@@ -2,7 +2,7 @@
 //! into the logical points GPUI uses under X11 (one scale for the whole X screen). Plain Rust, so
 //! it builds and is tested on every OS; `x11` reads the facts.
 
-use crate::{Display, DisplayId, ScreenRect};
+use crate::{Display, DisplayId, LocalRect, ScreenRect, TopOfScreen};
 
 /// A rectangle on the X screen in device pixels, from its top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +147,49 @@ pub fn pixels(frame: ScreenRect, scale: f64) -> PixelRect {
         width: (frame.width * scale).round().max(1.0) as u32,
         height: (frame.height * scale).round().max(1.0) as u32,
     }
+}
+
+/// The top of the first of `displays` (the primary one, as `displays_from` orders them): its
+/// frame, the height of the panel above its visible area (0 where nothing covers its top) and no
+/// notch; `None` without displays.
+pub fn top_from(displays: &[Display]) -> Option<TopOfScreen> {
+    let primary = displays.first()?;
+    let bar = (primary.visible.y - primary.frame.y).clamp(0.0, primary.frame.height);
+    Some(TopOfScreen {
+        screen: primary.frame,
+        menu_bar_height: bar,
+        notch: None,
+    })
+}
+
+/// `zone` (points from a window's top-left corner) in that window's device pixels at `scale`:
+/// edges rounded outwards to whole pixels and clipped to the window, `width` × `height` pixels;
+/// `None` when nothing of it is left (no zone, or one outside the window or without area).
+pub fn input_rect(
+    zone: Option<LocalRect>,
+    width: u32,
+    height: u32,
+    scale: f64,
+) -> Option<PixelRect> {
+    let zone = zone?;
+    let edge = |value: f64, round: fn(f64) -> f64, limit: u32| {
+        let pixels = round(value * scale);
+        if pixels.is_nan() {
+            0.0
+        } else {
+            pixels.clamp(0.0, f64::from(limit))
+        }
+    };
+    let left = edge(zone.x, f64::floor, width);
+    let top = edge(zone.y, f64::floor, height);
+    let right = edge(zone.x + zone.width, f64::ceil, width);
+    let bottom = edge(zone.y + zone.height, f64::ceil, height);
+    (right > left && bottom > top).then_some(PixelRect {
+        x: left as i32,
+        y: top as i32,
+        width: (right - left) as u32,
+        height: (bottom - top) as u32,
+    })
 }
 
 #[cfg(test)]
@@ -394,5 +437,183 @@ mod tests {
             height: 0.2,
         };
         assert_eq!(pixels(tiny, 1.0), rect(-10, 0, 1, 1), "never empty");
+    }
+
+    fn display(frame: ScreenRect, visible: ScreenRect, scale: f64) -> Display {
+        Display {
+            id: DisplayId(1),
+            frame,
+            visible,
+            scale,
+        }
+    }
+
+    fn screen_rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
+        ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn the_top_bar_is_the_part_of_the_primary_above_its_work_area() {
+        // The measured session: 1280 × 800, `_NET_WORKAREA` 67,32 1213×768 (a 32-pixel top
+        // panel and a 67-pixel dock on the left).
+        let monitors = [monitor(1, rect(0, 0, 1280, 800), (339, 212), true)];
+        let displays = displays_from(&monitors, Some(rect(67, 32, 1213, 768)), 1.0);
+        let top = top_from(&displays).unwrap();
+        assert_eq!(top.screen, screen_rect(0.0, 0.0, 1280.0, 800.0));
+        assert_eq!(top.menu_bar_height, 32.0);
+        assert_eq!(top.notch, None, "a desktop panel has no notch");
+    }
+
+    #[test]
+    fn the_top_bar_of_a_primary_away_from_the_origin_is_its_own() {
+        // The primary on the right of another monitor, lower by 100 pixels; the work area
+        // covers both, its top (32) on the left monitor only matters there.
+        let monitors = [
+            monitor(1, rect(0, 0, 1920, 1080), (508, 286), false),
+            monitor(2, rect(1920, 100, 1280, 800), (339, 212), true),
+        ];
+        let workarea = rect(0, 132, 3200, 768);
+        let top = top_from(&displays_from(&monitors, Some(workarea), 1.0)).unwrap();
+        assert_eq!(top.screen, screen_rect(1920.0, 100.0, 1280.0, 800.0));
+        assert_eq!(top.menu_bar_height, 32.0, "measured from its own top");
+    }
+
+    #[test]
+    fn no_panel_or_a_work_area_off_the_primary_is_no_top_bar() {
+        let monitors = [monitor(1, rect(0, 0, 1280, 800), (339, 212), true)];
+        let none = top_from(&displays_from(&monitors, None, 1.0)).unwrap();
+        assert_eq!(none.menu_bar_height, 0.0, "no work area");
+        let elsewhere = top_from(&displays_from(
+            &monitors,
+            Some(rect(2000, 0, 800, 600)),
+            1.0,
+        ));
+        assert_eq!(
+            elsewhere.unwrap().menu_bar_height,
+            0.0,
+            "misses the monitor"
+        );
+        let bottom_only = top_from(&displays_from(&monitors, Some(rect(0, 0, 1280, 752)), 1.0));
+        assert_eq!(
+            bottom_only.unwrap().menu_bar_height,
+            0.0,
+            "a panel at the bottom"
+        );
+        assert_eq!(top_from(&[]), None);
+    }
+
+    #[test]
+    fn the_top_bar_is_in_points_at_fractional_and_double_scales() {
+        let monitors = [monitor(1, rect(0, 0, 2560, 1600), (339, 212), true)];
+        let workarea = Some(rect(0, 32, 2560, 1568));
+        let at = |scale: f64| top_from(&displays_from(&monitors, workarea, scale)).unwrap();
+        let quarter = at(1.25);
+        assert!((quarter.menu_bar_height - 25.6).abs() < 1e-9);
+        assert_eq!(
+            (quarter.menu_bar_height * 1.25).round(),
+            32.0,
+            "back to the panel's pixels"
+        );
+        assert_eq!(quarter.screen.width, 2048.0);
+        let double = at(2.0);
+        assert_eq!(double.menu_bar_height, 16.0);
+        assert_eq!(double.screen, screen_rect(0.0, 0.0, 1280.0, 800.0));
+    }
+
+    #[test]
+    fn a_work_area_above_the_frame_never_gives_a_negative_or_oversized_bar() {
+        let above = display(
+            screen_rect(0.0, 100.0, 800.0, 600.0),
+            screen_rect(0.0, 50.0, 800.0, 600.0),
+            1.0,
+        );
+        assert_eq!(top_from(&[above]).unwrap().menu_bar_height, 0.0);
+        let below = display(
+            screen_rect(0.0, 0.0, 800.0, 600.0),
+            screen_rect(0.0, 900.0, 800.0, 10.0),
+            1.0,
+        );
+        assert_eq!(top_from(&[below]).unwrap().menu_bar_height, 600.0);
+    }
+
+    fn zone(x: f64, y: f64, width: f64, height: f64) -> Option<LocalRect> {
+        Some(LocalRect {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    #[test]
+    fn an_input_zone_is_whole_pixels_in_the_window() {
+        assert_eq!(
+            input_rect(zone(266.0, 0.0, 180.0, 36.0), 712, 624, 1.0),
+            Some(rect(266, 0, 180, 36))
+        );
+        assert_eq!(
+            input_rect(zone(266.0, 0.0, 180.0, 36.0), 1424, 1248, 2.0),
+            Some(rect(532, 0, 360, 72))
+        );
+    }
+
+    #[test]
+    fn a_fractional_zone_grows_to_the_pixels_it_touches() {
+        // 10.3 .. 20.5 points at 1.25: 12.875 .. 25.625 pixels → 12 .. 26.
+        assert_eq!(
+            input_rect(zone(10.3, 10.3, 10.2, 10.2), 100, 100, 1.25),
+            Some(rect(12, 12, 14, 14))
+        );
+        assert_eq!(
+            input_rect(zone(0.4, 0.0, 0.2, 1.0), 100, 100, 1.0),
+            Some(rect(0, 0, 1, 1)),
+            "a sliver still takes its pixel"
+        );
+    }
+
+    #[test]
+    fn a_zone_past_the_window_edges_is_clipped_to_them() {
+        assert_eq!(
+            input_rect(zone(-4.0, -4.0, 188.0, 40.0), 712, 624, 1.0),
+            Some(rect(0, 0, 184, 36)),
+            "the margin above the top edge"
+        );
+        assert_eq!(
+            input_rect(zone(700.0, 600.0, 50.0, 50.0), 712, 624, 1.0),
+            Some(rect(700, 600, 12, 24))
+        );
+        assert_eq!(
+            input_rect(zone(-10.0, -10.0, 10_000.0, 10_000.0), 712, 624, 1.0),
+            Some(rect(0, 0, 712, 624)),
+            "the whole window at most"
+        );
+    }
+
+    #[test]
+    fn no_zone_or_one_without_pixels_in_the_window_takes_nothing() {
+        assert_eq!(input_rect(None, 712, 624, 1.0), None);
+        assert_eq!(
+            input_rect(zone(800.0, 0.0, 50.0, 50.0), 712, 624, 1.0),
+            None
+        );
+        assert_eq!(
+            input_rect(zone(-60.0, 0.0, 50.0, 50.0), 712, 624, 1.0),
+            None
+        );
+        assert_eq!(input_rect(zone(10.0, 10.0, 0.0, 30.0), 712, 624, 1.0), None);
+        assert_eq!(
+            input_rect(zone(10.0, 10.0, -5.0, 30.0), 712, 624, 1.0),
+            None
+        );
+        assert_eq!(
+            input_rect(zone(f64::NAN, 0.0, 10.0, 10.0), 712, 624, 1.0),
+            None
+        );
+        assert_eq!(input_rect(zone(0.0, 0.0, 10.0, 10.0), 0, 0, 1.0), None);
     }
 }

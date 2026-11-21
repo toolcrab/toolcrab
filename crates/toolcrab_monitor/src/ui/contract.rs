@@ -205,7 +205,7 @@ impl FeatureUi for MonitorFeatureUi {
             label_key: key!("settings.pages.monitor"),
             icon: Lucide::Gauge,
             rank: 70,
-            groups: Rc::new(|_| {
+            groups: Rc::new(|_, _| {
                 vec![
                     Group::new().row(
                         Row::new(

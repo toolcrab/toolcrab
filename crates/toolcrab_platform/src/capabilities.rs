@@ -35,9 +35,12 @@ pub struct Capabilities {
     pub system_sample: Support,
     /// The user's processes and listening ports, and stopping one (`user_processes`).
     pub processes: Support,
-    /// Windows placed at absolute screen positions above others, the pointer watched outside
-    /// them (`set_overlay_frame`, `watch_pointer`): the island.
+    /// Windows placed at absolute screen positions above others that take the pointer only
+    /// on part of themselves (`set_overlay_frame`, `set_input_zone`): the island.
     pub overlay_windows: Support,
+    /// Pointer events for the whole screen and the modifier keys held system-wide
+    /// (`watch_pointer`, `modifier_held`): closing on a click outside, the hover key.
+    pub global_pointer: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -57,11 +60,12 @@ pub enum Capability {
     SystemSample,
     Processes,
     OverlayWindows,
+    GlobalPointer,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 13] = [
+    pub const ALL: [Capability; 14] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -75,6 +79,7 @@ impl Capability {
         Capability::SystemSample,
         Capability::Processes,
         Capability::OverlayWindows,
+        Capability::GlobalPointer,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -93,6 +98,7 @@ impl Capability {
             Capability::SystemSample => "system_sample",
             Capability::Processes => "processes",
             Capability::OverlayWindows => "overlay_windows",
+            Capability::GlobalPointer => "global_pointer",
         }
     }
 }
@@ -140,6 +146,7 @@ fn probe() -> Capabilities {
             global_hotkeys: bus.hotkeys,
             synthetic_paste: bus.paste,
             pasteboard_watch: crate::linux::pasteboard_support(),
+            overlay_windows: crate::linux::overlay_support(),
             ..Capabilities::NONE
         }
     };
@@ -169,6 +176,7 @@ impl Capabilities {
             system_sample: support,
             processes: support,
             overlay_windows: support,
+            global_pointer: support,
         }
     }
 
@@ -188,6 +196,7 @@ impl Capabilities {
             Capability::SystemSample => self.system_sample,
             Capability::Processes => self.processes,
             Capability::OverlayWindows => self.overlay_windows,
+            Capability::GlobalPointer => self.global_pointer,
         }
     }
 
@@ -213,13 +222,14 @@ impl Capabilities {
             Capability::SystemSample => &mut self.system_sample,
             Capability::Processes => &mut self.processes,
             Capability::OverlayWindows => &mut self.overlay_windows,
+            Capability::GlobalPointer => &mut self.global_pointer,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 13] {
+    pub fn entries(&self) -> [(&'static str, Support); 14] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -235,6 +245,7 @@ impl Capabilities {
             system_sample,
             processes,
             overlay_windows,
+            global_pointer,
         } = *self;
         [
             ("tray", tray),
@@ -250,6 +261,7 @@ impl Capabilities {
             ("system_sample", system_sample),
             ("processes", processes),
             ("overlay_windows", overlay_windows),
+            ("global_pointer", global_pointer),
         ]
     }
 }
@@ -396,13 +408,14 @@ mod tests {
                 "macOS offers every function"
             );
         } else {
-            // The tray, the hotkeys and pasting depend on the session bus, the clipboard on an
-            // X server.
+            // The tray, the hotkeys and pasting depend on the session bus, the clipboard and
+            // the overlay windows on an X server.
             let rest = Capabilities {
                 tray: Support::Absent,
                 global_hotkeys: Support::Absent,
                 synthetic_paste: Support::Absent,
                 pasteboard_watch: Support::Absent,
+                overlay_windows: Support::Absent,
                 ..capabilities()
             };
             assert_eq!(rest, Capabilities::NONE, "no other function yet");

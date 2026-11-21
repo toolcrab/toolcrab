@@ -189,7 +189,7 @@ impl FeatureUi for HomebrewFeatureUi {
             label_key: key!("settings.pages.homebrew"),
             icon: Lucide::Package,
             rank: 100,
-            groups: Rc::new(|_| {
+            groups: Rc::new(|_, _| {
                 let options = CHECK_CHOICES
                     .into_iter()
                     .map(|hours| (SharedString::from(hours.to_string()), check_label(hours)))

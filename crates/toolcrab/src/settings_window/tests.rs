@@ -251,7 +251,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
                 .find(|which| which.id == page.id)
                 .map(|which| which.body)
             {
-                Some(Body::Declared(spec)) => (spec.groups)(&settings)
+                Some(Body::Declared(spec)) => (spec.groups)(&settings, &Capabilities::ALL)
                     .iter()
                     .flat_map(|group| &group.rows)
                     .map(|row| row.describe().to_string())
@@ -332,6 +332,10 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
     let without = |capability| ids(&Capabilities::ALL.with(capability, Support::Absent));
     assert!(!without(Capability::PerAppVolume).contains(&"audio"));
     assert!(!without(Capability::OverlayWindows).contains(&"island"));
+    assert!(
+        without(Capability::GlobalPointer).contains(&"island"),
+        "the island works on its own window's pointer"
+    );
     assert!(!without(Capability::PasteboardWatch).contains(&"clipboard"));
     assert_eq!(
         without(Capability::CaptureHiding).len(),
@@ -1188,5 +1192,65 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             .collect::<Vec<_>>(),
         ["general.hotkey"],
         "the open hotkey needs nothing more; the island's and the clipboard's need their features"
+    );
+}
+
+#[test]
+fn without_a_global_pointer_the_island_hides_the_hover_key_and_the_close_on_leave_switch() {
+    use toolcrab_platform::{Capability, Support};
+    let island_rows_with = |settings: &Config, capabilities: &Capabilities| -> Vec<String> {
+        outline(settings, capabilities)
+            .into_iter()
+            .find(|page| page.id == "island")
+            .expect("the island page")
+            .items
+            .into_iter()
+            .map(|(item, _)| item)
+            .collect()
+    };
+    let island_rows =
+        |capabilities: &Capabilities| island_rows_with(&Config::default(), capabilities);
+    let shows = |rows: &[String], setting: &str| {
+        rows.iter()
+            .any(|row| row.contains(&format!("\"setting\":\"{setting}\"")))
+    };
+    let all = island_rows(&Capabilities::ALL);
+    for setting in [
+        "island.close_on_leave",
+        "island.close_delay_ms",
+        "island.hover_modifier",
+        "island.open_on_hover",
+        "island.open_delay_ms",
+    ] {
+        assert!(shows(&all, setting), "{setting} with a global pointer");
+    }
+    let local = island_rows(&Capabilities::ALL.with(Capability::GlobalPointer, Support::Absent));
+    assert!(!shows(&local, "island.close_on_leave"), "always on there");
+    assert!(
+        !shows(&local, "island.hover_modifier"),
+        "keys cannot be read"
+    );
+    assert!(
+        shows(&local, "island.close_delay_ms"),
+        "the delay still applies"
+    );
+    assert!(shows(&local, "island.open_on_hover"));
+    assert!(shows(&local, "island.open_delay_ms"));
+    assert_eq!(local.len(), all.len() - 2, "nothing else goes");
+
+    let mut off = Config::default();
+    off.set_key("island", "close_on_leave", false);
+    let no_pointer = Capabilities::ALL.with(Capability::GlobalPointer, Support::Absent);
+    let off_local = island_rows_with(&off, &no_pointer);
+    assert!(!shows(&off_local, "island.close_on_leave"));
+    assert!(
+        shows(&off_local, "island.close_delay_ms"),
+        "switched off, yet closing on leave is forced on there"
+    );
+    let off_all = island_rows_with(&off, &Capabilities::ALL);
+    assert!(shows(&off_all, "island.close_on_leave"));
+    assert!(
+        !shows(&off_all, "island.close_delay_ms"),
+        "switched off where the switch counts"
     );
 }

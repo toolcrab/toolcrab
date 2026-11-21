@@ -64,6 +64,21 @@ pub fn focus_loss_grace_for(panel: PanelWindow) -> std::time::Duration {
     }
 }
 
+/// Whether the island's overlay window works where the app's windows use `backend`: an X11
+/// override-redirect window is placed where asked and its input shaped (XFIXES); Wayland lets
+/// a client do neither without the layer shell.
+pub fn overlay_windows_for(backend: Protocol) -> crate::Support {
+    match backend {
+        Protocol::X11 => crate::Support::Available,
+        Protocol::Wayland | Protocol::Unknown => crate::Support::Absent,
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn overlay_support() -> crate::Support {
+    overlay_windows_for(window_protocol())
+}
+
 /// The protocol GPUI's windows use in this process.
 #[cfg(target_os = "linux")]
 fn window_protocol() -> Protocol {
@@ -152,6 +167,8 @@ pub(crate) fn pasteboard_support() -> crate::Support {
 pub(crate) use clipboard::system_pasteboard;
 #[cfg(target_os = "linux")]
 pub(crate) use files::{open_file, reveal_files, reveal_in_file_manager};
+#[cfg(target_os = "linux")]
+pub(crate) use x11::{overlay_debug, set_input_zone, set_overlay_frame, watch_screens};
 
 #[cfg(target_os = "linux")]
 pub(crate) fn displays() -> Vec<crate::Display> {
@@ -213,6 +230,33 @@ mod tests {
             "said to be X11; the probe still has to reach the server"
         );
         assert!(!x11_reachable(&session(&[])));
+    }
+
+    #[test]
+    fn only_x11_windows_make_the_island() {
+        assert_eq!(
+            overlay_windows_for(Protocol::X11),
+            crate::Support::Available
+        );
+        assert_eq!(
+            overlay_windows_for(Protocol::Wayland),
+            crate::Support::Absent
+        );
+        assert_eq!(
+            overlay_windows_for(Protocol::Unknown),
+            crate::Support::Absent
+        );
+        let gnome = session::detect(|name| match name {
+            "WAYLAND_DISPLAY" => Some("wayland-0".into()),
+            "DISPLAY" => Some(":0".into()),
+            "XDG_CURRENT_DESKTOP" => Some("GNOME".into()),
+            _ => None,
+        });
+        assert_eq!(
+            overlay_windows_for(session::backend(&gnome)),
+            crate::Support::Available,
+            "GPUI runs on XWayland there"
+        );
     }
 
     #[test]

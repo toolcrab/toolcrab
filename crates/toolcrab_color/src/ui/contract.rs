@@ -146,7 +146,7 @@ impl FeatureUi for ColorFeatureUi {
             label_key: key!("settings.pages.color"),
             icon: Lucide::Pipette,
             rank: 60,
-            groups: Rc::new(|_| page_groups()),
+            groups: Rc::new(|_, _| page_groups()),
         })
     }
 

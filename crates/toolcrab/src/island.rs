@@ -82,9 +82,14 @@ pub fn sync(cx: &mut App) {
             match Island::open(build, open_settings, open_on_hover, hidden, cx) {
                 Ok(island) => {
                     let settings = island_settings(cx);
-                    island.set_close_on_leave(settings.close_on_leave, settings.close_delay(), cx);
+                    let capabilities = toolcrab_platform::capabilities();
+                    island.set_close_on_leave(
+                        settings.closes_on_leave(&capabilities),
+                        settings.close_delay(),
+                        cx,
+                    );
                     island.set_open_on_hover(settings.open_on_hover, settings.open_delay(), cx);
-                    island.set_hover_modifier(settings.hover_modifier(), cx);
+                    island.set_hover_modifier(settings.hover_key(&capabilities), cx);
                     let built: Built = Rc::default();
                     let record = built.clone();
                     island.set_quick_builder(
@@ -256,7 +261,8 @@ pub fn apply_close_on_leave(cx: &mut App) {
     let settings = island_settings(cx);
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();
-        island.set_close_on_leave(settings.close_on_leave, settings.close_delay(), cx);
+        let on = settings.closes_on_leave(&toolcrab_platform::capabilities());
+        island.set_close_on_leave(on, settings.close_delay(), cx);
     }
 }
 
@@ -280,7 +286,7 @@ pub fn apply_open_on_hover(cx: &mut App) {
 
 /// Gives an open island the saved `hover_modifier`.
 pub fn apply_hover_modifier(cx: &mut App) {
-    let key = island_settings(cx).hover_modifier();
+    let key = island_settings(cx).hover_key(&toolcrab_platform::capabilities());
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();
         island.set_hover_modifier(key, cx);

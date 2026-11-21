@@ -100,8 +100,8 @@ pub type WriteBool = Rc<dyn Fn(bool, &App) -> Value>;
 pub type WriteNumber = Rc<dyn Fn(f64, &App) -> Value>;
 pub type WriteText = Rc<dyn Fn(&str, &App) -> Value>;
 pub type WriteChoice = Rc<dyn Fn(&str, &App) -> Option<Value>>;
-/// Builds a page's groups from the current settings.
-pub type Groups = Rc<dyn Fn(&Settings) -> Vec<Group>>;
+/// Builds a page's groups from the current settings and the session's capabilities.
+pub type Groups = Rc<dyn Fn(&Settings, &Capabilities) -> Vec<Group>>;
 /// Draws a control the declared kinds cannot express (a read-only text, a button, a list).
 pub type Draw = Rc<dyn Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement>;
 
@@ -354,7 +354,7 @@ impl PageSpec {
     /// The groups shown with `settings` and `capabilities` (`offered`); none: the page is
     /// not listed.
     pub fn offered(&self, settings: &Settings, capabilities: &Capabilities) -> Vec<Group> {
-        offered((self.groups)(settings), capabilities)
+        offered((self.groups)(settings, capabilities), capabilities)
     }
 
     /// The page as gpui-component draws it, its controls capped for `layout`.
@@ -374,7 +374,7 @@ impl PageSpec {
     /// What the page shows with `settings` where every capability is offered, with what each
     /// row needs, for the golden file.
     pub fn describe(&self, settings: &Settings) -> Value {
-        let groups: Vec<Value> = (self.groups)(settings)
+        let groups: Vec<Value> = (self.groups)(settings, &Capabilities::ALL)
             .iter()
             .map(|group| {
                 json!({

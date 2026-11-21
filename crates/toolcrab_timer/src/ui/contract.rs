@@ -239,7 +239,7 @@ impl FeatureUi for TimerFeatureUi {
             label_key: key!("settings.pages.timer"),
             icon: Lucide::Timer,
             rank: 80,
-            groups: Rc::new(|_| page_groups()),
+            groups: Rc::new(|_, _| page_groups()),
         })
     }
 

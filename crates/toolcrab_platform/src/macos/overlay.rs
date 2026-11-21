@@ -255,7 +255,8 @@ pub(crate) fn watch_pointer(on_event: Box<dyn Fn(PointerEvent)>) -> Result<Box<d
         | NSEventMask::LeftMouseDragged
         | NSEventMask::LeftMouseDown
         | NSEventMask::LeftMouseUp
-        | NSEventMask::RightMouseDown;
+        | NSEventMask::RightMouseDown
+        | NSEventMask::RightMouseUp;
     let on_event = std::rc::Rc::new(on_event);
     let report = move |event: NonNull<NSEvent>| {
         // SAFETY: AppKit passes a valid event for the duration of the handler.
@@ -267,7 +268,9 @@ pub(crate) fn watch_pointer(on_event: Box<dyn Fn(PointerEvent)>) -> Result<Box<d
             NSEventType::LeftMouseDown | NSEventType::RightMouseDown => {
                 PointerEvent::Down(point.0, point.1)
             }
-            NSEventType::LeftMouseUp => PointerEvent::Up(point.0, point.1),
+            NSEventType::LeftMouseUp | NSEventType::RightMouseUp => {
+                PointerEvent::Up(point.0, point.1)
+            }
             _ => PointerEvent::Moved(point.0, point.1),
         });
     };

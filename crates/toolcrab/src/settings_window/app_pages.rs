@@ -57,7 +57,7 @@ pub fn general_page() -> PageSpec {
         label_key: key!("settings.pages.general"),
         icon: Lucide::Settings2,
         rank: 0,
-        groups: Rc::new(|settings| {
+        groups: Rc::new(|settings, _| {
             let open_hotkey = crate::tray::open_hotkey(settings);
             let shown_hotkey = match open_hotkey.trim() {
                 "" => t!("settings.general.hotkey_none"),
@@ -122,7 +122,7 @@ pub fn island_page() -> PageSpec {
         label_key: key!("settings.pages.island"),
         icon: Lucide::PanelsTopLeft,
         rank: 50,
-        groups: Rc::new(|settings| {
+        groups: Rc::new(|settings, capabilities| {
             let now = island(settings);
             let mut hover = Group::new().row(
                 Row::new(
@@ -172,7 +172,8 @@ pub fn island_page() -> PageSpec {
                         )
                         .description(Text::Key(key!(
                             "settings.island.hover_modifier_description"
-                        ))),
+                        )))
+                        .needs(Some(Capability::GlobalPointer)),
                     );
             }
             let hotkey = match now.hotkey.trim() {
@@ -253,9 +254,10 @@ pub fn island_page() -> PageSpec {
                 )
                 .description(Text::Key(key!(
                     "settings.island.close_on_leave_description"
-                ))),
+                )))
+                .needs(Some(Capability::GlobalPointer)),
             );
-            if now.close_on_leave {
+            if now.closes_on_leave(capabilities) {
                 let delays = toolcrab_island::service::tuning::CLOSE_DELAY_CHOICES
                     .into_iter()
                     .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))

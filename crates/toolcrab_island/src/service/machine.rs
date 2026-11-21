@@ -552,6 +552,45 @@ mod tests {
         assert_eq!(machine.phase(), Phase::Closed);
     }
 
+    /// Where only the island's own window sees the pointer, no press outside ever arrives:
+    /// a hotkey or tray opening the pointer never entered stays until the hotkey (or the top
+    /// strip) closes it, and closes on the first leave after the pointer came.
+    #[test]
+    fn without_presses_outside_a_hotkey_opening_stays_until_entered_and_left_or_toggled() {
+        let delay = Duration::from_millis(1000);
+        let mut machine = Machine::new(true);
+        machine.set_close_on_leave(true, delay);
+        let now = Instant::now();
+        machine.step(Event::Hotkey, now);
+        // A leave of the window reported while the pointer was never on the island.
+        machine.step(Event::Pointer(false), now + MS);
+        assert_eq!(machine.next_deadline(), None, "no close timer runs");
+        machine.step(Event::Tick, now + Duration::from_secs(60));
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
+        assert_eq!(
+            machine.step(Event::Hotkey, now + Duration::from_secs(61)),
+            Effect::Unfocus
+        );
+        assert_eq!(machine.phase(), Phase::Closed, "the hotkey toggles it shut");
+
+        machine.step(Event::Hotkey, now + Duration::from_secs(62));
+        let enter = now + Duration::from_secs(63);
+        machine.step(Event::Pointer(true), enter);
+        machine.step(Event::Pointer(false), enter + MS);
+        machine.step(Event::Tick, enter + MS + delay - MS);
+        assert_eq!(
+            machine.phase(),
+            Phase::Expanded { by_hover: false },
+            "not one moment early"
+        );
+        machine.step(Event::Tick, enter + MS + delay);
+        assert_eq!(
+            machine.phase(),
+            Phase::Closed,
+            "the first leave after an enter"
+        );
+    }
+
     #[test]
     fn with_close_on_leave_off_every_opening_stays_until_click_outside_or_escape() {
         let (mut machine, open) = expanded_by_hover();

@@ -3,10 +3,12 @@
 //! Window strategy: one transparent, non-activating panel at the top of the screen, sized for
 //! the largest open shape, that stays open for the whole run; the black shape is drawn and
 //! animated inside it, so no window resize happens per frame. Clicks on the transparent part
-//! must reach the apps below, so the window ignores the mouse except while the pointer is on
-//! the shape. Pointer position comes from system-wide mouse monitors (they work while the app
-//! is inactive and need no permission); each event costs a rectangle test, and the window's
-//! click-through flag changes only when the pointer crosses the shape's edge.
+//! must reach the apps below, so the window takes the pointer only on the shape's zone
+//! (`set_input_zone`). Pointer position comes from system-wide mouse monitors where the system
+//! has them (`GlobalPointer`: they work while the app is inactive and need no permission), else
+//! from the window's own mouse events, which arrive only on the zone; both feed one path. Each
+//! event costs a rectangle test, and the window's zone changes only when the shape's zone does
+//! or, with a global watch, when the pointer crosses its edge.
 
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -22,7 +24,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
 use toolcrab_core::notice::{Detail, Glance, Glyph, Label, Notice, Notifier};
-use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch};
+use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch, is_unsupported};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, Lucide, QuickItem, QuickShape, Section, ShowSection, quick_strip_height, tokens,
@@ -30,7 +32,7 @@ use toolcrab_ui::{
 
 use crate::service::board::{Board, Item};
 use crate::service::geometry::{
-    EarContent, EarLayout, FrameState, PathStep, Rect, Screen, Shape, ear_side, ears_target,
+    EarContent, EarLayout, FrameState, PathStep, Place, Rect, Screen, Shape, ear_side, ears_target,
     expanded_width, outline, paint, painted_bounds, pointer_zone, press_place, window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
@@ -409,6 +411,62 @@ fn counts_as_inside(in_zone: bool, drag_active: bool, pressed_inside: bool) -> b
     in_zone || (drag_active && pressed_inside)
 }
 
+/// The machine events for `event` with the pointer `in_zone`, a drag running or not, and the
+/// last press `pressed_inside` the zone; `place` is where a press lands.
+fn machine_events(
+    event: PointerEvent,
+    in_zone: bool,
+    drag_active: bool,
+    pressed_inside: bool,
+    place: Place,
+) -> Vec<Event> {
+    // A drag that leaves the shape must neither close the island nor lose its release.
+    let inside = counts_as_inside(in_zone, drag_active, pressed_inside);
+    match event {
+        PointerEvent::Moved(..) => vec![Event::Pointer(inside)],
+        // The press may come without a move before it (a click right after a keyboard open).
+        PointerEvent::Down(..) => vec![Event::Pointer(inside), Event::Press(place)],
+        // The drag counted as inside, and without a global watch no move may follow the release.
+        PointerEvent::Up(..) if !in_zone => vec![Event::Release, Event::Pointer(false)],
+        PointerEvent::Up(..) => vec![Event::Release],
+    }
+}
+
+/// The zone the window takes the pointer on: with a global pointer watch, the island's zone only
+/// while the pointer counts as on it (the watch reports the rest); without one, always, since
+/// the window's own events are the only news of the pointer coming.
+fn input_zone(zone: Rect, inside: bool, global_pointer: bool) -> Option<Rect> {
+    (inside || !global_pointer).then_some(zone)
+}
+
+/// A mouse event of the island's own window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum WindowInput {
+    Moved,
+    Down(gpui::MouseButton),
+    Up(gpui::MouseButton),
+    /// The pointer left the window (its input zone).
+    Exited,
+}
+
+/// `input` at `at` (window-local points) in a window at `frame` as the global watch reports
+/// it: global top-left points, presses of the left and right buttons, releases of any button.
+/// A leave is a point one window size above and left of the window, off any zone.
+fn window_pointer(input: WindowInput, at: (f32, f32), frame: Rect) -> Option<PointerEvent> {
+    use gpui::MouseButton::{Left, Right};
+    let (x, y) = (f64::from(frame.x + at.0), f64::from(frame.y + at.1));
+    match input {
+        WindowInput::Moved => Some(PointerEvent::Moved(x, y)),
+        WindowInput::Down(Left | Right) => Some(PointerEvent::Down(x, y)),
+        WindowInput::Down(_) => None,
+        WindowInput::Up(_) => Some(PointerEvent::Up(x, y)),
+        WindowInput::Exited => Some(PointerEvent::Moved(
+            f64::from(frame.x - frame.width),
+            f64::from(frame.y - frame.height),
+        )),
+    }
+}
+
 /// The section whose content the island draws: the shown tab while this opening's content
 /// exists (opening, open, closing), `None` otherwise.
 fn drawn_section(built: bool, shown: Option<&'static str>) -> Option<&'static str> {
@@ -488,8 +546,15 @@ pub struct IslandView {
     /// The clock of the animations: seconds since `epoch`, divided by the slow factor.
     epoch: Instant,
     reduce_motion: bool,
-    /// The click-through flag last given to the window.
-    ignores_mouse: Option<bool>,
+    /// The system reports the pointer everywhere (`GlobalPointer`); else the window's own
+    /// mouse events do, on its input zone.
+    global_pointer: bool,
+    /// The input zone last given to the window.
+    input_zone: Option<Option<Rect>>,
+    /// The window can take keyboard focus (false once `focus_overlay` said it cannot).
+    takes_keys: bool,
+    /// The window can be kept out of screen capture (`CaptureHiding`).
+    capture_hiding: bool,
     capture_hidden: CaptureHidden,
     /// The capture flag last given to the window.
     hidden_from_capture: Option<bool>,
@@ -532,11 +597,19 @@ impl IslandView {
         let (sender, mut signals) = mpsc::unbounded::<Signal>();
         let own_sender = sender.clone();
         let pointer_sender = sender.clone();
-        let pointer = toolcrab_platform::watch_pointer(Box::new(move |event| {
-            let _ = pointer_sender.unbounded_send(Signal::Pointer(event));
-        }))
-        .map_err(|error| eprintln!("toolcrab: the island cannot follow the pointer: {error:#}"))
-        .ok();
+        let capabilities = toolcrab_platform::capabilities();
+        let global_pointer = capabilities.global_pointer.usable();
+        let pointer = global_pointer
+            .then(|| {
+                toolcrab_platform::watch_pointer(Box::new(move |event| {
+                    let _ = pointer_sender.unbounded_send(Signal::Pointer(event));
+                }))
+                .map_err(|error| {
+                    eprintln!("toolcrab: the island cannot follow the pointer: {error:#}")
+                })
+                .ok()
+            })
+            .flatten();
         let screens = toolcrab_platform::watch_screens(Box::new(move || {
             let _ = sender.unbounded_send(Signal::Screens);
         }))
@@ -575,7 +648,10 @@ impl IslandView {
             content_height: Animated::at(0.0),
             epoch: Instant::now(),
             reduce_motion: toolcrab_platform::reduce_motion(),
-            ignores_mouse: None,
+            global_pointer,
+            input_zone: None,
+            takes_keys: true,
+            capture_hiding: capabilities.capture_hiding.usable(),
             capture_hidden,
             hidden_from_capture: None,
             pointer_at: None,
@@ -601,7 +677,7 @@ impl IslandView {
         self.epoch.elapsed().as_secs_f32() / slow_factor()
     }
 
-    /// Puts the window at its place and makes it click-through.
+    /// Puts the window at its place with the input zone of the pointer being off the island.
     fn place(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
         let frame = toolcrab_platform::ScreenRect {
             x: f64::from(self.frame.x),
@@ -612,7 +688,7 @@ impl IslandView {
         if let Err(error) = toolcrab_platform::set_overlay_frame(window, frame) {
             eprintln!("toolcrab: cannot place the island: {error:#}");
         }
-        self.set_ignores_mouse(true, window);
+        self.set_input_zone(input_zone(self.zone(), false, self.global_pointer), window);
         if debug_island() {
             eprintln!(
                 "toolcrab: island: placed; {}",
@@ -622,17 +698,26 @@ impl IslandView {
         }
     }
 
-    fn set_ignores_mouse(&mut self, ignores: bool, window: &mut Window) {
-        if self.ignores_mouse == Some(ignores) {
+    fn set_input_zone(&mut self, zone: Option<Rect>, window: &mut Window) {
+        if self.input_zone == Some(zone) {
             return;
         }
-        self.ignores_mouse = Some(ignores);
-        if let Err(error) = toolcrab_platform::set_ignores_mouse(window, ignores) {
+        self.input_zone = Some(zone);
+        let local = zone.map(|zone| toolcrab_platform::LocalRect {
+            x: f64::from(zone.x),
+            y: f64::from(zone.y),
+            width: f64::from(zone.width),
+            height: f64::from(zone.height),
+        });
+        if let Err(error) = toolcrab_platform::set_input_zone(window, local) {
             eprintln!("toolcrab: {error:#}");
         }
     }
 
     fn update_capture(&mut self, window: &Window, cx: &App) {
+        if !self.capture_hiding {
+            return;
+        }
         let drawn = drawn_section(
             self.built,
             self.sections.get(self.active).map(|section| section.id),
@@ -809,21 +894,18 @@ impl IslandView {
         if matches!(event, PointerEvent::Down(..)) {
             self.pressed_inside = in_zone;
         }
-        // A drag that leaves the shape must neither close the island nor lose its release.
-        let inside = counts_as_inside(in_zone, cx.has_active_drag(), self.pressed_inside);
         let released = matches!(event, PointerEvent::Up(..));
-        let event = match event {
-            PointerEvent::Moved(..) => Event::Pointer(inside),
-            PointerEvent::Down(..) => {
-                Event::Press(press_place(&self.screen, &zone, local.0, local.1))
-            }
-            PointerEvent::Up(..) => Event::Release,
-        };
-        if matches!(event, Event::Press(..)) {
-            // The press may come without a move before it (a click right after a keyboard open).
-            self.handle(Event::Pointer(inside), window, cx);
+        let place = press_place(&self.screen, &zone, local.0, local.1);
+        let events = machine_events(
+            event,
+            in_zone,
+            cx.has_active_drag(),
+            self.pressed_inside,
+            place,
+        );
+        for event in events {
+            self.handle(event, window, cx);
         }
-        self.handle(event, window, cx);
         // Cleared only after the release was handled, so the window still takes that release.
         if released {
             self.pressed_inside = false;
@@ -852,15 +934,51 @@ impl IslandView {
                 .is_some_and(|(x, y)| self.zone().contains(x, y))
     }
 
-    /// The window takes clicks only while the pointer is on the island's zone.
+    /// The window takes clicks only on the island's zone (see `input_zone`).
     /// While a drag begun on the island runs the window keeps the mouse, so the release
     /// (anywhere) ends the drag.
     fn update_click_through(&mut self, window: &mut Window, cx: &App) {
-        let in_zone = self
-            .pointer_at
-            .is_some_and(|(x, y)| self.zone().contains(x, y));
+        let zone = self.zone();
+        let in_zone = self.pointer_at.is_some_and(|(x, y)| zone.contains(x, y));
         let inside = counts_as_inside(in_zone, cx.has_active_drag(), self.pressed_inside);
-        self.set_ignores_mouse(!inside, window);
+        self.set_input_zone(input_zone(zone, inside, self.global_pointer), window);
+    }
+
+    /// Without a global watch, the window's own mouse events, sent the way the watch sends its
+    /// own. Registered while painting, for the next frame's events.
+    fn feed_window_pointer(&self, window: &mut Window) {
+        let sender = self.sender.clone();
+        let frame = self.frame;
+        let send = Rc::new(move |input, position: gpui::Point<gpui::Pixels>| {
+            let at = (f32::from(position.x), f32::from(position.y));
+            if let Some(event) = window_pointer(input, at, frame) {
+                let _ = sender.unbounded_send(Signal::Pointer(event));
+            }
+        });
+        let capture = gpui::DispatchPhase::Capture;
+        let moved = send.clone();
+        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, _| {
+            if phase == capture {
+                moved(WindowInput::Moved, event.position);
+            }
+        });
+        let down = send.clone();
+        window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, _, _| {
+            if phase == capture {
+                down(WindowInput::Down(event.button), event.position);
+            }
+        });
+        let up = send.clone();
+        window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, _| {
+            if phase == capture {
+                up(WindowInput::Up(event.button), event.position);
+            }
+        });
+        window.on_mouse_event(move |event: &gpui::MouseExitEvent, phase, _, _| {
+            if phase == capture {
+                send(WindowInput::Exited, event.position);
+            }
+        });
     }
 
     fn screens_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -912,16 +1030,21 @@ impl IslandView {
             self.refresh_ears(window, cx);
         }
         match effect {
-            Effect::Focus => {
-                if let Err(error) = toolcrab_platform::focus_overlay(window) {
-                    eprintln!("toolcrab: {error:#}");
+            Effect::Focus => match toolcrab_platform::focus_overlay(window) {
+                // A focused section without keys would show a caret no typing reaches.
+                Err(error) if is_unsupported(&error) => self.takes_keys = false,
+                result => {
+                    if let Err(error) = result {
+                        eprintln!("toolcrab: {error:#}");
+                    }
+                    self.focus_section(window, cx);
                 }
-                self.focus_section(window, cx);
-            }
+            },
             Effect::Unfocus => {
                 self.section_focus_pending = false;
-                if let Err(error) = toolcrab_platform::unfocus_overlay(window) {
-                    eprintln!("toolcrab: {error:#}");
+                match toolcrab_platform::unfocus_overlay(window) {
+                    Err(error) if !is_unsupported(&error) => eprintln!("toolcrab: {error:#}"),
+                    _ => {}
                 }
             }
             Effect::None => {}
@@ -1225,7 +1348,7 @@ impl IslandView {
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
-        if matches!(self.machine.phase(), Phase::Expanded { by_hover: false }) {
+        if self.takes_keys && matches!(self.machine.phase(), Phase::Expanded { by_hover: false }) {
             self.focus_section(window, cx);
         }
         cx.notify();
@@ -1259,6 +1382,10 @@ impl Render for IslandView {
             {
                 self.resize(width, height);
             }
+        }
+        if !self.global_pointer {
+            // The zone follows the size targets the resize above may have moved.
+            self.update_click_through(window, cx);
         }
         // After the resize above: a size change that starts in this frame must ask for the next
         // frame, or the shape waits for some other redraw and then jumps to its end.
@@ -1316,9 +1443,14 @@ impl Render for IslandView {
                     .unwrap_or_else(|error| format!("{error:#}"))
             );
         }
+        let feeds_pointer = !self.global_pointer;
+        let feed = cx.entity().downgrade();
         let painter = canvas(
             |_, _, _| {},
-            move |bounds, _, window, _| {
+            move |bounds, _, window, cx| {
+                if feeds_pointer && let Some(view) = feed.upgrade() {
+                    view.read(cx).feed_window_pointer(window);
+                }
                 let origin = bounds.origin;
                 let fill = |shape: &Shape, alpha: f32, window: &mut Window| {
                     if alpha <= 0.0 || shape.height <= 0.0 {
@@ -1651,6 +1783,193 @@ mod tests {
         assert_eq!(
             wrapped,
             2.0 * tokens::QUICK_ROW_HEIGHT + tokens::QUICK_GAP + below
+        );
+    }
+
+    /// A 1280 × 800 screen right of another one, under a 32-point panel, as X11 reports it.
+    fn panel_screen() -> Screen {
+        Screen {
+            frame: Rect {
+                x: 1920.0,
+                y: 0.0,
+                width: 1280.0,
+                height: 800.0,
+            },
+            menu_bar_height: 32.0,
+            notch: None,
+        }
+    }
+
+    #[test]
+    fn with_a_global_watch_the_window_takes_the_pointer_only_while_it_is_on_the_island() {
+        let zone = Rect {
+            x: 262.0,
+            y: -4.0,
+            width: 188.0,
+            height: 38.0,
+        };
+        assert_eq!(input_zone(zone, true, true), Some(zone));
+        assert_eq!(input_zone(zone, false, true), None, "clicks pass through");
+        assert_eq!(
+            input_zone(zone, false, false),
+            Some(zone),
+            "without a watch only the zone tells the pointer came"
+        );
+        assert_eq!(input_zone(zone, true, false), Some(zone));
+    }
+
+    #[test]
+    fn the_windows_own_events_become_global_points_like_the_watch_reports() {
+        let frame = window_frame(&panel_screen());
+        let at = (300.5, 12.25);
+        let global = (f64::from(frame.x + 300.5), f64::from(frame.y + 12.25));
+        assert_eq!(
+            window_pointer(WindowInput::Moved, at, frame),
+            Some(PointerEvent::Moved(global.0, global.1))
+        );
+        for button in [gpui::MouseButton::Left, gpui::MouseButton::Right] {
+            assert_eq!(
+                window_pointer(WindowInput::Down(button), at, frame),
+                Some(PointerEvent::Down(global.0, global.1)),
+                "{button:?}"
+            );
+        }
+        assert_eq!(
+            window_pointer(WindowInput::Up(gpui::MouseButton::Left), at, frame),
+            Some(PointerEvent::Up(global.0, global.1))
+        );
+        assert_eq!(
+            window_pointer(WindowInput::Down(gpui::MouseButton::Middle), at, frame),
+            None,
+            "the watch reports no middle button"
+        );
+        for button in [
+            gpui::MouseButton::Left,
+            gpui::MouseButton::Right,
+            gpui::MouseButton::Middle,
+        ] {
+            assert_eq!(
+                window_pointer(WindowInput::Up(button), at, frame),
+                Some(PointerEvent::Up(global.0, global.1)),
+                "every release ends a held button: {button:?}"
+            );
+        }
+        assert_eq!(
+            window_pointer(WindowInput::Moved, (0.0, 0.0), frame),
+            Some(PointerEvent::Moved(f64::from(frame.x), f64::from(frame.y))),
+            "the window's corner"
+        );
+    }
+
+    /// A machine opened by a click on the island that closes `delay` after leaving.
+    fn click_opened(delay: std::time::Duration, now: Instant) -> Machine {
+        let mut machine = Machine::new(false);
+        machine.set_close_on_leave(true, delay);
+        let point = PointerEvent::Down(0.0, 0.0);
+        for event in machine_events(point, true, false, true, Place::Content) {
+            machine.step(event, now);
+        }
+        assert!(matches!(machine.phase(), Phase::Expanded { .. }));
+        machine
+    }
+
+    fn feed(machine: &mut Machine, events: Vec<Event>, now: Instant) {
+        for event in events {
+            machine.step(event, now);
+        }
+    }
+
+    #[test]
+    fn a_drag_released_outside_the_zone_closes_after_the_delay() {
+        let delay = std::time::Duration::from_millis(600);
+        let start = Instant::now();
+        let mut machine = click_opened(delay, start);
+        let point = PointerEvent::Moved(0.0, 0.0);
+        feed(
+            &mut machine,
+            machine_events(point, false, true, true, Place::Outside),
+            start,
+        );
+        assert_eq!(machine.next_deadline(), None, "the drag counts as inside");
+        let released = start + delay;
+        let up = PointerEvent::Up(0.0, 0.0);
+        let events = machine_events(up, false, false, true, Place::Outside);
+        assert_eq!(events, vec![Event::Release, Event::Pointer(false)]);
+        feed(&mut machine, events, released);
+        assert_eq!(machine.next_deadline(), Some(released + delay));
+        machine.step(
+            Event::Tick,
+            released + delay - std::time::Duration::from_millis(1),
+        );
+        assert!(matches!(machine.phase(), Phase::Expanded { .. }));
+        machine.step(Event::Tick, released + delay);
+        assert_eq!(machine.phase(), Phase::Closed);
+    }
+
+    #[test]
+    fn a_release_on_the_zone_keeps_the_island_open() {
+        let delay = std::time::Duration::from_millis(600);
+        let start = Instant::now();
+        let mut machine = click_opened(delay, start);
+        let up = PointerEvent::Up(0.0, 0.0);
+        for drag in [false, true] {
+            let events = machine_events(up, true, drag, true, Place::Content);
+            assert_eq!(events, vec![Event::Release], "drag {drag}");
+            feed(&mut machine, events, start);
+        }
+        assert_eq!(machine.next_deadline(), None);
+    }
+
+    #[test]
+    fn a_right_click_then_leaving_closes_after_the_delay() {
+        let delay = std::time::Duration::from_millis(600);
+        let start = Instant::now();
+        let mut machine = click_opened(delay, start);
+        let frame = window_frame(&panel_screen());
+        let right = gpui::MouseButton::Right;
+        for input in [WindowInput::Down(right), WindowInput::Up(right)] {
+            let point = window_pointer(input, (300.0, 10.0), frame).expect("a right button event");
+            feed(
+                &mut machine,
+                machine_events(point, true, false, true, Place::Content),
+                start,
+            );
+        }
+        let left = start + delay;
+        let exit = window_pointer(WindowInput::Exited, (300.0, 10.0), frame).expect("a leave");
+        feed(
+            &mut machine,
+            machine_events(exit, false, false, false, Place::Outside),
+            left,
+        );
+        assert_eq!(machine.next_deadline(), Some(left + delay));
+    }
+
+    #[test]
+    fn leaving_the_window_is_a_point_off_every_zone() {
+        let screen = panel_screen();
+        let frame = window_frame(&screen);
+        let Some(PointerEvent::Moved(x, y)) =
+            window_pointer(WindowInput::Exited, (350.0, 10.0), frame)
+        else {
+            panic!("a leave is a move");
+        };
+        let local = (x as f32 - frame.x, y as f32 - frame.y);
+        let zones = [
+            pointer_zone(&Shape::closed(&screen), frame.width, HOVER_MARGIN),
+            pointer_zone(&Shape::eared(&screen, 1.0, 0.0), frame.width, HOVER_MARGIN),
+            pointer_zone(
+                &Shape::expanded(&screen, frame.width, frame.height),
+                frame.width,
+                CLOSE_MARGIN,
+            ),
+        ];
+        for zone in zones {
+            assert!(!zone.contains(local.0, local.1), "{zone:?} at {local:?}");
+        }
+        assert!(
+            x < f64::from(frame.x) && y < f64::from(frame.y),
+            "outside the window"
         );
     }
 }

@@ -115,7 +115,7 @@ impl FeatureUi for ProcessesFeatureUi {
             label_key: key!("settings.pages.processes"),
             icon: Lucide::Cpu,
             rank: 90,
-            groups: Rc::new(|_| {
+            groups: Rc::new(|_, _| {
                 let open = Control::custom("open-agents-page", |options, _, _| {
                     capped(Button::new("open-agents-page"), options.layout())
                         .label(t!("settings.processes.open_agents"))

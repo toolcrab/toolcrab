@@ -1,16 +1,20 @@
 //! X11 backend, also used under XWayland: the displays (RandR monitors, `_NET_WORKAREA`), the
-//! popover's window made a panel, the end of a launch sequence, the process of the active window
-//! and the keyboard mapping, each through its own short x11rb connection.
+//! popover's window made a panel, the island's overlay window placed and its input shaped, the
+//! end of a launch sequence, the process of the active window and the keyboard mapping, each
+//! through its own short x11rb connection; screen changes through a watcher's own one.
 
 use anyhow::{Context, Result, bail};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::connection::Connection;
 use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::Event;
-use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::randr::{ConnectionExt as _, NotifyMask};
+use x11rb::protocol::shape;
+use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
-    ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Window, WindowClass,
+    ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Rectangle, StackMode, Window,
+    WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -18,7 +22,7 @@ use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT};
 
 use super::screens::{self, Monitor, PixelRect};
 use super::startup;
-use crate::{Display, ScreenRect};
+use crate::{Display, LocalRect, ScreenRect, ScreenWatch};
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -249,6 +253,141 @@ pub(crate) fn finish_panel(window: &dyn HasWindowHandle, frame: ScreenRect) -> R
     to_root(atoms._NET_ACTIVE_WINDOW, [SOURCE_PAGER, now, 0, 0, 0])?;
     conn.sync().context("X11 panel requests")?;
     Ok(())
+}
+
+/// Places the override-redirect `window` at `frame` (global points), above every other window.
+pub(crate) fn set_overlay_frame(window: &dyn HasWindowHandle, frame: ScreenRect) -> Result<()> {
+    let id = x_window(window)?;
+    let screen = connect()?;
+    let place = screens::pixels(frame, screen.scale);
+    let aux = ConfigureWindowAux::new()
+        .x(place.x)
+        .y(place.y)
+        .width(place.width)
+        .height(place.height)
+        .stack_mode(StackMode::ABOVE);
+    screen.conn.configure_window(id, &aux)?;
+    screen.conn.sync().context("X11 overlay frame")?;
+    Ok(())
+}
+
+/// Shapes `window`'s input (XFIXES) to `zone`, window-local points: the pointer passes through
+/// everywhere else, and through all of it for `None`.
+pub(crate) fn set_input_zone(window: &dyn HasWindowHandle, zone: Option<LocalRect>) -> Result<()> {
+    let id = x_window(window)?;
+    let screen = connect()?;
+    let conn = &screen.conn;
+    let size = conn.get_geometry(id)?.reply()?;
+    let rectangles: Vec<Rectangle> = screens::input_rect(
+        zone,
+        u32::from(size.width),
+        u32::from(size.height),
+        screen.scale,
+    )
+    .map(|rect| Rectangle {
+        x: rect.x as i16,
+        y: rect.y as i16,
+        width: rect.width as u16,
+        height: rect.height as u16,
+    })
+    .into_iter()
+    .collect();
+    conn.xfixes_query_version(5, 0)?.reply()?;
+    let region = conn.generate_id()?;
+    conn.xfixes_create_region(region, &rectangles)?;
+    conn.xfixes_set_window_shape_region(id, shape::SK::INPUT, 0, 0, region)?;
+    conn.xfixes_destroy_region(region)?;
+    conn.sync().context("X11 input shape")?;
+    Ok(())
+}
+
+/// `window`'s place, size and override-redirect flag as one line.
+pub(crate) fn overlay_debug(window: &dyn HasWindowHandle) -> Result<String> {
+    let id = x_window(window)?;
+    let (conn, _) = x11rb::connect(None).context("no X11 display")?;
+    let geometry = conn.get_geometry(id)?.reply()?;
+    let attributes = conn.get_window_attributes(id)?.reply()?;
+    Ok(format!(
+        "X11 window {id:#x} at {},{} size {}×{} px, override-redirect {}, mapped {:?}",
+        geometry.x,
+        geometry.y,
+        geometry.width,
+        geometry.height,
+        attributes.override_redirect,
+        attributes.map_state,
+    ))
+}
+
+struct X11ScreenWatch {
+    conn: std::sync::Arc<RustConnection>,
+    /// The watcher's own window; destroying it ends the watcher thread.
+    stop: Window,
+}
+
+impl ScreenWatch for X11ScreenWatch {}
+
+impl Drop for X11ScreenWatch {
+    fn drop(&mut self) {
+        let _ = self.conn.destroy_window(self.stop);
+        let _ = self.conn.flush();
+    }
+}
+
+/// Calls `on_change` on a watcher thread when RandR reports a change of the screen, its
+/// outputs or CRTCs, or the window manager changes `_NET_WORKAREA`. Dropping the result stops it.
+pub(crate) fn watch_screens(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn ScreenWatch>> {
+    let (conn, number) = x11rb::connect(None).context("no X11 display")?;
+    let root = conn.setup().roots[number].root;
+    let workarea = conn
+        .intern_atom(false, b"_NET_WORKAREA")?
+        .reply()
+        .context("_NET_WORKAREA")?
+        .atom;
+    let stop = conn.generate_id()?;
+    conn.create_window(
+        COPY_DEPTH_FROM_PARENT,
+        stop,
+        root,
+        -100,
+        -100,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        COPY_FROM_PARENT,
+        &CreateWindowAux::new()
+            .override_redirect(1)
+            .event_mask(EventMask::STRUCTURE_NOTIFY),
+    )?;
+    conn.randr_select_input(
+        root,
+        NotifyMask::SCREEN_CHANGE | NotifyMask::OUTPUT_CHANGE | NotifyMask::CRTC_CHANGE,
+    )?;
+    conn.change_window_attributes(
+        root,
+        &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    )?;
+    conn.sync().context("X11 screen watch")?;
+    let conn = std::sync::Arc::new(conn);
+    let watcher = conn.clone();
+    std::thread::Builder::new()
+        .name("toolcrab-screens".into())
+        .spawn(move || {
+            loop {
+                match watcher.wait_for_event() {
+                    Ok(Event::DestroyNotify(event)) if event.window == stop => return,
+                    Ok(Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_)) => on_change(),
+                    Ok(Event::PropertyNotify(event)) if event.atom == workarea => on_change(),
+                    Ok(_) => {}
+                    Err(error) => {
+                        eprintln!("toolcrab: the screen watch ended: {error}");
+                        return;
+                    }
+                }
+            }
+        })
+        .context("the screen watch thread")?;
+    Ok(Box::new(X11ScreenWatch { conn, stop }))
 }
 
 /// Broadcasts the startup-notification `remove` message for the sequence `id` to the window

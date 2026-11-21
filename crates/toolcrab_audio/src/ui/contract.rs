@@ -253,7 +253,7 @@ impl FeatureUi for AudioFeatureUi {
             label_key: key!("settings.pages.audio"),
             icon: Lucide::Volume2,
             rank: 40,
-            groups: Rc::new(|_| vec![audio_group()]),
+            groups: Rc::new(|_, _| vec![audio_group()]),
         })
     }
 
@@ -446,7 +446,7 @@ mod tests {
             (page.id, page.rank, page.icon),
             ("audio", 40, Lucide::Volume2)
         );
-        let groups = (page.groups)(&Settings::default());
+        let groups = (page.groups)(&Settings::default(), &toolcrab_platform::Capabilities::ALL);
         assert_eq!(groups.len(), 1);
         let rows: Vec<_> = groups[0].rows.iter().map(|row| row.label.clone()).collect();
         assert_eq!(

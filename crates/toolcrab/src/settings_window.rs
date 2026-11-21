@@ -204,7 +204,7 @@ fn edited_settings(uis: &UiRegistry) -> Vec<(String, [Option<toolcrab_platform::
         .flat_map(|page| {
             let page_needs = crate::features::needs(page.id);
             match page.body {
-                Body::Declared(spec) => (spec.groups)(&settings)
+                Body::Declared(spec) => (spec.groups)(&settings, &Capabilities::ALL)
                     .into_iter()
                     .flat_map(|group| group.rows)
                     .filter_map(|row| Some((row.setting()?.to_string(), [page_needs, row.needs])))

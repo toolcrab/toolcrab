@@ -307,6 +307,7 @@ Capabilities:
   system_sample     available
   processes         available
   overlay_windows   available
+  global_pointer    available
 
 Permissions (of this process):
   accessibility     missing
@@ -349,6 +350,7 @@ Directories:
                     "system_sample": "available",
                     "processes": "available",
                     "overlay_windows": "available",
+                    "global_pointer": "available",
                 },
                 "permissions": { "accessibility": "missing" },
                 "directories": {
