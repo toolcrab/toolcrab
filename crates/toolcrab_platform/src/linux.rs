@@ -6,17 +6,21 @@
 //! awake (else the ScreenSaver service) and the colour picker; MPRIS gives the media keys;
 //! procfs gives the machine load;
 //! `xdg-open` and the file manager open and show files; file previews come from the shared
-//! thumbnail cache; processes come from procfs (its reader is plain Rust too); the Wayland
-//! module is a placeholder.
+//! thumbnail cache; processes come from procfs (its reader is plain Rust too); apps come from
+//! the desktop entries and their icons from the icon theme; the Wayland module is a placeholder.
 
 use crate::PanelWindow;
 use session::Protocol;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod app_system;
+pub mod apps;
 pub mod awake;
 #[cfg(target_os = "linux")]
 mod clipboard;
 pub mod color;
 pub mod files;
+pub mod icon_theme;
 pub mod media;
 pub mod monitor;
 pub mod os_release;

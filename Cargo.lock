@@ -6793,6 +6793,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quick-look-thumbnailing",
  "raw-window-handle",
+ "resvg 0.46.0",
  "serde",
  "serde_json",
  "sys-locale",

@@ -393,7 +393,10 @@ pub fn app_icon_png(pid: Pid, pixels: u32) -> Option<Vec<u8>> {
     #[cfg(target_os = "macos")]
     return macos::app_icon_png(pid, pixels);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::app_system::app_icon_png(pid, pixels);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (pid, pixels);
         None
@@ -433,7 +436,10 @@ pub fn installed_app(app: &AppId, pixels: u32) -> Option<InstalledApp> {
     #[cfg(target_os = "macos")]
     return macos::installed_app(app.as_bundle()?, pixels);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::app_system::installed_app(app, pixels);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (app, pixels);
         None
@@ -445,7 +451,10 @@ pub fn running_apps() -> Vec<AppInfo> {
     #[cfg(target_os = "macos")]
     return macos::running_apps();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::app_system::running_apps();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Vec::new()
 }
 
@@ -1167,7 +1176,10 @@ pub fn owning_app(pid: Pid) -> Option<AppInfo> {
     #[cfg(target_os = "macos")]
     return macos::owning_app(pid);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::app_system::owning_app(pid);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = pid;
         None
