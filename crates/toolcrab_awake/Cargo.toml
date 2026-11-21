@@ -13,3 +13,6 @@ serde_json.workspace = true
 toolcrab_core.workspace = true
 toolcrab_platform.workspace = true
 toolcrab_ui.workspace = true
+
+[dev-dependencies]
+toolcrab_core = { workspace = true, features = ["test-support"] }

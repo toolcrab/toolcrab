@@ -128,6 +128,9 @@ pub(crate) fn source() -> Box<dyn AudioSource> {
 
 /// Whether the audio feature can work: `pactl` is there and the server answers it in time.
 pub(crate) fn support() -> Support {
+    if !crate::linux::PROBES_START_PROGRAMS {
+        return Support::Absent;
+    }
     let found = crate::linux::programs::find(&["pactl"]).is_some();
     let answers = found
         && crate::launch::output_within(command(&["-f", "json", "info"]), PROBE_TIMEOUT).is_ok_and(

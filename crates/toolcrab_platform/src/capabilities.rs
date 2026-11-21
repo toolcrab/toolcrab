@@ -475,8 +475,8 @@ mod tests {
         } else {
             // The tray, the hotkeys, pasting, the media keys, keep awake and the colour picker
             // depend on the session bus, the clipboard and the overlay windows on an X server,
-            // the samples and the processes on procfs, the GPU load on sysfs or `nvidia-smi`,
-            // the terminal on `PATH`, the audio on `pactl` and its server.
+            // the samples and the processes on procfs, the GPU load on sysfs (`nvidia-smi`
+            // outside tests), the terminal on `PATH`; the audio (`pactl`) is never probed here.
             let rest = Capabilities {
                 terminal: Support::Absent,
                 system_sample: Support::Absent,
@@ -494,6 +494,11 @@ mod tests {
                 ..capabilities()
             };
             assert_eq!(rest, Capabilities::NONE, "no other function yet");
+            assert_eq!(
+                capabilities().per_app_volume,
+                Support::Absent,
+                "a test starts no `pactl`"
+            );
         }
     }
 }

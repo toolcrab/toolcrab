@@ -58,6 +58,11 @@ mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
 
+/// Whether the probes may start a program (`pactl`, `nvidia-smi`); never in a test build
+/// (this crate's tests or feature `test-support`).
+#[cfg(target_os = "linux")]
+pub(crate) const PROBES_START_PROGRAMS: bool = !cfg!(any(test, feature = "test-support"));
+
 /// The `WAYLAND_DISPLAY` that [`choose_display_backend`] hid from GPUI.
 #[cfg(target_os = "linux")]
 static HIDDEN_WAYLAND_DISPLAY: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();

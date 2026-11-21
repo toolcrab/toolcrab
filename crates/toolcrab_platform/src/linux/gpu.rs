@@ -144,7 +144,8 @@ mod os {
                     .filter_map(|entry| entry.file_name().into_string().ok());
                 super::find_source(
                     super::busy_files(Path::new(DRM), names),
-                    crate::linux::programs::find(&[NVIDIA_SMI]),
+                    crate::linux::programs::find(&[NVIDIA_SMI])
+                        .filter(|_| crate::linux::PROBES_START_PROGRAMS),
                     &System,
                 )
             })
