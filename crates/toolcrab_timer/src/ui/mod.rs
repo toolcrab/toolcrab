@@ -648,18 +648,13 @@ impl Render for QuickTimer {
                 .children(buttons)
                 .into_any_element();
         }
-        let width = if self.group {
-            quick_item_width(1)
-        } else {
-            quick_width()
-        };
+        // The strip gives the slot its fixed width; the time takes what the buttons leave, so a
+        // done timer (no pause button) still ends with its close button at the edge.
         h_flex()
-            .w(px(width))
-            .h(px(tokens::QUICK_ITEM_HEIGHT))
-            .flex_none()
+            .size_full()
             .gap(px(tokens::QUICK_GAP))
             .font_family(cx.theme().mono_font_family.clone())
-            .child(div().w(px(quick_width())).flex_none().child(time))
+            .child(div().flex_1().min_w_0().child(time))
             .children(buttons)
             .into_any_element()
     }
