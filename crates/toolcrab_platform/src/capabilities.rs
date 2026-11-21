@@ -46,8 +46,6 @@ pub struct Capabilities {
     pub global_pointer: Support,
     /// Opening a terminal app (`open_terminal`).
     pub terminal: Support,
-    /// Homebrew casks (apps Homebrew installs); Homebrew on Linux has formulae only.
-    pub casks: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -70,12 +68,11 @@ pub enum Capability {
     OverlayWindows,
     GlobalPointer,
     Terminal,
-    Casks,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 17] = [
+    pub const ALL: [Capability; 16] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -92,7 +89,6 @@ impl Capability {
         Capability::OverlayWindows,
         Capability::GlobalPointer,
         Capability::Terminal,
-        Capability::Casks,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -114,7 +110,6 @@ impl Capability {
             Capability::OverlayWindows => "overlay_windows",
             Capability::GlobalPointer => "global_pointer",
             Capability::Terminal => "terminal",
-            Capability::Casks => "casks",
         }
     }
 
@@ -213,7 +208,6 @@ impl Capabilities {
             overlay_windows: support,
             global_pointer: support,
             terminal: support,
-            casks: support,
         }
     }
 
@@ -236,7 +230,6 @@ impl Capabilities {
             Capability::OverlayWindows => self.overlay_windows,
             Capability::GlobalPointer => self.global_pointer,
             Capability::Terminal => self.terminal,
-            Capability::Casks => self.casks,
         }
     }
 
@@ -268,14 +261,13 @@ impl Capabilities {
             Capability::OverlayWindows => &mut self.overlay_windows,
             Capability::GlobalPointer => &mut self.global_pointer,
             Capability::Terminal => &mut self.terminal,
-            Capability::Casks => &mut self.casks,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 17] {
+    pub fn entries(&self) -> [(&'static str, Support); 16] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -294,7 +286,6 @@ impl Capabilities {
             overlay_windows,
             global_pointer,
             terminal,
-            casks,
         } = *self;
         [
             ("tray", tray),
@@ -313,7 +304,6 @@ impl Capabilities {
             ("overlay_windows", overlay_windows),
             ("global_pointer", global_pointer),
             ("terminal", terminal),
-            ("casks", casks),
         ]
     }
 }
@@ -487,7 +477,6 @@ mod tests {
             // depend on the session bus, the clipboard and the overlay windows on an X server,
             // the samples and the processes on procfs, the GPU load on sysfs (`nvidia-smi`
             // outside tests), the terminal on `PATH`; the audio (`pactl`) is never probed here.
-            // Casks are macOS only.
             let rest = Capabilities {
                 terminal: Support::Absent,
                 system_sample: Support::Absent,

@@ -4,7 +4,6 @@
 
 use std::time::Duration;
 
-use toolcrab_platform::{Capabilities, Capability};
 use toolcrab_ui::{i18n, t, tn};
 
 use crate::service::brew::{Action, Kind};
@@ -28,21 +27,6 @@ impl Filter {
         Filter::Formulae,
         Filter::Casks,
     ];
-
-    /// The filters this session shows: no Casks where Homebrew has none (Linux).
-    pub fn offered(capabilities: &Capabilities) -> Vec<Filter> {
-        Filter::ALL
-            .into_iter()
-            .filter(|filter| capabilities.offers(filter.needs()))
-            .collect()
-    }
-
-    fn needs(self) -> Option<Capability> {
-        match self {
-            Filter::Casks => Some(Capability::Casks),
-            Filter::All | Filter::Outdated | Filter::Formulae => None,
-        }
-    }
 
     pub fn label(self) -> String {
         match self {
@@ -503,36 +487,6 @@ mod tests {
         assert_eq!(action_title(&cask), "Upgrading viewer-app");
         assert_eq!(action_title(&Action::UpgradeAll), "Upgrading all packages");
         assert_eq!(action_title(&Action::Update), "Updating Homebrew");
-    }
-
-    #[test]
-    fn the_casks_filter_shows_only_where_homebrew_has_casks() {
-        use toolcrab_platform::Support;
-        let all = [
-            Filter::All,
-            Filter::Outdated,
-            Filter::Formulae,
-            Filter::Casks,
-        ];
-        assert_eq!(Filter::offered(&Capabilities::ALL), all);
-        assert_eq!(
-            Filter::offered(&Capabilities::NONE.with(Capability::Casks, Support::Available)),
-            all,
-            "needs nothing else"
-        );
-        let formulae_only = [Filter::All, Filter::Outdated, Filter::Formulae];
-        assert_eq!(Filter::offered(&Capabilities::NONE), formulae_only);
-        assert_eq!(
-            Filter::offered(&Capabilities::ALL.with(Capability::Casks, Support::Absent)),
-            formulae_only,
-            "Homebrew on Linux"
-        );
-        assert_eq!(
-            Filter::offered(&Capabilities::NONE.with(Capability::Casks, Support::Limited("x"))),
-            all,
-            "a limit still offers"
-        );
-        assert!(Filter::offered(&Capabilities::NONE).contains(&Filter::default()));
     }
 
     #[test]
