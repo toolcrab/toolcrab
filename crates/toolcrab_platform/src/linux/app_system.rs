@@ -8,11 +8,11 @@ use std::time::{Duration, Instant, SystemTime};
 use super::apps::{self, Index, Locale};
 use super::icon_theme;
 use super::procfs::Dir;
-use crate::{AppId, AppIdKind, AppInfo, InstalledApp, Pid};
+use crate::{AppGroup, AppId, AppIdKind, AppInfo, InstalledApp, Pid};
 
 /// How long the index is trusted before its folders' modification times are compared again.
 const INDEX_CHECK: Duration = Duration::from_secs(5);
-/// How long the icon theme name is trusted.
+/// How long the icon theme names are trusted.
 const THEME_CHECK: Duration = Duration::from_secs(60);
 const PORTAL_TIMEOUT: Duration = Duration::from_millis(500);
 /// The largest side an SVG is rasterised at.
@@ -134,32 +134,39 @@ pub(crate) fn app_icon_png(pid: Pid, pixels: u32) -> Option<Vec<u8>> {
     icon_png(entry.icon.as_deref()?, pixels)
 }
 
+pub(crate) fn app_group(pid: Pid) -> Option<AppGroup> {
+    apps::app_group(&proc(), &index(), pid)
+}
+
 fn icon_png(icon: &str, pixels: u32) -> Option<Vec<u8>> {
     let home = crate::dirs::absolute(&env, "HOME");
     let bases = icon_theme::base_dirs(home.as_deref(), &data_dirs());
-    let path = icon_theme::icon_file(&bases, &theme_name(), icon, pixels)?;
+    let path = icon_theme::icon_file(&bases, &themes(), icon, pixels)?;
     icon_theme::icon_png(&path, pixels, svg_png)
 }
 
-/// The icon theme name ([`icon_theme::configured_theme`]), read at most every [`THEME_CHECK`].
-fn theme_name() -> String {
-    static CACHE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// The icon themes searched ([`icon_theme::configured_themes`]), read at most every
+/// [`THEME_CHECK`].
+fn themes() -> Vec<String> {
+    static CACHE: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
     let mut cache = CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((name, read)) = cache.as_ref()
+    if let Some((names, read)) = cache.as_ref()
         && read.elapsed() < THEME_CHECK
     {
-        return name.clone();
+        return names.clone();
     }
     let config = crate::dirs::absolute(&env, "XDG_CONFIG_HOME")
         .or_else(|| crate::dirs::absolute(&env, "HOME").map(|home| home.join(".config")));
     let portal = super::tray::within(PORTAL_TIMEOUT, portal_icon_theme).flatten();
-    let name = icon_theme::configured_theme(portal, |file| {
-        std::fs::read_to_string(config.as_ref()?.join(file)).ok()
-    });
-    *cache = Some((name.clone(), Instant::now()));
-    name
+    let names = icon_theme::configured_themes(
+        portal,
+        |file| std::fs::read_to_string(config.as_ref()?.join(file)).ok(),
+        env("XDG_CURRENT_DESKTOP").as_deref(),
+    );
+    *cache = Some((names.clone(), Instant::now()));
+    names
 }
 
 /// `org.gnome.desktop.interface icon-theme` through the portal's Settings.

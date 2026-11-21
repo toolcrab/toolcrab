@@ -1,33 +1,46 @@
-//! Which app a process belongs to, read from its executable path, so an app and its helpers
-//! can be shown as one.
+//! Which app a process belongs to, so an app and its helpers can be shown as one.
 
-/// The app an executable lies in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AppGroup<'a> {
-    /// Same for every process of one app install (on macOS the outermost `.app` bundle path).
-    pub key: &'a str,
+use crate::Pid;
+
+/// The app a process belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppGroup {
+    /// Same for every process of one app (on macOS the outermost `.app` bundle path, on Linux
+    /// the desktop file id).
+    pub key: String,
     /// The app's name for a row label.
-    pub name: &'a str,
+    pub name: String,
     /// Whether the executable is the app's own main executable, not a helper.
     pub is_main: bool,
 }
 
-/// The app group of the executable at `path` on this OS; `None` outside an app, or where
-/// the OS has no app layout to read yet.
-pub fn app_group_of(path: &str) -> Option<AppGroup<'_>> {
+/// The app group of process `pid`, whose executable is at `path`: on macOS the bundle the path
+/// lies in, on Linux the app the process itself names (its sandbox, systemd unit, launch or
+/// executable; not a parent's). `None` outside an app or where the OS names no apps. Takes a
+/// few file reads on Linux: cache it per process.
+pub fn app_group_of(pid: Pid, path: Option<&str>) -> Option<AppGroup> {
     #[cfg(target_os = "macos")]
-    return macos_app_group(path);
+    {
+        let _ = pid;
+        macos_app_group(path?)
+    }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         let _ = path;
+        crate::linux::app_system::app_group(pid)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (pid, path);
         None
     }
 }
 
 /// The macOS rule: the outermost `.app` bundle the path lies in, named after the bundle; the
 /// main executable is `<bundle>/Contents/MacOS/<name>`.
-pub fn macos_app_group(path: &str) -> Option<AppGroup<'_>> {
+pub fn macos_app_group(path: &str) -> Option<AppGroup> {
     let end = path.find(".app/")? + ".app".len();
     let bundle = &path[..end];
     let folder = bundle.rsplit('/').next().unwrap_or(bundle);
@@ -35,8 +48,8 @@ pub fn macos_app_group(path: &str) -> Option<AppGroup<'_>> {
         .strip_prefix("/Contents/MacOS/")
         .is_some_and(|name| !name.is_empty() && !name.contains('/'));
     Some(AppGroup {
-        key: bundle,
-        name: folder.trim_end_matches(".app"),
+        key: bundle.to_owned(),
+        name: folder.trim_end_matches(".app").to_owned(),
         is_main,
     })
 }
@@ -48,7 +61,9 @@ mod tests {
     #[test]
     fn the_bundle_is_the_outermost_app() {
         assert_eq!(
-            macos_app_group("/Applications/A.app/Contents/B.app/Contents/MacOS/B").map(|g| g.key),
+            macos_app_group("/Applications/A.app/Contents/B.app/Contents/MacOS/B")
+                .map(|g| g.key)
+                .as_deref(),
             Some("/Applications/A.app")
         );
         assert_eq!(macos_app_group("/usr/bin/node"), None);
@@ -62,9 +77,11 @@ mod tests {
     #[test]
     fn the_name_is_the_bundle_folder_without_the_extension() {
         let group = macos_app_group("/Applications/Web Browser.app/Contents/MacOS/Web Browser");
-        assert_eq!(group.map(|g| g.name), Some("Web Browser"));
+        assert_eq!(group.map(|g| g.name).as_deref(), Some("Web Browser"));
         assert_eq!(
-            macos_app_group("Relative.app/Contents/MacOS/R").map(|g| g.name),
+            macos_app_group("Relative.app/Contents/MacOS/R")
+                .map(|g| g.name)
+                .as_deref(),
             Some("Relative"),
             "no leading slash"
         );
@@ -88,8 +105,10 @@ mod tests {
     }
 
     #[test]
-    fn only_macos_reads_app_bundles() {
-        let path = "/Applications/A.app/Contents/MacOS/A";
-        assert_eq!(app_group_of(path).is_some(), cfg!(target_os = "macos"));
+    fn macos_groups_by_the_path_and_without_one_there_is_no_group() {
+        let path = Some("/Applications/A.app/Contents/MacOS/A");
+        let found = app_group_of(Pid(u32::MAX), path);
+        assert_eq!(found.is_some(), cfg!(target_os = "macos"));
+        assert_eq!(app_group_of(Pid(u32::MAX), None), None);
     }
 }

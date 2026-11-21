@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::procfs::{self, PF_KTHREAD, ProcFs};
-use crate::{AppId, AppIdKind, AppInfo, Pid};
+use crate::{AppGroup, AppId, AppIdKind, AppInfo, Pid};
 
 /// How many processes `owning_app` asks, the process itself and its parents.
 pub const MAX_DEPTH: usize = 6;
@@ -433,7 +433,11 @@ impl Index {
                 .into_iter()
                 .chain(entry.try_exec.as_deref());
             for program in programs {
-                let mut paths: Vec<String> = resolve(program).into_iter().collect();
+                // `/snap/bin/firefox` resolves to `/usr/bin/snap`, which runs every snap.
+                let mut paths: Vec<String> = resolve(program)
+                    .filter(|path| exec_program(std::slice::from_ref(path)).is_some())
+                    .into_iter()
+                    .collect();
                 if program.starts_with('/') {
                     paths.push(program.to_owned());
                 }
@@ -496,11 +500,17 @@ pub fn cgroup_unit(cgroup: &str) -> Option<&str> {
 
 /// The desktop id a systemd unit names: `app[-<launcher>]-<id>-<random>.scope` and
 /// `app[-<launcher>]-<id>[@<random>].service` (the XDG systemd scheme, `-` in an id written
-/// `\x2d`), or a snap's `snap.<name>.<app>…` as `<name>_<app>`. `None` for any other unit or
-/// one whose parts cannot be told apart.
+/// `\x2d`), a snap's `snap.<name>.<app>…` as `<name>_<app>`, or dbus-broker's
+/// `dbus-:<connection>-<bus name>@<n>.service` (a D-Bus activated app's bus name is its id).
+/// `None` for any other unit or one whose parts cannot be told apart.
 pub fn unit_app_id(unit: &str) -> Option<String> {
     if let Some(snap) = unit.strip_prefix("snap.") {
         return snap_app_id(snap);
+    }
+    if let Some(activated) = unit.strip_prefix("dbus-:") {
+        let (head, _) = activated.strip_suffix(".service")?.split_once('@')?;
+        let id = systemd_unescape(head.split_once('-')?.1)?;
+        return (!id.is_empty()).then_some(id);
     }
     let head = if let Some(body) = unit.strip_suffix(".scope") {
         body.strip_prefix("app-")?.rsplit_once('-')?.0
@@ -622,6 +632,22 @@ pub fn app_at(fs: &impl ProcFs, index: &Index, pid: Pid) -> Option<AppInfo> {
         index.by_exe(exe).map(|entry| info(pid, entry))
     };
     from_unit.or_else(from_gio).or_else(from_exe)
+}
+
+/// The app `pid` itself names (as [`app_at`]) as a group: keyed by the desktop id, its main
+/// executable the program the app's entry runs.
+pub fn app_group(fs: &impl ProcFs, index: &Index, pid: Pid) -> Option<AppGroup> {
+    let app = app_at(fs, index, pid)?;
+    let key = app.app_id?.value;
+    let is_main = fs.link(&format!("{pid}/exe")).is_some_and(|exe| {
+        let exe = exe.strip_suffix(" (deleted)").unwrap_or(&exe);
+        index.by_exe(exe).is_some_and(|entry| entry.id == key)
+    });
+    Some(AppGroup {
+        key,
+        name: app.name,
+        is_main,
+    })
 }
 
 /// The parent of `pid` from its `stat`.
@@ -1015,6 +1041,36 @@ mod tests {
         );
         assert_eq!(id("snap.firefox.firefox-notauuid.scope"), None);
         assert_eq!(id("snap.firefox.scope"), None);
+        assert_eq!(
+            id("dbus-:1.2-org.gnome.Nautilus@0.service"),
+            some("org.gnome.Nautilus")
+        );
+        assert_eq!(
+            id(r"dbus-:1.14-org.example.My\x2dApp@3.service"),
+            some("org.example.My-App")
+        );
+        assert_eq!(id("dbus-:1.2-@0.service"), None);
+        assert_eq!(id("dbus-:1.2-org.gnome.Nautilus.service"), None);
+        assert_eq!(id("dbus.service"), None);
+        assert_eq!(id("session-2.scope"), None, "a plain session scope");
+    }
+
+    #[test]
+    fn a_session_scope_names_no_app_and_the_process_falls_back_to_its_executable() {
+        let index = desktop_index();
+        let fs = Fake::default()
+            .process(5, 1, 1000, "/usr/bin/editor")
+            .file(
+                "5/cgroup",
+                b"0::/user.slice/user-1000.slice/session-2.scope\n",
+            )
+            .process(6, 1, 1000, "/usr/bin/unknown")
+            .file(
+                "6/cgroup",
+                b"0::/user.slice/user-1000.slice/session-2.scope\n",
+            );
+        assert_eq!(id(app_at(&fs, &index, Pid(5))), Some((5, "editor".into())));
+        assert_eq!(app_at(&fs, &index, Pid(6)), None);
     }
 
     #[test]
@@ -1207,6 +1263,81 @@ mod tests {
             Some((2, "firefox".into()))
         );
         assert_eq!(deep_owner(MAX_DEPTH as u32 + 2), None);
+    }
+
+    fn snap_index() -> Index {
+        let firefox = DesktopFile {
+            id: "firefox_firefox".into(),
+            path: "/var/lib/snapd/desktop/applications/firefox_firefox.desktop".into(),
+        };
+        let text = "[Desktop Entry]\nType=Application\nName=Firefox\n\
+                    Exec=/snap/bin/firefox %u\nIcon=/snap/firefox/current/default256.png\n";
+        Index::build(
+            &[firefox],
+            &de(),
+            |_| Some(text.as_bytes().to_vec()),
+            |program| (program == "/snap/bin/firefox").then(|| "/usr/bin/snap".to_owned()),
+        )
+    }
+
+    #[test]
+    fn a_snap_command_names_its_app_but_the_snap_launcher_names_none() {
+        let index = snap_index();
+        let exe = |path: &str| index.by_exe(path).map(|entry| entry.id.as_str());
+        assert_eq!(exe("/usr/bin/snap"), None);
+        assert_eq!(exe("/snap/bin/firefox"), Some("firefox_firefox"));
+        assert_eq!(
+            exe("/snap/firefox/8762/usr/lib/firefox/firefox"),
+            Some("firefox_firefox")
+        );
+        let entry = index.get("firefox_firefox").unwrap();
+        assert_eq!(
+            entry.icon.as_deref(),
+            Some("/snap/firefox/current/default256.png")
+        );
+    }
+
+    #[test]
+    fn firefox_content_processes_group_under_the_snap_app() {
+        let index = snap_index();
+        let scope = b"0::/user.slice/user-1000.slice/user@1000.service/app.slice/\
+                      snap.firefox.firefox-2b4e6f1a-3c5d-4e7f-8a9b-0c1d2e3f4a5b.scope\n";
+        let firefox = "/snap/firefox/8762/usr/lib/firefox/firefox";
+        let fs = Fake::default()
+            .process(100, 1, 1000, firefox)
+            .file("100/cgroup", scope)
+            .process(101, 100, 1000, firefox)
+            .file("101/cgroup", scope)
+            .process(
+                102,
+                100,
+                1000,
+                "/snap/firefox/8762/usr/lib/firefox/crashhelper",
+            )
+            .file("102/cgroup", scope)
+            .process(103, 1, 1000, "/usr/bin/snap")
+            .file(
+                "103/cgroup",
+                b"0::/user.slice/user-1000.slice/session-2.scope\n",
+            );
+        let group = |pid: u32| app_group(&fs, &index, Pid(pid));
+        let main = AppGroup {
+            key: "firefox_firefox".into(),
+            name: "Firefox".into(),
+            is_main: true,
+        };
+        assert_eq!(group(100), Some(main.clone()));
+        assert_eq!(group(101), Some(main.clone()), "a content process");
+        assert_eq!(
+            group(102),
+            Some(AppGroup {
+                is_main: false,
+                ..main
+            }),
+            "a helper of another executable, named by the scope"
+        );
+        assert_eq!(group(103), None);
+        assert_eq!(group(999), None);
     }
 
     #[test]

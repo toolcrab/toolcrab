@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use toolcrab_core::lease::{Lease, SamplerThread};
-use toolcrab_platform::{ListeningPort, Pid, ProcessSample, StopMode};
+use toolcrab_platform::{AppGroup, ListeningPort, Pid, ProcessSample, StopMode};
 
 use list::{Port, Process, cpu_percent, merge_ports};
 use stop::{Me, Reason, Stopper, Target, may_stop};
@@ -34,6 +34,8 @@ pub trait Source: Send + Sync {
     fn process(&self, pid: Pid) -> Option<ProcessSample>;
     fn sockets(&self, pid: Pid) -> Vec<ListeningPort>;
     fn working_dir(&self, pid: Pid) -> Option<String>;
+    /// The app process `pid` running `path` belongs to.
+    fn app_group(&self, pid: Pid, path: Option<&str>) -> Option<AppGroup>;
     fn stop(&self, pid: Pid, mode: StopMode) -> Result<()>;
     /// This app's pid and user id.
     fn me(&self) -> (i32, u32);
@@ -58,6 +60,10 @@ impl Source for SystemSource {
 
     fn working_dir(&self, pid: Pid) -> Option<String> {
         toolcrab_platform::working_dir(pid)
+    }
+
+    fn app_group(&self, pid: Pid, path: Option<&str>) -> Option<AppGroup> {
+        toolcrab_platform::app_group_of(pid, path)
     }
 
     fn stop(&self, pid: Pid, mode: StopMode) -> Result<()> {
@@ -91,10 +97,14 @@ struct CpuTimes {
 
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 
+/// The app of each process run seen at the last reading, with the path it was found for.
+type Apps = HashMap<(i32, i64), (Option<String>, Option<AppGroup>)>;
+
 #[derive(Default)]
 struct State {
     snapshot: Option<Snapshot>,
     cpu: CpuTimes,
+    apps: Apps,
 }
 
 /// What the sampler, the UI and the commands share; lives as long as the feature.
@@ -180,6 +190,8 @@ impl Shared {
             .at
             .map_or(Duration::ZERO, |at| now.duration_since(at));
         let mut times = HashMap::new();
+        let known = std::mem::take(&mut lock(&self.state).apps);
+        let mut apps: Apps = HashMap::new();
         let processes: Vec<Process> = samples
             .iter()
             .filter_map(|sample| {
@@ -188,6 +200,11 @@ impl Shared {
                 if let Some(ns) = sample.cpu_ns {
                     times.insert(key, ns);
                 }
+                let app = match known.get(&key) {
+                    Some((path, app)) if *path == sample.path => app.clone(),
+                    _ => self.source.app_group(sample.pid, sample.path.as_deref()),
+                };
+                apps.insert(key, (sample.path.clone(), app.clone()));
                 Some(Process {
                     pid,
                     ppid: i32::try_from(sample.ppid).ok()?,
@@ -200,6 +217,7 @@ impl Shared {
                         elapsed,
                     ),
                     resident: sample.resident,
+                    app,
                 })
             })
             .collect();
@@ -234,6 +252,7 @@ impl Shared {
             let mut state = lock(&self.state);
             state.cpu = cpu.clone();
             state.snapshot = Some(snapshot.clone());
+            state.apps = apps;
         }
         self.notify();
         (snapshot, cpu)
@@ -394,6 +413,7 @@ pub(crate) mod tests {
         pub sockets: Mutex<Vec<ListeningPort>>,
         pub signals: Mutex<Vec<(Pid, StopMode)>>,
         pub reads: AtomicUsize,
+        pub app_lookups: AtomicUsize,
         pub step: u64,
     }
 
@@ -442,6 +462,7 @@ pub(crate) mod tests {
                 ]),
                 signals: Mutex::new(Vec::new()),
                 reads: AtomicUsize::new(0),
+                app_lookups: AtomicUsize::new(0),
                 step: 50_000_000,
             }
         }
@@ -482,6 +503,11 @@ pub(crate) mod tests {
 
         fn working_dir(&self, pid: Pid) -> Option<String> {
             (pid == Pid(11)).then(|| "/work/shop".to_string())
+        }
+
+        fn app_group(&self, _pid: Pid, path: Option<&str>) -> Option<AppGroup> {
+            self.app_lookups.fetch_add(1, Ordering::SeqCst);
+            toolcrab_platform::macos_app_group(path?)
         }
 
         fn stop(&self, pid: Pid, mode: StopMode) -> Result<()> {
@@ -532,6 +558,9 @@ pub(crate) mod tests {
         fn working_dir(&self, pid: Pid) -> Option<String> {
             self.inner.working_dir(pid)
         }
+        fn app_group(&self, pid: Pid, path: Option<&str>) -> Option<AppGroup> {
+            self.inner.app_group(pid, path)
+        }
         fn stop(&self, pid: Pid, mode: StopMode) -> Result<()> {
             self.inner.stop(pid, mode)
         }
@@ -567,6 +596,36 @@ pub(crate) mod tests {
     pub(crate) fn shared() -> (Arc<Shared>, Arc<FakeSource>) {
         let source = Arc::new(FakeSource::new());
         (Arc::new(Shared::new(Box::new(source.clone()))), source)
+    }
+
+    #[test]
+    fn a_process_app_is_looked_up_once_per_run_and_again_after_an_exec() {
+        let (shared, source) = shared();
+        let lookups = || source.app_lookups.load(Ordering::SeqCst);
+        let app = "/Applications/Editor.app/Contents/MacOS/Editor";
+        lock(&source.processes)[2].path = Some(app.into());
+        let first = shared.read();
+        assert_eq!(lookups(), 5, "every process once");
+        let editor = first.processes.iter().find(|p| p.pid == 11).unwrap();
+        assert_eq!(editor.app.as_ref().map(|g| g.name.as_str()), Some("Editor"));
+        shared.read();
+        assert_eq!(lookups(), 5, "the same runs: no new lookup");
+        {
+            let mut processes = lock(&source.processes);
+            processes[2].path = Some("/usr/local/bin/node".into());
+            processes.push(sample(14, 1, "new", 0));
+            processes.retain(|process| process.pid != Pid(12));
+        }
+        let later = shared.read();
+        assert_eq!(
+            lookups(),
+            7,
+            "the process that ran another program, and the new one"
+        );
+        assert!(later.processes.iter().all(|process| process.app.is_none()));
+        lock(&source.processes)[3].started_us += 1;
+        shared.read();
+        assert_eq!(lookups(), 8, "a reused pid is a new run");
     }
 
     fn wait_for(what: &str, done: impl Fn() -> bool) {

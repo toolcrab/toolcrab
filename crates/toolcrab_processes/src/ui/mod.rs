@@ -39,7 +39,7 @@ pub struct ProcessesModel {
     handle: ProcessesHandle,
     view: View,
     sort: Sort,
-    /// App icons by bundle path; `None` while loading or when there is none.
+    /// App icons by app key; `None` while loading or when there is none.
     icons: HashMap<String, Option<Arc<Image>>>,
 }
 
@@ -88,9 +88,7 @@ impl ProcessesModel {
     }
 
     fn icon(&mut self, row: &Row, cx: &mut Context<Self>) -> Option<Arc<Image>> {
-        let bundle = toolcrab_platform::app_group_of(row.path.as_deref()?)?
-            .key
-            .to_string();
+        let bundle = row.app.clone()?;
         if let Some(icon) = self.icons.get(&bundle) {
             return icon.clone();
         }

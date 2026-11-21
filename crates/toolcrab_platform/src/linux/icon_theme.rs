@@ -107,20 +107,37 @@ fn usable(name: &str) -> Option<String> {
     (!bad).then(|| name.to_owned())
 }
 
-/// The icon theme the user chose: the portal's GNOME setting (`portal`), else KDE's
-/// `kdeglobals` `[Icons] Theme`, else GTK 4's then GTK 3's `settings.ini`
-/// `gtk-icon-theme-name` (`config` reads a file below the config folder), else `hicolor`.
-pub fn configured_theme(portal: Option<String>, config: impl Fn(&str) -> Option<String>) -> String {
+/// The icon themes to search, first wins: the one the user chose (the portal's GNOME setting
+/// `portal`, else KDE's `kdeglobals` `[Icons] Theme`, else GTK 4's then GTK 3's `settings.ini`
+/// `gtk-icon-theme-name`; `config` reads a file below the config folder), else the defaults of
+/// the desktop `XDG_CURRENT_DESKTOP` names (GNOME: Ubuntu's `Yaru`, then `Adwaita`), else none
+/// (only `hicolor`, which every search ends with).
+pub fn configured_themes(
+    portal: Option<String>,
+    config: impl Fn(&str) -> Option<String>,
+    desktop: Option<&str>,
+) -> Vec<String> {
     let from_file = |file: &str, group: &str, key: &str| {
         let text = config(file)?;
         usable(ini_value(&ini(&text), group, key)?)
     };
-    portal
+    let chosen = portal
         .and_then(|name| usable(&name))
         .or_else(|| from_file("kdeglobals", "Icons", "Theme"))
         .or_else(|| from_file("gtk-4.0/settings.ini", "Settings", "gtk-icon-theme-name"))
-        .or_else(|| from_file("gtk-3.0/settings.ini", "Settings", "gtk-icon-theme-name"))
-        .unwrap_or_else(|| FALLBACK_THEME.into())
+        .or_else(|| from_file("gtk-3.0/settings.ini", "Settings", "gtk-icon-theme-name"));
+    if let Some(chosen) = chosen {
+        return vec![chosen];
+    }
+    let gnome = desktop
+        .unwrap_or_default()
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("GNOME"));
+    if gnome {
+        vec!["Yaru".into(), "Adwaita".into()]
+    } else {
+        Vec::new()
+    }
 }
 
 /// A theme found in `bases`: its name and folders.
@@ -129,46 +146,54 @@ struct Theme {
     dirs: Vec<ThemeDir>,
 }
 
-/// `theme` and the themes it inherits, depth first, each once, ending with `hicolor`; a theme
-/// without an `index.theme` in any base folder is skipped.
-fn chain(bases: &[PathBuf], theme: &str) -> Vec<Theme> {
-    let mut themes: Vec<Theme> = Vec::new();
+fn read_theme(bases: &[PathBuf], name: &str) -> Option<(Vec<ThemeDir>, Vec<String>)> {
+    bases
+        .iter()
+        .find_map(|base| std::fs::read_to_string(base.join(name).join("index.theme")).ok())
+        .map(|text| parse_index(&text))
+}
+
+/// Each of `themes` and the themes it inherits, depth first, each once, then `hicolor` last
+/// (also when a theme inherits it); a theme without an `index.theme` in any base folder is
+/// skipped.
+fn chain(bases: &[PathBuf], themes: &[String]) -> Vec<Theme> {
+    let mut found: Vec<Theme> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
-    let mut stack = vec![theme.to_owned()];
+    let mut stack: Vec<String> = themes.iter().rev().cloned().collect();
     while let Some(name) = stack.pop() {
-        if seen.contains(&name) || seen.len() >= MAX_THEMES {
+        if name == FALLBACK_THEME || seen.contains(&name) || seen.len() >= MAX_THEMES {
             continue;
         }
         seen.push(name.clone());
-        let Some(text) = bases
-            .iter()
-            .find_map(|base| std::fs::read_to_string(base.join(&name).join("index.theme")).ok())
-        else {
+        let Some((dirs, inherits)) = read_theme(bases, &name) else {
             continue;
         };
-        let (dirs, inherits) = parse_index(&text);
         stack.extend(
             inherits
                 .into_iter()
                 .rev()
                 .filter_map(|parent| usable(&parent)),
         );
-        themes.push(Theme { name, dirs });
+        found.push(Theme { name, dirs });
     }
-    if !seen.iter().any(|name| name == FALLBACK_THEME) {
-        themes.extend(chain(bases, FALLBACK_THEME));
+    if let Some((dirs, _)) = read_theme(bases, FALLBACK_THEME) {
+        found.push(Theme {
+            name: FALLBACK_THEME.into(),
+            dirs,
+        });
     }
-    themes
+    found
 }
 
-/// The icon file `name` in `theme` (or a theme it inherits) closest to `pixels` wide: one in a
-/// folder that serves that width, else the smallest bigger one, else the biggest; then
-/// `<base>/<name>.png|svg`. PNG before SVG at the same fit; XPM is not read.
-pub fn find_icon(bases: &[PathBuf], theme: &str, name: &str, pixels: u32) -> Option<PathBuf> {
+/// The icon file `name` in the first of `themes` (or the themes they inherit, then `hicolor`)
+/// that has it, closest to `pixels` wide: one in a folder that serves that width, else the
+/// smallest bigger one, else the biggest; then `<base>/<name>.png|svg`. PNG before SVG at the
+/// same fit; XPM is not read.
+pub fn find_icon(bases: &[PathBuf], themes: &[String], name: &str, pixels: u32) -> Option<PathBuf> {
     if name.is_empty() || name.contains('/') || name.starts_with('.') {
         return None;
     }
-    for theme in chain(bases, theme) {
+    for theme in chain(bases, themes) {
         let mut found: Vec<(&ThemeDir, PathBuf)> = Vec::new();
         for dir in &theme.dirs {
             for base in bases {
@@ -208,7 +233,7 @@ pub fn find_icon(bases: &[PathBuf], theme: &str, name: &str, pixels: u32) -> Opt
 
 /// The file an `Icon=` value names: an absolute path as is (when it is a file), else a themed
 /// icon (a `.png`, `.svg` or `.xpm` ending dropped, as some entries write one).
-pub fn icon_file(bases: &[PathBuf], theme: &str, icon: &str, pixels: u32) -> Option<PathBuf> {
+pub fn icon_file(bases: &[PathBuf], themes: &[String], icon: &str, pixels: u32) -> Option<PathBuf> {
     if icon.starts_with('/') {
         let path = PathBuf::from(icon);
         return path.is_file().then_some(path);
@@ -217,7 +242,7 @@ pub fn icon_file(bases: &[PathBuf], theme: &str, icon: &str, pixels: u32) -> Opt
         .into_iter()
         .find_map(|extension| icon.strip_suffix(extension))
         .unwrap_or(icon);
-    find_icon(bases, theme, name, pixels)
+    find_icon(bases, themes, name, pixels)
 }
 
 /// The icon at `path` as PNG: a PNG file as is, an SVG through `rasterise` at `pixels` wide;
@@ -302,22 +327,34 @@ mod tests {
         };
         let kde = Some("[General]\nTheme=wrong\n[Icons]\nTheme=KdeTheme\n");
         let gtk4 = Some("[Settings]\ngtk-icon-theme-name=Gtk4Theme\n");
-        assert_eq!(
-            configured_theme(Some("Portal".into()), files(kde, gtk4)),
-            "Portal"
-        );
-        assert_eq!(configured_theme(None, files(kde, gtk4)), "KdeTheme");
-        assert_eq!(
-            configured_theme(Some(" ".into()), files(None, gtk4)),
-            "Gtk4Theme"
-        );
-        assert_eq!(configured_theme(None, files(None, None)), "Gtk3Theme");
+        let gnome = Some("ubuntu:GNOME");
+        let one = |portal: Option<&str>, config| {
+            let themes = configured_themes(portal.map(str::to_owned), config, gnome);
+            assert_eq!(themes.len(), 1, "a chosen theme is searched alone");
+            themes[0].clone()
+        };
+        assert_eq!(one(Some("Yaru-dark"), files(kde, gtk4)), "Yaru-dark");
+        assert_eq!(one(None, files(kde, gtk4)), "KdeTheme");
+        assert_eq!(one(Some(" "), files(None, gtk4)), "Gtk4Theme");
+        assert_eq!(one(None, files(None, None)), "Gtk3Theme");
         let unsafe_names = files(Some("[Icons]\nTheme=../etc\n"), Some("[Settings]\n"));
-        assert_eq!(
-            configured_theme(Some("..".into()), unsafe_names),
-            "Gtk3Theme"
-        );
-        assert_eq!(configured_theme(None, |_| None), FALLBACK_THEME);
+        assert_eq!(one(Some(".."), unsafe_names), "Gtk3Theme");
+    }
+
+    #[test]
+    fn without_a_choice_the_desktop_gives_its_default_themes() {
+        let none = |desktop| configured_themes(None, |_| None, desktop);
+        assert_eq!(none(Some("ubuntu:GNOME")), ["Yaru", "Adwaita"]);
+        assert_eq!(none(Some("gnome")), ["Yaru", "Adwaita"]);
+        assert_eq!(none(Some("GNOME-Classic:GNOME")), ["Yaru", "Adwaita"]);
+        assert_eq!(none(Some("GNOME-Flashback")), Vec::<String>::new());
+        assert_eq!(none(Some("KDE")), Vec::<String>::new());
+        assert_eq!(none(Some("")), Vec::<String>::new());
+        assert_eq!(none(None), Vec::<String>::new());
+    }
+
+    fn names(themes: &[&str]) -> Vec<String> {
+        themes.iter().map(|name| name.to_string()).collect()
     }
 
     fn theme(base: &Path, name: &str, index: &str) {
@@ -340,7 +377,7 @@ mod tests {
         write(&base.join("T/scalable/apps/app.svg"), b"svg");
         let bases = [base.clone()];
         let find = |pixels: u32| {
-            find_icon(&bases, "T", "app", pixels)
+            find_icon(&bases, &names(&["T"]), "app", pixels)
                 .map(|path| path.strip_prefix(base.join("T")).unwrap().to_path_buf())
         };
         assert_eq!(find(16), Some("16x16/apps/app.png".into()));
@@ -350,9 +387,9 @@ mod tests {
         assert_eq!(find(220), Some("256x256/apps/app.png".into()));
         assert_eq!(find(1024), Some("256x256/apps/app.png".into()));
         assert_eq!(find(1), Some("16x16/apps/app.png".into()));
-        assert_eq!(find_icon(&bases, "T", "missing", 48), None);
-        assert_eq!(find_icon(&bases, "T", "../T/index", 48), None);
-        assert_eq!(find_icon(&bases, "T", "", 48), None);
+        assert_eq!(find_icon(&bases, &names(&["T"]), "missing", 48), None);
+        assert_eq!(find_icon(&bases, &names(&["T"]), "../T/index", 48), None);
+        assert_eq!(find_icon(&bases, &names(&["T"]), "", 48), None);
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -366,7 +403,7 @@ mod tests {
              [32x32/apps]\nSize=32\nType=Fixed\n[16x16@2/apps]\nSize=16\nScale=2\nType=Fixed\n",
         );
         write(&base.join("T/16x16@2/apps/app.png"), b"png");
-        let found = find_icon(std::slice::from_ref(&base), "T", "app", 32).unwrap();
+        let found = find_icon(std::slice::from_ref(&base), &names(&["T"]), "app", 32).unwrap();
         assert!(found.ends_with("16x16@2/apps/app.png"));
         let _ = std::fs::remove_dir_all(base);
     }
@@ -394,7 +431,7 @@ mod tests {
         write(&system.join("Child/48x48/apps/split.png"), b"png");
         write(&system.join("loose.svg"), b"svg");
         let bases = [home.clone(), system.clone()];
-        let find = |name: &str| find_icon(&bases, "Child", name, 48);
+        let find = |name: &str| find_icon(&bases, &names(&["Child"]), name, 48);
         assert_eq!(
             find("parent"),
             Some(system.join("Parent/48x48/apps/parent.png"))
@@ -409,11 +446,148 @@ mod tests {
             Some(system.join("Child/48x48/apps/split.png"))
         );
         assert_eq!(find("loose"), Some(system.join("loose.svg")));
-        assert_eq!(find_icon(&bases, "Unknown", "base", 48), find("base"));
-        let names: Vec<String> = chain(&bases, "Child").into_iter().map(|t| t.name).collect();
-        assert_eq!(names, ["Child", "Parent", "hicolor"]);
+        assert_eq!(
+            find_icon(&bases, &names(&["Unknown"]), "base", 48),
+            find("base")
+        );
+        let walked: Vec<String> = chain(&bases, &names(&["Child"]))
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(walked, ["Child", "Parent", "hicolor"]);
         let _ = std::fs::remove_dir_all(home);
         let _ = std::fs::remove_dir_all(system);
+    }
+
+    #[test]
+    fn an_ubuntu_dark_theme_finds_app_icons_through_yaru_then_hicolor_last() {
+        let user = temp_dir("ubuntu-user");
+        let system = temp_dir("ubuntu-system");
+        theme(
+            &system,
+            "Yaru-dark",
+            "[Icon Theme]\nInherits=Yaru,hicolor\nDirectories=16x16/actions\n\
+             [16x16/actions]\nSize=16\nType=Fixed\n",
+        );
+        theme(
+            &system,
+            "Yaru",
+            &format!("[Icon Theme]\nInherits=hicolor,Humanity\n{SIZES}"),
+        );
+        theme(&system, "Humanity", &format!("[Icon Theme]\n{SIZES}"));
+        theme(&system, "Adwaita", &format!("[Icon Theme]\n{SIZES}"));
+        theme(
+            &system,
+            "hicolor",
+            "[Icon Theme]\nDirectories=32x32/apps,48x48/apps,256x256/apps,scalable/apps\n\
+             [32x32/apps]\nSize=32\nType=Threshold\n[48x48/apps]\nSize=48\nType=Threshold\n\
+             [256x256/apps]\nSize=256\nType=Threshold\n\
+             [scalable/apps]\nSize=128\nMinSize=8\nMaxSize=512\nType=Scalable\n",
+        );
+        write(
+            &system.join("Yaru/48x48/apps/org.gnome.Nautilus.png"),
+            b"png",
+        );
+        write(
+            &system.join("hicolor/scalable/apps/org.gnome.Nautilus.svg"),
+            b"svg",
+        );
+        write(&system.join("Humanity/48x48/apps/shared.png"), b"png");
+        write(&system.join("hicolor/48x48/apps/shared.png"), b"png");
+        for dir in ["32x32/apps", "256x256/apps"] {
+            write(
+                &system
+                    .join("hicolor")
+                    .join(dir)
+                    .join("org.gnome.Ptyxis.png"),
+                b"png",
+            );
+        }
+        write(
+            &system.join("hicolor/scalable/apps/org.gnome.Ptyxis.svg"),
+            b"svg",
+        );
+        write(&system.join("Adwaita/48x48/apps/adwaita-only.png"), b"png");
+        let bases = [user.clone(), system.clone()];
+        let dark = names(&["Yaru-dark"]);
+        let find = |name: &str, pixels: u32| find_icon(&bases, &dark, name, pixels);
+        assert_eq!(
+            find("org.gnome.Nautilus", 48),
+            Some(system.join("Yaru/48x48/apps/org.gnome.Nautilus.png"))
+        );
+        assert_eq!(
+            find("shared", 48),
+            Some(system.join("Humanity/48x48/apps/shared.png")),
+            "hicolor comes after every inherited theme"
+        );
+        assert_eq!(
+            find("org.gnome.Ptyxis", 32),
+            Some(system.join("hicolor/32x32/apps/org.gnome.Ptyxis.png")),
+            "a PNG of the size"
+        );
+        assert_eq!(
+            find("org.gnome.Ptyxis", 64),
+            Some(system.join("hicolor/scalable/apps/org.gnome.Ptyxis.svg")),
+            "no PNG near 64: the scalable SVG"
+        );
+        assert_eq!(find("adwaita-only", 48), None);
+        assert_eq!(find("missing", 48), None);
+        let defaults = names(&["Yaru", "Adwaita"]);
+        assert_eq!(
+            find_icon(&bases, &defaults, "adwaita-only", 48),
+            Some(system.join("Adwaita/48x48/apps/adwaita-only.png"))
+        );
+        let walked: Vec<String> = chain(&bases, &dark).into_iter().map(|t| t.name).collect();
+        assert_eq!(walked, ["Yaru-dark", "Yaru", "Humanity", "hicolor"]);
+        let only_hicolor: Vec<String> = chain(&bases, &[]).into_iter().map(|t| t.name).collect();
+        assert_eq!(only_hicolor, ["hicolor"]);
+        let _ = std::fs::remove_dir_all(user);
+        let _ = std::fs::remove_dir_all(system);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_snap_icon_is_an_absolute_png_through_the_current_link() {
+        let root = temp_dir("snap");
+        let png = [PNG_SIGNATURE, b"firefox"].concat();
+        write(&root.join("firefox/8762/default256.png"), &png);
+        std::os::unix::fs::symlink("8762", root.join("firefox/current")).unwrap();
+        let icon = root.join("firefox/current/default256.png");
+        let file = icon_file(&[], &names(&["Yaru-dark"]), icon.to_str().unwrap(), 48);
+        assert_eq!(file.as_deref(), Some(icon.as_path()));
+        assert_eq!(icon_png(&icon, 48, |_, _| None), Some(png));
+        let gone = root.join("firefox/current/missing.png");
+        assert_eq!(icon_file(&[], &[], gone.to_str().unwrap(), 48), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn data_dirs_with_trailing_slashes_give_each_icon_folder_once() {
+        let env = |name: &str| match name {
+            "HOME" => Some("/data/home".to_owned()),
+            "XDG_DATA_DIRS" => Some(
+                "/usr/share/ubuntu:/usr/share/gnome:/usr/local/share/:/usr/share/:\
+                 /var/lib/snapd/desktop:/usr/share"
+                    .to_owned(),
+            ),
+            _ => None,
+        };
+        let data = super::super::apps::data_dirs(env);
+        let bases = base_dirs(Some(Path::new("/data/home")), &data);
+        let expected: Vec<PathBuf> = [
+            "/data/home/.icons",
+            "/data/home/.local/share/icons",
+            "/usr/share/ubuntu/icons",
+            "/usr/share/gnome/icons",
+            "/usr/local/share/icons",
+            "/usr/share/icons",
+            "/var/lib/snapd/desktop/icons",
+            "/usr/share/pixmaps",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(bases, expected);
     }
 
     #[test]
@@ -422,7 +596,7 @@ mod tests {
         theme(&base, "hicolor", &format!("[Icon Theme]\n{SIZES}"));
         write(&base.join("hicolor/48x48/apps/app.png"), b"png");
         let bases = [base.clone()];
-        let file = |icon: &str| icon_file(&bases, "hicolor", icon, 48);
+        let file = |icon: &str| icon_file(&bases, &[], icon, 48);
         let absolute = base.join("hicolor/48x48/apps/app.png");
         assert_eq!(file(absolute.to_str().unwrap()), Some(absolute.clone()));
         assert_eq!(file("/data/none/app.png"), None);

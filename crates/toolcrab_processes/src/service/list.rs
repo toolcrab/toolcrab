@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use serde::Serialize;
-use toolcrab_platform::{AppGroup, ListeningPort, app_group_of};
+use toolcrab_platform::{AppGroup, ListeningPort};
 
 /// One process of the current user, as the section shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -21,6 +21,9 @@ pub struct Process {
     pub cpu_percent: Option<f64>,
     /// Resident memory in bytes.
     pub resident: u64,
+    /// The app the process belongs to (`toolcrab_platform::app_group_of`).
+    #[serde(skip)]
+    pub app: Option<AppGroup>,
 }
 
 /// A port some process of the current user listens on (TCP).
@@ -169,22 +172,16 @@ pub struct Row {
     /// Processes in the row (1 without helpers).
     pub count: usize,
     pub path: Option<String>,
+    /// The key of the app the row's process belongs to.
+    #[serde(skip)]
+    pub app: Option<String>,
 }
 
-/// The rows of `processes`, grouped by this OS's app layout (see `rows_with`).
+/// The rows of `processes`. With `grouped`, the processes of one app become one row named after
+/// the app, led by its main process: the one main executable not started by another member,
+/// else the one member not started by another. Without a single leader they stay separate.
+/// Order: as given.
 pub fn rows(processes: &[Process], grouped: bool) -> Vec<Row> {
-    rows_with(processes, grouped, app_group_of)
-}
-
-/// The rows of `processes`. With `grouped`, the processes `group_of` puts in one app become one
-/// row named after the app, led by its main process: the one main executable not started by
-/// another member, else the one member not started by another. Without a single leader they
-/// stay separate. Order: as given.
-pub fn rows_with(
-    processes: &[Process],
-    grouped: bool,
-    group_of: impl Fn(&str) -> Option<AppGroup<'_>>,
-) -> Vec<Row> {
     let single = |process: &Process| Row {
         pid: process.pid,
         started_us: process.started_us,
@@ -193,14 +190,18 @@ pub fn rows_with(
         resident: process.resident,
         count: 1,
         path: process.path.clone(),
+        app: process.app.as_ref().map(|group| group.key.clone()),
     };
     if !grouped {
         return processes.iter().map(single).collect();
     }
-    let mut members: HashMap<&str, Vec<(&Process, AppGroup)>> = HashMap::new();
+    let mut members: HashMap<&str, Vec<(&Process, &AppGroup)>> = HashMap::new();
     for process in processes {
-        if let Some(group) = process.path.as_deref().and_then(&group_of) {
-            members.entry(group.key).or_default().push((process, group));
+        if let Some(group) = &process.app {
+            members
+                .entry(group.key.as_str())
+                .or_default()
+                .push((process, group));
         }
     }
     let leader_of = |key: &str| -> Option<i32> {
@@ -208,11 +209,11 @@ pub fn rows_with(
         if group.len() < 2 {
             return None;
         }
-        let roots: Vec<&(&Process, AppGroup)> = group
+        let roots: Vec<&(&Process, &AppGroup)> = group
             .iter()
             .filter(|(process, _)| !group.iter().any(|(other, _)| other.pid == process.ppid))
             .collect();
-        let main: Vec<&&(&Process, AppGroup)> =
+        let main: Vec<&&(&Process, &AppGroup)> =
             roots.iter().filter(|(_, group)| group.is_main).collect();
         match (main.as_slice(), roots.as_slice()) {
             ([(main, _)], _) => Some(main.pid),
@@ -224,10 +225,9 @@ pub fn rows_with(
     let mut result = Vec::new();
     for process in processes {
         let Some((key, leader)) = process
-            .path
-            .as_deref()
-            .and_then(&group_of)
-            .and_then(|group| Some((group.key, leader_of(group.key)?)))
+            .app
+            .as_ref()
+            .and_then(|group| Some((group.key.as_str(), leader_of(&group.key)?)))
         else {
             result.push(single(process));
             continue;
@@ -248,11 +248,12 @@ pub fn rows_with(
         result.push(Row {
             pid: main.pid,
             started_us: main.started_us,
-            name: main_group.name.to_string(),
+            name: main_group.name.clone(),
             cpu_percent: (!cpu.is_empty()).then(|| cpu.iter().sum()),
             resident: group.iter().map(|(member, _)| member.resident).sum(),
             count: group.len(),
             path: main.path.clone(),
+            app: Some(main_group.key.clone()),
         });
     }
     result
@@ -300,6 +301,7 @@ pub(crate) mod tests {
             started_us: i64::from(pid) * 10,
             cpu_percent: cpu,
             resident,
+            app: None,
         }
     }
 
@@ -480,15 +482,16 @@ pub(crate) mod tests {
         assert_eq!(by_pid, [9]);
     }
 
-    /// Grouped by the macOS bundle rule, on every OS.
     fn macos_rows(processes: &[Process], grouped: bool) -> Vec<Row> {
-        rows_with(processes, grouped, toolcrab_platform::macos_app_group)
+        rows(processes, grouped)
     }
 
+    /// A process grouped by the macOS bundle rule, on every OS.
     fn in_app(pid: i32, ppid: i32, path: &str, cpu: Option<f64>, resident: u64) -> Process {
         Process {
             ppid,
             path: Some(path.into()),
+            app: toolcrab_platform::macos_app_group(path),
             ..process(pid, path.rsplit('/').next().unwrap(), cpu, resident)
         }
     }
@@ -536,6 +539,52 @@ pub(crate) mod tests {
         assert_eq!(grouped[0].resident, 175);
         assert_eq!((grouped[1].pid, grouped[1].count), (7, 1));
         assert_eq!(macos_rows(&processes, false).len(), 4, "flat");
+    }
+
+    /// A process of the Linux desktop app `key`, as `toolcrab_platform::app_group_of` names it.
+    fn of_app(pid: i32, ppid: i32, comm: &str, app: (&str, &str, bool)) -> Process {
+        let (key, name, is_main) = app;
+        Process {
+            ppid,
+            path: Some("/snap/firefox/8762/usr/lib/firefox/firefox".into()),
+            app: Some(AppGroup {
+                key: key.into(),
+                name: name.into(),
+                is_main,
+            }),
+            ..process(pid, comm, Some(1.0), 10)
+        }
+    }
+
+    #[test]
+    fn linux_content_processes_join_their_app_row_by_the_same_rule() {
+        let firefox = ("firefox_firefox", "Firefox", true);
+        let processes = [
+            of_app(100, 1, "firefox", firefox),
+            of_app(101, 100, "Isolated Web Co", firefox),
+            of_app(102, 100, "Isolated Web Co", firefox),
+            of_app(103, 1, "crashhelper", ("firefox_firefox", "Firefox", false)),
+            of_app(200, 1, "nautilus", ("org.gnome.Nautilus", "Files", true)),
+            process(300, "pipewire", Some(1.0), 10),
+        ];
+        let grouped = rows(&processes, true);
+        let shown: Vec<(i32, &str, usize, Option<&str>)> = grouped
+            .iter()
+            .map(|row| (row.pid, row.name.as_str(), row.count, row.app.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (100, "Firefox", 4, Some("firefox_firefox")),
+                (200, "nautilus", 1, Some("org.gnome.Nautilus")),
+                (300, "pipewire", 1, None),
+            ],
+            "a helper the system started joins the main executable; a lone app keeps its icon"
+        );
+        assert_eq!(grouped[0].cpu_percent, Some(4.0));
+        let flat = rows(&processes, false);
+        assert_eq!(flat[1].name, "Isolated Web Co");
+        assert_eq!(flat[1].app.as_deref(), Some("firefox_firefox"));
     }
 
     #[test]
