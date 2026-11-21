@@ -1,15 +1,19 @@
 //! Linux backend. Session detection, the os-release reader, the X11 screen arithmetic, the
-//! startup-notification message and the portal's shortcut rules are plain Rust, so they build
-//! and are tested on every OS. The tray is a StatusNotifierItem; X11 gives the displays and the
-//! popover's panel window; the portal gives the hotkeys; the Wayland module is a placeholder.
+//! startup-notification message, the portal's shortcut rules and the clipboard's selection rules
+//! are plain Rust, so they build and are tested on every OS. The tray is a StatusNotifierItem; X11
+//! gives the displays, the popover's panel window and the clipboard; the portal gives the
+//! hotkeys; the Wayland module is a placeholder.
 
 use crate::PanelWindow;
 use session::Protocol;
 
+#[cfg(target_os = "linux")]
+mod clipboard;
 pub mod os_release;
 #[cfg(target_os = "linux")]
 pub(crate) mod portal;
 pub mod screens;
+pub mod selection;
 pub mod session;
 pub mod shortcuts;
 pub mod startup;
@@ -108,6 +112,26 @@ pub(crate) fn bus_support() -> (crate::Support, crate::Support) {
     }
 }
 
+/// Whether `session` has an X server to watch the clipboard on: an X11 session, or XWayland.
+pub fn x11_reachable(session: &session::Session) -> bool {
+    session.protocol == Protocol::X11 || session.xwayland
+}
+
+/// The clipboard watch: an X server with XFIXES that answers within `clipboard::PROBE_TIMEOUT`.
+#[cfg(target_os = "linux")]
+pub(crate) fn pasteboard_support() -> crate::Support {
+    if !session::current().is_some_and(|session| x11_reachable(&session)) {
+        return crate::Support::Absent;
+    }
+    match tray::within(clipboard::PROBE_TIMEOUT, clipboard::has_xfixes) {
+        Some(true) => crate::Support::Available,
+        Some(false) | None => crate::Support::Absent,
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use clipboard::system_pasteboard;
+
 #[cfg(target_os = "linux")]
 pub(crate) fn displays() -> Vec<crate::Display> {
     match window_protocol() {
@@ -139,6 +163,35 @@ mod tests {
             focus_loss_grace_for(PanelWindow::PopUp),
             std::time::Duration::ZERO
         );
+    }
+
+    #[test]
+    fn the_clipboard_is_watched_where_an_x_server_runs() {
+        let session = |vars: &[(&str, &str)]| {
+            session::detect(|name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            })
+        };
+        assert!(x11_reachable(&session(&[("DISPLAY", ":0")])));
+        assert!(
+            x11_reachable(&session(&[
+                ("WAYLAND_DISPLAY", "wayland-0"),
+                ("DISPLAY", ":0")
+            ])),
+            "XWayland"
+        );
+        assert!(
+            !x11_reachable(&session(&[("WAYLAND_DISPLAY", "wayland-0")])),
+            "Wayland only"
+        );
+        assert!(!x11_reachable(&session(&[("XDG_SESSION_TYPE", "wayland")])));
+        assert!(
+            x11_reachable(&session(&[("XDG_SESSION_TYPE", "x11")])),
+            "said to be X11; the probe still has to reach the server"
+        );
+        assert!(!x11_reachable(&session(&[])));
     }
 
     #[test]

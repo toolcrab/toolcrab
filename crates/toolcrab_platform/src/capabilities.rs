@@ -137,6 +137,7 @@ fn probe() -> Capabilities {
         Capabilities {
             tray,
             global_hotkeys,
+            pasteboard_watch: crate::linux::pasteboard_support(),
             ..Capabilities::NONE
         }
     };
@@ -393,10 +394,11 @@ mod tests {
                 "macOS offers every function"
             );
         } else {
-            // The tray and the hotkeys depend on the session bus; nothing else exists yet.
+            // The tray and the hotkeys depend on the session bus, the clipboard on an X server.
             let rest = Capabilities {
                 tray: Support::Absent,
                 global_hotkeys: Support::Absent,
+                pasteboard_watch: Support::Absent,
                 ..capabilities()
             };
             assert_eq!(rest, Capabilities::NONE, "no other function yet");

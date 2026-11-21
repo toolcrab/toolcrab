@@ -332,7 +332,10 @@ pub fn system_pasteboard() -> Result<Box<dyn Pasteboard>> {
     #[cfg(target_os = "macos")]
     return Ok(Box::new(macos::MacPasteboard));
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::system_pasteboard();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Err(Unsupported("the pasteboard").into())
 }
 
