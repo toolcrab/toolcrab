@@ -2,8 +2,9 @@
 //! (`[popover] quick`, `[island] quick`) among the features' quick items
 //! (`FeatureUi::quick_items`), built from the running features, plus those that show by
 //! themselves (`FeatureUi::automatic_quick`: the timer while a timer exists, the media controls
-//! while something plays; in the island, not while its widget panel shows them), and in the
-//! island the attention indicator while something needs attention (the popover has its own row).
+//! while something plays or always where nothing hears what plays; in the island, not while its
+//! widget panel shows them), and in the island the attention indicator while something needs
+//! attention (the popover has its own row).
 
 use gpui::App;
 use serde_json::json;

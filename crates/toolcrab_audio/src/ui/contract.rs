@@ -1,6 +1,6 @@
 //! The audio feature's `FeatureUi`: the mixer section, the mute and output quick items, the
 //! output-device widget, the Audio settings page, and the playback source the media controls
-//! read.
+//! read (only where the feature is available).
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -133,12 +133,15 @@ impl PlaybackSource for Playback {
 /// The audio feature's UI.
 pub struct AudioFeatureUi {
     handle: AudioHandle,
+    /// The feature is available on this system, so it can hear the apps.
+    hears: bool,
 }
 
 impl HasUi for AudioFeature {
     fn ui(&self) -> Rc<dyn FeatureUi> {
         Rc::new(AudioFeatureUi {
             handle: self.audio_handle(),
+            hears: toolcrab_core::Feature::available(self),
         })
     }
 }
@@ -162,7 +165,9 @@ impl FeatureUi for AudioFeatureUi {
             model.set_on_order_change(Rc::new(save_mixer_order));
         });
         cx.set_global(AudioUi(model));
-        cx.set_global(toolcrab_ui::playback::Playback(Rc::new(Playback)));
+        if self.hears {
+            cx.set_global(toolcrab_ui::playback::Playback(Rc::new(Playback)));
+        }
     }
 
     fn section(&self) -> Option<SectionSpec> {

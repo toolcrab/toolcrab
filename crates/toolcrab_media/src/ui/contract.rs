@@ -1,5 +1,6 @@
 //! What the media controls give the app: the quick item, the widget, the automatic quick item
-//! while something plays, and the Accessibility need of the media keys.
+//! while something plays (always where nothing hears what plays), and the Accessibility need of
+//! the media keys.
 
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,20 @@ pub fn shows_by_itself(
     running
         && (apps.iter().any(|app| app.playing)
             || played_at.is_some_and(|at| now.saturating_duration_since(at) <= MEDIA_HOLD))
+}
+
+/// The media controls as a quick item that shows by itself: when `shows` (`shows_by_itself`
+/// over the playback source), or always when `None` (no feature hears the apps on this system,
+/// so nothing tells when something plays).
+pub fn automatic(shows: Option<bool>) -> Vec<Automatic> {
+    if shows.unwrap_or(true) {
+        vec![Automatic {
+            id: QUICK_ID,
+            widget: Some(WIDGET),
+        }]
+    } else {
+        Vec::new()
+    }
 }
 
 pub struct MediaUi;
@@ -66,23 +81,14 @@ impl FeatureUi for MediaUi {
     }
 
     fn automatic_quick(&self, cx: &App) -> Vec<Automatic> {
-        let Some(source) = toolcrab_ui::playback::source(cx) else {
-            return Vec::new();
-        };
-        let shows = shows_by_itself(
-            source.running(cx),
-            &source.apps(cx),
-            source.played_at(cx),
-            Instant::now(),
-        );
-        if shows {
-            vec![Automatic {
-                id: QUICK_ID,
-                widget: Some(WIDGET),
-            }]
-        } else {
-            Vec::new()
-        }
+        automatic(toolcrab_ui::playback::source(cx).map(|source| {
+            shows_by_itself(
+                source.running(cx),
+                &source.apps(cx),
+                source.played_at(cx),
+                Instant::now(),
+            )
+        }))
     }
 
     fn widgets(&self) -> Vec<WidgetSpec> {
@@ -180,6 +186,20 @@ mod tests {
         assert!(!shows_by_itself(false, &[app(true)], Some(now), now));
         assert!(!shows_by_itself(false, &[], Some(now), now));
         assert!(!shows_by_itself(false, &[], None, now));
+    }
+
+    #[test]
+    fn without_a_playback_source_media_always_shows_by_itself() {
+        let media = [Automatic {
+            id: QUICK_ID,
+            widget: Some(WIDGET),
+        }];
+        assert_eq!(automatic(None), media, "nothing hears what plays");
+        assert_eq!(automatic(Some(true)), media, "something plays");
+        assert!(
+            automatic(Some(false)).is_empty(),
+            "the source hears nothing"
+        );
     }
 
     #[test]

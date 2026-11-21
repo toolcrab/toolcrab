@@ -23,11 +23,37 @@ struct Shown {
     home_widgets: Vec<&'static str>,
 }
 
-/// What shows with `settings` where the session offers `capabilities`. The running features
-/// are those `Registry::sync` starts: on (the app's `feature_enabled`) and available (its
-/// capability offered; `toolcrab_core`'s tests pin that). `automatic`: every quick item shows
-/// by itself too (a timer exists, something plays).
+/// What shows with `settings` where the session offers `capabilities`. `automatic`: every quick
+/// item shows by itself too (a timer exists, something plays).
 fn shown(settings: &Settings, capabilities: &Capabilities, automatic: bool) -> Shown {
+    let automatic: Vec<Automatic> = if automatic {
+        crate::quick::items()
+            .into_iter()
+            .map(|item| Automatic {
+                id: item.id,
+                widget: None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    shown_with(settings, capabilities, &automatic)
+}
+
+/// What shows while no timer exists and nothing plays: the media controls show by themselves
+/// only where no feature hears the apps (the audio feature installs the playback source only
+/// where it is available).
+fn shown_idle(settings: &Settings, capabilities: &Capabilities) -> Shown {
+    let hears = capabilities.offers(crate::features::needs("audio"));
+    let automatic = toolcrab_media::ui::contract::automatic(hears.then_some(false));
+    shown_with(settings, capabilities, &automatic)
+}
+
+/// What shows with `settings` where the session offers `capabilities`, with `automatic` the
+/// quick items that show by themselves now. The running features are those `Registry::sync`
+/// starts: on (the app's `feature_enabled`) and available (its capability offered;
+/// `toolcrab_core`'s tests pin that).
+fn shown_with(settings: &Settings, capabilities: &Capabilities, automatic: &[Automatic]) -> Shown {
     let running = |id: &str| {
         crate::island::feature_enabled(settings, id, true)
             && capabilities.offers(crate::features::needs(id))
@@ -45,23 +71,12 @@ fn shown(settings: &Settings, capabilities: &Capabilities, automatic: bool) -> S
     };
     let island_panel = panel(widgets::Place::Island);
     let quick = |place: crate::quick::Place, panel: &[Widget]| {
-        let automatic: Vec<Automatic> = if automatic {
-            crate::quick::items()
-                .into_iter()
-                .map(|item| Automatic {
-                    id: item.id,
-                    widget: None,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
         crate::quick::shown_in(
             place,
             settings,
             &uis,
             &quick_available,
-            automatic,
+            automatic.to_vec(),
             panel,
             false,
         )
@@ -425,4 +440,95 @@ fn a_linux_session_shows_the_media_controls_only_with_the_media_keys() {
     added.extend(["media"; 4]);
     added.sort_unstable();
     assert_eq!(all(&with), added, "the media keys add only the media items");
+}
+
+/// The Linux session of the bug: the session bus offers the media keys, nothing hears the apps.
+fn linux_with_media() -> Capabilities {
+    [
+        Capability::Tray,
+        Capability::GlobalHotkeys,
+        Capability::SyntheticPaste,
+        Capability::MediaKeys,
+        Capability::KeepAwake,
+        Capability::ColorPick,
+        Capability::PasteboardWatch,
+        Capability::OverlayWindows,
+        Capability::SystemSample,
+        Capability::Processes,
+    ]
+    .into_iter()
+    .fold(Capabilities::NONE, |session, capability| {
+        session.with(capability, Support::Available)
+    })
+}
+
+#[test]
+fn by_default_the_media_controls_show_where_nothing_hears_what_plays() {
+    let defaults = Settings::default();
+    let linux = shown_idle(&defaults, &linux_with_media());
+    assert!(linux.popover_quick.contains(&"media"), "{linux:?}");
+    assert!(linux.island_quick.contains(&"media"), "{linux:?}");
+    assert!(
+        !linux.home_widgets.contains(&"media"),
+        "not a Home default on any system"
+    );
+
+    let mac = shown_idle(&defaults, &Capabilities::ALL);
+    assert!(
+        !mac.popover_quick.contains(&"media"),
+        "only while something plays: {mac:?}"
+    );
+    assert!(!mac.island_quick.contains(&"media"), "{mac:?}");
+    let playing = shown_with(
+        &defaults,
+        &Capabilities::ALL,
+        &toolcrab_media::ui::contract::automatic(Some(true)),
+    );
+    assert!(playing.popover_quick.contains(&"media"), "{playing:?}");
+    assert!(playing.island_quick.contains(&"media"), "{playing:?}");
+    assert!(!playing.home_widgets.contains(&"media"), "{playing:?}");
+
+    let mut island_panel = Settings::default();
+    island_panel.set_key(
+        widgets::Place::Island.section(),
+        widgets::Place::Island.list_key(),
+        vec!["media".to_string()],
+    );
+    let paneled = shown_idle(&island_panel, &linux_with_media());
+    assert!(paneled.island_widgets.contains(&"media"), "{paneled:?}");
+    assert!(
+        !paneled.island_quick.contains(&"media"),
+        "not twice in the island"
+    );
+    assert!(paneled.popover_quick.contains(&"media"), "{paneled:?}");
+}
+
+#[test]
+fn by_default_no_surface_shows_media_without_the_media_keys() {
+    let defaults = Settings::default();
+    for session in [
+        linux_with_media().with(Capability::MediaKeys, Support::Absent),
+        Capabilities::ALL.with(Capability::MediaKeys, Support::Absent),
+    ] {
+        for shown in [
+            shown_idle(&defaults, &session),
+            shown_with(
+                &defaults,
+                &session,
+                &toolcrab_media::ui::contract::automatic(None),
+            ),
+        ] {
+            for list in [
+                &shown.tabs,
+                &shown.tools,
+                &shown.popover_quick,
+                &shown.island_quick,
+                &shown.island_sections,
+                &shown.island_widgets,
+                &shown.home_widgets,
+            ] {
+                assert!(!list.contains(&"media"), "{shown:?}");
+            }
+        }
+    }
 }
