@@ -199,6 +199,10 @@ pub(crate) mod tests {
     /// Starts and stops the real keep-awake (on macOS `caffeinate`, harmless); ends only what it
     /// started.
     #[test]
+    #[cfg_attr(
+        target_os = "linux",
+        ignore = "it would hold an inhibition on the session bus"
+    )]
     fn the_real_keep_awake_starts_and_stops() {
         let mut awake = Awake::new(Box::new(SystemAwake));
         match awake.set(Some(true)) {

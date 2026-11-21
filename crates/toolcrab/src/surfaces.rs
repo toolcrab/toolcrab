@@ -280,6 +280,38 @@ fn a_linux_x11_session_shows_processes_only_where_procfs_reads() {
 }
 
 #[test]
+fn a_linux_session_shows_keep_awake_and_the_colour_picker_only_where_its_bus_offers_them() {
+    let x11 = Capabilities::NONE
+        .with(Capability::Tray, Support::Available)
+        .with(Capability::PasteboardWatch, Support::Available)
+        .with(Capability::GlobalHotkeys, Support::Available)
+        .with(Capability::SyntheticPaste, Support::Available)
+        .with(Capability::OverlayWindows, Support::Available);
+    let portal = x11
+        .with(Capability::KeepAwake, Support::Available)
+        .with(Capability::ColorPick, Support::Available);
+    let stored = everything_stored();
+    let with = shown(&stored, &portal, false);
+    assert!(with.popover_quick.contains(&"awake.keep"));
+    assert!(with.island_quick.contains(&"awake.keep"));
+    assert!(with.tabs.contains(&"color"));
+    assert!(with.island_sections.contains(&"color"));
+    let without = shown(&stored, &x11, true);
+    for list in [&without.popover_quick, &without.island_quick] {
+        assert!(!list.contains(&"awake.keep"), "{list:?}");
+    }
+    for list in [&without.tabs, &without.tools, &without.island_sections] {
+        assert!(!list.contains(&"color"), "{list:?}");
+    }
+    let defaults = shown(&Settings::default(), &portal, false);
+    assert!(
+        defaults.popover_quick.contains(&"awake.keep"),
+        "on by default"
+    );
+    assert!(defaults.tabs.contains(&"color"), "on by default");
+}
+
+#[test]
 fn an_island_without_audio_still_shows_a_section_by_default() {
     let no_audio = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
     assert_eq!(

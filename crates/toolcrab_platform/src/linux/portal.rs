@@ -1,12 +1,12 @@
-//! xdg-desktop-portal backend for the hotkeys (GlobalShortcuts), and the probes of the portal's
-//! GlobalShortcuts and RemoteDesktop (pasting, `paste`).
+//! xdg-desktop-portal backend for the hotkeys (GlobalShortcuts), the probes of the portal's
+//! interfaces (pasting, keep awake, the colour picker), and the app id other portal calls use.
 //!
 //! The hotkeys use one connection on the thread `toolcrab-portal`, registered under the app id
 //! first (an unsandboxed app has no id otherwise, and the portal refuses a session without one),
 //! and one session for the whole app that binds every hotkey in one request. The portal's
 //! signals are read on `toolcrab-portal-signals`.
 
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::Duration;
 
 use ashpd::desktop::global_shortcuts::{
@@ -17,10 +17,63 @@ use ashpd::desktop::{CreateSessionOptions, Session};
 use super::shortcuts::{self, Failure, PortalSeen};
 use crate::{HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Support};
 
-const DESKTOP: &str = "org.freedesktop.portal.Desktop";
-const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
+pub(super) const DESKTOP: &str = "org.freedesktop.portal.Desktop";
+pub(super) const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
 const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
 const REMOTE_DESKTOP: &str = "org.freedesktop.portal.RemoteDesktop";
+pub(super) const INHIBIT: &str = "org.freedesktop.portal.Inhibit";
+pub(super) const SCREENSHOT: &str = "org.freedesktop.portal.Screenshot";
+/// The session's screensaver, which KDE and XFCE serve; also its interface.
+pub(super) const SCREENSAVER: &str = "org.freedesktop.ScreenSaver";
+
+/// The app id for the portal calls made without one (`register_app`), set once at start.
+static APP_ID: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn remember_app_id(app_id: &str) {
+    let _ = APP_ID.set(app_id.to_string());
+}
+
+/// The app's name for a service that wants one: its id, else "Toolcrab".
+pub(super) fn app_name() -> &'static str {
+    APP_ID.get().map_or("Toolcrab", String::as_str)
+}
+
+/// Registers `connection` under the remembered app id, so the desktop names the app; a portal
+/// without the registry still serves it unnamed. Must be the connection's first portal call.
+pub(super) async fn register_app(connection: &zbus::Connection) {
+    let Some(app_id) = APP_ID
+        .get()
+        .and_then(|id| ashpd::AppID::try_from(id.as_str()).ok())
+    else {
+        return;
+    };
+    let _ = ashpd::register_host_app_with_connection(connection.clone(), app_id).await;
+}
+
+/// What the bus says of the portal's `interface`; a portal that is not running is not started
+/// to ask.
+pub(super) fn interface_on(
+    connection: &zbus::blocking::Connection,
+    interface: &'static str,
+) -> super::awake::InterfaceSeen {
+    use super::awake::InterfaceSeen as Seen;
+    match portal_seen(connection) {
+        Ok(PortalSeen::Running { .. }) => {
+            Seen::Running(property(connection, interface, "version").ok())
+        }
+        Ok(PortalSeen::Startable) => Seen::Startable,
+        Ok(PortalSeen::Missing) | Err(_) => Seen::Missing,
+    }
+}
+
+/// Whether `name` has an owner on the bus now.
+pub(super) fn has_owner(connection: &zbus::blocking::Connection, name: &'static str) -> bool {
+    let owned = || -> zbus::Result<bool> {
+        let bus = zbus::blocking::fdo::DBusProxy::new(connection)?;
+        Ok(bus.name_has_owner(zbus::names::BusName::from_static_str(name)?)?)
+    };
+    owned().unwrap_or(false)
+}
 
 /// The pause before the one retry of a failed connection (`shortcuts::retries`).
 const RETRY_AFTER: Duration = Duration::from_secs(3);
@@ -67,7 +120,7 @@ fn portal_seen(connection: &zbus::blocking::Connection) -> zbus::Result<PortalSe
 }
 
 /// The `u32` property `name` of the portal's `interface`.
-fn property(
+pub(super) fn property(
     connection: &zbus::blocking::Connection,
     interface: &'static str,
     name: &str,

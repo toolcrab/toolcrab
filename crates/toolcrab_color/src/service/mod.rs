@@ -21,16 +21,19 @@ use settings::ColorSettings;
 /// The kind of the "picked" notice.
 pub const PICKED_NOTICE: &str = "color.picked";
 
+/// What a pick ends with; it may run on any thread.
+pub type OnPicked = Box<dyn FnOnce(Option<Rgb>) + Send>;
+
 /// Shows the loupe and calls back once with the picked colour, or `None` on cancel.
 pub trait Picker {
-    fn pick(&self, on_done: Box<dyn FnOnce(Option<Rgb>)>) -> Result<()>;
+    fn pick(&self, on_done: OnPicked) -> Result<()>;
 }
 
 /// The system loupe.
 pub struct SystemPicker;
 
 impl Picker for SystemPicker {
-    fn pick(&self, on_done: Box<dyn FnOnce(Option<Rgb>)>) -> Result<()> {
+    fn pick(&self, on_done: OnPicked) -> Result<()> {
         toolcrab_platform::pick_color(Box::new(move |picked| {
             on_done(picked.map(|[r, g, b]| Rgb::from_unit(r, g, b)));
         }))
@@ -327,8 +330,6 @@ pub(crate) mod tests {
         }
     }
 
-    type OnPicked = Box<dyn FnOnce(Option<Rgb>)>;
-
     /// A loupe the test finishes by hand.
     #[derive(Clone, Default)]
     pub(crate) struct FakePicker(pub Rc<RefCell<Vec<OnPicked>>>);
@@ -341,7 +342,7 @@ pub(crate) mod tests {
     }
 
     impl Picker for FakePicker {
-        fn pick(&self, on_done: Box<dyn FnOnce(Option<Rgb>)>) -> Result<()> {
+        fn pick(&self, on_done: OnPicked) -> Result<()> {
             self.0.borrow_mut().push(on_done);
             Ok(())
         }
@@ -400,6 +401,22 @@ pub(crate) mod tests {
             [BLUE],
             "saved"
         );
+    }
+
+    #[test]
+    fn a_pick_that_ends_on_another_thread_is_kept_and_copied() {
+        let dir = TempDir::new("color-thread");
+        let (shared, pasteboard, notices) = running(&dir);
+        let picker = FakePicker::default();
+        let number = shared.pick(&picker).unwrap();
+        let on_done = picker.0.borrow_mut().remove(0);
+        std::thread::spawn(move || on_done(Some(BLUE)))
+            .join()
+            .unwrap();
+        assert_eq!(shared.pick_state(), PickState::Done(number, Some(BLUE)));
+        assert_eq!(shared.history(), [BLUE]);
+        assert_eq!(*pasteboard.0.lock().unwrap(), ["#1e90ff"]);
+        assert_eq!(notices.lock().unwrap().len(), 1);
     }
 
     #[test]

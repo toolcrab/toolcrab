@@ -2,7 +2,8 @@
 //! startup-notification message, the portal's shortcut and paste rules and the clipboard's
 //! selection rules are plain Rust, so they build and are tested on every OS. The tray is a
 //! StatusNotifierItem; X11 gives the displays, the popover's panel window, the clipboard, the
-//! focused window and the keyboard layout; the portal gives the hotkeys and the paste keys;
+//! focused window and the keyboard layout; the portal gives the hotkeys, the paste keys, keep
+//! awake (else the ScreenSaver service) and the colour picker; MPRIS gives the media keys;
 //! procfs gives the machine load;
 //! `xdg-open` and the file manager open and show files; file previews come from the shared
 //! thumbnail cache; processes come from procfs (its reader is plain Rust too); the Wayland
@@ -11,8 +12,10 @@
 use crate::PanelWindow;
 use session::Protocol;
 
+pub mod awake;
 #[cfg(target_os = "linux")]
 mod clipboard;
+pub mod color;
 pub mod files;
 pub mod media;
 pub mod monitor;
@@ -131,10 +134,13 @@ pub(crate) struct BusSupport {
     pub hotkeys: crate::Support,
     pub paste: crate::Support,
     pub media: crate::Support,
+    pub awake: crate::Support,
+    pub color: crate::Support,
 }
 
-/// The tray's, the hotkeys', the paste keys' and the media keys' support, asked on one session bus connection
-/// that must answer within `tray::PROBE_TIMEOUT` in all; no answer in time offers none.
+/// The tray's, the hotkeys', the paste keys', the media keys', keep awake's and the colour
+/// picker's support, asked on one session bus connection that must answer within
+/// `tray::PROBE_TIMEOUT` in all; no answer in time offers none.
 #[cfg(target_os = "linux")]
 pub(crate) fn bus_support() -> BusSupport {
     let x11 = session::current().is_some_and(|session| x11_reachable(&session));
@@ -145,6 +151,11 @@ pub(crate) fn bus_support() -> BusSupport {
             hotkeys: portal::support_on(&connection),
             paste: remote_desktop::paste_support(portal::remote_desktop_on(&connection), x11),
             media: crate::Support::Available,
+            awake: awake::support(
+                portal::interface_on(&connection, portal::INHIBIT),
+                portal::has_owner(&connection, portal::SCREENSAVER),
+            ),
+            color: color::support(portal::interface_on(&connection, portal::SCREENSHOT)),
         })
     };
     match tray::within(tray::PROBE_TIMEOUT, probe) {
@@ -154,9 +165,16 @@ pub(crate) fn bus_support() -> BusSupport {
             hotkeys: crate::Support::Absent,
             paste: crate::Support::Absent,
             media: crate::Support::Absent,
+            awake: crate::Support::Absent,
+            color: crate::Support::Absent,
         },
     }
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) use awake::keep_awake;
+#[cfg(target_os = "linux")]
+pub(crate) use color::pick_color;
 
 /// Whether `session` has an X server to watch the clipboard on: an X11 session, or XWayland.
 pub fn x11_reachable(session: &session::Session) -> bool {

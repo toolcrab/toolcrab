@@ -508,8 +508,11 @@ pub fn request_accessibility() -> bool {
 /// Starts what pasting needs where it is offered and is not ready at once (the Linux paste
 /// thread, for the app `app_id`); `on_permission_change` then runs, on any thread, whenever
 /// `accessibility` changed without a redraw seeing it (a grant or a refusal at the portal).
-/// macOS reads its permission live and needs nothing. Main thread, once at start.
+/// macOS reads its permission live and needs nothing. On Linux it also keeps `app_id` for the
+/// other portal calls (keep awake, the colour picker). Main thread, once at start.
 pub fn prepare_paste(app_id: &str, on_permission_change: Box<dyn Fn() + Send>) {
+    #[cfg(target_os = "linux")]
+    linux::portal::remember_app_id(app_id);
     #[cfg(target_os = "linux")]
     linux::paste::prepare(app_id, on_permission_change);
 
@@ -1029,16 +1032,20 @@ pub fn play_system_sound(name: &str) -> bool {
 }
 
 /// What the colour loupe gives: the picked colour as sRGB components from 0 to 1, or `None`
-/// when the user cancelled (Esc).
-pub type OnColorPicked = Box<dyn FnOnce(Option<[f64; 3]>)>;
+/// when the user cancelled (Esc) or the picker failed after it started.
+pub type OnColorPicked = Box<dyn FnOnce(Option<[f64; 3]>) + Send>;
 
 /// Shows the system colour loupe (it needs no screen-recording permission). Returns at once;
-/// `on_done` runs on the main thread when the user clicked or cancelled. Main thread only.
+/// `on_done` runs once when the user clicked or cancelled: on macOS on the main thread, on
+/// Linux (the portal's picker) on a worker thread. Main thread only.
 pub fn pick_color(on_done: OnColorPicked) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::pick_color(on_done);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::pick_color(on_done);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = on_done;
         Err(Unsupported("picking a colour").into())
@@ -1121,12 +1128,16 @@ pub trait AwakeGuard: Send {
 }
 
 /// Starts keeping the display and the system awake, until the guard ends or this app ends
-/// (also after a crash). On macOS a `caffeinate -di -w <pid>` child.
+/// (also after a crash). On macOS a `caffeinate -di -w <pid>` child; on Linux an inhibition
+/// held on its own session bus connection.
 pub fn keep_awake() -> Result<Box<dyn AwakeGuard>> {
     #[cfg(target_os = "macos")]
     return macos::keep_awake();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::keep_awake();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Err(Unsupported("keeping the machine awake").into())
 }
 
