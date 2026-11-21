@@ -497,6 +497,16 @@ neither and are listed only with "Show dependencies". Warning uses the theme's w
 colour, Error the
 danger colour; the icon and the count carry the meaning too.
 
+**Row controls.** In a row, card or toolbar, the controls that every item has sit nearest the
+anchored edge (trailing controls count from the right, leading ones from the left), and the
+controls that only some items have come after them. A fixed control that one item lacks (the
+shortcut hint exists only on the first nine rows) keeps its space, so the columns stay straight
+from row to row. An absent optional control leaves no element and no gap: no empty wrapper
+that still takes a flex gap. The order is the same on every OS and in every place that shows
+the item (main window, popover, island cards). The reference is the clipboard's
+`render_row` (`crates/toolcrab_clipboard/src/ui/mod.rs`): `[plain] [open] [never] hint star
+delete`, where the bracketed buttons are emitted only when they apply.
+
 ## 7. Platform layer
 
 `toolcrab_platform` has a portable public API with no OS types, and a macOS backend in
@@ -857,7 +867,8 @@ Say the feature is "snippets" (saved texts to paste).
    (`install`, `section` + `first_height` + `build_section`, `quick_items` with free ranks
    and their `actions`, `widgets`, `attention`, `settings` returning `crate::settings()`,
    `settings_page` with its rows and a free rank, `live` for each key), and
-   `impl HasUi for SnippetsFeature`.
+   `impl HasUi for SnippetsFeature`. Rows with per-item controls follow **Row controls**
+   (section 6).
 4. In `crates/toolcrab/src/features.rs`, `all_features`: one line,
    `app.add(toolcrab_snippets::SnippetsFeature::default());` (its place is its place in the
    Modules page, the tab order and the command list).
