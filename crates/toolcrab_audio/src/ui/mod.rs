@@ -883,7 +883,12 @@ impl Render for MixerSection {
         .size_full();
         let layout = row_layout(self.width.get());
 
-        let master = self.render_master(self.model.read(cx).master_rows(), layout, cx);
+        let master = self.render_master(
+            self.model.read(cx).master_rows(),
+            layout,
+            device_balance.map(IntoElement::into_any_element),
+            cx,
+        );
         let notice = permission_refused(&apps).then(|| render_notice(cx));
         let body = if self.order.is_empty() {
             div()
@@ -963,18 +968,16 @@ impl Render for MixerSection {
             .gap(px(tokens::GAP))
             .child(measure)
             .child(self.render_header(cx))
-            .children(device_balance)
             .children(master)
+            .child(self.render_divider(cx))
             .children(notice)
             .child(body)
     }
 }
 
 impl MixerSection {
-    /// The header row: the sort toggle at the right.
+    /// The header row: the output picker and the device's balance button.
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let mode = self.model.read(cx).sort;
-        let model = self.model.clone();
         let balance_model = self.model.clone();
         let balance = logic::balance_button(self.model.read(cx).output_balance).map(|active| {
             icon_button("mixer-balance", balance_icon(), t!("audio.balance.tooltip"))
@@ -987,23 +990,36 @@ impl MixerSection {
                     });
                 })
         });
-        // The master mute moved to the quick strip (`quick_items`); the header keeps the sort.
         h_flex()
             .h(px(tokens::ICON_BUTTON))
             .flex_none()
-            .justify_between()
+            .min_w_0()
             .gap_1()
             .child(
-                h_flex()
+                div()
                     .min_w_0()
-                    .gap_1()
-                    .child(div().min_w_0().child(output_picker(
-                        &self.model,
-                        "mixer-output",
-                        true,
-                        cx,
-                    )))
-                    .children(balance),
+                    .child(output_picker(&self.model, "mixer-output", true, cx)),
+            )
+            .children(balance)
+    }
+
+    /// The line between the device rows and the apps, ending in the sort toggle at the rows'
+    /// right edge; kept without apps, so nothing moves when the first one appears.
+    fn render_divider(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let mode = self.model.read(cx).sort;
+        let model = self.model.clone();
+        h_flex()
+            .h(px(tokens::ICON_BUTTON))
+            .flex_none()
+            .px_1()
+            .gap_1()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(tokens::DIVIDER))
+                    .bg(cx.theme().border),
             )
             .child(
                 icon_button(
@@ -1011,6 +1027,7 @@ impl MixerSection {
                     Lucide::ArrowDownWideNarrow,
                     sort_tooltip(mode),
                 )
+                .flex_none()
                 .selected(mode == SortMode::ActiveFirst)
                 .on_click(move |_, _, cx| {
                     let mode = match mode {
@@ -1631,10 +1648,10 @@ impl MixerSection {
         let buttons = h_flex()
             .flex_none()
             .gap_1()
-            .children(playback)
             .child(reset)
             .child(balance)
             .child(device)
+            .children(playback)
             .child(mute);
         let row = match layout {
             RowLayout::Wide => row

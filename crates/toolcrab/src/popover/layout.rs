@@ -46,11 +46,7 @@ pub(crate) fn cycle(index: usize, len: usize, delta: isize) -> usize {
 /// (with more than one section), then room for the tallest one, so every tab fits without a
 /// resize. No section: the short "Toolcrab" text.
 pub(super) fn body_height(sections: &[f32]) -> f32 {
-    let strip = if sections.len() > 1 {
-        tokens::TAB_BUTTON + tokens::GAP
-    } else {
-        0.0
-    };
+    let strip = tab_strip_height(sections.len());
     let tallest = sections
         .iter()
         .copied()
@@ -58,6 +54,15 @@ pub(super) fn body_height(sections: &[f32]) -> f32 {
             Some(tallest.map_or(height, |tallest| tallest.max(height)))
         });
     strip + tallest.unwrap_or(tokens::EMPTY_STATE_HEIGHT)
+}
+
+/// The tab strip with the gap under it: only with more than one section.
+fn tab_strip_height(sections: usize) -> f32 {
+    if sections > 1 {
+        tokens::TAB_BUTTON + tokens::GAP
+    } else {
+        0.0
+    }
 }
 
 /// Top-left corner of the popover: centred under the icon, moved left or right as needed to
@@ -155,10 +160,35 @@ pub(super) fn press_closes(x: f64, y: f64, popover: ScreenRect, icon: Option<Scr
 /// content scrolls). On a screen so small that half of it is below the minimum, the minimum
 /// is used, and never more than the screen minus `SCREEN_MARGIN`.
 pub(super) fn popover_height(body: f32, screen_height: f32) -> f32 {
+    capped_popover_height(body, screen_height, tokens::POPOVER_MAX_SCREEN_FRACTION)
+}
+
+/// `popover_height` with the share of the visible screen `fraction` in place of
+/// `POPOVER_MAX_SCREEN_FRACTION`.
+fn capped_popover_height(body: f32, screen_height: f32, fraction: f32) -> f32 {
     let wanted = 2.0 * tokens::PANEL_PADDING + body + tokens::GAP + FOOTER_HEIGHT;
     let room = (screen_height - tokens::SCREEN_MARGIN).max(0.0);
-    let most = (screen_height * tokens::POPOVER_MAX_SCREEN_FRACTION)
+    let most = (screen_height * fraction)
         .max(tokens::MIN_PANEL_HEIGHT)
         .min(room);
     wanted.max(tokens::MIN_PANEL_HEIGHT.min(most)).min(most)
+}
+
+/// Window height for sections given as `(wanted height, share of the visible screen it may
+/// take)`, with `extra` (the quick strip, the attention header) above them: the tallest
+/// window any one section asks for within its own share, so a section with a larger share is
+/// not held to the common one. With equal shares this is `popover_height(body_height(..))`.
+pub(super) fn sections_popover_height(
+    sections: &[(f32, f32)],
+    extra: f32,
+    screen_height: f32,
+) -> f32 {
+    let strip = tab_strip_height(sections.len());
+    sections
+        .iter()
+        .map(|&(height, fraction)| {
+            capped_popover_height(strip + height + extra, screen_height, fraction)
+        })
+        .reduce(f32::max)
+        .unwrap_or_else(|| popover_height(body_height(&[]) + extra, screen_height))
 }

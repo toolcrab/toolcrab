@@ -492,6 +492,53 @@ fn the_common_height_still_stops_at_the_screen() {
 }
 
 #[test]
+fn each_section_is_capped_at_its_own_share_of_the_screen() {
+    use super::layout::sections_popover_height;
+    use toolcrab_audio::ui::logic::POPOVER_SCREEN_FRACTION as MIXER;
+    let half = tokens::POPOVER_MAX_SCREEN_FRACTION;
+    let strip = tokens::TAB_BUTTON + tokens::GAP;
+    let tall = 2000.0;
+    assert_eq!(
+        sections_popover_height(&[(tall, half), (100.0, MIXER)], 0.0, 900.0),
+        450.0,
+        "the tall section with the common share stops at half; the mixer is short"
+    );
+    assert_eq!(
+        sections_popover_height(&[(100.0, half), (tall, MIXER)], 0.0, 900.0),
+        600.0,
+        "a tall mixer takes two thirds"
+    );
+    assert_eq!(
+        sections_popover_height(&[(tall, MIXER)], 0.0, 900.0),
+        600.0,
+        "alone, without a tab strip"
+    );
+    let middle = 400.0;
+    assert_eq!(
+        sections_popover_height(&[(100.0, half), (middle, MIXER)], 20.0, 900.0),
+        chrome() + strip + middle + 20.0,
+        "under its share the mixer gets what it wants, with the strip and the extra"
+    );
+    for (sections, extra) in [
+        (vec![120.0, 300.0], 0.0),
+        (vec![80.0], 30.0),
+        (vec![], 10.0),
+    ] {
+        let shared: Vec<(f32, f32)> = sections.iter().map(|&height| (height, half)).collect();
+        assert_eq!(
+            sections_popover_height(&shared, extra, SCREEN),
+            popover_height(body_height(&sections) + extra, SCREEN),
+            "equal shares: as before for {sections:?}"
+        );
+    }
+    assert_eq!(
+        sections_popover_height(&[(tall, MIXER)], 0.0, 200.0),
+        popover_height(tall, 200.0),
+        "a tiny screen: the minimum and the margin win over the share"
+    );
+}
+
+#[test]
 fn the_quick_strip_adds_its_rows_to_the_height_and_nothing_without_items() {
     // Tall enough to be above the minimum, short enough to stay under half the screen.
     let body = section_height(8);

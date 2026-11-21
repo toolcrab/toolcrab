@@ -46,8 +46,10 @@ mod tests;
 
 pub(crate) use layout::cycle;
 use layout::{
-    FocusLoss, Request, body_height, pick_section, place, popover_height, press_closes, request,
+    FocusLoss, Request, pick_section, place, press_closes, request, sections_popover_height,
 };
+#[cfg(test)]
+use layout::{body_height, popover_height};
 use sections::first_section_height;
 #[cfg(test)]
 pub(crate) use sections::running_sections_in;
@@ -243,14 +245,15 @@ fn open(
     let ids = running_section_ids(cx);
     let saved = saved_section(cx);
     let active = pick_section(&ids, wanted.or(saved.as_deref()));
-    let heights: Vec<f32> = ids.iter().map(|id| first_section_height(id, cx)).collect();
+    let heights: Vec<(f32, f32)> = ids.iter().map(|id| first_section_height(id, cx)).collect();
     let quick_ids = quick::shown(quick::Place::Popover, cx);
     let strip = quick_strip_height(&quick::shapes(&quick_ids, cx), CONTENT_WIDTH);
     let attention = crate::attention::header_height(crate::attention::current(cx).count());
     // Fixed while open: resizing an open window drew one frame of the old picture scaled to
     // the new size (the resize came after that frame's layout), so the height is set here only.
-    let height = popover_height(
-        body_height(&heights) + strip + attention,
+    let height = sections_popover_height(
+        &heights,
+        strip + attention,
         display.map_or(800.0, |display| display.visible.height as f32),
     );
 

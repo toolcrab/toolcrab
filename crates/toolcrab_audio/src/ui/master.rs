@@ -124,11 +124,13 @@ impl MixerSection {
         }
     }
 
-    /// The master rows that show, top to bottom.
+    /// The master rows that show, top to bottom; the output's `balance` row, when open, goes
+    /// under the speakers.
     pub(super) fn render_master(
         &self,
         rows: MasterRows,
         layout: RowLayout,
+        balance: Option<gpui::AnyElement>,
         cx: &Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let speakers = rows
@@ -151,7 +153,10 @@ impl MixerSection {
         let mic = rows
             .mic
             .then(|| self.master_row(AudioSide::Input, rows, layout, cx));
-        [speakers, picker, mic].into_iter().flatten().collect()
+        [speakers, balance, picker, mic]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     fn master_row(

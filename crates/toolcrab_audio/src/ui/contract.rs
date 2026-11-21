@@ -196,6 +196,10 @@ impl FeatureUi for AudioFeatureUi {
         cx.global::<AudioUi>().0.read(cx).wanted_height(width)
     }
 
+    fn popover_screen_fraction(&self) -> f32 {
+        logic::POPOVER_SCREEN_FRACTION
+    }
+
     fn build_section(
         &self,
         at: &SectionContext,

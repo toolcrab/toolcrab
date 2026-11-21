@@ -103,6 +103,11 @@ pub trait FeatureUi {
         0.0
     }
 
+    /// The share of the visible screen height the popover may grow to for this section.
+    fn popover_screen_fraction(&self) -> f32 {
+        crate::tokens::POPOVER_MAX_SCREEN_FRACTION
+    }
+
     fn build_section(
         &self,
         _at: &SectionContext,

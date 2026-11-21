@@ -559,8 +559,14 @@ pub fn meter_bars(bands: &[f32; METER_BARS]) -> [MeterBar; METER_BARS] {
     })
 }
 
-/// Height of the mixer's header row (the sort button) and the gap under it.
+/// Height of the mixer's header row (the output picker) and the gap under it.
 pub const HEADER_HEIGHT: f32 = tokens::ICON_BUTTON + tokens::GAP;
+/// Height of the divider row between the device rows and the apps (a line ending in the
+/// sort button) and the gap under it.
+pub const DIVIDER_ROW_HEIGHT: f32 = tokens::ICON_BUTTON + tokens::GAP;
+/// The popover may grow to this share of the visible screen for the mixer (other sections
+/// keep `POPOVER_MAX_SCREEN_FRACTION`): the device rows take a fixed part of it.
+pub const POPOVER_SCREEN_FRACTION: f32 = 2.0 / 3.0;
 
 /// How an app's row is laid out, chosen by the mixer's width (`row_layout`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -628,7 +634,8 @@ pub fn row_gap(layout: RowLayout) -> f32 {
 }
 
 /// Height of the mixer for `rows` rows (at most `MAX_VISIBLE_ROWS`, more scroll) in `layout`,
-/// with or without the permission notice, below the header.
+/// with or without the permission notice, with the header and the divider row (the device
+/// rows and the balance rows are added by the caller).
 pub fn mixer_height(rows: usize, notice: bool, layout: RowLayout) -> f32 {
     let list = match rows.min(MAX_VISIBLE_ROWS) {
         0 => tokens::EMPTY_STATE_HEIGHT,
@@ -639,10 +646,10 @@ pub fn mixer_height(rows: usize, notice: bool, layout: RowLayout) -> f32 {
     } else {
         0.0
     };
-    HEADER_HEIGHT + notice + list
+    HEADER_HEIGHT + DIVIDER_ROW_HEIGHT + notice + list
 }
 
-/// The balance row under the header: one control high.
+/// The output's balance row under the speakers row: one control high.
 pub const BALANCE_ROW_HEIGHT: f32 = tokens::ICON_BUTTON;
 
 /// The height the balance row adds to the mixer (with the gap below it) while it is shown.
@@ -1679,18 +1686,18 @@ mod tests {
 
     #[test]
     fn mixer_height_for_zero_one_and_many_rows_with_and_without_notice() {
+        // The output picker and the divider row with the sort button, kept without apps too.
+        let top = HEADER_HEIGHT + DIVIDER_ROW_HEIGHT;
+        assert_eq!(top, 2.0 * (tokens::ICON_BUTTON + tokens::GAP));
         for layout in [RowLayout::Narrow, RowLayout::Wide] {
             let (row, gap) = (row_height(layout), row_gap(layout));
             assert_eq!(
                 mixer_height(0, false, layout),
-                HEADER_HEIGHT + tokens::EMPTY_STATE_HEIGHT,
+                top + tokens::EMPTY_STATE_HEIGHT,
                 "{layout:?}"
             );
-            assert_eq!(mixer_height(1, false, layout), HEADER_HEIGHT + row);
-            assert_eq!(
-                mixer_height(3, false, layout),
-                HEADER_HEIGHT + 3.0 * row + 2.0 * gap
-            );
+            assert_eq!(mixer_height(1, false, layout), top + row);
+            assert_eq!(mixer_height(3, false, layout), top + 3.0 * row + 2.0 * gap);
             assert_eq!(
                 mixer_height(1, true, layout) - mixer_height(1, false, layout),
                 tokens::NOTICE_HEIGHT + tokens::GAP
@@ -1716,11 +1723,11 @@ mod tests {
         );
         assert_eq!(
             mixer_height(3, false, RowLayout::Narrow),
-            HEADER_HEIGHT + 3.0 * 50.0 + 2.0 * NARROW_ROW_GAP
+            top + 3.0 * 50.0 + 2.0 * NARROW_ROW_GAP
         );
         assert_eq!(
             mixer_height(3, false, RowLayout::Wide),
-            HEADER_HEIGHT + 3.0 * 32.0 + 2.0 * 2.0
+            top + 3.0 * 32.0 + 2.0 * 2.0
         );
     }
 
