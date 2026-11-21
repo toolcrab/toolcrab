@@ -273,11 +273,17 @@ impl AudioModel {
                 continue;
             }
             self.icons.insert(bundle_id.clone(), None);
-            let pid = app.pid;
+            let (pid, app_id) = (app.pid, app.app_id.clone());
             cx.spawn(async move |model, cx| {
                 let png = cx
                     .background_executor()
-                    .spawn(async move { toolcrab_platform::app_icon_png(pid, ICON_PIXELS) })
+                    .spawn(async move {
+                        // A row standing for an app identity has no process to ask.
+                        toolcrab_platform::app_icon_png(pid, ICON_PIXELS).or_else(|| {
+                            toolcrab_platform::installed_app(app_id.as_ref()?, ICON_PIXELS)?
+                                .icon_png
+                        })
+                    })
                     .await;
                 let Some(png) = png else { return };
                 let image = Arc::new(Image::from_bytes(ImageFormat::Png, png));

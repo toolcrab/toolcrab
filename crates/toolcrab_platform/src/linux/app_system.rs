@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::apps::{self, Index, Locale};
+use super::apps::{self, DesktopEntry, Index, Locale};
 use super::icon_theme;
 use super::procfs::Dir;
 use crate::{AppGroup, AppId, AppIdKind, AppInfo, InstalledApp, Pid};
@@ -106,6 +106,10 @@ fn index() -> Arc<Index> {
 
 pub(crate) fn owning_app(pid: Pid) -> Option<AppInfo> {
     apps::owning_app(&proc(), &index(), pid)
+}
+
+pub(crate) fn desktop_entry(identity: &str) -> Option<DesktopEntry> {
+    index().find(identity).cloned()
 }
 
 pub(crate) fn running_apps() -> Vec<AppInfo> {

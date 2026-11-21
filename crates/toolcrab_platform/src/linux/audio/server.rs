@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use pulse_native::{
-    ChannelVolume, Facility, Proplist, SinkInfo, SinkInputInfo, SourceInfo, Volume,
+    ChannelVolume, ClientInfo, Facility, Proplist, SinkInfo, SinkInputInfo, SourceInfo, Volume,
 };
 
 use super::meter::Recording;
@@ -69,18 +69,104 @@ pub struct Stream {
     pub channels: Vec<Channel>,
     pub ordered: bool,
     pub properties: HashMap<String, String>,
+    /// The text properties of the client that plays it; empty when unknown.
+    pub client: HashMap<String, String>,
+    /// True when a server module plays it (a loopback, a filter), not an app.
+    pub from_module: bool,
+}
+
+/// The pids given to streams without a known process ([`Stream::pid`]): above every kernel
+/// pid (Linux caps them at 2^22), so they never name a real process.
+pub const UNKNOWN_PROCESS_PIDS: u32 = 1 << 31;
+
+/// Whether `pid` stands for an app identity, not a process ([`UNKNOWN_PROCESS_PIDS`]).
+pub fn is_unknown_process(pid: u32) -> bool {
+    pid >= UNKNOWN_PROCESS_PIDS
+}
+
+const PID_KEYS: [&str; 2] = ["application.process.id", "pipewire.sec.pid"];
+const IDENTITY_KEYS: [&str; 4] = [
+    "application.id",
+    "pipewire.access.portal.app_id",
+    "application.process.binary",
+    "application.name",
+];
+
+fn text<'a>(properties: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
+    properties
+        .get(key)
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+}
+
+fn real_pid(properties: &HashMap<String, String>) -> Option<u32> {
+    PID_KEYS.iter().find_map(|key| {
+        text(properties, key)?
+            .parse::<u32>()
+            .ok()
+            .filter(|pid| *pid > 0 && !is_unknown_process(*pid))
+    })
 }
 
 impl Stream {
-    /// The process that plays it: `application.process.id`, a positive number.
-    pub fn pid(&self) -> Option<u32> {
-        self.properties
-            .get("application.process.id")?
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|pid| *pid > 0)
+    /// The process that plays it: the first valid `application.process.id` or
+    /// `pipewire.sec.pid` of the stream, then of its client.
+    pub fn process_id(&self) -> Option<u32> {
+        real_pid(&self.properties).or_else(|| real_pid(&self.client))
     }
+
+    /// The names the stream's app goes by, best first and each once: `application.id`,
+    /// `pipewire.access.portal.app_id`, `application.process.binary`, `application.name`, each
+    /// of the stream before its client's.
+    pub fn identities(&self) -> Vec<&str> {
+        let mut found: Vec<&str> = Vec::new();
+        for key in IDENTITY_KEYS {
+            for value in [text(&self.properties, key), text(&self.client, key)]
+                .into_iter()
+                .flatten()
+            {
+                if !found.contains(&value) {
+                    found.push(value);
+                }
+            }
+        }
+        found
+    }
+
+    /// The pid its app row is grouped by: [`Stream::process_id`], else, for an app's stream,
+    /// one made from the first of [`Stream::identities`] (stable across runs, see
+    /// [`UNKNOWN_PROCESS_PIDS`]); `None` when the stream names neither.
+    pub fn pid(&self) -> Option<u32> {
+        self.process_id().or_else(|| {
+            (!self.from_module).then(|| self.identities().first().map(|id| identity_pid(id)))?
+        })
+    }
+}
+
+/// The pid standing for app identity `identity`: FNV-1a, so it is the same in every run.
+pub fn identity_pid(identity: &str) -> u32 {
+    let hash = identity.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    hash | UNKNOWN_PROCESS_PIDS
+}
+
+/// The sink inputs as streams, each with the properties of its client from `clients`.
+pub fn streams(inputs: Vec<SinkInputInfo>, clients: &[ClientInfo]) -> Vec<Stream> {
+    inputs
+        .into_iter()
+        .map(|input| {
+            let client = input
+                .client
+                .and_then(|index| clients.iter().find(|client| client.index == index))
+                .map(|client| properties(&client.properties))
+                .unwrap_or_default();
+            Stream {
+                client,
+                ..Stream::from(input)
+            }
+        })
+        .collect()
 }
 
 /// The default devices and the identity of the server run.
@@ -326,6 +412,8 @@ impl From<SinkInputInfo> for Stream {
             channels,
             ordered,
             properties: properties(&info.properties),
+            client: HashMap::new(),
+            from_module: info.owner_module.is_some(),
         }
     }
 }
@@ -675,6 +763,176 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(Stream::from(stream_info(1, 1, None, &[], &[])).pid(), None);
+    }
+
+    fn text_map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).into(), (*value).into()))
+            .collect()
+    }
+
+    fn with(own: &[(&str, &str)], client: &[(&str, &str)]) -> Stream {
+        Stream {
+            properties: text_map(own),
+            client: text_map(client),
+            ..Stream::default()
+        }
+    }
+
+    #[test]
+    fn the_pid_comes_from_the_stream_then_its_client_first_valid_wins() {
+        let own_id = ("application.process.id", "10");
+        let own_sec = ("pipewire.sec.pid", "20");
+        let client_id = ("application.process.id", "30");
+        let client_sec = ("pipewire.sec.pid", "40");
+        type Pairs<'a> = &'a [(&'a str, &'a str)];
+        let cases: [(Pairs, Pairs, Option<u32>); 9] = [
+            (&[own_id, own_sec], &[client_id, client_sec], Some(10)),
+            (&[own_sec], &[client_id, client_sec], Some(20)),
+            (&[], &[client_id, client_sec], Some(30)),
+            (&[], &[client_sec], Some(40)),
+            (&[], &[], None),
+            (
+                &[("application.process.id", "x"), ("pipewire.sec.pid", "0")],
+                &[("application.process.id", "-1"), client_sec],
+                Some(40),
+            ),
+            (&[("application.process.id", " 7 ")], &[], Some(7)),
+            (
+                &[("pipewire.sec.pid", "2147483648")],
+                &[client_id],
+                Some(30),
+            ),
+            (
+                &[
+                    ("application.process.id", ""),
+                    ("pipewire.sec.pid", "4294967296"),
+                ],
+                &[("application.process.id", "1 2")],
+                None,
+            ),
+        ];
+        for (own, client, expected) in cases {
+            let stream = with(own, client);
+            assert_eq!(stream.process_id(), expected, "{own:?} {client:?}");
+            if expected.is_some() {
+                assert_eq!(stream.pid(), expected, "a process wins over the identity");
+            }
+        }
+    }
+
+    #[test]
+    fn identities_are_ordered_unique_and_trimmed() {
+        let stream = with(
+            &[
+                ("application.name", "Celluloid"),
+                ("application.process.binary", " celluloid "),
+                ("application.id", ""),
+            ],
+            &[
+                ("application.id", "io.github.celluloid_player.Celluloid"),
+                (
+                    "pipewire.access.portal.app_id",
+                    "io.github.celluloid_player.Celluloid",
+                ),
+                ("application.process.binary", "celluloid"),
+                ("application.name", "mpv"),
+            ],
+        );
+        assert_eq!(
+            stream.identities(),
+            [
+                "io.github.celluloid_player.Celluloid",
+                "celluloid",
+                "Celluloid",
+                "mpv"
+            ]
+        );
+        let portal = with(
+            &[
+                ("application.name", "Name"),
+                ("application.process.binary", "bin"),
+                ("pipewire.access.portal.app_id", "org.example.App"),
+            ],
+            &[],
+        );
+        assert_eq!(portal.identities(), ["org.example.App", "bin", "Name"]);
+        assert!(
+            with(&[("media.name", "Video")], &[])
+                .identities()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_stream_without_a_process_gets_a_stable_pid_of_its_identity() {
+        let id = "io.github.celluloid_player.Celluloid";
+        let stream = with(&[("application.name", id)], &[]);
+        let pid = stream.pid().unwrap();
+        assert!(is_unknown_process(pid));
+        assert_eq!(pid, identity_pid(id));
+        assert_eq!(identity_pid(id), identity_pid(id));
+        assert_ne!(
+            identity_pid(id),
+            identity_pid("io.github.celluloid_player.celluloid")
+        );
+        assert!(is_unknown_process(identity_pid("")));
+        assert_eq!(
+            with(&[], &[("application.name", id)]).pid(),
+            Some(pid),
+            "the client's identity counts too"
+        );
+        let module = Stream {
+            from_module: true,
+            ..stream.clone()
+        };
+        assert_eq!(module.pid(), None, "a server module is no app");
+        assert_eq!(
+            Stream {
+                from_module: true,
+                ..with(&[("application.process.id", "5")], &[])
+            }
+            .pid(),
+            Some(5)
+        );
+        assert!(!is_unknown_process(UNKNOWN_PROCESS_PIDS - 1));
+        assert!(!is_unknown_process(1 << 22), "the kernel's largest pid");
+    }
+
+    fn client(index: u32, pairs: &[(&str, &str)]) -> ClientInfo {
+        ClientInfo {
+            index,
+            name: "client".into(),
+            owner_module: None,
+            driver: None,
+            properties: props(pairs),
+        }
+    }
+
+    #[test]
+    fn streams_carry_the_properties_of_their_own_client() {
+        let mut mine = stream_info(1, 53, None, &[], &[]);
+        mine.client = Some(31);
+        let mut gone = stream_info(2, 53, None, &[], &[]);
+        gone.client = Some(99);
+        let mut module = stream_info(3, 53, None, &[], &[]);
+        module.owner_module = Some(4);
+        let clients = [
+            client(30, &[("application.process.id", "300")]),
+            client(
+                31,
+                &[("pipewire.sec.pid", "310"), ("application.name", "mpv")],
+            ),
+        ];
+        let streams = streams(vec![mine, gone, module], &clients);
+        assert_eq!(streams[0].client["application.name"], "mpv");
+        assert_eq!(streams[0].pid(), Some(310));
+        assert!(streams[1].client.is_empty(), "a client that is not listed");
+        assert_eq!(streams[1].pid(), None);
+        assert!(streams[2].from_module && streams[2].client.is_empty());
+        assert!(!streams[0].from_module);
+        assert!(super::streams(Vec::new(), &clients).is_empty());
     }
 
     fn server_info(cookie: u32, name: &str, sink: &str, source: &str) -> ServerInfo {

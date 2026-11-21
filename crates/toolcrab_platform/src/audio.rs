@@ -18,6 +18,9 @@ pub struct AudioProcess {
     /// True while the process has an output stream running. That is not "audible": a browser
     /// keeps its stream running for a while in silence.
     pub is_playing: bool,
+    /// The app the audio system itself names for sound with no process to look up (Linux: a
+    /// stream without a pid; `pid` then stands for the app). Its owner is not looked up.
+    pub app: Option<AppInfo>,
 }
 
 /// What the audio system looks like right now.

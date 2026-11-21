@@ -451,6 +451,7 @@ fn read_processes(objects: &[AudioObjectID]) -> Result<Vec<AudioProcess>> {
                 is_playing: read_value::<u32>(object, kAudioProcessPropertyIsRunningOutput)
                     .unwrap_or(0)
                     != 0,
+                app: None,
             })
         })
         .collect())

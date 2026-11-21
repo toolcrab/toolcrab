@@ -1,11 +1,14 @@
 //! An [`AudioSnapshot`] from what the sound server lists, with the macOS backend's meaning: one
-//! [`AudioProcess`] per pid (the audio service groups them into apps), the default sink as the
-//! default output, and its loudest channel as the output volume.
+//! [`AudioProcess`] per pid, or per app identity for streams without one (the audio service
+//! groups them into apps), the default sink as the default output, and its loudest channel as
+//! the output volume.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use super::server::{ServerInfo, Sink, Source, Stream, VOLUME_NORM};
-use crate::{AppId, AppIdKind, AudioProcess, AudioSnapshot, OutputDevice, Pid, Transport};
+use super::server::{ServerInfo, Sink, Source, Stream, VOLUME_NORM, is_unknown_process};
+use crate::linux::apps::DesktopEntry;
+use crate::{AppId, AppIdKind, AppInfo, AudioProcess, AudioSnapshot, OutputDevice, Pid, Transport};
 
 /// Everything one snapshot is made of.
 #[derive(Debug, Clone, Default)]
@@ -100,11 +103,25 @@ pub fn output_volume(sink: &Sink) -> Option<f32> {
     ))
 }
 
-/// One process per pid that has a playback stream, by pid. A process plays while any of its
-/// streams is not corked (paused). Streams without a pid are left out.
-pub fn processes(streams: &[Stream]) -> Vec<AudioProcess> {
+/// Finds the installed app (desktop entry) an app identity names ([`Index::find`]).
+///
+/// [`Index::find`]: crate::linux::apps::Index::find
+pub type DesktopLookup = Arc<dyn Fn(&str) -> Option<DesktopEntry> + Send + Sync>;
+
+/// One process per pid that has a playback stream, by pid ([`Stream::pid`]: streams without a
+/// process share the pid of their app identity). A process plays while any of its streams is
+/// not corked (paused). A stream without a process names its app itself: the desktop entry
+/// `apps` finds for the first of its identities that has one, else its own name and identity.
+/// Streams naming neither a process nor an app are left out.
+pub fn processes(
+    streams: &[Stream],
+    apps: &dyn Fn(&str) -> Option<DesktopEntry>,
+) -> Vec<AudioProcess> {
     let mut by_pid: BTreeMap<u32, AudioProcess> = BTreeMap::new();
     for stream in streams {
+        let Some(pid) = stream.pid() else {
+            continue;
+        };
         let prop = |key: &str| {
             stream
                 .properties
@@ -112,32 +129,63 @@ pub fn processes(streams: &[Stream]) -> Vec<AudioProcess> {
                 .map(|value| value.trim())
                 .filter(|value| !value.is_empty())
         };
-        let Some(pid) = prop("application.process.id")
-            .and_then(|pid| pid.parse::<u32>().ok())
-            .filter(|pid| *pid > 0)
-        else {
-            continue;
-        };
-        let app_id = prop("pipewire.access.portal.app_id")
-            .map(|id| AppId::new(AppIdKind::Desktop, id.to_owned()));
-        let name = prop("application.process.binary")
-            .or_else(|| prop("application.name"))
-            .map(str::to_owned);
         let process = by_pid.entry(pid).or_insert_with(|| AudioProcess {
             pid: Pid(pid),
             app_id: None,
             name: None,
             is_playing: false,
+            app: is_unknown_process(pid)
+                .then(|| stream_app(stream, pid, apps))
+                .flatten(),
         });
         process.is_playing |= !stream.corked;
+        if let Some(app) = &process.app {
+            process.app_id.clone_from(&app.app_id);
+            process.name = Some(app.name.clone());
+            continue;
+        }
         if process.app_id.is_none() {
-            process.app_id = app_id;
+            process.app_id = prop("pipewire.access.portal.app_id")
+                .map(|id| AppId::new(AppIdKind::Desktop, id.to_owned()));
         }
         if process.name.is_none() {
-            process.name = name;
+            process.name = prop("application.process.binary")
+                .or_else(|| prop("application.name"))
+                .map(str::to_owned);
         }
     }
     by_pid.into_values().collect()
+}
+
+/// The app a stream without a process stands for.
+fn stream_app(
+    stream: &Stream,
+    pid: u32,
+    apps: &dyn Fn(&str) -> Option<DesktopEntry>,
+) -> Option<AppInfo> {
+    let identities = stream.identities();
+    if let Some(entry) = identities.iter().find_map(|identity| apps(identity)) {
+        return Some(AppInfo {
+            pid: Pid(pid),
+            app_id: Some(AppId::new(AppIdKind::Desktop, entry.id)),
+            name: entry.name,
+        });
+    }
+    let identity = *identities.first()?;
+    let name = [&stream.properties, &stream.client]
+        .into_iter()
+        .find_map(|properties| {
+            properties
+                .get("application.name")
+                .map(|name| name.trim())
+                .filter(|name| !name.is_empty())
+        })
+        .unwrap_or(identity);
+    Some(AppInfo {
+        pid: Pid(pid),
+        app_id: Some(AppId::new(AppIdKind::Desktop, identity)),
+        name: name.to_owned(),
+    })
 }
 
 /// The default sink, when the server names one that exists.
@@ -154,10 +202,10 @@ pub fn default_input<'a>(info: &ServerInfo, sources: &'a [Source]) -> Option<&'a
         .find(|source| source.name == name && !source.monitor)
 }
 
-pub fn snapshot(lists: &Lists) -> AudioSnapshot {
+pub fn snapshot(lists: &Lists, apps: &dyn Fn(&str) -> Option<DesktopEntry>) -> AudioSnapshot {
     let output = default_sink(&lists.info, &lists.sinks);
     AudioSnapshot {
-        processes: processes(&lists.streams),
+        processes: processes(&lists.streams, apps),
         default_output: output.map(|sink| sink.name.clone()),
         output_muted: output.and_then(|sink| sink.mute),
         input_muted: default_input(&lists.info, &lists.sources).and_then(|source| source.mute),
@@ -172,7 +220,7 @@ mod tests {
 
     use super::*;
     use crate::linux::audio::server::tests::{pipewire_sinks, pulse_sinks};
-    use crate::linux::audio::server::{Channel, Port};
+    use crate::linux::audio::server::{Channel, Port, identity_pid};
 
     fn sink(name: &str, props: &[(&str, &str)], port: Option<(&str, Option<&str>)>) -> Sink {
         Sink {
@@ -345,57 +393,197 @@ mod tests {
         assert_eq!(output_volume(&with(&[])), None);
     }
 
+    fn none(_: &str) -> Option<DesktopEntry> {
+        None
+    }
+
+    const CELLULOID: &str = "io.github.celluloid_player.Celluloid";
+
+    /// Knows Celluloid only.
+    fn installed(identity: &str) -> Option<DesktopEntry> {
+        (identity == CELLULOID).then(|| DesktopEntry {
+            id: CELLULOID.into(),
+            name: "Celluloid".into(),
+            icon: Some(CELLULOID.into()),
+            exec: vec!["celluloid".into()],
+            try_exec: None,
+            wm_class: None,
+            no_display: false,
+        })
+    }
+
+    fn desktop(id: &str) -> Option<AppId> {
+        Some(AppId::new(AppIdKind::Desktop, id))
+    }
+
     #[test]
     fn streams_make_one_process_per_pid_sorted_and_playing_unless_all_corked() {
-        let processes = processes(&[
-            stream(
-                &[
-                    ("application.process.id", "300"),
-                    ("application.process.binary", "firefox"),
-                    ("application.name", "Firefox"),
-                ],
-                true,
-            ),
-            stream(
-                &[
-                    ("application.process.id", "12"),
-                    ("application.name", "Music"),
-                    ("pipewire.access.portal.app_id", "org.gnome.Music"),
-                ],
-                false,
-            ),
-            stream(&[("application.process.id", "300")], false),
-            stream(&[("application.process.id", "41")], true),
-            stream(&[("application.process.id", "41")], true),
-            stream(&[("application.name", "no pid")], false),
-            stream(&[("application.process.id", "0")], false),
-            stream(&[("application.process.id", "-5")], false),
-            stream(&[("application.process.id", " ")], false),
-        ]);
+        let processes = processes(
+            &[
+                stream(
+                    &[
+                        ("application.process.id", "300"),
+                        ("application.process.binary", "firefox"),
+                        ("application.name", "Firefox"),
+                    ],
+                    true,
+                ),
+                stream(
+                    &[
+                        ("application.process.id", "12"),
+                        ("application.name", "Music"),
+                        ("pipewire.access.portal.app_id", "org.gnome.Music"),
+                    ],
+                    false,
+                ),
+                stream(&[("application.process.id", "300")], false),
+                stream(&[("application.process.id", "41")], true),
+                stream(&[("application.process.id", "41")], true),
+                stream(&[("application.process.id", "0")], false),
+                stream(&[("application.process.id", "-5")], false),
+                stream(&[("application.process.id", " ")], false),
+                stream(&[], false),
+            ],
+            &none,
+        );
         assert_eq!(
             processes,
             vec![
                 AudioProcess {
                     pid: Pid(12),
-                    app_id: Some(AppId::new(AppIdKind::Desktop, "org.gnome.Music")),
+                    app_id: desktop("org.gnome.Music"),
                     name: Some("Music".into()),
                     is_playing: true,
+                    app: None,
                 },
                 AudioProcess {
                     pid: Pid(41),
                     app_id: None,
                     name: None,
                     is_playing: false,
+                    app: None,
                 },
                 AudioProcess {
                     pid: Pid(300),
                     app_id: None,
                     name: Some("firefox".into()),
                     is_playing: true,
+                    app: None,
                 },
             ]
         );
-        assert!(super::processes(&[]).is_empty());
+        assert!(super::processes(&[], &none).is_empty());
+    }
+
+    #[test]
+    fn a_stream_without_a_process_is_its_desktop_app_and_shares_its_row() {
+        let celluloid = |corked| stream(&[("application.name", CELLULOID)], corked);
+        let processes = processes(&[celluloid(true), celluloid(false)], &installed);
+        let pid = identity_pid(CELLULOID);
+        let app = AppInfo {
+            pid: Pid(pid),
+            app_id: desktop(CELLULOID),
+            name: "Celluloid".into(),
+        };
+        assert_eq!(
+            processes,
+            vec![AudioProcess {
+                pid: Pid(pid),
+                app_id: desktop(CELLULOID),
+                name: Some("Celluloid".into()),
+                is_playing: true,
+                app: Some(app),
+            }],
+            "two streams of one identity are one process, playing when either plays"
+        );
+    }
+
+    #[test]
+    fn a_stream_without_a_process_finds_its_entry_by_any_identity() {
+        let processes = processes(
+            &[stream(
+                &[
+                    ("application.process.binary", "celluloid"),
+                    ("application.name", CELLULOID),
+                ],
+                false,
+            )],
+            &installed,
+        );
+        let app = processes[0].app.as_ref().unwrap();
+        assert_eq!(
+            processes[0].pid,
+            Pid(identity_pid("celluloid")),
+            "keyed by the first"
+        );
+        assert_eq!(
+            app.app_id,
+            desktop(CELLULOID),
+            "named by the one that matches"
+        );
+        assert_eq!(app.name, "Celluloid");
+    }
+
+    #[test]
+    fn a_stream_without_a_process_or_an_entry_keeps_its_raw_name() {
+        let processes = processes(
+            &[
+                stream(&[("application.process.binary", "mystery-player")], false),
+                stream(
+                    &[
+                        ("application.id", "org.example.Unknown"),
+                        ("application.name", " Unknown Player "),
+                    ],
+                    true,
+                ),
+            ],
+            &installed,
+        );
+        let apps: Vec<(Option<AppId>, String, Option<String>)> = processes
+            .iter()
+            .map(|process| {
+                let app = process.app.clone().unwrap();
+                (app.app_id, app.name, process.name.clone())
+            })
+            .collect();
+        let mut expected = vec![
+            (
+                desktop("mystery-player"),
+                "mystery-player".to_string(),
+                Some("mystery-player".to_string()),
+            ),
+            (
+                desktop("org.example.Unknown"),
+                "Unknown Player".into(),
+                Some("Unknown Player".into()),
+            ),
+        ];
+        if identity_pid("org.example.Unknown") < identity_pid("mystery-player") {
+            expected.reverse();
+        }
+        assert_eq!(apps, expected);
+    }
+
+    #[test]
+    fn a_stream_of_a_known_process_does_not_ask_for_a_desktop_entry() {
+        let asked = std::cell::Cell::new(false);
+        let lookup = |identity: &str| {
+            asked.set(true);
+            installed(identity)
+        };
+        let processes = processes(
+            &[stream(
+                &[
+                    ("application.process.id", "77"),
+                    ("application.name", CELLULOID),
+                ],
+                false,
+            )],
+            &lookup,
+        );
+        assert_eq!(processes[0].pid, Pid(77));
+        assert_eq!(processes[0].app, None);
+        assert!(!asked.get());
     }
 
     #[test]
@@ -414,7 +602,7 @@ mod tests {
             }],
             streams: vec![stream(&[("application.process.id", "7")], false)],
         };
-        let snapshot = snapshot(&lists);
+        let snapshot = snapshot(&lists, &none);
         assert_eq!(
             snapshot.default_output.as_deref(),
             Some("alsa_output.pci-0000_00_1f.3.analog-stereo")
@@ -442,11 +630,14 @@ mod tests {
             }],
             streams: Vec::new(),
         };
-        let snapshot = snapshot(&lists);
+        let snapshot = snapshot(&lists, &none);
         assert_eq!(snapshot.default_output, None);
         assert_eq!(snapshot.output_muted, None);
         assert_eq!(snapshot.output_volume, None);
         assert_eq!(snapshot.input_muted, None);
-        assert_eq!(super::snapshot(&Lists::default()), AudioSnapshot::default());
+        assert_eq!(
+            super::snapshot(&Lists::default(), &none),
+            AudioSnapshot::default()
+        );
     }
 }

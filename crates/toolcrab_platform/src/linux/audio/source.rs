@@ -18,7 +18,7 @@ use pulse_native::Facility;
 use super::balance;
 use super::restore::StateFile;
 use super::server::{self, Call, Server, Sink};
-use super::snapshot::{self, Lists};
+use super::snapshot::{self, DesktopLookup, Lists};
 use super::tap::{self, Hub};
 use crate::audio::{
     AudioProcess, AudioSnapshot, AudioSource, AudioWatch, MAX_MERGE, MERGE_WINDOW, OnAudioUpdate,
@@ -63,6 +63,7 @@ struct Reader {
     server: Arc<dyn Server>,
     /// The output device names of the last read, which `set_default_output` accepts.
     known: Arc<Mutex<Vec<String>>>,
+    apps: DesktopLookup,
 }
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -88,7 +89,7 @@ impl Reader {
     }
 
     fn snapshot(&self) -> Result<AudioSnapshot> {
-        Ok(snapshot::snapshot(&self.lists()?))
+        Ok(snapshot::snapshot(&self.lists()?, &*self.apps))
     }
 
     fn default_sink(&self) -> Result<Option<Sink>> {
@@ -106,13 +107,20 @@ pub struct PulseAudioSource {
 }
 
 impl PulseAudioSource {
-    /// `state` keeps the streams the taps changed (see `restore`).
-    pub fn new(server: Arc<dyn Server>, backoff: Backoff, state: Box<dyn StateFile>) -> Self {
+    /// `state` keeps the streams the taps changed (see `restore`); `apps` names the apps of
+    /// streams without a process.
+    pub fn new(
+        server: Arc<dyn Server>,
+        backoff: Backoff,
+        state: Box<dyn StateFile>,
+        apps: DesktopLookup,
+    ) -> Self {
         Self {
             taps: Arc::new(Hub::new(server.clone(), state)),
             reader: Reader {
                 server,
                 known: Arc::default(),
+                apps,
             },
             backoff,
         }
@@ -138,7 +146,7 @@ impl PulseAudioSource {
 impl AudioSource for PulseAudioSource {
     fn processes(&self) -> Result<Vec<AudioProcess>> {
         let streams = self.reader.server.streams()?;
-        Ok(snapshot::processes(&streams))
+        Ok(snapshot::processes(&streams, &*self.reader.apps))
     }
 
     fn watch(&self, on_update: OnAudioUpdate) -> Result<Box<dyn AudioWatch>> {
@@ -616,6 +624,7 @@ mod tests {
                 healthy: Duration::from_secs(10),
             },
             Box::new(file),
+            Arc::new(|_: &str| None),
         )
     }
 
@@ -968,6 +977,52 @@ mod tests {
         assert_eq!(left.streams.keys().copied().collect::<Vec<_>>(), [80, 81]);
         drop(tap);
         assert_eq!(file.read(), None);
+    }
+
+    #[test]
+    fn a_stream_without_a_process_is_tapped_listed_and_given_back_by_its_identity_pid() {
+        let id = "io.github.celluloid_player.Celluloid";
+        let mut pidless: Stream = stream_info(95, 53, None, FL_FR, &[65536, 65536]).into();
+        pidless.properties = [("application.name".to_string(), id.to_string())].into();
+        let mut streams = tap_streams_on(53);
+        streams.push(pidless);
+        let fake = FakeServer::standard();
+        fake.answer("streams", Answer::Streams(streams));
+        let file = MemoryFile::default();
+        let source = source_with(&fake, file.clone());
+        let pid = crate::linux::audio::server::identity_pid(id);
+        let processes = source.processes().unwrap();
+        let row = processes
+            .iter()
+            .find(|process| process.pid.0 == pid)
+            .unwrap();
+        assert_eq!(
+            row.app.as_ref().unwrap().name,
+            id,
+            "no desktop entry: the raw name"
+        );
+        let tap = source.start_tap(&[crate::Pid(pid)], 0.5, SPEAKERS).unwrap();
+        assert_eq!(fake.setters(), ["set-sink-input-volume 95 52016 52016"]);
+        let left = crate::linux::audio::restore::decode(&file.read().unwrap()).unwrap();
+        assert_eq!(
+            left.streams[&95].pid, pid,
+            "the ledger keeps the identity pid"
+        );
+        drop(tap);
+        assert_eq!(
+            fake.setters()[1..],
+            ["set-sink-input-volume 95 65536 65536"]
+        );
+        let crashed = MemoryFile::default();
+        *lock(&crashed.text) = Some(format!(
+            r#"{{"server":"pw|1:2","streams":[{{"index":95,"pid":{pid},"volumes":[1000,2000]}}]}}"#
+        ));
+        source_with(&fake, crashed).hub().recover();
+        assert_eq!(
+            fake.setters()[2..],
+            ["set-sink-input-volume 95 1000 2000"],
+            "a crashed run's change is given back to the same pid-less stream"
+        );
     }
 
     fn crashed(server: &str) -> MemoryFile {

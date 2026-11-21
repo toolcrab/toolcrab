@@ -259,6 +259,36 @@ mod tests {
     use PlaybackStatus::{Paused, Playing, Stopped, Unknown};
 
     #[test]
+    fn a_row_standing_for_an_app_id_without_a_process_gets_that_apps_player() {
+        let id = "io.github.celluloid_player.Celluloid";
+        let stand_in = 1 << 31 | 5;
+        let rows = [row(stand_in, &[stand_in], Some(id), "Celluloid")];
+        let by_owner = [owned_by(
+            player("celluloid", Some(4000), Playing),
+            4000,
+            Some(id),
+        )];
+        assert_eq!(
+            ids(&rows, &by_owner),
+            [Some("celluloid".into())],
+            "by its app"
+        );
+        let mut by_entry = player("x.instance42", Some(4000), Paused);
+        by_entry.player.desktop_entry = Some(format!("{id}.desktop"));
+        assert_eq!(
+            ids(&rows, &[by_entry]),
+            [Some("x.instance42".into())],
+            "by name"
+        );
+        let other = owned_by(
+            player("vlc", Some(4100), Playing),
+            4100,
+            Some("org.videolan.VLC"),
+        );
+        assert_eq!(ids(&rows, &[other]), [None], "another app's player");
+    }
+
+    #[test]
     fn a_player_in_one_of_the_rows_processes_is_that_rows() {
         let rows = [
             row(100, &[100], Some("org.videolan.VLC"), "VLC"),

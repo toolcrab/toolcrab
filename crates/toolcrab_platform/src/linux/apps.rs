@@ -457,6 +457,22 @@ impl Index {
         self.by_id.get(id).map(|&slot| &self.entries[slot])
     }
 
+    /// The entry an app identity names (an `application.id`, a portal app id, a program or
+    /// an app name): its id, with or without `.desktop`, else the first entry whose id differs
+    /// only in letter case.
+    pub fn find(&self, identity: &str) -> Option<&DesktopEntry> {
+        let identity = identity.trim();
+        let id = identity.strip_suffix(".desktop").unwrap_or(identity);
+        if id.is_empty() {
+            return None;
+        }
+        self.get(id).or_else(|| {
+            self.entries
+                .iter()
+                .find(|entry| entry.id.eq_ignore_ascii_case(id))
+        })
+    }
+
     /// The entries, in priority order.
     pub fn entries(&self) -> &[DesktopEntry] {
         &self.entries
@@ -943,6 +959,43 @@ mod tests {
 
     fn named(name: &str, body: &str) -> String {
         format!("[Desktop Entry]\nType=Application\nName={name}\n{body}")
+    }
+
+    #[test]
+    fn an_identity_finds_the_entry_of_its_id_with_or_without_desktop_in_any_case() {
+        let id = "io.github.celluloid_player.Celluloid";
+        let index = index(&[
+            (
+                id,
+                &named("Celluloid", "Icon=io.github.celluloid_player.Celluloid"),
+            ),
+            ("org.example.Tool", &named("Tool", "")),
+            ("org.example.tool", &named("Tool (lower)", "")),
+        ]);
+        let found = |identity: &str| index.find(identity).map(|entry| entry.name.as_str());
+        assert_eq!(found(id), Some("Celluloid"), "exact");
+        assert_eq!(found(&format!("{id}.desktop")), Some("Celluloid"));
+        assert_eq!(found(&format!(" {id} ")), Some("Celluloid"));
+        assert_eq!(
+            found("IO.GITHUB.CELLULOID_PLAYER.CELLULOID"),
+            Some("Celluloid")
+        );
+        assert_eq!(
+            found("org.example.tool"),
+            Some("Tool (lower)"),
+            "exact beats case"
+        );
+        assert_eq!(found("org.example.TOOL"), Some("Tool"), "first by priority");
+        assert_eq!(index.find(id).unwrap().icon.as_deref(), Some(id));
+        for missing in [
+            "celluloid",
+            "",
+            ".desktop",
+            "   ",
+            "io.github.celluloid_player",
+        ] {
+            assert_eq!(found(missing), None, "{missing:?}");
+        }
     }
 
     #[test]

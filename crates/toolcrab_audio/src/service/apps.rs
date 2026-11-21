@@ -51,7 +51,8 @@ pub fn clean_name(name: &str) -> String {
 
 /// Groups `processes` into app rows, sorted: playing first, then by name (case-insensitive),
 /// then bundle id, then pid. Processes of `self_pid` (Toolcrab) are left out; a process
-/// without an owning app keeps a row of its own, named after the process.
+/// without an owning app keeps a row of its own, named after the process. A process's own
+/// `app` is its owner without a lookup; owned rows of one app id are one row.
 pub fn group(
     processes: &[AudioProcess],
     owner: &dyn Fn(Pid) -> Option<AppInfo>,
@@ -62,7 +63,7 @@ pub fn group(
         if process.pid == self_pid {
             continue;
         }
-        let (key, row) = match owner(process.pid) {
+        let (key, row) = match process.app.clone().or_else(|| owner(process.pid)) {
             Some(app) if app.pid == self_pid => continue,
             Some(app) => (
                 RowKey::App(app.pid),
@@ -93,8 +94,22 @@ pub fn group(
                 },
             ),
         };
-        match rows.iter_mut().find(|(existing, _)| *existing == key) {
+        let same_app = |existing: &AppRow| {
+            row.has_owner
+                && existing.has_owner
+                && row.app_id.is_some()
+                && existing.app_id == row.app_id
+        };
+        match rows
+            .iter_mut()
+            .find(|(existing_key, existing)| *existing_key == key || same_app(existing))
+        {
             Some((_, existing)) => {
+                // A pid-less stream stands in with a pid above every real one: the real app wins.
+                if row.pid < existing.pid {
+                    existing.pid = row.pid;
+                    existing.name = row.name;
+                }
                 existing.playing |= row.playing;
                 if !existing.pids.contains(&process.pid) {
                     existing.pids.push(process.pid);
@@ -131,6 +146,7 @@ pub(crate) mod tests {
             app_id: bundle.map(AppId::bundle),
             name: Some(format!("proc{pid}")),
             is_playing: playing,
+            app: None,
         }
     }
 
@@ -367,5 +383,84 @@ pub(crate) mod tests {
             .map(|(n, _)| n.to_string())
             .collect::<Vec<_>>();
         assert_eq!(again, first);
+    }
+
+    const STAND_IN: u32 = 1 << 31 | 7;
+
+    /// A process standing for the app `bundle` (a stream without a pid).
+    fn named(pid: u32, bundle: &str, name: &str, playing: bool) -> AudioProcess {
+        AudioProcess {
+            app: Some(app(pid, bundle, name)),
+            ..process(pid, Some(bundle), playing)
+        }
+    }
+
+    #[test]
+    fn a_process_naming_its_app_is_a_listed_row_without_an_owner_lookup() {
+        let never = |pid: Pid| -> Option<AppInfo> { panic!("asked for {pid}") };
+        let rows = group(
+            &[named(
+                STAND_IN,
+                "com.example.Player",
+                "\u{200E}Player",
+                true,
+            )],
+            &never,
+            SELF,
+        );
+        assert_eq!(
+            rows,
+            [AppRow {
+                name: "Player".into(),
+                app_id: Some(AppId::bundle("com.example.Player")),
+                pid: Pid(STAND_IN),
+                playing: true,
+                pids: vec![Pid(STAND_IN)],
+                has_owner: true,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_process_naming_an_app_that_runs_joins_its_row_in_either_order() {
+        let stand_in = named(STAND_IN, "com.apple.Music", "Music (stream)", true);
+        for processes in [
+            [process(200, None, false), stand_in.clone()],
+            [stand_in.clone(), process(200, None, false)],
+        ] {
+            let rows = group(&processes, &owners, SELF);
+            assert_eq!(rows.len(), 1, "{processes:?}");
+            assert_eq!(rows[0].name, "Music", "the running app names the row");
+            assert_eq!(rows[0].pid, Pid(200), "the real pid, not the stand-in");
+            assert_eq!(rows[0].pids, [Pid(200), Pid(STAND_IN)]);
+            assert!(rows[0].playing);
+        }
+    }
+
+    #[test]
+    fn a_process_naming_another_app_or_none_keeps_its_own_row() {
+        let rows = group(
+            &[
+                process(200, None, false),
+                named(STAND_IN, "org.example.Other", "Other", false),
+                named(STAND_IN + 1, "org.example.Other", "Other", true),
+                process(777, Some("com.apple.Music"), false),
+            ],
+            &owners,
+            SELF,
+        );
+        let listed: Vec<(&str, Vec<Pid>, bool)> = rows
+            .iter()
+            .map(|row| (row.name.as_str(), row.pids.clone(), row.has_owner))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Other", vec![Pid(STAND_IN), Pid(STAND_IN + 1)], true),
+                ("Music", vec![Pid(200)], true),
+                ("proc777", vec![Pid(777)], false),
+            ],
+            "an unowned helper with the same id is not merged into the app"
+        );
     }
 }

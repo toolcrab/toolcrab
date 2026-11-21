@@ -209,11 +209,8 @@ impl Server for NativeServer {
     }
 
     fn streams(&self) -> Result<Vec<Stream>> {
-        Ok(self
-            .with(Native::sink_inputs)?
-            .into_iter()
-            .map(Stream::from)
-            .collect())
+        let (inputs, clients) = self.with(|conn| Ok((conn.sink_inputs()?, conn.clients()?)))?;
+        Ok(server::streams(inputs, &clients))
     }
 
     fn call(&self, call: &Call) -> Result<()> {
@@ -354,6 +351,7 @@ fn native_source(state: Option<PathBuf>) -> PulseAudioSource {
         Arc::new(NativeServer::default()),
         Backoff::SERVER,
         Box::new(ChangedStreamsFile(state)),
+        Arc::new(crate::linux::app_system::desktop_entry),
     )
 }
 
