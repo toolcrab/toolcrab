@@ -55,10 +55,62 @@ pub fn support(seen: InterfaceSeen, screensaver: bool) -> Support {
     }
 }
 
+/// One message (or the end) seen on the watch of a held inhibition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seen<'a> {
+    /// A portal Request's `Response`: the object path it came from and its code, `None` when
+    /// the body was unreadable.
+    Response {
+        path: Option<&'a str>,
+        code: Option<u32>,
+    },
+    /// The ScreenSaver name changed its owner.
+    OwnerChanged,
+    /// The watch has no more messages: the connection is gone.
+    Closed,
+    Failed(String),
+}
+
+/// Why a hold ended by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// The portal answered our request with this code (`None`: unreadable).
+    Response(Option<u32>),
+    OwnerChanged,
+    Closed,
+    Failed(String),
+}
+
+impl std::fmt::Display for Ended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Response(Some(code)) => write!(f, "the portal sent Response code {code}"),
+            Self::Response(None) => write!(f, "the portal sent an unreadable Response"),
+            Self::OwnerChanged => write!(f, "the ScreenSaver service changed its owner"),
+            Self::Closed => write!(f, "the bus stream closed"),
+            Self::Failed(error) => write!(f, "the bus stream failed: {error}"),
+        }
+    }
+}
+
+/// Whether `seen` ends a hold on the portal request at path `request` (`None`: a ScreenSaver
+/// hold). The portal sends `Response` 0 right after a successful Inhibit; only another code ends.
+pub fn ending(request: Option<&str>, seen: Seen<'_>) -> Option<Ended> {
+    match seen {
+        Seen::Response { path, code } => {
+            let ours = request.is_some() && path == request;
+            (ours && code != Some(0)).then_some(Ended::Response(code))
+        }
+        Seen::OwnerChanged => request.is_none().then_some(Ended::OwnerChanged),
+        Seen::Closed => Some(Ended::Closed),
+        Seen::Failed(error) => Some(Ended::Failed(error)),
+    }
+}
+
 /// An inhibition while it is held.
 pub trait Hold: Send {
-    /// False once the system dropped it (the bus connection or the request is gone).
-    fn alive(&mut self) -> bool;
+    /// Why the system dropped it, once it did (the bus connection or the request is gone).
+    fn ended(&mut self) -> Option<Ended>;
     /// Gives it back.
     fn release(&mut self);
 }
@@ -74,7 +126,8 @@ impl<H: Hold> Held<H> {
 
 impl<H: Hold> AwakeGuard for Held<H> {
     fn has_ended(&mut self) -> bool {
-        if self.0.as_mut().is_some_and(|hold| !hold.alive()) {
+        if let Some(reason) = self.0.as_mut().and_then(Hold::ended) {
+            eprintln!("toolcrab: keep awake ended by itself: {reason}");
             self.0 = None;
         }
         self.0.is_none()
@@ -100,9 +153,9 @@ mod bus {
     use anyhow::Result;
     use zbus::blocking::Connection;
     use zbus::export::futures_core::Stream;
-    use zbus::zvariant::{OwnedObjectPath, Value};
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-    use super::{Held, Hold, Inhibitor, KEEP_AWAKE_FLAGS, inhibitor};
+    use super::{Ended, Held, Hold, Inhibitor, KEEP_AWAKE_FLAGS, Seen, ending, inhibitor};
     use crate::AwakeGuard;
     use crate::linux::portal;
 
@@ -124,24 +177,33 @@ mod bus {
     }
 
     impl Hold for Inhibition {
-        fn alive(&mut self) -> bool {
+        fn ended(&mut self) -> Option<Ended> {
             let mut context = Context::from_waker(Waker::noop());
+            let request = match &self.token {
+                Token::Request(path) => Some(path.as_str()),
+                Token::Cookie(_) => None,
+            };
             loop {
-                match Pin::new(&mut self.ends).poll_next(&mut context) {
-                    Poll::Pending => return true,
-                    Poll::Ready(None | Some(Err(_))) => return false,
-                    Poll::Ready(Some(Ok(message))) => {
-                        let ours = match &self.token {
-                            Token::Request(path) => message
-                                .header()
-                                .path()
-                                .is_some_and(|seen| seen.as_str() == path.as_str()),
-                            Token::Cookie(_) => true,
-                        };
-                        if ours {
-                            return false;
-                        }
+                let ended = match Pin::new(&mut self.ends).poll_next(&mut context) {
+                    Poll::Pending => return None,
+                    Poll::Ready(None) => ending(request, Seen::Closed),
+                    Poll::Ready(Some(Err(error))) => {
+                        ending(request, Seen::Failed(error.to_string()))
                     }
+                    Poll::Ready(Some(Ok(message))) if request.is_some() => {
+                        let header = message.header();
+                        let code = message
+                            .body()
+                            .deserialize::<(u32, HashMap<String, OwnedValue>)>()
+                            .ok()
+                            .map(|(code, _)| code);
+                        let path = header.path().map(|path| path.as_str());
+                        ending(request, Seen::Response { path, code })
+                    }
+                    Poll::Ready(Some(Ok(_))) => ending(request, Seen::OwnerChanged),
+                };
+                if ended.is_some() {
+                    return ended;
                 }
             }
         }
@@ -204,7 +266,7 @@ mod bus {
     }
 
     fn by_portal(connection: Connection) -> Result<Inhibition> {
-        // Watched before the call: a refusal arrives as a Response right after it.
+        // Watched before the call: the portal sends its Response (0 when granted) right after it.
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .interface("org.freedesktop.portal.Request")?
@@ -310,9 +372,87 @@ mod tests {
         }
     }
 
+    const OURS: &str = "/org/freedesktop/portal/desktop/request/1_42/toolcrab_awake";
+
+    fn response(path: Option<&str>, code: Option<u32>) -> Seen<'_> {
+        Seen::Response { path, code }
+    }
+
+    #[test]
+    fn only_a_non_zero_response_on_our_request_ends_a_portal_hold() {
+        let cases = [
+            (Some(0), None),
+            (Some(1), Some(Ended::Response(Some(1)))),
+            (Some(2), Some(Ended::Response(Some(2)))),
+            (Some(u32::MAX), Some(Ended::Response(Some(u32::MAX)))),
+            (None, Some(Ended::Response(None))),
+        ];
+        for (code, expected) in cases {
+            assert_eq!(
+                ending(Some(OURS), response(Some(OURS), code)),
+                expected,
+                "{code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_response_for_another_request_or_without_a_path_is_ignored() {
+        let other = "/org/freedesktop/portal/desktop/request/1_42/other";
+        let prefix = "/org/freedesktop/portal/desktop/request/1_42/toolcrab";
+        for code in [Some(0), Some(1), Some(2), Some(u32::MAX), None] {
+            for path in [Some(other), Some(prefix), Some(""), None] {
+                assert_eq!(ending(Some(OURS), response(path, code)), None, "{path:?}");
+            }
+            assert_eq!(
+                ending(None, response(Some(OURS), code)),
+                None,
+                "a ScreenSaver hold has no request"
+            );
+        }
+    }
+
+    #[test]
+    fn a_closed_or_failed_watch_ends_either_hold() {
+        for request in [Some(OURS), None] {
+            assert_eq!(ending(request, Seen::Closed), Some(Ended::Closed));
+            assert_eq!(
+                ending(request, Seen::Failed("gone".into())),
+                Some(Ended::Failed("gone".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn an_owner_change_ends_only_a_screensaver_hold() {
+        assert_eq!(ending(None, Seen::OwnerChanged), Some(Ended::OwnerChanged));
+        assert_eq!(ending(Some(OURS), Seen::OwnerChanged), None);
+    }
+
+    #[test]
+    fn the_reason_names_what_ended_it() {
+        assert_eq!(
+            Ended::Response(Some(2)).to_string(),
+            "the portal sent Response code 2"
+        );
+        assert_eq!(
+            Ended::Response(None).to_string(),
+            "the portal sent an unreadable Response"
+        );
+        assert_eq!(Ended::Closed.to_string(), "the bus stream closed");
+        assert_eq!(
+            Ended::Failed("io".into()).to_string(),
+            "the bus stream failed: io"
+        );
+        assert_eq!(
+            Ended::OwnerChanged.to_string(),
+            "the ScreenSaver service changed its owner"
+        );
+    }
+
     #[derive(Default)]
     struct Log {
-        alive: bool,
+        ended: Option<Ended>,
         asked: usize,
         released: usize,
     }
@@ -320,10 +460,10 @@ mod tests {
     struct FakeHold(Arc<Mutex<Log>>);
 
     impl Hold for FakeHold {
-        fn alive(&mut self) -> bool {
+        fn ended(&mut self) -> Option<Ended> {
             let mut log = self.0.lock().unwrap();
             log.asked += 1;
-            log.alive
+            log.ended.clone()
         }
 
         fn release(&mut self) {
@@ -332,10 +472,7 @@ mod tests {
     }
 
     fn held() -> (Held<FakeHold>, Arc<Mutex<Log>>) {
-        let log = Arc::new(Mutex::new(Log {
-            alive: true,
-            ..Log::default()
-        }));
+        let log = Arc::new(Mutex::new(Log::default()));
         (Held::new(FakeHold(log.clone())), log)
     }
 
@@ -356,9 +493,9 @@ mod tests {
     fn a_guard_the_system_dropped_has_ended_and_is_not_released() {
         let (mut guard, log) = held();
         assert!(!guard.has_ended());
-        log.lock().unwrap().alive = false;
+        log.lock().unwrap().ended = Some(Ended::Response(Some(2)));
         assert!(guard.has_ended());
-        log.lock().unwrap().alive = true;
+        log.lock().unwrap().ended = None;
         assert!(guard.has_ended(), "it does not come back");
         guard.end();
         let log = log.lock().unwrap();

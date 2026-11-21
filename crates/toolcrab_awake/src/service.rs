@@ -64,8 +64,9 @@ impl Awake {
         self.child.is_some()
     }
 
-    /// Turns keep awake on or off (`None` toggles); returns the new state. On twice starts
-    /// one process; off without on does nothing.
+    /// Turns keep awake on or off (`None` toggles); returns the real state after it, which is
+    /// off when the new process ended at once. On twice starts one process; off without on does
+    /// nothing.
     pub fn set(&mut self, on: Option<bool>) -> io::Result<bool> {
         let current = self.is_on();
         let wanted = on.unwrap_or(!current);
@@ -78,7 +79,7 @@ impl Awake {
             }
             _ => {}
         }
-        Ok(wanted)
+        Ok(self.is_on())
     }
 }
 
@@ -100,6 +101,8 @@ pub(crate) mod tests {
         pub stopped: usize,
         /// Makes the current fake process end by itself.
         pub exit: bool,
+        /// Makes every new fake process end at once.
+        pub exit_at_once: bool,
         pub fail: bool,
     }
 
@@ -115,7 +118,7 @@ pub(crate) mod tests {
                 return Err(io::Error::other("no caffeinate"));
             }
             log.spawned += 1;
-            log.exit = false;
+            log.exit = log.exit_at_once;
             Ok(Box::new(FakeChild(self.0.clone())))
         }
     }
@@ -178,6 +181,22 @@ pub(crate) mod tests {
             0,
             "the dead one is not killed"
         );
+    }
+
+    #[test]
+    fn a_process_that_ends_at_once_reads_off_and_each_toggle_starts_exactly_one() {
+        let (mut awake, spawner) = awake();
+        spawner.0.lock().unwrap().exit_at_once = true;
+        for round in 1..=3 {
+            assert!(!awake.set(None).unwrap(), "round {round}: the real state");
+            assert!(!awake.is_on());
+            let log = spawner.0.lock().unwrap();
+            assert_eq!((log.spawned, log.stopped), (round, 0));
+        }
+        assert!(!awake.set(Some(true)).unwrap());
+        assert!(!awake.set(Some(false)).unwrap(), "off does not start one");
+        let log = spawner.0.lock().unwrap();
+        assert_eq!((log.spawned, log.stopped), (4, 0));
     }
 
     #[test]

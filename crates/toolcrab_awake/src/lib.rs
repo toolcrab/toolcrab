@@ -22,9 +22,8 @@ pub const ACTIVITY: &str = "awake.keep";
 /// The feature. Running means the button and the commands work; keep awake itself is off at
 /// every start and when the feature stops.
 pub struct AwakeFeature {
-    awake: Arc<Mutex<Awake>>,
+    handle: AwakeHandle,
     running: bool,
-    notifier: Notifier,
 }
 
 impl Default for AwakeFeature {
@@ -36,19 +35,63 @@ impl Default for AwakeFeature {
 impl AwakeFeature {
     pub fn with_spawner(spawner: Box<dyn Spawner>) -> Self {
         Self {
-            awake: Arc::new(Mutex::new(Awake::new(spawner))),
+            handle: AwakeHandle {
+                awake: Arc::new(Mutex::new(Awake::new(spawner))),
+                notifier: Notifier::default(),
+            },
             running: false,
-            notifier: Notifier::default(),
         }
     }
 
     /// Shows the coffee activity through `notifier` while keep awake is on.
     pub fn with_notifier(mut self, notifier: Notifier) -> Self {
-        self.notifier = notifier;
+        self.handle.notifier = notifier;
         self
     }
 
+    /// A read handle for the UI.
+    pub fn awake_handle(&self) -> AwakeHandle {
+        self.handle.clone()
+    }
+}
+
+/// Cheap-to-clone access to the keep-awake state. Every read and change also sets the coffee
+/// activity to the real state, so the strip and the buttons never disagree.
+#[derive(Clone)]
+pub struct AwakeHandle {
+    awake: Arc<Mutex<Awake>>,
+    notifier: Notifier,
+}
+
+impl AwakeHandle {
+    pub fn is_on(&self) -> bool {
+        let on = lock(&self.awake).is_on();
+        self.show_activity(on);
+        on
+    }
+
+    fn set(&self, on: Option<bool>) -> std::io::Result<bool> {
+        let mut awake = lock(&self.awake);
+        let result = awake.set(on);
+        let now = match &result {
+            Ok(on) => *on,
+            Err(_) => awake.is_on(),
+        };
+        drop(awake);
+        self.show_activity(now);
+        result
+    }
+
+    /// Sends a glance only on a change: the buttons read the state every few seconds.
     fn show_activity(&self, on: bool) {
+        let shown = self
+            .notifier
+            .activities()
+            .iter()
+            .any(|activity| activity.id == ACTIVITY);
+        if on == shown {
+            return;
+        }
         if on {
             self.notifier.set_activity(Activity {
                 id: ACTIVITY,
@@ -60,25 +103,6 @@ impl AwakeFeature {
         } else {
             self.notifier.clear_activity(ACTIVITY);
         }
-    }
-
-    /// A read handle for the UI.
-    pub fn awake_handle(&self) -> AwakeHandle {
-        AwakeHandle {
-            awake: self.awake.clone(),
-        }
-    }
-}
-
-/// Cheap-to-clone read access to the keep-awake state.
-#[derive(Clone)]
-pub struct AwakeHandle {
-    awake: Arc<Mutex<Awake>>,
-}
-
-impl AwakeHandle {
-    pub fn is_on(&self) -> bool {
-        lock(&self.awake).is_on()
     }
 }
 
@@ -117,8 +141,7 @@ impl Feature for AwakeFeature {
 
     fn stop(&mut self) {
         self.running = false;
-        let _ = lock(&self.awake).set(Some(false));
-        self.show_activity(false);
+        let _ = self.handle.set(Some(false));
     }
 
     fn commands(&self) -> Vec<CommandSpec> {
@@ -157,23 +180,13 @@ impl Feature for AwakeFeature {
         match command.name.as_str() {
             SET => {
                 let on = command.args["on"].as_bool();
-                let result = lock(&self.awake).set(on);
-                let on = match result {
+                let on = match self.handle.set(on) {
                     Ok(on) => on,
-                    Err(error) => {
-                        self.show_activity(lock(&self.awake).is_on());
-                        bail!("cannot start caffeinate: {error}");
-                    }
+                    Err(error) => bail!("cannot start caffeinate: {error}"),
                 };
-                self.show_activity(on);
                 Ok(json!({ "on": on }))
             }
-            STATUS => {
-                // A caffeinate that ended by itself also takes the activity away here.
-                let on = lock(&self.awake).is_on();
-                self.show_activity(on);
-                Ok(json!({ "on": on }))
-            }
+            STATUS => Ok(json!({ "on": self.handle.is_on() })),
             other => bail!("unknown command `{other}`"),
         }
     }
@@ -305,6 +318,75 @@ mod tests {
             json!({ "on": false })
         );
         assert!(activity_ids(&notifier).is_empty());
+    }
+
+    #[test]
+    fn what_the_buttons_read_takes_the_activity_away_once_the_process_ended_by_itself() {
+        let (mut feature, spawner, notifier) = with_notifier();
+        feature.start().unwrap();
+        run(&mut feature, SET, json!({})).unwrap();
+        let handle = feature.awake_handle();
+        assert!(handle.is_on());
+        assert_eq!(activity_ids(&notifier), [ACTIVITY]);
+        spawner.0.lock().unwrap().exit = true;
+        assert!(!handle.is_on(), "the buttons read off");
+        assert!(activity_ids(&notifier).is_empty(), "the strip agrees");
+        assert_eq!(
+            run(&mut feature, SET, json!({})).unwrap(),
+            json!({ "on": true }),
+            "the next click starts it again"
+        );
+        assert_eq!(activity_ids(&notifier), [ACTIVITY]);
+        let log = spawner.0.lock().unwrap();
+        assert_eq!((log.spawned, log.stopped), (2, 0));
+    }
+
+    #[test]
+    fn a_process_that_ends_at_once_is_off_on_every_surface_and_each_click_starts_one() {
+        let (mut feature, spawner, notifier) = with_notifier();
+        feature.start().unwrap();
+        spawner.0.lock().unwrap().exit_at_once = true;
+        for click in 1..=3 {
+            assert_eq!(
+                run(&mut feature, SET, json!({})).unwrap(),
+                json!({ "on": false }),
+                "click {click}"
+            );
+            assert!(activity_ids(&notifier).is_empty(), "click {click}: strip");
+            assert!(!feature.awake_handle().is_on(), "click {click}: buttons");
+            assert_eq!(
+                run(&mut feature, STATUS, json!({})).unwrap(),
+                json!({ "on": false })
+            );
+            assert_eq!(spawner.0.lock().unwrap().spawned, click);
+        }
+        assert_eq!(spawner.0.lock().unwrap().stopped, 0);
+    }
+
+    #[test]
+    fn reading_the_state_sends_a_glance_only_when_it_changed() {
+        let (mut feature, spawner, notifier) = with_notifier();
+        let glances = Arc::new(Mutex::new(Vec::new()));
+        let seen = glances.clone();
+        notifier.connect(Box::new(move |glance| {
+            seen.lock().unwrap().push(match glance {
+                toolcrab_core::notice::Glance::SetActivity(_) => "set",
+                toolcrab_core::notice::Glance::ClearActivity(_) => "clear",
+                _ => "other",
+            })
+        }));
+        feature.start().unwrap();
+        let handle = feature.awake_handle();
+        handle.is_on();
+        run(&mut feature, SET, json!({ "on": true })).unwrap();
+        for _ in 0..3 {
+            assert!(handle.is_on());
+        }
+        spawner.0.lock().unwrap().exit = true;
+        for _ in 0..3 {
+            assert!(!handle.is_on());
+        }
+        assert_eq!(*glances.lock().unwrap(), ["set", "clear"]);
     }
 
     #[test]
