@@ -243,6 +243,28 @@ pub fn quick_group(timers: &[Timer], now: SystemTime) -> Option<QuickGroup> {
     })
 }
 
+/// What the quick item draws now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickView {
+    /// The single button: it starts a timer of the default length, then pauses or resumes the
+    /// nearest one, its time beside the icon.
+    Button,
+    /// The nearest timer's time and its buttons.
+    Group(QuickGroup),
+    /// A muted "No timer" that opens the Timer tab.
+    NoTimer,
+}
+
+/// The view of an item laid out as a group (`grouped`: a strip group or the panel's widget)
+/// or as the single button. A group keeps its slot until its strip is rebuilt (the popover's
+/// stays while open), so with no timer left it says so instead of an empty box.
+pub fn quick_view(timers: &[Timer], now: SystemTime, grouped: bool) -> QuickView {
+    if !grouped {
+        return QuickView::Button;
+    }
+    quick_group(timers, now).map_or(QuickView::NoTimer, QuickView::Group)
+}
+
 /// The section's height: presets, the input (and its hint), then the rows up to
 /// `VISIBLE_ROWS` (more scroll) or the empty text.
 pub fn section_height(rows: usize, hint: bool) -> f32 {
@@ -404,6 +426,65 @@ mod tests {
             "only a done timer left"
         );
         assert_eq!(group.tooltip, "Timer done");
+    }
+
+    #[test]
+    fn a_group_without_timers_says_no_timer_and_the_single_button_stays_a_button() {
+        let mut timers = Timers::default();
+        assert_eq!(
+            quick_view(&[], at(0), true),
+            QuickView::NoTimer,
+            "never ran"
+        );
+        assert_eq!(
+            quick_view(&[], at(0), false),
+            QuickView::Button,
+            "never ran"
+        );
+
+        let id = timers.start(Duration::from_secs(60), None, at(0)).unwrap();
+        let view = quick_view(&timers.timers, at(0), true);
+        let QuickView::Group(running) = view else {
+            panic!("running: {view:?}");
+        };
+        assert_eq!(
+            (running.text.as_str(), running.toggle, running.close),
+            ("1:00", Some(QuickAction::Pause(id)), QuickClose::Cancel)
+        );
+        assert_eq!(quick_view(&timers.timers, at(0), false), QuickView::Button);
+
+        timers.pause(id, at(30)).unwrap();
+        let view = quick_view(&timers.timers, at(30), true);
+        assert!(
+            matches!(&view, QuickView::Group(group) if group.toggle == Some(QuickAction::Resume(id))),
+            "paused: {view:?}"
+        );
+
+        timers.resume(id, at(30)).unwrap();
+        timers.refresh(at(60));
+        let view = quick_view(&timers.timers, at(60), true);
+        assert!(
+            matches!(&view, QuickView::Group(group)
+                if group.text == "Done" && group.toggle.is_none() && group.close == QuickClose::Dismiss),
+            "finished: {view:?}"
+        );
+        assert_eq!(quick_view(&timers.timers, at(60), false), QuickView::Button);
+
+        timers.dismiss(id).unwrap();
+        assert_eq!(
+            quick_view(&timers.timers, at(60), true),
+            QuickView::NoTimer,
+            "dismissed: not an empty box"
+        );
+
+        let next = timers
+            .start(Duration::from_secs(300), None, at(70))
+            .unwrap();
+        let view = quick_view(&timers.timers, at(70), true);
+        assert!(
+            matches!(&view, QuickView::Group(group) if group.id == next && group.text == "5:00"),
+            "a new timer after the dismissal: {view:?}"
+        );
     }
 
     #[test]

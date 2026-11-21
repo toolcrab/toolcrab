@@ -483,7 +483,8 @@ impl Render for TimerSection {
 
 /// The quick-strip item. Built while timers exist, it is a group: the time left of the nearest
 /// timer (a click opens the Timer tab via `show_section`, when the panel has it), pause or
-/// resume, and cancel (dismiss when done). Built without timers, it is one button that starts
+/// resume, and cancel (dismiss when done); once none is left, a muted "No timer" that opens
+/// the Timer tab, as the widget. Built without timers, it is one button that starts
 /// a timer of the default length, then pauses / resumes the nearest one.
 pub fn quick_item(
     model: Entity<TimerModel>,
@@ -536,7 +537,7 @@ struct QuickTimer {
     show_section: ShowSection,
     /// Laid out as a group: its width was fixed when it was built.
     group: bool,
-    /// Drawn as the panel's widget: as wide as the widget, "No timer" without timers.
+    /// Drawn as the panel's widget: as wide as the widget.
     panel: bool,
     _tick: Option<Task<()>>,
     _model: Subscription,
@@ -564,26 +565,25 @@ impl Render for QuickTimer {
         self._tick = tick_while_running(timers.iter().any(Timer::is_running), cx);
         let (text, tooltip) = quick_text(&timers, now, default);
         let action = quick_action(&timers);
-        let group = if self.group {
-            quick_group(&timers, now)
-        } else {
-            None
+        let group = match quick_view(&timers, now, self.group) {
+            QuickView::Button => None,
+            QuickView::Group(group) => Some(group),
+            QuickView::NoTimer => {
+                let show_section = self.show_section.clone();
+                let none = Button::new("widget-timer-none")
+                    .icon(Lucide::Timer)
+                    .label(t!("timer.widget.none"))
+                    .ghost()
+                    .small()
+                    .tab_stop(true)
+                    .text_color(cx.theme().muted_foreground)
+                    .tooltip(toolcrab_ui::tooltip::text(t!("timer.widget.none_tooltip")))
+                    .on_click(move |_, window, cx| {
+                        show_section(crate::ID, window, cx);
+                    });
+                return h_flex().size_full().child(none).into_any_element();
+            }
         };
-        if self.panel && group.is_none() {
-            let show_section = self.show_section.clone();
-            return Button::new("widget-timer-none")
-                .icon(Lucide::Timer)
-                .label(t!("timer.widget.none"))
-                .ghost()
-                .small()
-                .tab_stop(true)
-                .text_color(cx.theme().muted_foreground)
-                .tooltip(toolcrab_ui::tooltip::text(t!("timer.widget.none_tooltip")))
-                .on_click(move |_, window, cx| {
-                    show_section(crate::ID, window, cx);
-                })
-                .into_any_element();
-        }
         let dispatch = self.dispatch.clone();
         let show_section = self.show_section.clone();
         let opens_tab = group.is_some();
