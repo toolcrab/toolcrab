@@ -301,7 +301,8 @@ pub enum PasteboardRead {
     Content {
         content: PasteboardContent,
         /// The app that named itself as the copy's source (`org.nspasteboard.source` on
-        /// macOS); `None` when no app did (see `Pasteboard::frontmost_app`).
+        /// macOS, the CLIPBOARD owner's app on X11); `None` when no app did (see
+        /// `Pasteboard::frontmost_app`).
         source_app: Option<AppId>,
         /// Formatting next to text (always empty for images and files).
         rich: RichText,

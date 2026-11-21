@@ -923,3 +923,7 @@ os:
       ctrl: "Ctrl"
       alt: "Alt"
       shift: "Shift"
+
+platform:
+  limited:
+    xwayland: "XWayland 経由で動作するアプリだけを認識します。ほかのアプリからのコピーには、リストで最も厳しいルールが適用されます。"

@@ -973,3 +973,8 @@ os:
       ctrl: "Ctrl"
       alt: "Alt"
       shift: "Shift"
+
+# A function's limit in this session (`Support::Limited`), after the text of what needs it.
+platform:
+  limited:
+    xwayland: "Only apps running through XWayland are recognised. A copy from any other app gets the strictest rule in the list."

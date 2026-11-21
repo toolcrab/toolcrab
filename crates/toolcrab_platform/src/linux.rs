@@ -42,6 +42,7 @@ pub mod selection;
 pub mod session;
 pub mod shortcuts;
 pub mod sound;
+pub mod source;
 pub mod startup;
 pub mod thumbnail_cache;
 #[cfg(target_os = "linux")]
@@ -202,6 +203,14 @@ pub(crate) fn pasteboard_support() -> crate::Support {
         Some(true) => crate::Support::Available,
         Some(false) | None => crate::Support::Absent,
     }
+}
+
+/// How far this session tells a copy's app, where the clipboard watch has `pasteboard`.
+#[cfg(target_os = "linux")]
+pub(crate) fn source_app_support(pasteboard: crate::Support) -> crate::Support {
+    session::current().map_or(crate::Support::Absent, |session| {
+        source::support(&session, pasteboard)
+    })
 }
 
 #[cfg(target_os = "linux")]

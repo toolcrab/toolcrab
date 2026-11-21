@@ -320,13 +320,22 @@ impl Group {
     }
 }
 
-/// The groups as shown with `capabilities`: without the rows it does not offer, and without a
-/// group left with no row.
+/// The groups as shown with `capabilities`: without the rows it does not offer, a row offered
+/// with a limit saying it after its description, and without a group left with no row.
 pub fn offered(groups: Vec<Group>, capabilities: &Capabilities) -> Vec<Group> {
     groups
         .into_iter()
         .filter_map(|mut group| {
             group.rows.retain(|row| capabilities.offers(row.needs));
+            for row in &mut group.rows {
+                if let Some(limit) = row.needs.and_then(|need| capabilities.get(need).limit()) {
+                    let text = match &row.description {
+                        Some(description) => format!("{} {}", description.text(), t!(limit)),
+                        None => t!(limit),
+                    };
+                    row.description = Some(Text::Plain(text));
+                }
+            }
             (!group.rows.is_empty()).then_some(group)
         })
         .collect()

@@ -951,3 +951,7 @@ os:
       ctrl: "Strg"
       alt: "Alt"
       shift: "Umschalt"
+
+platform:
+  limited:
+    xwayland: "Nur Apps, die über XWayland laufen, werden erkannt. Eine Kopie aus einer anderen App erhält die strengste Regel der Liste."

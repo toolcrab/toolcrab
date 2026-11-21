@@ -1254,3 +1254,33 @@ fn without_a_global_pointer_the_island_hides_the_hover_key_and_the_close_on_leav
         "switched off where the switch counts"
     );
 }
+
+#[test]
+fn a_limited_row_says_its_limit_after_its_description() {
+    use toolcrab_platform::linux::source::XWAYLAND_LIMIT;
+    use toolcrab_platform::{Capability, Support};
+    let limit = "Only apps running through XWayland are recognised.";
+    let rows = |capabilities: &Capabilities| -> Vec<String> {
+        outline(&Config::default(), capabilities)
+            .into_iter()
+            .filter(|page| page.id == "clipboard")
+            .flat_map(|page| page.items)
+            .map(|(item, _)| item)
+            .collect()
+    };
+    let xwayland = Capabilities::ALL.with(Capability::SourceApp, Support::Limited(XWAYLAND_LIMIT));
+    let limited = rows(&xwayland);
+    let apps: Vec<_> = limited.iter().filter(|row| row.contains(limit)).collect();
+    assert_eq!(apps.len(), 1, "{limited:#?}");
+    assert!(apps[0].contains("clipboard.apps"), "{}", apps[0]);
+    assert!(
+        apps[0].contains("Remove a row"),
+        "the description stays first"
+    );
+    assert!(
+        rows(&Capabilities::ALL)
+            .iter()
+            .all(|row| !row.contains(limit)),
+        "no limit, no text"
+    );
+}

@@ -2,7 +2,7 @@
 //! watcher thread per process counts owner changes through XFIXES; each read asks the owner on
 //! its own short connection, bounded by `READ_TIMEOUT`. A write hands its offer to one owner
 //! thread, which holds the CLIPBOARD with a hidden window on its own connection and serves it.
-//! The rules live in `selection.rs`.
+//! The rules live in `selection.rs`; which app made a copy, in `source.rs`.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -15,6 +15,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::errors::ConnectionError;
 use x11rb::protocol::Event;
+use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
 use x11rb::protocol::xfixes::{self, ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
@@ -30,8 +31,9 @@ use super::selection::{
     MAX_TARGETS_BYTES, MAX_TEXT_BYTES, OWN_TARGETS, Outgoing, OwnOffer, PNG, RTF, Reply, Reread,
     TEXT, TRANSFER_SLOTS, Transfer,
 };
+use super::source::{self, Own, SourceLookups};
 use crate::pasteboard_kind::{MAX_RICH_BYTES, RawPasteboard, read_offer};
-use crate::{AppId, Pasteboard, PasteboardContent, PasteboardRead, RichText, Unsupported};
+use crate::{AppId, Pasteboard, PasteboardContent, PasteboardRead, Pid, RichText, Unsupported};
 
 /// How long the capability probe waits for the X server.
 pub(super) const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -62,6 +64,9 @@ x11rb::atom_manager! {
         TARGETS,
         TIMESTAMP,
         INCR,
+        _NET_ACTIVE_WINDOW,
+        _NET_SUPPORTING_WM_CHECK,
+        _NET_WM_PID,
         _TOOLCRAB_OWNER_TIME,
         _TOOLCRAB_SEL_0,
         _TOOLCRAB_SEL_1,
@@ -600,6 +605,9 @@ impl Serving {
 /// the next of `slots` as its transfer property.
 struct Reader {
     conn: RustConnection,
+    root: Window,
+    /// The CLIPBOARD's owner when the read began (`NONE` when unknown).
+    owner: Window,
     window: Window,
     atoms: Atoms,
     slots: [Atom; TRANSFER_SLOTS],
@@ -613,6 +621,7 @@ impl Reader {
         let root = conn.setup().roots[number].root;
         let atoms = Atoms::new(&conn)?.reply()?;
         let window = hidden_window(&conn, root, EventMask::PROPERTY_CHANGE)?;
+        let owner = conn.get_selection_owner(atoms.CLIPBOARD)?.reply()?.owner;
         let slots = [
             atoms._TOOLCRAB_SEL_0,
             atoms._TOOLCRAB_SEL_1,
@@ -625,6 +634,8 @@ impl Reader {
         ];
         Ok(Self {
             conn,
+            root,
+            owner,
             window,
             atoms,
             slots,
@@ -736,6 +747,17 @@ impl Reader {
             .ok()
     }
 
+    /// The first value of `window`'s 32-bit `property` of type `kind`.
+    fn first_value(&self, window: Window, property: Atom, kind: AtomEnum) -> Option<u32> {
+        let reply = self
+            .conn
+            .get_property(false, window, property, kind, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        reply.value32()?.next()
+    }
+
     /// The first event that `wanted` matches, the others dropped; `None` at the deadline.
     fn wait_for(&self, wanted: impl Fn(&Event) -> bool) -> Option<Event> {
         while Instant::now() < self.deadline {
@@ -779,7 +801,12 @@ impl RawPasteboard for Offer<'_> {
     }
 
     fn source_app(&self) -> Option<AppId> {
-        None
+        let own = Own {
+            window: OWN_WINDOW.load(Ordering::SeqCst),
+            pid: Pid(std::process::id()),
+        };
+        let mask = self.reader.conn.setup().resource_id_mask;
+        source::source_app(self.reader, self.reader.owner, own, mask)
     }
 
     fn rtf(&self) -> Option<Vec<u8>> {
@@ -789,5 +816,61 @@ impl RawPasteboard for Offer<'_> {
     fn html(&self) -> Option<Vec<u8>> {
         self.first(&[HTML], MAX_RICH_BYTES)
             .map(selection::decode_html)
+    }
+}
+
+impl SourceLookups for Reader {
+    fn owner(&self) -> Option<u32> {
+        let owner = (self.conn.get_selection_owner(self.atoms.CLIPBOARD).ok()?)
+            .reply()
+            .ok()?
+            .owner;
+        (owner != x11rb::NONE).then_some(owner)
+    }
+
+    fn wm_pid(&self, window: u32) -> Option<Pid> {
+        self.first_value(window, self.atoms._NET_WM_PID, AtomEnum::CARDINAL)
+            .filter(|pid| *pid != 0)
+            .map(Pid)
+    }
+
+    fn parent(&self, window: u32) -> Option<u32> {
+        let tree = self.conn.query_tree(window).ok()?.reply().ok()?;
+        (tree.parent != x11rb::NONE && tree.parent != self.root).then_some(tree.parent)
+    }
+
+    fn client_pid(&self, window: u32) -> Option<Pid> {
+        let spec = ClientIdSpec {
+            client: window,
+            mask: ClientIdMask::LOCAL_CLIENT_PID,
+        };
+        let reply = self.conn.res_query_client_ids(&[spec]).ok()?.reply().ok()?;
+        reply
+            .ids
+            .iter()
+            .find(|id| id.spec.mask == ClientIdMask::LOCAL_CLIENT_PID)
+            .and_then(|id| id.value.first().copied())
+            .filter(|pid| *pid != 0)
+            .map(Pid)
+    }
+
+    fn compositor_pid(&self) -> Option<Pid> {
+        let check = self
+            .first_value(
+                self.root,
+                self.atoms._NET_SUPPORTING_WM_CHECK,
+                AtomEnum::WINDOW,
+            )
+            .filter(|window| *window != x11rb::NONE)?;
+        self.wm_pid(check).or_else(|| self.client_pid(check))
+    }
+
+    fn active_window(&self) -> Option<u32> {
+        self.first_value(self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW)
+            .filter(|window| *window != x11rb::NONE)
+    }
+
+    fn app(&self, pid: Pid) -> Option<AppId> {
+        crate::owning_app(pid)?.app_id
     }
 }

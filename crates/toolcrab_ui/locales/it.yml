@@ -982,3 +982,7 @@ os:
       ctrl: "Ctrl"
       alt: "Alt"
       shift: "Maiusc"
+
+platform:
+  limited:
+    xwayland: "Sono riconosciute solo le app eseguite tramite XWayland. Una copia da qualsiasi altra app riceve la regola più restrittiva dell'elenco."

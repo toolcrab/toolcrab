@@ -979,3 +979,7 @@ os:
       ctrl: "Ctrl"
       alt: "Alt"
       shift: "Shift"
+
+platform:
+  limited:
+    xwayland: "Só são reconhecidos os apps executados pelo XWayland. Uma cópia de qualquer outro app recebe a regra mais rígida da lista."

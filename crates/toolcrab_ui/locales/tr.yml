@@ -951,3 +951,7 @@ os:
       ctrl: "Ctrl"
       alt: "Alt"
       shift: "Shift"
+
+platform:
+  limited:
+    xwayland: "Yalnızca XWayland üzerinden çalışan uygulamalar tanınır. Başka bir uygulamadan yapılan kopyaya listedeki en katı kural uygulanır."

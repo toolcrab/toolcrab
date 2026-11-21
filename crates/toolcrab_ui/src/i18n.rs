@@ -1486,8 +1486,15 @@ mod tests {
             })
             .collect();
         let missing: Vec<_> = used.difference(&defined).collect();
-        // Looked up by a key made from an id; the app's tests check those, and the OS words'.
-        let made_from_ids = ["features.", "settings.specs.", "gpui_component.", "os."];
+        // Looked up by a key made from an id or given by the backend (a limit); the app's tests
+        // check those, and the OS words'.
+        let made_from_ids = [
+            "features.",
+            "settings.specs.",
+            "gpui_component.",
+            "os.",
+            "platform.limited.",
+        ];
         let unused: Vec<_> = defined
             .difference(&used)
             .filter(|key| !made_from_ids.iter().any(|prefix| key.starts_with(prefix)))

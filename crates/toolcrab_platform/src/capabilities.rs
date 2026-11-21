@@ -160,6 +160,7 @@ fn probe() -> Capabilities {
     #[cfg(target_os = "linux")]
     return {
         let bus = crate::linux::bus_support();
+        let pasteboard = crate::linux::pasteboard_support();
         Capabilities {
             tray: bus.tray,
             global_hotkeys: bus.hotkeys,
@@ -167,7 +168,8 @@ fn probe() -> Capabilities {
             media_keys: bus.media,
             keep_awake: bus.awake,
             color_pick: bus.color,
-            pasteboard_watch: crate::linux::pasteboard_support(),
+            pasteboard_watch: pasteboard,
+            source_app: crate::linux::source_app_support(pasteboard),
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
             processes: crate::linux::processes::support(),
