@@ -592,6 +592,8 @@ clipboard:
     no_matches: "Nenhum resultado"
     clear: "Limpar tudo"
     clear_tooltip: "Limpar itens não fixados"
+    clear_confirm: "Confirmar"
+    clear_confirm_tooltip: "Clique de novo para limpar os itens não fixados"
     previous: "Cartões anteriores"
     next: "Próximos cartões"
     privacy_on: "Modo de privacidade ativado: aponte para um item para lê-lo"

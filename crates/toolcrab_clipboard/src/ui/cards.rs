@@ -140,6 +140,7 @@ pub struct ClipboardCards {
     formatting: HashMap<String, Option<Arc<Vec<Span>>>>,
     /// Likely passwords whose text this opening shows (in memory only).
     revealed: BTreeSet<String>,
+    clear: Entity<super::ClearButton>,
     _preview_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -178,6 +179,7 @@ impl ClipboardCards {
                 }
             }),
         ];
+        let clear = cx.new(|cx| super::ClearButton::new(model.clone(), dispatch.clone(), cx));
         Self {
             model,
             dispatch,
@@ -197,6 +199,7 @@ impl ClipboardCards {
             formatting: HashMap::new(),
             keys: HashMap::new(),
             revealed: BTreeSet::new(),
+            clear,
             _preview_task: None,
             _subscriptions: subscriptions,
         }
@@ -651,10 +654,7 @@ impl Render for ClipboardCards {
             .h(px(tokens::SEARCH_HEIGHT))
             .gap(px(tokens::GAP))
             .items_center()
-            .child(super::clear_button(
-                self.dispatch.clone(),
-                super::can_clear(&self.model.read(cx).entries),
-            ))
+            .child(self.clear.clone())
             .child(div().flex_1().child(Input::new(&self.search).small()))
             .child(privacy_button(&self.model, "clipboard-cards-privacy", cx))
             .child(

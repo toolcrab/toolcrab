@@ -8,6 +8,7 @@ pub mod app_rules;
 pub mod apps_logic;
 pub mod cards;
 pub mod cards_logic;
+pub mod clear_logic;
 pub mod contract;
 pub mod paste;
 pub mod row;
@@ -17,7 +18,7 @@ pub mod selection;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt;
 use gpui::prelude::*;
@@ -45,6 +46,7 @@ use crate::service::{AppRule, Entry, PASSWORD_UNDO_WINDOW, PasswordMode, matches
 use apps_logic::{Banner, UNDO_BAR_HEIGHT, UNDO_WINDOW, action_label, app_name, kind_label};
 use cards_logic::placeholder_bars;
 use cards_logic::{OpenTarget, open_target, open_tooltip, target_missing};
+use clear_logic::{CONFIRM_WINDOW, ClearArm, ClearClick};
 use paste::{
     FOCUS_POLL, PASTE_DELAY, PasteStep, effective_paste, paste_step, plain_tooltip, row_tooltip,
     shows_plain_button,
@@ -644,20 +646,106 @@ pub fn can_clear(entries: &[Entry]) -> bool {
     entries.iter().any(|entry| !entry.pinned)
 }
 
-/// The "Clear all" button of the popover list and the island cards: runs `clipboard.clear`
-/// (pinned entries stay); disabled unless `enabled` (see `can_clear`).
-fn clear_button(dispatch: Dispatch, enabled: bool) -> Button {
-    Button::new("clipboard-clear")
-        .label(t!("clipboard.section.clear"))
-        .ghost()
-        .xsmall()
-        .tooltip(toolcrab_ui::tooltip::text(t!(
-            "clipboard.section.clear_tooltip"
-        )))
-        .disabled(!enabled)
-        .on_click(move |_, _, cx| {
-            dispatch(Command::new(crate::CLEAR, json!({})), cx);
-        })
+/// The "Clear all" button of the popover list and the island cards, one per view: the first
+/// click arms it (see `ClearArm`), a second click runs `clipboard.clear` (pinned entries stay).
+/// Disabled unless `can_clear`.
+struct ClearButton {
+    model: Entity<ClipboardModel>,
+    dispatch: Dispatch,
+    arm: ClearArm,
+    /// Disarms the button when `CONFIRM_WINDOW` is over; dropped with the button.
+    expiry: Option<Task<()>>,
+    _subscription: Subscription,
+}
+
+impl ClearButton {
+    fn new(model: Entity<ClipboardModel>, dispatch: Dispatch, cx: &mut Context<Self>) -> Self {
+        Self {
+            _subscription: cx.observe(&model, |_, _, cx| cx.notify()),
+            model,
+            dispatch,
+            arm: ClearArm::default(),
+            expiry: None,
+        }
+    }
+
+    fn click(&mut self, cx: &mut Context<Self>) {
+        let enabled = can_clear(&self.model.read(cx).entries);
+        match self.arm.click(Instant::now(), enabled) {
+            ClearClick::Ignore => {}
+            ClearClick::Arm => {
+                self.expiry = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(CONFIRM_WINDOW).await;
+                    let _ = this.update(cx, |this, cx| this.disarm(cx));
+                }));
+            }
+            ClearClick::Clear => {
+                self.expiry = None;
+                (self.dispatch)(Command::new(crate::CLEAR, json!({})), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn disarm(&mut self, cx: &mut Context<Self>) {
+        self.arm.disarm();
+        self.expiry = None;
+        cx.notify();
+    }
+}
+
+impl Render for ClearButton {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = can_clear(&self.model.read(cx).entries);
+        if !enabled {
+            self.arm.disarm();
+            self.expiry = None;
+        }
+        let armed = self.arm.armed(Instant::now());
+        let look = |id: &'static str, armed: bool| {
+            let button = Button::new(id).xsmall();
+            if armed {
+                button.danger().label(t!("clipboard.section.clear_confirm"))
+            } else {
+                button.ghost().label(t!("clipboard.section.clear"))
+            }
+        };
+        let cell = || h_flex().row_start(1).col_start(1);
+        let tooltip = if armed {
+            t!("clipboard.section.clear_confirm_tooltip")
+        } else {
+            t!("clipboard.section.clear_tooltip")
+        };
+        // Both labels sit invisibly in one grid cell, so arming does not move the search field
+        // or slip the button out from under the pointer (which would disarm it).
+        div()
+            .flex_none()
+            .grid()
+            .child(
+                cell()
+                    .invisible()
+                    .child(look("clipboard-clear-size-idle", false)),
+            )
+            .child(
+                cell()
+                    .invisible()
+                    .child(look("clipboard-clear-size-armed", true)),
+            )
+            .child(
+                cell().child(
+                    look("clipboard-clear", armed)
+                        .w_full()
+                        .tooltip(toolcrab_ui::tooltip::text(tooltip))
+                        .disabled(!enabled)
+                        .on_click(cx.listener(|this, _, _, cx| this.click(cx)))
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if !hovered && this.arm.armed(Instant::now()) {
+                                this.disarm(cx);
+                            }
+                        })),
+                ),
+            )
+    }
 }
 
 /// The "Privacy mode" toggle in the header of every history view: flips the mode in the
@@ -825,6 +913,7 @@ pub struct ClipboardSection {
     revealed: BTreeSet<String>,
     /// The row under the pointer, which privacy mode shows.
     hovered: Option<String>,
+    clear: Entity<ClearButton>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -851,6 +940,7 @@ impl ClipboardSection {
                 }
             }),
         ];
+        let clear = cx.new(|cx| ClearButton::new(model.clone(), dispatch.clone(), cx));
         Self {
             model,
             dispatch,
@@ -863,6 +953,7 @@ impl ClipboardSection {
             scroll: ScrollHandle::new(),
             revealed: BTreeSet::new(),
             hovered: None,
+            clear,
             _subscriptions: subscriptions,
         }
     }
@@ -1117,7 +1208,6 @@ impl Render for ClipboardSection {
         }
         let model = self.model.read(cx);
         let history_is_empty = model.entries.is_empty();
-        let all_pinned = !can_clear(&model.entries);
         let now = unix_now();
         let paste = model.pastes();
         let rows: Vec<(Row, Option<OpenTarget>, &Entry)> = visible
@@ -1132,12 +1222,11 @@ impl Render for ClipboardSection {
             })
             .collect();
 
-        let dispatch = self.dispatch.clone();
         let header = h_flex()
             .h(px(tokens::SEARCH_HEIGHT))
             .gap(px(tokens::GAP))
             .items_center()
-            .child(clear_button(dispatch, !all_pinned))
+            .child(self.clear.clone())
             .child(div().flex_1().child(Input::new(&self.search).small()))
             .child(privacy_button(&self.model, "clipboard-privacy", cx));
 

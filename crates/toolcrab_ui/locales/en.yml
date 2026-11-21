@@ -589,6 +589,8 @@ clipboard:
     no_matches: No matches
     clear: Clear all
     clear_tooltip: Clear unpinned entries
+    clear_confirm: Confirm
+    clear_confirm_tooltip: Click again to clear unpinned entries
     previous: Previous cards
     next: Next cards
     privacy_on: "Privacy mode is on: point at an entry to read it"
