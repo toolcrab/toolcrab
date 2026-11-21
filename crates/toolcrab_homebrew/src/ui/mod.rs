@@ -90,8 +90,10 @@ pub fn section(
         icon: Lucide::Package.into(),
         view: AnyView::from(view),
         height: Rc::new(move |cx| height_view.read(cx).model.read(cx).wanted_height()),
+        // Every surface calls this when it shows the section, so it also reads Homebrew again.
         focus: Rc::new(move |window, cx| {
             let section = focus_view.read(cx);
+            section.handle(cx).shared().shown();
             if section.wide {
                 let search = section.search.clone();
                 search.update(cx, |state, cx| state.focus(window, cx));
@@ -702,9 +704,7 @@ impl Render for HomebrewSection {
                 search.set_placeholder(placeholder, window, cx)
             });
         }
-        let handle = self.handle(cx);
-        handle.shared().shown();
-        let state = handle.shared().state();
+        let state = self.handle(cx).shared().state();
         self._tick = state
             .operation
             .as_ref()

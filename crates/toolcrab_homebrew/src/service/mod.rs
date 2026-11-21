@@ -21,6 +21,9 @@ use parse::Package;
 pub const LOG_LINES: usize = 500;
 /// The first timed check waits this long after the start, so it does not slow the launch.
 pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
+/// Showing the section reads Homebrew again unless the last read ended less than this ago, so
+/// flipping between surfaces does not start `brew` each time.
+pub const SHOW_FRESH: Duration = Duration::from_secs(10);
 /// At most this many stderr lines go into an error message.
 const ERROR_LINES: usize = 3;
 
@@ -307,6 +310,13 @@ pub fn due(
     }
 }
 
+/// Whether showing the section at `now` reads Homebrew again: packages change outside
+/// Toolcrab (`brew install` in a terminal), so every surface reads when it shows, unless a
+/// read was attempted within `SHOW_FRESH`.
+pub fn stale_on_show(last_attempt: Option<Stamp>, now: Stamp) -> bool {
+    last_attempt.is_none_or(|at| now.since(at) >= SHOW_FRESH)
+}
+
 /// How long the worker may sleep before it looks at the timer again (`None`: until woken).
 fn sleep_for(
     interval: Option<Duration>,
@@ -452,15 +462,11 @@ impl Shared {
         asked
     }
 
-    /// The section is on screen: the first time (nothing read yet) it asks for a check.
-    pub fn shown(&self) {
-        let first = {
-            let inner = lock(&self.inner);
-            inner.last_attempt.is_none() && !inner.state.busy()
-        };
-        if first {
-            self.refresh();
-        }
+    /// A surface (main window, popover, island) shows the section: asks for a check when the
+    /// last one is older than `SHOW_FRESH`. True when asked.
+    pub fn shown(&self) -> bool {
+        let stale = stale_on_show(lock(&self.inner).last_attempt, Stamp::now());
+        stale && self.refresh()
     }
 
     /// Starts `action` unless something runs. The worker takes it at once.
@@ -1264,15 +1270,50 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_first_show_asks_for_one_check_and_later_shows_do_not() {
+    fn a_show_reads_unless_a_read_just_ended_or_one_runs() {
         let (shared, runner) = shared();
         let _worker = Worker::start(shared.clone()).unwrap();
-        shared.shown();
+        assert!(shared.shown(), "nothing read yet");
+        assert!(!shared.shown(), "a second surface while the check runs");
         wait_for("the check", || checked(&shared));
-        shared.shown();
-        shared.shown();
+        assert!(!shared.shown(), "the popover right after the window");
         thread::sleep(Duration::from_millis(30));
         assert_eq!(lock(&runner.reads).len(), 2, "one check, two reads");
+        lock(&shared.inner).last_attempt = Some(Stamp {
+            wall: SystemTime::now() - SHOW_FRESH,
+            mono: Instant::now(),
+        });
+        assert!(
+            shared.shown(),
+            "shown again later: installed outside Toolcrab since"
+        );
+        wait_for("the second check", || checked(&shared));
+        assert_eq!(lock(&runner.reads).len(), 4);
+        let (_release, hold) = mpsc::channel();
+        *lock(&runner.hold) = Some(hold);
+        shared.start(Action::UpgradeAll).unwrap();
+        lock(&shared.inner).last_attempt = None;
+        assert!(!shared.shown(), "no check during an operation");
+    }
+
+    #[test]
+    fn a_show_is_stale_from_the_fresh_window_on_by_either_clock() {
+        let start = Stamp::now();
+        let ms = Duration::from_millis(1);
+        let awake = |d: Duration| start.later(d, d);
+        assert!(stale_on_show(None, start), "never read");
+        assert!(!stale_on_show(Some(start), start), "just read");
+        assert!(!stale_on_show(Some(start), awake(SHOW_FRESH - ms)));
+        assert!(stale_on_show(Some(start), awake(SHOW_FRESH)), "exactly");
+        assert!(stale_on_show(Some(start), awake(SHOW_FRESH + ms)));
+        assert!(
+            stale_on_show(Some(start), start.later(Duration::ZERO, SHOW_FRESH)),
+            "the machine slept: only the wall clock moved"
+        );
+        assert!(
+            !stale_on_show(Some(awake(SHOW_FRESH)), start),
+            "a clock before the read is fresh"
+        );
     }
 
     #[test]
