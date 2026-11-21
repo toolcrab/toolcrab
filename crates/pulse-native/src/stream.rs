@@ -4,8 +4,9 @@
 //! blocked in [`RecordStream::read`] never holds up anything else. Open one connection per meter.
 
 use std::io::{Read, Write};
+use std::time::{Duration, Instant};
 
-use crate::connection::{Connection, Event, command};
+use crate::connection::{Connection, Event, ReadTimeout, command};
 use crate::error::{Error, Result};
 use crate::tagstruct::{
     ChannelMap, ChannelVolume, FormatInfo, Proplist, SampleSpec, TagReader, Volume,
@@ -157,19 +158,64 @@ impl<S: Read + Write> RecordStream<S> {
     /// Blocks until the next chunk of samples arrives and returns it.
     ///
     /// Chunks have no fixed size. Fails with [`Error::StreamKilled`] once the server killed
-    /// the stream; other server events are kept for [`Connection::next_event`].
+    /// the stream. Suspend, move and buffer notifications for this stream update its getters
+    /// ([`RecordStream::suspended`], [`RecordStream::source_index`], ...); other server events
+    /// are kept for [`Connection::next_event`].
     pub fn read(&mut self) -> Result<Vec<u8>> {
-        if self.killed {
-            return Err(Error::StreamKilled);
-        }
-        let ch = self.channel;
-        match self.conn.next_event_matching(|e| is_ours(e, ch))? {
-            Event::Data { payload, .. } => Ok(payload),
-            _ => {
-                self.killed = true;
-                Err(Error::StreamKilled)
+        loop {
+            self.check_alive()?;
+            let ch = self.channel;
+            let e = self.conn.next_event_matching(|e| is_ours(e, ch))?;
+            if let Some(chunk) = self.absorb(e)? {
+                return Ok(chunk);
             }
         }
+    }
+
+    fn check_alive(&self) -> Result<()> {
+        if self.killed {
+            Err(Error::StreamKilled)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn absorb(&mut self, e: Event) -> Result<Option<Vec<u8>>> {
+        match e {
+            Event::Data { payload, .. } => return Ok(Some(payload)),
+            Event::RecordStreamSuspended { suspended, .. } => self.suspended = suspended,
+            Event::RecordStreamMoved {
+                source_index,
+                source_name,
+                suspended,
+                max_length,
+                fragment_size,
+                latency_usec,
+                ..
+            } => {
+                self.source_index = source_index;
+                self.source_name = source_name;
+                self.suspended = suspended;
+                self.max_length = max_length;
+                self.fragment_size = fragment_size;
+                self.latency_usec = latency_usec;
+            }
+            Event::RecordBufferAttrChanged {
+                max_length,
+                fragment_size,
+                latency_usec,
+                ..
+            } => {
+                self.max_length = max_length;
+                self.fragment_size = fragment_size;
+                self.latency_usec = latency_usec;
+            }
+            _ => {
+                self.killed = true;
+                return Err(Error::StreamKilled);
+            }
+        }
+        Ok(None)
     }
 
     /// Deletes the stream on the server and gives the connection back.
@@ -199,12 +245,12 @@ impl<S: Read + Write> RecordStream<S> {
         self.index
     }
 
-    /// Buffer length the server chose, in bytes.
+    /// Buffer length the server chose (or last changed it to), in bytes.
     pub fn max_length(&self) -> u32 {
         self.max_length
     }
 
-    /// Fragment size the server chose, in bytes.
+    /// Fragment size the server chose (or last changed it to), in bytes.
     pub fn fragment_size(&self) -> u32 {
         self.fragment_size
     }
@@ -219,22 +265,23 @@ impl<S: Read + Write> RecordStream<S> {
         &self.channel_map
     }
 
-    /// Index of the source actually recorded.
+    /// Index of the source recorded (updated when the server moves the stream).
     pub fn source_index(&self) -> u32 {
         self.source_index
     }
 
-    /// Name of the source actually recorded.
+    /// Name of the source recorded (updated when the server moves the stream).
     pub fn source_name(&self) -> Option<&str> {
         self.source_name.as_deref()
     }
 
-    /// Whether the source was suspended when the stream was created.
+    /// Whether the source is suspended, as last reported by the server.
     pub fn suspended(&self) -> bool {
         self.suspended
     }
 
-    /// Source latency at creation, in microseconds.
+    /// Source latency at creation, then the configured latency the server last reported, in
+    /// microseconds.
     pub fn latency_usec(&self) -> u64 {
         self.latency_usec
     }
@@ -245,8 +292,42 @@ impl<S: Read + Write> RecordStream<S> {
     }
 }
 
+impl<S: Read + Write + ReadTimeout> RecordStream<S> {
+    /// Like [`RecordStream::read`], but gives up after about `timeout` and returns `Ok(None)`;
+    /// a chunk half received by then is completed by the next call.
+    pub fn read_timeout(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
+        let until = Instant::now().checked_add(timeout);
+        let mut left = timeout;
+        loop {
+            self.check_alive()?;
+            let ch = self.channel;
+            let Some(e) = self
+                .conn
+                .next_event_matching_timeout(|e| is_ours(e, ch), left)?
+            else {
+                return Ok(None);
+            };
+            if let Some(chunk) = self.absorb(e)? {
+                return Ok(Some(chunk));
+            }
+            if let Some(until) = until {
+                left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+}
+
 fn is_ours(e: &Event, ch: u32) -> bool {
-    matches!(e, Event::Data { channel, .. } | Event::RecordStreamKilled { channel } if *channel == ch)
+    matches!(e,
+        Event::Data { channel, .. }
+        | Event::RecordStreamKilled { channel }
+        | Event::RecordStreamSuspended { channel, .. }
+        | Event::RecordStreamMoved { channel, .. }
+        | Event::RecordBufferAttrChanged { channel, .. }
+        if *channel == ch)
 }
 
 #[cfg(test)]
@@ -254,6 +335,7 @@ mod tests {
     use super::*;
     use crate::tagstruct::{SampleFormat, TagWriter};
     use crate::test_util::*;
+    use std::time::Duration;
 
     const SPEC: SampleSpec = SampleSpec {
         format: SampleFormat::S16Le,
@@ -404,7 +486,7 @@ mod tests {
         ));
         assert_eq!(
             conn.next_event().unwrap(),
-            Event::Subscription { event: 2, index: 3 }
+            Event::Subscription(crate::SubscriptionEvent::from_raw(2, 3))
         );
     }
 
@@ -460,5 +542,113 @@ mod tests {
     fn connection_closed_while_reading_is_io() {
         let mut s = open(Vec::new());
         assert!(matches!(s.read(), Err(Error::Io(_))));
+    }
+
+    fn suspended_event(channel: u32, suspended: bool) -> Vec<u8> {
+        control(command::RECORD_STREAM_SUSPENDED, u32::MAX, |w| {
+            w.put_u32(channel).put_bool(suspended);
+        })
+    }
+
+    #[test]
+    fn status_notifications_update_the_stream_and_others_stay_queued() {
+        let mut rest = suspended_event(4, true);
+        rest.extend(suspended_event(8, true));
+        rest.extend(control(command::RECORD_STREAM_MOVED, u32::MAX, |w| {
+            w.put_u32(4)
+                .put_u32(71)
+                .put_string(Some("other.monitor"))
+                .put_bool(true)
+                .put_u32(1000)
+                .put_u32(200)
+                .put_usec(5000);
+        }));
+        rest.extend(data(4, &[1]));
+        rest.extend(control(
+            command::RECORD_BUFFER_ATTR_CHANGED,
+            u32::MAX,
+            |w| {
+                w.put_u32(4).put_u32(2000).put_u32(400).put_usec(6000);
+            },
+        ));
+        rest.extend(suspended_event(4, false));
+        rest.extend(data(4, &[2]));
+        let mut s = open(rest);
+        assert_eq!(s.read().unwrap(), [1]);
+        assert!(s.suspended());
+        assert_eq!(
+            (s.source_index(), s.source_name()),
+            (71, Some("other.monitor"))
+        );
+        assert_eq!(
+            (s.max_length(), s.fragment_size(), s.latency_usec()),
+            (1000, 200, 5000)
+        );
+        assert_eq!(s.read().unwrap(), [2]);
+        assert!(!s.suspended());
+        assert_eq!(
+            (s.max_length(), s.fragment_size(), s.latency_usec()),
+            (2000, 400, 6000)
+        );
+        assert_eq!(
+            s.connection().next_event().unwrap(),
+            Event::RecordStreamSuspended {
+                channel: 8,
+                suspended: true
+            }
+        );
+    }
+
+    #[test]
+    fn read_timeout_returns_none_then_completes_a_half_received_chunk() {
+        let mut s = open(Vec::new());
+        s.conn.get_mut().stall_at_end = true;
+        assert_eq!(s.read_timeout(Duration::from_millis(1)).unwrap(), None);
+        let chunk = data(4, &[5, 6, 7, 8]);
+        s.conn.get_mut().push_input(&chunk[..21]);
+        assert_eq!(s.read_timeout(Duration::ZERO).unwrap(), None);
+        assert_eq!(s.conn.rx_pending(), 21);
+        s.conn.get_mut().push_input(&chunk[21..]);
+        assert_eq!(
+            s.read_timeout(Duration::from_secs(1)).unwrap(),
+            Some(vec![5, 6, 7, 8])
+        );
+    }
+
+    #[test]
+    fn read_timeout_skips_status_events_and_reports_a_kill() {
+        let mut rest = suspended_event(4, true);
+        rest.extend(data(4, &[1]));
+        rest.extend(suspended_event(4, false));
+        rest.extend(control(command::RECORD_STREAM_KILLED, u32::MAX, |w| {
+            w.put_u32(4);
+        }));
+        let mut s = open(rest);
+        s.conn.get_mut().stall_at_end = true;
+        assert_eq!(
+            s.read_timeout(Duration::from_secs(1)).unwrap(),
+            Some(vec![1])
+        );
+        assert!(s.suspended());
+        assert!(matches!(
+            s.read_timeout(Duration::from_secs(1)),
+            Err(Error::StreamKilled)
+        ));
+        assert!(!s.suspended());
+        assert!(matches!(
+            s.read_timeout(Duration::ZERO),
+            Err(Error::StreamKilled)
+        ));
+    }
+
+    #[test]
+    fn read_timeout_gives_up_when_only_status_events_arrive() {
+        let rest = (0..3)
+            .flat_map(|i| suspended_event(4, i % 2 == 0))
+            .collect();
+        let mut s = open(rest);
+        s.conn.get_mut().stall_at_end = true;
+        assert_eq!(s.read_timeout(Duration::from_millis(5)).unwrap(), None);
+        assert!(s.suspended());
     }
 }

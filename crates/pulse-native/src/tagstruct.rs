@@ -162,10 +162,38 @@ impl Volume {
     pub const MUTED: Volume = Volume(0);
     /// 100 %, no attenuation.
     pub const NORM: Volume = Volume(0x10000);
+    /// The highest volume servers accept.
+    pub const MAX: Volume = Volume(u32::MAX / 2);
 
-    /// The level in percent of [`Volume::NORM`] (linear in the protocol's cubic scale).
+    /// The level in percent of [`Volume::NORM`] (linear in the protocol's cubic scale, the
+    /// number volume controls show).
     pub fn percent(self) -> f64 {
         f64::from(self.0) * 100.0 / f64::from(Volume::NORM.0)
+    }
+
+    /// The volume shown as `percent` % (see [`Volume::percent`]), rounded to the nearest step.
+    /// Negative and NaN give [`Volume::MUTED`]; anything above [`Volume::MAX`] gives `MAX`.
+    pub fn from_percent(percent: f64) -> Volume {
+        Self::from_raw_f64(percent / 100.0 * f64::from(Volume::NORM.0))
+    }
+
+    /// The amplitude factor this volume applies: `(raw / NORM)³`, so `NORM` is 1.0 and
+    /// half of `NORM` is 0.125.
+    pub fn to_linear(self) -> f64 {
+        (f64::from(self.0) / f64::from(Volume::NORM.0)).powi(3)
+    }
+
+    /// The volume that applies the amplitude factor `gain`: `round(∛gain · NORM)`.
+    /// Zero, negative and NaN give [`Volume::MUTED`]; huge gains give [`Volume::MAX`].
+    pub fn from_linear(gain: f64) -> Volume {
+        Self::from_raw_f64(gain.cbrt() * f64::from(Volume::NORM.0))
+    }
+
+    fn from_raw_f64(raw: f64) -> Volume {
+        if raw.is_nan() || raw <= 0.0 {
+            return Volume::MUTED;
+        }
+        Volume((raw.round().min(f64::from(Volume::MAX.0))) as u32)
     }
 }
 
@@ -174,6 +202,12 @@ impl Volume {
 pub struct ChannelVolume(pub Vec<Volume>);
 
 impl ChannelVolume {
+    /// `channels` channels at volume `v`. Servers accept 1 to [`MAX_CHANNELS`] channels, and
+    /// the count should match the device's or stream's channel map.
+    pub fn uniform(channels: u8, v: Volume) -> Self {
+        ChannelVolume(vec![v; usize::from(channels)])
+    }
+
     /// The loudest channel, or [`Volume::MUTED`] for no channels.
     pub fn max(&self) -> Volume {
         self.0.iter().copied().max().unwrap_or(Volume::MUTED)
@@ -1072,5 +1106,89 @@ mod tests {
         for cut in 0..full.len() {
             assert!(read_all(&full[..cut]).is_err(), "cut at {cut} parsed");
         }
+    }
+
+    #[test]
+    fn linear_gain_uses_the_cubic_mapping() {
+        assert_eq!(Volume::from_linear(1.0), Volume::NORM);
+        assert_eq!(Volume::from_linear(0.125), Volume(0x8000));
+        assert_eq!(Volume::from_linear(8.0), Volume(0x20000));
+        assert_eq!(Volume::from_linear(0.0), Volume::MUTED);
+        assert_eq!(Volume::from_linear(-0.5), Volume::MUTED);
+        assert_eq!(Volume::from_linear(f64::NAN), Volume::MUTED);
+        assert_eq!(Volume::from_linear(f64::INFINITY), Volume::MAX);
+        assert_eq!(Volume::from_linear(1e300), Volume::MAX);
+        // ∛(1e-16) · 65536 ≈ 0.30 rounds to silence, ∛(1e-15) · 65536 ≈ 0.66 to one step.
+        assert_eq!(Volume::from_linear(1e-16), Volume::MUTED);
+        assert_eq!(Volume::from_linear(1e-15), Volume(1));
+        assert_eq!(Volume::from_linear(1e-13), Volume(3));
+        assert_eq!(Volume::NORM.to_linear(), 1.0);
+        assert_eq!(Volume(0x8000).to_linear(), 0.125);
+        assert_eq!(Volume::MUTED.to_linear(), 0.0);
+        assert!(Volume::MAX.to_linear() > 3e13);
+        assert!(Volume(1).to_linear() > 0.0);
+    }
+
+    #[test]
+    fn percent_round_trips_and_clamps() {
+        assert_eq!(Volume::from_percent(100.0), Volume::NORM);
+        assert_eq!(Volume::from_percent(50.0), Volume(0x8000));
+        assert_eq!(Volume::from_percent(150.0), Volume(0x18000));
+        assert_eq!(Volume::from_percent(0.0), Volume::MUTED);
+        assert_eq!(Volume::from_percent(-1.0), Volume::MUTED);
+        assert_eq!(Volume::from_percent(f64::NAN), Volume::MUTED);
+        assert_eq!(Volume::from_percent(f64::MAX), Volume::MAX);
+        assert_eq!(Volume::from_percent(0.0008), Volume(1));
+        assert_eq!(Volume::from_percent(0.0007), Volume::MUTED);
+        for raw in [
+            0,
+            1,
+            2,
+            655,
+            0x8000,
+            0xffff,
+            0x10000,
+            0x10001,
+            Volume::MAX.0,
+        ] {
+            let v = Volume(raw);
+            assert_eq!(Volume::from_percent(v.percent()), v, "raw {raw}");
+            assert_eq!(Volume::from_linear(v.to_linear()), v, "raw {raw}");
+        }
+    }
+
+    #[test]
+    fn conversions_are_monotonic() {
+        let mut last = Volume::MUTED;
+        for step in 0..=3000 {
+            let gain = f64::from(step) / 1000.0;
+            let v = Volume::from_linear(gain);
+            assert!(v >= last, "gain {gain}");
+            assert!(v.to_linear() <= Volume(v.0 + 1).to_linear());
+            last = v;
+        }
+        let mut last = Volume::MUTED;
+        for step in 0..=1530 {
+            let v = Volume::from_percent(f64::from(step) / 10.0);
+            assert!(v >= last);
+            last = v;
+        }
+    }
+
+    #[test]
+    fn uniform_volume_has_the_requested_channels() {
+        assert_eq!(
+            ChannelVolume::uniform(0, Volume::NORM),
+            ChannelVolume(vec![])
+        );
+        assert_eq!(
+            ChannelVolume::uniform(2, Volume(7)),
+            ChannelVolume(vec![Volume(7); 2])
+        );
+        assert_eq!(
+            ChannelVolume::uniform(MAX_CHANNELS, Volume::NORM).0.len(),
+            32
+        );
+        assert_eq!(ChannelVolume::uniform(255, Volume::NORM).0.len(), 255);
     }
 }

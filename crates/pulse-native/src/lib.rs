@@ -1,7 +1,8 @@
 //! A pure-Rust, dependency-free client for the PulseAudio native protocol.
 //!
 //! It talks to PulseAudio and to PipeWire's `pipewire-pulse` over a blocking byte stream:
-//! list sinks and sink inputs, and record PCM from a source or from a single sink input.
+//! list devices, streams and clients; change volumes, mute, defaults and routing; subscribe
+//! to change events; and record PCM from a source or from a single sink input.
 //!
 //! ```no_run
 //! # #[cfg(unix)]
@@ -26,7 +27,8 @@
 //!
 //! Calls are blocking and single-threaded: each [`Connection`] waits for the reply of one
 //! request at a time and queues what the server sends meanwhile. Use one connection per
-//! [`RecordStream`].
+//! [`RecordStream`]. To wait with a limit, use [`Connection::next_event_timeout`] or
+//! [`RecordStream::read_timeout`]; to stop a reader on another thread, see [`unix`].
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -36,6 +38,7 @@ mod error;
 pub mod frame;
 mod introspect;
 mod stream;
+mod subscribe;
 pub mod tagstruct;
 #[cfg(test)]
 mod test_util;
@@ -43,12 +46,16 @@ mod test_util;
 pub mod unix;
 
 pub use connection::{
-    COOKIE_LEN, Connection, Event, MAX_QUEUED_EVENTS, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION,
-    command,
+    COOKIE_LEN, Connection, Event, MAX_QUEUED_EVENTS, MIN_PROTOCOL_VERSION, MIN_TIMEOUT,
+    PROTOCOL_VERSION, ReadTimeout, command,
 };
 pub use error::{Error, Result, ServerError};
-pub use introspect::{PortInfo, ServerInfo, SinkInfo, SinkInputInfo, SinkState};
+pub use introspect::{
+    ClientInfo, DeviceId, DeviceState, PortInfo, ServerInfo, SinkInfo, SinkInputInfo, SourceInfo,
+    SourceOutputInfo,
+};
 pub use stream::{RecordParams, RecordStream, Source};
+pub use subscribe::{ChangeKind, Facility, SubscriptionEvent, SubscriptionMask};
 pub use tagstruct::{
     ChannelMap, ChannelVolume, FormatInfo, Proplist, SampleFormat, SampleSpec, Volume,
 };

@@ -12,6 +12,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct ServerError(pub u32);
 
 impl ServerError {
+    /// The object addressed does not exist (an unknown index or name).
+    pub const NO_ENTITY: ServerError = ServerError(5);
+
     /// The protocol's name for this code, or `None` for a code this crate does not know.
     pub fn name(self) -> Option<&'static str> {
         const NAMES: [&str; 27] = [
@@ -77,6 +80,9 @@ pub enum Error {
     },
     /// The server killed the record stream (its source went away, for example).
     StreamKilled,
+    /// An argument was rejected before anything was sent (a name with a NUL byte, a
+    /// volume without channels, ...).
+    InvalidArgument(String),
     /// No server socket could be reached; holds every path that was tried, in order.
     NoServer(Vec<PathBuf>),
 }
@@ -93,6 +99,7 @@ impl fmt::Display for Error {
                 "server protocol version {server} is older than the supported minimum {minimum}"
             ),
             Error::StreamKilled => write!(f, "the server killed the stream"),
+            Error::InvalidArgument(msg) => write!(f, "invalid argument: {msg}"),
             Error::NoServer(tried) if tried.is_empty() => {
                 write!(f, "no sound server socket candidate found")
             }
@@ -124,6 +131,10 @@ impl From<io::Error> for Error {
 
 pub(crate) fn protocol(msg: impl Into<String>) -> Error {
     Error::Protocol(msg.into())
+}
+
+pub(crate) fn invalid(msg: impl Into<String>) -> Error {
+    Error::InvalidArgument(msg.into())
 }
 
 #[cfg(test)]

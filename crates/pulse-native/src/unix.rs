@@ -4,13 +4,31 @@
 //! (other forms are skipped), `$PULSE_RUNTIME_PATH/native`, `$XDG_RUNTIME_DIR/pulse/native`.
 //! Cookie candidates: `$PULSE_COOKIE`, `$XDG_CONFIG_HOME/pulse/cookie` (or
 //! `$HOME/.config/pulse/cookie`), `$HOME/.pulse-cookie`.
+//!
+//! To stop a reader blocked on another thread, take a [`ShutdownHandle`] first:
+//!
+//! ```no_run
+//! # fn main() -> pulse_native::Result<()> {
+//! let mut conn = pulse_native::connect("example")?;
+//! let stop = conn.shutdown_handle()?;
+//! let reader = std::thread::spawn(move || while conn.next_event().is_ok() {});
+//! stop.shutdown()?; // the blocked next_event returns an error, the loop ends
+//! reader.join().unwrap();
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! To wait with a limit instead, use [`Connection::next_event_timeout`] or
+//! [`crate::RecordStream::read_timeout`].
 
 use std::ffi::OsString;
 use std::io;
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use crate::connection::{COOKIE_LEN, Connection};
+use crate::connection::{COOKIE_LEN, Connection, ReadTimeout};
 use crate::error::{Error, Result};
 
 /// Existing socket and cookie candidates, best first.
@@ -80,6 +98,10 @@ pub fn load_cookie(
 
 /// Connects to the local server found through the process environment and authenticates
 /// as `app_name`.
+///
+/// When no readable cookie of [`COOKIE_LEN`] bytes is found, an empty cookie is sent. Servers
+/// that authenticate the client another way (socket credentials, for example) accept that;
+/// others reject the handshake with [`Error::Auth`].
 pub fn connect(app_name: &str) -> Result<Connection<UnixStream>> {
     let found = discover(|name| std::env::var_os(name), Path::exists);
     let cookie = load_cookie(&found.cookies, |p| std::fs::read(p));
@@ -99,6 +121,38 @@ pub fn connect_any(
         }
     }
     Err(Error::NoServer(sockets.to_vec()))
+}
+
+impl ReadTimeout for UnixStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        UnixStream::set_read_timeout(self, timeout)
+    }
+
+    fn read_timeout(&self) -> io::Result<Option<Duration>> {
+        UnixStream::read_timeout(self)
+    }
+}
+
+/// Shuts a connection's socket down from any thread, which wakes a reader blocked on it.
+///
+/// After [`ShutdownHandle::shutdown`] the blocked call returns an error (typically
+/// [`Error::Io`] with `UnexpectedEof`) and every later call on the connection fails.
+#[derive(Debug)]
+pub struct ShutdownHandle(UnixStream);
+
+impl ShutdownHandle {
+    /// Closes the socket in both directions.
+    pub fn shutdown(&self) -> io::Result<()> {
+        self.0.shutdown(Shutdown::Both)
+    }
+}
+
+impl Connection<UnixStream> {
+    /// A handle that can shut this connection down from another thread. For a record stream,
+    /// take it from [`crate::RecordStream::connection`] before moving the stream away.
+    pub fn shutdown_handle(&self) -> io::Result<ShutdownHandle> {
+        self.get_ref().try_clone().map(ShutdownHandle)
+    }
 }
 
 #[cfg(test)]
@@ -277,5 +331,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn paired() -> (Connection<UnixStream>, UnixStream) {
+        use crate::test_util::*;
+        use std::io::Write;
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        theirs.write_all(&auth_reply(35)).unwrap();
+        theirs
+            .write_all(&reply(1, |w| {
+                w.put_u32(9);
+            }))
+            .unwrap();
+        (Connection::handshake(ours, "x", None).unwrap(), theirs)
+    }
+
+    #[test]
+    fn timed_wait_on_a_socket_resumes_a_half_sent_packet_and_restores_the_timeout() {
+        use crate::Event;
+        use crate::test_util::*;
+        use std::io::Write;
+
+        let (mut conn, mut theirs) = paired();
+        let before = Some(Duration::from_secs(7));
+        conn.get_ref().set_read_timeout(before).unwrap();
+        assert_eq!(
+            conn.next_event_timeout(Duration::from_millis(5)).unwrap(),
+            None
+        );
+        assert_eq!(conn.next_event_timeout(Duration::ZERO).unwrap(), None);
+
+        let packet = data(3, &[1, 2, 3]);
+        for cut in [0, 1, 19, 20, 21] {
+            theirs.write_all(&packet[..cut]).unwrap();
+            assert_eq!(
+                conn.next_event_timeout(Duration::from_millis(5)).unwrap(),
+                None
+            );
+            theirs.write_all(&packet[cut..]).unwrap();
+            let e = conn.next_event_timeout(Duration::from_secs(5)).unwrap();
+            assert!(
+                matches!(e, Some(Event::Data { channel: 3, ref payload, .. }) if payload == &[1, 2, 3]),
+                "cut {cut}: {e:?}"
+            );
+        }
+        assert_eq!(conn.get_ref().read_timeout().unwrap(), before);
+    }
+
+    #[test]
+    fn shutdown_handle_wakes_a_blocked_reader() {
+        let (mut conn, _theirs) = paired();
+        let stop = conn.shutdown_handle().unwrap();
+        let reader = std::thread::spawn(move || conn.next_event());
+        std::thread::sleep(Duration::from_millis(20));
+        stop.shutdown().unwrap();
+        assert!(matches!(reader.join().unwrap(), Err(Error::Io(_))));
     }
 }

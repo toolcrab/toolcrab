@@ -1,8 +1,10 @@
 //! A scripted in-memory server and packet builders for the unit tests.
 
+use std::cell::RefCell;
 use std::io::{self, Cursor, Read, Write};
+use std::time::Duration;
 
-use crate::connection::{Connection, command};
+use crate::connection::{Connection, ReadTimeout, command};
 use crate::frame::{self, CONTROL_CHANNEL};
 use crate::tagstruct::{
     ChannelMap, ChannelVolume, FormatInfo, Proplist, SampleFormat, SampleSpec, TagReader,
@@ -10,10 +12,17 @@ use crate::tagstruct::{
 };
 
 /// Replays `input` to the client and records everything the client writes.
+///
+/// A read at an offset listed in `stalls` fails once with `WouldBlock` (as a socket whose read
+/// timeout fired); with `stall_at_end`, reads past the input do the same instead of hitting EOF.
 #[derive(Debug)]
 pub struct Peer {
     input: Cursor<Vec<u8>>,
     pub output: Vec<u8>,
+    pub stalls: Vec<u64>,
+    pub stall_at_end: bool,
+    /// Every read timeout the client set, in order.
+    pub timeouts: RefCell<Vec<Option<Duration>>>,
 }
 
 impl Peer {
@@ -21,13 +30,51 @@ impl Peer {
         Peer {
             input: Cursor::new(input),
             output: Vec::new(),
+            stalls: Vec::new(),
+            stall_at_end: false,
+            timeouts: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Bytes of input so far (consumed or not).
+    pub fn input_len(&self) -> usize {
+        self.input.get_ref().len()
+    }
+
+    /// Appends bytes the server sends later.
+    pub fn push_input(&mut self, more: &[u8]) {
+        self.input.get_mut().extend_from_slice(more);
     }
 }
 
 impl Read for Peer {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.input.read(buf)
+        let pos = self.input.position();
+        if let Some(i) = self.stalls.iter().position(|&s| s == pos) {
+            self.stalls.remove(i);
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let len = self.input.get_ref().len() as u64;
+        if pos >= len && self.stall_at_end {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let next = self.stalls.iter().copied().filter(|&s| s > pos).min();
+        let room = next.map_or(buf.len() as u64, |s| (s - pos).min(buf.len() as u64));
+        self.input.read(&mut buf[..room as usize])
+    }
+}
+
+impl ReadTimeout for Peer {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        if timeout == Some(Duration::ZERO) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.timeouts.borrow_mut().push(timeout);
+        Ok(())
+    }
+
+    fn read_timeout(&self) -> io::Result<Option<Duration>> {
+        Ok(self.timeouts.borrow().last().copied().flatten())
     }
 }
 
@@ -196,4 +243,85 @@ pub fn sink_input_body(w: &mut TagWriter, index: u32, app: &str, pid: Option<&st
             encoding: 1,
             properties: Proplist::new(),
         });
+}
+
+pub fn source_body(w: &mut TagWriter, index: u32, state: u32, monitor_of: Option<u32>) {
+    source_body_v(w, index, state, monitor_of, 35);
+}
+
+pub fn source_body_v(
+    w: &mut TagWriter,
+    index: u32,
+    state: u32,
+    monitor_of: Option<u32>,
+    version: u16,
+) {
+    w.put_u32(index)
+        .put_string(Some(&format!("source{index}")))
+        .put_string(Some("Microphone"))
+        .put_sample_spec(&SampleSpec {
+            format: SampleFormat::S16Le,
+            channels: 1,
+            rate: 48000,
+        })
+        .put_channel_map(&ChannelMap::mono())
+        .put_index(Some(2))
+        .put_cvolume(&ChannelVolume(vec![Volume(0x8000)]))
+        .put_bool(true)
+        .put_index(monitor_of)
+        .put_string(monitor_of.map(|_| "sink.name"))
+        .put_usec(11)
+        .put_string(Some("alsa"))
+        .put_u32(0x22)
+        .put_proplist(&props(&[("device.class", "monitor")]))
+        .put_usec(22)
+        .put_volume(Volume(0x9000))
+        .put_u32(state)
+        .put_u32(0)
+        .put_index(None)
+        .put_u32(1)
+        .put_string(Some("mic"))
+        .put_string(None)
+        .put_u32(5)
+        .put_u32(1);
+    if version >= 34 {
+        w.put_string(None).put_u32(0);
+    }
+    w.put_string(Some("mic")).put_u8(0);
+}
+
+pub fn source_output_body(w: &mut TagWriter, index: u32, app: &str) {
+    w.put_u32(index)
+        .put_string(Some("Recording"))
+        .put_index(None)
+        .put_index(Some(31))
+        .put_u32(4)
+        .put_sample_spec(&SampleSpec {
+            format: SampleFormat::S16Le,
+            channels: 1,
+            rate: 16000,
+        })
+        .put_channel_map(&ChannelMap::mono())
+        .put_usec(10)
+        .put_usec(20)
+        .put_string(None)
+        .put_string(Some("protocol-native.c"))
+        .put_proplist(&props(&[("application.name", app)]))
+        .put_bool(false)
+        .put_cvolume(&ChannelVolume(vec![Volume(0x4000)]))
+        .put_bool(true)
+        .put_bool(true)
+        .put_bool(true)
+        .put_format_info(&FormatInfo {
+            encoding: 1,
+            properties: Proplist::new(),
+        });
+}
+
+pub fn client_body(w: &mut TagWriter, index: u32, app: &str) {
+    w.put_u32(index)
+        .put_string(Some(app))
+        .put_index(Some(1))
+        .put_string(Some("protocol-native.c"))
+        .put_proplist(&props(&[("application.process.id", "77")]));
 }

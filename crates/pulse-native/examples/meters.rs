@@ -18,9 +18,8 @@ fn main() {
 
 #[cfg(unix)]
 mod meters {
-    use std::net::Shutdown;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -32,6 +31,7 @@ mod meters {
     const MAX_METERS: usize = 4;
     const RUN_FOR: Duration = Duration::from_secs(10);
     const PRINT_EVERY: Duration = Duration::from_millis(500);
+    const POLL: Duration = Duration::from_millis(100);
     const SPEC: SampleSpec = SampleSpec {
         format: SampleFormat::S16Le,
         channels: 1,
@@ -81,7 +81,8 @@ mod meters {
         }
 
         let mut meters = Vec::new();
-        let mut sockets = Vec::new();
+        let mut readers = Vec::new();
+        let stop = Arc::new(AtomicBool::new(false));
         for input in inputs.iter().take(MAX_METERS) {
             let Some(monitor) = sinks
                 .iter()
@@ -110,14 +111,21 @@ mod meters {
                     continue;
                 }
             };
-            sockets.push(stream.connection().get_ref().try_clone()?);
             let peak = Arc::new(AtomicU32::new(0));
             let shared = Arc::clone(&peak);
-            thread::spawn(move || {
-                while let Ok(chunk) = stream.read() {
-                    shared.fetch_max(chunk_peak(&chunk), Ordering::Relaxed);
+            let stop = Arc::clone(&stop);
+            readers.push(thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    match stream.read_timeout(POLL) {
+                        Ok(Some(chunk)) => {
+                            shared.fetch_max(chunk_peak(&chunk), Ordering::Relaxed);
+                        }
+                        Ok(None) => {}
+                        Err(_) => return,
+                    }
                 }
-            });
+                let _ = stream.close();
+            }));
             meters.push(Meter {
                 input: input.index,
                 app: app_name(input),
@@ -137,8 +145,9 @@ mod meters {
                 println!("input {} {}: peak {}%", m.input, m.app, peak * 100 / 32768);
             }
         }
-        for s in sockets {
-            let _ = s.shutdown(Shutdown::Both);
+        stop.store(true, Ordering::Relaxed);
+        for r in readers {
+            let _ = r.join();
         }
         Ok(())
     }
