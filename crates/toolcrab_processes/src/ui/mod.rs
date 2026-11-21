@@ -433,7 +433,14 @@ impl ProcessesSection {
                     .text_color(theme.muted_foreground)
                     .child(values)
             }))
-            .child(stop)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(tokens::ICON_BUTTON))
+                    .flex()
+                    .justify_center()
+                    .child(stop),
+            )
             .tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(tooltip.clone())).build(window, cx)
             })

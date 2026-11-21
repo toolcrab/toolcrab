@@ -276,8 +276,8 @@ impl HomebrewSection {
             .children(state.checking.then(|| Spinner::new().xsmall()))
             .child(div().flex_1())
             .children(checked)
-            .child(refresh)
             .children(update)
+            .child(refresh)
             .child(upgrade_all)
             .into_any_element()
     }
@@ -404,21 +404,6 @@ impl HomebrewSection {
 
     fn card_buttons(&self, operation: &Operation, cx: &Context<Self>) -> Vec<AnyElement> {
         let mut buttons = Vec::new();
-        if operation.running() {
-            buttons.push(
-                Button::new("homebrew-cancel")
-                    .label(t!("homebrew.action.cancel"))
-                    .ghost()
-                    .xsmall()
-                    .tab_stop(true)
-                    .disabled(operation.cancelling)
-                    .tooltip(toolcrab_ui::tooltip::text(t!(
-                        "homebrew.card.cancel_tooltip"
-                    )))
-                    .on_click(cx.listener(|this, _, _, cx| this.handle(cx).shared().cancel()))
-                    .into_any_element(),
-            );
-        }
         if operation.needs_terminal && !operation.running() {
             let command = operation.action.terminal_command();
             buttons.push(
@@ -463,7 +448,21 @@ impl HomebrewSection {
                     .into_any_element(),
             );
         }
-        if !operation.running() {
+        if operation.running() {
+            buttons.push(
+                Button::new("homebrew-cancel")
+                    .label(t!("homebrew.action.cancel"))
+                    .ghost()
+                    .xsmall()
+                    .tab_stop(true)
+                    .disabled(operation.cancelling)
+                    .tooltip(toolcrab_ui::tooltip::text(t!(
+                        "homebrew.card.cancel_tooltip"
+                    )))
+                    .on_click(cx.listener(|this, _, _, cx| this.handle(cx).shared().cancel()))
+                    .into_any_element(),
+            );
+        } else {
             buttons.push(
                 Button::new("homebrew-dismiss")
                     .label(t!("homebrew.action.ok"))
@@ -540,28 +539,48 @@ impl HomebrewSection {
     fn render_row(&self, package: &Package, busy: bool, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let key = format!("{}-{}", package.kind.name(), package.full_name);
-        let action: AnyElement = if package.pinned {
+        let pinned = || {
             div()
                 .flex_none()
                 .text_size(px(tokens::TEXT_SMALL))
                 .text_color(theme.muted_foreground)
                 .child(t!("homebrew.row.pinned"))
-                .into_any_element()
+        };
+        let upgrade = |id: String| {
+            Button::new(SharedString::from(id))
+                .label(t!("homebrew.action.upgrade"))
+                .xsmall()
+        };
+        let action: Option<AnyElement> = if package.pinned {
+            Some(pinned().into_any_element())
         } else if package.outdated() {
             let wanted = Action::Upgrade {
                 name: package.full_name.clone(),
                 kind: package.kind,
             };
-            Button::new(SharedString::from(format!("homebrew-upgrade-{key}")))
-                .label(t!("homebrew.action.upgrade"))
-                .xsmall()
-                .tab_stop(true)
-                .disabled(busy)
-                .on_click(cx.listener(move |this, _, _, cx| this.ask(wanted.clone(), cx)))
-                .into_any_element()
+            Some(
+                upgrade(format!("homebrew-upgrade-{key}"))
+                    .tab_stop(true)
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| this.ask(wanted.clone(), cx)))
+                    .into_any_element(),
+            )
         } else {
-            div().into_any_element()
+            None
         };
+        let cell = || h_flex().row_start(1).col_start(1).justify_end();
+        // Invisible copies of every variant stacked in one grid cell size the action column to
+        // the widest one in any locale.
+        let action = div()
+            .flex_none()
+            .grid()
+            .child(cell().invisible().child(pinned()))
+            .child(
+                cell()
+                    .invisible()
+                    .child(upgrade(format!("homebrew-upgrade-size-{key}"))),
+            )
+            .children(action.map(|action| cell().child(action)));
         let kind = Tag::secondary()
             .outline()
             .xsmall()
@@ -594,8 +613,8 @@ impl HomebrewSection {
                     .text_size(px(tokens::TEXT_BODY))
                     .child(package.name.clone()),
             )
-            .child(kind)
             .children(dependency)
+            .child(kind)
             .child(
                 div()
                     .flex_none()

@@ -299,7 +299,17 @@ impl TimerSection {
                 )
                 .into_any_element(),
             ],
+            // Empty slots stand in for pause / resume and +1 min, so the time and the buttons
+            // keep their columns.
             State::Done { .. } => vec![
+                div()
+                    .flex_none()
+                    .w(px(tokens::ICON_BUTTON))
+                    .into_any_element(),
+                div()
+                    .flex_none()
+                    .w(px(tokens::ICON_BUTTON))
+                    .into_any_element(),
                 button(
                     "restart",
                     Lucide::RotateCcw,
