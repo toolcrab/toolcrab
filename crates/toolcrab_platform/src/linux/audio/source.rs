@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail};
 
 use super::balance;
 use super::meter::Recording;
-use super::pactl::{self, EventKind, Facility, Sink};
+use super::pactl::{self, Facility, Sink};
 use super::restore::StateFile;
 use super::snapshot::{self, Lists};
 use super::tap::{self, Hub};
@@ -321,6 +321,7 @@ fn subscribe_loop(
                 *stop = Some(subscription.stop);
             }
             // Changes between the last read and this subscription would be missed otherwise.
+            taps.wake();
             if notify.send(()).is_err() {
                 return;
             }
@@ -328,7 +329,8 @@ fn subscribe_loop(
                 let Some(event) = pactl::parse_event(&line) else {
                     continue;
                 };
-                if event.facility == Facility::SinkInput && event.kind != EventKind::Change {
+                // A change can be a move off a tap's output (a new default, another mixer).
+                if event.facility == Facility::SinkInput {
                     taps.wake();
                 }
                 if pactl::wakes_watch(event) && notify.send(()).is_err() {
@@ -403,6 +405,10 @@ mod tests {
         /// The PCM feeds of the running recordings, by stream.
         feeds: Arc<Mutex<HashMap<u32, Sender<Vec<u8>>>>>,
         recorded: Mutex<Vec<u32>>,
+        /// Holds every `set-` / `move-` call while set, as a stalled server does.
+        hang: AtomicBool,
+        /// Runs once after the next `list sink-inputs` answer.
+        after_list: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl FakePactl {
@@ -449,11 +455,24 @@ mod tests {
     impl Pactl for FakePactl {
         fn run(&self, args: &[&str]) -> Result<String> {
             let key = args.join(" ");
+            let started = Instant::now();
+            while (key.starts_with("set-") || key.starts_with("move-"))
+                && self.hang.load(Ordering::SeqCst)
+                && started.elapsed() < Duration::from_secs(10)
+            {
+                thread::sleep(Duration::from_millis(2));
+            }
             lock(&self.calls).push(key.clone());
-            match lock(&self.answers).get(&key) {
-                Some(Ok(text)) => Ok(text.clone()),
+            let answer = lock(&self.answers).get(&key).cloned();
+            if key == "-f json list sink-inputs"
+                && let Some(hook) = lock(&self.after_list).take()
+            {
+                hook();
+            }
+            match answer {
+                Some(Ok(text)) => Ok(text),
                 Some(Err(message)) => bail!("{message}"),
-                None if key.starts_with("set-") => Ok(String::new()),
+                None if key.starts_with("set-") || key.starts_with("move-") => Ok(String::new()),
                 None => bail!("unexpected pactl {key}"),
             }
         }
@@ -777,9 +796,6 @@ mod tests {
         wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
         let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
         fake.answer("-f json list sink-inputs", LATER_STREAMS);
-        assert!(fake.send_line("Event 'change' on sink-input #82"));
-        thread::sleep(Duration::from_millis(250));
-        assert_eq!(fake.setters().len(), 2, "a change is no new stream");
         assert!(fake.send_line("Event 'new' on sink-input #82"));
         wait_for_setter(&fake, "set-sink-input-volume 82 52016 52016");
         wait_for(|| !lock(&fake.feeds).contains_key(&81));
@@ -970,6 +986,251 @@ mod tests {
             source.start_meter(&[crate::Pid(5)]).err(),
             Some(TapError::ProcessesGone)
         );
+    }
+
+    const HEADPHONES: &str = "bluez_output.00_1B_66_AA_BB_CC.1";
+
+    fn changes(calls: &[String]) -> Vec<String> {
+        calls
+            .iter()
+            .filter(|call| call.starts_with("move-") || call.starts_with("set-"))
+            .cloned()
+            .collect()
+    }
+
+    /// `TAP_STREAMS` playing on the sink with `index`.
+    fn streams_on(index: u32) -> String {
+        TAP_STREAMS.replace("\"sink\":53", &format!("\"sink\":{index}"))
+    }
+
+    #[test]
+    fn a_tap_rebuilt_towards_the_default_brings_the_streams_back_from_the_routed_device() {
+        let fake = tap_fake();
+        let file = MemoryFile::default();
+        let source = source_with(&fake, file.clone());
+        let routed = source
+            .start_tap(&[crate::Pid(42)], 0.5, HEADPHONES)
+            .unwrap();
+        fake.answer("-f json list sink-inputs", &streams_on(61));
+        let before = fake.calls().len();
+        let back = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
+        drop(routed);
+        assert_eq!(
+            changes(&fake.calls()[before..]),
+            [
+                format!("move-sink-input 80 {SPEAKERS}"),
+                "set-sink-input-volume 80 52016 52016".into(),
+                format!("move-sink-input 81 {SPEAKERS}"),
+                "set-sink-input-volume 81 52016".into(),
+            ],
+            "the old tap gives nothing back: the new one holds the streams"
+        );
+        fake.answer("-f json list sink-inputs", TAP_STREAMS);
+        let before = fake.calls().len();
+        drop(back);
+        assert_eq!(
+            changes(&fake.calls()[before..]),
+            [
+                "set-sink-input-volume 80 65536 60000",
+                "set-sink-input-volume 81 50000"
+            ],
+            "the first volumes; back home already: no move"
+        );
+        assert_eq!(file.read(), None);
+    }
+
+    #[test]
+    fn a_tap_on_the_default_device_keeps_its_streams_there_when_the_default_changes() {
+        let fake = tap_fake();
+        fake.answer("-f json info", &INFO.replace(SPEAKERS, HEADPHONES));
+        fake.answer("-f json list sink-inputs", &streams_on(61));
+        let source = source(&fake);
+        let (on_update, _updates) = collect_updates();
+        let _watch = source.watch(on_update).unwrap();
+        wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
+        let tap = source
+            .start_tap(&[crate::Pid(42)], 0.5, HEADPHONES)
+            .unwrap();
+        assert!(!fake.calls().iter().any(|call| call.starts_with("move-")));
+        fake.answer("-f json info", INFO);
+        fake.answer("-f json list sink-inputs", TAP_STREAMS);
+        assert!(fake.send_line("Event 'change' on sink-input #80"));
+        wait_for(|| {
+            let calls = fake.calls();
+            [80, 81]
+                .iter()
+                .all(|index| calls.contains(&format!("move-sink-input {index} {HEADPHONES}")))
+        });
+        fake.answer("-f json list sink-inputs", &streams_on(61));
+        let before = fake.calls().len();
+        drop(tap);
+        assert_eq!(
+            changes(&fake.calls()[before..])
+                .iter()
+                .filter(|call| call.starts_with("move-"))
+                .count(),
+            2,
+            "they go back where the server put them: the new default"
+        );
+    }
+
+    #[test]
+    fn a_failed_give_back_stays_listed_and_is_retried_at_the_next_start() {
+        let fake = tap_fake();
+        let file = MemoryFile::default();
+        let source = source_with(&fake, file.clone());
+        let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
+        fake.fail("set-sink-input-volume 80 65536 60000", "Timeout");
+        drop(tap);
+        let left = crate::linux::audio::restore::decode(&file.read().unwrap()).unwrap();
+        assert_eq!(left.streams.keys().copied().collect::<Vec<_>>(), [80]);
+        source.hub().recover();
+        assert!(file.read().is_some(), "still failing: still listed");
+        fake.answer("set-sink-input-volume 80 65536 60000", "");
+        let tap = source.start_tap(&[crate::Pid(7)], 1.0, SPEAKERS).unwrap();
+        let retries = fake
+            .setters()
+            .iter()
+            .filter(|call| *call == "set-sink-input-volume 80 65536 60000")
+            .count();
+        assert_eq!(
+            retries, 3,
+            "at the end, at the failed recovery, at the next start"
+        );
+        drop(tap);
+        assert_eq!(file.read(), None);
+    }
+
+    #[test]
+    fn a_failed_give_back_of_a_stream_that_ended_is_forgotten() {
+        let fake = tap_fake();
+        let file = MemoryFile::default();
+        let source = source_with(&fake, file.clone());
+        let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
+        fake.fail("set-sink-input-volume 80 65536 60000", "No such entity");
+        fake.answer("-f json list sink-inputs", "[]");
+        drop(tap);
+        assert_eq!(file.read(), None);
+    }
+
+    #[test]
+    fn a_crash_list_is_kept_while_the_server_does_not_answer() {
+        let fake = tap_fake();
+        let file = crashed("pw|1:2");
+        let source = source_with(&fake, file.clone());
+        fake.fail("-f json info", "Connection refused");
+        source.hub().recover();
+        assert!(file.read().is_some());
+        assert!(fake.setters().is_empty());
+        fake.answer("-f json info", INFO);
+        source.hub().recover();
+        assert_eq!(fake.setters(), ["set-sink-input-volume 80 1000 2000"]);
+        assert_eq!(file.read(), None);
+    }
+
+    #[test]
+    fn a_stream_that_starts_while_a_tap_starts_is_taken() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let (hub, late) = (source.hub(), fake.clone());
+        *lock(&fake.after_list) = Some(Box::new(move || {
+            late.answer("-f json list sink-inputs", LATER_STREAMS);
+            hub.wake();
+        }));
+        let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
+        wait_for_setter(&fake, "set-sink-input-volume 82 52016 52016");
+        drop(tap);
+    }
+
+    #[test]
+    fn a_restarted_subscription_lets_the_taps_look_for_new_streams() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let (on_update, _updates) = collect_updates();
+        let _watch = source.watch(on_update).unwrap();
+        wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
+        let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
+        fake.end_subscription();
+        fake.answer("-f json list sink-inputs", LATER_STREAMS);
+        wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 2);
+        wait_for_setter(&fake, "set-sink-input-volume 82 52016 52016");
+        drop(tap);
+    }
+
+    #[test]
+    fn the_spectrum_moves_to_another_recorded_stream_when_its_stream_ends() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let tap = source.start_meter(&[crate::Pid(42)]).unwrap();
+        let meter = tap.meter();
+        meter.want_samples(Instant::now() + Duration::from_secs(30));
+        fake.answer(
+            "-f json list sink-inputs",
+            r#"[{"index":81,"sink":53,"channel_map":"mono","volume":{"mono":{"value":1}},
+                 "properties":{"application.process.id":"42"}}]"#,
+        );
+        source.hub().wake();
+        wait_for(|| !lock(&fake.feeds).contains_key(&80));
+        let loud: Vec<u8> = [i16::MAX; 64]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        wait_for(|| {
+            let _ = lock(&fake.feeds)[&81].send(loud.clone());
+            meter.latest_samples(&mut [0.0; 8], Instant::now(), Duration::from_secs(1))
+        });
+        drop(tap);
+    }
+
+    #[test]
+    fn a_free_recording_slot_goes_to_a_stream_that_had_none() {
+        let fake = tap_fake();
+        let five = |indexes: &[u32]| -> String {
+            let streams: Vec<String> = indexes
+                .iter()
+                .map(|index| {
+                    format!(
+                        r#"{{"index":{index},"sink":53,"properties":{{"application.process.id":"42"}}}}"#
+                    )
+                })
+                .collect();
+            format!("[{}]", streams.join(","))
+        };
+        fake.answer("-f json list sink-inputs", &five(&[1, 2, 3, 4, 5]));
+        let source = source(&fake);
+        let tap = source.start_meter(&[crate::Pid(42)]).unwrap();
+        assert_eq!(*lock(&fake.recorded), [1, 2, 3, 4]);
+        fake.answer("-f json list sink-inputs", &five(&[5]));
+        source.hub().wake();
+        wait_for(|| lock(&fake.recorded).contains(&5));
+        drop(tap);
+    }
+
+    #[test]
+    fn ending_a_tap_on_a_stalled_server_does_not_wait_for_it_and_finishes_later() {
+        let fake = tap_fake();
+        let file = MemoryFile::default();
+        let source = source_with(&fake, file.clone());
+        let first = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
+        let second = source.start_tap(&[crate::Pid(7)], 0.5, SPEAKERS).unwrap();
+        fake.hang.store(true, Ordering::SeqCst);
+        let dropped = Instant::now();
+        drop(first);
+        drop(second);
+        assert!(
+            dropped.elapsed() < Duration::from_millis(900),
+            "one short wait, then none while the server stalls"
+        );
+        assert!(file.read().is_some(), "listed until given back");
+        fake.hang.store(false, Ordering::SeqCst);
+        wait_for(|| file.read().is_none());
+        for call in [
+            "set-sink-input-volume 80 65536 60000",
+            "set-sink-input-volume 81 50000",
+            "set-sink-input-volume 90 65536 65536",
+        ] {
+            assert!(fake.setters().iter().any(|setter| setter == call), "{call}");
+        }
     }
 
     fn collect_updates() -> (OnAudioUpdate, Receiver<Result<AudioSnapshot, String>>) {

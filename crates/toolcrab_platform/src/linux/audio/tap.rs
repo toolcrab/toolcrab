@@ -4,28 +4,30 @@
 //!
 //! A volume tap sets each stream's volume to the tap's gain and balance: the gain is a linear
 //! factor on the samples, as on macOS, so it becomes the cubic PulseAudio volume
-//! `cbrt(gain) × 100 %` (0.5 → 79 %, -6 dB). A tap towards a device other than the default
-//! moves the streams there. When the tap ends every stream it changed gets back what it had
-//! (`restore`). Both kinds read levels from `parec` recordings of the streams (`meter`).
+//! `cbrt(gain) × 100 %` (0.5 → 79 %, -6 dB). A tap keeps its streams on its output device,
+//! moving them there (and back there when the server moves them, as on a new default). When
+//! the tap ends every stream it changed gets back what it had (`restore`). Both kinds read levels from `parec` recordings of the streams (`meter`).
 //!
 //! Threading: one worker thread per tap applies gain changes (polled from the `TapMeter`, as
 //! the macOS audio thread reads it) and new streams; one thread per recording measures it.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
 
 use super::meter::{Hears, Recorder};
 use super::pactl::{self, Stream, VOLUME_MAX, VOLUME_NORM};
-use super::restore::{self, Ledger, StateFile};
+use super::restore::{self, Ledger, StateFile, Touched};
 use super::source::Pactl;
 use crate::audio::{ChannelGains, TapError, TapMeter, VolumeTap};
 
 /// How often a volume tap looks for a new gain or balance.
 const GAIN_POLL: Duration = Duration::from_millis(100);
+/// How long ending a tap waits for its give-back before the worker finishes it alone.
+const FINISH_WAIT: Duration = Duration::from_millis(500);
 /// At most this many streams of one tap are recorded for its level.
 const MAX_RECORDINGS: usize = 4;
 
@@ -89,6 +91,8 @@ pub struct Hub {
     ledger: Mutex<Ledger>,
     wakers: Mutex<Vec<Sender<Message>>>,
     next_owner: AtomicU64,
+    /// A tap's give-back outlasted `FINISH_WAIT`: the server stalls, the next ends do not wait.
+    stalled: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -108,7 +112,8 @@ impl Hub {
             pactl,
             ledger: Mutex::new(Ledger::new(file)),
             wakers: Mutex::default(),
-            next_owner: AtomicU64::new(1),
+            next_owner: AtomicU64::new(restore::ORPHAN + 1),
+            stalled: AtomicBool::new(false),
         }
     }
 
@@ -123,32 +128,58 @@ impl Hub {
         self.pactl.run(&argv)
     }
 
-    /// Gives back what an earlier run left changed (once per hub; later calls do nothing).
-    /// Talks to the server, so not on the main thread.
+    fn sink_names(&self) -> Vec<String> {
+        self.json(&["list", "sinks"])
+            .and_then(|text| pactl::parse_sinks(&text))
+            .map(|sinks| sinks.into_iter().map(|sink| sink.name).collect())
+            .unwrap_or_default()
+    }
+
+    /// Runs the give-back of stream `index`; true when every call went through.
+    fn give_back(&self, index: u32, touched: &Touched, sinks: &[String]) -> bool {
+        let sink_exists = touched
+            .sink
+            .as_ref()
+            .is_some_and(|sink| sinks.contains(sink));
+        restore::give_back(index, touched, sink_exists)
+            .iter()
+            .filter(|call| run(&*self.pactl, call).is_err())
+            .count()
+            == 0
+    }
+
+    /// Gives back what an earlier run left changed and what a tap failed to give back. What
+    /// cannot be given back now (the server does not answer) waits for the next call. Talks to
+    /// the server, so not on the main thread.
     pub fn recover(&self) {
         let mut ledger = lock(&self.ledger);
-        if ledger.recovered {
+        let left = ledger.left_over();
+        if left.is_none() && ledger.held(restore::ORPHAN).is_empty() {
             return;
         }
-        ledger.recovered = true;
-        let Some(left) = ledger.take_left_over() else {
-            return;
-        };
         let read = || -> anyhow::Result<_> {
             let info = pactl::parse_info(&self.json(&["info"])?)?;
             let streams = pactl::parse_streams(&self.json(&["list", "sink-inputs"])?)?;
-            let sinks = pactl::parse_sinks(&self.json(&["list", "sinks"])?)?;
-            Ok((info, streams, sinks))
+            Ok((info, streams))
         };
-        let Ok((info, streams, sinks)) = read() else {
+        let Ok((info, streams)) = read() else {
             return;
         };
-        for (index, touched) in restore::recovery(&left, info.identity().as_deref(), &streams) {
-            let sink_exists = sinks
-                .iter()
-                .any(|sink| Some(&sink.name) == touched.sink.as_ref());
-            for call in restore::give_back(index, &touched, sink_exists) {
-                let _ = run(&*self.pactl, &call);
+        match left {
+            Some(left) => ledger.adopt(left, info.identity()),
+            None => ledger.set_server(info.identity()),
+        }
+        let orphans = ledger.held(restore::ORPHAN);
+        let sinks = if orphans.iter().any(|(_, touched)| touched.sink.is_some()) {
+            self.sink_names()
+        } else {
+            Vec::new()
+        };
+        for (index, touched) in orphans {
+            if !restore::still_there(index, &touched, &streams)
+                || self.give_back(index, &touched, &sinks)
+            {
+                ledger.release(restore::ORPHAN, index);
             }
         }
     }
@@ -164,9 +195,8 @@ enum Kind {
 struct Route {
     /// The sink names by index.
     sinks: BTreeMap<u32, String>,
-    /// The sink to move streams to; `None` when the tap's output is the default, so streams
-    /// stay where they are.
-    moves_to: Option<String>,
+    /// The index of the tap's output.
+    output: Option<u32>,
 }
 
 struct Tracked {
@@ -182,6 +212,8 @@ struct Worker {
     kind: Kind,
     meter: Arc<TapMeter>,
     streams: BTreeMap<u32, Tracked>,
+    /// The index of the output when the route was last read.
+    output_index: Option<u32>,
     /// The gain and balance last set, as bits.
     applied: (u32, u32),
 }
@@ -191,9 +223,13 @@ impl Worker {
         (self.meter.gain(), self.meter.balance())
     }
 
-    /// Reads the streams: forgets those that ended, changes and records new ones.
+    fn holds(&self, index: u32) -> bool {
+        lock(&self.hub.ledger).holds(self.owner, index)
+    }
+
+    /// Reads the streams: forgets those that ended, takes and records new ones, and puts back
+    /// on the output those of its streams that left it.
     fn refresh(&mut self) -> Result<(), TapError> {
-        let pactl = self.hub.pactl.clone();
         let streams = self
             .hub
             .json(&["list", "sink-inputs"])
@@ -214,43 +250,92 @@ impl Worker {
             self.streams.remove(&index);
             lock(&self.hub.ledger).release(self.owner, index);
         }
-        let new: Vec<Stream> = mine
-            .into_iter()
-            .filter(|stream| !self.streams.contains_key(&stream.index.unwrap_or_default()))
+        let mut new = Vec::new();
+        for stream in mine {
+            match self.streams.get_mut(&stream.index.unwrap_or_default()) {
+                Some(tracked) => tracked.stream = stream,
+                None => new.push(stream),
+            }
+        }
+        let placed = match self.kind.clone() {
+            Kind::Volume { output } => self.place_all(new, &output),
+            Kind::Meter => {
+                for stream in new {
+                    let index = stream.index.unwrap_or_default();
+                    let recorder = None;
+                    self.streams.insert(index, Tracked { stream, recorder });
+                }
+                Ok(())
+            }
+        };
+        self.fill_recorders();
+        self.feed_spectrum();
+        placed
+    }
+
+    /// Takes the new streams and moves back the held ones that play elsewhere.
+    fn place_all(&mut self, new: Vec<Stream>, output: &str) -> Result<(), TapError> {
+        let strays: Vec<u32> = self
+            .streams
+            .iter()
+            .filter(|(_, tracked)| {
+                tracked
+                    .stream
+                    .sink
+                    .is_some_and(|sink| Some(sink) != self.output_index)
+            })
+            .map(|(index, _)| *index)
+            .filter(|index| self.holds(*index))
             .collect();
-        if new.is_empty() {
+        if new.is_empty() && strays.is_empty() {
             return Ok(());
         }
-        let route = match &self.kind {
-            Kind::Volume { output } => Some(self.route(output)?),
-            Kind::Meter => None,
-        };
-        for stream in new {
-            let index = stream.index.unwrap_or_default();
-            if let Some(route) = &route {
-                self.take(&stream, route);
-            }
-            let recorder = (self.recorders() < MAX_RECORDINGS)
-                .then(|| pactl.record(index).ok())
-                .flatten()
-                .and_then(|recording| {
-                    let hears = match self.kind {
-                        Kind::Volume { .. } => Hears::AfterGain,
-                        Kind::Meter => Hears::AsIs,
-                    };
-                    Recorder::start(recording, self.meter.clone(), hears)
-                });
-            self.streams.insert(index, Tracked { stream, recorder });
+        let route = self.route(output)?;
+        self.output_index = route.output;
+        for index in strays {
+            self.place(&self.streams[&index].stream, &route, output);
         }
-        if let Some(first) = self.streams.values().find_map(|t| t.recorder.as_ref()) {
-            for tracked in self.streams.values() {
-                if let Some(recorder) = &tracked.recorder {
-                    let keeps = Arc::ptr_eq(&recorder.keeps, &first.keeps);
-                    recorder.keeps.store(keeps, Ordering::Relaxed);
-                }
+        for stream in new {
+            if self.take(&stream, &route, output) {
+                let index = stream.index.unwrap_or_default();
+                let recorder = None;
+                self.streams.insert(index, Tracked { stream, recorder });
             }
         }
         Ok(())
+    }
+
+    /// Starts recordings for streams without one, while there are free slots.
+    fn fill_recorders(&mut self) {
+        if !self.hub.pactl.can_record() {
+            return;
+        }
+        let hears = match self.kind {
+            Kind::Volume { .. } => Hears::AfterGain,
+            Kind::Meter => Hears::AsIs,
+        };
+        let mut free = MAX_RECORDINGS.saturating_sub(self.recorders());
+        for (index, tracked) in &mut self.streams {
+            if free == 0 {
+                return;
+            }
+            if tracked.recorder.is_none() {
+                tracked.recorder =
+                    self.hub.pactl.record(*index).ok().and_then(|recording| {
+                        Recorder::start(recording, self.meter.clone(), hears)
+                    });
+                free -= usize::from(tracked.recorder.is_some());
+            }
+        }
+    }
+
+    /// Lets the first recorded stream feed the spectrum.
+    fn feed_spectrum(&self) {
+        let mut first = true;
+        for recorder in self.streams.values().filter_map(|t| t.recorder.as_ref()) {
+            recorder.keeps.store(first, Ordering::Relaxed);
+            first = false;
+        }
     }
 
     fn recorders(&self) -> usize {
@@ -271,41 +356,52 @@ impl Worker {
             return Err(TapError::NoOutputDevice);
         };
         lock(&self.hub.ledger).set_server(info.identity());
-        let moves_to = (info.default_sink.as_deref() != Some(output)).then(|| sink.name.clone());
         let by_index = sinks
             .iter()
             .filter_map(|sink| Some((sink.index?, sink.name.clone())))
             .collect();
         Ok(Route {
             sinks: by_index,
-            moves_to,
+            output: sink.index,
         })
     }
 
-    /// Notes a new stream as changed, moves it when it must, and sets its volume.
-    fn take(&self, stream: &Stream, route: &Route) {
+    /// Notes a new stream as changed, puts it on the output and sets its volume; false when a
+    /// newer tap holds it.
+    fn take(&self, stream: &Stream, route: &Route, output: &str) -> bool {
         let (index, pid) = (stream.index.unwrap_or_default(), stream.pid().unwrap_or(0));
         let (gain, balance) = self.settings();
         let target = targets(stream, gain, balance);
-        lock(&self.hub.ledger).claim(self.owner, index, pid, &current(stream), &target);
-        let on = stream.sink.and_then(|sink| route.sinks.get(&sink));
-        if let Some(to) = route.moves_to.as_deref()
-            && on.map(String::as_str) != Some(to)
         {
-            if let Some(on) = on {
-                lock(&self.hub.ledger).moved(index, on.clone());
+            let mut ledger = lock(&self.hub.ledger);
+            if !ledger.claim(self.owner, index, pid, &current(stream), &target) {
+                return false;
             }
-            let call = [
-                "move-sink-input".to_owned(),
-                index.to_string(),
-                to.to_owned(),
-            ];
-            let _ = run(&*self.hub.pactl, &call);
+            ledger.set_on(pid, &target);
         }
+        self.place(stream, route, output);
         let _ = run(&*self.hub.pactl, &volume_call(index, &target));
+        true
     }
 
-    /// Sets the current gain and balance on every stream, when they changed.
+    /// Moves `stream` to the output when it plays elsewhere.
+    fn place(&self, stream: &Stream, route: &Route, output: &str) {
+        let index = stream.index.unwrap_or_default();
+        let on = stream.sink.and_then(|sink| route.sinks.get(&sink));
+        if on.map(String::as_str) == Some(output) {
+            return;
+        }
+        let home = on.and_then(|name| super::source::checked_name(name).ok());
+        lock(&self.hub.ledger).moved(index, home, output);
+        let call = [
+            "move-sink-input".to_owned(),
+            index.to_string(),
+            output.to_owned(),
+        ];
+        let _ = run(&*self.hub.pactl, &call);
+    }
+
+    /// Sets the current gain and balance on every stream it holds, when they changed.
     fn apply_settings(&mut self) {
         let (gain, balance) = self.settings();
         let bits = (gain.to_bits(), balance.to_bits());
@@ -314,8 +410,12 @@ impl Worker {
         }
         self.applied = bits;
         for (index, tracked) in &self.streams {
-            let call = volume_call(*index, &targets(&tracked.stream, gain, balance));
-            let _ = run(&*self.hub.pactl, &call);
+            if !self.holds(*index) {
+                continue;
+            }
+            let target = targets(&tracked.stream, gain, balance);
+            lock(&self.hub.ledger).set_on(tracked.stream.pid().unwrap_or(0), &target);
+            let _ = run(&*self.hub.pactl, &volume_call(*index, &target));
         }
     }
 
@@ -345,28 +445,42 @@ impl Worker {
         }
     }
 
-    /// Ends the recordings and gives every stream this tap still holds what it had.
+    /// Ends the recordings and gives every stream this tap still holds what it had. A stream
+    /// whose give-back fails stays listed for `Hub::recover`, unless it is gone.
     fn finish(&mut self) {
-        let streams = std::mem::take(&mut self.streams);
-        let mut sinks: Option<Vec<String>> = None;
-        for (index, tracked) in streams {
-            drop(tracked.recorder);
-            let Some(touched) = lock(&self.hub.ledger).release(self.owner, index) else {
-                continue;
-            };
-            let sink_exists = touched.sink.as_ref().is_some_and(|wanted| {
-                sinks
-                    .get_or_insert_with(|| {
-                        self.hub
-                            .json(&["list", "sinks"])
-                            .and_then(|text| pactl::parse_sinks(&text))
-                            .map(|sinks| sinks.into_iter().map(|sink| sink.name).collect())
-                            .unwrap_or_default()
-                    })
-                    .contains(wanted)
-            });
-            for call in restore::give_back(index, &touched, sink_exists) {
-                let _ = run(&*self.hub.pactl, &call);
+        self.streams.clear();
+        let held = lock(&self.hub.ledger).held(self.owner);
+        if held.is_empty() {
+            return;
+        }
+        let sinks = if held.iter().any(|(_, touched)| touched.sink.is_some()) {
+            self.hub.sink_names()
+        } else {
+            Vec::new()
+        };
+        let mut failed = Vec::new();
+        for (index, touched) in held {
+            if self.hub.give_back(index, &touched, &sinks) {
+                lock(&self.hub.ledger).release(self.owner, index);
+            } else {
+                failed.push((index, touched));
+            }
+        }
+        if failed.is_empty() {
+            return;
+        }
+        let streams = self
+            .hub
+            .json(&["list", "sink-inputs"])
+            .and_then(|text| pactl::parse_streams(&text))
+            .ok();
+        let mut ledger = lock(&self.hub.ledger);
+        for (index, touched) in failed {
+            match &streams {
+                Some(streams) if !restore::still_there(index, &touched, streams) => {
+                    ledger.release(self.owner, index);
+                }
+                _ => ledger.orphan(self.owner, index),
             }
         }
     }
@@ -380,8 +494,10 @@ impl Drop for Worker {
 
 struct PactlTap {
     meter: Arc<TapMeter>,
+    hub: Arc<Hub>,
     stop: Sender<Message>,
-    thread: Option<JoinHandle<()>>,
+    /// Ends when the worker has given everything back.
+    done: Receiver<()>,
 }
 
 impl VolumeTap for PactlTap {
@@ -391,10 +507,17 @@ impl VolumeTap for PactlTap {
 }
 
 impl Drop for PactlTap {
+    /// Waits a little for the give-back; a stalled server gets the rest from the worker
+    /// alone (and the state file keeps what a quit cuts short for the next start).
     fn drop(&mut self) {
         let _ = self.stop.send(Message::Stop);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        let wait = if self.hub.stalled.load(Ordering::SeqCst) {
+            Duration::ZERO
+        } else {
+            FINISH_WAIT
+        };
+        if let Err(RecvTimeoutError::Timeout) = self.done.recv_timeout(wait) {
+            self.hub.stalled.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -419,22 +542,32 @@ fn start(
         kind,
         meter: meter.clone(),
         streams: BTreeMap::new(),
+        output_index: None,
         applied: (meter.gain().to_bits(), meter.balance().to_bits()),
     };
+    // Before the first read, so a stream that starts during it wakes the worker.
+    let (sender, messages) = mpsc::channel();
+    lock(&hub.wakers).push(sender.clone());
     worker.refresh()?;
     if worker.streams.is_empty() {
         return Err(TapError::ProcessesGone);
     }
-    let (sender, messages) = mpsc::channel();
-    lock(&hub.wakers).push(sender.clone());
+    let (finished, done) = mpsc::channel();
+    let finisher = hub.clone();
     let spawned = thread::Builder::new()
         .name("toolcrab-audio-tap".into())
-        .spawn(move || worker.run_loop(&messages));
+        .spawn(move || {
+            worker.run_loop(&messages);
+            drop(worker);
+            finisher.stalled.store(false, Ordering::SeqCst);
+            let _ = finished.send(());
+        });
     match spawned {
-        Ok(thread) => Ok(Box::new(PactlTap {
+        Ok(_) => Ok(Box::new(PactlTap {
             meter,
+            hub: hub.clone(),
             stop: sender,
-            thread: Some(thread),
+            done,
         })),
         Err(_) => Err(TapError::ProcessesGone),
     }
