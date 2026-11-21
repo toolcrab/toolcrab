@@ -734,6 +734,7 @@ mod tests {
             },
             menu_bar_height: 37.0,
             notch,
+            over_foreign_content: false,
         };
         for (changed, refused) in [
             (1, 0),

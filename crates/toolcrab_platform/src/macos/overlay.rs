@@ -50,6 +50,7 @@ pub(crate) fn top_of_screen() -> Option<TopOfScreen> {
         screen: to_top_left(frame, primary_height(mtm)),
         menu_bar_height: menu_bar_height.max(0.0),
         notch: notch.filter(|notch| notch.width > 0.0),
+        over_foreign_content: false,
     })
 }
 

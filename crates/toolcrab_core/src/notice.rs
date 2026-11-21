@@ -173,6 +173,9 @@ pub struct Activity {
     /// `None`: icon only.
     pub text: Option<Label>,
     pub priority: Priority,
+    /// The part still to go, 0–1, of something that runs out (a timer); `None` for one that
+    /// just holds (keep awake).
+    pub left: Option<f32>,
 }
 
 /// What travels from a `Notifier` to the island.
@@ -286,6 +289,7 @@ mod tests {
             glyph: Glyph::Coffee,
             text: None,
             priority: Priority::Normal,
+            left: None,
         }
     }
 

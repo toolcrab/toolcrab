@@ -134,17 +134,16 @@ impl Shared {
     /// true while a timer runs (the caller asks again in a second).
     pub fn show_activity(&self) -> bool {
         let now = self.now();
-        let text = self
-            .nearest()
-            .map(|timer| duration::format_remaining(timer.remaining(now)));
+        let nearest = self.nearest();
         let notifier = lock(&self.notifier).clone();
-        match text {
-            Some(text) => {
+        match nearest {
+            Some(timer) => {
                 notifier.set_activity(Activity {
                     id: ACTIVITY,
                     glyph: Glyph::Timer,
-                    text: Some(text.into()),
+                    text: Some(duration::format_remaining(timer.remaining(now)).into()),
                     priority: Priority::High,
+                    left: Some(timer.left(now)),
                 });
                 true
             }
@@ -477,6 +476,8 @@ pub(crate) mod tests {
             (ACTIVITY, Some("1:30".into()))
         );
         assert_eq!(activity.priority, Priority::High, "it wins over keep awake");
+        let left = activity.left.expect("a timer runs out");
+        assert!(left > 0.98 && left <= 1.0, "just started: {left}");
         rig.shared
             .change(|timers, now| timers.pause(id, now))
             .unwrap();

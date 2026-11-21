@@ -96,13 +96,24 @@ impl Animated {
         }
     }
 
+    /// The value at `now`; exactly the target once settled, so a spring's residue never
+    /// reads as "still a little out".
     pub fn value(&self, now: f32) -> f32 {
-        self.sample(now).0
+        let (position, speed) = self.sample(now);
+        if self.at_rest(position, speed) {
+            self.to
+        } else {
+            position
+        }
     }
 
     /// True when the value is at its target and at rest.
     pub fn settled(&self, now: f32) -> bool {
         let (position, speed) = self.sample(now);
+        self.at_rest(position, speed)
+    }
+
+    fn at_rest(&self, position: f32, speed: f32) -> bool {
         (position - self.to).abs() < SETTLE_DISTANCE && speed.abs() < SETTLE_SPEED
     }
 
@@ -272,6 +283,31 @@ mod tests {
         width.retarget(560.0, Motion::Spring(resize), 0.0);
         let value = width.value(0.05);
         assert!(value > 480.0 && value < 560.0, "{value}");
+    }
+
+    #[test]
+    fn a_settled_spring_reads_exactly_its_target_and_a_moving_one_does_not_snap() {
+        let mut value = Animated::at(1.0);
+        value.retarget(0.0, Motion::Spring(EXPAND), 0.0);
+        let frames: Vec<f32> = (0..=180).map(|frame| frame as f32 / 60.0).collect();
+        let first_settled = frames
+            .iter()
+            .copied()
+            .find(|now| value.settled(*now))
+            .expect("settles within three seconds");
+        let (residue, _) = value.sample(first_settled);
+        assert!(residue != 0.0, "the raw spring is not yet exactly back");
+        assert_eq!(value.value(first_settled), 0.0);
+        assert_eq!(value.value(3.0), 0.0, "and stays there");
+        for now in frames.iter().copied().filter(|now| !value.settled(*now)) {
+            assert_eq!(value.value(now), value.sample(now).0, "at {now}");
+        }
+        let last_moving = frames
+            .iter()
+            .copied()
+            .rfind(|now| *now < first_settled)
+            .unwrap();
+        assert!(value.value(last_moving) != 0.0, "just before, still moving");
     }
 
     #[test]

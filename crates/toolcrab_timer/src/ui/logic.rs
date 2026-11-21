@@ -70,11 +70,7 @@ pub fn hint_text(error: &DurationError) -> String {
 
 /// How much of the timer has passed, 0–1 (1 for a done timer).
 pub fn progress(timer: &Timer, now: SystemTime) -> f32 {
-    let total = timer.total().as_secs_f64();
-    if total <= 0.0 || timer.is_done() {
-        return 1.0;
-    }
-    (1.0 - timer.remaining(now).as_secs_f64() / total).clamp(0.0, 1.0) as f32
+    1.0 - timer.left(now)
 }
 
 /// The list as a small table, for the CLI; never translated.

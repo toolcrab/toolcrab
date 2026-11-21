@@ -568,6 +568,9 @@ pub struct TopOfScreen {
     pub menu_bar_height: f64,
     /// `None` on a screen without a notch.
     pub notch: Option<NotchSize>,
+    /// The island's closed place lies over what other programs draw there (a desktop panel's
+    /// clock, windows), so a closed shape would hide it; false over the system's own menu bar.
+    pub over_foreign_content: bool,
 }
 
 /// Every display, the primary one (with the menu bar) first, in the logical points GPUI places

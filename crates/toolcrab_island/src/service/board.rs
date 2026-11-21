@@ -136,6 +136,37 @@ impl Board {
             .or_else(|| self.activity().map(Item::Activity))
     }
 
+    /// What the closed island's item shows at `now`: `current`, or on a `strip`, which shows the
+    /// activities itself (`strip_activities`), only the notice.
+    pub fn ears(&self, now: Instant, strip: bool) -> Option<Item<'_>> {
+        if strip {
+            self.notice(now).map(Item::Notice)
+        } else {
+            self.current(now)
+        }
+    }
+
+    /// The activities as a strip shows them: those that just hold, in the order set, and the
+    /// part left of the highest one that runs out (the first set among equals).
+    pub fn strip_activities(&self) -> (Vec<&Activity>, Option<f32>) {
+        if !self.show_activities {
+            return (Vec::new(), None);
+        }
+        let held = self
+            .activities
+            .iter()
+            .filter(|activity| activity.left.is_none())
+            .collect();
+        let left = self
+            .activities
+            .iter()
+            .rev()
+            .filter_map(|activity| activity.left.map(|left| (activity.priority, left)))
+            .max_by_key(|(priority, _)| *priority)
+            .map(|(_, left)| left);
+        (held, left)
+    }
+
     /// When the notice that shows ends.
     pub fn deadline(&self) -> Option<Instant> {
         self.notice.as_ref().map(|(_, until)| *until)
@@ -163,6 +194,7 @@ mod tests {
             glyph: Glyph::Coffee,
             text: None,
             priority,
+            left: None,
         }
     }
 
@@ -348,6 +380,76 @@ mod tests {
         board.dismiss();
         board.set_show_activities(true);
         assert_eq!(key(&board, now), Some("awake.keep"));
+    }
+
+    fn timer(id: &'static str, priority: Priority, left: f32) -> Activity {
+        Activity {
+            left: Some(left),
+            ..activity(id, priority)
+        }
+    }
+
+    fn held_ids(board: &Board) -> Vec<&'static str> {
+        board
+            .strip_activities()
+            .0
+            .iter()
+            .map(|activity| activity.id)
+            .collect()
+    }
+
+    #[test]
+    fn a_strip_keeps_activities_off_the_ears_and_shows_only_notices_there() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        board.set_activity(activity("awake.keep", Priority::Normal));
+        board.set_activity(timer("timer.running", Priority::High, 0.5));
+        assert_eq!(board.ears(start, true), None, "both live on the strip");
+        assert_eq!(
+            board.ears(start, false).map(|item| item.key()),
+            Some("timer.running"),
+            "elsewhere the top activity shows"
+        );
+        let copy = notice("copy", Priority::Low);
+        let end = start + copy.duration;
+        board.post(copy, start, false);
+        assert_eq!(board.ears(start, true).map(|item| item.key()), Some("copy"));
+        assert_eq!(
+            board.ears(end - MS, true).map(|item| item.key()),
+            Some("copy")
+        );
+        assert_eq!(board.ears(end, true), None, "back to the bare strip");
+        assert_eq!(held_ids(&board), ["awake.keep"], "the strip still shows it");
+    }
+
+    #[test]
+    fn the_strip_splits_holding_activities_from_the_one_running_out() {
+        let mut board = Board::default();
+        assert_eq!(board.strip_activities(), (Vec::new(), None));
+        board.set_activity(activity("awake.keep", Priority::Normal));
+        assert_eq!(held_ids(&board), ["awake.keep"]);
+        assert_eq!(board.strip_activities().1, None, "nothing runs out");
+        board.set_activity(timer("a", Priority::Normal, 0.0));
+        board.set_activity(timer("b", Priority::Normal, 0.4));
+        assert_eq!(held_ids(&board), ["awake.keep"], "timers are not segments");
+        assert_eq!(
+            board.strip_activities().1,
+            Some(0.0),
+            "first set wins a tie"
+        );
+        board.set_activity(timer("c", Priority::High, 1.0));
+        assert_eq!(board.strip_activities().1, Some(1.0), "the higher one");
+        board.clear_activity("c");
+        board.clear_activity("a");
+        assert_eq!(board.strip_activities().1, Some(0.4));
+        board.set_activity(activity("other", Priority::Low));
+        assert_eq!(
+            held_ids(&board),
+            ["awake.keep", "other"],
+            "in the order set"
+        );
+        board.set_show_activities(false);
+        assert_eq!(board.strip_activities(), (Vec::new(), None), "hidden");
     }
 
     #[test]

@@ -56,6 +56,15 @@ impl Timer {
         }
     }
 
+    /// The part of the timer still to go at `now`, 0–1 (0 for a done or empty timer).
+    pub fn left(&self, now: SystemTime) -> f32 {
+        let total = self.total().as_secs_f64();
+        if total <= 0.0 || self.is_done() {
+            return 0.0;
+        }
+        (self.remaining(now).as_secs_f64() / total).clamp(0.0, 1.0) as f32
+    }
+
     pub fn is_running(&self) -> bool {
         matches!(self.state, State::Running { .. })
     }
@@ -264,6 +273,29 @@ pub(crate) mod tests {
         assert_eq!(timers.refresh(at(60)), [id], "at the end");
         assert!(timers.refresh(at(61)).is_empty(), "only once");
         assert!(timers.get(id).unwrap().is_done());
+    }
+
+    #[test]
+    fn the_part_left_goes_from_one_to_zero_and_holds_while_paused() {
+        let mut timers = Timers::default();
+        let id = timers.start(MIN, None, at(0)).unwrap();
+        let left = |timers: &Timers, now| timers.get(id).unwrap().left(now);
+        assert_eq!(left(&timers, at(0)), 1.0, "just started");
+        assert_eq!(left(&timers, at(15)), 0.75);
+        assert_eq!(left(&timers, at(60)), 0.0, "at the end");
+        assert_eq!(left(&timers, at(90)), 0.0, "never below zero");
+        timers.pause(id, at(30)).unwrap();
+        assert_eq!(left(&timers, at(1000)), 0.5, "paused");
+        timers.resume(id, at(1000)).unwrap();
+        timers.refresh(at(1030));
+        assert_eq!(left(&timers, at(1030)), 0.0, "done");
+        let empty = Timer {
+            id: 9,
+            label: None,
+            total_ms: 0,
+            state: State::Paused { remaining_ms: 5 },
+        };
+        assert_eq!(empty.left(at(0)), 0.0, "no total, nothing left");
     }
 
     #[test]

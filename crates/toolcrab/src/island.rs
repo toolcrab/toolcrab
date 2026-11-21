@@ -378,6 +378,7 @@ mod tests {
             },
             menu_bar_height: 37.0,
             notch,
+            over_foreign_content: false,
         };
         for notice in [
             password_notice(),

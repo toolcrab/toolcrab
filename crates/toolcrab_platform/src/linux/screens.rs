@@ -150,8 +150,8 @@ pub fn pixels(frame: ScreenRect, scale: f64) -> PixelRect {
 }
 
 /// The top of the first of `displays` (the primary one, as `displays_from` orders them): its
-/// frame, the height of the panel above its visible area (0 where nothing covers its top) and no
-/// notch; `None` without displays.
+/// frame, the height of the panel above its visible area (0 where nothing covers its top), no
+/// notch, and the top belonging to the panel or the windows; `None` without displays.
 pub fn top_from(displays: &[Display]) -> Option<TopOfScreen> {
     let primary = displays.first()?;
     let bar = (primary.visible.y - primary.frame.y).clamp(0.0, primary.frame.height);
@@ -159,6 +159,7 @@ pub fn top_from(displays: &[Display]) -> Option<TopOfScreen> {
         screen: primary.frame,
         menu_bar_height: bar,
         notch: None,
+        over_foreign_content: true,
     })
 }
 
@@ -467,6 +468,10 @@ mod tests {
         assert_eq!(top.screen, screen_rect(0.0, 0.0, 1280.0, 800.0));
         assert_eq!(top.menu_bar_height, 32.0);
         assert_eq!(top.notch, None, "a desktop panel has no notch");
+        assert!(
+            top.over_foreign_content,
+            "the panel's clock sits under the island"
+        );
     }
 
     #[test]

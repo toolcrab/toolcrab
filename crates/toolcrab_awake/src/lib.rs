@@ -55,6 +55,7 @@ impl AwakeFeature {
                 glyph: Glyph::Coffee,
                 text: None,
                 priority: Priority::Normal,
+                left: None,
             });
         } else {
             self.notifier.clear_activity(ACTIVITY);

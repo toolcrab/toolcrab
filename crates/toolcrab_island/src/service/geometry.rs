@@ -36,6 +36,16 @@ pub struct Screen {
     pub menu_bar_height: f32,
     /// Width and height of the notch, if any.
     pub notch: Option<(f32, f32)>,
+    /// The closed island's place lies over other programs' content (a desktop panel's clock).
+    pub over_foreign_content: bool,
+}
+
+impl Screen {
+    /// The closed island is a thin strip: no notch to hide in, and a capsule would cover what
+    /// lies under it.
+    pub fn strip(&self) -> bool {
+        self.notch.is_none() && self.over_foreign_content
+    }
 }
 
 /// The island's black shape: a body hanging from the top edge with rounded bottom corners and
@@ -51,7 +61,8 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// The closed shape: exactly the notch, or a capsule inside the menu bar.
+    /// The closed shape: exactly the notch, a thin strip at the top edge (see
+    /// `Screen::strip`), or a capsule inside the menu bar.
     pub fn closed(screen: &Screen) -> Shape {
         match screen.notch {
             Some((width, height)) => Shape {
@@ -61,16 +72,27 @@ impl Shape {
                 bottom_radius: CLOSED_RADIUS.min(height / 2.0),
                 ear: CLOSED_EAR,
             },
-            None => {
-                let height = (screen.menu_bar_height - CAPSULE_INSET).max(8.0);
-                Shape {
-                    top: CAPSULE_INSET / 2.0,
-                    width: CAPSULE_WIDTH,
-                    height,
-                    bottom_radius: height / 2.0,
-                    ear: 0.0,
-                }
-            }
+            None if screen.strip() => Shape {
+                top: 0.0,
+                width: STRIP_WIDTH,
+                height: STRIP_HEIGHT,
+                bottom_radius: STRIP_HEIGHT / 2.0,
+                ear: 0.0,
+            },
+            None => Shape::capsule(screen),
+        }
+    }
+
+    /// A capsule inside the menu bar: the closed shape without a notch, and on a strip the
+    /// shape a notice comes out in.
+    pub fn capsule(screen: &Screen) -> Shape {
+        let height = (screen.menu_bar_height - CAPSULE_INSET).max(8.0);
+        Shape {
+            top: CAPSULE_INSET / 2.0,
+            width: CAPSULE_WIDTH,
+            height,
+            bottom_radius: height / 2.0,
+            ear: 0.0,
         }
     }
 
@@ -84,12 +106,29 @@ impl Shape {
         }
     }
 
-    /// The closed shape (with `peek`) widened by `side` on each side for a closed-island item.
+    /// The shape of a closed-island item: the closed shape (a capsule on a strip) with `peek`,
+    /// widened by `side` on each side.
     pub fn eared(screen: &Screen, peek: f32, side: f32) -> Shape {
-        let closed = Shape::peeked(screen, peek);
+        let base = if screen.strip() {
+            Shape::capsule(screen)
+        } else {
+            Shape::closed(screen)
+        };
         Shape {
-            width: closed.width + 2.0 * side.max(0.0),
-            ..closed
+            width: base.width + PEEK_EXTRA_WIDTH * peek + 2.0 * side.max(0.0),
+            height: base.height + PEEK_EXTRA_HEIGHT * peek,
+            ..base
+        }
+    }
+
+    /// The closed island with an item `out` of the way (0 … 1) from the strip into its eared
+    /// shape; elsewhere the item lives in the closed shape and this is `eared`.
+    pub fn with_item(screen: &Screen, peek: f32, side: f32, out: f32) -> Shape {
+        let eared = Shape::eared(screen, peek, side);
+        if screen.strip() {
+            Shape::between(Shape::peeked(screen, peek), eared, out)
+        } else {
+            eared
         }
     }
 
@@ -323,40 +362,73 @@ pub struct EarsTarget {
     pub side: f32,
     /// 1 while an item shows, 0 when it goes (its content fades).
     pub alpha: f32,
-    /// Set the side at once instead of with the spring (Reduce Motion: only a cross-fade).
+    /// How far the item's shape is out of a strip (see `Shape::with_item`).
+    pub out: f32,
+    /// Set the side and `out` at once instead of with the spring (Reduce Motion: only a
+    /// cross-fade).
     pub jump: bool,
 }
 
 /// The ear motion for `wanted` (the side of the item to show, `None` for nothing), given the
-/// side the ears head for now. With Reduce Motion the ears do not change size while they fade
-/// out, and take a new size at once.
-pub fn ears_target(wanted: Option<f32>, reduce_motion: bool, side_now: f32) -> EarsTarget {
+/// side and `out` the ears head for now. With Reduce Motion the ears do not change size while
+/// they fade out, and take a new size at once.
+pub fn ears_target(
+    wanted: Option<f32>,
+    reduce_motion: bool,
+    side_now: f32,
+    out_now: f32,
+) -> EarsTarget {
     match (wanted, reduce_motion) {
         (Some(side), jump) => EarsTarget {
             side,
             alpha: 1.0,
+            out: 1.0,
             jump,
         },
         (None, false) => EarsTarget {
             side: 0.0,
             alpha: 0.0,
+            out: 0.0,
             jump: false,
         },
         (None, true) => EarsTarget {
             side: side_now,
             alpha: 0.0,
+            out: out_now,
             jump: true,
         },
     }
 }
 
-/// What one frame paints: the black shape(s) and the content card.
+/// The closed island's pointer zone (window-local) with `peek`, and with an item of `side`
+/// and `out` (see `EarsTarget`) while one shows. On a strip it reaches from the top edge to
+/// `HOVER_MARGIN` below the strip, so the pointer pressed against the edge is on it.
+pub fn closed_zone(
+    screen: &Screen,
+    peek: f32,
+    item: Option<(f32, f32)>,
+    window_width: f32,
+) -> Rect {
+    let (side, out) = item.unwrap_or((0.0, 0.0));
+    pointer_zone(
+        &Shape::with_item(screen, peek, side, out),
+        window_width,
+        HOVER_MARGIN,
+    )
+}
+
+/// What one frame paints: the strip, the black shape(s) and the content card.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Paint {
-    /// With Reduce Motion the closed shape stays and the open one fades over it.
-    pub base: Option<Shape>,
+    /// The visible strip (see `Screen::strip`) and its opacity; it gives way to the black
+    /// shape as the island peeks or opens.
+    pub strip: Option<(Rect, f32)>,
+    /// With Reduce Motion the closed shape stays and the open one fades over it; with its
+    /// opacity (on a strip it fades in with the peek).
+    pub base: Option<(Shape, f32)>,
     pub shape: Shape,
-    /// Opacity of `shape` (1 except during a Reduce Motion fade).
+    /// Opacity of `shape` (1 except during a Reduce Motion fade, and on a strip, where the
+    /// black shape fades in as the island peeks or opens).
     pub shape_alpha: f32,
     /// The content card and its opacity; `None` when nothing of it shows.
     pub content: Option<(Rect, f32)>,
@@ -381,6 +453,8 @@ pub struct FrameState {
     pub has_content: bool,
     /// How much the ears widen the closed shape on each side now (see `ear_side`).
     pub ears: f32,
+    /// How far the item's shape is out of a strip now (see `Shape::with_item`).
+    pub ears_out: f32,
     /// The item's opacity now: it fades in and out; with Reduce Motion the ears' shape too.
     pub ears_alpha: f32,
 }
@@ -388,44 +462,69 @@ pub struct FrameState {
 /// What to paint for `state` in a window `window_width` wide. Everything outside the result
 /// stays fully transparent.
 pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
-    let closed = Shape::peeked(screen, state.peek.max(0.0));
+    let peek = state.peek.max(0.0);
+    let closed = Shape::peeked(screen, peek);
     let open = Shape::expanded(screen, state.content_width, state.content_height);
+    let strip = screen.strip();
+    // On a strip the black shape exists only as far as the island peeks or opens.
+    let presence = if strip {
+        peek.max(state.progress).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     let (base, shape, shape_alpha, opacity) = if state.reduce_motion {
         let fade = state.progress.clamp(0.0, 1.0);
-        (Some(closed), open, fade, fade)
+        let base_alpha = if strip { peek.min(1.0) } else { 1.0 };
+        (Some((closed, base_alpha)), open, fade, fade)
     } else {
         let shape = Shape::between(closed, open, state.progress);
         (
             None,
             shape,
-            1.0,
+            presence,
             content_opacity(state.progress, state.target),
         )
     };
+    let strip = strip
+        .then(|| (Shape::closed(screen).body(window_width), 1.0 - presence))
+        .filter(|(_, alpha)| *alpha > 0.0);
     let content = (state.has_content && opacity > 0.0)
         .then(|| (content_rect(screen, &shape, window_width), opacity))
         .filter(|(rect, _)| rect.width > 0.0 && rect.height > 0.0);
     let ears_alpha = state.ears_alpha.clamp(0.0, 1.0);
-    let ears_shape_alpha = match (state.reduce_motion, state.ears > 0.0) {
+    // Elsewhere an item that fits inline needs no shape of its own.
+    let grown = if screen.strip() {
+        // A shape barely out is the strip's size and would paint black over it.
+        state.ears_out > SETTLE_DISTANCE
+    } else {
+        state.ears > 0.0
+    };
+    let ears_shape_alpha = match (state.reduce_motion, grown) {
         (true, _) => ears_alpha,
         (false, true) => 1.0,
         (false, false) => 0.0,
     };
     let ears = (ears_shape_alpha > 0.0).then(|| {
         (
-            Shape::eared(screen, state.peek.max(0.0), state.ears),
+            Shape::with_item(screen, peek, state.ears, state.ears_out),
             ears_shape_alpha,
         )
     });
-    // The item gives way while the island opens.
-    let ear_opacity = ears_alpha * (1.0 - state.progress.clamp(0.0, 1.0));
+    // The item gives way while the island opens, and on a strip shows as its shape comes out.
+    let out = if screen.strip() {
+        state.ears_out.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let ear_opacity = ears_alpha * out * (1.0 - state.progress.clamp(0.0, 1.0));
     let ear_content = (ear_opacity > 0.0).then(|| {
         (
-            ear_layout(screen, state.peek.max(0.0), state.ears, window_width),
+            ear_layout(screen, peek, state.ears, window_width),
             ear_opacity,
         )
     });
     Paint {
+        strip,
         base,
         shape,
         shape_alpha,
@@ -435,21 +534,65 @@ pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
     }
 }
 
-/// The rectangles `paint` covers (item ears, shape bounds with ears, then the card), for the debug dump
-/// and the tests.
+/// The rectangles `paint` covers (strip, item ears, shape bounds with ears, then the card), for
+/// the debug dump and the tests.
 pub fn painted_bounds(paint: &Paint, window_width: f32) -> Vec<Rect> {
-    let mut bounds: Vec<Rect> = paint
-        .ears
-        .iter()
-        .map(|(shape, _)| shape)
-        .chain(paint.base.iter())
-        .map(|shape| pointer_zone(shape, window_width, 0.0))
-        .collect();
+    let mut bounds: Vec<Rect> = paint.strip.iter().map(|(rect, _)| *rect).collect();
+    bounds.extend(
+        paint
+            .ears
+            .iter()
+            .chain(paint.base.iter().filter(|(_, alpha)| *alpha > 0.0))
+            .map(|(shape, _)| pointer_zone(shape, window_width, 0.0)),
+    );
     if paint.shape_alpha > 0.0 {
         bounds.push(pointer_zone(&paint.shape, window_width, 0.0));
     }
     bounds.extend(paint.content.map(|(rect, _)| rect));
     bounds
+}
+
+/// Where the activities show on a strip `line` (see `strip_marks`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripMarks {
+    /// One segment per activity that just holds (keep awake), from the right end inwards.
+    pub held: Vec<Rect>,
+    /// What is left of the activity that runs out (a timer): a bar from the left end over the
+    /// rest of the strip, `None` without one or with nothing left.
+    pub left: Option<Rect>,
+}
+
+/// The marks of `held` holding activities and of one running out with `left` (0–1) on the
+/// strip `line`. The segments take at most half the strip, so the bar stays readable.
+pub fn strip_marks(line: Rect, held: usize, left: Option<f32>) -> StripMarks {
+    let step = STRIP_MARK_WIDTH + STRIP_MARK_GAP;
+    let fit = ((line.width / 2.0 + STRIP_MARK_GAP) / step)
+        .floor()
+        .max(0.0) as usize;
+    let held: Vec<Rect> = (0..held.min(fit))
+        .map(|index| Rect {
+            x: line.x + line.width - STRIP_MARK_WIDTH - index as f32 * step,
+            width: STRIP_MARK_WIDTH,
+            ..line
+        })
+        .collect();
+    let track = held
+        .last()
+        .map_or(line.width, |last| last.x - STRIP_MARK_GAP - line.x);
+    let left = left
+        .map(|left| {
+            if left.is_nan() {
+                0.0
+            } else {
+                left.clamp(0.0, 1.0)
+            }
+        })
+        .map(|left| Rect {
+            width: track * left,
+            ..line
+        })
+        .filter(|bar| bar.width > 0.0);
+    StripMarks { held, left }
 }
 
 /// One step of an outline.
@@ -475,6 +618,7 @@ mod tests {
             },
             menu_bar_height: 33.0,
             notch: Some((185.0, 32.0)),
+            over_foreign_content: false,
         }
     }
 
@@ -484,6 +628,311 @@ mod tests {
             menu_bar_height: 24.0,
             ..notched()
         }
+    }
+
+    /// A desktop panel 32 points tall over a screen without a notch.
+    fn panel() -> Screen {
+        Screen {
+            menu_bar_height: 32.0,
+            over_foreign_content: true,
+            ..plain()
+        }
+    }
+
+    fn sized(screen: Screen, width: f32) -> Screen {
+        Screen {
+            frame: Rect {
+                width,
+                ..screen.frame
+            },
+            ..screen
+        }
+    }
+
+    #[test]
+    fn only_a_screen_over_foreign_content_without_a_notch_gets_a_strip() {
+        assert!(panel().strip());
+        assert!(!plain().strip(), "the menu bar keeps its capsule");
+        assert!(!notched().strip());
+        let notched_panel = Screen {
+            over_foreign_content: true,
+            ..notched()
+        };
+        assert!(!notched_panel.strip(), "a notch hides the island anyway");
+        assert_eq!(Shape::closed(&notched_panel), Shape::closed(&notched()));
+    }
+
+    #[test]
+    fn the_strip_is_thin_flush_with_the_top_and_centred_on_any_width() {
+        for width in [400.0, 1280.0, 3840.0] {
+            let screen = Screen {
+                frame: Rect {
+                    x: 1920.0,
+                    ..sized(panel(), width).frame
+                },
+                ..panel()
+            };
+            let shape = Shape::closed(&screen);
+            assert_eq!((shape.top, shape.width), (0.0, STRIP_WIDTH), "{width}");
+            assert_eq!(shape.height, STRIP_HEIGHT);
+            assert_eq!(shape.ear, 0.0);
+            let window = window_frame(&screen);
+            let body = shape.body(window.width);
+            assert!(body.x >= 0.0 && body.x + body.width <= window.width);
+            assert_eq!(
+                window.x + body.x,
+                1920.0 + (width - STRIP_WIDTH) / 2.0,
+                "centred on the screen {width}"
+            );
+        }
+        assert!(
+            STRIP_HEIGHT < panel().menu_bar_height / 4.0,
+            "leaves the panel visible"
+        );
+    }
+
+    #[test]
+    fn the_strips_zone_holds_the_strip_and_the_top_edge_and_little_of_the_panel() {
+        let screen = panel();
+        let width = window_frame(&screen).width;
+        let zone = closed_zone(&screen, 0.0, None, width);
+        let strip = Shape::closed(&screen).body(width);
+        let corners = [
+            (strip.x, 0.0),
+            (strip.x + strip.width, 0.0),
+            (strip.x, strip.height),
+            (strip.x + strip.width, strip.height),
+        ];
+        for (x, y) in corners {
+            assert!(zone.contains(x, y), "the visible strip: {x}, {y}");
+        }
+        let centre = width / 2.0;
+        assert!(zone.contains(centre, 0.0), "pressed against the top edge");
+        let bottom = STRIP_HEIGHT + HOVER_MARGIN;
+        assert!(zone.contains(centre, bottom), "at its bottom");
+        assert!(
+            !zone.contains(centre, bottom + 0.5),
+            "just below: the panel"
+        );
+        assert!(zone.y + zone.height <= screen.menu_bar_height / 4.0);
+        assert!(
+            !zone.contains(strip.x - HOVER_MARGIN - 0.5, 0.0),
+            "beside it"
+        );
+        assert!(zone.contains(strip.x - HOVER_MARGIN, 0.0));
+    }
+
+    #[test]
+    fn closed_on_a_strip_paints_only_the_strip_and_the_black_shape_comes_with_the_peek() {
+        let screen = panel();
+        let width = window_frame(&screen).width;
+        let line = Shape::closed(&screen).body(width);
+        for reduce_motion in [false, true] {
+            let closed = paint(&screen, width, state(0.0, 0.0, reduce_motion));
+            assert_eq!(closed.strip, Some((line, 1.0)), "{reduce_motion}");
+            assert_eq!(painted_bounds(&closed, width), [line], "nothing black");
+        }
+        let half = paint(
+            &screen,
+            width,
+            FrameState {
+                peek: 0.5,
+                ..state(0.0, 0.0, false)
+            },
+        );
+        assert_eq!(half.strip.map(|(_, alpha)| alpha), Some(0.5));
+        assert_eq!(half.shape_alpha, 0.5);
+        let peeked = paint(
+            &screen,
+            width,
+            FrameState {
+                peek: 1.0,
+                ..state(0.0, 0.0, false)
+            },
+        );
+        assert_eq!(peeked.strip, None, "fully peeked: only the black tab");
+        assert_eq!(peeked.shape, Shape::peeked(&screen, 1.0));
+        assert_eq!(peeked.shape_alpha, 1.0);
+        for progress in [1.0, 1.04] {
+            let open = paint(&screen, width, state(progress, 1.0, false));
+            assert_eq!(open.strip, None);
+            assert_eq!(open.shape_alpha, 1.0, "an overshoot stays opaque");
+        }
+        let fading = paint(&screen, width, state(0.5, 1.0, true));
+        assert_eq!(fading.base.map(|(_, alpha)| alpha), Some(0.0));
+        assert_eq!(fading.strip.map(|(_, alpha)| alpha), Some(0.5));
+    }
+
+    #[test]
+    fn a_notice_on_a_strip_comes_out_as_the_capsule_and_goes_back_in() {
+        let screen = panel();
+        let width = window_frame(&screen).width;
+        let side = 10.0;
+        let at = |out: f32, alpha: f32| {
+            paint(
+                &screen,
+                width,
+                FrameState {
+                    ears_out: out,
+                    ..ears(state(0.0, 0.0, false), side, alpha)
+                },
+            )
+        };
+        let inside = at(0.0, 0.0);
+        assert!(inside.ears.is_none() && inside.ear_content.is_none());
+        let half = at(0.5, 1.0);
+        let (shape, alpha) = half.ears.expect("coming out");
+        assert_eq!(alpha, 1.0);
+        let capsule = Shape::eared(&screen, 0.0, side);
+        assert_eq!(shape, Shape::between(Shape::closed(&screen), capsule, 0.5));
+        assert_eq!(half.ear_content.map(|(_, opacity)| opacity), Some(0.5));
+        let out = at(1.0, 1.0);
+        assert_eq!(out.ears.map(|(shape, _)| shape), Some(capsule));
+        assert_eq!(capsule.top, CAPSULE_INSET / 2.0);
+        assert_eq!(capsule.height, 32.0 - CAPSULE_INSET, "the capsule's size");
+        assert_eq!(capsule.width, CAPSULE_WIDTH + 2.0 * side);
+        let EarLayout::Inline(row) = out.ear_content.expect("shown").0 else {
+            panic!("inline in the capsule");
+        };
+        assert_eq!(row.y, capsule.top);
+        assert_eq!(
+            out.strip.map(|(_, alpha)| alpha),
+            Some(1.0),
+            "the strip stays"
+        );
+        let zone = closed_zone(&screen, 0.0, Some((side, 1.0)), width);
+        assert_eq!(zone, pointer_zone(&capsule, width, HOVER_MARGIN));
+        let gone = closed_zone(&screen, 0.0, None, width);
+        assert_eq!(
+            gone,
+            pointer_zone(&Shape::closed(&screen), width, HOVER_MARGIN)
+        );
+        let retracting = at(0.3, 0.0);
+        assert!(retracting.ears.is_some(), "the shape springs back in");
+        assert!(retracting.ear_content.is_none(), "its content is gone");
+        let back = at(-0.02, 0.0);
+        assert!(back.ears.is_none(), "an undershoot is no shape");
+        let residue = at(1e-4, 0.0);
+        assert!(residue.ears.is_none(), "a spring's residue paints no shape");
+        assert!(residue.ear_content.is_none());
+        assert_eq!(residue.strip.map(|(_, alpha)| alpha), Some(1.0));
+        let just_out = at(SETTLE_DISTANCE * 2.0, 1.0);
+        assert!(
+            just_out.ears.is_some(),
+            "past the settle distance it is out"
+        );
+        let fading = FrameState {
+            ears_out: 1.0,
+            ..ears(state(0.0, 0.0, true), side, 0.5)
+        };
+        let reduced = paint(&screen, width, fading);
+        assert_eq!(
+            reduced.ears,
+            Some((capsule, 0.5)),
+            "Reduce Motion: out at once, only a fade"
+        );
+    }
+
+    #[test]
+    fn elsewhere_the_item_shape_ignores_out() {
+        for screen in [notched(), plain()] {
+            let width = window_frame(&screen).width;
+            for out in [0.0, 0.5, 1.0] {
+                assert_eq!(
+                    Shape::with_item(&screen, 0.0, 20.0, out),
+                    Shape::eared(&screen, 0.0, 20.0)
+                );
+            }
+            assert_eq!(
+                closed_zone(&screen, 1.0, None, width),
+                pointer_zone(&Shape::eared(&screen, 1.0, 0.0), width, HOVER_MARGIN)
+            );
+            let frame = paint(
+                &screen,
+                width,
+                FrameState {
+                    ears_out: 0.0,
+                    ..ears(state(0.0, 0.0, false), 20.0, 1.0)
+                },
+            );
+            assert!(frame.strip.is_none());
+            assert_eq!(frame.ear_content.map(|(_, opacity)| opacity), Some(1.0));
+        }
+    }
+
+    fn line() -> Rect {
+        Rect {
+            x: 100.0,
+            y: 0.0,
+            width: STRIP_WIDTH,
+            height: STRIP_HEIGHT,
+        }
+    }
+
+    #[test]
+    fn a_timer_is_a_bar_of_its_time_left_over_the_whole_strip() {
+        assert_eq!(
+            strip_marks(line(), 0, None),
+            StripMarks {
+                held: Vec::new(),
+                left: None
+            }
+        );
+        let bar = |left: f32| strip_marks(line(), 0, Some(left)).left;
+        assert_eq!(bar(1.0), Some(line()), "just started: the whole strip");
+        assert_eq!(
+            bar(0.25),
+            Some(Rect {
+                width: STRIP_WIDTH / 4.0,
+                ..line()
+            }),
+            "from the left end"
+        );
+        assert_eq!(bar(0.0), None, "nothing left");
+        assert_eq!(bar(f32::NAN), None);
+        assert_eq!(bar(1.5), Some(line()), "clamped");
+    }
+
+    #[test]
+    fn keep_awake_is_a_segment_at_the_right_end_beside_the_timer() {
+        let only = strip_marks(line(), 1, None);
+        let segment = Rect {
+            x: 100.0 + STRIP_WIDTH - STRIP_MARK_WIDTH,
+            width: STRIP_MARK_WIDTH,
+            ..line()
+        };
+        assert_eq!(only.held, [segment]);
+        let both = strip_marks(line(), 1, Some(1.0));
+        assert_eq!(both.held, [segment]);
+        let bar = both.left.expect("a bar");
+        assert_eq!(bar.x, 100.0);
+        assert_eq!(
+            bar.x + bar.width,
+            segment.x - STRIP_MARK_GAP,
+            "a gap keeps both readable"
+        );
+        let half = strip_marks(line(), 1, Some(0.5)).left.expect("a bar");
+        assert_eq!(half.width, bar.width / 2.0);
+    }
+
+    #[test]
+    fn segments_take_at_most_half_the_strip() {
+        let many = strip_marks(line(), 50, Some(1.0));
+        let fit = ((STRIP_WIDTH / 2.0 + STRIP_MARK_GAP) / (STRIP_MARK_WIDTH + STRIP_MARK_GAP))
+            .floor() as usize;
+        assert_eq!(many.held.len(), fit);
+        let leftmost = many.held.last().expect("segments");
+        assert!(leftmost.x >= line().x + STRIP_WIDTH / 2.0, "{leftmost:?}");
+        let bar = many.left.expect("a bar");
+        assert!(bar.width >= STRIP_WIDTH / 2.0 - STRIP_MARK_GAP);
+        for pair in many.held.windows(2) {
+            assert_eq!(pair[0].x - (pair[1].x + pair[1].width), STRIP_MARK_GAP);
+        }
+        let narrow = Rect {
+            width: STRIP_MARK_WIDTH,
+            ..line()
+        };
+        assert!(strip_marks(narrow, 1, None).held.is_empty(), "no room");
     }
 
     #[test]
@@ -701,6 +1150,7 @@ mod tests {
             reduce_motion,
             has_content: true,
             ears: 0.0,
+            ears_out: 0.0,
             ears_alpha: 0.0,
         }
     }
@@ -815,7 +1265,7 @@ mod tests {
         let screen = notched();
         let width = window_frame(&screen).width;
         let half = paint(&screen, width, state(0.5, 1.0, true));
-        assert_eq!(half.base, Some(Shape::closed(&screen)));
+        assert_eq!(half.base, Some((Shape::closed(&screen), 1.0)));
         assert_eq!(half.shape_alpha, 0.5);
         assert_eq!(half.content.map(|(_, opacity)| opacity), Some(0.5));
     }
@@ -823,6 +1273,7 @@ mod tests {
     fn ears(state: FrameState, side: f32, alpha: f32) -> FrameState {
         FrameState {
             ears: side,
+            ears_out: alpha,
             ears_alpha: alpha,
             ..state
         }
@@ -1014,35 +1465,39 @@ mod tests {
     #[test]
     fn ear_motion_springs_normally_and_only_cross_fades_with_reduce_motion() {
         assert_eq!(
-            ears_target(Some(40.0), false, 0.0),
+            ears_target(Some(40.0), false, 0.0, 0.0),
             EarsTarget {
                 side: 40.0,
                 alpha: 1.0,
+                out: 1.0,
                 jump: false
             }
         );
         assert_eq!(
-            ears_target(None, false, 40.0),
+            ears_target(None, false, 40.0, 1.0),
             EarsTarget {
                 side: 0.0,
                 alpha: 0.0,
+                out: 0.0,
                 jump: false
             },
             "springs back into the notch"
         );
         assert_eq!(
-            ears_target(Some(40.0), true, 0.0),
+            ears_target(Some(40.0), true, 0.0, 0.0),
             EarsTarget {
                 side: 40.0,
                 alpha: 1.0,
+                out: 1.0,
                 jump: true
             }
         );
         assert_eq!(
-            ears_target(None, true, 40.0),
+            ears_target(None, true, 40.0, 1.0),
             EarsTarget {
                 side: 40.0,
                 alpha: 0.0,
+                out: 1.0,
                 jump: true
             },
             "keeps its size while it fades out"

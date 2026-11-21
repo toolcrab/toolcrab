@@ -11,6 +11,12 @@ pub const CLOSED_EAR: f32 = 6.0;
 /// Without a notch: the capsule's width, and how much shorter than the menu bar it is.
 pub const CAPSULE_WIDTH: f32 = 180.0;
 pub const CAPSULE_INSET: f32 = 6.0;
+/// Over a desktop panel: the thin strip at the top edge (its pointer zone reaches
+/// `HOVER_MARGIN` further down), and the marks of the activities on it.
+pub const STRIP_WIDTH: f32 = CAPSULE_WIDTH;
+pub const STRIP_HEIGHT: f32 = 2.0;
+pub const STRIP_MARK_WIDTH: f32 = 24.0;
+pub const STRIP_MARK_GAP: f32 = 4.0;
 
 // Closed-island notices and activities: they widen the closed shape into "ears" beside the
 // notch (icon and text left, detail or meter right), or show inline in the capsule.

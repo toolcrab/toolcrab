@@ -32,8 +32,9 @@ use toolcrab_ui::{
 
 use crate::service::board::{Board, Item};
 use crate::service::geometry::{
-    EarContent, EarLayout, FrameState, PathStep, Place, Rect, Screen, Shape, ear_side, ears_target,
-    expanded_width, outline, paint, painted_bounds, pointer_zone, press_place, window_frame,
+    EarContent, EarLayout, FrameState, PathStep, Place, Rect, Screen, Shape, closed_zone, ear_side,
+    ears_target, expanded_width, outline, paint, painted_bounds, pointer_zone, press_place,
+    strip_marks, window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
 use crate::service::spring::{Animated, Motion, Spring};
@@ -383,6 +384,7 @@ fn current_screen() -> Option<Screen> {
         notch: top
             .notch
             .map(|notch| (notch.width as f32, notch.height as f32)),
+        over_foreign_content: top.over_foreign_content,
     })
 }
 
@@ -569,8 +571,10 @@ pub struct IslandView {
     window: AnyWindowHandle,
     /// The notice and the activities of the closed island.
     board: Board,
-    /// How much the ears widen the closed shape on each side, and their item's opacity.
+    /// How much the ears widen the closed shape on each side, how far they are out of a strip,
+    /// and their item's opacity.
     ears_side: Animated,
+    ears_out: Animated,
     ears_alpha: Animated,
     ear_item: Option<EarItem>,
     allow_notice: Option<AllowNotice>,
@@ -661,6 +665,7 @@ impl IslandView {
             window: window.window_handle(),
             board: Board::default(),
             ears_side: Animated::at(0.0),
+            ears_out: Animated::at(0.0),
             ears_alpha: Animated::at(0.0),
             ear_item: None,
             allow_notice: None,
@@ -794,7 +799,9 @@ impl IslandView {
         let shown = if self.is_open() {
             None
         } else {
-            self.board.current(now).map(|item| ear_item(&item))
+            self.board
+                .ears(now, self.screen.strip())
+                .map(|item| ear_item(&item))
         };
         let wanted = shown.as_ref().map(|item| {
             let measure = |text: &gpui::SharedString| measure_text(text, window);
@@ -810,17 +817,23 @@ impl IslandView {
             };
             ear_side(&self.screen, EarContent { left, right })
         });
-        let target = ears_target(wanted, self.reduce_motion, self.ears_side.target());
+        let target = ears_target(
+            wanted,
+            self.reduce_motion,
+            self.ears_side.target(),
+            self.ears_out.target(),
+        );
         let at = self.now();
         if target.jump {
             self.ears_side = Animated::at(target.side);
+            self.ears_out = Animated::at(target.out);
         } else {
-            let spring = Spring {
+            let spring = Motion::Spring(Spring {
                 response: EARS_RESPONSE,
                 damping: EARS_DAMPING,
-            };
-            self.ears_side
-                .retarget(target.side, Motion::Spring(spring), at);
+            });
+            self.ears_side.retarget(target.side, spring, at);
+            self.ears_out.retarget(target.out, spring, at);
         }
         self.ears_alpha.retarget(target.alpha, Motion::Fade, at);
         if debug_island() {
@@ -860,26 +873,22 @@ impl IslandView {
                 self.frame.width,
                 CLOSE_MARGIN,
             ),
-            Phase::Peek => pointer_zone(
-                &Shape::eared(&self.screen, 1.0, self.ears_zone_side()),
-                self.frame.width,
-                HOVER_MARGIN,
-            ),
-            Phase::Closed => pointer_zone(
-                &Shape::eared(&self.screen, 0.0, self.ears_zone_side()),
-                self.frame.width,
-                HOVER_MARGIN,
-            ),
+            Phase::Peek => closed_zone(&self.screen, 1.0, self.ears_zone_item(), self.frame.width),
+            Phase::Closed => {
+                closed_zone(&self.screen, 0.0, self.ears_zone_item(), self.frame.width)
+            }
         }
     }
 
-    /// The side the ears head for while an item shows (0 without one).
-    fn ears_zone_side(&self) -> f32 {
-        if self.ears_alpha.target() > 0.0 {
-            self.ears_side.target()
-        } else {
-            0.0
-        }
+    /// The side and `out` the ears head for while an item shows.
+    fn ears_zone_item(&self) -> Option<(f32, f32)> {
+        (self.ears_alpha.target() > 0.0).then(|| (self.ears_side.target(), self.ears_out.target()))
+    }
+
+    /// The pointer is on the island's zone.
+    fn hovered(&self) -> bool {
+        self.pointer_at
+            .is_some_and(|(x, y)| self.zone().contains(x, y))
     }
 
     fn pointer(&mut self, event: PointerEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -927,11 +936,7 @@ impl IslandView {
 
     /// With a hover key the held keys are polled while the pointer rests on the closed shape.
     fn polls_modifier(&self) -> bool {
-        self.hover_modifier.is_some()
-            && !self.is_open()
-            && self
-                .pointer_at
-                .is_some_and(|(x, y)| self.zone().contains(x, y))
+        self.hover_modifier.is_some() && !self.is_open() && self.hovered()
     }
 
     /// The window takes clicks only on the island's zone (see `input_zone`).
@@ -1394,6 +1399,7 @@ impl Render for IslandView {
             || !self.content_width.settled(now)
             || !self.content_height.settled(now)
             || !self.ears_side.settled(now)
+            || !self.ears_out.settled(now)
             || !self.ears_alpha.settled(now);
         if animating {
             window.request_animation_frame();
@@ -1424,6 +1430,7 @@ impl Render for IslandView {
                 reduce_motion: self.reduce_motion,
                 has_content: self.built,
                 ears: self.ears_side.value(now).max(0.0),
+                ears_out: self.ears_out.value(now),
                 ears_alpha: if self.ear_item.is_some() {
                     self.ears_alpha.value(now)
                 } else {
@@ -1443,6 +1450,27 @@ impl Render for IslandView {
                     .unwrap_or_else(|error| format!("{error:#}"))
             );
         }
+        let strip = frame.strip.map(|(line, alpha)| {
+            let (held, left) = self.board.strip_activities();
+            let marks = strip_marks(line, held.len(), left);
+            let held: Vec<_> = marks
+                .held
+                .iter()
+                .zip(&held)
+                .map(|(rect, activity)| (*rect, strip_mark_colour(activity.glyph)))
+                .collect();
+            let track = if self.hovered() {
+                STRIP_HOVERED
+            } else {
+                STRIP_TRACK
+            };
+            let left = marks.left.map(|rect| (rect, STRIP_LEFT));
+            std::iter::once((line, track))
+                .chain(left)
+                .chain(held)
+                .map(|(rect, colour)| (rect, colour.opacity(alpha)))
+                .collect::<Vec<(Rect, gpui::Hsla)>>()
+        });
         let feeds_pointer = !self.global_pointer;
         let feed = cx.entity().downgrade();
         let painter = canvas(
@@ -1452,6 +1480,13 @@ impl Render for IslandView {
                     view.read(cx).feed_window_pointer(window);
                 }
                 let origin = bounds.origin;
+                for (rect, colour) in strip.iter().flatten() {
+                    let at = Bounds::new(
+                        point(origin.x + px(rect.x), origin.y + px(rect.y)),
+                        size(px(rect.width), px(rect.height)),
+                    );
+                    window.paint_quad(gpui::fill(at, *colour).corner_radii(px(rect.height / 2.0)));
+                }
                 let fill = |shape: &Shape, alpha: f32, window: &mut Window| {
                     if alpha <= 0.0 || shape.height <= 0.0 {
                         return;
@@ -1473,8 +1508,8 @@ impl Render for IslandView {
                 if let Some((ears, alpha)) = &frame.ears {
                     fill(ears, *alpha, window);
                 }
-                if let Some(base) = &frame.base {
-                    fill(base, 1.0, window);
+                if let Some((base, alpha)) = &frame.base {
+                    fill(base, *alpha, window);
                 }
                 fill(&frame.shape, frame.shape_alpha, window);
             },
@@ -1531,6 +1566,45 @@ impl Render for IslandView {
             .child(painter)
             .children(ears)
             .children(content)
+    }
+}
+
+/// The strip's own colour, bright and opaque enough to show on a dark and on a light panel,
+/// brighter while the pointer is on it; the bar of a timer's time left; a holding activity.
+const STRIP_TRACK: gpui::Hsla = gpui::Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 0.55,
+    a: 0.6,
+};
+const STRIP_HOVERED: gpui::Hsla = gpui::Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 0.7,
+    a: 0.9,
+};
+const STRIP_LEFT: gpui::Hsla = gpui::Hsla {
+    h: 212.0 / 360.0,
+    s: 0.9,
+    l: 0.6,
+    a: 1.0,
+};
+
+/// The colour of a holding activity's segment on the strip.
+fn strip_mark_colour(glyph: Glyph) -> gpui::Hsla {
+    match glyph {
+        Glyph::Coffee => gpui::Hsla {
+            h: 36.0 / 360.0,
+            s: 0.95,
+            l: 0.55,
+            a: 1.0,
+        },
+        _ => gpui::Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.9,
+            a: 1.0,
+        },
     }
 }
 
@@ -1797,6 +1871,7 @@ mod tests {
             },
             menu_bar_height: 32.0,
             notch: None,
+            over_foreign_content: true,
         }
     }
 
