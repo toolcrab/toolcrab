@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use pulse_native::Proplist;
+
 use crate::audio::TapMeter;
 
 /// The sample rate recorded: twice the spectrum's highest band (16 kHz).
@@ -18,6 +20,19 @@ pub const LATENCY_MSEC: u32 = 30;
 pub const FRAGMENT_BYTES: u32 = RATE / 1000 * LATENCY_MSEC * 2;
 /// Bytes read at once: 1024 samples, 32 ms at `RATE`.
 const CHUNK: usize = 2048;
+
+/// The properties of every meter's record stream: what system mixers show for it, and, for
+/// PipeWire, no fallback to another device when its own cannot be linked, so a meter of an
+/// output never ends up recording the microphone.
+pub fn stream_properties(app_name: &str) -> Proplist {
+    let mut properties = Proplist::new();
+    properties.set_str(Proplist::MEDIA_NAME, "Level meter");
+    properties.set_str(Proplist::APPLICATION_NAME, app_name);
+    properties.set_str("application.id", crate::APP_ID);
+    properties.set_str(Proplist::APPLICATION_ICON_NAME, crate::APP_ID);
+    properties.set_str("node.dont-fallback", "true");
+    properties
+}
 
 /// A running recording of one stream.
 pub struct Recording {
@@ -139,6 +154,18 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_meter_stream_says_what_it_is_and_never_falls_back() {
+        let properties = stream_properties("App");
+        let get = |key| properties.get_str(key);
+        assert_eq!(get("media.name"), Some("Level meter"));
+        assert_eq!(get("application.name"), Some("App"));
+        assert_eq!(get("application.id"), Some(crate::APP_ID));
+        assert_eq!(get("application.icon_name"), Some(crate::APP_ID));
+        assert_eq!(get("node.dont-fallback"), Some("true"));
+        assert_eq!(properties.0.len(), 5, "nothing else, no media.role");
+    }
 
     fn pcm(values: &[i16]) -> Vec<u8> {
         values

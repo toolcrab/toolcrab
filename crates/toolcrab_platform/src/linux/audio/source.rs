@@ -309,16 +309,18 @@ impl AudioSource for PulseAudioSource {
     }
 }
 
-/// A device's volume at `raw` on every channel, keeping its balance: the loudest channel gets
-/// `raw`, the others their share of it.
+/// A device's volume at `raw`, one value per channel, keeping its balance: the loudest channel
+/// gets `raw`, the others their share of it (all `raw` from silence). Unknown channels give one
+/// value, which the server call spreads over the device's channel map.
 fn device_volumes(channels: &[server::Channel], raw: u32) -> Vec<u32> {
     let loudest = channels.iter().map(|channel| channel.volume).max();
     match loudest {
-        Some(loudest) if loudest > 0 && channels.len() > 1 => channels
+        None => vec![raw],
+        Some(0) => vec![raw; channels.len()],
+        Some(loudest) => channels
             .iter()
             .map(|channel| (u64::from(channel.volume) * u64::from(raw) / u64::from(loudest)) as u32)
             .collect(),
-        _ => vec![raw],
     }
 }
 
@@ -831,12 +833,86 @@ mod tests {
             volume,
         };
         assert_eq!(device_volumes(&[], 100), [100], "unknown map: one for all");
-        assert_eq!(device_volumes(&[channel(0), channel(0)], 100), [100]);
+        assert_eq!(
+            device_volumes(&[channel(0), channel(0)], 100),
+            [100, 100],
+            "from silence: one per channel, never one for a stereo device"
+        );
+        assert_eq!(device_volumes(&[channel(0)], 100), [100]);
+        assert_eq!(device_volumes(&vec![channel(0); 6], 7), [7; 6]);
         assert_eq!(
             device_volumes(&[channel(65536), channel(32768)], 1000),
             [1000, 500],
             "the quieter side keeps its share"
         );
+        assert_eq!(device_volumes(&[channel(65536), channel(0)], 0), [0, 0]);
+    }
+
+    /// The raw volumes of the one setter `set_volume(side, volume)` sends.
+    fn set_and_read(fake: &Arc<FakeServer>, side: crate::AudioSide, volume: f32) -> String {
+        lock(&fake.calls).clear();
+        source(fake).set_volume(side, volume).unwrap();
+        let setters = fake.setters();
+        assert_eq!(setters.len(), 1, "{setters:?}");
+        setters[0].clone()
+    }
+
+    #[test]
+    fn the_speakers_volume_is_the_raw_percent_on_every_channel() {
+        let fake = FakeServer::standard();
+        let stereo = |volumes: &[u32]| {
+            Answer::Sinks(vec![Sink::from(sink_info(53, SPEAKERS, &[1, 2], volumes))])
+        };
+        let output = crate::AudioSide::Output;
+        for (asked, raw) in [
+            (0.0, "0 0"),
+            (0.1, "6554 6554"),
+            (0.5, "32768 32768"),
+            (1.0, "65536 65536"),
+            (1.5, "65536 65536"),
+            (-0.5, "0 0"),
+        ] {
+            fake.answer("sinks", stereo(&[65536, 65536]));
+            assert_eq!(
+                set_and_read(&fake, output, asked),
+                format!("set-sink-volume {SPEAKERS} {raw}"),
+                "{asked}"
+            );
+        }
+        fake.answer("sinks", stereo(&[0, 0]));
+        assert_eq!(
+            set_and_read(&fake, output, 0.1),
+            format!("set-sink-volume {SPEAKERS} 6554 6554"),
+            "up from 0 keeps both channels"
+        );
+        fake.answer("sinks", stereo(&[65536, 32768]));
+        assert_eq!(
+            set_and_read(&fake, output, 0.5),
+            format!("set-sink-volume {SPEAKERS} 32768 16384"),
+        );
+        fake.answer(
+            "sinks",
+            Answer::Sinks(vec![Sink::from(sink_info(53, SPEAKERS, &[0], &[0]))]),
+        );
+        assert_eq!(
+            set_and_read(&fake, output, 0.5),
+            format!("set-sink-volume {SPEAKERS} 32768"),
+            "mono"
+        );
+    }
+
+    #[test]
+    fn a_refused_device_volume_is_an_error() {
+        let fake = FakeServer::standard();
+        let source = source(&fake);
+        fake.fail("set-source-volume mic 32768 32768", "Invalid argument");
+        let error = source.set_volume(crate::AudioSide::Input, 0.5).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Invalid argument"),
+            "{error:#}"
+        );
+        fake.answer("sinks", Answer::Sinks(Vec::new()));
+        assert!(source.set_volume(crate::AudioSide::Output, 0.5).is_err());
     }
 
     #[test]

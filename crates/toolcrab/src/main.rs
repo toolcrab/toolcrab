@@ -40,13 +40,7 @@ use toolcrab_ui::t;
 
 use features::{Features, all_features, set_feature_enabled, start_features, toggle_feature};
 
-/// The app's id, as the macOS bundle id (`scripts/bundle.sh`); on Linux the windows' WM_CLASS,
-/// which the desktop matches to `<APP_ID>.desktop` for the dock icon.
-pub const APP_ID: &str = if cfg!(debug_assertions) {
-    "org.toolcrab.Toolcrab.dev"
-} else {
-    "org.toolcrab.Toolcrab"
-};
+pub use toolcrab_platform::APP_ID;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

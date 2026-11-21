@@ -276,6 +276,20 @@ pub fn channel_volume(volumes: &[u32], channels: usize) -> ChannelVolume {
     ChannelVolume(volumes)
 }
 
+/// The volumes of a call as the server takes them, one per channel: a single value is spread
+/// over the channels of `map` (read only then), as a device or stream refuses a volume of
+/// another channel count.
+pub fn spread_volume<E>(
+    volumes: &[u32],
+    map: impl FnOnce() -> Result<pulse_native::ChannelMap, E>,
+) -> Result<ChannelVolume, E> {
+    let channels = match volumes {
+        [_] => map()?.0.len(),
+        many => many.len(),
+    };
+    Ok(channel_volume(volumes, channels))
+}
+
 /// `pa_channel_position_to_string`.
 fn position_name(position: u8) -> String {
     const NAMED: [&str; 12] = [
@@ -994,6 +1008,23 @@ pub(crate) mod tests {
         assert_eq!(raw(channel_volume(&[7], 0)), [7], "never empty");
         assert_eq!(raw(channel_volume(&[1, 2], 6)), [1, 2]);
         assert!(raw(channel_volume(&[], 2)).is_empty());
+    }
+
+    #[test]
+    fn one_call_volume_gets_the_channel_count_of_the_device() {
+        let raw = |volume: ChannelVolume| -> Vec<u32> { volume.0.iter().map(|v| v.0).collect() };
+        let stereo = || Ok::<_, ()>(ChannelMap::stereo());
+        assert_eq!(raw(spread_volume(&[6554], stereo).unwrap()), [6554, 6554]);
+        let mono = || Ok::<_, ()>(ChannelMap::mono());
+        assert_eq!(raw(spread_volume(&[6554], mono).unwrap()), [6554]);
+        let surround = || Ok::<_, ()>(ChannelMap(vec![FL, FR, FC, LFE, RL, RR]));
+        assert_eq!(raw(spread_volume(&[1], surround).unwrap()), [1; 6]);
+        let unread = || -> Result<ChannelMap, ()> { panic!("read for a full volume") };
+        assert_eq!(raw(spread_volume(&[1, 2], unread).unwrap()), [1, 2]);
+        assert_eq!(
+            spread_volume(&[1], || Err::<ChannelMap, _>("gone")),
+            Err("gone")
+        );
     }
 
     #[test]

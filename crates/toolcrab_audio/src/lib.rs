@@ -826,6 +826,7 @@ pub(crate) mod tests {
         default_input: Option<String>,
         input_volume: Option<f32>,
         balance_fails: bool,
+        volume_fails: bool,
     }
 
     /// Delivers updates synchronously and records taps.
@@ -1133,7 +1134,11 @@ pub(crate) mod tests {
         }
 
         fn set_volume(&self, side: AudioSide, volume: f32) -> Result<()> {
-            self.0.lock().unwrap().volume_calls.push((side, volume));
+            let mut state = self.0.lock().unwrap();
+            state.volume_calls.push((side, volume));
+            if state.volume_fails {
+                anyhow::bail!("Invalid argument");
+            }
             Ok(())
         }
 
@@ -3390,6 +3395,28 @@ pub(crate) mod tests {
             setup.handle.device_volume(Input).is_none()
         });
         assert!(setup.handle.set_device_volume(Input, 0.5).is_err());
+    }
+
+    #[test]
+    fn a_refused_device_volume_shows_the_device_volume_again() {
+        use AudioSide::*;
+        let setup = with_mic("au-device-volume-refused");
+        setup.source.0.lock().unwrap().volume_fails = true;
+        assert_eq!(setup.handle.set_device_volume(Output, 0.1), Ok(0.1));
+        wait_until("the server's volume again", || {
+            setup.handle.device_volume(Output) == Some(0.4)
+        });
+        assert_eq!(setup.source.0.lock().unwrap().volume_calls, [(Output, 0.1)]);
+        setup.source.0.lock().unwrap().volume_fails = false;
+        assert_eq!(setup.handle.set_device_volume(Output, 0.1), Ok(0.1));
+        wait_until("second call", || {
+            setup.source.0.lock().unwrap().volume_calls.len() == 2
+        });
+        assert_eq!(
+            setup.handle.device_volume(Output),
+            Some(0.1),
+            "kept when it worked"
+        );
     }
 
     #[test]

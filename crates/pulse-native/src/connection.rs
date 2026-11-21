@@ -1046,6 +1046,22 @@ mod tests {
     }
 
     #[test]
+    fn set_sink_volume_by_name_sends_the_literal_packet() {
+        let mut conn = connected(35, reply(2, |_| {}));
+        let start = conn.get_ref().output.len();
+        // 10 % on the left (raw 6554 = 0x199a), 50 % on the right.
+        let v = ChannelVolume(vec![Volume(0x199a), Volume(0x8000)]);
+        conn.set_sink_volume("out", &v).unwrap();
+        let mut want = descriptor(30);
+        want.extend([
+            b'L', 0, 0, 0, 36, b'L', 0, 0, 0, 2, b'L', 0xff, 0xff, 0xff, 0xff,
+        ]);
+        want.extend([b't', b'o', b'u', b't', 0]);
+        want.extend([b'v', 2, 0, 0, 0x19, 0x9a, 0, 0, 0x80, 0]);
+        assert_eq!(sent_since(&conn, start), want);
+    }
+
+    #[test]
     fn subscribe_sends_the_literal_mask() {
         let mut conn = connected(35, reply(2, |_| {}));
         let start = conn.get_ref().output.len();

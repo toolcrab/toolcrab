@@ -5,6 +5,14 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
+/// The app's id, as the macOS bundle id (`scripts/bundle.sh`); on Linux the windows' WM_CLASS,
+/// which the desktop matches to `<APP_ID>.desktop` for the dock icon, and the icon name.
+pub const APP_ID: &str = if cfg!(debug_assertions) {
+    "org.toolcrab.Toolcrab.dev"
+} else {
+    "org.toolcrab.Toolcrab"
+};
+
 mod app_group;
 mod app_id;
 mod audio;

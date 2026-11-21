@@ -932,6 +932,7 @@ impl AudioService {
             output: None,
             balance_read_for: None,
             system: None,
+            device_volumes: BTreeMap::new(),
             route_failed: BTreeMap::new(),
             route_attempts: BTreeMap::new(),
             levels: BTreeMap::new(),
@@ -1050,6 +1051,8 @@ struct Controller {
     balance_read_for: Option<Option<String>>,
     /// The system output of the last snapshot, for the volume notice.
     system: Option<SystemOutput>,
+    /// The device volumes of the last snapshot, shown again when a change of them fails.
+    device_volumes: BTreeMap<AudioSide, f32>,
     /// Routes that failed twice (app → device UID); the app plays on the default until the
     /// device list changes or the user chooses again.
     route_failed: BTreeMap<String, String>,
@@ -1150,13 +1153,14 @@ impl Controller {
                     self.output = snapshot.default_output;
                     *lock(&self.shared.output_muted) = snapshot.output_muted;
                     *lock(&self.shared.input_muted) = snapshot.input_muted;
-                    *lock(&self.shared.volumes) = [
+                    self.device_volumes = [
                         (AudioSide::Output, snapshot.output_volume),
                         (AudioSide::Input, snapshot.input_volume),
                     ]
                     .into_iter()
                     .filter_map(|(side, volume)| Some((side, volume?)))
                     .collect();
+                    *lock(&self.shared.volumes) = self.device_volumes.clone();
                     *lock(&self.shared.inputs) = snapshot.inputs;
                     *lock(&self.shared.default_input) = snapshot.default_input;
                     if self.balance_read_for.as_ref() != Some(&self.output) {
@@ -1241,6 +1245,9 @@ impl Controller {
                 Message::SetVolume(side, volume) => {
                     if let Err(error) = self.source.set_volume(side, volume) {
                         eprintln!("toolcrab: cannot change the {side:?} volume: {error:#}");
+                        // The server kept its volume, so the slider shows that one again.
+                        *lock(&self.shared.volumes) = self.device_volumes.clone();
+                        self.shared.notify();
                     }
                 }
                 Message::SetInput(uid) => {

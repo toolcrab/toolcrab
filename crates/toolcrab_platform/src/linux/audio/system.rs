@@ -16,7 +16,9 @@ use pulse_native::{
 
 use super::meter::{self, Recording};
 use super::restore::StateFile;
-use super::server::{self, Call, Recorded, Server, ServerInfo, Sink, Source, Stream, Subscription};
+use super::server::{
+    self, Call, Recorded, Server, ServerInfo, Sink, Source, Stream, Subscription, spread_volume,
+};
 use super::source::{Backoff, PulseAudioSource, lock};
 use crate::{AudioSource, Support};
 
@@ -216,20 +218,24 @@ impl Server for NativeServer {
     fn call(&self, call: &Call) -> Result<()> {
         self.with(|conn| match call {
             Call::StreamVolume { index, volumes } => {
-                let channels = match volumes.len() {
-                    1 => conn.sink_input(*index)?.channel_map.0.len(),
-                    count => count,
-                };
-                conn.set_sink_input_volume(*index, &server::channel_volume(volumes, channels))
+                let volume = spread_volume(volumes, || {
+                    conn.sink_input(*index).map(|input| input.channel_map)
+                })?;
+                conn.set_sink_input_volume(*index, &volume)
             }
             Call::MoveStream { index, sink } => conn.move_sink_input(*index, sink),
             Call::SinkVolume { sink, volumes } => {
-                conn.set_sink_volume(sink, &server::channel_volume(volumes, volumes.len()))
+                let volume =
+                    spread_volume(volumes, || conn.sink(sink).map(|sink| sink.channel_map))?;
+                conn.set_sink_volume(sink, &volume)
             }
             Call::SinkMute { sink, muted } => conn.set_sink_mute(sink, *muted),
             Call::SourceMute { source, muted } => conn.set_source_mute(source, *muted),
             Call::SourceVolume { source, volumes } => {
-                conn.set_source_volume(source, &server::channel_volume(volumes, volumes.len()))
+                let volume = spread_volume(volumes, || {
+                    conn.source(source).map(|source| source.channel_map)
+                })?;
+                conn.set_source_volume(source, &volume)
             }
             Call::DefaultSink(sink) => conn.set_default_sink(sink),
             Call::DefaultSource(source) => conn.set_default_source(source),
@@ -267,21 +273,22 @@ impl Server for NativeServer {
     }
 
     fn record(&self, what: Recorded) -> Result<Recording> {
+        // Monitors go by name, which pipewire-pulse maps to the sink's monitor explicitly.
         let (source, direct) = match what {
             Recorded::Stream(index) => {
                 let monitor = self
                     .with(|conn| {
                         let sink = conn.sink_input(index)?.sink;
-                        Ok(conn.sink(sink)?.monitor_source)
+                        Ok(conn.sink(sink)?.monitor_source_name)
                     })?
                     .context("the stream's output has no monitor")?;
-                (pulse_native::Source::Index(monitor), Some(index))
+                (pulse_native::Source::Name(monitor), Some(index))
             }
             Recorded::Default(crate::AudioSide::Output) => {
                 let monitor = self
-                    .with(|conn| Ok(conn.sink(DEFAULT_SINK)?.monitor_source))?
+                    .with(|conn| Ok(conn.sink(DEFAULT_SINK)?.monitor_source_name))?
                     .context("the output device has no monitor")?;
-                (pulse_native::Source::Index(monitor), None)
+                (pulse_native::Source::Name(monitor), None)
             }
             Recorded::Default(crate::AudioSide::Input) => {
                 let (info, sources) = (self.info()?, self.sources()?);
@@ -315,7 +322,7 @@ impl Server for NativeServer {
 const DEFAULT_SINK: &str = "@DEFAULT_SINK@";
 
 /// A meter's record stream on `source`: mono s16le at `meter::RATE` in fragments of
-/// `meter::LATENCY_MSEC`, only the sink input `direct` when given.
+/// `meter::LATENCY_MSEC`, only the sink input `direct` when given, named as a level meter.
 fn record_params(source: pulse_native::Source, direct: Option<u32>) -> RecordParams {
     let spec = SampleSpec {
         format: SampleFormat::S16Le,
@@ -326,6 +333,7 @@ fn record_params(source: pulse_native::Source, direct: Option<u32>) -> RecordPar
     params.direct_on_input = direct;
     params.fragment_size = meter::FRAGMENT_BYTES;
     params.adjust_latency = true;
+    params.properties = meter::stream_properties(APP_NAME);
     params
 }
 
