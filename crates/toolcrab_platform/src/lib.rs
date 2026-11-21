@@ -1196,7 +1196,10 @@ pub fn user_processes() -> Vec<ProcessSample> {
     #[cfg(target_os = "macos")]
     return macos::user_processes();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::processes::user_processes();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Vec::new()
 }
 
@@ -1205,7 +1208,10 @@ pub fn process_info(pid: Pid) -> Option<ProcessSample> {
     #[cfg(target_os = "macos")]
     return macos::process(pid);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::processes::process(pid);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = pid;
         None
@@ -1218,7 +1224,10 @@ pub fn listening_ports(pid: Pid) -> Vec<ListeningPort> {
     #[cfg(target_os = "macos")]
     return macos::listening_ports(pid);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::processes::listening_ports(pid);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = pid;
         Vec::new()
@@ -1230,14 +1239,17 @@ pub fn working_dir(pid: Pid) -> Option<String> {
     #[cfg(target_os = "macos")]
     return macos::working_dir(pid);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::processes::working_dir(pid);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = pid;
         None
     }
 }
 
-/// Ends `pid` the way `mode` says (on macOS SIGTERM or SIGKILL). Refuses pid 0 and 1; every
+/// Ends `pid` the way `mode` says (on Unix SIGTERM or SIGKILL). Refuses pid 0 and 1; every
 /// other check (owner, protected names, pid reuse) is the caller's.
 pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
     #[cfg(unix)]

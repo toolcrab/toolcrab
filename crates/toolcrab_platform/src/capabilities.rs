@@ -162,6 +162,7 @@ fn probe() -> Capabilities {
             pasteboard_watch: crate::linux::pasteboard_support(),
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
+            processes: crate::linux::processes::support(),
             ..Capabilities::NONE
         }
     };
@@ -455,9 +456,10 @@ mod tests {
             );
         } else {
             // The tray, the hotkeys and pasting depend on the session bus, the clipboard and
-            // the overlay windows on an X server, the samples on procfs.
+            // the overlay windows on an X server, the samples and the processes on procfs.
             let rest = Capabilities {
                 system_sample: Support::Absent,
+                processes: Support::Absent,
                 tray: Support::Absent,
                 global_hotkeys: Support::Absent,
                 synthetic_paste: Support::Absent,

@@ -5,7 +5,8 @@
 //! focused window and the keyboard layout; the portal gives the hotkeys and the paste keys;
 //! procfs gives the machine load;
 //! `xdg-open` and the file manager open and show files; file previews come from the shared
-//! thumbnail cache; the Wayland module is a placeholder.
+//! thumbnail cache; processes come from procfs (its reader is plain Rust too); the Wayland
+//! module is a placeholder.
 
 use crate::PanelWindow;
 use session::Protocol;
@@ -19,6 +20,9 @@ pub mod os_release;
 pub(crate) mod paste;
 #[cfg(target_os = "linux")]
 pub(crate) mod portal;
+#[cfg(target_os = "linux")]
+pub(crate) mod processes;
+pub mod procfs;
 pub mod remote_desktop;
 pub mod screens;
 pub mod selection;

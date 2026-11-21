@@ -250,6 +250,36 @@ fn with_every_capability_the_surfaces_are_as_before() {
 }
 
 #[test]
+fn a_linux_x11_session_shows_processes_only_where_procfs_reads() {
+    let x11 = [
+        Capability::Tray,
+        Capability::GlobalHotkeys,
+        Capability::SyntheticPaste,
+        Capability::PasteboardWatch,
+        Capability::OverlayWindows,
+    ]
+    .into_iter()
+    .fold(Capabilities::NONE, |session, capability| {
+        session.with(capability, Support::Available)
+    });
+    let procfs = x11.with(Capability::Processes, Support::Available);
+    let with = shown(&everything_stored(), &procfs, false);
+    assert!(with.tabs.contains(&"processes"), "{:?}", with.tabs);
+    assert!(
+        with.island_sections.contains(&"processes"),
+        "{:?}",
+        with.island_sections
+    );
+    let without = shown(&everything_stored(), &x11, false);
+    assert!(!without.tabs.contains(&"processes"));
+    assert!(!without.island_sections.contains(&"processes"));
+    assert!(
+        !without.island_sections.is_empty(),
+        "the island still shows the clipboard"
+    );
+}
+
+#[test]
 fn an_island_without_audio_still_shows_a_section_by_default() {
     let no_audio = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
     assert_eq!(
