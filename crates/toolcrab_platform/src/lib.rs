@@ -463,7 +463,10 @@ pub fn open_url(url: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::open_url(url);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::open_url(url);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = url;
         Err(Unsupported("opening URLs").into())
@@ -658,12 +661,16 @@ pub fn top_of_screen() -> Option<TopOfScreen> {
     None
 }
 
-/// True when the user asked the system to reduce motion (Accessibility → Display).
+/// True when the user asked the system to reduce motion (Accessibility → Display). Never
+/// waits: on Linux a cached value, read again in the background every few seconds.
 pub fn reduce_motion() -> bool {
     #[cfg(target_os = "macos")]
     return macos::reduce_motion();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::motion::reduce_motion();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     false
 }
 
@@ -920,7 +927,10 @@ pub fn machine_facts() -> MachineFacts {
     #[cfg(target_os = "macos")]
     return macos::machine_facts();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::machine::machine_facts();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     MachineFacts::default()
 }
 
@@ -960,7 +970,10 @@ pub fn user_full_name() -> Option<String> {
     #[cfg(target_os = "macos")]
     return macos::user_full_name();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::user::user_full_name();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     None
 }
 
@@ -969,7 +982,10 @@ pub fn user_name() -> Option<String> {
     #[cfg(target_os = "macos")]
     return macos::user_name();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::user::user_name();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     None
 }
 
@@ -1028,12 +1044,16 @@ pub fn send_media_key(key: MediaKey) -> std::result::Result<(), MediaKeyError> {
 }
 
 /// Plays the system sound `name` (one of /System/Library/Sounds, such as "Glass") once,
-/// at the system volume; false when there is no such sound. Returns at once.
+/// at the system volume; false when there is no such sound (on Linux: no freedesktop sound
+/// for it or no player). Returns at once.
 pub fn play_system_sound(name: &str) -> bool {
     #[cfg(target_os = "macos")]
     return macos::play_system_sound(name);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::sound::play_system_sound(name);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = name;
         false
@@ -1150,14 +1170,18 @@ pub fn keep_awake() -> Result<Box<dyn AwakeGuard>> {
     Err(Unsupported("keeping the machine awake").into())
 }
 
-/// Opens the system's terminal app.
+/// Opens the system's terminal app (in the home folder on Linux); offered where
+/// `Capabilities::terminal` is.
 pub fn open_terminal() -> Result<()> {
     #[cfg(target_os = "macos")]
     return open_file(std::path::Path::new(
         "/System/Applications/Utilities/Terminal.app",
     ));
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::programs::open_terminal();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Err(Unsupported("opening a terminal").into())
 }
 

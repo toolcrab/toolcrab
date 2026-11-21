@@ -404,7 +404,10 @@ impl HomebrewSection {
 
     fn card_buttons(&self, operation: &Operation, cx: &Context<Self>) -> Vec<AnyElement> {
         let mut buttons = Vec::new();
-        if operation.needs_terminal && !operation.running() {
+        if operation.needs_terminal
+            && !operation.running()
+            && toolcrab_platform::capabilities().terminal.usable()
+        {
             let command = operation.action.terminal_command();
             buttons.push(
                 Button::new("homebrew-terminal")

@@ -44,6 +44,8 @@ pub struct Capabilities {
     /// Pointer events for the whole screen and the modifier keys held system-wide
     /// (`watch_pointer`, `modifier_held`): closing on a click outside, the hover key.
     pub global_pointer: Support,
+    /// Opening a terminal app (`open_terminal`).
+    pub terminal: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -65,11 +67,12 @@ pub enum Capability {
     Processes,
     OverlayWindows,
     GlobalPointer,
+    Terminal,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 15] = [
+    pub const ALL: [Capability; 16] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -85,6 +88,7 @@ impl Capability {
         Capability::Processes,
         Capability::OverlayWindows,
         Capability::GlobalPointer,
+        Capability::Terminal,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -105,6 +109,7 @@ impl Capability {
             Capability::Processes => "processes",
             Capability::OverlayWindows => "overlay_windows",
             Capability::GlobalPointer => "global_pointer",
+            Capability::Terminal => "terminal",
         }
     }
 
@@ -166,6 +171,7 @@ fn probe() -> Capabilities {
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
             processes: crate::linux::processes::support(),
+            terminal: crate::linux::programs::terminal_support(),
             ..Capabilities::NONE
         }
     };
@@ -197,6 +203,7 @@ impl Capabilities {
             processes: support,
             overlay_windows: support,
             global_pointer: support,
+            terminal: support,
         }
     }
 
@@ -218,6 +225,7 @@ impl Capabilities {
             Capability::Processes => self.processes,
             Capability::OverlayWindows => self.overlay_windows,
             Capability::GlobalPointer => self.global_pointer,
+            Capability::Terminal => self.terminal,
         }
     }
 
@@ -248,13 +256,14 @@ impl Capabilities {
             Capability::Processes => &mut self.processes,
             Capability::OverlayWindows => &mut self.overlay_windows,
             Capability::GlobalPointer => &mut self.global_pointer,
+            Capability::Terminal => &mut self.terminal,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 15] {
+    pub fn entries(&self) -> [(&'static str, Support); 16] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -272,6 +281,7 @@ impl Capabilities {
             processes,
             overlay_windows,
             global_pointer,
+            terminal,
         } = *self;
         [
             ("tray", tray),
@@ -289,6 +299,7 @@ impl Capabilities {
             ("processes", processes),
             ("overlay_windows", overlay_windows),
             ("global_pointer", global_pointer),
+            ("terminal", terminal),
         ]
     }
 }
@@ -460,8 +471,9 @@ mod tests {
         } else {
             // The tray, the hotkeys, pasting, the media keys, keep awake and the colour picker
             // depend on the session bus, the clipboard and the overlay windows on an X server,
-            // the samples and the processes on procfs.
+            // the samples and the processes on procfs, the terminal on `PATH`.
             let rest = Capabilities {
+                terminal: Support::Absent,
                 system_sample: Support::Absent,
                 processes: Support::Absent,
                 tray: Support::Absent,

@@ -1,6 +1,7 @@
 //! Opening and showing files: `xdg-open` opens a file in its default app; the file manager's
 //! `org.freedesktop.FileManager1` interface shows files selected, with `xdg-open` on their
-//! folders where no file manager serves it. The commands are plain Rust, tested on every OS.
+//! folders where no file manager serves it; `xdg-open` opens URLs too. The commands are plain
+//! Rust, tested on every OS.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,6 +15,19 @@ pub fn xdg_open(target: &Path) -> Command {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
+}
+
+/// Whether `url` starts with a URI scheme (RFC 3986), so `xdg-open` takes it as a URL, never
+/// as an option or a file.
+pub fn has_scheme(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && chars.all(|next| next.is_ascii_alphanumeric() || "+-.".contains(next))
 }
 
 /// The folders of `paths`, each once, in order; a path without a folder adds none.
@@ -43,6 +57,11 @@ mod os {
 
     pub(crate) fn open_file(path: &Path) -> Result<()> {
         crate::spawn_and_reap(super::xdg_open(path)).context("cannot run `xdg-open`")
+    }
+
+    pub(crate) fn open_url(url: &str) -> Result<()> {
+        ensure!(super::has_scheme(url), "not a URL: {url}");
+        crate::spawn_and_reap(super::xdg_open(Path::new(url))).context("cannot run `xdg-open`")
     }
 
     pub(crate) fn reveal_files(paths: &[PathBuf]) -> Result<()> {
@@ -79,7 +98,7 @@ mod os {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use os::{open_file, reveal_files, reveal_in_file_manager};
+pub(crate) use os::{open_file, open_url, reveal_files, reveal_in_file_manager};
 
 #[cfg(test)]
 mod tests {
@@ -100,6 +119,33 @@ mod tests {
             let command = xdg_open(Path::new(path));
             assert_eq!(command.get_program(), "xdg-open");
             assert_eq!(args(&command), [std::ffi::OsStr::new(path)], "{path}");
+        }
+    }
+
+    #[test]
+    fn only_a_url_with_a_scheme_is_opened() {
+        for url in [
+            "https://brew.sh",
+            "http://x",
+            "mailto:someone@example.com",
+            "x-scheme+v1.2:rest",
+            "A:",
+        ] {
+            assert!(has_scheme(url), "{url}");
+        }
+        for not_url in [
+            "",
+            "brew.sh",
+            "-https://x",
+            "--help",
+            "/path/with:colon",
+            "1http://x",
+            ":nothing",
+            "ht tp://x",
+            "ht_tp://x",
+            "./a:b",
+        ] {
+            assert!(!has_scheme(not_url), "{not_url}");
         }
     }
 

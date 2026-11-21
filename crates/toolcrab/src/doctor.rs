@@ -309,6 +309,7 @@ Capabilities:
   processes         available
   overlay_windows   available
   global_pointer    available
+  terminal          available
 
 Permissions (of this process):
   accessibility     missing
@@ -353,6 +354,7 @@ Directories:
                     "processes": "available",
                     "overlay_windows": "available",
                     "global_pointer": "available",
+                    "terminal": "available",
                 },
                 "permissions": { "accessibility": "missing" },
                 "directories": {

@@ -8,6 +8,8 @@
 //! `xdg-open` and the file manager open and show files; file previews come from the shared
 //! thumbnail cache; processes come from procfs (its reader is plain Rust too); apps come from
 //! the desktop entries and their icons from the icon theme; the Wayland module is a placeholder.
+//! The portal's Settings give reduce motion; the password database the user's names; sysfs and
+//! procfs the machine facts; programs on `PATH` the terminal and the system sounds.
 
 use crate::PanelWindow;
 use session::Protocol;
@@ -21,8 +23,10 @@ mod clipboard;
 pub mod color;
 pub mod files;
 pub mod icon_theme;
+pub mod machine;
 pub mod media;
 pub mod monitor;
+pub mod motion;
 pub mod os_release;
 #[cfg(target_os = "linux")]
 pub(crate) mod paste;
@@ -31,15 +35,18 @@ pub(crate) mod portal;
 #[cfg(target_os = "linux")]
 pub(crate) mod processes;
 pub mod procfs;
+pub mod programs;
 pub mod remote_desktop;
 pub mod screens;
 pub mod selection;
 pub mod session;
 pub mod shortcuts;
+pub mod sound;
 pub mod startup;
 pub mod thumbnail_cache;
 #[cfg(target_os = "linux")]
 pub(crate) mod tray;
+pub mod user;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_os = "linux")]
@@ -200,7 +207,7 @@ pub(crate) fn pasteboard_support() -> crate::Support {
 #[cfg(target_os = "linux")]
 pub(crate) use clipboard::system_pasteboard;
 #[cfg(target_os = "linux")]
-pub(crate) use files::{open_file, reveal_files, reveal_in_file_manager};
+pub(crate) use files::{open_file, open_url, reveal_files, reveal_in_file_manager};
 #[cfg(target_os = "linux")]
 pub(crate) use x11::{overlay_debug, set_input_zone, set_overlay_frame, watch_screens};
 

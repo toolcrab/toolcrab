@@ -317,6 +317,11 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn the_end_sound_has_a_linux_sound() {
+        assert!(toolcrab_platform::linux::sound::event_id(DONE_SOUND).is_some());
+    }
+
     #[derive(Clone, Default)]
     pub(crate) struct FakeSounder(pub Arc<AtomicUsize>);
 
