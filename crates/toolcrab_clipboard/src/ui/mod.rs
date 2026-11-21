@@ -1137,9 +1137,9 @@ impl Render for ClipboardSection {
             .h(px(tokens::SEARCH_HEIGHT))
             .gap(px(tokens::GAP))
             .items_center()
+            .child(clear_button(dispatch, !all_pinned))
             .child(div().flex_1().child(Input::new(&self.search).small()))
-            .child(privacy_button(&self.model, "clipboard-privacy", cx))
-            .child(clear_button(dispatch, !all_pinned));
+            .child(privacy_button(&self.model, "clipboard-privacy", cx));
 
         let empty_text = if history_is_empty {
             Some(t!("clipboard.section.empty"))
