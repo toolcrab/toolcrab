@@ -126,20 +126,20 @@ pub(crate) fn source() -> Box<dyn AudioSource> {
     Box::new(source)
 }
 
-/// Whether the audio feature can work: `pactl` is there and the server answers it in time.
+/// Whether the audio feature can work: `pactl` and `parec` are on `PATH` (looked up, not
+/// started) and the server answers `pactl` in time.
 pub(crate) fn support() -> Support {
-    if !crate::linux::PROBES_START_PROGRAMS {
-        return Support::Absent;
-    }
-    let found = crate::linux::programs::find(&["pactl"]).is_some();
-    let answers = found
+    let find = |name| crate::linux::programs::find(&[name]).is_some();
+    let (pactl, parec) = (find("pactl"), find("parec"));
+    let answers = pactl
+        && crate::linux::PROBES_START_PROGRAMS
         && crate::launch::output_within(command(&["-f", "json", "info"]), PROBE_TIMEOUT).is_ok_and(
             |output| {
                 output.status.success()
                     && super::pactl::parse_info(&String::from_utf8_lossy(&output.stdout)).is_ok()
             },
         );
-    super::support(found, answers)
+    super::support(pactl, parec, answers)
 }
 
 pub(crate) fn output_mute() -> Option<bool> {

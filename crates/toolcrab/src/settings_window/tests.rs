@@ -1284,3 +1284,90 @@ fn a_limited_row_says_its_limit_after_its_description() {
         "no limit, no text"
     );
 }
+
+#[test]
+fn a_feature_missing_what_the_user_can_install_says_how_on_the_modules_page() {
+    use toolcrab_platform::{Capability, Support};
+    // The keys of `toolcrab_platform::linux::audio`, built only on Linux.
+    const SOUND_TOOLS_MISSING: &str = "platform.missing.sound_tools";
+    const LEVEL_METERS_MISSING: &str = "platform.limited.level_meters";
+    let how = "Sound controls are off: Toolcrab needs the programs pactl and parec. Install the \
+               package pulseaudio-utils (on Arch: libpulse) and restart Toolcrab.";
+    let pages = |audio: Support| {
+        outline(
+            &Config::default(),
+            &Capabilities::ALL.with(Capability::PerAppVolume, audio),
+        )
+    };
+    let modules = |pages: &[OutlinePage]| -> Vec<String> {
+        pages
+            .iter()
+            .find(|page| page.id == SettingsPage::MODULES.id())
+            .map(|page| page.items.iter().map(|(item, _)| item.clone()).collect())
+            .unwrap_or_default()
+    };
+
+    let missing = pages(Support::Missing(SOUND_TOOLS_MISSING));
+    let rows = modules(&missing);
+    assert!(
+        !rows.contains(&"module audio".to_string()),
+        "no switch: {rows:#?}"
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.starts_with("missing "))
+            .collect::<Vec<_>>(),
+        [&format!("missing audio: {how}")],
+        "one row, after the switches"
+    );
+    assert!(rows.last().unwrap().starts_with("missing audio"));
+    for page in &missing {
+        assert_ne!(page.id, "audio", "the audio page stays hidden");
+        assert!(
+            page.items
+                .iter()
+                .filter(|(item, _)| !item.starts_with("missing "))
+                .all(|(_, needs)| *needs != Some(Capability::PerAppVolume)),
+            "{}: an audio row without audio",
+            page.id
+        );
+    }
+
+    for shown in [Support::Available, Support::Limited(LEVEL_METERS_MISSING)] {
+        let rows = modules(&pages(shown));
+        assert!(rows.contains(&"module audio".to_string()), "{shown:?}");
+        assert!(
+            rows.iter().all(|row| !row.starts_with("missing ")),
+            "{shown:?}"
+        );
+    }
+    let absent = modules(&pages(Support::Absent));
+    assert!(!absent.contains(&"module audio".to_string()));
+    assert!(
+        absent.iter().all(|row| !row.starts_with("missing ")),
+        "nothing the user can fix, nothing said"
+    );
+}
+
+#[test]
+fn the_backend_reasons_and_limits_read_in_every_locale() {
+    let keys = [
+        "platform.missing.sound_tools",
+        "platform.limited.level_meters",
+    ];
+    for key in keys {
+        let english = toolcrab_ui::i18n::text_in("en", key, &[]);
+        assert_ne!(english, key, "{key} in English");
+        for locale in [
+            "de", "es-419", "es-ES", "fr-CA", "fr-FR", "it", "ja", "pt-BR", "ru", "tr", "uk",
+        ] {
+            let text = toolcrab_ui::i18n::text_in(locale, key, &[]);
+            assert_ne!(text, key, "{key} in {locale}");
+            assert_ne!(text, english, "{key} translated in {locale}");
+            assert!(
+                text.contains("pulseaudio-utils") && text.contains("libpulse"),
+                "{locale}"
+            );
+        }
+    }
+}

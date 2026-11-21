@@ -955,3 +955,6 @@ os:
 platform:
   limited:
     xwayland: "Nur Apps, die über XWayland laufen, werden erkannt. Eine Kopie aus einer anderen App erhält die strengste Regel der Liste."
+    level_meters: "Pegelanzeigen sind aus: Toolcrab braucht das Programm parec. Das Paket pulseaudio-utils (unter Arch: libpulse) installieren, dann Toolcrab neu starten."
+  missing:
+    sound_tools: "Die Tonsteuerung ist aus: Toolcrab braucht die Programme pactl und parec. Das Paket pulseaudio-utils (unter Arch: libpulse) installieren, dann Toolcrab neu starten."

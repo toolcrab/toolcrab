@@ -16,12 +16,19 @@ pub mod tap;
 
 use crate::Support;
 
-/// Whether the audio feature can work: `pactl` was found and the server answered it.
-pub fn support(pactl_found: bool, server_answers: bool) -> Support {
-    if pactl_found && server_answers {
-        Support::Available
-    } else {
-        Support::Absent
+/// Why sound is off where `pactl` is not installed (`Support::Missing`).
+pub const SOUND_TOOLS_MISSING: &str = "platform.missing.sound_tools";
+/// The limit where `pactl` works but `parec` is not installed: no level meters.
+pub const LEVEL_METERS_MISSING: &str = "platform.limited.level_meters";
+
+/// Whether the audio feature can work: `pactl` is on `PATH` and the server answered it; the
+/// level meters also need `parec`.
+pub fn support(pactl_found: bool, parec_found: bool, server_answers: bool) -> Support {
+    match (pactl_found, server_answers, parec_found) {
+        (false, _, _) => Support::Missing(SOUND_TOOLS_MISSING),
+        (true, false, _) => Support::Absent,
+        (true, true, true) => Support::Available,
+        (true, true, false) => Support::Limited(LEVEL_METERS_MISSING),
     }
 }
 
@@ -30,10 +37,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn audio_needs_both_pactl_and_an_answering_server() {
-        assert_eq!(support(true, true), Support::Available);
-        assert_eq!(support(true, false), Support::Absent);
-        assert_eq!(support(false, true), Support::Absent);
-        assert_eq!(support(false, false), Support::Absent);
+    fn with_both_programs_audio_needs_only_an_answering_server() {
+        assert_eq!(support(true, true, true), Support::Available);
+        assert_eq!(
+            support(true, true, false),
+            Support::Absent,
+            "no server: nothing the user installs fixes it"
+        );
+    }
+
+    #[test]
+    fn without_pactl_audio_is_missing_and_says_which_package() {
+        for (parec, answers) in [(true, true), (true, false), (false, true), (false, false)] {
+            let got = support(false, parec, answers);
+            assert_eq!(got, Support::Missing(SOUND_TOOLS_MISSING));
+            assert!(!got.usable(), "parec {parec}, answers {answers}");
+        }
+    }
+
+    #[test]
+    fn without_parec_the_volume_works_and_the_meters_say_why_not() {
+        let limited = support(true, false, true);
+        assert_eq!(limited, Support::Limited(LEVEL_METERS_MISSING));
+        assert!(limited.usable());
+        assert_eq!(
+            support(true, false, false),
+            Support::Absent,
+            "the server decides first"
+        );
     }
 }

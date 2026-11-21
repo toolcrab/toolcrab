@@ -129,19 +129,30 @@ pub enum Support {
     /// Works with a limit the UI says; the key of the text that says it (`platform.limited.*`).
     Limited(&'static str),
     Absent,
+    /// Absent because of something the user can fix, which only the settings and `doctor` say;
+    /// the key of the text that says it (`platform.missing.*`).
+    Missing(&'static str),
 }
 
 impl Support {
     /// Whether the function can be used (fully or with its limit).
     pub fn usable(self) -> bool {
-        !matches!(self, Support::Absent)
+        !matches!(self, Support::Absent | Support::Missing(_))
     }
 
     /// The key of the text that says the limit, while `Limited`.
     pub fn limit(self) -> Option<&'static str> {
         match self {
             Support::Limited(key) => Some(key),
-            Support::Available | Support::Absent => None,
+            Support::Available | Support::Absent | Support::Missing(_) => None,
+        }
+    }
+
+    /// The key of the text that says why it is absent and how to fix it, while `Missing`.
+    pub fn reason(self) -> Option<&'static str> {
+        match self {
+            Support::Missing(key) => Some(key),
+            Support::Available | Support::Limited(_) | Support::Absent => None,
         }
     }
 }
@@ -240,6 +251,15 @@ impl Capabilities {
         needs.is_none_or(|capability| {
             self.get(capability).usable() && self.offers(capability.requires())
         })
+    }
+
+    /// Why something that `needs` a capability is not offered, where the user can fix it: the
+    /// key of the first `Missing` reason of it or of what it `requires`.
+    pub fn missing_reason(&self, needs: Option<Capability>) -> Option<&'static str> {
+        let capability = needs?;
+        self.get(capability)
+            .reason()
+            .or_else(|| self.missing_reason(capability.requires()))
     }
 
     /// `self` with `capability` set to `support`.
@@ -381,6 +401,47 @@ mod tests {
         assert_eq!(limited.limit(), Some("platform.limited.xwayland"));
         assert!(!Support::Absent.usable());
         assert_eq!(Support::Absent.limit(), None);
+        assert_eq!(Support::Absent.reason(), None);
+        assert_eq!(limited.reason(), None);
+    }
+
+    #[test]
+    fn a_missing_function_is_absent_and_only_says_why() {
+        let missing = Support::Missing("platform.missing.x");
+        assert!(!missing.usable(), "hidden like an absent one");
+        assert_eq!(missing.limit(), None, "no limit text on a shown row");
+        assert_eq!(missing.reason(), Some("platform.missing.x"));
+        assert_eq!(Support::Available.reason(), None);
+        let capabilities = Capabilities::ALL.with(Capability::PerAppVolume, missing);
+        assert!(!capabilities.offers(Some(Capability::PerAppVolume)));
+        assert_eq!(
+            capabilities.missing_reason(Some(Capability::PerAppVolume)),
+            Some("platform.missing.x")
+        );
+        assert_eq!(capabilities.missing_reason(None), None);
+        assert_eq!(capabilities.missing_reason(Some(Capability::Tray)), None);
+        let no_samples = Capabilities::ALL.with(Capability::SystemSample, missing);
+        assert_eq!(
+            no_samples.missing_reason(Some(Capability::GpuSample)),
+            Some("platform.missing.x"),
+            "the reason of what it requires"
+        );
+        let both = no_samples.with(
+            Capability::GpuSample,
+            Support::Missing("platform.missing.y"),
+        );
+        assert_eq!(
+            both.missing_reason(Some(Capability::GpuSample)),
+            Some("platform.missing.y"),
+            "its own reason first"
+        );
+        assert_eq!(
+            Capabilities::ALL
+                .with(Capability::PerAppVolume, Support::Absent)
+                .missing_reason(Some(Capability::PerAppVolume)),
+            None,
+            "a plain absence has nothing to say"
+        );
     }
 
     #[test]
@@ -476,7 +537,7 @@ mod tests {
             // The tray, the hotkeys, pasting, the media keys, keep awake and the colour picker
             // depend on the session bus, the clipboard and the overlay windows on an X server,
             // the samples and the processes on procfs, the GPU load on sysfs (`nvidia-smi`
-            // outside tests), the terminal on `PATH`; the audio (`pactl`) is never probed here.
+            // outside tests), the terminal and the audio programs on `PATH`; the sound server is never asked here.
             let rest = Capabilities {
                 terminal: Support::Absent,
                 system_sample: Support::Absent,
@@ -494,10 +555,9 @@ mod tests {
                 ..capabilities()
             };
             assert_eq!(rest, Capabilities::NONE, "no other function yet");
-            assert_eq!(
-                capabilities().per_app_volume,
-                Support::Absent,
-                "a test starts no `pactl`"
+            assert!(
+                !capabilities().per_app_volume.usable(),
+                "a test starts no `pactl`, so the server never answers"
             );
         }
     }

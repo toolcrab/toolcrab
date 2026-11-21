@@ -927,3 +927,6 @@ os:
 platform:
   limited:
     xwayland: "XWayland 経由で動作するアプリだけを認識します。ほかのアプリからのコピーには、リストで最も厳しいルールが適用されます。"
+    level_meters: "レベルメーターはオフです。Toolcrabにはプログラムparecが必要です。パッケージpulseaudio-utils（Archではlibpulse）をインストールしてから、Toolcrabを再起動してください。"
+  missing:
+    sound_tools: "サウンドの操作はオフです。Toolcrabにはプログラムpactlとparecが必要です。パッケージpulseaudio-utils（Archではlibpulse）をインストールしてから、Toolcrabを再起動してください。"
