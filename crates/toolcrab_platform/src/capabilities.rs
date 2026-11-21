@@ -172,6 +172,7 @@ fn probe() -> Capabilities {
             source_app: crate::linux::source_app_support(pasteboard),
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
+            gpu_sample: crate::linux::gpu::support(),
             processes: crate::linux::processes::support(),
             terminal: crate::linux::programs::terminal_support(),
             ..Capabilities::NONE
@@ -437,7 +438,7 @@ mod tests {
         let samples = Capabilities::NONE.with(Capability::SystemSample, Support::Available);
         assert!(
             !samples.offers(gpu),
-            "a Linux session: samples without the GPU"
+            "a Linux session without a GPU source: samples without the GPU"
         );
         assert!(samples.offers(Some(Capability::SystemSample)));
         let no_samples = Capabilities::ALL.with(Capability::SystemSample, Support::Absent);
@@ -473,10 +474,12 @@ mod tests {
         } else {
             // The tray, the hotkeys, pasting, the media keys, keep awake and the colour picker
             // depend on the session bus, the clipboard and the overlay windows on an X server,
-            // the samples and the processes on procfs, the terminal on `PATH`.
+            // the samples and the processes on procfs, the GPU load on sysfs or `nvidia-smi`,
+            // the terminal on `PATH`.
             let rest = Capabilities {
                 terminal: Support::Absent,
                 system_sample: Support::Absent,
+                gpu_sample: Support::Absent,
                 processes: Support::Absent,
                 tray: Support::Absent,
                 global_hotkeys: Support::Absent,

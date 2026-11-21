@@ -898,7 +898,8 @@ pub struct SystemSample {
     pub gpu_percent: Option<f64>,
 }
 
-/// Reads CPU, memory, swap and (where offered) GPU load. Needs no permission; takes well under a millisecond.
+/// Reads CPU, memory, swap and (where offered) GPU load. Needs no permission; takes well under a
+/// millisecond, except where the GPU load comes from `nvidia-smi` (Linux): up to a second.
 pub fn system_sample() -> Result<SystemSample> {
     #[cfg(target_os = "macos")]
     return macos::system_sample();

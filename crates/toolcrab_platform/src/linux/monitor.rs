@@ -1,6 +1,6 @@
 //! Machine load from procfs: CPU ticks from the `cpu` line of `/proc/stat`, memory and swap
-//! from `/proc/meminfo`. The parsers are plain Rust, built and tested on every OS. Linux gives
-//! no memory pressure level and no GPU load in a file every driver fills, so both are absent.
+//! from `/proc/meminfo`, the GPU's from [`super::gpu`]. The parsers are plain Rust, built and
+//! tested on every OS. Linux gives no memory pressure level, so it is absent.
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -93,7 +93,7 @@ fn kib_bytes(value: &str) -> Option<u64> {
     }
 }
 
-/// A sample from the two files `read` returns by path.
+/// A sample from the two files `read` returns by path, without the GPU's load.
 pub fn sample_with(read: impl Fn(&str) -> std::io::Result<String>) -> Result<SystemSample> {
     let cpu = cpu_ticks(&read(STAT).with_context(|| format!("cannot read {STAT}"))?)?;
     let memory = memory(&read(MEMINFO).with_context(|| format!("cannot read {MEMINFO}"))?)?;
@@ -117,7 +117,11 @@ pub fn support_with(read: impl Fn(&str) -> std::io::Result<String>) -> crate::Su
 
 #[cfg(target_os = "linux")]
 pub(crate) fn system_sample() -> Result<SystemSample> {
-    sample_with(|path| std::fs::read_to_string(path))
+    let sample = sample_with(|path| std::fs::read_to_string(path))?;
+    Ok(SystemSample {
+        gpu_percent: super::gpu::gpu_percent(),
+        ..sample
+    })
 }
 
 #[cfg(target_os = "linux")]

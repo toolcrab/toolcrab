@@ -1,9 +1,9 @@
 //! The real [`Pactl`]: the `pactl` program, in the C locale so its words are never translated,
 //! with a time limit on every call.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -24,40 +24,18 @@ fn command(args: &[&str]) -> Command {
 
 impl Pactl for CommandPactl {
     fn run(&self, args: &[&str]) -> Result<String> {
-        let mut child = command(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("cannot start pactl")?;
-        let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
-        let mut guard = ChildGuard(child);
-        let (sender, output) = mpsc::sync_channel(1);
-        let reader = std::thread::Builder::new()
-            .name("toolcrab-pactl".into())
-            .spawn(move || {
-                let (mut out, mut err) = (String::new(), String::new());
-                if let Some(stdout) = stdout.as_mut() {
-                    let _ = stdout.read_to_string(&mut out);
-                }
-                if let Some(stderr) = stderr.as_mut() {
-                    let _ = stderr.read_to_string(&mut err);
-                }
-                let _ = sender.send((out, err));
-            });
-        if reader.is_err() {
-            guard.end();
-            bail!("cannot start the pactl reader thread");
-        }
-        let Ok((out, err)) = output.recv_timeout(CALL_TIMEOUT) else {
-            guard.end();
-            bail!("pactl {} did not answer in time", args.join(" "));
-        };
-        let status = guard.0.wait().context("cannot wait for pactl")?;
-        if !status.success() {
+        let output = crate::launch::output_within(command(args), CALL_TIMEOUT)
+            .with_context(|| format!("pactl {}", args.join(" ")))?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
             let reason = err.lines().next().unwrap_or("").trim();
-            bail!("pactl {} failed ({status}): {reason}", args.join(" "));
+            bail!(
+                "pactl {} failed ({}): {reason}",
+                args.join(" "),
+                output.status
+            );
         }
-        Ok(out)
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     fn subscribe(&self) -> Result<Subscription> {

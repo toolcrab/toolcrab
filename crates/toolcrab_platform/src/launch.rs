@@ -21,6 +21,58 @@ pub fn spawn_and_reap(mut command: Command) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Runs `command` (stdout and stderr piped) and gives its output once it ends; past `timeout`
+/// the child is killed and reaped and this is an error.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn output_within(
+    mut command: Command,
+    timeout: std::time::Duration,
+) -> anyhow::Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    use anyhow::Context;
+
+    let name = program_name(&command);
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("cannot start `{name}`"))?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let mut guard = ChildGuard(child);
+    let (sender, output) = std::sync::mpsc::sync_channel(1);
+    let reader = std::thread::Builder::new()
+        .name(format!("toolcrab-{name}"))
+        .spawn(move || {
+            fn all(pipe: Option<impl Read>) -> Vec<u8> {
+                let mut bytes = Vec::new();
+                if let Some(mut pipe) = pipe {
+                    let _ = pipe.read_to_end(&mut bytes);
+                }
+                bytes
+            }
+            let _ = sender.send((all(stdout), all(stderr)));
+        });
+    if reader.is_err() {
+        guard.end();
+        anyhow::bail!("cannot start the reader of `{name}`");
+    }
+    let Ok((stdout, stderr)) = output.recv_timeout(timeout) else {
+        guard.end();
+        anyhow::bail!("`{name}` did not end within {timeout:?}");
+    };
+    let status = guard
+        .0
+        .wait()
+        .with_context(|| format!("cannot wait for `{name}`"))?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// The file name of `command`'s program: `open` for `/usr/bin/open`.
 fn program_name(command: &Command) -> String {
     let program = Path::new(command.get_program());
@@ -106,6 +158,44 @@ mod tests {
         assert!(guard.has_ended());
         guard.end();
         assert!(guard.has_ended(), "ending twice is harmless");
+    }
+
+    #[cfg(unix)]
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_quick_program_gives_its_output_and_status() {
+        let limit = std::time::Duration::from_secs(5);
+        let output = output_within(shell("echo out; echo err >&2; exit 3"), limit).unwrap();
+        assert_eq!(output.stdout, b"out\n");
+        assert_eq!(output.stderr, b"err\n");
+        assert_eq!(output.status.code(), Some(3));
+        let silent = output_within(Command::new("true"), limit).unwrap();
+        assert!(silent.status.success() && silent.stdout.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_past_its_time_is_killed_and_an_error() {
+        let started = std::time::Instant::now();
+        let late = output_within(
+            shell("echo early; exec sleep 30"),
+            std::time::Duration::from_millis(200),
+        );
+        assert!(late.unwrap_err().to_string().contains("did not end"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_missing_program_is_an_error_without_waiting() {
+        let missing = Command::new("/nonexistent/toolcrab-test-no-such-program");
+        let error = output_within(missing, std::time::Duration::from_secs(30)).unwrap_err();
+        assert!(error.to_string().contains("cannot start"), "{error}");
     }
 
     #[cfg(unix)]

@@ -4,7 +4,7 @@
 //! StatusNotifierItem; X11 gives the displays, the popover's panel window, the clipboard, the
 //! focused window and the keyboard layout; the portal gives the hotkeys, the paste keys, keep
 //! awake (else the ScreenSaver service) and the colour picker; MPRIS gives the media keys;
-//! procfs gives the machine load;
+//! procfs gives the machine load, sysfs or `nvidia-smi` the GPU's;
 //! `xdg-open` and the file manager open and show files; file previews come from the shared
 //! thumbnail cache; processes come from procfs (its reader is plain Rust too); apps come from
 //! the desktop entries and their icons from the icon theme; the Wayland module is a placeholder.
@@ -24,6 +24,7 @@ pub mod awake;
 mod clipboard;
 pub mod color;
 pub mod files;
+pub mod gpu;
 pub mod icon_theme;
 pub mod machine;
 pub mod media;
