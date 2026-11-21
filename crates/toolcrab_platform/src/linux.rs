@@ -11,7 +11,7 @@
 //! The portal's Settings give reduce motion; the password database the user's names; sysfs and
 //! procfs the machine facts; programs on `PATH` the terminal and the system sounds. Audio
 //! (devices, mutes, balance, per-app volume and level meters) goes over the PulseAudio
-//! protocol through `pactl` and `parec`; their parsers and the tap logic are plain Rust.
+//! native protocol (`pulse-native`); everything above the socket is plain Rust.
 
 use crate::PanelWindow;
 use session::Protocol;
@@ -58,10 +58,10 @@ mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
 
-/// Whether the probes may start a program (`pactl`, `nvidia-smi`); never in a test build
-/// (this crate's tests or feature `test-support`).
+/// Whether the probes may start a program (`nvidia-smi`) or connect to the sound server;
+/// never in a test build (this crate's tests or feature `test-support`).
 #[cfg(target_os = "linux")]
-pub(crate) const PROBES_START_PROGRAMS: bool = !cfg!(any(test, feature = "test-support"));
+pub(crate) const PROBES_TOUCH_SYSTEM: bool = !cfg!(any(test, feature = "test-support"));
 
 /// The `WAYLAND_DISPLAY` that [`choose_display_backend`] hid from GPUI.
 #[cfg(target_os = "linux")]

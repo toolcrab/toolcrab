@@ -1,12 +1,13 @@
 //! Volume taps and meter taps over the PulseAudio protocol. A tap covers every stream (sink
 //! input) of its processes, also streams that start later (`Hub::wake`, from the source's
-//! `pactl subscribe` watch).
+//! event watch).
 //!
 //! A volume tap sets each stream's volume to the tap's gain and balance: the gain is a linear
 //! factor on the samples, as on macOS, so it becomes the cubic PulseAudio volume
 //! `cbrt(gain) × 100 %` (0.5 → 79 %, -6 dB). A tap keeps its streams on its output device,
 //! moving them there (and back there when the server moves them, as on a new default). When
-//! the tap ends every stream it changed gets back what it had (`restore`). Both kinds read levels from `parec` recordings of the streams (`meter`).
+//! the tap ends every stream it changed gets back what it had (`restore`). Both kinds read
+//! levels from recordings of the streams (`meter`).
 //!
 //! Threading: one worker thread per tap applies gain changes (polled from the `TapMeter`, as
 //! the macOS audio thread reads it) and new streams; one thread per recording measures it.
@@ -19,9 +20,8 @@ use std::thread;
 use std::time::Duration;
 
 use super::meter::{Hears, Recorder};
-use super::pactl::{self, Stream, VOLUME_MAX, VOLUME_NORM};
 use super::restore::{self, Ledger, StateFile, Touched};
-use super::source::Pactl;
+use super::server::{Call, Server, Stream, VOLUME_MAX, VOLUME_NORM};
 use crate::audio::{ChannelGains, TapError, TapMeter, VolumeTap};
 
 /// How often a volume tap looks for a new gain or balance.
@@ -74,10 +74,11 @@ fn current(stream: &Stream) -> Vec<u32> {
     }
 }
 
-fn volume_call(index: u32, volumes: &[u32]) -> Vec<String> {
-    let mut call = vec!["set-sink-input-volume".to_owned(), index.to_string()];
-    call.extend(volumes.iter().map(u32::to_string));
-    call
+fn volume_call(index: u32, volumes: &[u32]) -> Call {
+    Call::StreamVolume {
+        index,
+        volumes: volumes.to_vec(),
+    }
 }
 
 enum Message {
@@ -85,9 +86,9 @@ enum Message {
     Stop,
 }
 
-/// What the taps of one source share: `pactl`, the list of changed streams and the wake-ups.
+/// What the taps of one source share: the server, the list of changed streams and the wake-ups.
 pub struct Hub {
-    pactl: Arc<dyn Pactl>,
+    server: Arc<dyn Server>,
     ledger: Mutex<Ledger>,
     wakers: Mutex<Vec<Sender<Message>>>,
     next_owner: AtomicU64,
@@ -101,15 +102,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn run(pactl: &dyn Pactl, call: &[String]) -> anyhow::Result<String> {
-    let args: Vec<&str> = call.iter().map(String::as_str).collect();
-    pactl.run(&args)
-}
-
 impl Hub {
-    pub fn new(pactl: Arc<dyn Pactl>, file: Box<dyn StateFile>) -> Self {
+    pub fn new(server: Arc<dyn Server>, file: Box<dyn StateFile>) -> Self {
         Self {
-            pactl,
+            server,
             ledger: Mutex::new(Ledger::new(file)),
             wakers: Mutex::default(),
             next_owner: AtomicU64::new(restore::ORPHAN + 1),
@@ -122,15 +118,9 @@ impl Hub {
         lock(&self.wakers).retain(|waker| waker.send(Message::Streams).is_ok());
     }
 
-    fn json(&self, args: &[&str]) -> anyhow::Result<String> {
-        let mut argv = vec!["-f", "json"];
-        argv.extend_from_slice(args);
-        self.pactl.run(&argv)
-    }
-
     fn sink_names(&self) -> Vec<String> {
-        self.json(&["list", "sinks"])
-            .and_then(|text| pactl::parse_sinks(&text))
+        self.server
+            .sinks()
             .map(|sinks| sinks.into_iter().map(|sink| sink.name).collect())
             .unwrap_or_default()
     }
@@ -143,7 +133,7 @@ impl Hub {
             .is_some_and(|sink| sinks.contains(sink));
         restore::give_back(index, touched, sink_exists)
             .iter()
-            .filter(|call| run(&*self.pactl, call).is_err())
+            .filter(|call| self.server.call(call).is_err())
             .count()
             == 0
     }
@@ -158,8 +148,8 @@ impl Hub {
             return;
         }
         let read = || -> anyhow::Result<_> {
-            let info = pactl::parse_info(&self.json(&["info"])?)?;
-            let streams = pactl::parse_streams(&self.json(&["list", "sink-inputs"])?)?;
+            let info = self.server.info()?;
+            let streams = self.server.streams()?;
             Ok((info, streams))
         };
         let Ok((info, streams)) = read() else {
@@ -232,8 +222,8 @@ impl Worker {
     fn refresh(&mut self) -> Result<(), TapError> {
         let streams = self
             .hub
-            .json(&["list", "sink-inputs"])
-            .and_then(|text| pactl::parse_streams(&text))
+            .server
+            .streams()
             .map_err(|_| TapError::ProcessesGone)?;
         let mine: Vec<Stream> = streams
             .into_iter()
@@ -307,9 +297,6 @@ impl Worker {
 
     /// Starts recordings for streams without one, while there are free slots.
     fn fill_recorders(&mut self) {
-        if !self.hub.pactl.can_record() {
-            return;
-        }
         let hears = match self.kind {
             Kind::Volume { .. } => Hears::AfterGain,
             Kind::Meter => Hears::AsIs,
@@ -321,7 +308,7 @@ impl Worker {
             }
             if tracked.recorder.is_none() {
                 tracked.recorder =
-                    self.hub.pactl.record(*index).ok().and_then(|recording| {
+                    self.hub.server.record(*index).ok().and_then(|recording| {
                         Recorder::start(recording, self.meter.clone(), hears)
                     });
                 free -= usize::from(tracked.recorder.is_some());
@@ -347,8 +334,8 @@ impl Worker {
 
     fn route(&self, output: &str) -> Result<Route, TapError> {
         let read = || -> anyhow::Result<_> {
-            let info = pactl::parse_info(&self.hub.json(&["info"])?)?;
-            let sinks = pactl::parse_sinks(&self.hub.json(&["list", "sinks"])?)?;
+            let info = self.hub.server.info()?;
+            let sinks = self.hub.server.sinks()?;
             Ok((info, sinks))
         };
         let (info, sinks) = read().map_err(|_| TapError::ProcessesGone)?;
@@ -380,7 +367,7 @@ impl Worker {
             ledger.set_on(pid, &target);
         }
         self.place(stream, route, output);
-        let _ = run(&*self.hub.pactl, &volume_call(index, &target));
+        let _ = self.hub.server.call(&volume_call(index, &target));
         true
     }
 
@@ -393,12 +380,10 @@ impl Worker {
         }
         let home = on.and_then(|name| super::source::checked_name(name).ok());
         lock(&self.hub.ledger).moved(index, home, output);
-        let call = [
-            "move-sink-input".to_owned(),
-            index.to_string(),
-            output.to_owned(),
-        ];
-        let _ = run(&*self.hub.pactl, &call);
+        let _ = self.hub.server.call(&Call::MoveStream {
+            index,
+            sink: output.to_owned(),
+        });
     }
 
     /// Sets the current gain and balance on every stream it holds, when they changed.
@@ -415,7 +400,7 @@ impl Worker {
             }
             let target = targets(&tracked.stream, gain, balance);
             lock(&self.hub.ledger).set_on(tracked.stream.pid().unwrap_or(0), &target);
-            let _ = run(&*self.hub.pactl, &volume_call(*index, &target));
+            let _ = self.hub.server.call(&volume_call(*index, &target));
         }
     }
 
@@ -469,11 +454,7 @@ impl Worker {
         if failed.is_empty() {
             return;
         }
-        let streams = self
-            .hub
-            .json(&["list", "sink-inputs"])
-            .and_then(|text| pactl::parse_streams(&text))
-            .ok();
+        let streams = self.hub.server.streams().ok();
         let mut ledger = lock(&self.hub.ledger);
         for (index, touched) in failed {
             match &streams {
@@ -492,7 +473,7 @@ impl Drop for Worker {
     }
 }
 
-struct PactlTap {
+struct ServerTap {
     meter: Arc<TapMeter>,
     hub: Arc<Hub>,
     stop: Sender<Message>,
@@ -500,13 +481,13 @@ struct PactlTap {
     done: Receiver<()>,
 }
 
-impl VolumeTap for PactlTap {
+impl VolumeTap for ServerTap {
     fn meter(&self) -> Arc<TapMeter> {
         self.meter.clone()
     }
 }
 
-impl Drop for PactlTap {
+impl Drop for ServerTap {
     /// Waits a little for the give-back; a stalled server gets the rest from the worker
     /// alone (and the state file keeps what a quit cuts short for the next start).
     fn drop(&mut self) {
@@ -563,7 +544,7 @@ fn start(
             let _ = finished.send(());
         });
     match spawned {
-        Ok(_) => Ok(Box::new(PactlTap {
+        Ok(_) => Ok(Box::new(ServerTap {
             meter,
             hub: hub.clone(),
             stop: sender,
@@ -591,24 +572,15 @@ pub fn start_volume(
     )
 }
 
-/// The error of a meter where no stream can be recorded.
-pub const NO_RECORDER: TapError = TapError::Refused {
-    step: "record the app's sound: parec is not installed",
-    status: 0,
-};
-
-/// Starts a meter tap on `pids`; without a recorder there is no meter.
+/// Starts a meter tap on `pids`.
 pub fn start_meter(hub: &Arc<Hub>, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
-    if !hub.pactl.can_record() {
-        return Err(NO_RECORDER);
-    }
     start(hub, pids, 1.0, Kind::Meter)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::linux::audio::pactl::parse_streams;
+    use crate::linux::audio::server::tests::stream_info;
 
     #[test]
     fn the_gain_is_a_linear_factor_on_the_cubic_volume_scale() {
@@ -627,15 +599,14 @@ mod tests {
 
     #[test]
     fn the_balance_fades_one_side_and_leaves_other_channels_at_the_quieter_side() {
-        let streams = parse_streams(
-            r#"[{"channel_map":"front-left,front-right,front-center,rear-left",
-                 "volume":{"front-left":{"value":1},"front-right":{"value":1},
-                           "front-center":{"value":1},"rear-left":{"value":1}}},
-                {"channel_map":"mono","volume":{"mono":{"value":1}}},
-                {"volume":{"a":{"value":1},"b":{"value":9}}},
-                {}]"#,
-        )
-        .unwrap();
+        let streams: Vec<Stream> = [
+            stream_info(1, 53, None, &[1, 2, 3, 5], &[1; 4]),
+            stream_info(2, 53, None, &[0], &[1]),
+            stream_info(3, 53, None, &[1, 2, 3], &[1, 9]),
+            stream_info(4, 53, None, &[], &[]),
+        ]
+        .map(Stream::from)
+        .into();
         let half = raw_volume(0.5);
         assert_eq!(
             targets(&streams[0], 1.0, 0.5),
@@ -650,7 +621,7 @@ mod tests {
         assert_eq!(
             targets(&streams[2], 0.5, 1.0),
             [half],
-            "no map: one for all"
+            "no fitting map: one for all"
         );
         assert_eq!(current(&streams[2]), [9]);
         assert_eq!(targets(&streams[3], 0.5, 0.0), [half]);

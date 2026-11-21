@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use super::pactl::{Stream, VOLUME_MAX, VOLUME_NORM};
+use super::server::{Call, Stream, VOLUME_MAX, VOLUME_NORM};
 use super::source::checked_name;
 
 /// Where the list is kept between runs (the real file, or memory in tests).
@@ -264,24 +264,24 @@ pub fn decode(text: &str) -> Option<LeftOver> {
     Some(LeftOver { server, streams })
 }
 
-/// The `pactl` calls that give `touched` back to stream `index`: the sink first (when it was
-/// moved, `sink_exists` and its name is fit for argv), then the volumes.
-pub fn give_back(index: u32, touched: &Touched, sink_exists: bool) -> Vec<Vec<String>> {
+/// The calls that give `touched` back to stream `index`: the sink first (when it was moved,
+/// `sink_exists` and its name is a device name), then the volumes.
+pub fn give_back(index: u32, touched: &Touched, sink_exists: bool) -> Vec<Call> {
     let mut calls = Vec::new();
     if let Some(sink) = touched
         .sink
         .as_ref()
         .filter(|sink| sink_exists && checked_name(sink).is_ok())
     {
-        calls.push(vec![
-            "move-sink-input".into(),
-            index.to_string(),
-            sink.clone(),
-        ]);
+        calls.push(Call::MoveStream {
+            index,
+            sink: sink.clone(),
+        });
     }
-    let mut volume = vec!["set-sink-input-volume".into(), index.to_string()];
-    volume.extend(touched.volumes.iter().map(u32::to_string));
-    calls.push(volume);
+    calls.push(Call::StreamVolume {
+        index,
+        volumes: touched.volumes.clone(),
+    });
     calls
 }
 
@@ -336,7 +336,7 @@ pub(crate) mod tests {
         Stream {
             index: Some(index),
             channels: (0..channels)
-                .map(|_| super::super::pactl::Channel {
+                .map(|_| super::super::server::Channel {
                     position: "front-left".into(),
                     volume: VOLUME_NORM,
                 })
@@ -469,24 +469,31 @@ pub(crate) mod tests {
             volumes: vec![60000, 50000],
             sink: Some("speakers".into()),
         };
+        let volume = Call::StreamVolume {
+            index: 80,
+            volumes: vec![60000, 50000],
+        };
         assert_eq!(
             give_back(80, &touched, true),
             [
-                vec!["move-sink-input", "80", "speakers"],
-                vec!["set-sink-input-volume", "80", "60000", "50000"],
+                Call::MoveStream {
+                    index: 80,
+                    sink: "speakers".into()
+                },
+                volume.clone(),
             ]
         );
         assert_eq!(
             give_back(80, &touched, false),
-            [vec!["set-sink-input-volume", "80", "60000", "50000"]],
+            std::slice::from_ref(&volume),
             "a sink that is gone is not moved to"
         );
-        for unsafe_name in ["--server=evil", "-h", "a\nb"] {
-            touched.sink = Some(unsafe_name.into());
+        for odd_name in ["", "-h", "a\nb"] {
+            touched.sink = Some(odd_name.into());
             assert_eq!(
                 give_back(80, &touched, true),
-                [vec!["set-sink-input-volume", "80", "60000", "50000"]],
-                "{unsafe_name:?} never reaches argv"
+                std::slice::from_ref(&volume),
+                "{odd_name:?} is no device name"
             );
         }
     }

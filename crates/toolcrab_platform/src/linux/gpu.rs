@@ -145,7 +145,7 @@ mod os {
                 super::find_source(
                     super::busy_files(Path::new(DRM), names),
                     crate::linux::programs::find(&[NVIDIA_SMI])
-                        .filter(|_| crate::linux::PROBES_START_PROGRAMS),
+                        .filter(|_| crate::linux::PROBES_TOUCH_SYSTEM),
                     &System,
                 )
             })

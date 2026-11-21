@@ -6796,6 +6796,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-quick-look-thumbnailing",
+ "pulse-native",
  "raw-window-handle",
  "resvg 0.46.0",
  "serde",

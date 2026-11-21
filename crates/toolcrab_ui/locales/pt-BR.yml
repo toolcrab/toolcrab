@@ -983,6 +983,3 @@ os:
 platform:
   limited:
     xwayland: "Só são reconhecidos os apps executados pelo XWayland. Uma cópia de qualquer outro app recebe a regra mais rígida da lista."
-    level_meters: "Os medidores de nível estão desligados: o Toolcrab precisa do programa parec. Instale o pacote pulseaudio-utils (no Arch: libpulse) e reinicie o Toolcrab."
-  missing:
-    sound_tools: "Os controles de som estão desligados: o Toolcrab precisa dos programas pactl e parec. Instale o pacote pulseaudio-utils (no Arch: libpulse) e reinicie o Toolcrab."

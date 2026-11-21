@@ -1011,6 +1011,3 @@ os:
 platform:
   limited:
     xwayland: "Розпізнаються лише програми, що працюють через XWayland. До копії з будь-якої іншої програми застосовується найсуворіше правило зі списку."
-    level_meters: "Індикатори рівня вимкнено: Toolcrab потрібна програма parec. Установіть пакет pulseaudio-utils (в Arch: libpulse), потім перезапустіть Toolcrab."
-  missing:
-    sound_tools: "Керування звуком вимкнено: Toolcrab потрібні програми pactl і parec. Установіть пакет pulseaudio-utils (в Arch: libpulse), потім перезапустіть Toolcrab."

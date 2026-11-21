@@ -978,6 +978,3 @@ os:
 platform:
   limited:
     xwayland: "Only apps running through XWayland are recognised. A copy from any other app gets the strictest rule in the list."
-    level_meters: "Level meters are off: Toolcrab needs the program parec. Install the package pulseaudio-utils (on Arch: libpulse) and restart Toolcrab."
-  missing:
-    sound_tools: "Sound controls are off: Toolcrab needs the programs pactl and parec. Install the package pulseaudio-utils (on Arch: libpulse) and restart Toolcrab."

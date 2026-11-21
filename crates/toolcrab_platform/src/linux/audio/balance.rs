@@ -3,7 +3,7 @@
 //! 0.5 the centre, 1 full right. Setting it keeps the louder side's level, so the overall
 //! volume (the loudest channel) stays.
 
-use super::pactl::{Channel, VOLUME_MAX};
+use super::server::{Channel, VOLUME_MAX};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
@@ -93,7 +93,7 @@ pub fn with_balance(channels: &[Channel], balance: f32) -> Option<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::linux::audio::pactl::VOLUME_NORM;
+    use crate::linux::audio::server::VOLUME_NORM;
 
     fn channels(pairs: &[(&str, u32)]) -> Vec<Channel> {
         pairs

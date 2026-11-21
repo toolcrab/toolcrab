@@ -955,6 +955,3 @@ os:
 platform:
   limited:
     xwayland: "Yalnızca XWayland üzerinden çalışan uygulamalar tanınır. Başka bir uygulamadan yapılan kopyaya listedeki en katı kural uygulanır."
-    level_meters: "Seviye göstergeleri kapalı: Toolcrab'ın parec programına ihtiyacı var. pulseaudio-utils paketini (Arch'ta: libpulse) kurun ve Toolcrab'ı yeniden başlatın."
-  missing:
-    sound_tools: "Ses denetimleri kapalı: Toolcrab'ın pactl ve parec programlarına ihtiyacı var. pulseaudio-utils paketini (Arch'ta: libpulse) kurun ve Toolcrab'ı yeniden başlatın."

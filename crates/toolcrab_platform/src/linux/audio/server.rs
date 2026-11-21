@@ -1,0 +1,741 @@
+//! What the audio logic reads from and asks of the sound server (PulseAudio or
+//! pipewire-pulse), and the [`Server`] seam in front of it: the real one speaks the native
+//! protocol (`system`), tests use a fake. The server's own records are turned into these
+//! smaller ones here, so the conversion is tested on every OS.
+
+use std::collections::HashMap;
+
+use anyhow::Result;
+use pulse_native::{
+    ChannelVolume, Facility, Proplist, SinkInfo, SinkInputInfo, SourceInfo, Volume,
+};
+
+use super::meter::Recording;
+
+/// `PA_VOLUME_NORM`: the raw volume of 100 %.
+pub const VOLUME_NORM: u32 = Volume::NORM.0;
+/// `PA_VOLUME_MAX`: the largest raw volume the server accepts.
+pub const VOLUME_MAX: u32 = Volume::MAX.0;
+
+/// One channel of a device: its position name (`front-left`, `mono`, …) and raw volume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Channel {
+    pub position: String,
+    pub volume: u32,
+}
+
+/// The active port of a device.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Port {
+    pub name: String,
+    /// `Speaker`, `Headphones`, `HDMI`, … (newer servers only).
+    pub kind: Option<String>,
+}
+
+/// A sink (an output device).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Sink {
+    /// The server's index of the sink (it names the sink of a stream).
+    pub index: Option<u32>,
+    pub name: String,
+    pub description: Option<String>,
+    pub mute: Option<bool>,
+    /// In the order of the channel map; empty when the volume could not be read.
+    pub channels: Vec<Channel>,
+    /// True when `channels` follows the device's channel map, which setting volumes needs.
+    pub ordered: bool,
+    pub active_port: Option<Port>,
+    pub properties: HashMap<String, String>,
+}
+
+/// A source (an input device, or the monitor of a sink).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Source {
+    pub name: String,
+    pub mute: Option<bool>,
+    /// True for the monitor of a sink, which is not a microphone.
+    pub monitor: bool,
+}
+
+/// A sink input (one playback stream of an app).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Stream {
+    /// The server's index of the stream; streams without one cannot be changed.
+    pub index: Option<u32>,
+    /// The index of the sink it plays on.
+    pub sink: Option<u32>,
+    pub corked: bool,
+    /// As [`Sink::channels`].
+    pub channels: Vec<Channel>,
+    pub ordered: bool,
+    pub properties: HashMap<String, String>,
+}
+
+impl Stream {
+    /// The process that plays it: `application.process.id`, a positive number.
+    pub fn pid(&self) -> Option<u32> {
+        self.properties
+            .get("application.process.id")?
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|pid| *pid > 0)
+    }
+}
+
+/// The default devices and the identity of the server run.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServerInfo {
+    pub default_sink: Option<String>,
+    pub default_source: Option<String>,
+    /// The server's random cookie, new at every server start.
+    pub cookie: Option<String>,
+    pub server_name: Option<String>,
+}
+
+impl ServerInfo {
+    /// What tells this server run from the next one; `None` without a cookie.
+    pub fn identity(&self) -> Option<String> {
+        let cookie = self.cookie.as_deref()?;
+        Some(format!(
+            "{}|{cookie}",
+            self.server_name.as_deref().unwrap_or("")
+        ))
+    }
+}
+
+/// A change asked of the server. Raw volumes are one per channel, or one for every channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    StreamVolume {
+        index: u32,
+        volumes: Vec<u32>,
+    },
+    MoveStream {
+        index: u32,
+        sink: String,
+    },
+    SinkVolume {
+        sink: String,
+        volumes: Vec<u32>,
+    },
+    /// `sink` may be `@DEFAULT_SINK@`, which the server resolves.
+    SinkMute {
+        sink: String,
+        muted: bool,
+    },
+    SourceMute {
+        source: String,
+        muted: bool,
+    },
+    DefaultSink(String),
+}
+
+/// The operations of the sound server the audio feature uses. Every call may block for a
+/// bounded time and fails when the server cannot be reached.
+pub trait Server: Send + Sync + 'static {
+    fn info(&self) -> Result<ServerInfo>;
+    fn sinks(&self) -> Result<Vec<Sink>>;
+    fn sources(&self) -> Result<Vec<Source>>;
+    fn streams(&self) -> Result<Vec<Stream>>;
+    fn call(&self, call: &Call) -> Result<()>;
+    /// Starts listening to the server's change events.
+    fn subscribe(&self) -> Result<Subscription>;
+    /// Starts recording the stream `index` (see `meter`).
+    fn record(&self, index: u32) -> Result<Recording>;
+}
+
+/// A running subscription to the server's change events.
+pub struct Subscription {
+    /// What each event is about; they end when the connection ends or is stopped.
+    pub events: Box<dyn Iterator<Item = Facility> + Send>,
+    /// Ends the connection, which also ends `events`.
+    pub stop: Box<dyn FnOnce() + Send>,
+}
+
+/// Whether an event can change the snapshot. Clients are not: every connection of ours (one
+/// per level meter) is a client, so listening to them would loop.
+pub fn wakes_watch(facility: Facility) -> bool {
+    matches!(
+        facility,
+        Facility::Sink | Facility::Source | Facility::SinkInput | Facility::Server | Facility::Card
+    )
+}
+
+/// The volumes of a call for a stream or device of `channels` channels: one value is
+/// spread over every channel, as the server wants one per channel.
+pub fn channel_volume(volumes: &[u32], channels: usize) -> ChannelVolume {
+    let volumes: Vec<Volume> = match volumes {
+        [one] => vec![Volume(*one); channels.max(1)],
+        many => many.iter().copied().map(Volume).collect(),
+    };
+    ChannelVolume(volumes)
+}
+
+/// `pa_channel_position_to_string`.
+fn position_name(position: u8) -> String {
+    const NAMED: [&str; 12] = [
+        "mono",
+        "front-left",
+        "front-right",
+        "front-center",
+        "rear-center",
+        "rear-left",
+        "rear-right",
+        "lfe",
+        "front-left-of-center",
+        "front-right-of-center",
+        "side-left",
+        "side-right",
+    ];
+    const TOP: [&str; 7] = [
+        "top-center",
+        "top-front-left",
+        "top-front-right",
+        "top-front-center",
+        "top-rear-left",
+        "top-rear-right",
+        "top-rear-center",
+    ];
+    match position {
+        0..=11 => NAMED[usize::from(position)].to_owned(),
+        12..=43 => format!("aux{}", position - 12),
+        44..=50 => TOP[usize::from(position - 44)].to_owned(),
+        other => format!("position-{other}"),
+    }
+}
+
+/// The name of a `pa_device_port_type`, as PulseAudio's tools show it; `None` for unknown.
+fn port_kind(kind: u32) -> Option<&'static str> {
+    const KINDS: [&str; 22] = [
+        "Aux",
+        "Speaker",
+        "Headphones",
+        "Line",
+        "Mic",
+        "Headset",
+        "Handset",
+        "Earpiece",
+        "SPDIF",
+        "HDMI",
+        "TV",
+        "Radio",
+        "Video",
+        "USB",
+        "Bluetooth",
+        "Portable",
+        "Handsfree",
+        "Car",
+        "HiFi",
+        "Phone",
+        "Network",
+        "Analog",
+    ];
+    KINDS
+        .get(usize::try_from(kind.checked_sub(1)?).ok()?)
+        .copied()
+}
+
+/// The text properties; binary ones are left out.
+fn properties(list: &Proplist) -> HashMap<String, String> {
+    list.0
+        .keys()
+        .filter_map(|key| Some((key.clone(), list.get_str(key)?.to_owned())))
+        .collect()
+}
+
+/// The channels in the order of `map`, ordered when every position has a volume.
+fn channels(map: &pulse_native::ChannelMap, volume: &ChannelVolume) -> (Vec<Channel>, bool) {
+    if map.0.len() == volume.0.len() {
+        let channels = map
+            .0
+            .iter()
+            .zip(&volume.0)
+            .map(|(position, volume)| Channel {
+                position: position_name(*position),
+                volume: volume.0,
+            })
+            .collect();
+        return (channels, true);
+    }
+    let channels = volume
+        .0
+        .iter()
+        .enumerate()
+        .map(|(i, volume)| Channel {
+            position: format!("channel-{i}"),
+            volume: volume.0,
+        })
+        .collect();
+    (channels, false)
+}
+
+fn non_empty(text: Option<String>) -> Option<String> {
+    text.filter(|text| !text.is_empty())
+}
+
+/// `PA_INVALID_INDEX` is no index.
+fn index(index: u32) -> Option<u32> {
+    (index != u32::MAX).then_some(index)
+}
+
+impl From<SinkInfo> for Sink {
+    fn from(info: SinkInfo) -> Self {
+        let (channels, ordered) = channels(&info.channel_map, &info.volume);
+        let active_port = non_empty(info.active_port).map(|name| Port {
+            kind: info
+                .ports
+                .iter()
+                .find(|port| port.name == name)
+                .and_then(|port| port_kind(port.port_type))
+                .map(str::to_owned),
+            name,
+        });
+        Sink {
+            index: index(info.index),
+            name: info.name,
+            description: non_empty(info.description),
+            mute: Some(info.muted),
+            channels,
+            ordered,
+            active_port,
+            properties: properties(&info.properties),
+        }
+    }
+}
+
+impl From<SourceInfo> for Source {
+    fn from(info: SourceInfo) -> Self {
+        let monitor = info.monitor_of_sink.is_some()
+            || info.properties.get_str("device.class") == Some("monitor");
+        Source {
+            name: info.name,
+            mute: Some(info.muted),
+            monitor,
+        }
+    }
+}
+
+impl From<SinkInputInfo> for Stream {
+    fn from(info: SinkInputInfo) -> Self {
+        let (channels, ordered) = channels(&info.channel_map, &info.volume);
+        Stream {
+            index: index(info.index),
+            sink: index(info.sink),
+            corked: info.corked,
+            channels,
+            ordered,
+            properties: properties(&info.properties),
+        }
+    }
+}
+
+impl From<pulse_native::ServerInfo> for ServerInfo {
+    fn from(info: pulse_native::ServerInfo) -> Self {
+        ServerInfo {
+            default_sink: non_empty(info.default_sink_name),
+            default_source: non_empty(info.default_source_name),
+            cookie: Some(format!(
+                "{:04x}:{:04x}",
+                info.cookie >> 16,
+                info.cookie & 0xffff
+            )),
+            server_name: non_empty(info.server_name),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use pulse_native::{ChannelMap, DeviceState, FormatInfo, PortInfo, SampleFormat, SampleSpec};
+
+    use super::*;
+
+    const FL: u8 = 1;
+    const FR: u8 = 2;
+    const FC: u8 = 3;
+    const RL: u8 = 5;
+    const RR: u8 = 6;
+    const LFE: u8 = 7;
+    /// The speaker, headphones and HDMI port types.
+    const SPEAKER: u32 = 2;
+    const HEADPHONES: u32 = 3;
+    const HDMI: u32 = 10;
+
+    pub(crate) fn props(pairs: &[(&str, &str)]) -> Proplist {
+        let mut list = Proplist::new();
+        for (key, value) in pairs {
+            list.set_str(key, value);
+        }
+        list
+    }
+
+    fn spec(channels: usize) -> SampleSpec {
+        SampleSpec {
+            format: SampleFormat::S16Le,
+            channels: channels as u8,
+            rate: 48_000,
+        }
+    }
+
+    fn volume(raw: &[u32]) -> ChannelVolume {
+        ChannelVolume(raw.iter().copied().map(Volume).collect())
+    }
+
+    fn port(name: &str, port_type: u32) -> PortInfo {
+        PortInfo {
+            name: name.into(),
+            description: None,
+            priority: 0,
+            available: 0,
+            availability_group: None,
+            port_type,
+        }
+    }
+
+    /// A sink as the server lists it, with the given channel `positions` and raw `volumes`.
+    pub(crate) fn sink_info(index: u32, name: &str, positions: &[u8], volumes: &[u32]) -> SinkInfo {
+        SinkInfo {
+            index,
+            name: name.into(),
+            description: None,
+            sample_spec: spec(positions.len()),
+            channel_map: ChannelMap(positions.to_vec()),
+            owner_module: None,
+            volume: volume(volumes),
+            muted: false,
+            monitor_source: None,
+            monitor_source_name: None,
+            latency_usec: 0,
+            driver: None,
+            flags: 0,
+            properties: Proplist::new(),
+            configured_latency_usec: 0,
+            base_volume: Volume::NORM,
+            state: DeviceState::Suspended,
+            volume_steps: 0,
+            card: None,
+            ports: Vec::new(),
+            active_port: None,
+            formats: Vec::new(),
+        }
+    }
+
+    pub(crate) fn source_info(name: &str, muted: bool, monitor_of: Option<u32>) -> SourceInfo {
+        SourceInfo {
+            index: 0,
+            name: name.into(),
+            description: None,
+            sample_spec: spec(2),
+            channel_map: ChannelMap::stereo(),
+            owner_module: None,
+            volume: volume(&[VOLUME_NORM; 2]),
+            muted,
+            monitor_of_sink: monitor_of,
+            monitor_of_sink_name: None,
+            latency_usec: 0,
+            driver: None,
+            flags: 0,
+            properties: Proplist::new(),
+            configured_latency_usec: 0,
+            base_volume: Volume::NORM,
+            state: DeviceState::Idle,
+            volume_steps: 0,
+            card: None,
+            ports: Vec::new(),
+            active_port: None,
+            formats: Vec::new(),
+        }
+    }
+
+    /// A sink input on `sink` of the process `pid` (`None`: no pid property).
+    pub(crate) fn stream_info(
+        index: u32,
+        sink: u32,
+        pid: Option<&str>,
+        positions: &[u8],
+        volumes: &[u32],
+    ) -> SinkInputInfo {
+        SinkInputInfo {
+            index,
+            name: "playback".into(),
+            owner_module: None,
+            client: None,
+            sink,
+            sample_spec: spec(positions.len()),
+            channel_map: ChannelMap(positions.to_vec()),
+            volume: volume(volumes),
+            buffer_latency_usec: 0,
+            sink_latency_usec: 0,
+            resample_method: None,
+            driver: None,
+            muted: false,
+            properties: pid.map_or_else(Proplist::new, |pid| {
+                props(&[("application.process.id", pid)])
+            }),
+            corked: false,
+            has_volume: true,
+            volume_writable: true,
+            format: FormatInfo::default(),
+        }
+    }
+
+    pub(crate) const SPEAKERS: &str = "alsa_output.pci-0000_00_1f.3.analog-stereo";
+    pub(crate) const HEADPHONES_SINK: &str = "bluez_output.00_1B_66_AA_BB_CC.1";
+
+    /// pipewire-pulse: built-in speakers (53, at 50 % / 25 %), Bluetooth headphones (61,
+    /// muted) and a 5.1 HDMI output (70).
+    pub(crate) fn pipewire_sinks() -> Vec<Sink> {
+        let mut speakers = sink_info(53, SPEAKERS, &[FL, FR], &[32768, 16384]);
+        speakers.description = Some("Built-in Audio Analog Stereo".into());
+        speakers.properties = props(&[
+            ("device.bus", "pci"),
+            ("device.form_factor", "internal"),
+            ("device.api", "alsa"),
+        ]);
+        speakers.ports = vec![
+            port("analog-output-speaker", SPEAKER),
+            port("analog-output-headphones", HEADPHONES),
+        ];
+        speakers.active_port = Some("analog-output-speaker".into());
+        let mut headphones = sink_info(61, HEADPHONES_SINK, &[FL, FR], &[VOLUME_NORM; 2]);
+        headphones.description = Some("WH-1000XM4".into());
+        headphones.muted = true;
+        headphones.properties = props(&[
+            ("device.bus", "bluetooth"),
+            ("device.api", "bluez5"),
+            ("device.form_factor", "headphone"),
+        ]);
+        headphones.ports = vec![port("headphone-output", HEADPHONES)];
+        headphones.active_port = Some("headphone-output".into());
+        let mut hdmi = sink_info(
+            70,
+            "alsa_output.pci-0000_01_00.1.hdmi-stereo",
+            &[FL, FR, RL, RR, FC, LFE],
+            &[VOLUME_NORM; 6],
+        );
+        hdmi.description = Some("HDMI".into());
+        hdmi.properties = props(&[("device.bus", "pci")]);
+        hdmi.ports = vec![port("hdmi-output-0", HDMI)];
+        hdmi.active_port = Some("hdmi-output-0".into());
+        [speakers, headphones, hdmi].map(Sink::from).into()
+    }
+
+    /// PulseAudio: a USB mono device without port types and a null sink.
+    pub(crate) fn pulse_sinks() -> Vec<Sink> {
+        let mut usb = sink_info(
+            0,
+            "alsa_output.usb-Generic_USB_Audio-00.mono-fallback",
+            &[0],
+            &[49152],
+        );
+        usb.description = Some("USB Audio Mono".into());
+        usb.properties = props(&[("device.bus", "usb")]);
+        usb.ports = vec![port("analog-output", 0)];
+        usb.active_port = Some("analog-output".into());
+        let mut null = sink_info(1, "auto_null", &[FL, FR], &[0, VOLUME_NORM]);
+        null.description = Some("Dummy Output".into());
+        null.properties = props(&[("device.class", "abstract")]);
+        [usb, null].map(Sink::from).into()
+    }
+
+    #[test]
+    fn sinks_keep_ordered_channels_ports_and_properties() {
+        let sinks = pipewire_sinks();
+        let speakers = &sinks[0];
+        assert_eq!(speakers.index, Some(53));
+        assert_eq!(speakers.name, SPEAKERS);
+        assert_eq!(
+            speakers.description.as_deref(),
+            Some("Built-in Audio Analog Stereo")
+        );
+        assert_eq!(speakers.mute, Some(false));
+        assert!(speakers.ordered);
+        assert_eq!(
+            speakers.channels,
+            vec![
+                Channel {
+                    position: "front-left".into(),
+                    volume: 32768
+                },
+                Channel {
+                    position: "front-right".into(),
+                    volume: 16384
+                },
+            ]
+        );
+        assert_eq!(
+            speakers.active_port,
+            Some(Port {
+                name: "analog-output-speaker".into(),
+                kind: Some("Speaker".into())
+            })
+        );
+        assert_eq!(speakers.properties["device.bus"], "pci");
+        assert_eq!(sinks[1].mute, Some(true));
+        let positions: Vec<&str> = sinks[2].channels.iter().map(|c| &*c.position).collect();
+        assert_eq!(
+            positions,
+            [
+                "front-left",
+                "front-right",
+                "rear-left",
+                "rear-right",
+                "front-center",
+                "lfe"
+            ]
+        );
+        let pulse = pulse_sinks();
+        assert_eq!(pulse[0].channels[0].position, "mono");
+        assert_eq!(pulse[0].active_port.as_ref().unwrap().kind, None);
+        assert_eq!(pulse[1].active_port, None);
+        assert_eq!(pulse[1].description.as_deref(), Some("Dummy Output"));
+    }
+
+    #[test]
+    fn a_volume_that_does_not_fit_the_map_is_kept_but_unordered() {
+        let sink = Sink::from(sink_info(1, "a", &[FL, FR], &[100]));
+        assert!(!sink.ordered);
+        assert_eq!(sink.channels.len(), 1);
+        assert_eq!(sink.channels[0].volume, 100);
+        let none = Sink::from(sink_info(1, "a", &[FL, FR], &[]));
+        assert!(none.channels.is_empty());
+        assert!(!none.ordered);
+    }
+
+    #[test]
+    fn every_channel_position_and_port_type_has_a_name() {
+        let names: Vec<String> = [0, 11, 12, 43, 44, 50, 51, 255]
+            .into_iter()
+            .map(position_name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "mono",
+                "side-right",
+                "aux0",
+                "aux31",
+                "top-center",
+                "top-rear-center",
+                "position-51",
+                "position-255"
+            ]
+        );
+        assert_eq!(port_kind(0), None, "unknown says nothing");
+        assert_eq!(port_kind(1), Some("Aux"));
+        assert_eq!(port_kind(HDMI), Some("HDMI"));
+        assert_eq!(port_kind(22), Some("Analog"));
+        assert_eq!(port_kind(23), None);
+        assert_eq!(port_kind(u32::MAX), None);
+    }
+
+    #[test]
+    fn sources_tell_monitors_from_microphones() {
+        let mut pw_monitor = source_info("pw.monitor", false, None);
+        pw_monitor.properties = props(&[("device.class", "monitor")]);
+        let sources: Vec<Source> = [
+            source_info("speakers.monitor", false, Some(53)),
+            source_info("mic", true, None),
+            pw_monitor,
+        ]
+        .map(Source::from)
+        .into();
+        let monitors: Vec<bool> = sources.iter().map(|s| s.monitor).collect();
+        assert_eq!(monitors, [true, false, true]);
+        assert_eq!(sources[1].mute, Some(true));
+    }
+
+    #[test]
+    fn streams_keep_their_sink_corked_and_pid() {
+        let mut playing = stream_info(80, 53, Some("4242"), &[FL, FR], &[65536, 32768]);
+        playing
+            .properties
+            .set_str("application.process.binary", "firefox");
+        let playing = Stream::from(playing);
+        assert_eq!((playing.index, playing.sink), (Some(80), Some(53)));
+        assert!(playing.ordered);
+        assert_eq!(playing.pid(), Some(4242));
+        assert_eq!(playing.properties["application.process.binary"], "firefox");
+        let mut paused = stream_info(81, u32::MAX, Some("0"), &[0], &[1]);
+        paused.corked = true;
+        paused
+            .properties
+            .0
+            .insert("x.binary".into(), vec![0xff, 0xfe]);
+        let paused = Stream::from(paused);
+        assert!(paused.corked);
+        assert_eq!(paused.sink, None, "a stream between sinks plays on none");
+        assert_eq!(paused.pid(), None, "pid 0 is no process");
+        assert!(!paused.properties.contains_key("x.binary"), "not text");
+        for odd in ["-5", "9 9", "12; rm"] {
+            assert_eq!(
+                Stream::from(stream_info(1, 1, Some(odd), &[], &[])).pid(),
+                None
+            );
+        }
+        assert_eq!(Stream::from(stream_info(1, 1, None, &[], &[])).pid(), None);
+    }
+
+    fn server_info(cookie: u32, name: &str, sink: &str, source: &str) -> ServerInfo {
+        pulse_native::ServerInfo {
+            server_name: Some(name.into()),
+            server_version: None,
+            user_name: None,
+            host_name: None,
+            sample_spec: spec(2),
+            default_sink_name: Some(sink.into()),
+            default_source_name: Some(source.into()),
+            cookie,
+            channel_map: ChannelMap::stereo(),
+        }
+        .into()
+    }
+
+    #[test]
+    fn the_server_info_names_the_defaults_and_the_run() {
+        let info = server_info(0xab_00cd, "pulseaudio", "speakers", "mic");
+        assert_eq!(info.default_sink.as_deref(), Some("speakers"));
+        assert_eq!(info.default_source.as_deref(), Some("mic"));
+        assert_eq!(info.identity().as_deref(), Some("pulseaudio|00ab:00cd"));
+        assert_ne!(
+            info.identity(),
+            server_info(0xab_00ce, "pulseaudio", "", "").identity()
+        );
+        let empty = server_info(0, "", "", "");
+        assert_eq!((&empty.default_sink, &empty.default_source), (&None, &None));
+        assert_eq!(empty.identity().as_deref(), Some("|0000:0000"));
+        assert_eq!(ServerInfo::default().identity(), None);
+    }
+
+    #[test]
+    fn one_volume_is_spread_over_every_channel() {
+        let raw = |volume: ChannelVolume| -> Vec<u32> { volume.0.iter().map(|v| v.0).collect() };
+        assert_eq!(raw(channel_volume(&[7], 3)), [7, 7, 7]);
+        assert_eq!(raw(channel_volume(&[7], 0)), [7], "never empty");
+        assert_eq!(raw(channel_volume(&[1, 2], 6)), [1, 2]);
+        assert!(raw(channel_volume(&[], 2)).is_empty());
+    }
+
+    #[test]
+    fn only_device_stream_server_and_card_events_wake_the_watch() {
+        for facility in [
+            Facility::Sink,
+            Facility::Source,
+            Facility::SinkInput,
+            Facility::Server,
+            Facility::Card,
+        ] {
+            assert!(wakes_watch(facility), "{facility:?}");
+        }
+        for facility in [
+            Facility::Client,
+            Facility::Module,
+            Facility::SampleCache,
+            Facility::SourceOutput,
+            Facility::Unknown(9),
+        ] {
+            assert!(!wakes_watch(facility), "{facility:?}");
+        }
+    }
+}

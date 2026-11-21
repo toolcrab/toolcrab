@@ -235,26 +235,17 @@ pub(crate) fn outline(settings: &Config, capabilities: &Capabilities) -> Vec<Out
                     .flat_map(|group| &group.rows)
                     .map(|row| (row.describe().to_string(), row.needs))
                     .collect(),
-                Body::Modules => {
-                    let features: Vec<_> = crate::all_features()
+                Body::Modules => modules_page::listed(
+                    crate::all_features()
                         .features
                         .iter()
                         .map(|feature| toolcrab_core::FeatureInfo::of(feature.as_ref(), false))
-                        .collect();
-                    let fixes = modules_page::missing(features.clone(), capabilities)
-                        .into_iter()
-                        .map(|(feature, reason)| {
-                            (
-                                format!("missing {}: {}", feature.id, t!(reason)),
-                                feature.needs,
-                            )
-                        });
-                    modules_page::listed(features, capabilities)
-                        .into_iter()
-                        .map(|feature| (format!("module {}", feature.id), feature.needs))
-                        .chain(fixes)
-                        .collect()
-                }
+                        .collect(),
+                    capabilities,
+                )
+                .into_iter()
+                .map(|feature| (format!("module {}", feature.id), feature.needs))
+                .collect(),
                 Body::Agents => agents_page::offered_switches(capabilities)
                     .iter()
                     .map(|spec| {

@@ -983,6 +983,3 @@ os:
 platform:
   limited:
     xwayland: "Seules les apps qui passent par XWayland sont reconnues. Une copie venant de toute autre app reçoit la règle la plus stricte de la liste."
-    level_meters: "Les indicateurs de niveau sont désactivés : Toolcrab a besoin du programme parec. Installez le paquet pulseaudio-utils (sur Arch : libpulse) puis redémarrez Toolcrab."
-  missing:
-    sound_tools: "Les contrôles du son sont désactivés : Toolcrab a besoin des programmes pactl et parec. Installez le paquet pulseaudio-utils (sur Arch : libpulse) puis redémarrez Toolcrab."

@@ -1193,7 +1193,7 @@ pub fn open_terminal() -> Result<()> {
     Err(Unsupported("opening a terminal").into())
 }
 
-/// The system's audio processes (Core Audio on macOS, `pactl` on Linux).
+/// The system's audio processes (Core Audio on macOS, the PulseAudio protocol on Linux).
 pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
     #[cfg(target_os = "macos")]
     return Ok(Box::new(macos::MacAudioSource));

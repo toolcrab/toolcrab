@@ -209,7 +209,6 @@ fn support_word(support: Support) -> String {
         Support::Available => "available".into(),
         Support::Limited(key) => format!("limited ({key})"),
         Support::Absent => "absent".into(),
-        Support::Missing(key) => format!("absent: {}", toolcrab_ui::i18n::text_in("en", key, &[])),
     }
 }
 
@@ -269,7 +268,6 @@ mod tests {
         let mut capabilities = Capabilities::ALL;
         capabilities.source_app = Support::Limited("platform.limited.xwayland");
         capabilities.media_keys = Support::Absent;
-        capabilities.per_app_volume = Support::Missing("platform.missing.sound_tools");
         Facts {
             version: "1.2.3",
             debug: false,
@@ -303,7 +301,7 @@ Capabilities:
   synthetic_paste   available
   global_hotkeys    available
   media_keys        absent
-  per_app_volume    absent: Sound controls are off: Toolcrab needs the programs pactl and parec. Install the package pulseaudio-utils (on Arch: libpulse) and restart Toolcrab.
+  per_app_volume    available
   color_pick        available
   keep_awake        available
   system_sample     available
@@ -348,7 +346,7 @@ Directories:
                     "synthetic_paste": "available",
                     "global_hotkeys": "available",
                     "media_keys": "absent",
-                    "per_app_volume": "absent: Sound controls are off: Toolcrab needs the programs pactl and parec. Install the package pulseaudio-utils (on Arch: libpulse) and restart Toolcrab.",
+                    "per_app_volume": "available",
                     "color_pick": "available",
                     "keep_awake": "available",
                     "system_sample": "available",
@@ -389,12 +387,6 @@ Directories:
         assert_eq!(
             support_word(Support::Limited("platform.limited.portal")),
             "limited (platform.limited.portal)"
-        );
-        assert_eq!(
-            support_word(Support::Missing("platform.missing.sound_tools")),
-            "absent: Sound controls are off: Toolcrab needs the programs pactl and parec. \
-             Install the package pulseaudio-utils (on Arch: libpulse) and restart Toolcrab.",
-            "the reason in English, not its key"
         );
         assert_eq!(permission_word(Permission::Granted), "granted");
         assert_eq!(

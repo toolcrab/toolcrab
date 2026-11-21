@@ -7,12 +7,14 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+pulse-native.workspace = true
 raw-window-handle.workspace = true
 serde.workspace = true
 sys-locale.workspace = true
 
 [features]
-# Test builds of other crates: the probes start no program (`pactl`, `nvidia-smi`).
+# Test builds of other crates: the probes start no program (`nvidia-smi`) and never
+# connect to the sound server.
 test-support = []
 
 [dev-dependencies]

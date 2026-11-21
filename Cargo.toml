@@ -9,6 +9,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+pulse-native = { path = "crates/pulse-native" }
 toolcrab_audio = { path = "crates/toolcrab_audio" }
 toolcrab_awake = { path = "crates/toolcrab_awake" }
 toolcrab_clipboard = { path = "crates/toolcrab_clipboard" }

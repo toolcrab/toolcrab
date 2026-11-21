@@ -1,5 +1,5 @@
-//! Level meters on streams: `parec` records one stream (`--monitor-stream`) as mono 16-bit
-//! samples, and a thread turns each chunk into the peaks and samples of the tap's
+//! Level meters on streams: one record stream per sink input (`direct_on_input`) as mono
+//! 16-bit samples, and a thread turns each chunk into the peaks and samples of the tap's
 //! [`TapMeter`], as the macOS tap's audio thread does.
 
 use std::io::Read;
@@ -10,31 +10,20 @@ use std::time::Instant;
 
 use crate::audio::TapMeter;
 
-/// The sample rate asked of `parec`: twice the spectrum's highest band (16 kHz).
+/// The sample rate recorded: twice the spectrum's highest band (16 kHz).
 pub const RATE: u32 = 32_000;
-/// How often `parec` hands over a chunk, about.
+/// How often the server hands over a chunk, about.
 pub const LATENCY_MSEC: u32 = 30;
+/// The bytes of one chunk of `LATENCY_MSEC` (mono s16le), the fragment size asked for.
+pub const FRAGMENT_BYTES: u32 = RATE / 1000 * LATENCY_MSEC * 2;
 /// Bytes read at once: 1024 samples, 32 ms at `RATE`.
 const CHUNK: usize = 2048;
-
-/// `parec`'s arguments for stream `index` (pacat(1): `--monitor-stream=INDEX` records from the
-/// sink input with that index; raw output is the default of `parec`, `--raw` makes it sure).
-pub fn parec_args(index: u32) -> Vec<String> {
-    vec![
-        format!("--monitor-stream={index}"),
-        "--format=s16le".into(),
-        format!("--rate={RATE}"),
-        "--channels=1".into(),
-        "--raw".into(),
-        format!("--latency-msec={LATENCY_MSEC}"),
-    ]
-}
 
 /// A running recording of one stream.
 pub struct Recording {
     /// The raw samples; they end when the stream or the recorder ends.
     pub pcm: Box<dyn Read + Send>,
-    /// Ends the recorder (if it still runs) and reaps it.
+    /// Ends the recording (if it still runs), which also ends `pcm`.
     pub stop: Box<dyn FnOnce() + Send>,
 }
 
@@ -159,17 +148,11 @@ mod tests {
     }
 
     #[test]
-    fn the_parec_arguments_are_fixed_and_name_only_a_number() {
-        assert_eq!(
-            parec_args(81),
-            [
-                "--monitor-stream=81",
-                "--format=s16le",
-                "--rate=32000",
-                "--channels=1",
-                "--raw",
-                "--latency-msec=30"
-            ]
+    fn a_fragment_is_one_latency_of_mono_16_bit_samples() {
+        assert_eq!(FRAGMENT_BYTES, 1920);
+        assert!(
+            FRAGMENT_BYTES as usize <= CHUNK,
+            "one read takes a whole fragment"
         );
     }
 

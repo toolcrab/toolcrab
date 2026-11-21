@@ -1,10 +1,10 @@
-//! An [`AudioSnapshot`] from what `pactl` lists, with the macOS backend's meaning: one
+//! An [`AudioSnapshot`] from what the sound server lists, with the macOS backend's meaning: one
 //! [`AudioProcess`] per pid (the audio service groups them into apps), the default sink as the
 //! default output, and its loudest channel as the output volume.
 
 use std::collections::BTreeMap;
 
-use super::pactl::{ServerInfo, Sink, Source, Stream, VOLUME_NORM};
+use super::server::{ServerInfo, Sink, Source, Stream, VOLUME_NORM};
 use crate::{AppId, AppIdKind, AudioProcess, AudioSnapshot, OutputDevice, Pid, Transport};
 
 /// Everything one snapshot is made of.
@@ -171,8 +171,8 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::linux::audio::pactl::tests::{PIPEWIRE_SINKS, PULSE_SINKS};
-    use crate::linux::audio::pactl::{Channel, Port, parse_sinks};
+    use crate::linux::audio::server::tests::{pipewire_sinks, pulse_sinks};
+    use crate::linux::audio::server::{Channel, Port};
 
     fn sink(name: &str, props: &[(&str, &str)], port: Option<(&str, Option<&str>)>) -> Sink {
         Sink {
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn the_fixtures_map_to_the_transports() {
-        let pipewire = parse_sinks(PIPEWIRE_SINKS).unwrap();
+        let pipewire = pipewire_sinks();
         let kinds: Vec<Transport> = pipewire.iter().map(transport).collect();
         assert_eq!(
             kinds,
@@ -212,7 +212,7 @@ mod tests {
                 Transport::Display
             ]
         );
-        let pulse = parse_sinks(PULSE_SINKS).unwrap();
+        let pulse = pulse_sinks();
         let kinds: Vec<Transport> = pulse.iter().map(transport).collect();
         assert_eq!(kinds, [Transport::Usb, Transport::Virtual]);
     }
@@ -406,7 +406,7 @@ mod tests {
                 default_source: Some("mic".into()),
                 ..ServerInfo::default()
             },
-            sinks: parse_sinks(PIPEWIRE_SINKS).unwrap(),
+            sinks: pipewire_sinks(),
             sources: vec![Source {
                 name: "mic".into(),
                 mute: Some(true),
@@ -434,7 +434,7 @@ mod tests {
                 default_source: Some("speakers.monitor".into()),
                 ..ServerInfo::default()
             },
-            sinks: parse_sinks(PIPEWIRE_SINKS).unwrap(),
+            sinks: pipewire_sinks(),
             sources: vec![Source {
                 name: "speakers.monitor".into(),
                 mute: Some(false),

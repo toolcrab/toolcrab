@@ -1,9 +1,10 @@
-//! The [`AudioSource`] over the PulseAudio protocol, through a [`Pactl`] that runs `pactl`
-//! (the real one in `system`, a fake in tests).
+//! The [`AudioSource`] over the PulseAudio protocol, through a [`Server`] (the real one in
+//! `system`, a fake in tests).
 //!
-//! Threading: a subscriber thread reads `pactl subscribe` and sends an empty message for each
-//! event that can change the snapshot; when the child ends it is started again after a growing
-//! pause. The watcher thread merges a burst of messages into one and reads a fresh snapshot.
+//! Threading: a subscriber thread reads the server's change events and sends an empty message
+//! for each event that can change the snapshot; when the subscription ends (the server went
+//! away) it is started again after a growing pause. The watcher thread merges a burst of
+//! messages into one and reads a fresh snapshot.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -12,11 +13,11 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use pulse_native::Facility;
 
 use super::balance;
-use super::meter::Recording;
-use super::pactl::{self, Facility, Sink};
 use super::restore::StateFile;
+use super::server::{self, Call, Server, Sink};
 use super::snapshot::{self, Lists};
 use super::tap::{self, Hub};
 use crate::audio::{
@@ -24,27 +25,7 @@ use crate::audio::{
     TapError, VolumeTap,
 };
 
-/// Runs `pactl` with `LC_ALL=C`, its arguments as argv.
-pub trait Pactl: Send + Sync + 'static {
-    /// The standard output of `pactl <args>`; an error when it cannot start, fails or hangs.
-    fn run(&self, args: &[&str]) -> Result<String>;
-    /// Starts `pactl subscribe`.
-    fn subscribe(&self) -> Result<Subscription>;
-    /// Starts recording the stream `index` (`parec`, see `meter::parec_args`).
-    fn record(&self, index: u32) -> Result<Recording>;
-    /// Whether streams can be recorded at all (`parec` is there).
-    fn can_record(&self) -> bool;
-}
-
-/// A running `pactl subscribe`.
-pub struct Subscription {
-    /// Its output lines; they end when the child ends or is stopped.
-    pub lines: Box<dyn Iterator<Item = String> + Send>,
-    /// Ends the child (if it still runs) and reaps it.
-    pub stop: Box<dyn FnOnce() + Send>,
-}
-
-/// The pause before `pactl subscribe` is started again.
+/// The pause before the subscription is started again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Backoff {
     pub first: Duration,
@@ -54,7 +35,7 @@ pub struct Backoff {
 }
 
 impl Backoff {
-    pub const PACTL: Self = Self {
+    pub const SERVER: Self = Self {
         first: Duration::from_secs(1),
         max: Duration::from_secs(30),
         healthy: Duration::from_secs(10),
@@ -69,7 +50,7 @@ impl Backoff {
     }
 }
 
-/// A device name fit for `pactl`'s argv: not empty, not an option, no control characters.
+/// A plausible device name: not empty, not an option, no control characters.
 pub fn checked_name(name: &str) -> Result<&str> {
     if name.is_empty() || name.starts_with('-') || name.chars().any(char::is_control) {
         bail!("not an audio device name: {name:?}");
@@ -79,7 +60,7 @@ pub fn checked_name(name: &str) -> Result<&str> {
 
 #[derive(Clone)]
 struct Reader {
-    pactl: Arc<dyn Pactl>,
+    server: Arc<dyn Server>,
     /// The output device names of the last read, which `set_default_output` accepts.
     known: Arc<Mutex<Vec<String>>>,
 }
@@ -91,24 +72,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Reader {
-    fn json(&self, args: &[&str]) -> Result<String> {
-        let mut argv = vec!["-f", "json"];
-        argv.extend_from_slice(args);
-        self.pactl.run(&argv)
-    }
-
     fn sinks(&self) -> Result<Vec<Sink>> {
-        let sinks = pactl::parse_sinks(&self.json(&["list", "sinks"])?)?;
+        let sinks = self.server.sinks()?;
         *lock(&self.known) = sinks.iter().map(|sink| sink.name.clone()).collect();
         Ok(sinks)
     }
 
     fn lists(&self) -> Result<Lists> {
         Ok(Lists {
-            info: pactl::parse_info(&self.json(&["info"])?)?,
+            info: self.server.info()?,
             sinks: self.sinks()?,
-            sources: pactl::parse_sources(&self.json(&["list", "sources"])?)?,
-            streams: pactl::parse_streams(&self.json(&["list", "sink-inputs"])?)?,
+            sources: self.server.sources()?,
+            streams: self.server.streams()?,
         })
     }
 
@@ -117,26 +92,26 @@ impl Reader {
     }
 
     fn default_sink(&self) -> Result<Option<Sink>> {
-        let info = pactl::parse_info(&self.json(&["info"])?)?;
+        let info = self.server.info()?;
         let sinks = self.sinks()?;
         Ok(snapshot::default_sink(&info, &sinks).cloned())
     }
 }
 
-/// The audio source over `pactl`.
-pub struct PactlAudioSource {
+/// The audio source over the PulseAudio protocol.
+pub struct PulseAudioSource {
     reader: Reader,
     backoff: Backoff,
     taps: Arc<Hub>,
 }
 
-impl PactlAudioSource {
+impl PulseAudioSource {
     /// `state` keeps the streams the taps changed (see `restore`).
-    pub fn new(pactl: Arc<dyn Pactl>, backoff: Backoff, state: Box<dyn StateFile>) -> Self {
+    pub fn new(server: Arc<dyn Server>, backoff: Backoff, state: Box<dyn StateFile>) -> Self {
         Self {
-            taps: Arc::new(Hub::new(pactl.clone(), state)),
+            taps: Arc::new(Hub::new(server.clone(), state)),
             reader: Reader {
-                pactl,
+                server,
                 known: Arc::default(),
             },
             backoff,
@@ -158,16 +133,11 @@ impl PactlAudioSource {
         let lists = self.reader.lists().ok()?;
         snapshot::default_input(&lists.info, &lists.sources)?.mute
     }
-
-    fn set_mute(&self, verb: &str, device: &str, muted: bool) -> Result<()> {
-        let flag = if muted { "1" } else { "0" };
-        self.reader.pactl.run(&[verb, device, flag]).map(drop)
-    }
 }
 
-impl AudioSource for PactlAudioSource {
+impl AudioSource for PulseAudioSource {
     fn processes(&self) -> Result<Vec<AudioProcess>> {
-        let streams = pactl::parse_streams(&self.reader.json(&["list", "sink-inputs"])?)?;
+        let streams = self.reader.server.streams()?;
         Ok(snapshot::processes(&streams))
     }
 
@@ -176,8 +146,8 @@ impl AudioSource for PactlAudioSource {
         let (halt, halted) = mpsc::channel();
         let shared = Arc::new(Shared::default());
         let subscriber = {
-            let (pactl, notify, shared, backoff, taps) = (
-                self.reader.pactl.clone(),
+            let (server, notify, shared, backoff, taps) = (
+                self.reader.server.clone(),
                 notify.clone(),
                 shared.clone(),
                 self.backoff,
@@ -185,12 +155,12 @@ impl AudioSource for PactlAudioSource {
             );
             thread::Builder::new()
                 .name("toolcrab-audio-events".into())
-                .spawn(move || subscribe_loop(&*pactl, &notify, &shared, &halted, backoff, &taps))
+                .spawn(move || subscribe_loop(&*server, &notify, &shared, &halted, backoff, &taps))
                 .context("cannot start the audio event thread")?
         };
         let (reader, watched) = (self.reader.clone(), shared.clone());
         // Built first so a failed spawn below still stops the subscriber.
-        let mut watch = PactlWatch {
+        let mut watch = ServerWatch {
             wake: notify,
             halt: Some(halt),
             shared,
@@ -226,11 +196,14 @@ impl AudioSource for PactlAudioSource {
                 bail!("there is no output device {uid:?}");
             }
         }
-        self.reader.pactl.run(&["set-default-sink", uid]).map(drop)
+        self.reader.server.call(&Call::DefaultSink(uid.to_owned()))
     }
 
     fn set_output_mute(&self, muted: bool) -> Result<()> {
-        self.set_mute("set-sink-mute", "@DEFAULT_SINK@", muted)
+        self.reader.server.call(&Call::SinkMute {
+            sink: "@DEFAULT_SINK@".into(),
+            muted,
+        })
     }
 
     fn set_input_mute(&self, muted: bool) -> Result<()> {
@@ -238,7 +211,10 @@ impl AudioSource for PactlAudioSource {
         let Some(input) = snapshot::default_input(&lists.info, &lists.sources) else {
             bail!("there is no audio input device");
         };
-        self.set_mute("set-source-mute", checked_name(&input.name)?, muted)
+        self.reader.server.call(&Call::SourceMute {
+            source: checked_name(&input.name)?.to_owned(),
+            muted,
+        })
     }
 
     fn output_balance(&self) -> Result<Option<f32>> {
@@ -259,10 +235,10 @@ impl AudioSource for PactlAudioSource {
         let volumes = balance::with_balance(&sink.channels, value)
             .filter(|_| sink.ordered)
             .context("the audio output device has no balance")?;
-        let volumes: Vec<String> = volumes.iter().map(u32::to_string).collect();
-        let mut argv = vec!["set-sink-volume", checked_name(&sink.name)?];
-        argv.extend(volumes.iter().map(String::as_str));
-        self.reader.pactl.run(&argv).map(drop)
+        self.reader.server.call(&Call::SinkVolume {
+            sink: checked_name(&sink.name)?.to_owned(),
+            volumes,
+        })
     }
 }
 
@@ -270,11 +246,11 @@ impl AudioSource for PactlAudioSource {
 #[derive(Default)]
 struct Shared {
     stopping: AtomicBool,
-    /// Stops the running `pactl subscribe`.
+    /// Stops the running subscription.
     stop: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
-struct PactlWatch {
+struct ServerWatch {
     wake: Sender<()>,
     /// Dropped to end the subscriber's pause.
     halt: Option<Sender<()>>,
@@ -282,9 +258,9 @@ struct PactlWatch {
     threads: Vec<JoinHandle<()>>,
 }
 
-impl AudioWatch for PactlWatch {}
+impl AudioWatch for ServerWatch {}
 
-impl Drop for PactlWatch {
+impl Drop for ServerWatch {
     fn drop(&mut self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
         let stop = lock(&self.shared.stop).take();
@@ -300,7 +276,7 @@ impl Drop for PactlWatch {
 }
 
 fn subscribe_loop(
-    pactl: &dyn Pactl,
+    server: &dyn Server,
     notify: &Sender<()>,
     shared: &Shared,
     halted: &Receiver<()>,
@@ -310,7 +286,7 @@ fn subscribe_loop(
     let mut pause = None;
     loop {
         let started = Instant::now();
-        if let Ok(subscription) = pactl.subscribe() {
+        if let Ok(subscription) = server.subscribe() {
             {
                 let mut stop = lock(&shared.stop);
                 if shared.stopping.load(Ordering::SeqCst) {
@@ -325,15 +301,12 @@ fn subscribe_loop(
             if notify.send(()).is_err() {
                 return;
             }
-            for line in subscription.lines {
-                let Some(event) = pactl::parse_event(&line) else {
-                    continue;
-                };
+            for facility in subscription.events {
                 // A change can be a move off a tap's output (a new default, another mixer).
-                if event.facility == Facility::SinkInput {
+                if facility == Facility::SinkInput {
                     taps.wake();
                 }
-                if pactl::wakes_watch(event) && notify.send(()).is_err() {
+                if server::wakes_watch(facility) && notify.send(()).is_err() {
                     break;
                 }
             }
@@ -378,55 +351,124 @@ mod tests {
 
     use super::*;
     use crate::Transport;
-    use crate::linux::audio::pactl::tests::PIPEWIRE_SINKS;
+    use crate::linux::audio::meter::Recording;
     use crate::linux::audio::restore::tests::MemoryFile;
+    use crate::linux::audio::server::tests::{
+        HEADPHONES_SINK as HEADPHONES, SPEAKERS, pipewire_sinks, props, sink_info, source_info,
+        stream_info,
+    };
+    use crate::linux::audio::server::{ServerInfo, Source, Stream, Subscription};
 
-    const INFO: &str = r#"{"default_sink_name":"alsa_output.pci-0000_00_1f.3.analog-stereo",
-                           "default_source_name":"mic","server_name":"pw","cookie":"1:2"}"#;
-    const SOURCES: &str = r#"[{"name":"mic","mute":false},
-        {"name":"alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
-         "monitor_of_sink":"alsa_output.pci-0000_00_1f.3.analog-stereo","mute":false}]"#;
-    const STREAMS: &str = r#"[{"corked":false,"properties":{"application.process.id":"42",
-                                "application.process.binary":"mpv"}}]"#;
+    fn info_with(default_sink: &str, default_source: &str) -> ServerInfo {
+        ServerInfo {
+            default_sink: Some(default_sink.into()),
+            default_source: Some(default_source.into()),
+            cookie: Some("1:2".into()),
+            server_name: Some("pw".into()),
+        }
+    }
 
-    type Lines = Arc<Mutex<Option<Sender<String>>>>;
+    fn info() -> ServerInfo {
+        info_with(SPEAKERS, "mic")
+    }
 
-    /// Answers `pactl` from a table and records every call; nothing real is run.
+    fn sources() -> Vec<Source> {
+        [
+            source_info("mic", false, None),
+            source_info(&format!("{SPEAKERS}.monitor"), false, Some(53)),
+        ]
+        .map(Source::from)
+        .into()
+    }
+
+    /// A stream of `pid` on `sink` with raw `volumes` on `positions`.
+    fn on(index: u32, sink: u32, pid: u32, positions: &[u8], volumes: &[u32]) -> Stream {
+        stream_info(index, sink, Some(&pid.to_string()), positions, volumes).into()
+    }
+
+    fn streams() -> Vec<Stream> {
+        let mut info = stream_info(1, 53, None, &[], &[]);
+        info.properties = props(&[
+            ("application.process.id", "42"),
+            ("application.process.binary", "mpv"),
+        ]);
+        vec![info.into()]
+    }
+
+    /// What a fake read or call answers.
+    #[derive(Clone)]
+    enum Answer {
+        Info(ServerInfo),
+        Sinks(Vec<Sink>),
+        Sources(Vec<Source>),
+        Streams(Vec<Stream>),
+        Done,
+    }
+
+    /// The key a call is recorded and answered under, in the words of the protocol commands.
+    fn key(call: &Call) -> String {
+        let raw = |volumes: &[u32]| {
+            volumes
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let flag = |muted: bool| if muted { 1 } else { 0 };
+        match call {
+            Call::StreamVolume { index, volumes } => {
+                format!("set-sink-input-volume {index} {}", raw(volumes))
+            }
+            Call::MoveStream { index, sink } => format!("move-sink-input {index} {sink}"),
+            Call::SinkVolume { sink, volumes } => {
+                format!("set-sink-volume {sink} {}", raw(volumes))
+            }
+            Call::SinkMute { sink, muted } => format!("set-sink-mute {sink} {}", flag(*muted)),
+            Call::SourceMute { source, muted } => {
+                format!("set-source-mute {source} {}", flag(*muted))
+            }
+            Call::DefaultSink(sink) => format!("set-default-sink {sink}"),
+        }
+    }
+
+    type Events = Arc<Mutex<Option<Sender<Facility>>>>;
+
+    /// Answers reads from a table and records every read and call; nothing real is reached.
     #[derive(Default)]
-    struct FakePactl {
-        answers: Mutex<HashMap<String, Result<String, String>>>,
+    struct FakeServer {
+        answers: Mutex<HashMap<String, Result<Answer, String>>>,
         calls: Mutex<Vec<String>>,
         subscribes: AtomicUsize,
         subscribe_fails: AtomicBool,
-        /// The line feed of the current subscription.
-        lines: Lines,
+        /// The event feed of the current subscription.
+        events: Events,
         stops: Arc<AtomicUsize>,
-        no_parec: AtomicBool,
+        record_fails: AtomicBool,
         /// The PCM feeds of the running recordings, by stream.
         feeds: Arc<Mutex<HashMap<u32, Sender<Vec<u8>>>>>,
         recorded: Mutex<Vec<u32>>,
-        /// Holds every `set-` / `move-` call while set, as a stalled server does.
+        /// Holds every call while set, as a stalled server does.
         hang: AtomicBool,
-        /// Runs once after the next `list sink-inputs` answer.
+        /// Runs once after the next `streams` answer.
         after_list: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
-    impl FakePactl {
+    impl FakeServer {
         fn standard() -> Arc<Self> {
             let fake = Arc::new(Self::default());
-            fake.answer("-f json info", INFO);
-            fake.answer("-f json list sinks", PIPEWIRE_SINKS);
-            fake.answer("-f json list sources", SOURCES);
-            fake.answer("-f json list sink-inputs", STREAMS);
+            fake.answer("info", Answer::Info(info()));
+            fake.answer("sinks", Answer::Sinks(pipewire_sinks()));
+            fake.answer("sources", Answer::Sources(sources()));
+            fake.answer("streams", Answer::Streams(streams()));
             fake
         }
 
-        fn answer(&self, args: &str, text: &str) {
-            lock(&self.answers).insert(args.into(), Ok(text.into()));
+        fn answer(&self, key: &str, answer: Answer) {
+            lock(&self.answers).insert(key.into(), Ok(answer));
         }
 
-        fn fail(&self, args: &str, message: &str) {
-            lock(&self.answers).insert(args.into(), Err(message.into()));
+        fn fail(&self, key: &str, message: &str) {
+            lock(&self.answers).insert(key.into(), Err(message.into()));
         }
 
         fn calls(&self) -> Vec<String> {
@@ -440,46 +482,78 @@ mod tests {
                 .collect()
         }
 
-        fn send_line(&self, line: &str) -> bool {
-            lock(&self.lines)
+        fn send(&self, facility: Facility) -> bool {
+            lock(&self.events)
                 .as_ref()
-                .is_some_and(|lines| lines.send(line.into()).is_ok())
+                .is_some_and(|events| events.send(facility).is_ok())
         }
 
-        /// Ends the current subscription as if `pactl subscribe` exited.
+        /// Ends the current subscription as if the server went away.
         fn end_subscription(&self) {
-            lock(&self.lines).take();
+            lock(&self.events).take();
         }
-    }
 
-    impl Pactl for FakePactl {
-        fn run(&self, args: &[&str]) -> Result<String> {
-            let key = args.join(" ");
-            let started = Instant::now();
-            while (key.starts_with("set-") || key.starts_with("move-"))
-                && self.hang.load(Ordering::SeqCst)
-                && started.elapsed() < Duration::from_secs(10)
-            {
-                thread::sleep(Duration::from_millis(2));
-            }
-            lock(&self.calls).push(key.clone());
-            let answer = lock(&self.answers).get(&key).cloned();
-            if key == "-f json list sink-inputs"
+        fn read(&self, key: &str) -> Result<Answer> {
+            lock(&self.calls).push(key.into());
+            let answer = lock(&self.answers).get(key).cloned();
+            if key == "streams"
                 && let Some(hook) = lock(&self.after_list).take()
             {
                 hook();
             }
             match answer {
-                Some(Ok(text)) => Ok(text),
+                Some(Ok(answer)) => Ok(answer),
                 Some(Err(message)) => bail!("{message}"),
-                None if key.starts_with("set-") || key.starts_with("move-") => Ok(String::new()),
-                None => bail!("unexpected pactl {key}"),
+                None => bail!("unexpected read {key}"),
+            }
+        }
+    }
+
+    impl Server for FakeServer {
+        fn info(&self) -> Result<ServerInfo> {
+            match self.read("info")? {
+                Answer::Info(info) => Ok(info),
+                _ => bail!("not an info"),
+            }
+        }
+
+        fn sinks(&self) -> Result<Vec<Sink>> {
+            match self.read("sinks")? {
+                Answer::Sinks(sinks) => Ok(sinks),
+                _ => bail!("not sinks"),
+            }
+        }
+
+        fn sources(&self) -> Result<Vec<Source>> {
+            match self.read("sources")? {
+                Answer::Sources(sources) => Ok(sources),
+                _ => bail!("not sources"),
+            }
+        }
+
+        fn streams(&self) -> Result<Vec<Stream>> {
+            match self.read("streams")? {
+                Answer::Streams(streams) => Ok(streams),
+                _ => bail!("not streams"),
+            }
+        }
+
+        fn call(&self, call: &Call) -> Result<()> {
+            let key = key(call);
+            let started = Instant::now();
+            while self.hang.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_millis(2));
+            }
+            lock(&self.calls).push(key.clone());
+            match lock(&self.answers).get(&key) {
+                Some(Err(message)) => bail!("{message}"),
+                _ => Ok(()),
             }
         }
 
         fn record(&self, index: u32) -> Result<Recording> {
-            if self.no_parec.load(Ordering::SeqCst) {
-                bail!("parec is not installed");
+            if self.record_fails.load(Ordering::SeqCst) {
+                bail!("the server refused the record stream");
             }
             lock(&self.recorded).push(index);
             let (sender, receiver) = mpsc::channel();
@@ -493,22 +567,18 @@ mod tests {
             })
         }
 
-        fn can_record(&self) -> bool {
-            !self.no_parec.load(Ordering::SeqCst)
-        }
-
         fn subscribe(&self) -> Result<Subscription> {
             self.subscribes.fetch_add(1, Ordering::SeqCst);
             if self.subscribe_fails.load(Ordering::SeqCst) {
-                bail!("cannot start pactl");
+                bail!("no sound server");
             }
             let (sender, receiver) = mpsc::channel();
-            *lock(&self.lines) = Some(sender);
-            let (lines, stops) = (self.lines.clone(), self.stops.clone());
+            *lock(&self.events) = Some(sender);
+            let (events, stops) = (self.events.clone(), self.stops.clone());
             Ok(Subscription {
-                lines: Box::new(receiver.into_iter()),
+                events: Box::new(receiver.into_iter()),
                 stop: Box::new(move || {
-                    lock(&lines).take();
+                    lock(&events).take();
                     stops.fetch_add(1, Ordering::SeqCst);
                 }),
             })
@@ -533,12 +603,12 @@ mod tests {
         }
     }
 
-    fn source(fake: &Arc<FakePactl>) -> PactlAudioSource {
+    fn source(fake: &Arc<FakeServer>) -> PulseAudioSource {
         source_with(fake, MemoryFile::default())
     }
 
-    fn source_with(fake: &Arc<FakePactl>, file: MemoryFile) -> PactlAudioSource {
-        PactlAudioSource::new(
+    fn source_with(fake: &Arc<FakeServer>, file: MemoryFile) -> PulseAudioSource {
+        PulseAudioSource::new(
             fake.clone(),
             Backoff {
                 first: Duration::from_millis(20),
@@ -551,7 +621,7 @@ mod tests {
 
     #[test]
     fn backoff_doubles_up_to_the_most_and_resets_after_a_healthy_run() {
-        let backoff = Backoff::PACTL;
+        let backoff = Backoff::SERVER;
         let quick = Duration::from_millis(5);
         let mut pause = None;
         let mut pauses = Vec::new();
@@ -573,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn device_names_for_argv_are_checked() {
+    fn device_names_are_checked() {
         assert!(checked_name("alsa_output.pci-0000_00_1f.3.analog-stereo").is_ok());
         assert!(checked_name("@DEFAULT_SINK@").is_ok());
         for bad in ["", "-h", "--server=evil", "a\nb", "a\0b", "\u{7f}"] {
@@ -583,33 +653,30 @@ mod tests {
 
     #[test]
     fn processes_reads_only_the_streams() {
-        let fake = FakePactl::standard();
+        let fake = FakeServer::standard();
         let processes = source(&fake).processes().unwrap();
         assert_eq!(processes.len(), 1);
         assert_eq!(processes[0].pid, crate::Pid(42));
         assert!(processes[0].is_playing);
-        assert_eq!(fake.calls(), ["-f json list sink-inputs"]);
+        assert_eq!(fake.calls(), ["streams"]);
     }
 
     #[test]
     fn a_server_that_is_down_is_an_error_not_a_panic() {
-        let fake = FakePactl::standard();
-        fake.answer("-f json info", "Connection failure: Connection refused");
+        let fake = FakeServer::standard();
+        fake.fail("info", "Connection refused");
         let source = source(&fake);
         assert!(source.output_balance().is_err());
         assert_eq!(source.output_mute(), None);
         assert_eq!(source.input_mute(), None);
-        fake.fail(
-            "-f json list sink-inputs",
-            "pactl ended with exit status: 1",
-        );
+        fake.fail("streams", "Connection reset by peer");
         assert!(source.processes().is_err());
         assert!(fake.setters().is_empty());
     }
 
     #[test]
     fn the_default_output_must_come_from_the_server() {
-        let fake = FakePactl::standard();
+        let fake = FakeServer::standard();
         let source = source(&fake);
         source
             .set_default_output("bluez_output.00_1B_66_AA_BB_CC.1")
@@ -621,11 +688,7 @@ mod tests {
             fake.setters(),
             ["set-default-sink bluez_output.00_1B_66_AA_BB_CC.1"]
         );
-        let reads = fake
-            .calls()
-            .iter()
-            .filter(|call| *call == "-f json list sinks")
-            .count();
+        let reads = fake.calls().iter().filter(|call| *call == "sinks").count();
         assert_eq!(
             reads, 2,
             "one read for the first name, one for the unknown one"
@@ -634,7 +697,7 @@ mod tests {
 
     #[test]
     fn mutes_go_to_the_default_devices() {
-        let fake = FakePactl::standard();
+        let fake = FakeServer::standard();
         let source = source(&fake);
         source.set_output_mute(true).unwrap();
         source.set_output_mute(false).unwrap();
@@ -653,11 +716,10 @@ mod tests {
 
     #[test]
     fn a_monitor_as_the_default_source_is_no_microphone() {
-        let fake = FakePactl::standard();
+        let fake = FakeServer::standard();
         fake.answer(
-            "-f json info",
-            r#"{"default_sink_name":"x",
-                "default_source_name":"alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"}"#,
+            "info",
+            Answer::Info(info_with("x", &format!("{SPEAKERS}.monitor"))),
         );
         let source = source(&fake);
         assert!(source.set_input_mute(true).is_err());
@@ -667,7 +729,7 @@ mod tests {
 
     #[test]
     fn balance_is_read_and_set_on_the_default_output() {
-        let fake = FakePactl::standard();
+        let fake = FakeServer::standard();
         let source = source(&fake);
         let balance = source.output_balance().unwrap().unwrap();
         assert!((balance - 0.25).abs() < 1e-4);
@@ -687,56 +749,53 @@ mod tests {
 
     #[test]
     fn mono_unordered_or_missing_outputs_have_no_balance() {
-        let fake = FakePactl::standard();
+        let fake = FakeServer::standard();
         let source = source(&fake);
-        fake.answer(
-            "-f json list sinks",
-            r#"[{"name":"alsa_output.pci-0000_00_1f.3.analog-stereo","channel_map":"mono",
-                 "volume":{"mono":{"value":65536}}}]"#,
-        );
+        let only = |sink| Answer::Sinks(vec![Sink::from(sink)]);
+        fake.answer("sinks", only(sink_info(53, SPEAKERS, &[0], &[65536])));
         assert_eq!(source.output_balance().unwrap(), None);
         assert!(source.set_output_balance(0.5).is_err());
-        fake.answer(
-            "-f json list sinks",
-            r#"[{"name":"alsa_output.pci-0000_00_1f.3.analog-stereo",
-                 "volume":{"front-left":{"value":1},"front-right":{"value":2}}}]"#,
-        );
+        fake.answer("sinks", only(sink_info(53, SPEAKERS, &[1, 2, 3], &[1, 2])));
         assert_eq!(source.output_balance().unwrap(), None);
         assert!(source.set_output_balance(0.5).is_err());
-        fake.answer("-f json list sinks", "[]");
+        fake.answer("sinks", Answer::Sinks(Vec::new()));
         assert_eq!(source.output_balance().unwrap(), None);
         assert!(source.set_output_balance(0.5).is_err());
         assert!(fake.setters().is_empty());
     }
 
-    const TAP_STREAMS: &str = r#"[
-        {"index":80,"sink":53,"corked":false,"channel_map":"front-left,front-right",
-         "volume":{"front-left":{"value":65536},"front-right":{"value":60000}},
-         "properties":{"application.process.id":"42"}},
-        {"index":81,"sink":53,"corked":true,"channel_map":"mono",
-         "volume":{"mono":{"value":50000}},"properties":{"application.process.id":"42"}},
-        {"index":90,"sink":53,"corked":false,"channel_map":"front-left,front-right",
-         "volume":{"front-left":{"value":65536},"front-right":{"value":65536}},
-         "properties":{"application.process.id":"7"}}]"#;
+    const FL_FR: &[u8] = &[1, 2];
 
-    /// `TAP_STREAMS` with a third stream of pid 42 and without stream 81.
-    const LATER_STREAMS: &str = r#"[
-        {"index":80,"sink":53,"channel_map":"front-left,front-right",
-         "volume":{"front-left":{"value":52016},"front-right":{"value":52016}},
-         "properties":{"application.process.id":"42"}},
-        {"index":82,"sink":53,"channel_map":"front-left,front-right",
-         "volume":{"front-left":{"value":40000},"front-right":{"value":40000}},
-         "properties":{"application.process.id":"42"}}]"#;
+    /// Two streams of pid 42 (80 stereo, 81 mono and paused) and one of pid 7, on `sink`.
+    fn tap_streams_on(sink: u32) -> Vec<Stream> {
+        let mut paused = on(81, sink, 42, &[0], &[50000]);
+        paused.corked = true;
+        vec![
+            on(80, sink, 42, FL_FR, &[65536, 60000]),
+            paused,
+            on(90, sink, 7, FL_FR, &[65536, 65536]),
+        ]
+    }
 
-    const SPEAKERS: &str = "alsa_output.pci-0000_00_1f.3.analog-stereo";
+    fn tap_streams() -> Answer {
+        Answer::Streams(tap_streams_on(53))
+    }
 
-    fn tap_fake() -> Arc<FakePactl> {
-        let fake = FakePactl::standard();
-        fake.answer("-f json list sink-inputs", TAP_STREAMS);
+    /// The tap streams with a third stream of pid 42 and without stream 81.
+    fn later_streams() -> Answer {
+        Answer::Streams(vec![
+            on(80, 53, 42, FL_FR, &[52016, 52016]),
+            on(82, 53, 42, FL_FR, &[40000, 40000]),
+        ])
+    }
+
+    fn tap_fake() -> Arc<FakeServer> {
+        let fake = FakeServer::standard();
+        fake.answer("streams", tap_streams());
         fake
     }
 
-    fn wait_for_setter(fake: &FakePactl, call: &str) {
+    fn wait_for_setter(fake: &FakeServer, call: &str) {
         wait_for(|| fake.setters().iter().any(|setter| setter == call));
     }
 
@@ -795,8 +854,8 @@ mod tests {
         let _watch = source.watch(on_update).unwrap();
         wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
         let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
-        fake.answer("-f json list sink-inputs", LATER_STREAMS);
-        assert!(fake.send_line("Event 'new' on sink-input #82"));
+        fake.answer("streams", later_streams());
+        assert!(fake.send(Facility::SinkInput));
         wait_for_setter(&fake, "set-sink-input-volume 82 52016 52016");
         wait_for(|| !lock(&fake.feeds).contains_key(&81));
         drop(tap);
@@ -878,7 +937,7 @@ mod tests {
                 TapError::NoOutputDevice
             );
         }
-        fake.fail("-f json list sink-inputs", "Connection refused");
+        fake.fail("streams", "Connection refused");
         assert_eq!(
             error(source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS)),
             TapError::ProcessesGone
@@ -888,9 +947,9 @@ mod tests {
     }
 
     #[test]
-    fn a_tap_without_parec_still_sets_the_volume() {
+    fn a_tap_whose_recordings_fail_still_sets_the_volume() {
         let fake = tap_fake();
-        fake.no_parec.store(true, Ordering::SeqCst);
+        fake.record_fails.store(true, Ordering::SeqCst);
         let source = source(&fake);
         let tap = source.start_tap(&[crate::Pid(42)], 0.0, SPEAKERS).unwrap();
         assert_eq!(fake.setters()[0], "set-sink-input-volume 80 0 0");
@@ -972,23 +1031,19 @@ mod tests {
     }
 
     #[test]
-    fn without_parec_there_is_no_meter() {
+    fn a_meter_needs_streams_but_not_recordings() {
         let fake = tap_fake();
-        fake.no_parec.store(true, Ordering::SeqCst);
         let source = source(&fake);
-        assert_eq!(
-            source.start_meter(&[crate::Pid(42)]).err(),
-            Some(tap::NO_RECORDER)
-        );
-        assert!(fake.calls().is_empty());
-        fake.no_parec.store(false, Ordering::SeqCst);
         assert_eq!(
             source.start_meter(&[crate::Pid(5)]).err(),
             Some(TapError::ProcessesGone)
         );
+        fake.record_fails.store(true, Ordering::SeqCst);
+        let tap = source.start_meter(&[crate::Pid(42)]).unwrap();
+        assert!(lock(&fake.recorded).is_empty());
+        drop(tap);
+        assert!(fake.setters().is_empty(), "a meter never changes a stream");
     }
-
-    const HEADPHONES: &str = "bluez_output.00_1B_66_AA_BB_CC.1";
 
     fn changes(calls: &[String]) -> Vec<String> {
         calls
@@ -996,11 +1051,6 @@ mod tests {
             .filter(|call| call.starts_with("move-") || call.starts_with("set-"))
             .cloned()
             .collect()
-    }
-
-    /// `TAP_STREAMS` playing on the sink with `index`.
-    fn streams_on(index: u32) -> String {
-        TAP_STREAMS.replace("\"sink\":53", &format!("\"sink\":{index}"))
     }
 
     #[test]
@@ -1011,7 +1061,7 @@ mod tests {
         let routed = source
             .start_tap(&[crate::Pid(42)], 0.5, HEADPHONES)
             .unwrap();
-        fake.answer("-f json list sink-inputs", &streams_on(61));
+        fake.answer("streams", Answer::Streams(tap_streams_on(61)));
         let before = fake.calls().len();
         let back = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
         drop(routed);
@@ -1025,7 +1075,7 @@ mod tests {
             ],
             "the old tap gives nothing back: the new one holds the streams"
         );
-        fake.answer("-f json list sink-inputs", TAP_STREAMS);
+        fake.answer("streams", tap_streams());
         let before = fake.calls().len();
         drop(back);
         assert_eq!(
@@ -1042,8 +1092,8 @@ mod tests {
     #[test]
     fn a_tap_on_the_default_device_keeps_its_streams_there_when_the_default_changes() {
         let fake = tap_fake();
-        fake.answer("-f json info", &INFO.replace(SPEAKERS, HEADPHONES));
-        fake.answer("-f json list sink-inputs", &streams_on(61));
+        fake.answer("info", Answer::Info(info_with(HEADPHONES, "mic")));
+        fake.answer("streams", Answer::Streams(tap_streams_on(61)));
         let source = source(&fake);
         let (on_update, _updates) = collect_updates();
         let _watch = source.watch(on_update).unwrap();
@@ -1052,16 +1102,16 @@ mod tests {
             .start_tap(&[crate::Pid(42)], 0.5, HEADPHONES)
             .unwrap();
         assert!(!fake.calls().iter().any(|call| call.starts_with("move-")));
-        fake.answer("-f json info", INFO);
-        fake.answer("-f json list sink-inputs", TAP_STREAMS);
-        assert!(fake.send_line("Event 'change' on sink-input #80"));
+        fake.answer("info", Answer::Info(info()));
+        fake.answer("streams", tap_streams());
+        assert!(fake.send(Facility::SinkInput));
         wait_for(|| {
             let calls = fake.calls();
             [80, 81]
                 .iter()
                 .all(|index| calls.contains(&format!("move-sink-input {index} {HEADPHONES}")))
         });
-        fake.answer("-f json list sink-inputs", &streams_on(61));
+        fake.answer("streams", Answer::Streams(tap_streams_on(61)));
         let before = fake.calls().len();
         drop(tap);
         assert_eq!(
@@ -1086,7 +1136,7 @@ mod tests {
         assert_eq!(left.streams.keys().copied().collect::<Vec<_>>(), [80]);
         source.hub().recover();
         assert!(file.read().is_some(), "still failing: still listed");
-        fake.answer("set-sink-input-volume 80 65536 60000", "");
+        fake.answer("set-sink-input-volume 80 65536 60000", Answer::Done);
         let tap = source.start_tap(&[crate::Pid(7)], 1.0, SPEAKERS).unwrap();
         let retries = fake
             .setters()
@@ -1108,7 +1158,7 @@ mod tests {
         let source = source_with(&fake, file.clone());
         let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
         fake.fail("set-sink-input-volume 80 65536 60000", "No such entity");
-        fake.answer("-f json list sink-inputs", "[]");
+        fake.answer("streams", Answer::Streams(Vec::new()));
         drop(tap);
         assert_eq!(file.read(), None);
     }
@@ -1118,11 +1168,11 @@ mod tests {
         let fake = tap_fake();
         let file = crashed("pw|1:2");
         let source = source_with(&fake, file.clone());
-        fake.fail("-f json info", "Connection refused");
+        fake.fail("info", "Connection refused");
         source.hub().recover();
         assert!(file.read().is_some());
         assert!(fake.setters().is_empty());
-        fake.answer("-f json info", INFO);
+        fake.answer("info", Answer::Info(info()));
         source.hub().recover();
         assert_eq!(fake.setters(), ["set-sink-input-volume 80 1000 2000"]);
         assert_eq!(file.read(), None);
@@ -1134,7 +1184,7 @@ mod tests {
         let source = source(&fake);
         let (hub, late) = (source.hub(), fake.clone());
         *lock(&fake.after_list) = Some(Box::new(move || {
-            late.answer("-f json list sink-inputs", LATER_STREAMS);
+            late.answer("streams", later_streams());
             hub.wake();
         }));
         let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
@@ -1151,7 +1201,7 @@ mod tests {
         wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
         let tap = source.start_tap(&[crate::Pid(42)], 0.5, SPEAKERS).unwrap();
         fake.end_subscription();
-        fake.answer("-f json list sink-inputs", LATER_STREAMS);
+        fake.answer("streams", later_streams());
         wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 2);
         wait_for_setter(&fake, "set-sink-input-volume 82 52016 52016");
         drop(tap);
@@ -1164,11 +1214,7 @@ mod tests {
         let tap = source.start_meter(&[crate::Pid(42)]).unwrap();
         let meter = tap.meter();
         meter.want_samples(Instant::now() + Duration::from_secs(30));
-        fake.answer(
-            "-f json list sink-inputs",
-            r#"[{"index":81,"sink":53,"channel_map":"mono","volume":{"mono":{"value":1}},
-                 "properties":{"application.process.id":"42"}}]"#,
-        );
+        fake.answer("streams", Answer::Streams(vec![on(81, 53, 42, &[0], &[1])]));
         source.hub().wake();
         wait_for(|| !lock(&fake.feeds).contains_key(&80));
         let loud: Vec<u8> = [i16::MAX; 64]
@@ -1185,22 +1231,19 @@ mod tests {
     #[test]
     fn a_free_recording_slot_goes_to_a_stream_that_had_none() {
         let fake = tap_fake();
-        let five = |indexes: &[u32]| -> String {
-            let streams: Vec<String> = indexes
-                .iter()
-                .map(|index| {
-                    format!(
-                        r#"{{"index":{index},"sink":53,"properties":{{"application.process.id":"42"}}}}"#
-                    )
-                })
-                .collect();
-            format!("[{}]", streams.join(","))
+        let five = |indexes: &[u32]| {
+            Answer::Streams(
+                indexes
+                    .iter()
+                    .map(|index| on(*index, 53, 42, &[], &[]))
+                    .collect(),
+            )
         };
-        fake.answer("-f json list sink-inputs", &five(&[1, 2, 3, 4, 5]));
+        fake.answer("streams", five(&[1, 2, 3, 4, 5]));
         let source = source(&fake);
         let tap = source.start_meter(&[crate::Pid(42)]).unwrap();
         assert_eq!(*lock(&fake.recorded), [1, 2, 3, 4]);
-        fake.answer("-f json list sink-inputs", &five(&[5]));
+        fake.answer("streams", five(&[5]));
         source.hub().wake();
         wait_for(|| lock(&fake.recorded).contains(&5));
         drop(tap);
@@ -1260,7 +1303,7 @@ mod tests {
 
     #[test]
     fn the_watch_sends_a_snapshot_then_one_per_burst_of_relevant_events() {
-        let fake = FakePactl::standard();
+        let fake = FakeServer::standard();
         let (on_update, updates) = collect_updates();
         let watch = source(&fake).watch(on_update).unwrap();
         let first = updates
@@ -1272,28 +1315,28 @@ mod tests {
         assert_eq!(first.processes.len(), 1);
         wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
         snapshots_until_quiet(&updates);
-        for line in [
-            "Event 'change' on client #80",
-            "Event 'remove' on client #80",
-            "garbage",
-        ] {
-            assert!(fake.send_line(line));
+        for facility in [Facility::Client, Facility::Client, Facility::Unknown(99)] {
+            assert!(fake.send(facility));
         }
         assert_eq!(snapshots_until_quiet(&updates), 0, "clients do not wake it");
         for _ in 0..20 {
-            assert!(fake.send_line("Event 'change' on sink-input #81"));
+            assert!(fake.send(Facility::SinkInput));
         }
-        assert!(fake.send_line("Event 'change' on server #-1"));
+        assert!(fake.send(Facility::Server));
         assert_eq!(snapshots_until_quiet(&updates), 1, "a burst is one update");
         drop(watch);
-        assert_eq!(fake.stops.load(Ordering::SeqCst), 1, "the child is stopped");
-        assert!(!fake.send_line("Event 'change' on sink #1"));
+        assert_eq!(
+            fake.stops.load(Ordering::SeqCst),
+            1,
+            "the connection is ended"
+        );
+        assert!(!fake.send(Facility::Sink));
     }
 
     #[test]
     fn a_failed_read_is_reported_through_the_watch() {
-        let fake = FakePactl::standard();
-        fake.fail("-f json info", "pactl did not answer in time");
+        let fake = FakeServer::standard();
+        fake.fail("info", "the server did not answer in time");
         let (on_update, updates) = collect_updates();
         let _watch = source(&fake).watch(on_update).unwrap();
         let first = updates.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1302,7 +1345,7 @@ mod tests {
 
     #[test]
     fn an_ended_subscription_is_started_again_after_a_pause() {
-        let fake = FakePactl::standard();
+        let fake = FakeServer::standard();
         let (on_update, updates) = collect_updates();
         let watch = source(&fake).watch(on_update).unwrap();
         wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
@@ -1318,8 +1361,8 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_pactl_is_retried_slowly_and_the_watch_still_stops() {
-        let fake = FakePactl::standard();
+    fn a_missing_server_is_retried_slowly_and_the_watch_still_stops() {
+        let fake = FakeServer::standard();
         fake.subscribe_fails.store(true, Ordering::SeqCst);
         let (on_update, _updates) = collect_updates();
         let watch = source(&fake).watch(on_update).unwrap();
