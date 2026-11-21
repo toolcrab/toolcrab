@@ -1012,7 +1012,6 @@ impl ClipboardCards {
                 .when(likely, |this| this.child(likely_label(warning)))
                 .children(app_chip)
         });
-        // The bar is narrow: a card with the Open button leaves out the ⌘N hint.
         let hint =
             (index < 9).then(|| toolcrab_ui::i18n::primary_shortcut(&(index + 1).to_string()));
         let click: SharedString = self

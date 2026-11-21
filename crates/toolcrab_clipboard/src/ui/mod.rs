@@ -1414,41 +1414,46 @@ impl ClipboardSection {
                 .child(div().flex_none().w(px(tokens::ICON_BUTTON)))
                 .children(delete.map(|button| quiet(group.clone(), selected).child(button)));
         }
-        line.child(
-            quiet(group.clone(), selected).children(shows_plain_button(row.rich).then(|| {
-                let model = self.model.clone();
-                let copy = self.dispatch.clone();
-                let close = self.close.clone();
-                let plain_id = row.id.clone();
-                icon_button(
-                    SharedString::from(format!("plain-{plain_id}")),
-                    Lucide::RemoveFormatting,
-                    plain_tooltip(paste),
-                )
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    let choice = Choice::new(&plain_id, true);
-                    choose(&model, &copy, &close, choice, window, cx);
+        line.children(
+            shows_plain_button(row.rich)
+                .then(|| {
+                    let model = self.model.clone();
+                    let copy = self.dispatch.clone();
+                    let close = self.close.clone();
+                    let plain_id = row.id.clone();
+                    icon_button(
+                        SharedString::from(format!("plain-{plain_id}")),
+                        Lucide::RemoveFormatting,
+                        plain_tooltip(paste),
+                    )
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let choice = Choice::new(&plain_id, true);
+                        choose(&model, &copy, &close, choice, window, cx);
+                    })
                 })
-            })),
+                .map(|button| quiet(group.clone(), selected).child(button)),
         )
-        .child(quiet(group.clone(), selected).children(open.map(|target| {
-            let missing = target_missing(&target, |path| path.exists());
-            icon_button(
-                SharedString::from(format!("open-{open_id}")),
-                Lucide::ExternalLink,
-                open_tooltip(missing),
-            )
-            .disabled(missing)
-            .on_click(move |_, window, cx| {
-                // Opening is not choosing: no copy. The popover closes, as the user goes
-                // on in the opened app.
-                cx.stop_propagation();
-                open_entry(&target);
-                open_close(window, cx);
+        .children(
+            open.map(|target| {
+                let missing = target_missing(&target, |path| path.exists());
+                icon_button(
+                    SharedString::from(format!("open-{open_id}")),
+                    Lucide::ExternalLink,
+                    open_tooltip(missing),
+                )
+                .disabled(missing)
+                .on_click(move |_, window, cx| {
+                    // Opening is not choosing: no copy. The popover closes, as the user goes
+                    // on in the opened app.
+                    cx.stop_propagation();
+                    open_entry(&target);
+                    open_close(window, cx);
+                })
             })
-        })))
-        .child(quiet(group.clone(), selected).children(never))
+            .map(|button| quiet(group.clone(), selected).child(button)),
+        )
+        .children(never.map(|button| quiet(group.clone(), selected).child(button)))
         .child(hint)
         .child(
             quiet(group.clone(), pinned || selected).child(
