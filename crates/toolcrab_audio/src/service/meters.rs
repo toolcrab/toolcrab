@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use toolcrab_platform::AudioSide;
+use toolcrab_platform::{AudioSide, TapError};
 
 use super::volume::TapTarget;
 
@@ -206,6 +206,44 @@ pub fn plan_levels(
     actions
 }
 
+/// How often a level waiting for the answer to the microphone prompt is tried again.
+pub const ANSWER_POLL: Duration = Duration::from_secs(1);
+
+/// A device level as the controller keeps it: the device measured and how its start went.
+pub type DeviceLevel<T> = (String, Result<T, TapError>);
+
+/// Whether a level waits for the answer to the microphone prompt (see `ANSWER_POLL`).
+pub fn awaiting_answer<T>(levels: &BTreeMap<AudioSide, DeviceLevel<T>>) -> bool {
+    levels
+        .values()
+        .any(|(_, level)| matches!(level, Err(TapError::MicrophoneAccessPending)))
+}
+
+/// `plan_levels` for the controller's `levels`. A failed level stays failed until its device
+/// changes or the panel shows again, except one waiting for the prompt's answer: it is started
+/// again while still wanted, so it runs as soon as access is granted.
+pub fn plan_device_levels<T>(
+    wants: LevelWants,
+    default_output: Option<&str>,
+    default_input: Option<&str>,
+    levels: &BTreeMap<AudioSide, DeviceLevel<T>>,
+) -> Vec<LevelAction> {
+    let running = levels
+        .iter()
+        .map(|(side, (device, _))| (*side, device.clone()))
+        .collect();
+    let mut actions = plan_levels(wants, default_output, default_input, &running);
+    for (side, (device, level)) in levels {
+        let planned = actions.iter().any(|action| match action {
+            LevelAction::Start(planned, _) | LevelAction::Stop(planned) => planned == side,
+        });
+        if !planned && matches!(level, Err(TapError::MicrophoneAccessPending)) {
+            actions.push(LevelAction::Start(*side, device.clone()));
+        }
+    }
+    actions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +351,119 @@ mod tests {
             ..no_input
         };
         assert!(plan_levels(neither, Some("spk"), Some("mic"), &running(&[])).is_empty());
+    }
+
+    /// Applies `actions` to the controller's `levels`, each start answered by `answer`; the
+    /// number of starts.
+    fn apply(
+        levels: &mut BTreeMap<AudioSide, DeviceLevel<()>>,
+        actions: Vec<LevelAction>,
+        answer: &Result<(), TapError>,
+    ) -> usize {
+        let mut starts = 0;
+        for action in actions {
+            match action {
+                LevelAction::Stop(side) => {
+                    levels.remove(&side);
+                }
+                LevelAction::Start(side, device) => {
+                    starts += 1;
+                    levels.insert(side, (device, answer.clone()));
+                }
+            }
+        }
+        starts
+    }
+
+    const PENDING: Result<(), TapError> = Err(TapError::MicrophoneAccessPending);
+    const DENIED: Result<(), TapError> = Err(TapError::NoMicrophoneAccess);
+    const MIC_ONLY: LevelWants = LevelWants {
+        output_level: false,
+        ..ALL
+    };
+
+    fn plan_mic(levels: &BTreeMap<AudioSide, DeviceLevel<()>>) -> Vec<LevelAction> {
+        plan_device_levels(MIC_ONLY, None, Some("mic"), levels)
+    }
+
+    /// One reconcile of the microphone level, its starts answered by `answer`.
+    fn step(
+        levels: &mut BTreeMap<AudioSide, DeviceLevel<()>>,
+        answer: &Result<(), TapError>,
+    ) -> usize {
+        let actions = plan_mic(levels);
+        apply(levels, actions, answer)
+    }
+
+    #[test]
+    fn a_granted_prompt_starts_the_microphone_once_without_another_show() {
+        let mut levels = BTreeMap::new();
+        assert_eq!(step(&mut levels, &PENDING), 1, "the prompt");
+        assert!(awaiting_answer(&levels));
+        assert_eq!(step(&mut levels, &PENDING), 1, "waiting");
+        assert_eq!(step(&mut levels, &Ok(())), 1, "granted");
+        assert!(!awaiting_answer(&levels));
+        assert!(plan_mic(&levels).is_empty(), "running: never started twice");
+    }
+
+    #[test]
+    fn a_denied_prompt_stops_the_tries() {
+        let mut levels = BTreeMap::new();
+        step(&mut levels, &PENDING);
+        assert_eq!(step(&mut levels, &DENIED), 1);
+        assert!(!awaiting_answer(&levels));
+        assert!(plan_mic(&levels).is_empty(), "denied: not asked again");
+        assert_eq!(
+            plan_device_levels(MIC_ONLY, None, Some("usb-mic"), &levels),
+            [
+                LevelAction::Stop(AudioSide::Input),
+                start(AudioSide::Input, "usb-mic")
+            ],
+            "a new device is tried once"
+        );
+    }
+
+    #[test]
+    fn a_hidden_panel_or_listening_off_while_waiting_starts_nothing() {
+        let hidden = LevelWants {
+            shown: false,
+            ..MIC_ONLY
+        };
+        let off = LevelWants {
+            mic_on: false,
+            ..MIC_ONLY
+        };
+        for wants in [hidden, off] {
+            let mut levels = BTreeMap::new();
+            step(&mut levels, &PENDING);
+            let actions = plan_device_levels(wants, None, Some("mic"), &levels);
+            assert_eq!(actions, [LevelAction::Stop(AudioSide::Input)], "{wants:?}");
+            assert_eq!(apply(&mut levels, actions, &Ok(())), 0);
+            assert!(
+                levels.is_empty() && !awaiting_answer(&levels),
+                "no more polls"
+            );
+            assert!(plan_device_levels(wants, None, Some("mic"), &levels).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_the_waiting_side_is_tried_again() {
+        use AudioSide::*;
+        let levels: BTreeMap<_, DeviceLevel<()>> = [
+            (Output, ("spk".to_string(), Err(TapError::NoOutputDevice))),
+            (Input, ("mic".to_string(), PENDING)),
+        ]
+        .into();
+        assert_eq!(
+            plan_device_levels(ALL, Some("spk"), Some("mic"), &levels),
+            [start(Input, "mic")]
+        );
+        assert_eq!(
+            plan_device_levels(ALL, Some("spk"), Some("usb-mic"), &levels),
+            [LevelAction::Stop(Input), start(Input, "usb-mic")],
+            "a new device while waiting: one start, on it"
+        );
     }
 
     fn target(pids: &[u32]) -> TapTarget {

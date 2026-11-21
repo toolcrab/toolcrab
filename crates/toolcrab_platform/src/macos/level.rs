@@ -8,6 +8,7 @@
 
 use std::ptr::{NonNull, null};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use block2::RcBlock;
@@ -40,20 +41,27 @@ unsafe extern "C" {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MicStart {
     Start,
-    /// Show the system prompt; the level starts the next time it is asked for.
+    /// Show the system prompt; the answer is read when the level is asked for again.
     Ask,
+    /// The prompt was shown and is not answered yet.
+    Wait,
     Refuse,
 }
 
-/// The decision for an `AVAuthorizationStatus`: 0 not determined, 1 restricted, 2 denied,
-/// 3 authorized. An unknown value refuses.
-fn mic_start(status: isize) -> MicStart {
+/// The decision for an `AVAuthorizationStatus` (0 not determined, 1 restricted, 2 denied,
+/// 3 authorized) when the prompt was or was not `asked` already in this process. An unknown
+/// value refuses.
+fn mic_start(status: isize, asked: bool) -> MicStart {
     match status {
         3 => MicStart::Start,
+        0 if asked => MicStart::Wait,
         0 => MicStart::Ask,
         _ => MicStart::Refuse,
     }
 }
+
+/// The prompt was shown in this process (it is asked for once; the caller polls the answer).
+static ASKED: AtomicBool = AtomicBool::new(false);
 
 /// The sample format of a stream, if the level can read it.
 fn sample_format(format: &AudioStreamBasicDescription) -> Option<SampleFormat> {
@@ -104,12 +112,14 @@ fn refused(step: &'static str, status: i32) -> TapError {
 /// Starts the level of the default input device, after the microphone permission.
 pub(crate) fn start_input() -> Result<Box<dyn VolumeTap>, TapError> {
     autoreleasepool(|_| {
-        match mic_start(microphone_status()) {
+        match mic_start(microphone_status(), ASKED.load(Ordering::Relaxed)) {
             MicStart::Start => {}
             MicStart::Ask => {
+                ASKED.store(true, Ordering::Relaxed);
                 request_microphone();
-                return Err(TapError::NoMicrophoneAccess);
+                return Err(TapError::MicrophoneAccessPending);
             }
+            MicStart::Wait => return Err(TapError::MicrophoneAccessPending),
             MicStart::Refuse => return Err(TapError::NoMicrophoneAccess),
         }
         let device = default_input().ok_or(refused("find the input device", 0))?;
@@ -167,7 +177,7 @@ fn microphone_status() -> isize {
     unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: AVMediaTypeAudio] }
 }
 
-/// Shows the system's microphone prompt; the answer is read at the next start.
+/// Shows the system's microphone prompt; the answer is read at a later start.
 fn request_microphone() {
     let done = RcBlock::new(|_granted: Bool| {});
     // SAFETY: a class method of AVCaptureDevice; it copies the completion block.
@@ -267,12 +277,31 @@ mod tests {
 
     #[test]
     fn the_permission_status_decides_whether_the_microphone_starts() {
-        assert_eq!(mic_start(3), MicStart::Start, "authorized");
-        assert_eq!(mic_start(0), MicStart::Ask, "not determined: the prompt");
-        assert_eq!(mic_start(2), MicStart::Refuse, "denied: no prompt again");
-        assert_eq!(mic_start(1), MicStart::Refuse, "restricted by a profile");
-        assert_eq!(mic_start(4), MicStart::Refuse, "unknown");
-        assert_eq!(mic_start(-1), MicStart::Refuse);
+        for asked in [false, true] {
+            assert_eq!(mic_start(3, asked), MicStart::Start, "authorized");
+            assert_eq!(
+                mic_start(2, asked),
+                MicStart::Refuse,
+                "denied: no prompt again"
+            );
+            assert_eq!(
+                mic_start(1, asked),
+                MicStart::Refuse,
+                "restricted by a profile"
+            );
+            assert_eq!(mic_start(4, asked), MicStart::Refuse, "unknown");
+            assert_eq!(mic_start(-1, asked), MicStart::Refuse);
+        }
+        assert_eq!(
+            mic_start(0, false),
+            MicStart::Ask,
+            "not determined: the prompt"
+        );
+        assert_eq!(
+            mic_start(0, true),
+            MicStart::Wait,
+            "the prompt is up: not shown a second time"
+        );
     }
 
     #[test]

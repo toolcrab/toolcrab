@@ -274,6 +274,14 @@ impl AudioHandle {
         self.shared.device_levels()
     }
 
+    /// Why the level of `side` is wanted but not running (`None`: running, or not wanted).
+    pub fn level_error(
+        &self,
+        side: toolcrab_platform::AudioSide,
+    ) -> Option<toolcrab_platform::TapError> {
+        self.shared.level_error(side)
+    }
+
     /// The volume (0..=1) of the default device of `side` (`None`: no volume control).
     pub fn device_volume(&self, side: toolcrab_platform::AudioSide) -> Option<f32> {
         self.shared.device_volume(side)
@@ -827,6 +835,9 @@ pub(crate) mod tests {
         input_volume: Option<f32>,
         balance_fails: bool,
         volume_fails: bool,
+        /// What starting the microphone level answers (`None`: access granted), and the tries.
+        mic_access: Option<TapError>,
+        mic_tries: usize,
     }
 
     /// Delivers updates synchronously and records taps.
@@ -1149,7 +1160,15 @@ pub(crate) mod tests {
 
         fn start_level(&self, side: AudioSide) -> Result<Box<dyn VolumeTap>, TapError> {
             let meter = Arc::new(TapMeter::new(1.0));
-            self.0.lock().unwrap().levels.push((side, meter.clone()));
+            let mut state = self.0.lock().unwrap();
+            if side == AudioSide::Input {
+                state.mic_tries += 1;
+                if let Some(error) = state.mic_access.clone() {
+                    return Err(error);
+                }
+            }
+            state.levels.push((side, meter.clone()));
+            drop(state);
             Ok(Box::new(FakeLevel {
                 state: self.0.clone(),
                 meter,
@@ -3371,6 +3390,84 @@ pub(crate) mod tests {
         keep_panel_until(&setup, "no input, no mic level", || {
             setup.source.levels() == [AudioSide::Output]
         });
+    }
+
+    fn set_mic_access(setup: &Setup, access: Option<TapError>) {
+        setup.source.0.lock().unwrap().mic_access = access;
+    }
+
+    fn mic_tries(setup: &Setup) -> usize {
+        setup.source.0.lock().unwrap().mic_tries
+    }
+
+    #[test]
+    fn a_granted_prompt_starts_the_mic_level_while_the_panel_stays_open() {
+        use AudioSide::*;
+        let setup = with_mic("au-level-prompt");
+        set_mic_access(&setup, Some(TapError::MicrophoneAccessPending));
+        setup.handle.set_mic_listening(true);
+        keep_panel_until(&setup, "a second try while waiting", || {
+            mic_tries(&setup) >= 2
+        });
+        assert_eq!(
+            setup.handle.level_error(Input),
+            Some(TapError::MicrophoneAccessPending)
+        );
+        assert_eq!(setup.source.levels(), [Output]);
+        set_mic_access(&setup, None);
+        keep_panel_until(&setup, "the mic level after the answer", || {
+            setup.source.levels().len() == 2
+        });
+        assert_eq!(setup.handle.level_error(Input), None);
+        let tries = mic_tries(&setup);
+        keep_panel_for(
+            &setup,
+            Duration::from_millis(1300),
+            || mic_tries(&setup) == tries,
+            "running: no more tries",
+        );
+    }
+
+    #[test]
+    fn a_denied_prompt_is_kept_for_the_notice_and_not_tried_again() {
+        use AudioSide::*;
+        let setup = with_mic("au-level-denied");
+        set_mic_access(&setup, Some(TapError::MicrophoneAccessPending));
+        setup.handle.set_mic_listening(true);
+        keep_panel_until(&setup, "the prompt", || mic_tries(&setup) >= 1);
+        set_mic_access(&setup, Some(TapError::NoMicrophoneAccess));
+        keep_panel_until(&setup, "the answer", || {
+            setup.handle.level_error(Input) == Some(TapError::NoMicrophoneAccess)
+        });
+        let tries = mic_tries(&setup);
+        keep_panel_for(
+            &setup,
+            Duration::from_millis(1300),
+            || mic_tries(&setup) == tries,
+            "denied: not asked again",
+        );
+        setup.handle.set_mic_listening(false);
+        wait_until("listening off clears the reason", || {
+            setup.handle.level_error(Input).is_none()
+        });
+    }
+
+    #[test]
+    fn hiding_the_panel_while_waiting_ends_the_tries() {
+        let setup = with_mic("au-level-wait-hide");
+        set_mic_access(&setup, Some(TapError::MicrophoneAccessPending));
+        setup.handle.set_mic_listening(true);
+        keep_panel_until(&setup, "the prompt", || mic_tries(&setup) >= 1);
+        wait_until_within(
+            "hidden: no reason left",
+            Duration::from_millis(1200),
+            || setup.handle.level_error(AudioSide::Input).is_none(),
+        );
+        set_mic_access(&setup, None);
+        let tries = mic_tries(&setup);
+        std::thread::sleep(Duration::from_millis(1300));
+        assert_eq!(mic_tries(&setup), tries, "hidden: nothing started");
+        assert_eq!(setup.source.levels(), [] as [AudioSide; 0]);
     }
 
     #[test]

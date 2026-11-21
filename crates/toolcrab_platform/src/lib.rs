@@ -1193,22 +1193,28 @@ pub fn input_mute() -> Option<bool> {
 pub enum SystemSetting {
     /// Where apps are allowed to capture other apps' audio.
     AudioCapture,
+    /// Where apps are allowed to use the microphone.
+    Microphone,
 }
 
 /// The macOS System Settings pane where audio capture is allowed for apps.
 const AUDIO_CAPTURE_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture";
+/// The macOS System Settings pane where the microphone is allowed for apps.
+const MICROPHONE_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 
 /// Opens `setting` in the system's settings.
 pub fn open_system_settings(setting: SystemSetting) -> Result<()> {
     #[cfg(target_os = "macos")]
     return match setting {
         SystemSetting::AudioCapture => open_url(AUDIO_CAPTURE_SETTINGS_URL),
+        SystemSetting::Microphone => open_url(MICROPHONE_SETTINGS_URL),
     };
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (setting, AUDIO_CAPTURE_SETTINGS_URL);
+        let _ = (setting, AUDIO_CAPTURE_SETTINGS_URL, MICROPHONE_SETTINGS_URL);
         Err(Unsupported("opening the system's settings").into())
     }
 }

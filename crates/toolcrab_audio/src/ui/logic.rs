@@ -130,7 +130,9 @@ pub fn reason_label(app: &AudioApp) -> Option<String> {
     app.tap_error.as_ref().map(|error| match error {
         TapError::ProcessesGone => t!("audio.reason.processes_gone"),
         TapError::NoOutputDevice => t!("audio.reason.no_output_device"),
-        TapError::NoMicrophoneAccess => t!("audio.reason.no_microphone_access"),
+        TapError::NoMicrophoneAccess | TapError::MicrophoneAccessPending => {
+            t!("audio.reason.no_microphone_access")
+        }
         TapError::Refused { step, status } => {
             t!("audio.reason.refused", step = step, status = status)
         }
@@ -753,6 +755,22 @@ pub fn master_rows_space(rows: MasterRows) -> f32 {
         .filter(|&shown| shown)
         .count();
     shown as f32 * (MASTER_ROW_HEIGHT + tokens::GAP)
+}
+
+/// Whether the microphone notice shows under the mic row: its meter is wanted (`rows`) and the
+/// level could not start because access to the microphone is off (`error`, from the service).
+/// A prompt still waiting for its answer shows none.
+pub fn mic_access_notice(rows: MasterRows, error: Option<&TapError>) -> bool {
+    rows.mic_meter && error == Some(&TapError::NoMicrophoneAccess)
+}
+
+/// The height the microphone notice adds (with the gap below it) while it is shown.
+pub fn mic_notice_space(shown: bool) -> f32 {
+    if shown {
+        tokens::NOTICE_HEIGHT + tokens::GAP
+    } else {
+        0.0
+    }
 }
 
 /// A device volume (0..=1) as a whole percent (NaN: 0).
@@ -2022,6 +2040,41 @@ mod tests {
             master_rows(&all, false, false, false, true),
             MasterRows::default()
         );
+    }
+
+    #[test]
+    fn the_microphone_notice_shows_only_for_denied_access_while_listening() {
+        use toolcrab_platform::Capabilities;
+        let all = Capabilities::ALL;
+        let denied = Some(&TapError::NoMicrophoneAccess);
+        let listening = master_rows(&all, true, true, true, true);
+        assert!(mic_access_notice(listening, denied));
+        assert!(
+            !mic_access_notice(listening, Some(&TapError::MicrophoneAccessPending)),
+            "the system prompt is up: no notice yet"
+        );
+        assert!(!mic_access_notice(listening, None), "granted: running");
+        let refused = TapError::Refused {
+            step: "start the input device",
+            status: 1,
+        };
+        assert!(!mic_access_notice(listening, Some(&refused)), "not access");
+        let off = master_rows(&all, true, true, true, false);
+        assert!(!mic_access_notice(off, denied), "listening off");
+        let no_level = all.with(
+            toolcrab_platform::Capability::InputLevel,
+            toolcrab_platform::Support::Absent,
+        );
+        assert!(
+            !mic_access_notice(master_rows(&no_level, true, true, true, true), denied),
+            "no microphone level on this OS"
+        );
+        assert!(
+            !mic_access_notice(master_rows(&all, true, false, false, true), denied),
+            "no microphone"
+        );
+        assert_eq!(mic_notice_space(false), 0.0);
+        assert_eq!(mic_notice_space(true), tokens::NOTICE_HEIGHT + tokens::GAP);
     }
 
     #[test]

@@ -555,6 +555,16 @@ audio:
     open_tooltip:
       macos: "Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünü aç"
       others: "Ses yakalama iznini aç"
+  microphone_permission:
+    text:
+      macos: "Toolcrab için mikrofon erişimi kapalı. Sistem Ayarları → Gizlilik ve Güvenlik → Mikrofon bölümünde izin verin."
+      others: "Toolcrab için mikrofon erişimi kapalı. %{settings_app} uygulamasında izin verin."
+    open:
+      macos: "Sistem Ayarları'nı Aç"
+      others: "%{settings_app} Uygulamasını Aç"
+    open_tooltip:
+      macos: "Gizlilik ve Güvenlik → Mikrofon bölümünü aç"
+      others: "Mikrofon iznini aç"
   quick:
     output:
       title: "Çıkış aygıtı"

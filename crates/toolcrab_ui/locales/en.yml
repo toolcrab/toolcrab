@@ -572,6 +572,16 @@ audio:
     open_tooltip:
       macos: Open Privacy & Security → Screen & System Audio Recording
       others: "Open the audio capture permission"
+  microphone_permission:
+    text:
+      macos: "Microphone access is off for Toolcrab. Allow it in System Settings → Privacy & Security → Microphone."
+      others: "Microphone access is off for Toolcrab. Allow it in %{settings_app}."
+    open:
+      macos: "Open System Settings"
+      others: "Open %{settings_app}"
+    open_tooltip:
+      macos: "Open Privacy & Security → Microphone"
+      others: "Open the microphone permission"
   quick:
     output:
       title: Output device

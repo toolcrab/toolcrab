@@ -183,8 +183,10 @@ pub enum TapError {
     NoOutputDevice,
     /// The audio server refused a step. The usual cause is a missing audio-capture permission.
     Refused { step: &'static str, status: i32 },
-    /// The user has not allowed (or not yet answered) access to the microphone.
+    /// The user has not allowed access to the microphone (denied, or restricted by a profile).
     NoMicrophoneAccess,
+    /// The system's microphone prompt is up and not answered yet; asking again later may work.
+    MicrophoneAccessPending,
 }
 
 impl std::fmt::Display for TapError {
@@ -202,6 +204,9 @@ impl std::fmt::Display for TapError {
             }
             TapError::NoMicrophoneAccess => {
                 f.write_str("Toolcrab is not allowed to use the microphone")
+            }
+            TapError::MicrophoneAccessPending => {
+                f.write_str("the microphone prompt is not answered yet")
             }
         }
     }
@@ -1277,6 +1282,10 @@ mod tests {
         assert_eq!(
             TapError::NoMicrophoneAccess.to_string(),
             "Toolcrab is not allowed to use the microphone"
+        );
+        assert_eq!(
+            TapError::MicrophoneAccessPending.to_string(),
+            "the microphone prompt is not answered yet"
         );
         let refused = TapError::Refused {
             step: "create the tap",

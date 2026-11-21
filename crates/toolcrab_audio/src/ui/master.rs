@@ -69,6 +69,11 @@ impl AudioModel {
         )
     }
 
+    /// Whether the microphone notice shows under the mic row (`logic::mic_access_notice`).
+    pub(super) fn mic_notice(&self, rows: MasterRows) -> bool {
+        logic::mic_access_notice(rows, self.handle.level_error(AudioSide::Input).as_ref())
+    }
+
     /// Turns the microphone's level on or off and saves the choice.
     fn set_listening(&mut self, on: bool, cx: &mut Context<Self>) {
         self.handle.set_mic_listening(on);
@@ -153,7 +158,20 @@ impl MixerSection {
         let mic = rows
             .mic
             .then(|| self.master_row(AudioSide::Input, rows, layout, cx));
-        [speakers, balance, picker, mic]
+        let mic_notice = self.model.read(cx).mic_notice(rows).then(|| {
+            render_notice(
+                Notice {
+                    id: "open-microphone-privacy",
+                    text: t!("audio.microphone_permission.text"),
+                    open: t!("audio.microphone_permission.open"),
+                    open_tooltip: t!("audio.microphone_permission.open_tooltip"),
+                    setting: toolcrab_platform::SystemSetting::Microphone,
+                },
+                cx,
+            )
+            .into_any_element()
+        });
+        [speakers, balance, picker, mic, mic_notice]
             .into_iter()
             .flatten()
             .collect()

@@ -25,8 +25,9 @@ pub use balance::{
 };
 pub use debounce::Debounce;
 pub use meters::{
-    FailedStart, LevelAction, LevelWants, METER_LEASE, MeterAction, display_level, lease_active,
-    plan_levels, plan_meters, record_failure, retry_delay, smooth, waiting_targets,
+    ANSWER_POLL, DeviceLevel, FailedStart, LevelAction, LevelWants, METER_LEASE, MeterAction,
+    awaiting_answer, display_level, lease_active, plan_device_levels, plan_levels, plan_meters,
+    record_failure, retry_delay, smooth, waiting_targets,
 };
 pub use players::{Playback, PlayerFacts, Players, SystemPlayers, assign, status_after};
 pub use store::VolumeStore;
@@ -189,6 +190,8 @@ pub struct Shared {
     /// Meters of the running device levels, and the last shown level of each.
     device_meters: Mutex<BTreeMap<AudioSide, Arc<TapMeter>>>,
     device_levels: Mutex<BTreeMap<AudioSide, (f32, Instant)>>,
+    /// Why a wanted device level is not running (cleared when it starts or is no longer wanted).
+    device_errors: Mutex<BTreeMap<AudioSide, TapError>>,
     /// The default devices' volumes (0..=1) from the last snapshot or the last change.
     volumes: Mutex<BTreeMap<AudioSide, f32>>,
     /// The input devices and the default one, from the last snapshot.
@@ -623,6 +626,11 @@ impl Shared {
             .collect()
     }
 
+    /// Why the level of `side` is wanted but not running (`None`: running, or not wanted).
+    pub fn level_error(&self, side: AudioSide) -> Option<TapError> {
+        lock(&self.device_errors).get(&side).cloned()
+    }
+
     /// The volume (0..=1) of the default device of `side`: `None` without a device or a
     /// volume control.
     pub fn device_volume(&self, side: AudioSide) -> Option<f32> {
@@ -1017,6 +1025,7 @@ impl Drop for AudioService {
         *lock(&self.shared.panel_until) = None;
         lock(&self.shared.device_meters).clear();
         lock(&self.shared.device_levels).clear();
+        lock(&self.shared.device_errors).clear();
         lock(&self.shared.volumes).clear();
         lock(&self.shared.inputs).clear();
         *lock(&self.shared.default_input) = None;
@@ -1057,9 +1066,9 @@ struct Controller {
     /// device list changes or the user chooses again.
     route_failed: BTreeMap<String, String>,
     route_attempts: BTreeMap<String, u32>,
-    /// The device levels by side: the device measured, and the level (`None`: it failed to
-    /// start; tried again when the device changes or the panel shows again).
-    levels: BTreeMap<AudioSide, (String, Option<Box<dyn VolumeTap>>)>,
+    /// The device levels by side: the device measured, and the level or why it did not start
+    /// (see `plan_device_levels`).
+    levels: BTreeMap<AudioSide, DeviceLevel<Box<dyn VolumeTap>>>,
     /// This OS measures the default output / input.
     level_support: (bool, bool),
 }
@@ -1085,7 +1094,8 @@ impl Controller {
                 .chain(self.failed.values())
                 .map(|failed| failed.retry_at.saturating_duration_since(now))
                 .min();
-            let wait = [saving.wait(now), lease, panel, retry]
+            let answer = awaiting_answer(&self.levels).then_some(ANSWER_POLL);
+            let wait = [saving.wait(now), lease, panel, retry, answer]
                 .into_iter()
                 .flatten()
                 .min();
@@ -1382,33 +1392,37 @@ impl Controller {
             input_level: self.level_support.1,
         };
         let default_input = self.shared.default_input();
-        let running: BTreeMap<AudioSide, String> = self
-            .levels
-            .iter()
-            .map(|(side, (device, _))| (*side, device.clone()))
-            .collect();
-        for action in plan_levels(
+        for action in plan_device_levels(
             wants,
             self.output.as_deref(),
             default_input.as_deref(),
-            &running,
+            &self.levels,
         ) {
             match action {
                 LevelAction::Stop(side) => {
                     self.levels.remove(&side);
                     lock(&self.shared.device_meters).remove(&side);
+                    lock(&self.shared.device_errors).remove(&side);
                 }
                 LevelAction::Start(side, device) => {
-                    let level = match self.source.start_level(side) {
+                    let level = self.source.start_level(side);
+                    match &level {
                         Ok(level) => {
                             lock(&self.shared.device_meters).insert(side, level.meter());
-                            Some(level)
+                            lock(&self.shared.device_errors).remove(&side);
                         }
                         Err(error) => {
-                            eprintln!("toolcrab: no {side:?} level on {device}: {error}");
-                            None
+                            let polled = *error == TapError::MicrophoneAccessPending
+                                && matches!(
+                                    self.levels.get(&side),
+                                    Some((_, Err(TapError::MicrophoneAccessPending)))
+                                );
+                            if !polled {
+                                eprintln!("toolcrab: no {side:?} level on {device}: {error}");
+                            }
+                            lock(&self.shared.device_errors).insert(side, error.clone());
                         }
-                    };
+                    }
                     self.levels.insert(side, (device, level));
                 }
             }

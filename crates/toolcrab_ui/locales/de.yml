@@ -555,6 +555,16 @@ audio:
     open_tooltip:
       macos: "Datenschutz & Sicherheit → Bildschirm- & Systemaudioaufnahme öffnen"
       others: "Berechtigung zur Audioaufnahme öffnen"
+  microphone_permission:
+    text:
+      macos: "Der Mikrofonzugriff ist für Toolcrab aus. In Systemeinstellungen → Datenschutz & Sicherheit → Mikrofon erlauben."
+      others: "Der Mikrofonzugriff ist für Toolcrab aus. In %{settings_app} erlauben."
+    open:
+      macos: "Systemeinstellungen öffnen"
+      others: "%{settings_app} öffnen"
+    open_tooltip:
+      macos: "Datenschutz & Sicherheit → Mikrofon öffnen"
+      others: "Berechtigung für das Mikrofon öffnen"
   quick:
     output:
       title: "Ausgabegerät"

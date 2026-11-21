@@ -575,6 +575,16 @@ audio:
     open_tooltip:
       macos: "Ouvrir Confidentialité et sécurité → Enregistrement de l’écran et de l’audio du système"
       others: "Ouvrir l’autorisation de capture audio"
+  microphone_permission:
+    text:
+      macos: "L’accès au microphone est désactivé pour Toolcrab. Autorisez-le dans Réglages Système → Confidentialité et sécurité → Micro."
+      others: "L’accès au microphone est désactivé pour Toolcrab. Autorisez-le dans %{settings_app}."
+    open:
+      macos: "Ouvrir Réglages Système"
+      others: "Ouvrir %{settings_app}"
+    open_tooltip:
+      macos: "Ouvrir Confidentialité et sécurité → Micro"
+      others: "Ouvrir l’autorisation du microphone"
   quick:
     output:
       title: "Appareil de sortie"

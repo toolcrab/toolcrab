@@ -232,8 +232,10 @@ impl AudioModel {
     pub fn wanted_height(&self, width: f32) -> f32 {
         let rows = self.apps.iter().filter(|app| is_listed(app)).count();
         let layout = row_layout(width);
+        let master = self.master_rows();
         mixer_height(rows, permission_refused(&self.apps), layout)
-            + logic::master_rows_space(self.master_rows())
+            + logic::master_rows_space(master)
+            + logic::mic_notice_space(self.mic_notice(master))
             + logic::balance_row_space(self.balance_shown())
             + logic::app_balance_row_space(self.app_balance_shown().is_some(), layout)
     }
@@ -889,7 +891,7 @@ impl Render for MixerSection {
             device_balance.map(IntoElement::into_any_element),
             cx,
         );
-        let notice = permission_refused(&apps).then(|| render_notice(cx));
+        let notice = permission_refused(&apps).then(|| render_notice(audio_capture_notice(), cx));
         let body = if self.order.is_empty() {
             div()
                 .h(px(tokens::EMPTY_STATE_HEIGHT))
@@ -1331,9 +1333,29 @@ fn level_indicator(bars: [f32; 3], color: gpui::Hsla) -> impl IntoElement {
         }))
 }
 
-/// The inline notice shown when the audio server refused a tap (permission missing).
-fn render_notice(cx: &App) -> impl IntoElement + use<> {
+/// An inline notice for a missing permission: what is off, and a button to its settings.
+struct Notice {
+    id: &'static str,
+    text: String,
+    open: String,
+    open_tooltip: String,
+    setting: toolcrab_platform::SystemSetting,
+}
+
+/// The notice shown when the audio server refused a tap (permission missing).
+fn audio_capture_notice() -> Notice {
+    Notice {
+        id: "open-audio-privacy",
+        text: t!("audio.permission.text"),
+        open: t!("audio.permission.open"),
+        open_tooltip: t!("audio.permission.open_tooltip"),
+        setting: toolcrab_platform::SystemSetting::AudioCapture,
+    }
+}
+
+fn render_notice(notice: Notice, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
+    let setting = notice.setting;
     v_flex()
         .h(px(tokens::NOTICE_HEIGHT))
         .flex_none()
@@ -1343,17 +1365,14 @@ fn render_notice(cx: &App) -> impl IntoElement + use<> {
         .border_1()
         .border_color(theme.warning)
         .text_size(px(tokens::TEXT_SMALL))
-        .child(t!("audio.permission.text"))
+        .child(notice.text)
         .child(
-            Button::new("open-audio-privacy")
+            Button::new(notice.id)
                 .icon(Lucide::ExternalLink)
-                .label(t!("audio.permission.open"))
+                .label(notice.open)
                 .xsmall()
-                .tooltip(toolcrab_ui::tooltip::text(t!(
-                    "audio.permission.open_tooltip"
-                )))
-                .on_click(|_, _, _| {
-                    let setting = toolcrab_platform::SystemSetting::AudioCapture;
+                .tooltip(toolcrab_ui::tooltip::text(notice.open_tooltip))
+                .on_click(move |_, _, _| {
                     if let Err(error) = toolcrab_platform::open_system_settings(setting) {
                         eprintln!("toolcrab: {error:#}");
                     }

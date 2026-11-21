@@ -535,6 +535,16 @@ audio:
     open_tooltip:
       macos: "「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」を開く"
       others: "オーディオ収録の許可を開く"
+  microphone_permission:
+    text:
+      macos: "Toolcrabのマイクへのアクセスがオフです。「システム設定」→「プライバシーとセキュリティ」→「マイク」で許可してください。"
+      others: "Toolcrabのマイクへのアクセスがオフです。%{settings_app}で許可してください。"
+    open:
+      macos: "システム設定を開く"
+      others: "%{settings_app}を開く"
+    open_tooltip:
+      macos: "「プライバシーとセキュリティ」→「マイク」を開く"
+      others: "マイクの許可を開く"
   quick:
     output:
       title: "出力装置"
