@@ -116,6 +116,8 @@ settings:
         label: "Ocultar da captura de tela"
       language:
         label: "Idioma"
+      hotkey:
+        label: "Atalho"
     popover:
       quick:
         label:
@@ -203,6 +205,14 @@ settings:
         label: "Agentes podem ler senhas"
         description: "Permitir que agentes MCP leiam por completo as prováveis senhas no histórico da Área de Transferência. Uma cópia mantida com “Manter” é um item normal, e os agentes sempre podem lê-la."
   hotkey_taken: "outro app já usa esta combinação."
+  hotkey_duplicate: "outro atalho do Toolcrab já usa esta combinação."
+  hotkeys:
+    none: "Nenhum"
+    assign: "Atribuir teclas"
+    desktop_description: "O ambiente de trabalho atribui esta tecla. Altere-a em Configurações → Aplicativos → Toolcrab → Atalhos globais."
+    desktop_file_missing: "o ambiente de trabalho só atribui teclas a um Toolcrab instalado."
+    unsupported: "o ambiente de trabalho não oferece atalhos globais."
+    failed: "o ambiente de trabalho não conseguiu configurar as teclas; o log diz por quê."
   pages:
     general: "Geral"
     modules: "Módulos"
@@ -216,6 +226,8 @@ settings:
     processes: "Processos"
     homebrew: "Homebrew"
   general:
+    hotkey_none: "Nenhum"
+    hotkey_description: "Abre ou fecha o painel do Toolcrab em qualquer app, como um clique no seu ícone. Defina-o como `[general] hotkey` no arquivo de configuração (por exemplo \"ctrl+opt+cmd+t\") e reinicie o Toolcrab."
     theme:
       system: "Sistema"
       light: "Claro"

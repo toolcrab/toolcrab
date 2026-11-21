@@ -256,18 +256,6 @@ impl FeatureUi for ClipboardFeatureUi {
     }
 }
 
-/// The hotkey `text` as the Settings row shows it, with what went wrong registering it.
-pub(crate) fn hotkey_text(
-    text: &str,
-    problem: Option<toolcrab_ui::hotkeys::HotkeyProblem>,
-) -> gpui::Div {
-    let shown = match problem {
-        Some(problem) => format!("{text} — {}", t!(problem.text_key())),
-        None => text.to_string(),
-    };
-    div().text_sm().child(shown)
-}
-
 /// The `[clipboard]` settings: paste on choose (a switch) and the rest read-only, which are
 /// edited in `config.toml`. A row names the capability it needs beyond the page's, so it is
 /// not shown where the session lacks it (capture hiding, the app rules that need the app a
@@ -282,9 +270,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
         Ok(section) => section.hotkey,
         Err(_) => t!("settings.clipboard.hotkey_invalid"),
     };
-    let hotkey_field = Control::custom("hotkey", move |_, _, cx| {
-        hotkey_text(&hotkey, toolcrab_ui::hotkeys::problem(cx, ID, &current)).into_any_element()
-    });
+    let hotkey_field = toolcrab_ui::hotkeys::field(ID, hotkey, current);
     let file_field = Control::custom("config-file", |options, _, cx| {
         let path = host::config_path(cx);
         let path_text = path.as_ref().map_or_else(
@@ -426,7 +412,9 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
             )
             .row(
                 Row::new(Text::SettingLabel("clipboard.hotkey"), hotkey_field)
-                    .description(Text::Key(key!("settings.clipboard.hotkey_description")))
+                    .description(toolcrab_ui::hotkeys::description(key!(
+                        "settings.clipboard.hotkey_description"
+                    )))
                     .needs(Some(Capability::GlobalHotkeys)),
             )
             .row(

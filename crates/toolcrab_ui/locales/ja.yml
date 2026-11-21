@@ -104,6 +104,8 @@ settings:
         label: "画面のキャプチャから隠す"
       language:
         label: "言語"
+      hotkey:
+        label: "ホットキー"
     popover:
       quick:
         label:
@@ -191,6 +193,14 @@ settings:
         label: "エージェントによるパスワードの読み取りを許可"
         description: "MCPエージェントに、クリップボード履歴内のパスワードと思われる項目を全文読み取ることを許可します。「残す」で残したコピーは通常の項目となり、エージェントはいつでも読み取れます。"
   hotkey_taken: "別のアプリがこの組み合わせを使っています。"
+  hotkey_duplicate: "Toolcrab の別のショートカットがこの組み合わせを使っています。"
+  hotkeys:
+    none: "なし"
+    assign: "キーを割り当てる"
+    desktop_description: "このキーはデスクトップが割り当てます。設定 → アプリ → Toolcrab → グローバルショートカットで変更できます。"
+    desktop_file_missing: "デスクトップはインストール済みのToolcrabにだけキーを割り当てます。"
+    unsupported: "デスクトップにグローバルショートカットがありません。"
+    failed: "デスクトップがキーを設定できませんでした。理由はログにあります。"
   pages:
     general: "一般"
     modules: "モジュール"
@@ -204,6 +214,8 @@ settings:
     processes: "プロセス"
     homebrew: "Homebrew"
   general:
+    hotkey_none: "なし"
+    hotkey_description: "どのアプリからでもToolcrabのパネルを開閉します（アイコンのクリックと同じ）。設定ファイルの`[general] hotkey`で設定してから（例：「ctrl+opt+cmd+t」）、Toolcrabを再起動してください。"
     theme:
       system: "システム"
       light: "ライト"

@@ -110,6 +110,8 @@ settings:
         label: "Bei Bildschirmaufnahmen ausblenden"
       language:
         label: "Sprache"
+      hotkey:
+        label: "Tastaturkurzbefehl"
     popover:
       quick:
         label:
@@ -197,6 +199,14 @@ settings:
         label: "Agenten dürfen Passwörter lesen"
         description: "MCP-Agenten dürfen wahrscheinliche Passwörter im Zwischenablage-Verlauf vollständig lesen. Eine mit „Behalten“ behaltene Kopie ist ein normaler Eintrag, den Agenten immer lesen können."
   hotkey_taken: "eine andere App verwendet diese Kombination bereits."
+  hotkey_duplicate: "ein anderer Toolcrab-Hotkey verwendet diese Kombination bereits."
+  hotkeys:
+    none: "Keiner"
+    assign: "Tasten zuweisen"
+    desktop_description: "Diese Taste weist die Arbeitsumgebung zu. Ändern unter Einstellungen → Apps → Toolcrab → Globale Tastenkürzel."
+    desktop_file_missing: "die Arbeitsumgebung weist Tasten nur einem installierten Toolcrab zu."
+    unsupported: "die Arbeitsumgebung bietet keine globalen Tastenkürzel."
+    failed: "die Arbeitsumgebung konnte die Tasten nicht einrichten; das Protokoll nennt den Grund."
   pages:
     general: "Allgemein"
     modules: "Module"
@@ -210,6 +220,8 @@ settings:
     processes: "Prozesse"
     homebrew: "Homebrew"
   general:
+    hotkey_none: "Keiner"
+    hotkey_description: "Öffnet oder schließt das Toolcrab-Panel aus jeder App, wie ein Klick auf sein Symbol. Als `[general] hotkey` in der Konfigurationsdatei festlegen (zum Beispiel „ctrl+opt+cmd+t“), dann Toolcrab neu starten."
     theme:
       system: "System"
       light: "Hell"

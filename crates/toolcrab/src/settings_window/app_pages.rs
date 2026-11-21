@@ -1,17 +1,16 @@
-//! The app's own declared pages: General (the menu-bar panel's quick strip, theme, language)
-//! and Island (its quick strip, the sections it shows, its notices and its behaviour).
+//! The app's own declared pages: General (the menu-bar panel's quick strip, theme, language,
+//! the hotkey that opens it) and Island (its quick strip, the sections it shows, its notices and its behaviour).
 
 use std::rc::Rc;
 
-use gpui::prelude::*;
-use gpui::{SharedString, div};
+use gpui::SharedString;
 use serde_json::json;
 use toolcrab_core::{Settings, ThemeMode};
 use toolcrab_island::IslandSettings;
 use toolcrab_platform::Capability;
 use toolcrab_ui::host::read_section;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
-use toolcrab_ui::{Lucide, key, t};
+use toolcrab_ui::{Lucide, hotkeys, key, t};
 
 use super::known_words;
 use crate::quick::Place;
@@ -58,7 +57,12 @@ pub fn general_page() -> PageSpec {
         label_key: key!("settings.pages.general"),
         icon: Lucide::Settings2,
         rank: 0,
-        groups: Rc::new(|_| {
+        groups: Rc::new(|settings| {
+            let open_hotkey = crate::tray::open_hotkey(settings);
+            let shown_hotkey = match open_hotkey.trim() {
+                "" => t!("settings.general.hotkey_none"),
+                text => text.to_string(),
+            };
             let theme_options = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark]
                 .into_iter()
                 .map(|mode| (theme_value(mode), theme_label(mode)))
@@ -93,6 +97,16 @@ pub fn general_page() -> PageSpec {
                         )
                         .description(Text::Key(key!("settings.general.language.description"))),
                     ),
+                Group::new().row(
+                    Row::new(
+                        Text::SettingLabel("general.hotkey"),
+                        hotkeys::field(crate::tray::OPEN, shown_hotkey, open_hotkey),
+                    )
+                    .description(hotkeys::description(key!(
+                        "settings.general.hotkey_description"
+                    )))
+                    .needs(Some(Capability::GlobalHotkeys)),
+                ),
             ]
         }),
     }
@@ -161,7 +175,6 @@ pub fn island_page() -> PageSpec {
                         ))),
                     );
             }
-            let current = now.hotkey.clone();
             let hotkey = match now.hotkey.trim() {
                 "" => t!("settings.island.hotkey_none"),
                 text => text.to_string(),
@@ -169,15 +182,11 @@ pub fn island_page() -> PageSpec {
             let hover = hover.row(
                 Row::new(
                     Text::SettingLabel("island.hotkey"),
-                    Control::custom("hotkey", move |_, _, cx| {
-                        let shown = match toolcrab_ui::hotkeys::problem(cx, "island", &current) {
-                            Some(problem) => format!("{hotkey} — {}", t!(problem.text_key())),
-                            None => hotkey.clone(),
-                        };
-                        div().text_sm().child(shown).into_any_element()
-                    }),
+                    hotkeys::field(toolcrab_island::ID, hotkey, now.hotkey.clone()),
                 )
-                .description(Text::Key(key!("settings.island.hotkey_description")))
+                .description(hotkeys::description(key!(
+                    "settings.island.hotkey_description"
+                )))
                 .needs(Some(Capability::GlobalHotkeys)),
             );
             let shown = Group::new()

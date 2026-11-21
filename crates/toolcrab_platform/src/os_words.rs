@@ -1,9 +1,10 @@
 //! The words the UI uses for the OS's own things: its name, its file manager, settings app,
-//! terminal, tray area, the computer itself, the modifier keys of a shortcut, and the processes
-//! its session needs. A word that
+//! terminal, tray area, the computer itself, the modifier keys of a shortcut, the processes
+//! its session needs and how its hotkeys are set. A word that
 //! depends on the language is the key of its text in the UI's locale files (`os.*`).
 
-/// The OS's words; every `&str` but `name`, `texts`, `key_join` and the `*_hint`s is a locale key.
+/// The OS's words; every `&str` but `name`, `texts`, `key_join`, `open_hotkey` and the `*_hint`s
+/// is a locale key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OsWords {
     /// The OS's name, never translated: `macOS`.
@@ -38,6 +39,13 @@ pub struct OsWords {
     pub audio_capture_hint: &'static str,
     /// What the CLI and MCP say when the media keys need a permission, never translated.
     pub media_keys_hint: &'static str,
+    /// The default of `[general] hotkey`, which opens the app (`Hotkey::parse` text; empty for
+    /// none): where the desktop assigns keys it is only proposed once, so a default costs
+    /// nothing; on macOS any combination may clash with another app's.
+    pub open_hotkey: &'static str,
+    /// Whether the desktop, not the config file, decides the hotkeys' keys and lets the user
+    /// change them in its own settings (the Linux shortcuts portal).
+    pub desktop_assigns_hotkeys: bool,
 }
 
 /// The processes macOS needs for the session.
@@ -92,6 +100,8 @@ pub const MACOS: OsWords = OsWords {
                          System Settings > Privacy & Security > Screen & System Audio Recording",
     media_keys_hint: "allow Toolcrab in System Settings > Privacy & Security > Accessibility to \
                       use the media buttons",
+    open_hotkey: "",
+    desktop_assigns_hotkeys: false,
 };
 
 pub const LINUX: OsWords = OsWords {
@@ -110,6 +120,8 @@ pub const LINUX: OsWords = OsWords {
     session_critical: LINUX_SESSION_CRITICAL,
     audio_capture_hint: "the audio capture permission is probably missing",
     media_keys_hint: "allow Toolcrab to send key events to use the media buttons",
+    open_hotkey: "super+shift+t",
+    desktop_assigns_hotkeys: true,
 };
 
 pub const WINDOWS: OsWords = OsWords {
@@ -118,6 +130,8 @@ pub const WINDOWS: OsWords = OsWords {
     tray: "os.tray.system_tray",
     file_manager: "os.file_manager.explorer",
     session_critical: &[],
+    open_hotkey: "",
+    desktop_assigns_hotkeys: false,
     ..LINUX
 };
 
@@ -135,6 +149,27 @@ pub fn os_words() -> OsWords {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_desktop_that_assigns_the_keys_gets_a_default_open_hotkey() {
+        let assigns = [LINUX, MACOS, WINDOWS].map(|os| os.desktop_assigns_hotkeys);
+        assert_eq!(
+            assigns,
+            [true, false, false],
+            "Windows does not inherit Linux's"
+        );
+        assert_eq!(MACOS.open_hotkey, "");
+        assert_eq!(WINDOWS.open_hotkey, "", "not inherited from Linux");
+        let open = crate::Hotkey::parse(LINUX.open_hotkey).unwrap().unwrap();
+        assert!(open.modifiers.command && open.modifiers.shift);
+        assert!(!open.modifiers.option && !open.modifiers.control);
+        assert_eq!(open.key, crate::Key::Letter('t'));
+        assert_eq!(
+            crate::linux::shortcuts::preferred_trigger(&open),
+            "SHIFT+LOGO+t",
+            "Super is the portal's LOGO"
+        );
+    }
 
     #[test]
     fn each_os_has_its_own_words_and_only_macos_writes_glyphs_without_a_join() {

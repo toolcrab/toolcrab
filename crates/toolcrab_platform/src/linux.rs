@@ -91,6 +91,23 @@ pub(crate) fn end_startup(id: &str) -> anyhow::Result<()> {
 #[cfg(target_os = "linux")]
 pub(crate) use portal::register_hotkeys;
 
+/// The tray's and the hotkeys' support, asked on one session bus connection that must answer
+/// within `tray::PROBE_TIMEOUT` in all; no answer in time offers neither.
+#[cfg(target_os = "linux")]
+pub(crate) fn bus_support() -> (crate::Support, crate::Support) {
+    let probe = || -> zbus::Result<_> {
+        let connection = zbus::blocking::Connection::session()?;
+        Ok((
+            tray::support_on(&connection),
+            portal::support_on(&connection),
+        ))
+    };
+    match tray::within(tray::PROBE_TIMEOUT, probe) {
+        Some(Ok(found)) => found,
+        Some(Err(_)) | None => (crate::Support::Absent, crate::Support::Absent),
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn displays() -> Vec<crate::Display> {
     match window_protocol() {

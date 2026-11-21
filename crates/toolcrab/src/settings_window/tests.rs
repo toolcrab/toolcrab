@@ -276,7 +276,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
     assert_eq!(
         counts,
         [
-            ("general", 12),
+            ("general", 13),
             ("modules", 10),
             ("agents", 3),
             ("clipboard", 9),
@@ -1121,7 +1121,9 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
     );
     let hotkeys = hidden(Capability::GlobalHotkeys);
     assert!(
-        hotkeys.contains("clipboard.hotkey") && hotkeys.contains("island.hotkey"),
+        hotkeys.contains("clipboard.hotkey")
+            && hotkeys.contains("island.hotkey")
+            && hotkeys.contains("general.hotkey"),
         "{hotkeys:?}"
     );
     assert_eq!(
@@ -1151,6 +1153,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         "clipboard.privacy",
         "general.hide_from_capture",
         "island.hotkey",
+        "general.hotkey",
     ] {
         assert!(!none.contains(gone), "{gone}");
     }
@@ -1177,5 +1180,13 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         .map(String::from)
         .into(),
         "a session with only the tray (Linux today)"
+    );
+    let with_hotkeys = offered(&linux_like.with(Capability::GlobalHotkeys, Support::Available));
+    assert_eq!(
+        with_hotkeys
+            .difference(&offered(&linux_like))
+            .collect::<Vec<_>>(),
+        ["general.hotkey"],
+        "the open hotkey needs nothing more; the island's and the clipboard's need their features"
     );
 }

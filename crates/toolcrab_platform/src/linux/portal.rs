@@ -6,32 +6,51 @@
 //! and one session for the whole app that binds every hotkey in one request. The portal's
 //! signals are read on `toolcrab-portal-signals`.
 
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::time::Duration;
 
 use ashpd::desktop::global_shortcuts::{
     Activated, BindShortcutsOptions, GlobalShortcuts, NewShortcut, ShortcutsChanged,
 };
 use ashpd::desktop::{CreateSessionOptions, Session};
 
-use super::shortcuts::{self, Failure};
+use super::shortcuts::{self, Failure, PortalSeen};
 use crate::{HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Support};
 
 const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
 const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
 
-/// Whether the portal offers GlobalShortcuts (version 1 or later), as the session bus answers
-/// in time.
-pub(crate) fn support() -> Support {
-    match super::tray::within(super::tray::PROBE_TIMEOUT, shortcuts_version) {
-        Some(Ok(version)) if version >= 1 => Support::Available,
-        Some(Ok(_) | Err(_)) | None => Support::Absent,
-    }
+/// The pause before the one retry of a failed connection (`shortcuts::retries`).
+const RETRY_AFTER: Duration = Duration::from_secs(3);
+
+/// Whether the portal offers GlobalShortcuts, asked so that a portal not running yet is not
+/// started (every CLI run asks).
+pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
+    shortcuts::hotkeys_support(portal_seen(connection).unwrap_or(PortalSeen::Missing))
 }
 
-fn shortcuts_version() -> zbus::Result<u32> {
-    let connection = zbus::blocking::Connection::session()?;
-    let properties = zbus::blocking::fdo::PropertiesProxy::builder(&connection)
+fn portal_seen(connection: &zbus::blocking::Connection) -> zbus::Result<PortalSeen> {
+    let bus = zbus::blocking::fdo::DBusProxy::new(connection)?;
+    let name = zbus::names::BusName::from_static_str(DESKTOP)?;
+    if bus.name_has_owner(name)? {
+        return Ok(PortalSeen::Running {
+            shortcuts_version: shortcuts_version(connection).ok(),
+        });
+    }
+    let startable = bus
+        .list_activatable_names()?
+        .iter()
+        .any(|known| known.as_str() == DESKTOP);
+    Ok(if startable {
+        PortalSeen::Startable
+    } else {
+        PortalSeen::Missing
+    })
+}
+
+fn shortcuts_version(connection: &zbus::blocking::Connection) -> zbus::Result<u32> {
+    let properties = zbus::blocking::fdo::PropertiesProxy::builder(connection)
         .destination(DESKTOP)?
         .path(DESKTOP_PATH)?
         .build()?;
@@ -46,11 +65,15 @@ struct Shared {
 }
 
 impl Shared {
+    fn status(&self) -> MutexGuard<'_, HotkeysStatus> {
+        self.status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn change(&self, change: impl FnOnce(&mut HotkeysStatus)) {
         let status = {
-            let Ok(mut status) = self.status.lock() else {
-                return;
-            };
+            let mut status = self.status();
             change(&mut status);
             status.clone()
         };
@@ -74,10 +97,7 @@ struct PortalHotkeys {
 
 impl Hotkeys for PortalHotkeys {
     fn status(&self) -> HotkeysStatus {
-        match self.shared.status.lock() {
-            Ok(status) => status.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
+        self.shared.status().clone()
     }
 
     fn ask_again(&self) {
@@ -110,7 +130,18 @@ pub(crate) fn register_hotkeys(
         let app_id = app_id.to_string();
         let spawned = std::thread::Builder::new()
             .name("toolcrab-portal".into())
-            .spawn(move || serve(&app_id, &requests, &thread_shared, &asked));
+            .spawn(move || {
+                let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    serve(&app_id, &requests, &thread_shared, &asked)
+                }));
+                if let Err(panic) = served {
+                    let state = HotkeysState::Failed(format!(
+                        "the portal thread stopped: {}",
+                        panic_text(panic.as_ref())
+                    ));
+                    thread_shared.change(|status| status.state = state);
+                }
+            });
         if let Err(error) = spawned {
             let state = HotkeysState::Failed(format!("cannot start the portal thread: {error}"));
             shared.change(|status| status.state = state);
@@ -127,7 +158,14 @@ fn serve(
     shared: &Arc<Shared>,
     asked: &mpsc::Receiver<()>,
 ) {
-    let (connection, portal) = match zbus::block_on(connect(app_id)) {
+    let connected = match zbus::block_on(connect(app_id)) {
+        Err(state) if shortcuts::retries(&state) => {
+            std::thread::sleep(RETRY_AFTER);
+            zbus::block_on(connect(app_id))
+        }
+        connected => connected,
+    };
+    let (connection, portal) = match connected {
         Ok(connected) => connected,
         Err(state) => {
             shared.change(|status| status.state = state);
@@ -154,6 +192,16 @@ fn serve(
     let _ = zbus::block_on(connection.close());
 }
 
+/// What a panic said, for the log.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic".into())
+}
+
+/// A new connection registered under `app_id` with the GlobalShortcuts portal on it.
 async fn connect(app_id: &str) -> Result<(zbus::Connection, GlobalShortcuts), HotkeysState> {
     let failed =
         |error: &dyn std::fmt::Display| shortcuts::state_after(Failure::Error(&error.to_string()));
@@ -281,5 +329,28 @@ fn on_signal(message: &zbus::Message, ids: &[&'static str], shared: &Shared) {
             shared.change(|status| status.bindings = shortcuts::merged(&status.bindings, &named));
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_is_logged_with_its_message() {
+        let caught = |run: fn()| std::panic::catch_unwind(run).unwrap_err();
+        assert_eq!(
+            panic_text(caught(|| panic!("left != right")).as_ref()),
+            "left != right"
+        );
+        assert_eq!(
+            panic_text(caught(|| panic!("{} != {}", 1, 2)).as_ref()),
+            "1 != 2",
+            "a formatted message"
+        );
+        assert_eq!(
+            panic_text(caught(|| std::panic::panic_any(7_u8)).as_ref()),
+            "a panic"
+        );
     }
 }

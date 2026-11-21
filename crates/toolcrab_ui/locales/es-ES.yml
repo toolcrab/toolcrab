@@ -116,6 +116,8 @@ settings:
         label: "Ocultar en las capturas de pantalla"
       language:
         label: "Idioma"
+      hotkey:
+        label: "Función rápida"
     popover:
       quick:
         label:
@@ -203,6 +205,14 @@ settings:
         label: "Los agentes pueden leer contraseñas"
         description: "Permitir que los agentes MCP lean completas las posibles contraseñas del historial del portapapeles. Una copia conservada con “Conservar” es una entrada normal que los agentes siempre pueden leer."
   hotkey_taken: "otra aplicación ya usa esta combinación."
+  hotkey_duplicate: "otro atajo de Toolcrab ya usa esta combinación."
+  hotkeys:
+    none: "Ninguna"
+    assign: "Asignar teclas"
+    desktop_description: "El escritorio asigna esta tecla. Se cambia en Configuración → Aplicaciones → Toolcrab → Atajos globales."
+    desktop_file_missing: "el escritorio asigna teclas solo a un Toolcrab instalado."
+    unsupported: "el escritorio no ofrece atajos globales."
+    failed: "el escritorio no ha podido configurar las teclas; el registro indica el motivo."
   pages:
     general: "General"
     modules: "Módulos"
@@ -216,6 +226,8 @@ settings:
     processes: "Procesos"
     homebrew: "Homebrew"
   general:
+    hotkey_none: "Ninguna"
+    hotkey_description: "Abre o cierra el panel de Toolcrab desde cualquier aplicación, como un clic en su icono. Se define como `[general] hotkey` en el archivo de configuración (por ejemplo, “ctrl+opt+cmd+t”); luego hay que reiniciar Toolcrab."
     theme:
       system: "Sistema"
       light: "Claro"

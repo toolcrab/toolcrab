@@ -110,6 +110,8 @@ settings:
         label: "Ekran yakalamada gizle"
       language:
         label: "Dil"
+      hotkey:
+        label: "Kısayol tuşu"
     popover:
       quick:
         label:
@@ -197,6 +199,14 @@ settings:
         label: "Ajanlar parolaları okuyabilir"
         description: "MCP ajanları pano geçmişindeki olası parolaları tam olarak okuyabilir. “Tut” ile tutulan bir kopya normal bir kayıttır ve ajanlar onu her zaman okuyabilir."
   hotkey_taken: "bu kombinasyonu başka bir uygulama kullanıyor."
+  hotkey_duplicate: "bu kombinasyonu başka bir Toolcrab kısayolu kullanıyor."
+  hotkeys:
+    none: "Yok"
+    assign: "Tuş ata"
+    desktop_description: "Bu tuşu masaüstü atar. Ayarlar → Uygulamalar → Toolcrab → Genel Kısayollar bölümünden değiştirin."
+    desktop_file_missing: "masaüstü yalnızca yüklü bir Toolcrab'a tuş atar."
+    unsupported: "masaüstü genel kısayol sunmuyor."
+    failed: "masaüstü tuşları ayarlayamadı; nedeni günlükte yazıyor."
   pages:
     general: "Genel"
     modules: "Modüller"
@@ -210,6 +220,8 @@ settings:
     processes: "İşlemler"
     homebrew: "Homebrew"
   general:
+    hotkey_none: "Yok"
+    hotkey_description: "Toolcrab panelini herhangi bir uygulamadan açar veya kapatır, simgesine tıklamak gibi. Yapılandırma dosyasında `[general] hotkey` olarak ayarlayın (örneğin “ctrl+opt+cmd+t”), sonra Toolcrab'ı yeniden başlatın."
     theme:
       system: "Sistem"
       light: "Açık"

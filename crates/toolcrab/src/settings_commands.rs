@@ -51,6 +51,7 @@ pub fn all(features: &[FeatureInfo], has_notch: bool) -> Vec<SettingSpec> {
     specs.push(crate::capture::setting());
     specs.push(crate::tabs::setting());
     specs.push(crate::language::setting());
+    specs.push(crate::tray::setting());
     specs.push(crate::quick::setting(crate::quick::Place::Popover));
     specs.push(crate::popover::setting());
     specs.extend(toolcrab_island::settings(&crate::popover::section_ids()));
@@ -722,6 +723,7 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("", "theme") | ("general", "hide_from_capture" | "tab_order") => nothing,
         // Read when the popover opens, at each notice, at each request, or at a (MCP) start.
         ("popover", "quick" | "section")
+        | ("general", "hotkey")
         | ("island", "notify_copy" | "notify_volume" | "hotkey")
         | ("agents", _) => nothing,
         ("general", "language") => crate::language::apply,
@@ -776,10 +778,11 @@ pub(crate) mod tests {
     }
 
     /// Keys the code reads by hand from `Settings::other`, not through a settings struct.
-    const HAND_READ: [&str; 9] = [
+    const HAND_READ: [&str; 10] = [
         "general.hide_from_capture",
         "general.tab_order",
         "general.language",
+        "general.hotkey",
         "popover.quick",
         "island.quick",
         "island.widgets",
@@ -852,6 +855,7 @@ pub(crate) mod tests {
             key_name(crate::capture::SECTION, crate::capture::KEY),
             key_name(crate::tabs::SECTION, crate::tabs::KEY),
             key_name(crate::language::SECTION, crate::language::KEY),
+            key_name(crate::tray::SECTION, crate::tray::KEY),
         ];
         for place in [Strip::Popover, Strip::Island] {
             used.push(key_name(place.section(), crate::quick::KEY));
@@ -1454,6 +1458,7 @@ pub(crate) mod tests {
             ("color.history_limit", "500", json!(500)),
             ("clipboard.passwords", "mark", json!("mark")),
             ("island.hotkey", "ctrl+opt+cmd+i", json!("ctrl+opt+cmd+i")),
+            ("general.hotkey", "super+shift+t", json!("super+shift+t")),
             ("monitor.cards", "gpu, cpu", json!(["gpu", "cpu"])),
             ("timer.presets", "3, 1440", json!([3, 1440])),
         ];
@@ -1541,6 +1546,12 @@ pub(crate) mod tests {
             "a letter alone"
         );
         assert!(check("island.hotkey", json!("ctrl+banana")).is_err());
+        assert_eq!(check("general.hotkey", json!("")), Ok(()), "no hotkey");
+        assert_eq!(check("general.hotkey", json!("super+shift+t")), Ok(()));
+        assert!(
+            check("general.hotkey", json!("shift+t")).is_err(),
+            "too weak"
+        );
         assert!(
             check("clipboard.apps", json!({})).is_err(),
             "tables have their command"

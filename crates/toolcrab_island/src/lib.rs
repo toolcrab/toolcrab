@@ -152,7 +152,9 @@ pub fn settings(section_ids: &[&'static str]) -> Vec<SettingSpec> {
                 check: Some(|text| toolcrab_platform::Hotkey::parse(text).map(|_| ())),
             },
             json!(defaults.hotkey),
-            "Opens the island from any app, such as \"ctrl+opt+cmd+i\"; empty for none.",
+            toolcrab_ui::hotkey_setting_description!(
+                "Opens the island from any app, such as \"ctrl+opt+cmd+i\"; empty for none."
+            ),
         )
         .restart("after Toolcrab restarts"),
         spec(

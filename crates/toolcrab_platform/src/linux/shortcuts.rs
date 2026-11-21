@@ -2,7 +2,7 @@
 //! (<https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html>),
 //! as plain Rust so they are tested on every OS.
 
-use crate::{Hotkey, HotkeyBinding, HotkeysState, Key};
+use crate::{Hotkey, HotkeyBinding, HotkeysState, Key, Support};
 
 /// `hotkey` as a `preferred_trigger`: upper-case modifiers, then an xkb keysym name, joined by
 /// `+` (`CTRL+ALT+v`). The GNOME portal turns any other spelling into "disabled".
@@ -137,6 +137,37 @@ pub fn state_after(failure: Failure) -> HotkeysState {
         }
         Failure::Error(text) => HotkeysState::Failed(text.to_string()),
     }
+}
+
+/// What the session bus says of the portal, asked without starting it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortalSeen {
+    /// Running; the version of its GlobalShortcuts interface, `None` when it has none.
+    Running {
+        shortcuts_version: Option<u32>,
+    },
+    /// Not running, but the bus starts it on the first call.
+    Startable,
+    Missing,
+}
+
+/// Whether hotkeys are offered. A portal not running yet counts: the registration starts it
+/// and finds out (`HotkeysState::Unsupported` then), so a portal that starts late at login is
+/// not missed for the whole run.
+pub fn hotkeys_support(seen: PortalSeen) -> Support {
+    match seen {
+        PortalSeen::Running {
+            shortcuts_version: Some(version),
+        } if version >= 1 => Support::Available,
+        PortalSeen::Startable => Support::Available,
+        PortalSeen::Running { .. } | PortalSeen::Missing => Support::Absent,
+    }
+}
+
+/// Whether a connection that ended in `state` is tried once more after a pause: a portal that
+/// is still starting fails or lacks the interface for a moment; a missing `.desktop` file stays.
+pub fn retries(state: &HotkeysState) -> bool {
+    matches!(state, HotkeysState::Failed(_) | HotkeysState::Unsupported)
 }
 
 #[cfg(test)]
@@ -298,5 +329,39 @@ mod tests {
             state_after(Failure::Error("")),
             HotkeysState::Failed(String::new())
         );
+    }
+
+    #[test]
+    fn hotkeys_are_offered_by_a_running_portal_with_the_interface_or_one_the_bus_starts() {
+        let running = |version| PortalSeen::Running {
+            shortcuts_version: version,
+        };
+        assert_eq!(hotkeys_support(running(Some(1))), Support::Available);
+        assert_eq!(hotkeys_support(running(Some(2))), Support::Available);
+        assert_eq!(
+            hotkeys_support(running(Some(0))),
+            Support::Absent,
+            "version 0 is no interface"
+        );
+        assert_eq!(hotkeys_support(running(None)), Support::Absent);
+        assert_eq!(
+            hotkeys_support(PortalSeen::Startable),
+            Support::Available,
+            "not started yet: the registration finds out"
+        );
+        assert_eq!(hotkeys_support(PortalSeen::Missing), Support::Absent);
+    }
+
+    #[test]
+    fn only_a_passing_failure_is_tried_again() {
+        assert!(retries(&HotkeysState::Failed("ServiceUnknown".into())));
+        assert!(
+            retries(&HotkeysState::Unsupported),
+            "a backend still loading"
+        );
+        assert!(!retries(&HotkeysState::DesktopFileMissing));
+        assert!(!retries(&HotkeysState::Cancelled));
+        assert!(!retries(&HotkeysState::Ready));
+        assert!(!retries(&HotkeysState::Pending));
     }
 }

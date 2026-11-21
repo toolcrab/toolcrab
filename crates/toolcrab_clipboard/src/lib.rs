@@ -144,7 +144,9 @@ pub fn settings() -> Vec<SettingSpec> {
                 check: Some(check_hotkey),
             },
             json!(defaults.hotkey),
-            "Opens the clipboard from any app, such as \"ctrl+opt+cmd+v\"; empty for none.",
+            toolcrab_ui::hotkey_setting_description!(
+                "Opens the clipboard from any app, such as \"ctrl+opt+cmd+v\"; empty for none."
+            ),
         )
         .restart("after Toolcrab restarts"),
         spec(

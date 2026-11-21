@@ -116,6 +116,8 @@ settings:
         label: "Masquer des captures d’écran"
       language:
         label: "Langue"
+      hotkey:
+        label: "Raccourci clavier"
     popover:
       quick:
         label:
@@ -203,6 +205,14 @@ settings:
         label: "Les agents peuvent lire les mots de passe"
         description: "Permettre aux agents MCP de lire en entier les mots de passe probables de l’historique du presse-papiers. Une copie conservée avec « Conserver » est une entrée normale, que les agents peuvent toujours lire."
   hotkey_taken: "une autre app utilise déjà cette combinaison."
+  hotkey_duplicate: "un autre raccourci de Toolcrab utilise déjà cette combinaison."
+  hotkeys:
+    none: "Aucun"
+    assign: "Attribuer les touches"
+    desktop_description: "L’environnement de bureau attribue cette touche. Changez-la dans Paramètres → Applications → Toolcrab → Raccourcis globaux."
+    desktop_file_missing: "l’environnement de bureau n’attribue des touches qu’à un Toolcrab installé."
+    unsupported: "l’environnement de bureau n’offre aucun raccourci global."
+    failed: "l’environnement de bureau n’a pas pu configurer les touches ; le journal indique pourquoi."
   pages:
     general: "Général"
     modules: "Modules"
@@ -216,6 +226,8 @@ settings:
     processes: "Processus"
     homebrew: "Homebrew"
   general:
+    hotkey_none: "Aucun"
+    hotkey_description: "Ouvre ou ferme le panneau de Toolcrab depuis n’importe quelle app, comme un clic sur son icône. Définissez-le avec `[general] hotkey` dans le fichier de configuration (par exemple « ctrl+opt+cmd+t »), puis redémarrez Toolcrab."
     theme:
       system: "Système"
       light: "Clair"

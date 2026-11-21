@@ -19,21 +19,20 @@ const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const ICON_32: &[u8] = include_bytes!("tray-32.argb");
 const ICON_64: &[u8] = include_bytes!("tray-64.argb");
 
-/// How long start-up waits for the session bus to say whether the watcher is there.
+/// How long start-up waits for the session bus to say what this session offers.
 pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Whether this session can show a tray icon: a StatusNotifierWatcher owns its name on the
-/// session bus, as the bus answers within `PROBE_TIMEOUT`.
-pub(crate) fn support() -> Support {
-    support_from(within(PROBE_TIMEOUT, watcher_present))
+/// session bus.
+pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
+    support_from(watcher_present(connection))
 }
 
-/// `Available` when the watcher was found; a missing watcher or bus, or no answer in time
-/// (`None`), means no tray.
-fn support_from(watcher: Option<zbus::Result<bool>>) -> Support {
+/// `Available` when the watcher was found; a missing watcher or a failed call means no tray.
+fn support_from(watcher: zbus::Result<bool>) -> Support {
     match watcher {
-        Some(Ok(true)) => Support::Available,
-        Some(Ok(false) | Err(_)) | None => Support::Absent,
+        Ok(true) => Support::Available,
+        Ok(false) | Err(_) => Support::Absent,
     }
 }
 
@@ -53,9 +52,8 @@ pub(super) fn within<T: Send + 'static>(
     result.recv_timeout(timeout).ok()
 }
 
-fn watcher_present() -> zbus::Result<bool> {
-    let connection = zbus::blocking::Connection::session()?;
-    let bus = zbus::blocking::fdo::DBusProxy::new(&connection)?;
+fn watcher_present(connection: &zbus::blocking::Connection) -> zbus::Result<bool> {
+    let bus = zbus::blocking::fdo::DBusProxy::new(connection)?;
     let name = zbus::names::BusName::try_from(WATCHER)?;
     Ok(bus.name_has_owner(name)?)
 }
@@ -290,16 +288,11 @@ mod tests {
 
     #[test]
     fn the_tray_exists_only_with_a_watcher_on_the_bus() {
-        assert_eq!(support_from(Some(Ok(true))), Support::Available);
-        assert_eq!(support_from(Some(Ok(false))), Support::Absent);
+        assert_eq!(support_from(Ok(true)), Support::Available);
+        assert_eq!(support_from(Ok(false)), Support::Absent);
         assert_eq!(
-            support_from(Some(Err(zbus::Error::Address("no session bus".into())))),
+            support_from(Err(zbus::Error::Address("no session bus".into()))),
             Support::Absent
-        );
-        assert_eq!(
-            support_from(None),
-            Support::Absent,
-            "a bus that never answers"
         );
     }
 

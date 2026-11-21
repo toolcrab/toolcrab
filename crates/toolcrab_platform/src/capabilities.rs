@@ -132,10 +132,13 @@ fn probe() -> Capabilities {
     return Capabilities::ALL;
 
     #[cfg(target_os = "linux")]
-    return Capabilities {
-        tray: crate::linux::tray::support(),
-        global_hotkeys: crate::linux::portal::support(),
-        ..Capabilities::NONE
+    return {
+        let (tray, global_hotkeys) = crate::linux::bus_support();
+        Capabilities {
+            tray,
+            global_hotkeys,
+            ..Capabilities::NONE
+        }
     };
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -390,9 +393,10 @@ mod tests {
                 "macOS offers every function"
             );
         } else {
-            // The tray depends on the session (a watcher on the bus); nothing else exists yet.
+            // The tray and the hotkeys depend on the session bus; nothing else exists yet.
             let rest = Capabilities {
                 tray: Support::Absent,
+                global_hotkeys: Support::Absent,
                 ..capabilities()
             };
             assert_eq!(rest, Capabilities::NONE, "no other function yet");

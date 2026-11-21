@@ -116,6 +116,8 @@ settings:
         label: "Nascondi dalle catture dello schermo"
       language:
         label: "Lingua"
+      hotkey:
+        label: "Abbreviazione"
     popover:
       quick:
         label:
@@ -203,6 +205,14 @@ settings:
         label: "Gli agenti possono leggere le password"
         description: "Consenti agli agenti MCP di leggere per intero le probabili password nella cronologia appunti. Una copia conservata con “Mantieni” è una voce normale, che gli agenti possono sempre leggere."
   hotkey_taken: "un'altra app usa già questa combinazione."
+  hotkey_duplicate: "un'altra scorciatoia di Toolcrab usa già questa combinazione."
+  hotkeys:
+    none: Nessuna
+    assign: "Assegna i tasti"
+    desktop_description: "Questo tasto lo assegna il desktop. Cambialo in Impostazioni → App → Toolcrab → Scorciatoie globali."
+    desktop_file_missing: "il desktop assegna i tasti solo a un Toolcrab installato."
+    unsupported: "il desktop non offre scorciatoie globali."
+    failed: "il desktop non è riuscito a impostare i tasti; il log dice perché."
   pages:
     general: Generali
     modules: Moduli
@@ -216,6 +226,8 @@ settings:
     processes: Processi
     homebrew: Homebrew
   general:
+    hotkey_none: Nessuna
+    hotkey_description: "Apre o chiude il pannello di Toolcrab da qualsiasi app, come un clic sulla sua icona. Impostala come `[general] hotkey` nel file di configurazione (per esempio \"ctrl+opt+cmd+t\"), poi riavvia Toolcrab."
     theme:
       system: Sistema
       light: Chiaro
