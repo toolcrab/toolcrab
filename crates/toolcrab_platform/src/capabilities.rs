@@ -11,7 +11,8 @@
 pub struct Capabilities {
     /// A tray (menu-bar) icon with a menu (`create_tray`).
     pub tray: Support,
-    /// Reading the clipboard and noticing its changes in the background (`system_pasteboard`).
+    /// Reading and writing the clipboard and noticing its changes in the background
+    /// (`system_pasteboard`).
     pub pasteboard_watch: Support,
     /// The app a copy came from (`PasteboardContent::source_app`), which the per-app clipboard
     /// rules need.

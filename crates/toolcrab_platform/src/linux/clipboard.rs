@@ -1,27 +1,34 @@
 //! The X11 CLIPBOARD selection, also under XWayland (mutter bridges Wayland copies to it). One
 //! watcher thread per process counts owner changes through XFIXES; each read asks the owner on
-//! its own short connection, bounded by `READ_TIMEOUT`. The rules live in `selection.rs`.
+//! its own short connection, bounded by `READ_TIMEOUT`. A write hands its offer to one owner
+//! thread, which holds the CLIPBOARD with a hidden window on its own connection and serves it.
+//! The rules live in `selection.rs`.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, ensure};
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::errors::ConnectionError;
 use x11rb::protocol::Event;
 use x11rb::protocol::xfixes::{self, ConnectionExt as _, SelectionEventMask};
 use x11rb::protocol::xproto::{
-    Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, GetPropertyReply, Property,
-    Window, WindowClass,
+    Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
+    GetPropertyReply, PropMode, Property, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
+    SelectionRequestEvent, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME};
 
 use super::selection::{
     self, Burst, Chunk, HTML, KINDS, LastRead, MAX_FILE_LIST_BYTES, MAX_IMAGE_BYTES,
-    MAX_TARGETS_BYTES, MAX_TEXT_BYTES, PNG, RTF, Reread, TEXT, TRANSFER_SLOTS, Transfer,
+    MAX_TARGETS_BYTES, MAX_TEXT_BYTES, OWN_TARGETS, Outgoing, OwnOffer, PNG, RTF, Reply, Reread,
+    TEXT, TRANSFER_SLOTS, Transfer,
 };
 use crate::pasteboard_kind::{MAX_RICH_BYTES, RawPasteboard, read_offer};
 use crate::{AppId, Pasteboard, PasteboardContent, PasteboardRead, RichText, Unsupported};
@@ -32,20 +39,30 @@ pub(super) const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
 const RETRY_PAUSE: Duration = Duration::from_millis(150);
 const POLL_PAUSE: Duration = Duration::from_millis(5);
+/// The longest a write waits for the X server to confirm the ownership.
+const CLAIM_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Owner changes seen, a burst counted once; shared by every `X11Clipboard`.
 static CHANGES: AtomicI64 = AtomicI64::new(0);
+/// Held around an own claim with its count, and around a burst's settling with its count, so a
+/// burst never counts once an own write has overwritten it.
+static COUNTING: Mutex<()> = Mutex::new(());
 /// Every owner change, counted at once: a read checks it did not span one.
 static OWNER_EVENTS: AtomicU64 = AtomicU64::new(0);
 static WATCHER: OnceLock<Result<(), String>> = OnceLock::new();
 /// The last kept read, which decides what a clipboard manager's restore of it reads as.
 static LAST_READ: Mutex<LastRead> = Mutex::new(LastRead::Unknown);
+static OWNER: OnceLock<Result<Owner, String>> = OnceLock::new();
+/// The owner thread's window, 0 while there is none: the watcher skips its owner changes.
+static OWN_WINDOW: AtomicU32 = AtomicU32::new(0);
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
         CLIPBOARD,
         TARGETS,
+        TIMESTAMP,
         INCR,
+        _TOOLCRAB_OWNER_TIME,
         _TOOLCRAB_SEL_0,
         _TOOLCRAB_SEL_1,
         _TOOLCRAB_SEL_2,
@@ -114,13 +131,18 @@ impl Pasteboard for X11Clipboard {
         }
     }
 
-    fn write(&self, _: &PasteboardContent, _: &RichText, _: bool) -> Result<()> {
-        Err(Unsupported("writing the clipboard").into())
+    fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
+        OWNER
+            .get_or_init(|| Owner::start().map_err(|error| format!("{error:#}")))
+            .as_ref()
+            .map_err(|error| anyhow!("{error}"))
+            .context("the clipboard owner")?
+            .claim(OwnOffer::new(content, rich, concealed))
     }
 }
 
-fn last_read() -> std::sync::MutexGuard<'static, LastRead> {
-    LAST_READ.lock().unwrap_or_else(PoisonError::into_inner)
+fn last_read() -> MutexGuard<'static, LastRead> {
+    lock(&LAST_READ)
 }
 
 /// One read on its own connection, with the targets it was offered; closing the connection
@@ -155,7 +177,7 @@ fn start_watcher() -> Result<()> {
         .check()?;
     std::thread::Builder::new()
         .name("clipboard watch".into())
-        .spawn(move || watch(&conn))?;
+        .spawn(move || watch(&conn, clipboard))?;
     // Targets only, never data: a password copied before the start keeps its put-back concealed.
     let targets = Reader::new(Instant::now() + PROBE_TIMEOUT)
         .ok()
@@ -165,7 +187,7 @@ fn start_watcher() -> Result<()> {
 }
 
 /// Counts the owner changes until the connection breaks: blocked while no burst is open.
-fn watch(conn: &RustConnection) {
+fn watch(conn: &RustConnection, clipboard: Atom) {
     let mut burst = Burst::default();
     loop {
         let event = match burst.wait(Instant::now()) {
@@ -177,9 +199,13 @@ fn watch(conn: &RustConnection) {
             }),
         };
         match event {
-            Ok(Some(Event::XfixesSelectionNotify(_))) => {
-                OWNER_EVENTS.fetch_add(1, Ordering::SeqCst);
-                burst.owner_changed(Instant::now());
+            Ok(Some(Event::XfixesSelectionNotify(notify))) => {
+                if selection::is_own_owner(notify.owner, OWN_WINDOW.load(Ordering::SeqCst)) {
+                    burst.own_claim();
+                } else {
+                    OWNER_EVENTS.fetch_add(1, Ordering::SeqCst);
+                    burst.owner_changed(Instant::now());
+                }
             }
             Ok(_) => {}
             Err(error) => {
@@ -187,7 +213,21 @@ fn watch(conn: &RustConnection) {
                 return;
             }
         }
-        if burst.settled(Instant::now()) {
+        let _counting = lock(&COUNTING);
+        let own_holds = || {
+            let owner = conn
+                .get_selection_owner(clipboard)
+                .ok()?
+                .reply()
+                .ok()?
+                .owner;
+            Some(selection::is_own_owner(
+                owner,
+                OWN_WINDOW.load(Ordering::SeqCst),
+            ))
+        };
+        // A failed ask counts the burst; the broken connection then stops the watch.
+        if burst.settled(Instant::now(), || own_holds() == Some(true)) {
             CHANGES.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -212,6 +252,348 @@ fn hidden_window(conn: &RustConnection, root: Window, events: EventMask) -> Resu
         &aux,
     )?;
     Ok(window)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A write waiting for the owner thread: what to offer, and where the outcome goes.
+struct Claim {
+    /// The number of its stamp ask: it binds only the stamp notify with the same number.
+    generation: u64,
+    offer: OwnOffer,
+    done: mpsc::SyncSender<Result<(), String>>,
+}
+
+/// What `write` holds of the owner thread, which lives for the process.
+struct Owner {
+    conn: Arc<RustConnection>,
+    window: Window,
+    stamp: Atom,
+    pending: Arc<Mutex<Option<Claim>>>,
+    /// One write at a time; the stamp asks sent so far.
+    writes: Mutex<u64>,
+}
+
+impl Owner {
+    /// Opens the owner's connection and window and starts its thread.
+    fn start() -> Result<Self> {
+        let (conn, number) = x11rb::connect(None).context("no X11 display")?;
+        let root = conn.setup().roots[number].root;
+        let atoms = Atoms::new(&conn)?.reply()?;
+        let mut names = HashMap::from([
+            (atoms.TARGETS, selection::TARGETS),
+            (atoms.TIMESTAMP, selection::TIMESTAMP),
+        ]);
+        let cookies = OWN_TARGETS.map(|name| conn.intern_atom(false, name.as_bytes()));
+        for (name, cookie) in OWN_TARGETS.into_iter().zip(cookies) {
+            names.insert(cookie?.reply()?.atom, name);
+        }
+        let window = hidden_window(&conn, root, EventMask::PROPERTY_CHANGE)?;
+        conn.flush()?;
+        let chunk = selection::incr_chunk(conn.maximum_request_bytes());
+        let conn = Arc::new(conn);
+        let pending = Arc::new(Mutex::new(None));
+        let serving = Serving {
+            conn: conn.clone(),
+            window,
+            atoms,
+            by_name: names.iter().map(|(&atom, &name)| (name, atom)).collect(),
+            names,
+            chunk,
+            offer: None,
+            claimed: 0,
+            transfers: HashMap::new(),
+            pending: pending.clone(),
+            notifies: 0,
+        };
+        OWN_WINDOW.store(window, Ordering::SeqCst);
+        std::thread::Builder::new()
+            .name("toolcrab-clipboard-owner".into())
+            .spawn(move || serving.serve())?;
+        Ok(Self {
+            conn,
+            window,
+            stamp: atoms._TOOLCRAB_OWNER_TIME,
+            pending,
+            writes: Mutex::new(0),
+        })
+    }
+
+    /// Takes the CLIPBOARD for `offer`; back once the server confirmed it, the change counted.
+    fn claim(&self, offer: OwnOffer) -> Result<()> {
+        let mut asks = lock(&self.writes);
+        let (done, outcome) = mpsc::sync_channel(1);
+        let generation = *asks + 1;
+        *lock(&self.pending) = Some(Claim {
+            generation,
+            offer,
+            done,
+        });
+        // Before the claim: a read that spans it is done again.
+        OWNER_EVENTS.fetch_add(1, Ordering::SeqCst);
+        if let Err(error) = self.ask_for_time() {
+            lock(&self.pending).take();
+            return Err(error);
+        }
+        *asks = generation;
+        let outcome = match outcome.recv_timeout(CLAIM_TIMEOUT) {
+            Ok(outcome) => outcome,
+            Err(_) if lock(&self.pending).take().is_some() => {
+                return Err(anyhow!(
+                    "the X server did not confirm the clipboard in time"
+                ));
+            }
+            // The owner thread took the claim: it answers after one round trip.
+            Err(_) => outcome
+                .recv()
+                .map_err(|_| "the clipboard owner stopped".to_owned())
+                .and_then(|outcome| outcome),
+        };
+        outcome.map_err(anyhow::Error::msg)
+    }
+
+    /// ICCCM: the notify of an empty append carries the server time to claim at.
+    fn ask_for_time(&self) -> Result<()> {
+        self.conn.change_property8(
+            PropMode::APPEND,
+            self.window,
+            self.stamp,
+            AtomEnum::STRING,
+            &[],
+        )?;
+        self.conn.flush()?;
+        Ok(())
+    }
+}
+
+/// The owner thread: holds the offer and answers the requests for it.
+struct Serving {
+    conn: Arc<RustConnection>,
+    window: Window,
+    atoms: Atoms,
+    /// The names of `OWN_TARGETS`, `TARGETS` and `TIMESTAMP` by atom, and back.
+    names: HashMap<Atom, &'static str>,
+    by_name: HashMap<&'static str, Atom>,
+    chunk: usize,
+    offer: Option<OwnOffer>,
+    /// The server time the current ownership was taken at.
+    claimed: u32,
+    /// INCR transfers by requestor window and property, with the type of their chunks.
+    transfers: HashMap<(Window, Atom), (Outgoing, Atom)>,
+    pending: Arc<Mutex<Option<Claim>>>,
+    /// The stamp notifies seen: the server answers the asks in order.
+    notifies: u64,
+}
+
+impl Serving {
+    /// Serves until the connection breaks: blocked while no INCR transfer runs.
+    fn serve(mut self) {
+        loop {
+            let now = Instant::now();
+            let expired: Vec<_> = self
+                .transfers
+                .iter()
+                .filter(|(_, (outgoing, _))| outgoing.expired(now))
+                .map(|(&key, _)| key)
+                .collect();
+            for key in expired {
+                self.finish(key);
+            }
+            let event = if self.transfers.is_empty() {
+                self.conn.wait_for_event().map(Some)
+            } else {
+                self.conn.poll_for_event().inspect(|event| {
+                    if event.is_none() {
+                        std::thread::sleep(POLL_PAUSE);
+                    }
+                })
+            };
+            let handled = event.and_then(|event| match event {
+                Some(event) => self.handle(event),
+                None => Ok(()),
+            });
+            if let Err(error) = handled {
+                OWN_WINDOW.store(0, Ordering::SeqCst);
+                eprintln!("toolcrab: the clipboard owner stopped: {error}");
+                return;
+            }
+        }
+    }
+
+    fn handle(&mut self, event: Event) -> Result<(), ConnectionError> {
+        match event {
+            Event::PropertyNotify(notify)
+                if notify.window == self.window
+                    && notify.atom == self.atoms._TOOLCRAB_OWNER_TIME =>
+            {
+                self.take_claim(notify.time);
+            }
+            Event::PropertyNotify(notify) if notify.state == Property::DELETE => {
+                self.send_chunk((notify.window, notify.atom))?;
+            }
+            Event::SelectionRequest(request) => self.answer(&request)?,
+            Event::SelectionClear(clear) if clear.selection == self.atoms.CLIPBOARD => {
+                let owner = || {
+                    (self.conn.get_selection_owner(clear.selection).ok())
+                        .and_then(|cookie| cookie.reply().ok())
+                        .map_or(x11rb::NONE, |reply| reply.owner)
+                };
+                if selection::clear_drops_offer(clear.time, self.claimed, self.window, owner) {
+                    self.offer = None;
+                }
+            }
+            Event::DestroyNotify(destroyed) => {
+                self.transfers
+                    .retain(|&(window, _), _| window != destroyed.window);
+            }
+            _ => {}
+        }
+        self.conn.flush()
+    }
+
+    fn take_claim(&mut self, time: u32) {
+        self.notifies += 1;
+        let generation = self.notifies;
+        let Some(claim) = lock(&self.pending).take_if(|claim| claim.generation == generation)
+        else {
+            return;
+        };
+        let outcome = {
+            let _counting = lock(&COUNTING);
+            let outcome = self.own(time);
+            if outcome.is_ok() {
+                CHANGES.fetch_add(1, Ordering::SeqCst);
+            }
+            outcome
+        };
+        if outcome.is_ok() {
+            self.offer = Some(claim.offer);
+            self.claimed = time;
+        }
+        // The writer may have stopped waiting.
+        let _ = claim
+            .done
+            .send(outcome.map_err(|error| format!("{error:#}")));
+    }
+
+    fn own(&self, time: u32) -> Result<()> {
+        let clipboard = self.atoms.CLIPBOARD;
+        self.conn
+            .set_selection_owner(self.window, clipboard, time)?;
+        let owner = self.conn.get_selection_owner(clipboard)?.reply()?.owner;
+        ensure!(owner == self.window, "another app took the clipboard first");
+        Ok(())
+    }
+
+    fn atom(&self, name: &str) -> Atom {
+        self.by_name.get(name).copied().unwrap_or(x11rb::NONE)
+    }
+
+    /// Answers one request and notifies its requestor (ICCCM 2.2).
+    fn answer(&mut self, request: &SelectionRequestEvent) -> Result<(), ConnectionError> {
+        let window = request.requestor;
+        // An obsolete requestor names no property: the target names it then.
+        let property = if request.property == x11rb::NONE {
+            request.target
+        } else {
+            request.property
+        };
+        let offer = self
+            .offer
+            .as_ref()
+            .filter(|_| request.selection == self.atoms.CLIPBOARD);
+        let target = self.names.get(&request.target).copied();
+        let conn = &*self.conn;
+        let answered = match selection::reply(offer, target, self.chunk) {
+            Reply::Targets => {
+                let targets: Vec<Atom> = offer
+                    .into_iter()
+                    .flat_map(OwnOffer::targets)
+                    .map(|name| self.atom(name))
+                    .collect();
+                conn.change_property32(
+                    PropMode::REPLACE,
+                    window,
+                    property,
+                    AtomEnum::ATOM,
+                    &targets,
+                )?;
+                true
+            }
+            Reply::Timestamp => {
+                let time = [self.claimed];
+                conn.change_property32(
+                    PropMode::REPLACE,
+                    window,
+                    property,
+                    AtomEnum::INTEGER,
+                    &time,
+                )?;
+                true
+            }
+            Reply::Whole(served) => {
+                let kind = self.atom(served.kind);
+                conn.change_property8(PropMode::REPLACE, window, property, kind, &served.data)?;
+                true
+            }
+            Reply::Incremental(served) => {
+                let kind = self.atom(served.kind);
+                let outgoing = Outgoing::new(served.data.clone(), self.chunk, Instant::now());
+                let events = EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
+                let aux = ChangeWindowAttributesAux::new().event_mask(events);
+                conn.change_window_attributes(window, &aux)?;
+                let size = [u32::try_from(served.data.len()).unwrap_or(u32::MAX)];
+                conn.change_property32(
+                    PropMode::REPLACE,
+                    window,
+                    property,
+                    self.atoms.INCR,
+                    &size,
+                )?;
+                self.transfers.insert((window, property), (outgoing, kind));
+                true
+            }
+            Reply::Refuse => false,
+        };
+        let notify = SelectionNotifyEvent {
+            response_type: SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: request.time,
+            requestor: window,
+            selection: request.selection,
+            target: request.target,
+            property: if answered { property } else { x11rb::NONE },
+        };
+        conn.send_event(false, window, EventMask::NO_EVENT, notify)?;
+        Ok(())
+    }
+
+    /// The requestor took the last chunk: writes the next one.
+    fn send_chunk(&mut self, key: (Window, Atom)) -> Result<(), ConnectionError> {
+        let Some((outgoing, kind)) = self.transfers.get_mut(&key) else {
+            return Ok(());
+        };
+        if let Some(chunk) = outgoing.next(Instant::now()) {
+            self.conn
+                .change_property8(PropMode::REPLACE, key.0, key.1, *kind, chunk)?;
+        }
+        if outgoing.ended() {
+            self.finish(key);
+        }
+        Ok(())
+    }
+
+    /// Drops a transfer; its requestor's events are no longer asked once it has none left.
+    fn finish(&mut self, key: (Window, Atom)) {
+        self.transfers.remove(&key);
+        if !self.transfers.keys().any(|&(window, _)| window == key.0) {
+            let aux = ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT);
+            // A requestor already gone answers with an error event, which is dropped.
+            let _ = self.conn.change_window_attributes(key.0, &aux);
+        }
+    }
 }
 
 /// One read's connection and requestor window; every wait ends at `deadline`. Each fetch takes

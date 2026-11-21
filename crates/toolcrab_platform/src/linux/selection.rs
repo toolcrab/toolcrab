@@ -4,12 +4,14 @@
 //! builds and is tested on every OS; `clipboard.rs` does the X11 calls.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::pasteboard_kind::{Kinds, MAX_RICH_BYTES, marker};
-use crate::{PasteboardContent, PasteboardRead};
+use crate::{PasteboardContent, PasteboardRead, RichText};
 
 pub const TARGETS: &str = "TARGETS";
+pub const TIMESTAMP: &str = "TIMESTAMP";
 pub const UTF8_STRING: &str = "UTF8_STRING";
 pub const TEXT_PLAIN_UTF8: &str = "text/plain;charset=utf-8";
 /// Latin-1 by ICCCM.
@@ -24,6 +26,8 @@ pub const URI_LIST: &str = "text/uri-list";
 pub const GNOME_FILES: &str = "x-special/gnome-copied-files";
 /// KDE's marker of a password manager's copy (KeePassXC writes it too).
 pub const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+/// ICCCM: text in the encoding the owner picks, named by the reply's type.
+pub const TEXT_ANY: &str = "TEXT";
 
 /// The text targets, best first.
 pub const TEXT: [&str; 4] = [UTF8_STRING, TEXT_PLAIN_UTF8, TEXT_PLAIN, STRING];
@@ -48,7 +52,7 @@ pub const MAX_TARGETS_BYTES: usize = 64 * 1024;
 /// Targets that say nothing about the content.
 const META_TARGETS: [&str; 7] = [
     TARGETS,
-    "TIMESTAMP",
+    TIMESTAMP,
     "MULTIPLE",
     "SAVE_TARGETS",
     "DELETE",
@@ -260,19 +264,27 @@ impl Burst {
         self.last = Some(now);
     }
 
+    /// Toolcrab's own write took the clipboard: the open burst's copy is gone, and the write
+    /// counted itself.
+    pub fn own_claim(&mut self) {
+        self.last = None;
+    }
+
     /// How long until the current burst may settle; `None` while there is none.
     pub fn wait(&self, now: Instant) -> Option<Duration> {
         self.last
             .map(|last| (last + Self::QUIET).saturating_duration_since(now))
     }
 
-    /// True once per burst, when `QUIET` has passed since its last change.
-    pub fn settled(&mut self, now: Instant) -> bool {
-        let done = self.wait(now) == Some(Duration::ZERO);
-        if done {
-            self.last = None;
+    /// True once per burst, when `QUIET` has passed since its last change, unless `own_holds`
+    /// (asked only then) finds Toolcrab's own write holding the clipboard: that write overwrote
+    /// the burst's copy and counted itself, its notify maybe still unread.
+    pub fn settled(&mut self, now: Instant, own_holds: impl FnOnce() -> bool) -> bool {
+        if self.wait(now) != Some(Duration::ZERO) {
+            return false;
         }
-        done
+        self.last = None;
+        !own_holds()
     }
 }
 
@@ -470,11 +482,217 @@ impl Transfer {
     }
 }
 
+/// Every data target an [`OwnOffer`] may hold, and so every reply type it names.
+pub const OWN_TARGETS: [&str; 11] = [
+    UTF8_STRING,
+    TEXT_PLAIN_UTF8,
+    TEXT_PLAIN,
+    STRING,
+    TEXT_ANY,
+    HTML,
+    RTF[0],
+    PNG,
+    URI_LIST,
+    GNOME_FILES,
+    PASSWORD_HINT,
+];
+
+/// The value of the password manager marker Toolcrab writes, as KeePassXC does.
+pub const PASSWORD_HINT_VALUE: &[u8] = b"secret";
+
+/// One data target of Toolcrab's own clipboard offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Served {
+    pub target: &'static str,
+    /// The type of the reply property: `TEXT` answers as `UTF8_STRING`, MIME targets as
+    /// themselves.
+    pub kind: &'static str,
+    pub data: Arc<[u8]>,
+}
+
+/// What Toolcrab offers while it owns the CLIPBOARD: the data targets, best first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnOffer {
+    served: Vec<Served>,
+}
+
+impl OwnOffer {
+    /// The offer of a write, as macOS writes it: text with its formatting, an image as PNG,
+    /// files as URIs and their paths as text (`rich` ignored for both); `concealed` adds the
+    /// password manager marker.
+    pub fn new(content: &PasteboardContent, rich: &RichText, concealed: bool) -> Self {
+        let mut offer = Self::default();
+        match content {
+            PasteboardContent::Text(text) => {
+                offer.text(text);
+                if let Some(html) = &rich.html {
+                    offer.add(HTML, HTML, html.as_slice().into());
+                }
+                if let Some(rtf) = &rich.rtf {
+                    offer.add(RTF[0], RTF[0], rtf.as_slice().into());
+                }
+            }
+            PasteboardContent::Image(png) => offer.add(PNG, PNG, png.as_slice().into()),
+            PasteboardContent::Files(paths) => {
+                let uris: Vec<String> = paths.iter().map(|path| file_uri(path)).collect();
+                offer.add(URI_LIST, URI_LIST, uris.join("\r\n").into_bytes().into());
+                let gnome = format!("copy\n{}", uris.join("\n"));
+                offer.add(GNOME_FILES, GNOME_FILES, gnome.into_bytes().into());
+                let names: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
+                offer.text(&names.join("\n"));
+            }
+        }
+        if concealed {
+            offer.add(PASSWORD_HINT, PASSWORD_HINT, PASSWORD_HINT_VALUE.into());
+        }
+        offer
+    }
+
+    fn text(&mut self, text: &str) {
+        let utf8: Arc<[u8]> = text.as_bytes().into();
+        for target in [UTF8_STRING, TEXT_PLAIN_UTF8, TEXT_PLAIN] {
+            self.add(target, target, utf8.clone());
+        }
+        self.add(STRING, STRING, latin1_lossy(text).into());
+        self.add(TEXT_ANY, UTF8_STRING, utf8);
+    }
+
+    fn add(&mut self, target: &'static str, kind: &'static str, data: Arc<[u8]>) {
+        self.served.push(Served { target, kind, data });
+    }
+
+    /// The answer to `TARGETS`: the meta targets answered, then every data target.
+    pub fn targets(&self) -> impl Iterator<Item = &'static str> + '_ {
+        [TARGETS, TIMESTAMP]
+            .into_iter()
+            .chain(self.served.iter().map(|served| served.target))
+    }
+
+    pub fn served(&self, target: &str) -> Option<&Served> {
+        self.served.iter().find(|served| served.target == target)
+    }
+}
+
+/// ICCCM's `STRING`: Latin-1, a character outside it as `?`.
+fn latin1_lossy(text: &str) -> Vec<u8> {
+    text.chars()
+        .map(|char| u8::try_from(u32::from(char)).unwrap_or(b'?'))
+        .collect()
+}
+
+/// How the owner answers one request.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply<'a> {
+    /// The atoms of [`OwnOffer::targets`].
+    Targets,
+    /// The server time the ownership was taken at.
+    Timestamp,
+    /// The data in one property.
+    Whole(&'a Served),
+    /// The data in chunks of [`incr_chunk`] bytes (ICCCM INCR).
+    Incremental(&'a Served),
+    /// Property `None`: no offer, or a target it does not hold (`MULTIPLE` among them).
+    Refuse,
+}
+
+/// The reply to a request for `target` (`None`: an atom the owner never interned), `offer` being
+/// what the owner holds now and `chunk` the largest property it writes at once.
+pub fn reply<'a>(offer: Option<&'a OwnOffer>, target: Option<&str>, chunk: usize) -> Reply<'a> {
+    let (Some(offer), Some(target)) = (offer, target) else {
+        return Reply::Refuse;
+    };
+    match target {
+        TARGETS => Reply::Targets,
+        TIMESTAMP => Reply::Timestamp,
+        _ => match offer.served(target) {
+            Some(served) if served.data.len() > chunk => Reply::Incremental(served),
+            Some(served) => Reply::Whole(served),
+            None => Reply::Refuse,
+        },
+    }
+}
+
+/// The largest INCR chunk, whatever the server allows.
+pub const MAX_CHUNK: usize = 256 * 1024;
+/// Room for the `ChangeProperty` request's own fields.
+const REQUEST_HEADER: usize = 64;
+
+/// The largest property the owner writes at once, below the server's `max_request_bytes`.
+pub fn incr_chunk(max_request_bytes: usize) -> usize {
+    max_request_bytes
+        .saturating_sub(REQUEST_HEADER)
+        .clamp(1, MAX_CHUNK)
+}
+
+/// How long a requestor may leave an INCR chunk unread before the transfer is dropped.
+pub const INCR_SILENCE: Duration = Duration::from_secs(5);
+
+/// One INCR transfer the owner sends, chunk by chunk.
+#[derive(Debug)]
+pub struct Outgoing {
+    data: Arc<[u8]>,
+    sent: usize,
+    chunk: usize,
+    ended: bool,
+    last: Instant,
+}
+
+impl Outgoing {
+    pub fn new(data: Arc<[u8]>, chunk: usize, now: Instant) -> Self {
+        Self {
+            data,
+            sent: 0,
+            chunk: chunk.max(1),
+            ended: false,
+            last: now,
+        }
+    }
+
+    /// The chunk to write once the requestor deleted the property: the empty chunk after the
+    /// last one, which ends the transfer; `None` once it ended.
+    pub fn next(&mut self, now: Instant) -> Option<&[u8]> {
+        if self.ended {
+            return None;
+        }
+        self.last = now;
+        let start = self.sent;
+        self.sent = (start + self.chunk).min(self.data.len());
+        self.ended = start == self.sent;
+        Some(&self.data[start..self.sent])
+    }
+
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// Whether the requestor went silent (or away) for [`INCR_SILENCE`].
+    pub fn expired(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last) >= INCR_SILENCE
+    }
+}
+
+/// Whether an owner change names Toolcrab's own clipboard owner window `own` (0: none yet).
+pub fn is_own_owner(owner: u32, own: u32) -> bool {
+    own != 0 && owner == own
+}
+
+/// Whether a `SelectionClear` stamped `clear` is about an ownership taken before Toolcrab's
+/// claim at `claimed`, so the claim still stands. X server times wrap after 49 days.
+pub fn clear_is_stale(clear: u32, claimed: u32) -> bool {
+    clear.wrapping_sub(claimed) >= 1 << 31
+}
+
+/// Whether a `SelectionClear` stamped `clear` ends Toolcrab's claim at `claimed` of window `own`.
+/// At an equal time the order is unknown, so `owner` (asked only for a clear not stale) decides.
+pub fn clear_drops_offer(clear: u32, claimed: u32, own: u32, owner: impl FnOnce() -> u32) -> bool {
+    !clear_is_stale(clear, claimed) && !is_own_owner(owner(), own)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AppId;
     use crate::pasteboard_kind::{RawPasteboard, ReadAs, read_as, read_offer};
-    use crate::{AppId, RichText};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
@@ -861,20 +1079,26 @@ mod tests {
         let at = |ms: u64| start + Duration::from_millis(ms);
         let mut burst = Burst::default();
         assert_eq!(burst.wait(at(0)), None, "idle");
-        assert!(!burst.settled(at(1000)));
+        assert!(!burst.settled(at(1000), foreign));
 
         burst.owner_changed(at(0));
         burst.owner_changed(at(20));
         assert_eq!(burst.wait(at(20)), Some(Burst::QUIET));
-        assert!(!burst.settled(at(100)));
-        assert!(!burst.settled(at(169)), "one millisecond early");
-        assert!(burst.settled(at(170)), "quiet since the second change");
-        assert!(!burst.settled(at(171)), "once");
+        assert!(!burst.settled(at(100), foreign));
+        assert!(!burst.settled(at(169), foreign), "one millisecond early");
+        assert!(
+            burst.settled(at(170), foreign),
+            "quiet since the second change"
+        );
+        assert!(!burst.settled(at(171), foreign), "once");
         assert_eq!(burst.wait(at(171)), None);
 
         burst.owner_changed(at(500));
-        assert!(burst.settled(at(10_000)), "late polling still counts it");
-        assert!(!burst.settled(at(10_001)));
+        assert!(
+            burst.settled(at(10_000), foreign),
+            "late polling still counts it"
+        );
+        assert!(!burst.settled(at(10_001), foreign));
     }
 
     #[test]
@@ -1225,5 +1449,432 @@ mod tests {
         let path = PathBuf::from(std::ffi::OsStr::from_bytes(b"/caf\xE9/\xFF\x80.txt"));
         assert_eq!(file_uri(&path), "file:///caf%E9/%FF%80.txt");
         assert_eq!(file_uri_path(&file_uri(&path)), Some(path));
+    }
+
+    fn own_offer(content: PasteboardContent, rich: RichText, concealed: bool) -> OwnOffer {
+        OwnOffer::new(&content, &rich, concealed)
+    }
+
+    fn text_offer(text: &str) -> OwnOffer {
+        own_offer(
+            PasteboardContent::Text(text.into()),
+            RichText::default(),
+            false,
+        )
+    }
+
+    fn data<'a>(offer: &'a OwnOffer, target: &str) -> Option<&'a [u8]> {
+        offer.served(target).map(|served| &*served.data)
+    }
+
+    fn served_targets(offer: &OwnOffer) -> Vec<&'static str> {
+        offer.targets().collect()
+    }
+
+    #[test]
+    fn a_plain_text_write_offers_every_text_target_and_nothing_else() {
+        let offer = text_offer("caf\u{e9} \u{65e5}\u{672c}");
+        assert_eq!(
+            served_targets(&offer),
+            [
+                TARGETS,
+                TIMESTAMP,
+                UTF8_STRING,
+                TEXT_PLAIN_UTF8,
+                TEXT_PLAIN,
+                STRING,
+                TEXT_ANY
+            ]
+        );
+        let utf8 = "caf\u{e9} \u{65e5}\u{672c}".as_bytes();
+        for target in [UTF8_STRING, TEXT_PLAIN_UTF8, TEXT_PLAIN, TEXT_ANY] {
+            assert_eq!(data(&offer, target), Some(utf8), "{target}");
+        }
+        assert_eq!(
+            data(&offer, STRING),
+            Some(b"caf\xE9 ??".as_slice()),
+            "Latin-1"
+        );
+        assert_eq!(offer.served(TEXT_ANY).unwrap().kind, UTF8_STRING);
+        assert_eq!(offer.served(STRING).unwrap().kind, STRING);
+        assert_eq!(offer.served(TEXT_PLAIN_UTF8).unwrap().kind, TEXT_PLAIN_UTF8);
+        assert_eq!(read_as(offer.targets(), &KINDS), ReadAs::Text);
+    }
+
+    #[test]
+    fn own_text_reads_back_as_written_through_each_text_target() {
+        let text = "\u{e9}t\u{e9} \u{1f980}";
+        let offer = text_offer(text);
+        for target in [UTF8_STRING, TEXT_PLAIN_UTF8, TEXT_PLAIN] {
+            let bytes = data(&offer, target).unwrap().to_vec();
+            assert_eq!(decode_text(target, bytes), text, "{target}");
+        }
+        let latin1 = data(&offer, STRING).unwrap().to_vec();
+        assert_eq!(decode_text(STRING, latin1), "\u{e9}t\u{e9} ?");
+    }
+
+    #[test]
+    fn an_empty_text_is_still_offered_as_text() {
+        let offer = text_offer("");
+        for target in TEXT.into_iter().chain([TEXT_ANY]) {
+            assert_eq!(data(&offer, target), Some(&[][..]), "{target}");
+            assert!(matches!(
+                reply(Some(&offer), Some(target), 1),
+                Reply::Whole(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn own_text_is_never_taken_for_mutters_put_back() {
+        for offer in [
+            text_offer("x"),
+            own_offer(
+                PasteboardContent::Text("x".into()),
+                RichText::default(),
+                true,
+            ),
+        ] {
+            let targets = strings(&served_targets(&offer));
+            assert!(!is_restore(&targets));
+        }
+    }
+
+    #[test]
+    fn formatting_is_offered_only_when_the_entry_has_it() {
+        let html = b"<b>x</b>".to_vec();
+        let rtf = b"{\\rtf1 x}".to_vec();
+        let both = own_offer(
+            PasteboardContent::Text("x".into()),
+            RichText {
+                rtf: Some(rtf.clone()),
+                html: Some(html.clone()),
+            },
+            false,
+        );
+        assert_eq!(data(&both, HTML), Some(html.as_slice()));
+        assert_eq!(data(&both, RTF[0]), Some(rtf.as_slice()));
+        assert_eq!(data(&both, RTF[1]), None, "one RTF name");
+        let html_only = own_offer(
+            PasteboardContent::Text("x".into()),
+            RichText {
+                rtf: None,
+                html: Some(html.clone()),
+            },
+            false,
+        );
+        assert_eq!(data(&html_only, HTML), Some(html.as_slice()));
+        assert_eq!(data(&html_only, RTF[0]), None);
+        let plain = text_offer("x");
+        assert_eq!((data(&plain, HTML), data(&plain, RTF[0])), (None, None));
+        assert_eq!(read_as(both.targets(), &KINDS), ReadAs::Text);
+    }
+
+    #[test]
+    fn an_image_is_offered_as_png_only_its_formatting_ignored() {
+        let png = vec![0x89, b'P', b'N', b'G', 0, 1, 2];
+        let offer = own_offer(
+            PasteboardContent::Image(png.clone()),
+            RichText {
+                rtf: Some(b"r".to_vec()),
+                html: Some(b"h".to_vec()),
+            },
+            false,
+        );
+        assert_eq!(served_targets(&offer), [TARGETS, TIMESTAMP, PNG]);
+        assert_eq!(data(&offer, PNG), Some(png.as_slice()));
+        assert_eq!(read_as(offer.targets(), &KINDS), ReadAs::Image);
+    }
+
+    #[test]
+    fn files_are_offered_as_uris_as_nautilus_copies_and_as_their_paths() {
+        let paths = vec![
+            PathBuf::from("/srv/My Pictures/shot 1.png"),
+            PathBuf::from("/srv/caf\u{e9}/\u{65e5}\u{672c}.txt"),
+            PathBuf::from("/srv/100%"),
+        ];
+        let offer = own_offer(
+            PasteboardContent::Files(paths.clone()),
+            RichText::default(),
+            false,
+        );
+        let uris = "file:///srv/My%20Pictures/shot%201.png\r\n\
+                    file:///srv/caf%C3%A9/%E6%97%A5%E6%9C%AC.txt\r\n\
+                    file:///srv/100%25";
+        assert_eq!(data(&offer, URI_LIST), Some(uris.as_bytes()));
+        let gnome = format!("copy\n{}", uris.replace("\r\n", "\n"));
+        assert_eq!(data(&offer, GNOME_FILES), Some(gnome.as_bytes()));
+        let names = "/srv/My Pictures/shot 1.png\n/srv/caf\u{e9}/\u{65e5}\u{672c}.txt\n/srv/100%";
+        assert_eq!(data(&offer, UTF8_STRING), Some(names.as_bytes()));
+        for kind in [URI_LIST, GNOME_FILES] {
+            let bytes = data(&offer, kind).unwrap();
+            assert_eq!(file_paths(kind, bytes), Some(paths.clone()), "{kind}");
+        }
+        assert_eq!(read_as(offer.targets(), &KINDS), ReadAs::Files);
+    }
+
+    #[test]
+    fn one_file_has_no_line_break() {
+        let offer = own_offer(
+            PasteboardContent::Files(vec![PathBuf::from("/a")]),
+            RichText::default(),
+            false,
+        );
+        assert_eq!(data(&offer, URI_LIST), Some(b"file:///a".as_slice()));
+        assert_eq!(
+            data(&offer, GNOME_FILES),
+            Some(b"copy\nfile:///a".as_slice())
+        );
+        assert_eq!(data(&offer, TEXT_PLAIN), Some(b"/a".as_slice()));
+    }
+
+    #[test]
+    fn a_concealed_write_carries_the_password_manager_marker() {
+        for content in [
+            PasteboardContent::Text("hunter2".into()),
+            PasteboardContent::Image(vec![1]),
+            PasteboardContent::Files(vec![PathBuf::from("/a")]),
+        ] {
+            let concealed = own_offer(content.clone(), RichText::default(), true);
+            assert_eq!(
+                data(&concealed, PASSWORD_HINT),
+                Some(PASSWORD_HINT_VALUE),
+                "{content:?}"
+            );
+            assert_eq!(served_targets(&concealed).last(), Some(&PASSWORD_HINT));
+            assert!(marker(concealed.targets(), &KINDS).is_some());
+            let open = own_offer(content.clone(), RichText::default(), false);
+            assert_eq!(data(&open, PASSWORD_HINT), None, "{content:?}");
+            assert!(marker(open.targets(), &KINDS).is_none());
+        }
+    }
+
+    #[test]
+    fn every_target_and_reply_type_an_offer_names_is_interned() {
+        let offers = [
+            own_offer(
+                PasteboardContent::Text("x".into()),
+                RichText {
+                    rtf: Some(vec![1]),
+                    html: Some(vec![2]),
+                },
+                true,
+            ),
+            own_offer(PasteboardContent::Image(vec![1]), RichText::default(), true),
+            own_offer(
+                PasteboardContent::Files(vec![PathBuf::from("/a")]),
+                RichText::default(),
+                true,
+            ),
+        ];
+        for offer in &offers {
+            for served in &offer.served {
+                assert!(OWN_TARGETS.contains(&served.target), "{}", served.target);
+                assert!(OWN_TARGETS.contains(&served.kind), "{}", served.kind);
+            }
+        }
+    }
+
+    #[test]
+    fn requests_are_answered_whole_up_to_one_chunk_and_incrementally_past_it() {
+        let chunk = 4;
+        for (text, incremental) in [
+            ("", false),
+            ("abc", false),
+            ("abcd", false),
+            ("abcde", true),
+        ] {
+            let offer = text_offer(text);
+            let answer = reply(Some(&offer), Some(UTF8_STRING), chunk);
+            let served = offer.served(UTF8_STRING).unwrap();
+            let expected = if incremental {
+                Reply::Incremental(served)
+            } else {
+                Reply::Whole(served)
+            };
+            assert_eq!(answer, expected, "{} bytes", text.len());
+        }
+    }
+
+    #[test]
+    fn unknown_targets_and_requests_without_an_offer_are_refused() {
+        let offer = text_offer("x");
+        assert_eq!(reply(Some(&offer), Some(TARGETS), 1), Reply::Targets);
+        assert_eq!(reply(Some(&offer), Some(TIMESTAMP), 1), Reply::Timestamp);
+        for target in [
+            Some(PNG),
+            Some(HTML),
+            Some("MULTIPLE"),
+            Some("image/jpeg"),
+            None,
+        ] {
+            assert_eq!(reply(Some(&offer), target, 1), Reply::Refuse, "{target:?}");
+        }
+        for target in [TARGETS, TIMESTAMP, UTF8_STRING] {
+            assert_eq!(reply(None, Some(target), 1), Reply::Refuse, "{target}");
+        }
+    }
+
+    #[test]
+    fn a_chunk_stays_below_the_servers_request_limit() {
+        assert_eq!(incr_chunk(0), 1);
+        assert_eq!(incr_chunk(REQUEST_HEADER), 1);
+        assert_eq!(incr_chunk(REQUEST_HEADER + 1), 1);
+        assert_eq!(incr_chunk(REQUEST_HEADER + 2), 2);
+        // The core limit without BIG-REQUESTS: 65535 four-byte units.
+        assert_eq!(incr_chunk(65_535 * 4), 65_535 * 4 - REQUEST_HEADER);
+        assert_eq!(incr_chunk(MAX_CHUNK + REQUEST_HEADER), MAX_CHUNK);
+        assert_eq!(incr_chunk(usize::MAX), MAX_CHUNK);
+    }
+
+    fn chunks(len: usize, chunk: usize) -> Vec<usize> {
+        let data: Arc<[u8]> = (0..len).map(|byte| byte as u8).collect::<Vec<_>>().into();
+        let mut outgoing = Outgoing::new(data.clone(), chunk, Instant::now());
+        let mut sizes = Vec::new();
+        let mut joined = Vec::new();
+        while let Some(next) = outgoing.next(Instant::now()) {
+            sizes.push(next.len());
+            joined.extend_from_slice(next);
+            assert!(sizes.len() <= len + 2, "the transfer ends");
+        }
+        assert!(outgoing.ended());
+        assert_eq!(joined, *data);
+        sizes
+    }
+
+    #[test]
+    fn an_incremental_transfer_sends_full_chunks_then_the_rest_then_the_end() {
+        assert_eq!(chunks(5, 4), [4, 1, 0], "one chunk and one byte");
+        assert_eq!(chunks(8, 4), [4, 4, 0], "exactly two chunks");
+        assert_eq!(chunks(9, 4), [4, 4, 1, 0]);
+        assert_eq!(chunks(4, 4), [4, 0], "exactly one chunk");
+        assert_eq!(chunks(0, 4), [0], "nothing but the end");
+        assert_eq!(
+            chunks(3, 0),
+            [1, 1, 1, 0],
+            "a zero chunk counts as one byte"
+        );
+    }
+
+    #[test]
+    fn a_silent_requestor_expires_its_transfer_and_each_chunk_restarts_the_wait() {
+        let start = Instant::now();
+        let mut outgoing = Outgoing::new(vec![0; 10].into(), 4, start);
+        let just_before = start + INCR_SILENCE - Duration::from_millis(1);
+        assert!(!outgoing.expired(just_before));
+        assert!(outgoing.expired(start + INCR_SILENCE));
+        assert!(!outgoing.expired(start), "a clock read before the start");
+        outgoing.next(just_before);
+        assert!(!outgoing.expired(start + INCR_SILENCE));
+        assert!(outgoing.expired(just_before + INCR_SILENCE));
+    }
+
+    #[test]
+    fn only_owner_changes_to_the_own_window_are_toolcrabs() {
+        assert!(is_own_owner(0x0060_0001, 0x0060_0001));
+        assert!(!is_own_owner(0x0040_0007, 0x0060_0001), "another app");
+        assert!(!is_own_owner(0, 0x0060_0001), "no owner");
+        assert!(!is_own_owner(0, 0), "no own window yet");
+        assert!(!is_own_owner(0x0060_0001, 0));
+    }
+
+    #[test]
+    fn an_own_claim_drops_the_open_burst_and_a_later_copy_counts_once() {
+        let start = Instant::now();
+        let mut burst = Burst::default();
+        burst.owner_changed(start);
+        burst.own_claim();
+        assert_eq!(burst.wait(start), None);
+        assert!(
+            !burst.settled(start + Burst::QUIET * 2, foreign),
+            "the overwritten copy"
+        );
+        burst.own_claim();
+        assert!(
+            !burst.settled(start + Burst::QUIET * 3, foreign),
+            "an own claim alone"
+        );
+        let later = start + Burst::QUIET * 4;
+        burst.owner_changed(later);
+        assert!(!burst.settled(later, foreign));
+        assert!(
+            burst.settled(later + Burst::QUIET, foreign),
+            "the copy after it"
+        );
+        assert!(!burst.settled(later + Burst::QUIET * 2, foreign), "once");
+    }
+
+    /// The owner check of `Burst::settled` when another app (or nobody) holds the clipboard.
+    fn foreign() -> bool {
+        false
+    }
+
+    #[test]
+    fn a_quiet_burst_is_not_counted_while_an_own_write_holds_the_clipboard() {
+        let start = Instant::now();
+        let mut burst = Burst::default();
+        burst.owner_changed(start);
+        let early = burst.settled(start + Burst::QUIET - Duration::from_millis(1), || {
+            panic!("asked before the quiet time")
+        });
+        assert!(!early);
+        let asked = Cell::new(0);
+        let own = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+        assert!(!burst.settled(start + Burst::QUIET, own), "overwritten");
+        assert_eq!(asked.get(), 1);
+        assert_eq!(burst.wait(start + Burst::QUIET), None, "the burst is gone");
+        assert!(!burst.settled(start + Burst::QUIET * 2, own), "not again");
+        assert_eq!(asked.get(), 1, "idle never asks");
+
+        let later = start + Burst::QUIET * 3;
+        burst.owner_changed(later);
+        assert!(
+            burst.settled(later + Burst::QUIET, foreign),
+            "a copy after it"
+        );
+    }
+
+    #[test]
+    fn a_clear_older_than_the_claim_leaves_the_offer() {
+        assert!(clear_is_stale(99, 100));
+        assert!(
+            !clear_is_stale(100, 100),
+            "an owner at the same time may have come later"
+        );
+        assert!(!clear_is_stale(101, 100));
+        assert!(!clear_is_stale(5, u32::MAX - 5), "after the wrap");
+        assert!(clear_is_stale(u32::MAX - 5, 5), "before the wrap");
+    }
+
+    #[test]
+    fn a_clear_drops_the_offer_only_when_another_window_owns_the_clipboard() {
+        const OWN: u32 = 0x0060_0001;
+        const OTHER: u32 = 0x0040_0007;
+        let unasked = || -> u32 { panic!("a stale clear needs no owner") };
+        assert!(!clear_drops_offer(99, 100, OWN, unasked), "stale");
+        assert!(
+            !clear_drops_offer(u32::MAX - 5, 5, OWN, unasked),
+            "stale over the wrap"
+        );
+        assert!(
+            !clear_drops_offer(100, 100, OWN, || OWN),
+            "same time, still ours"
+        );
+        assert!(
+            clear_drops_offer(100, 100, OWN, || OTHER),
+            "same time, taken"
+        );
+        assert!(clear_drops_offer(101, 100, OWN, || OTHER));
+        assert!(
+            clear_drops_offer(101, 100, OWN, || 0),
+            "the owner went away"
+        );
+        assert!(
+            !clear_drops_offer(101, 100, OWN, || OWN),
+            "taken back since"
+        );
     }
 }
