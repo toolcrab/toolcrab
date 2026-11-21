@@ -17,6 +17,8 @@ use session::Protocol;
 #[cfg(target_os = "linux")]
 pub(crate) mod app_system;
 pub mod apps;
+#[cfg(any(test, target_os = "linux"))]
+pub mod audio;
 pub mod awake;
 #[cfg(target_os = "linux")]
 mod clipboard;

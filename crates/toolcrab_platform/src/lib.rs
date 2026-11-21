@@ -565,7 +565,10 @@ pub fn output_mute() -> Option<bool> {
     #[cfg(target_os = "macos")]
     return macos::current_mute(macos::MuteSide::Output);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::audio::system::output_mute();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     None
 }
 
@@ -1119,7 +1122,10 @@ pub fn input_mute() -> Option<bool> {
     #[cfg(target_os = "macos")]
     return macos::current_mute(macos::MuteSide::Input);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::audio::system::input_mute();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     None
 }
 
@@ -1186,12 +1192,15 @@ pub fn open_terminal() -> Result<()> {
     Err(Unsupported("opening a terminal").into())
 }
 
-/// The system's audio processes (Core Audio on macOS).
+/// The system's audio processes (Core Audio on macOS, `pactl` on Linux).
 pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
     #[cfg(target_os = "macos")]
     return Ok(Box::new(macos::MacAudioSource));
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return Ok(linux::audio::system::source());
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Err(Unsupported("audio").into())
 }
 

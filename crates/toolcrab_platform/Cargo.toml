@@ -22,6 +22,7 @@ ashpd = { version = "=0.13.13", default-features = false, features = ["async-io"
 ksni.workspace = true
 # Rasterises SVG app icons to PNG; the version gpui already brings.
 resvg = { version = "=0.46.0", default-features = false }
+serde_json.workspace = true
 x11rb.workspace = true
 zbus.workspace = true
 
