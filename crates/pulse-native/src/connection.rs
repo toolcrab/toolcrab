@@ -199,10 +199,13 @@ impl ReadTimeout for TcpStream {
 /// A connection to a server over any blocking byte stream.
 ///
 /// A read cut short by the stream (a read timeout you set on it, or the `*_timeout`
-/// methods) loses nothing: the partial packet is kept and the next call resumes it.
+/// methods) loses nothing: the partial packet is kept and the next call resumes it. A failed
+/// write (a write timeout too) cannot be resumed: it makes every later call return
+/// [`Error::Broken`].
 #[derive(Debug)]
 pub struct Connection<S> {
     stream: S,
+    broken: Option<io::ErrorKind>,
     rx: FrameBuffer,
     version: u16,
     server_version: u16,
@@ -215,11 +218,14 @@ pub struct Connection<S> {
 impl<S: Read + Write> Connection<S> {
     /// Authenticates on `stream` and names the client `app_name` (`application.name`).
     ///
-    /// `cookie` is the content of the cookie file ([`COOKIE_LEN`] bytes); `None` sends an
-    /// empty one, which servers that authenticate by socket credentials accept.
+    /// `cookie` is the content of the cookie file. Exactly [`COOKIE_LEN`] bytes are always
+    /// sent, as servers drop a client whose cookie has another length: the first
+    /// [`COOKIE_LEN`] bytes of a longer cookie, or zeros for `None` and for a shorter one.
+    /// Servers that authenticate by socket credentials accept the zeros.
     pub fn handshake(stream: S, app_name: &str, cookie: Option<&[u8]>) -> Result<Self> {
         let mut conn = Connection {
             stream,
+            broken: None,
             rx: FrameBuffer::new(),
             version: PROTOCOL_VERSION,
             server_version: 0,
@@ -230,7 +236,7 @@ impl<S: Read + Write> Connection<S> {
         };
         let offer = u32::from(PROTOCOL_VERSION) & !(FLAG_SHM | FLAG_MEMFD);
         let reply = conn.request(command::AUTH, |w| {
-            w.put_u32(offer).put_arbitrary(cookie.unwrap_or_default());
+            w.put_u32(offer).put_arbitrary(&cookie_field(cookie));
         });
         let reply = match reply {
             Err(Error::Server(code)) => return Err(Error::Auth(code)),
@@ -259,13 +265,24 @@ impl<S: Read + Write> Connection<S> {
     /// Returns the reply's tagstruct after the command code and tag. Server-initiated packets
     /// arriving meanwhile are queued for [`Connection::next_event`]. If the stream's read
     /// timeout fires first, the error is returned and the late reply is dropped when it comes.
+    /// If sending fails, the result is [`Error::Broken`] and the connection stays broken.
     pub fn request(&mut self, command: u32, write: impl FnOnce(&mut TagWriter)) -> Result<Vec<u8>> {
+        self.check_broken()?;
         let tag = self.next_tag;
         self.next_tag = self.next_tag.wrapping_add(1) % u32::MAX;
         let mut w = TagWriter::new();
         w.put_u32(command).put_u32(tag);
         write(&mut w);
-        frame::write_frame(&mut self.stream, CONTROL_CHANNEL, &w.into_bytes())?;
+        match frame::write_frame(&mut self.stream, CONTROL_CHANNEL, &w.into_bytes()) {
+            Ok(()) => {}
+            // Even with no byte accepted it is poisoned: a server that does not take a
+            // packet is stuck, and a failed flush may leave buffered bytes behind.
+            Err(Error::Io(e)) => {
+                self.broken = Some(e.kind());
+                return Err(Error::Broken(e.kind()));
+            }
+            Err(e) => return Err(e),
+        }
         loop {
             let packet = match self.read_packet() {
                 Err(Error::Io(e)) if is_timeout(&e) => {
@@ -289,6 +306,7 @@ impl<S: Read + Write> Connection<S> {
 
     /// The oldest event `pred` accepts, queued or new; events it rejects stay queued in order.
     pub(crate) fn next_event_matching(&mut self, pred: impl Fn(&Event) -> bool) -> Result<Event> {
+        self.check_broken()?;
         if let Some(e) = self.take_queued(&pred) {
             return Ok(e);
         }
@@ -528,6 +546,10 @@ impl<S: Read + Write> Connection<S> {
         parse(&mut TagReader::new(&body), self.version)
     }
 
+    fn check_broken(&self) -> Result<()> {
+        self.broken.map_or(Ok(()), |kind| Err(Error::Broken(kind)))
+    }
+
     fn take_queued(&mut self, pred: impl Fn(&Event) -> bool) -> Option<Event> {
         let i = self.events.iter().position(pred)?;
         self.events.remove(i)
@@ -567,6 +589,7 @@ impl<S: Read + Write + ReadTimeout> Connection<S> {
         pred: impl Fn(&Event) -> bool,
         timeout: Duration,
     ) -> Result<Option<Event>> {
+        self.check_broken()?;
         if let Some(e) = self.take_queued(&pred) {
             return Ok(Some(e));
         }
@@ -628,6 +651,14 @@ fn route_into(
             }
         }
     }
+}
+
+fn cookie_field(cookie: Option<&[u8]>) -> [u8; COOKIE_LEN] {
+    let mut field = [0; COOKIE_LEN];
+    if let Some(cookie) = cookie.filter(|c| c.len() >= COOKIE_LEN) {
+        field.copy_from_slice(&cookie[..COOKIE_LEN]);
+    }
+    field
 }
 
 fn is_timeout(e: &io::Error) -> bool {
@@ -765,11 +796,49 @@ mod tests {
     fn handshake_sends_the_literal_auth_packet() {
         let conn = connected(35, Vec::new());
         let out = &conn.get_ref().output;
-        let mut want = vec![0, 0, 0, 20, 0xff, 0xff, 0xff, 0xff];
+        let mut want = vec![0, 0, 1, 20, 0xff, 0xff, 0xff, 0xff];
         want.extend([0; 12]);
         want.extend([b'L', 0, 0, 0, 8, b'L', 0, 0, 0, 0, b'L', 0, 0, 0, 35]);
-        want.extend([b'x', 0, 0, 0, 0]);
+        want.extend([b'x', 0, 0, 1, 0]);
+        want.extend([0; COOKIE_LEN]);
         assert_eq!(&out[..want.len()], &want[..]);
+        assert_eq!(
+            sent_commands(&out[..want.len()]).len(),
+            1,
+            "nothing after the cookie"
+        );
+    }
+
+    #[test]
+    fn the_cookie_field_is_always_cookie_len_bytes() {
+        let long: Vec<u8> = (0..=255u8).cycle().take(COOKIE_LEN * 3 + 1).collect();
+        let exact = vec![7; COOKIE_LEN];
+        let cases: [(Option<&[u8]>, Vec<u8>); 7] = [
+            (None, vec![0; COOKIE_LEN]),
+            (Some(&[]), vec![0; COOKIE_LEN]),
+            (Some(&[5]), vec![0; COOKIE_LEN]),
+            (Some(&exact[..COOKIE_LEN - 1]), vec![0; COOKIE_LEN]),
+            (Some(&exact), exact.clone()),
+            (Some(&long[..COOKIE_LEN + 1]), long[..COOKIE_LEN].to_vec()),
+            (Some(&long), long[..COOKIE_LEN].to_vec()),
+        ];
+        for (cookie, want) in cases {
+            let mut script = auth_reply(35);
+            script.extend(reply(1, |w| {
+                w.put_u32(1);
+            }));
+            let conn = Connection::handshake(Peer::new(script), "x", cookie).unwrap();
+            let sent = sent_commands(&conn.get_ref().output);
+            let mut r = TagReader::new(&sent[0].2);
+            r.read_u32().unwrap();
+            assert_eq!(
+                r.read_arbitrary().unwrap(),
+                &want[..],
+                "{:?}",
+                cookie.map(<[u8]>::len)
+            );
+            assert!(r.is_empty());
+        }
     }
 
     #[test]
@@ -1349,6 +1418,100 @@ mod tests {
             matches!(conn.next_event(), Err(Error::Protocol(_))),
             "only dropped once"
         );
+    }
+
+    /// Every call after the failed write fails the same way and leaves the stream alone.
+    fn assert_stays_broken(conn: &mut Connection<Peer>, kind: io::ErrorKind) {
+        let (written, read) = (conn.get_ref().output.len(), conn.get_ref().read_pos());
+        let timeouts = conn.get_ref().timeouts.borrow().len();
+        let broken = |e: Error| matches!(e, Error::Broken(k) if k == kind);
+        assert!(broken(conn.server_info().unwrap_err()));
+        assert!(broken(conn.subscribe(SubscriptionMask::ALL).unwrap_err()));
+        assert!(broken(conn.next_event().unwrap_err()));
+        assert!(broken(conn.next_event_timeout(Duration::ZERO).unwrap_err()));
+        assert_eq!(conn.get_ref().output.len(), written);
+        assert_eq!(conn.get_ref().read_pos(), read);
+        assert_eq!(conn.get_ref().timeouts.borrow().len(), timeouts);
+    }
+
+    #[test]
+    fn a_write_failing_after_any_number_of_bytes_breaks_the_connection() {
+        let frame_len = control(command::SUBSCRIBE, 2, |w| {
+            w.put_u32(0);
+        })
+        .len();
+        for kind in [
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::BrokenPipe,
+        ] {
+            for accepted in 0..=frame_len {
+                let mut script = data(4, &[1]);
+                script.extend(reply(2, |_| {}));
+                let mut conn = connected(35, script);
+                let start = conn.get_ref().output.len();
+                conn.get_mut().fail_writes_at = Some(start + accepted);
+                conn.get_mut().write_error = kind;
+                let result = conn.subscribe(SubscriptionMask::NONE);
+                assert_eq!(conn.get_ref().output.len() - start, accepted);
+                if accepted == frame_len {
+                    result.unwrap();
+                    assert!(matches!(
+                        conn.next_event(),
+                        Ok(Event::Data { channel: 4, .. })
+                    ));
+                    continue;
+                }
+                let e = result.unwrap_err();
+                assert!(
+                    matches!(e, Error::Broken(k) if k == kind),
+                    "{kind:?} after {accepted}: {e:?}"
+                );
+                assert_stays_broken(&mut conn, kind);
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_timeout_is_told_apart_from_a_read_timeout() {
+        let mut conn = connected(35, Vec::new());
+        conn.get_mut().stall_at_end = true;
+        let read = conn.server_info().unwrap_err();
+        assert!(
+            matches!(read, Error::Io(ref e) if is_timeout(e)),
+            "{read:?}"
+        );
+        conn.get_mut().stall_at_end = false;
+        conn.get_mut().push_input(&reply(3, |_| {}));
+        conn.subscribe(SubscriptionMask::ALL).unwrap();
+
+        conn.get_mut().fail_writes_at = Some(conn.get_ref().output.len() + 3);
+        let write = conn.server_info().unwrap_err();
+        assert!(
+            matches!(write, Error::Broken(io::ErrorKind::TimedOut)),
+            "{write:?}"
+        );
+        assert_stays_broken(&mut conn, io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn a_failed_handshake_write_is_broken_and_an_oversized_packet_is_not() {
+        let mut peer = Peer::new(auth_reply(35));
+        peer.fail_writes_at = Some(0);
+        let e = Connection::handshake(peer, "x", None).unwrap_err();
+        assert!(matches!(e, Error::Broken(io::ErrorKind::TimedOut)), "{e:?}");
+
+        let mut conn = connected(35, reply(3, |_| {}));
+        let start = conn.get_ref().output.len();
+        let huge = vec![0; frame::MAX_FRAME_LEN as usize];
+        let e = conn
+            .request(command::GET_SERVER_INFO, |w| {
+                w.put_arbitrary(&huge);
+            })
+            .unwrap_err();
+        assert!(matches!(e, Error::Protocol(_)), "{e:?}");
+        assert_eq!(conn.get_ref().output.len(), start, "nothing sent");
+        conn.request(command::GET_SERVER_INFO, |_| {}).unwrap();
     }
 
     #[test]

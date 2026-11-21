@@ -5,8 +5,8 @@ no `unsafe`. It talks to PulseAudio and to PipeWire's `pipewire-pulse` without `
 
 ## Features
 
-- connect over the local Unix socket (`$PULSE_SERVER`, `$PULSE_RUNTIME_PATH`,
-  `$XDG_RUNTIME_DIR`) with cookie authentication, optionally with a handshake timeout;
+- connect over the local Unix socket (see [Server addresses](#server-addresses)) with cookie
+  authentication, optionally with a time limit on the connect and every handshake step;
 - read the server info, sinks, sources (including monitors), sink inputs, source outputs and
   clients, or a single sink, source or sink input;
 - set the volume (per channel) and mute of sinks, sources and sink inputs, by index or name;
@@ -80,6 +80,24 @@ fn main() -> pulse_native::Result<()> {
 
 More in `examples/`: `list` (devices and streams), `watch` (prints change events for 30 s)
 and `meters` (live per-application peaks). All three are read-only.
+
+## Server addresses
+
+Only local Unix sockets are supported; TCP is not.
+
+- `$PULSE_SERVER`, when set and not empty, is used alone: a space-separated list of
+  `unix:/path` or `/path` entries, each optionally prefixed with `{machine-id}` (kept only when
+  it matches `/etc/machine-id`). `tcp:`, `tcp4:`, `tcp6:` and host entries are skipped; when
+  none is usable, discovery fails with `Error::UnsupportedServer` instead of falling back.
+- Otherwise: the Unix entries of `default-server` in the client config, then
+  `$PULSE_RUNTIME_PATH/native`, `$XDG_RUNTIME_DIR/pulse/native` and `/var/run/pulse/native`.
+- The client config is the first existing of `$PULSE_CLIENTCONFIG`,
+  `$XDG_CONFIG_HOME/pulse/client.conf` (default `~/.config/pulse/client.conf`) and
+  `/etc/pulse/client.conf`. Only `default-server` and `cookie-file` are read; `.include` and
+  every other key are ignored.
+- Cookie: `$PULSE_COOKIE`, the config's `cookie-file`, `$XDG_CONFIG_HOME/pulse/cookie` (default
+  `~/.config/pulse/cookie`), `~/.pulse-cookie`. The handshake always sends 256 bytes: zeros
+  when no cookie is found, which servers that check socket credentials accept.
 
 ## Supported servers
 

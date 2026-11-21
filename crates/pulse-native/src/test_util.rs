@@ -15,12 +15,15 @@ use crate::tagstruct::{
 ///
 /// A read at an offset listed in `stalls` fails once with `WouldBlock` (as a socket whose read
 /// timeout fired); with `stall_at_end`, reads past the input do the same instead of hitting EOF.
+/// Once `output` holds `fail_writes_at` bytes, every write fails with `write_error`.
 #[derive(Debug)]
 pub struct Peer {
     input: Cursor<Vec<u8>>,
     pub output: Vec<u8>,
     pub stalls: Vec<u64>,
     pub stall_at_end: bool,
+    pub fail_writes_at: Option<usize>,
+    pub write_error: io::ErrorKind,
     /// Every read timeout the client set, in order.
     pub timeouts: RefCell<Vec<Option<Duration>>>,
 }
@@ -32,6 +35,8 @@ impl Peer {
             output: Vec::new(),
             stalls: Vec::new(),
             stall_at_end: false,
+            fail_writes_at: None,
+            write_error: io::ErrorKind::TimedOut,
             timeouts: RefCell::new(Vec::new()),
         }
     }
@@ -39,6 +44,11 @@ impl Peer {
     /// Bytes of input so far (consumed or not).
     pub fn input_len(&self) -> usize {
         self.input.get_ref().len()
+    }
+
+    /// Bytes of input the client consumed.
+    pub fn read_pos(&self) -> u64 {
+        self.input.position()
     }
 
     /// Appends bytes the server sends later.
@@ -80,8 +90,15 @@ impl ReadTimeout for Peer {
 
 impl Write for Peer {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.output.extend_from_slice(buf);
-        Ok(buf.len())
+        let room = self
+            .fail_writes_at
+            .map_or(buf.len(), |at| at.saturating_sub(self.output.len()));
+        if room == 0 && !buf.is_empty() {
+            return Err(self.write_error.into());
+        }
+        let n = room.min(buf.len());
+        self.output.extend_from_slice(&buf[..n]);
+        Ok(n)
     }
 
     fn flush(&mut self) -> io::Result<()> {

@@ -140,6 +140,11 @@ fn retry(mut read: impl FnMut() -> io::Result<usize>) -> io::Result<usize> {
 }
 
 /// Writes one packet in a single `write_all` and flushes.
+///
+/// A payload over [`MAX_FRAME_LEN`] is a [`crate::Error::Protocol`] before anything is
+/// written. An [`crate::Error::Io`] (a write timeout too) may come after part of the packet
+/// went out, which leaves the stream out of step; [`crate::Connection`] then refuses further
+/// use with [`crate::Error::Broken`].
 pub fn write_frame<W: Write>(w: &mut W, channel: u32, payload: &[u8]) -> Result<()> {
     let length = u32::try_from(payload.len())
         .ok()

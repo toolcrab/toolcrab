@@ -4,9 +4,19 @@
 
 First release.
 
-- Handshake with cookie authentication (an empty cookie when none is found) and protocol
-  version negotiation, version 32 to 35.
-- Unix socket discovery from `$PULSE_SERVER`, `$PULSE_RUNTIME_PATH` and `$XDG_RUNTIME_DIR`.
+- Handshake with cookie authentication and protocol version negotiation, version 32 to 35.
+  The cookie field is always 256 bytes: zeros when no cookie is found, the first 256 bytes of
+  a longer one; a shorter one counts as none.
+- Unix socket discovery: `$PULSE_SERVER` alone when set (`unix:/path`, `/path`, `{machine-id}`
+  prefixes; TCP and host entries skipped, `Error::UnsupportedServer` when nothing usable is
+  left), otherwise the client config's `default-server`, `$PULSE_RUNTIME_PATH`,
+  `$XDG_RUNTIME_DIR` and `/var/run/pulse/native`. The client config's `cookie-file` is a cookie
+  candidate. Config and cookie reads are size-capped (`read_limited`, `MAX_CONFIG_LEN`).
+- `connect_timeout` / `connect_any_within` bound the socket `connect()` too, on a helper
+  thread; `connect` and `connect_any` stay unbounded.
+- A failed or timed-out packet write marks the connection broken: that call and every later
+  one return `Error::Broken` without touching the stream, so a write timeout is told apart
+  from a read timeout.
 - Server info; listings of sinks, sources, sink inputs, source outputs and clients; single
   lookups of a sink, source or sink input.
 - Volume and mute of sinks, sources and sink inputs by index or name; moving a sink input;

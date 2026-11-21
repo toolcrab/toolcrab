@@ -85,6 +85,14 @@ pub enum Error {
     InvalidArgument(String),
     /// No server socket could be reached; holds every path that was tried, in order.
     NoServer(Vec<PathBuf>),
+    /// `$PULSE_SERVER` names no address this crate can use (only local Unix sockets are
+    /// supported, not TCP or host names); holds the variable's value.
+    UnsupportedServer(String),
+    /// Writing a packet failed, so part of it may be on the wire and the connection is out of
+    /// step with the server. Returned by the failed write, with the kind of its I/O error
+    /// (`WouldBlock` or `TimedOut` for a write timeout), and by every later call on the
+    /// connection, which then leaves the stream untouched. Open a new connection.
+    Broken(io::ErrorKind),
 }
 
 impl fmt::Display for Error {
@@ -110,6 +118,15 @@ impl fmt::Display for Error {
                 }
                 Ok(())
             }
+            Error::UnsupportedServer(value) => write!(
+                f,
+                "no usable address in PULSE_SERVER={value:?}: only local Unix sockets \
+                 (unix:/path or /path) are supported"
+            ),
+            Error::Broken(kind) => write!(
+                f,
+                "the connection is unusable after a failed packet write ({kind})"
+            ),
         }
     }
 }
@@ -165,5 +182,13 @@ mod tests {
                 .to_string()
                 .contains("no sound server")
         );
+    }
+
+    #[test]
+    fn display_names_the_unsupported_value_and_the_broken_cause() {
+        let e = Error::UnsupportedServer("tcp:box:4713".into());
+        assert!(e.to_string().contains("\"tcp:box:4713\""), "{e}");
+        let e = Error::Broken(io::ErrorKind::TimedOut);
+        assert!(e.to_string().contains("timed out"), "{e}");
     }
 }
