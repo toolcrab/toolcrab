@@ -310,6 +310,7 @@ Capabilities:
   overlay_windows   available
   global_pointer    available
   terminal          available
+  casks             available
 
 Permissions (of this process):
   accessibility     missing
@@ -355,6 +356,7 @@ Directories:
                     "overlay_windows": "available",
                     "global_pointer": "available",
                     "terminal": "available",
+                    "casks": "available",
                 },
                 "permissions": { "accessibility": "missing" },
                 "directories": {

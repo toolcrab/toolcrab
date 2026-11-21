@@ -61,7 +61,7 @@ features:
     description: Pick a colour from the screen, copy it in several formats and check its contrast.
   homebrew:
     name: Homebrew
-    description: Outdated Homebrew formulae and casks, with Upgrade and Update Homebrew.
+    description: Outdated Homebrew packages, with Upgrade and Update Homebrew.
   island:
     name: Island
     description:

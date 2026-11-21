@@ -49,7 +49,7 @@ features:
     description: "画面上から色を取得し、複数の形式でコピーして、コントラストを確認します。"
   homebrew:
     name: "Homebrew"
-    description: "古くなったHomebrewのフォーミュラとカスク。アップグレードとHomebrewのアップデートも行えます。"
+    description: "古くなったHomebrewのパッケージ。アップグレードとHomebrewのアップデートも行えます。"
   island:
     name: "アイランド"
     description:

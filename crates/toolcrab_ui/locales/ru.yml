@@ -67,7 +67,7 @@ features:
     description: "Взять цвет с экрана, скопировать его в нескольких форматах и проверить контраст."
   homebrew:
     name: "Homebrew"
-    description: "Устаревшие формулы и cask Homebrew, с кнопками «Обновить» и «Обновить Homebrew»."
+    description: "Устаревшие пакеты Homebrew, с кнопками «Обновить» и «Обновить Homebrew»."
   island:
     name: "Остров"
     description:

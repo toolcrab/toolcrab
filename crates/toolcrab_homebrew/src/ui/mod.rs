@@ -652,7 +652,8 @@ impl HomebrewSection {
     }
 
     fn render_filters(&self, state: &State, cx: &Context<Self>) -> AnyElement {
-        let buttons = Filter::ALL.map(|filter| {
+        let capabilities = toolcrab_platform::capabilities();
+        let buttons = Filter::offered(&capabilities).into_iter().map(|filter| {
             Button::new(SharedString::from(format!("homebrew-filter-{filter:?}")))
                 .label(filter.label())
                 .xsmall()

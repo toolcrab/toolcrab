@@ -1,4 +1,4 @@
-//! Homebrew: the installed formulae and casks, which are outdated, and upgrade one, upgrade
+//! Homebrew: the installed packages, which are outdated, and upgrade one, upgrade
 //! all or update Homebrew, one task at a time. `service` holds the logic and must not import
 //! gpui; `ui` holds the section. Agents and the CLI may only read (`homebrew.outdated`,
 //! `homebrew.refresh`).
@@ -121,7 +121,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::without_params(
             OUTDATED,
-            "The installed Homebrew formulae and casks that have a newer version, from the last \
+            "The installed Homebrew packages that have a newer version, from the last \
              check (checks first when there was none). Installs and upgrades nothing.",
             Effect::ReadOnly,
         )
@@ -246,7 +246,7 @@ impl Feature for HomebrewFeature {
     }
 
     fn description(&self) -> &'static str {
-        "Outdated Homebrew formulae and casks, with Upgrade and Update Homebrew."
+        "Outdated Homebrew packages, with Upgrade and Update Homebrew."
     }
 
     fn start(&mut self) -> Result<()> {

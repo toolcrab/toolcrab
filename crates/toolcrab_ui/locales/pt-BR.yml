@@ -61,7 +61,7 @@ features:
     description: "Captura uma cor da tela, copia-a em vários formatos e verifica o contraste."
   homebrew:
     name: "Homebrew"
-    description: "Fórmulas e casks desatualizados do Homebrew, com Atualizar e Atualizar Homebrew."
+    description: "Pacotes desatualizados do Homebrew, com Atualizar e Atualizar Homebrew."
   island:
     name: "Ilha"
     description:

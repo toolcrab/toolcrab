@@ -61,7 +61,7 @@ features:
     description: "Prélève une couleur à l’écran, la copie dans plusieurs formats et vérifie son contraste."
   homebrew:
     name: "Homebrew"
-    description: "Formules et casks Homebrew obsolètes, avec Mettre à niveau et Mettre à jour Homebrew."
+    description: "Paquets Homebrew obsolètes, avec Mettre à niveau et Mettre à jour Homebrew."
   island:
     name: "Îlot"
     description:

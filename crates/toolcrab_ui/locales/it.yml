@@ -61,7 +61,7 @@ features:
     description: Preleva un colore dallo schermo, copialo in vari formati e verificane il contrasto.
   homebrew:
     name: Homebrew
-    description: Formule e cask di Homebrew obsoleti, con Aggiorna e Aggiorna Homebrew.
+    description: Pacchetti di Homebrew obsoleti, con Aggiorna e Aggiorna Homebrew.
   island:
     name: Isola
     description:

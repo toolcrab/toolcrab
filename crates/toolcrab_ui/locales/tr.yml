@@ -55,7 +55,7 @@ features:
     description: "Ekrandan bir renk seçin, birkaç biçimde kopyalayın ve kontrastını denetleyin."
   homebrew:
     name: "Homebrew"
-    description: "Eski Homebrew formülleri ve cask'ları; Yükselt ve Homebrew'u Güncelle komutlarıyla."
+    description: "Eski Homebrew paketleri; Yükselt ve Homebrew'u Güncelle komutlarıyla."
   island:
     name: "Ada"
     description:

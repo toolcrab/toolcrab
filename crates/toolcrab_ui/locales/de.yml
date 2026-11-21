@@ -55,7 +55,7 @@ features:
     description: "Eine Farbe vom Bildschirm aufnehmen, in mehreren Formaten kopieren und ihren Kontrast prüfen."
   homebrew:
     name: "Homebrew"
-    description: "Veraltete Homebrew-Formeln und -Casks, mit „Aktualisieren“ und „Homebrew updaten“."
+    description: "Veraltete Homebrew-Pakete, mit „Aktualisieren“ und „Homebrew updaten“."
   island:
     name: "Island"
     description:
