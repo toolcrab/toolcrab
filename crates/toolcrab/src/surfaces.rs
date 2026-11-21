@@ -346,3 +346,51 @@ fn samples_without_gpu_load_show_the_monitor_with_cpu_and_memory_and_no_gpu_item
     assert!(full.popover_quick.contains(&"monitor.gpu"));
     assert!(full.home_widgets.contains(&"gpu"));
 }
+
+#[test]
+fn a_linux_session_shows_the_media_controls_only_with_the_media_keys() {
+    let linux = [
+        Capability::Tray,
+        Capability::GlobalHotkeys,
+        Capability::SyntheticPaste,
+        Capability::PasteboardWatch,
+        Capability::OverlayWindows,
+    ]
+    .into_iter()
+    .fold(Capabilities::NONE, |session, capability| {
+        session.with(capability, Support::Available)
+    });
+    let media = linux.with(Capability::MediaKeys, Support::Available);
+    let with = shown(&everything_stored(), &media, true);
+    let without = shown(&everything_stored(), &linux, true);
+    for (place, list) in [
+        ("popover quick", &with.popover_quick),
+        ("island quick", &with.island_quick),
+        ("island widgets", &with.island_widgets),
+        ("home widgets", &with.home_widgets),
+    ] {
+        assert!(list.contains(&"media"), "{place}: {list:?}");
+    }
+    let all = |shown: &Shown| {
+        let mut ids: Vec<&str> = [
+            &shown.tabs,
+            &shown.tools,
+            &shown.popover_quick,
+            &shown.island_quick,
+            &shown.island_sections,
+            &shown.island_widgets,
+            &shown.home_widgets,
+        ]
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert!(!all(&without).contains(&"media"), "{without:?}");
+    let mut added = all(&without);
+    added.extend(["media"; 4]);
+    added.sort_unstable();
+    assert_eq!(all(&with), added, "the media keys add only the media items");
+}

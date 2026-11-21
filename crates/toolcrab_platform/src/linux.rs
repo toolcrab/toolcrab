@@ -14,6 +14,7 @@ use session::Protocol;
 #[cfg(target_os = "linux")]
 mod clipboard;
 pub mod files;
+pub mod media;
 pub mod monitor;
 pub mod os_release;
 #[cfg(target_os = "linux")]
@@ -129,9 +130,10 @@ pub(crate) struct BusSupport {
     pub tray: crate::Support,
     pub hotkeys: crate::Support,
     pub paste: crate::Support,
+    pub media: crate::Support,
 }
 
-/// The tray's, the hotkeys' and the paste keys' support, asked on one session bus connection
+/// The tray's, the hotkeys', the paste keys' and the media keys' support, asked on one session bus connection
 /// that must answer within `tray::PROBE_TIMEOUT` in all; no answer in time offers none.
 #[cfg(target_os = "linux")]
 pub(crate) fn bus_support() -> BusSupport {
@@ -142,6 +144,7 @@ pub(crate) fn bus_support() -> BusSupport {
             tray: tray::support_on(&connection),
             hotkeys: portal::support_on(&connection),
             paste: remote_desktop::paste_support(portal::remote_desktop_on(&connection), x11),
+            media: crate::Support::Available,
         })
     };
     match tray::within(tray::PROBE_TIMEOUT, probe) {
@@ -150,6 +153,7 @@ pub(crate) fn bus_support() -> BusSupport {
             tray: crate::Support::Absent,
             hotkeys: crate::Support::Absent,
             paste: crate::Support::Absent,
+            media: crate::Support::Absent,
         },
     }
 }

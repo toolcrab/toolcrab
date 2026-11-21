@@ -1,7 +1,7 @@
 //! Media controls: play / pause, next and previous, sent like the keyboard's media keys to
-//! whatever macOS treats as the current player. macOS gives apps no track information, so
-//! there is none here. A feature (commands, CLI, MCP), one quick-strip item of three buttons
-//! and a widget (`ui`); what plays is read from the `toolcrab_ui::playback` source.
+//! the system's current player. Track details are not read. A feature (commands, CLI, MCP), one
+//! quick-strip item of three buttons and a widget (`ui`); what plays is read from the
+//! `toolcrab_ui::playback` source.
 
 pub mod ui;
 
@@ -19,8 +19,8 @@ pub const NEXT: &str = "media.next";
 pub const PREVIOUS: &str = "media.previous";
 pub const QUICK_ID: &str = "media";
 
-const ACTS_ON: &str = "Acts on whatever macOS treats as the current player, like the keyboard's \
-                       media keys; returns no track information.";
+const ACTS_ON: &str = "Acts on the system's current player, like the keyboard's media keys; \
+                       returns no track information.";
 
 /// Sends a media key (the system in the app, a fake in tests).
 pub type SendKey = Box<dyn Fn(MediaKey) -> Result<(), MediaKeyError>>;
@@ -66,8 +66,13 @@ impl Feature for MediaFeature {
     }
 
     fn description(&self) -> &'static str {
-        "macOS does not let apps read track details. Toolcrab can send play / pause, next and \
-         previous like the media keys."
+        // The per-OS text of the UI's locale (`features.media.description`).
+        if toolcrab_ui::i18n::words().texts == toolcrab_platform::os_words::MACOS.texts {
+            "macOS does not let apps read track details. Toolcrab can send play / pause, next \
+             and previous like the media keys."
+        } else {
+            "Toolcrab can send play / pause, next and previous like the media keys."
+        }
     }
 
     fn start(&mut self) -> Result<()> {

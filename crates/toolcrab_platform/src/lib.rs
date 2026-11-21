@@ -979,6 +979,8 @@ pub enum MediaKey {
 pub enum MediaKeyError {
     /// Posting key events needs a permission (Accessibility on macOS; not asked for here).
     NeedsAccessibility,
+    /// No media player is running to take the key (Linux: none on the session bus).
+    NoPlayer,
     Failed(String),
 }
 
@@ -986,6 +988,7 @@ impl std::fmt::Display for MediaKeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MediaKeyError::NeedsAccessibility => f.write_str(os_words().media_keys_hint),
+            MediaKeyError::NoPlayer => f.write_str("no media player is running"),
             MediaKeyError::Failed(reason) => write!(f, "the media key was not sent: {reason}"),
         }
     }
@@ -994,12 +997,16 @@ impl std::fmt::Display for MediaKeyError {
 impl std::error::Error for MediaKeyError {}
 
 /// Sends `key` (down, then up) as the system media key: macOS hands it to whatever it treats
-/// as the current player. Needs Accessibility; never prompts.
+/// as the current player (needs Accessibility; never prompts); on Linux it is the MPRIS call of
+/// the player `linux::media::choose` picks, within `linux::media::BUDGET`.
 pub fn send_media_key(key: MediaKey) -> std::result::Result<(), MediaKeyError> {
     #[cfg(target_os = "macos")]
     return macos::send_media_key(key);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::media::send_media_key(key);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = key;
         Err(MediaKeyError::Failed(

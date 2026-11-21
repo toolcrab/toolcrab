@@ -159,6 +159,7 @@ fn probe() -> Capabilities {
             tray: bus.tray,
             global_hotkeys: bus.hotkeys,
             synthetic_paste: bus.paste,
+            media_keys: bus.media,
             pasteboard_watch: crate::linux::pasteboard_support(),
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
@@ -455,14 +456,16 @@ mod tests {
                 "macOS offers every function"
             );
         } else {
-            // The tray, the hotkeys and pasting depend on the session bus, the clipboard and
-            // the overlay windows on an X server, the samples and the processes on procfs.
+            // The tray, the hotkeys, pasting and the media keys depend on the session bus, the
+            // clipboard and the overlay windows on an X server, the samples and the processes on
+            // procfs.
             let rest = Capabilities {
                 system_sample: Support::Absent,
                 processes: Support::Absent,
                 tray: Support::Absent,
                 global_hotkeys: Support::Absent,
                 synthetic_paste: Support::Absent,
+                media_keys: Support::Absent,
                 pasteboard_watch: Support::Absent,
                 overlay_windows: Support::Absent,
                 ..capabilities()
