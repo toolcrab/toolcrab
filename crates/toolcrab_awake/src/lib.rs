@@ -182,7 +182,7 @@ impl Feature for AwakeFeature {
                 let on = command.args["on"].as_bool();
                 let on = match self.handle.set(on) {
                     Ok(on) => on,
-                    Err(error) => bail!("cannot start caffeinate: {error}"),
+                    Err(error) => bail!("cannot keep the machine awake: {error}"),
                 };
                 Ok(json!({ "on": on }))
             }
@@ -303,7 +303,12 @@ mod tests {
         let (mut feature, spawner, notifier) = with_notifier();
         feature.start().unwrap();
         spawner.0.lock().unwrap().fail = true;
-        assert!(run(&mut feature, SET, json!({ "on": true })).is_err());
+        let error = run(&mut feature, SET, json!({ "on": true })).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "cannot keep the machine awake: the inhibitor refused",
+            "names no OS tool"
+        );
         assert!(activity_ids(&notifier).is_empty());
     }
 

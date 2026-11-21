@@ -115,7 +115,7 @@ pub(crate) mod tests {
         fn spawn(&self) -> io::Result<Box<dyn Child>> {
             let mut log = self.0.lock().unwrap();
             if log.fail {
-                return Err(io::Error::other("no caffeinate"));
+                return Err(io::Error::other("the inhibitor refused"));
             }
             log.spawned += 1;
             log.exit = log.exit_at_once;
