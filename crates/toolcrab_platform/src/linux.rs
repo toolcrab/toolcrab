@@ -2,13 +2,15 @@
 //! startup-notification message, the portal's shortcut rules and the clipboard's selection rules
 //! are plain Rust, so they build and are tested on every OS. The tray is a StatusNotifierItem; X11
 //! gives the displays, the popover's panel window and the clipboard; the portal gives the
-//! hotkeys; the Wayland module is a placeholder.
+//! hotkeys; `xdg-open` and the file manager open and show files; the Wayland module is a
+//! placeholder.
 
 use crate::PanelWindow;
 use session::Protocol;
 
 #[cfg(target_os = "linux")]
 mod clipboard;
+pub mod files;
 pub mod os_release;
 #[cfg(target_os = "linux")]
 pub(crate) mod portal;
@@ -131,6 +133,8 @@ pub(crate) fn pasteboard_support() -> crate::Support {
 
 #[cfg(target_os = "linux")]
 pub(crate) use clipboard::system_pasteboard;
+#[cfg(target_os = "linux")]
+pub(crate) use files::{open_file, reveal_files, reveal_in_file_manager};
 
 #[cfg(target_os = "linux")]
 pub(crate) fn displays() -> Vec<crate::Display> {

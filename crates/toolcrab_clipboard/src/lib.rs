@@ -638,16 +638,51 @@ mod tests {
         assert_eq!(notice_details(&got, 1), ["Text"]);
         pasteboard.copy_text("https://example.com/page");
         assert_eq!(notice_details(&got, 2), ["Text", "Link"]);
-        pasteboard.copy_text("https://example.com/page");
+        pasteboard.copy_text("a secret plan, never shown");
         assert_eq!(
             notice_details(&got, 3),
-            ["Text", "Link", "Link"],
-            "copied again: a new copy"
+            ["Text", "Link", "Text"],
+            "the second entry copied again: a new copy"
         );
         let paths = vec![PathBuf::from("/tmp/a.txt"), PathBuf::from("/tmp/b.txt")];
         pasteboard.copy(content(PasteboardContent::Files(paths)));
         assert_eq!(notice_details(&got, 4)[3], "2 files");
         wait_list(&mut registry, |items| items.len() == 3);
+    }
+
+    #[test]
+    fn the_newest_entry_copied_again_posts_nothing_and_moves_nothing() {
+        let (mut registry, pasteboard, _dir, got) = with_notices("feat-notice-repeat");
+        pasteboard.copy_text("older");
+        notice_details(&got, 1);
+        pasteboard.copy_text("newer");
+        notice_details(&got, 2);
+        for again in ["newer", " newer\n"] {
+            pasteboard.copy_text(again);
+            assert!(pasteboard.wait_read(), "{again:?} read");
+        }
+        rich_copy(&pasteboard, "newer", Some(b"{\\rtf1 newer}"), None);
+        assert!(pasteboard.wait_read(), "formatted copy read");
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            got.lock().unwrap().len(),
+            2,
+            "no notice for the same content"
+        );
+        assert_eq!(
+            previews(&wait_list(&mut registry, |items| items.len() == 2)),
+            ["newer", "older"]
+        );
+        pasteboard.copy_text("older");
+        assert_eq!(
+            notice_details(&got, 3),
+            ["Text", "Text", "Text"],
+            "an older one moves up"
+        );
+        assert_eq!(
+            previews(&wait_list(&mut registry, |items| items[0]["preview"] == "older")),
+            ["older", "newer"]
+        );
     }
 
     #[test]

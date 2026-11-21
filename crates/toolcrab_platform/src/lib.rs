@@ -186,7 +186,10 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::reveal_in_file_manager(path);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::reveal_in_file_manager(path);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = path;
         Err(Unsupported("revealing files").into())
@@ -961,7 +964,10 @@ pub fn open_file(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::open_file(path);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::open_file(path);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = path;
         Err(Unsupported("opening files").into())
@@ -973,7 +979,10 @@ pub fn reveal_files(paths: &[PathBuf]) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::reveal_files(paths);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::reveal_files(paths);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = paths;
         Err(Unsupported("revealing files").into())

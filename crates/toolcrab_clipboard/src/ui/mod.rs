@@ -970,7 +970,7 @@ impl ClipboardSection {
 /// Copies the entry (the `clipboard.copy` command), closes the window (`close`) and, when
 /// pasting is on, sends ⌘V to the active app once the window gave up focus. Toolcrab is never
 /// activated on this path, so the app the user worked in stays the active one.
-/// Opens an entry's file in its default app, or shows several files in Finder.
+/// Opens an entry's file in its default app, or shows several files in the file manager.
 fn open_entry(target: &OpenTarget) {
     let result = match target {
         OpenTarget::Open(path) => toolcrab_platform::open_file(path),
@@ -1333,6 +1333,48 @@ impl ClipboardSection {
                 .group_hover(group, |style| style.opacity(1.0))
         };
 
+        // On the info and the hint, not the row: GPUI's row tooltip would show beside a
+        // button's own tooltip, which gpui-component draws in a separate overlay.
+        let row_tip = move |window: &mut Window, cx: &mut App| {
+            Tooltip::new(toolcrab_ui::tooltip::text(row_tooltip(paste))).build(window, cx)
+        };
+        let info = h_flex()
+            .id(SharedString::from(format!("info-{id}")))
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .items_center()
+            .tooltip(row_tip)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(tokens::TEXT_BODY))
+                    .child(content),
+            )
+            .children(label)
+            .children(badge)
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(muted)
+                    .whitespace_nowrap()
+                    .child(age),
+            );
+        // Rows past the ninth keep an invisible hint, so the hint, star and delete stay in
+        // columns on every row.
+        let hint = div()
+            .id(SharedString::from(format!("hint-{id}")))
+            .flex_none()
+            .min_w(px(tokens::ICON_BUTTON))
+            .whitespace_nowrap()
+            .text_size(px(tokens::TEXT_SMALL))
+            .text_color(muted)
+            .tooltip(row_tip)
+            .when(number_hint.is_none(), |this| this.invisible())
+            .child(number_hint.unwrap_or_else(|| toolcrab_ui::i18n::primary_shortcut("9")));
+
         let line = h_flex()
             .id(group.clone())
             .group(group.clone())
@@ -1353,64 +1395,26 @@ impl ClipboardSection {
                     cx.notify();
                 }
             }))
-            .tooltip(move |window, cx| {
-                Tooltip::new(toolcrab_ui::tooltip::text(row_tooltip(paste))).build(window, cx)
-            })
             .on_click(move |event, window, cx| {
                 let choice = Choice::new(&id, event.modifiers().shift);
                 choose(&model, &copy, &close, choice, window, cx);
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(tokens::TEXT_BODY))
-                    .child(content),
-            )
-            .children(label)
-            .children(badge)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(tokens::TEXT_SMALL))
-                    .text_color(muted)
-                    .whitespace_nowrap()
-                    .child(age),
-            )
-            .when_some(number_hint, |this, hint| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .min_w(px(tokens::ICON_BUTTON))
-                        .whitespace_nowrap()
-                        .text_size(px(tokens::TEXT_SMALL))
-                        .text_color(muted)
-                        .child(hint),
+            .child(info);
+        // A likely password trades pin, plain copy and "never save" for its own buttons; its
+        // delete keeps the last column and an empty slot keeps the star's.
+        if let Some(mut buttons) = likely_buttons {
+            let delete = buttons.pop();
+            return line
+                .children(
+                    buttons
+                        .into_iter()
+                        .map(|button| quiet(group.clone(), selected).child(button)),
                 )
-            });
-        // A likely password trades pin, plain copy and "never save" for its own buttons.
-        if let Some(buttons) = likely_buttons {
-            return line.children(
-                buttons
-                    .into_iter()
-                    .map(|button| quiet(group.clone(), selected).child(button)),
-            );
+                .child(hint)
+                .child(div().flex_none().w(px(tokens::ICON_BUTTON)))
+                .children(delete.map(|button| quiet(group.clone(), selected).child(button)));
         }
         line.child(
-            quiet(group.clone(), pinned || selected).child(
-                icon_button(
-                    SharedString::from(format!("pin-{pin_id}")),
-                    pin_icon,
-                    pin_tooltip(pinned),
-                )
-                .on_click(move |_, _, cx| {
-                    // The row underneath copies on click; this button must not.
-                    cx.stop_propagation();
-                    pin(command(pin_command, &pin_id), cx);
-                }),
-            ),
-        )
-        .child(
             quiet(group.clone(), selected).children(shows_plain_button(row.rich).then(|| {
                 let model = self.model.clone();
                 let copy = self.dispatch.clone();
@@ -1445,6 +1449,21 @@ impl ClipboardSection {
             })
         })))
         .child(quiet(group.clone(), selected).children(never))
+        .child(hint)
+        .child(
+            quiet(group.clone(), pinned || selected).child(
+                icon_button(
+                    SharedString::from(format!("pin-{pin_id}")),
+                    pin_icon,
+                    pin_tooltip(pinned),
+                )
+                .on_click(move |_, _, cx| {
+                    // The row underneath copies on click; this button must not.
+                    cx.stop_propagation();
+                    pin(command(pin_command, &pin_id), cx);
+                }),
+            ),
+        )
         .child(
             quiet(group, selected).child(
                 icon_button(

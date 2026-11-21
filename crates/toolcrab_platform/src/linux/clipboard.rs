@@ -156,6 +156,11 @@ fn start_watcher() -> Result<()> {
     std::thread::Builder::new()
         .name("clipboard watch".into())
         .spawn(move || watch(&conn))?;
+    // Targets only, never data: a password copied before the start keeps its put-back concealed.
+    let targets = Reader::new(Instant::now() + PROBE_TIMEOUT)
+        .ok()
+        .and_then(|reader| reader.target_names());
+    *last_read() = LastRead::at_start(targets.as_deref());
     Ok(())
 }
 

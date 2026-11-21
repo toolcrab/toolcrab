@@ -214,6 +214,14 @@ impl History {
         self.insert(entry, false)
     }
 
+    /// True when `kind` is the same content as the newest copy, by the rule `add` merges by:
+    /// a copy of it again moves nothing and is no new copy to announce.
+    pub fn is_latest(&self, kind: &EntryKind) -> bool {
+        self.entries
+            .first()
+            .is_some_and(|latest| latest.kind.same_content(kind))
+    }
+
     /// Like `add` for a copy Toolcrab itself wrote (choosing an entry): an existing entry
     /// keeps its formatting, so a plain paste does not lose it. `entry` should carry none.
     pub fn add_own(&mut self, entry: Entry) -> Vec<String> {
@@ -666,6 +674,33 @@ pub(crate) mod tests {
         history.add(files("a", &["/a"]));
         history.add(files("ab2", &["/a", "/b"]));
         assert_eq!(ids(&history), ["ab", "a", "ba"]);
+    }
+
+    #[test]
+    fn only_the_newest_copys_content_is_the_latest() {
+        assert!(!History::default().is_latest(&text("x", "a").kind), "empty");
+        let mut history = History::default();
+        history.add(text("old", "b"));
+        history.add(text("new", "a"));
+        assert!(history.is_latest(&text("x", "a").kind));
+        assert!(
+            history.is_latest(&text("x", "  a\n").kind),
+            "by the merge rule"
+        );
+        let link = EntryKind::Link { url: "a".into() };
+        assert!(history.is_latest(&link), "text and link compare alike");
+        assert!(!history.is_latest(&text("x", "b").kind), "the second entry");
+        assert!(!history.is_latest(&text("x", "c").kind));
+        assert!(!history.is_latest(&files("f", &["a"]).kind), "another kind");
+        history.add(text("again", "b"));
+        assert!(history.is_latest(&text("x", "b").kind), "moved up");
+        assert!(!history.is_latest(&text("x", "a").kind));
+        // Pinned first in view, but the newest copy is the newest in copy order.
+        let mut pins = History::from_entries(vec![text("n", "n"), pinned(text("p", "p"))]);
+        assert!(pins.is_latest(&text("x", "n").kind));
+        assert!(!pins.is_latest(&text("x", "p").kind));
+        pins.add(text("p2", "p"));
+        assert!(pins.is_latest(&text("x", "p").kind));
     }
 
     #[test]

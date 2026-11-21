@@ -3,7 +3,7 @@
 //! of one copy fold into one, and how an incremental (INCR) transfer is put together. Pure, so it
 //! builds and is tested on every OS; `clipboard.rs` does the X11 calls.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::pasteboard_kind::{Kinds, MAX_RICH_BYTES, marker};
@@ -153,6 +153,38 @@ fn file_uri_path(uri: &str) -> Option<PathBuf> {
         return None;
     }
     path_from_bytes(bytes)
+}
+
+/// The `file://` URI of an absolute `path`, every byte but unreserved ones and `/` escaped, so
+/// [`file_uri_path`] gives the path back.
+pub fn file_uri(path: &Path) -> String {
+    format!("file://{}", percent_encode(&path_bytes(path)))
+}
+
+/// The raw bytes of `path`: any bytes on Unix; its UTF-8 form, lossy, elsewhere.
+fn path_bytes(path: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        path.to_string_lossy().into_owned().into_bytes()
+    }
+}
+
+/// `bytes` with each byte but RFC 3986's unreserved ones and `/` as an uppercase `%XX` escape.
+pub fn percent_encode(bytes: &[u8]) -> String {
+    let mut encoded = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 /// A path from its raw bytes: any bytes on Unix, where file names need not be UTF-8; valid
@@ -332,6 +364,21 @@ impl LastRead {
                     read
                 })
             }
+        }
+    }
+
+    /// The memory at the watcher's start, from the targets offered then (`None`: the ask
+    /// failed): a password manager's copy made before the start keeps its restore concealed.
+    pub fn at_start(targets: Option<&[String]>) -> Self {
+        let concealed = targets.is_some_and(|targets| {
+            targets
+                .iter()
+                .any(|target| KINDS.concealed.contains(&target.as_str()))
+        });
+        if concealed {
+            Self::Concealed
+        } else {
+            Self::Unknown
         }
     }
 
@@ -1103,5 +1150,80 @@ mod tests {
             restored,
             "its restore reads plain"
         );
+    }
+
+    #[test]
+    fn a_marked_offer_at_the_start_keeps_its_later_restore_concealed() {
+        let marked = strings(&[UTF8_STRING, PASSWORD_HINT, TARGETS]);
+        let last = LastRead::at_start(Some(&marked));
+        assert_eq!(last, LastRead::Concealed);
+        let (read, fetched) = read_with(&last, &RESTORE, text_read("secret", None));
+        assert_eq!(read, PasteboardRead::Concealed);
+        assert!(!fetched);
+        assert_eq!(
+            LastRead::at_start(Some(&strings(&[PASSWORD_HINT]))),
+            LastRead::Concealed,
+            "the marker alone"
+        );
+    }
+
+    #[test]
+    fn an_unmarked_failed_or_empty_offer_at_the_start_leaves_the_memory_empty() {
+        for targets in [
+            Some(strings(&GTK_COPY)),
+            Some(strings(&RESTORE)),
+            Some(strings(&[TARGETS, "TIMESTAMP"])),
+            Some(Vec::new()),
+            Some(strings(&["x-kde-passwordmanagerhint"])),
+            None,
+        ] {
+            assert_eq!(
+                LastRead::at_start(targets.as_deref()),
+                LastRead::Unknown,
+                "{targets:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unreserved_bytes_and_slashes_stay_and_every_other_byte_is_escaped() {
+        assert_eq!(percent_encode(b""), "");
+        assert_eq!(percent_encode(b"/aZ09-._~/"), "/aZ09-._~/");
+        assert_eq!(percent_encode(b"a b%#?"), "a%20b%25%23%3F");
+        assert_eq!(percent_encode("é".as_bytes()), "%C3%A9");
+        assert_eq!(percent_encode(b"\x00\xFF\n+:@"), "%00%FF%0A%2B%3A%40");
+        assert_eq!(
+            file_uri(Path::new("/home/u/a b.png")),
+            "file:///home/u/a%20b.png"
+        );
+    }
+
+    #[test]
+    fn a_file_uri_gives_its_path_back() {
+        for path in [
+            "/",
+            "/a",
+            "/home/u/My Pictures/shot 1.png",
+            "/100%/#tag/why?.txt",
+            "/caf\u{e9}/\u{65e5}\u{672c}.txt",
+            "/a%20b",
+            "/semi;colon,comma=eq&+plus",
+        ] {
+            let path = Path::new(path);
+            assert_eq!(
+                file_uri_path(&file_uri(path)).as_deref(),
+                Some(path),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_uri_of_a_non_utf8_name_gives_its_bytes_back() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = PathBuf::from(std::ffi::OsStr::from_bytes(b"/caf\xE9/\xFF\x80.txt"));
+        assert_eq!(file_uri(&path), "file:///caf%E9/%FF%80.txt");
+        assert_eq!(file_uri_path(&file_uri(&path)), Some(path));
     }
 }

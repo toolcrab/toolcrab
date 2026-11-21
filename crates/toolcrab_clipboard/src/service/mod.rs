@@ -758,12 +758,12 @@ impl Worker {
             last_count = count;
             let own = self.shared.is_own_write(count);
             match self.record(own, count, [front, previous_front]) {
-                Ok(Some((kind, new_secret))) => {
+                Ok(Some((kind, new_secret, repeat))) => {
                     self.shared.notify();
                     let signal = self.shared.secret_settings().signal;
                     if new_secret && signal {
                         lock(&self.shared.notifier).notice(password_notice());
-                    } else if !own {
+                    } else if !own && !repeat {
                         lock(&self.shared.notifier).notice(copied_notice(&kind));
                     }
                 }
@@ -784,7 +784,8 @@ impl Worker {
     /// Reads the pasteboard and stores the copy if it passes the limits; a text or link that
     /// looks like a password is marked, or held back by a `Passwords` rule. The kind of the
     /// stored copy when the history changed, and whether it is a new likely password (not a
-    /// copy again of one already marked, nor Toolcrab's own write). `own`: Toolcrab wrote it
+    /// copy again of one already marked, nor Toolcrab's own write), and whether it is the
+    /// newest entry's content again (see `History::is_latest`). `own`: Toolcrab wrote it
     /// (choosing an entry), so an existing entry keeps its formatting. `count` is the change
     /// count `own` was decided for: when the pasteboard changed again meanwhile, the content
     /// read belongs to that newer copy, which the next poll records, so nothing is recorded.
@@ -796,7 +797,7 @@ impl Worker {
         own: bool,
         count: i64,
         fronts: [Option<AppId>; 2],
-    ) -> Result<Option<(EntryKind, bool)>> {
+    ) -> Result<Option<(EntryKind, bool, bool)>> {
         let read = self.pasteboard.read()?;
         if self.pasteboard.change_count() != count {
             return Ok(None);
@@ -884,6 +885,7 @@ impl Worker {
             entry.rich = store_rich(&self.store, &kind, &rich);
         }
         let new_secret = likely && !own && history.mark_of(&kind).is_none();
+        let repeat = history.is_latest(&kind);
         let orphans = if own {
             history.add_own(entry)
         } else {
@@ -891,7 +893,7 @@ impl Worker {
         };
         self.store.delete_files(&orphans);
         save(&self.shared, &self.store, &history)?;
-        Ok(Some((kind, new_secret)))
+        Ok(Some((kind, new_secret, repeat)))
     }
 }
 
