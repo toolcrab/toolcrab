@@ -1,0 +1,11 @@
+[package]
+name = "pulse-native"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+description = "Pure-Rust, dependency-free client for the PulseAudio native protocol (PulseAudio and PipeWire's pipewire-pulse)"
+keywords = ["pulseaudio", "pipewire", "audio", "protocol", "linux"]
+categories = ["multimedia::audio", "network-programming", "os::linux-apis"]
+readme = "README.md"
+
+[dependencies]
