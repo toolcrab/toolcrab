@@ -592,6 +592,8 @@ clipboard:
     no_matches: Nessuna corrispondenza
     clear: Svuota
     clear_tooltip: Svuota le voci non fissate
+    previous: "Schede precedenti"
+    next: "Schede successive"
     privacy_on: "Modalità privacy attiva: passa sopra una voce per leggerla"
     privacy_off: "Modalità privacy: nascondi le voci"
   quick:

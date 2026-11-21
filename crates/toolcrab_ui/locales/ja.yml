@@ -552,6 +552,8 @@ clipboard:
     no_matches: "一致する項目はありません"
     clear: "消去"
     clear_tooltip: "ピン留めされていない項目を消去"
+    previous: "前のカード"
+    next: "次のカード"
     privacy_on: "プライバシーモードがオン：ポインタを重ねると項目を表示"
     privacy_off: "プライバシーモード：項目を隠す"
   quick:

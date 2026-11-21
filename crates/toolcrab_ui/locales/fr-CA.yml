@@ -592,6 +592,8 @@ clipboard:
     no_matches: "Aucun résultat"
     clear: "Effacer"
     clear_tooltip: "Effacer les entrées non épinglées"
+    previous: "Cartes précédentes"
+    next: "Cartes suivantes"
     privacy_on: "Le mode confidentialité est activé : pointez une entrée pour la lire"
     privacy_off: "Mode confidentialité : masquer les entrées"
   quick:

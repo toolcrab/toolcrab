@@ -589,6 +589,8 @@ clipboard:
     no_matches: No matches
     clear: Clear
     clear_tooltip: Clear unpinned entries
+    previous: Previous cards
+    next: Next cards
     privacy_on: "Privacy mode is on: point at an entry to read it"
     privacy_off: "Privacy mode: hide the entries"
   quick:

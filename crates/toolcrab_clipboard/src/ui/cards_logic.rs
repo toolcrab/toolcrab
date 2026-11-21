@@ -273,6 +273,80 @@ pub fn card_under(pointer: Option<(f32, f32)>, offset: f32, count: usize) -> Opt
     card_at(x, y, offset, count)
 }
 
+/// How long a step or page of the row glides to its card.
+pub const GLIDE: Duration = Duration::from_millis(180);
+/// Positions closer than this to a card's edge or a row end count as on it.
+const EDGE_SLACK: f32 = 0.5;
+
+/// The farthest scroll distance of `count` cards in a viewport `viewport` wide.
+pub fn max_scroll(count: usize, viewport: f32) -> f32 {
+    (row_width(count) - viewport).max(0.0)
+}
+
+/// The cards one wheel notch moves by: one against the sign of its delta (as GPUI scrolls a
+/// row: the horizontal part, else the vertical one), 0 for no movement.
+pub fn notch_step(dx: f32, dy: f32) -> isize {
+    let delta = if dx != 0.0 { dx } else { dy };
+    if delta > 0.0 {
+        -1
+    } else if delta < 0.0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// The scroll distance `steps` cards from `position` (negative: towards the start), on a
+/// card's leading edge (a position inside a card counts its partly hidden edge as the first
+/// step), clamped to the row's ends; a `position` past the end of a shrunk row starts at it.
+pub fn step_target(position: f32, steps: isize, count: usize, viewport: f32) -> f32 {
+    let max = max_scroll(count, viewport);
+    let step = tokens::CARD_WIDTH + tokens::CARD_GAP;
+    let at = position.clamp(0.0, max) / step;
+    let slack = EDGE_SLACK / step;
+    let index = match steps.signum() {
+        1 => (at + slack).floor() + steps as f32,
+        -1 => (at - slack).ceil() + steps as f32,
+        _ => at,
+    };
+    (index * step).clamp(0.0, max)
+}
+
+/// The whole cards a viewport `viewport` wide shows, at least one: what a page button moves.
+pub fn page_size(viewport: f32) -> usize {
+    let step = tokens::CARD_WIDTH + tokens::CARD_GAP;
+    (((viewport + tokens::CARD_GAP + EDGE_SLACK) / step).floor() as usize).max(1)
+}
+
+/// Whether the row can move towards its start and towards its end from `position`.
+pub fn can_page(position: f32, count: usize, viewport: f32) -> (bool, bool) {
+    let max = max_scroll(count, viewport);
+    let position = position.clamp(0.0, max);
+    (position > EDGE_SLACK, position < max - EDGE_SLACK)
+}
+
+/// A short eased move of the row's scroll distance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glide {
+    pub from: f32,
+    pub to: f32,
+    pub start: Instant,
+}
+
+impl Glide {
+    /// The scroll distance at `now` (ease-out cubic over `GLIDE`).
+    pub fn at(&self, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / GLIDE.as_secs_f32())
+            .clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        self.from + (self.to - self.from) * eased
+    }
+
+    pub fn done(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) >= GLIDE
+    }
+}
+
 /// What the Open button does for an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenTarget {
@@ -1228,5 +1302,172 @@ mod tests {
         };
         assert_eq!(lines.len(), tokens::CARD_TEXT_LINES);
         assert!(more);
+    }
+
+    const STEP: f32 = tokens::CARD_WIDTH + tokens::CARD_GAP;
+    /// A viewport that shows exactly `cards` whole cards and their gaps.
+    fn fits(cards: f32) -> f32 {
+        cards * tokens::CARD_WIDTH + (cards - 1.0) * tokens::CARD_GAP
+    }
+
+    #[test]
+    fn a_notch_moves_one_card_against_its_sign_whatever_its_size() {
+        assert_eq!(notch_step(0.0, 3.0), -1, "wheel up: towards the start");
+        assert_eq!(notch_step(0.0, -3.0), 1);
+        assert_eq!(notch_step(0.0, -0.1), 1, "a small notch still steps");
+        assert_eq!(notch_step(0.0, -40.0), 1, "a big notch steps once");
+        assert_eq!(notch_step(-1.0, 3.0), 1, "the horizontal part wins");
+        assert_eq!(notch_step(0.0, 0.0), 0);
+    }
+
+    #[test]
+    fn a_step_lands_on_the_next_card_edge_from_an_aligned_and_a_mid_card_position() {
+        let viewport = fits(3.0);
+        assert_eq!(step_target(2.0 * STEP, 1, 10, viewport), 3.0 * STEP);
+        assert_eq!(step_target(2.0 * STEP, -1, 10, viewport), STEP);
+        let mid = 2.0 * STEP + 60.0;
+        assert_eq!(step_target(mid, 1, 10, viewport), 3.0 * STEP);
+        assert_eq!(
+            step_target(mid, -1, 10, viewport),
+            2.0 * STEP,
+            "back to the partly hidden card's edge"
+        );
+        assert_eq!(
+            step_target(2.0 * STEP - 0.2, 1, 10, viewport),
+            3.0 * STEP,
+            "a hair before an edge counts as on it"
+        );
+        assert_eq!(step_target(2.0 * STEP + 0.2, -1, 10, viewport), STEP);
+    }
+
+    #[test]
+    fn steps_stop_at_both_ends_of_the_row() {
+        let viewport = fits(2.7);
+        let max = max_scroll(10, viewport);
+        assert_eq!(max, row_width(10) - viewport);
+        assert_eq!(step_target(0.0, -1, 10, viewport), 0.0);
+        assert_eq!(step_target(30.0, -5, 10, viewport), 0.0);
+        assert_eq!(step_target(max, 1, 10, viewport), max);
+        assert_eq!(
+            step_target(7.0 * STEP, 1, 10, viewport),
+            max,
+            "the next edge lies past the end"
+        );
+        assert_eq!(
+            step_target(max, -1, 10, viewport),
+            7.0 * STEP,
+            "from the unaligned end back to an edge"
+        );
+    }
+
+    #[test]
+    fn a_burst_of_notches_moves_one_card_each() {
+        let viewport = fits(3.0);
+        let mut target = 0.0;
+        for expected in 1..=4 {
+            target = step_target(target, 1, 10, viewport);
+            assert_eq!(target, expected as f32 * STEP);
+        }
+        let mut target = STEP * 1.5;
+        for _ in 0..4 {
+            target = step_target(target, -1, 10, viewport);
+        }
+        assert_eq!(target, 0.0, "past the start it stays there");
+    }
+
+    #[test]
+    fn an_empty_row_a_single_card_and_a_row_that_fits_do_not_move() {
+        let viewport = fits(3.0);
+        for count in [0, 1, 3] {
+            assert_eq!(max_scroll(count, viewport), 0.0, "{count} cards");
+            assert_eq!(step_target(0.0, 1, count, viewport), 0.0, "{count} cards");
+            assert_eq!(step_target(0.0, -3, count, viewport), 0.0, "{count} cards");
+            assert_eq!(can_page(0.0, count, viewport), (false, false), "{count}");
+        }
+        assert_eq!(
+            step_target(0.0, 1, 1, tokens::CARD_WIDTH / 2.0),
+            tokens::CARD_WIDTH / 2.0,
+            "a card wider than the row scrolls to its end"
+        );
+    }
+
+    #[test]
+    fn a_page_is_the_whole_cards_that_fit_and_at_least_one() {
+        assert_eq!(page_size(0.0), 1);
+        assert_eq!(page_size(tokens::CARD_WIDTH * 0.5), 1);
+        assert_eq!(page_size(tokens::CARD_WIDTH), 1);
+        assert_eq!(
+            page_size(fits(1.0) + tokens::CARD_GAP),
+            1,
+            "a gap more is not a card"
+        );
+        assert_eq!(page_size(fits(2.0)), 2);
+        assert_eq!(page_size(fits(2.7)), 2);
+        assert_eq!(page_size(fits(3.0) - 0.2), 3, "rounding below a whole card");
+        assert_eq!(page_size(ISLAND_WIDTH), 3);
+    }
+
+    #[test]
+    fn a_page_moves_by_the_cards_shown_and_stops_at_the_end() {
+        let viewport = fits(2.7);
+        let page = page_size(viewport) as isize;
+        assert_eq!(step_target(0.0, page, 10, viewport), 2.0 * STEP);
+        assert_eq!(step_target(2.0 * STEP, -page, 10, viewport), 0.0);
+        let max = max_scroll(10, viewport);
+        assert_eq!(step_target(6.0 * STEP, page, 10, viewport), max);
+    }
+
+    #[test]
+    fn the_page_buttons_follow_the_position() {
+        let viewport = fits(3.0);
+        let max = max_scroll(10, viewport);
+        assert_eq!(can_page(0.0, 10, viewport), (false, true), "start");
+        assert_eq!(
+            can_page(0.3, 10, viewport),
+            (false, true),
+            "a hair from the start"
+        );
+        assert_eq!(can_page(2.0 * STEP, 10, viewport), (true, true), "middle");
+        assert_eq!(can_page(max, 10, viewport), (true, false), "end");
+        assert_eq!(can_page(max - 0.3, 10, viewport), (true, false));
+        assert_eq!(
+            can_page(0.0, 4, fits(4.0)),
+            (false, false),
+            "all fit exactly"
+        );
+    }
+
+    #[test]
+    fn after_the_row_shrinks_the_position_and_its_targets_are_clamped_again() {
+        let viewport = fits(3.0);
+        let far = 7.0 * STEP;
+        assert_eq!(step_target(far, 0, 5, viewport), max_scroll(5, viewport));
+        assert_eq!(step_target(far, 1, 5, viewport), max_scroll(5, viewport));
+        assert_eq!(
+            step_target(far, -1, 5, viewport),
+            STEP,
+            "one card back from the new end"
+        );
+        assert_eq!(step_target(far, -1, 2, viewport), 0.0, "now all fit");
+        assert_eq!(can_page(far, 5, viewport), (true, false));
+        assert_eq!(can_page(far, 0, viewport), (false, false), "cleared");
+    }
+
+    #[test]
+    fn a_glide_eases_from_its_start_to_its_target_and_ends_on_time() {
+        let start = Instant::now();
+        let glide = Glide {
+            from: 0.0,
+            to: STEP,
+            start,
+        };
+        assert_eq!(glide.at(start), 0.0);
+        let half = glide.at(start + GLIDE / 2);
+        assert!(half > STEP / 2.0 && half < STEP, "eases out: {half}");
+        assert!(!glide.done(start + GLIDE / 2));
+        assert_eq!(glide.at(start + GLIDE), STEP);
+        assert!(glide.done(start + GLIDE));
+        assert_eq!(glide.at(start + GLIDE * 3), STEP, "stays at the target");
+        assert!(GLIDE <= Duration::from_millis(200));
     }
 }

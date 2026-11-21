@@ -572,6 +572,8 @@ clipboard:
     no_matches: "Eşleşme yok"
     clear: "Temizle"
     clear_tooltip: "Sabitlenmemiş öğeleri temizle"
+    previous: "Önceki kartlar"
+    next: "Sonraki kartlar"
     privacy_on: "Gizlilik modu açık: okumak için bir öğenin üzerine gelin"
     privacy_off: "Gizlilik modu: öğeleri gizle"
   quick:

@@ -572,6 +572,8 @@ clipboard:
     no_matches: "Keine Treffer"
     clear: "Leeren"
     clear_tooltip: "Nicht angeheftete Einträge löschen"
+    previous: "Vorherige Karten"
+    next: "Nächste Karten"
     privacy_on: "Privatmodus ist ein: Zum Lesen auf einen Eintrag zeigen"
     privacy_off: "Privatmodus: Einträge verbergen"
   quick:

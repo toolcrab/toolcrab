@@ -592,6 +592,8 @@ clipboard:
     no_matches: "No hay coincidencias"
     clear: "Borrar"
     clear_tooltip: "Borrar las entradas no fijadas"
+    previous: "Tarjetas anteriores"
+    next: "Tarjetas siguientes"
     privacy_on: "Modo privado activado: pasa el puntero sobre una entrada para leerla"
     privacy_off: "Modo privado: ocultar las entradas"
   quick:

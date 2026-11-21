@@ -21,11 +21,12 @@ use toolcrab_ui::{CloseSection, DebugLog, Lucide, Section, icon_button, t, token
 use super::apps_logic::banner_height;
 use super::cards_logic::card_lines_styled;
 use super::cards_logic::{
-    CardContent, FilePreview, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer, THUMBNAIL_CAP,
-    THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, card_content, card_picture_box,
-    card_picture_size, card_under, click_hint, edge_fades, file_preview, island_height,
-    open_target, open_tooltip, pinned_first, pixel_size, placeholder_bars, png_size, preview_size,
-    scroll_to_show, target_missing, thumbnail_file,
+    CardContent, FilePreview, Glide, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer, THUMBNAIL_CAP,
+    THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, can_page, card_content,
+    card_picture_box, card_picture_size, card_under, click_hint, edge_fades, file_preview,
+    island_height, max_scroll, notch_step, open_target, open_tooltip, page_size, pinned_first,
+    pixel_size, placeholder_bars, png_size, preview_size, scroll_to_show, step_target,
+    target_missing, thumbnail_file,
 };
 use super::paste::{plain_tooltip, shows_plain_button};
 use super::row::relative_time;
@@ -122,6 +123,8 @@ pub struct ClipboardCards {
     query: String,
     selection: Selection,
     scroll: ScrollHandle,
+    /// The row's eased move to a card edge, while one runs.
+    glide: Option<Glide>,
     preview: PreviewTimer,
     /// The last pointer position on the row (row-local), `None` while it is elsewhere.
     pointer: Option<(f32, f32)>,
@@ -158,6 +161,7 @@ impl ClipboardCards {
                 if matches!(event, InputEvent::Change) {
                     this.query = search.read(cx).value().to_string();
                     this.selection.reset();
+                    this.glide = None;
                     this.scroll.set_offset(point(px(0.0), px(0.0)));
                     cx.notify();
                 }
@@ -184,6 +188,7 @@ impl ClipboardCards {
             query: String::new(),
             selection: Selection::default(),
             scroll: ScrollHandle::new(),
+            glide: None,
             preview: PreviewTimer::default(),
             pointer: None,
             card_under: None,
@@ -383,6 +388,7 @@ impl ClipboardCards {
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let visible = self.visible(cx);
         if let Some(index) = self.selection.move_by(delta, &ids(&visible)) {
+            self.glide = None;
             let offset = self.scroll.offset();
             let viewport = self.scroll.bounds().size.width.as_f32();
             let shown = scroll_to_show(index, -offset.x.as_f32(), viewport);
@@ -507,13 +513,69 @@ impl ClipboardCards {
         self.hover_card(card, cx);
     }
 
-    /// GPUI already turns a vertical wheel into sideways scrolling for a row that scrolls only
-    /// sideways; this only redraws so the edge fades follow the position.
+    /// A wheel in whole lines steps by whole cards and is kept from the row's own scrolling
+    /// (a few pixels per line); one in pixels is left to GPUI, which turns a vertical wheel
+    /// sideways, and only redraws so the edge fades follow.
     fn on_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(debug) = &self.debug {
             debug(&scroll_line(&event.delta));
         }
+        match event.delta {
+            ScrollDelta::Lines(lines) => {
+                cx.stop_propagation();
+                self.step_by(notch_step(lines.x, lines.y), cx);
+            }
+            ScrollDelta::Pixels(_) => {
+                self.glide = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// The row's scroll distance now (0 = at the start).
+    fn position(&self) -> f32 {
+        -self.scroll.offset().x.as_f32()
+    }
+
+    /// Where the row is going: the running glide's end, else where it is.
+    fn destination(&self) -> f32 {
+        self.glide.map_or_else(|| self.position(), |glide| glide.to)
+    }
+
+    fn set_position(&self, position: f32) {
+        let y = self.scroll.offset().y;
+        self.scroll.set_offset(point(px(-position), y));
+    }
+
+    fn viewport(&self) -> f32 {
+        self.scroll.bounds().size.width.as_f32()
+    }
+
+    /// Moves the row `steps` cards on from where it is going (so a burst adds up), gliding
+    /// unless the system asks to reduce motion.
+    fn step_by(&mut self, steps: isize, cx: &mut Context<Self>) {
+        if steps == 0 {
+            return;
+        }
+        let count = self.visible(cx).len();
+        let to = step_target(self.destination(), steps, count, self.viewport());
+        if toolcrab_platform::reduce_motion() {
+            self.glide = None;
+            self.set_position(to);
+        } else {
+            self.glide = Some(Glide {
+                from: self.position(),
+                to,
+                start: Instant::now(),
+            });
+        }
         cx.notify();
+    }
+
+    /// Moves the row by the whole cards it shows, back or on.
+    fn page(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let page = page_size(self.viewport()) as isize;
+        self.step_by(if forward { page } else { -page }, cx);
     }
 
     /// The previewable card (image or files) under the last pointer position, now.
@@ -552,6 +614,16 @@ impl Render for ClipboardCards {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         set_placeholder(&self.search, &mut self.placeholder, window, cx);
         let visible = self.visible(cx);
+        if let Some(glide) = self.glide {
+            let now = Instant::now();
+            let max = max_scroll(visible.len(), self.viewport());
+            self.set_position(glide.at(now).clamp(0.0, max));
+            if glide.done(now) {
+                self.glide = None;
+            } else {
+                window.request_animation_frame();
+            }
+        }
         self.request_thumbnails(&visible, cx);
         self.request_formatting(&visible, cx);
         // A scroll or a change of the cards moves another card under a still pointer.
@@ -572,6 +644,7 @@ impl Render for ClipboardCards {
         self.images.extend(image_paths.iter().flatten().cloned());
         let paste = model.pastes();
 
+        let (can_back, can_on) = can_page(self.destination(), visible.len(), self.viewport());
         // The same "Clear" as the popover's list; the search field takes the rest of the row.
         let search = h_flex()
             .h(px(tokens::SEARCH_HEIGHT))
@@ -579,6 +652,30 @@ impl Render for ClipboardCards {
             .items_center()
             .child(div().flex_1().child(Input::new(&self.search).small()))
             .child(privacy_button(&self.model, "clipboard-cards-privacy", cx))
+            .child(
+                icon_button(
+                    "clipboard-cards-previous",
+                    IconName::ChevronLeft,
+                    t!("clipboard.section.previous"),
+                )
+                .disabled(!can_back)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.page(false, cx);
+                })),
+            )
+            .child(
+                icon_button(
+                    "clipboard-cards-next",
+                    IconName::ChevronRight,
+                    t!("clipboard.section.next"),
+                )
+                .disabled(!can_on)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.page(true, cx);
+                })),
+            )
             .child(super::clear_button(
                 self.dispatch.clone(),
                 super::can_clear(&self.model.read(cx).entries),
@@ -686,11 +783,21 @@ impl Render for ClipboardCards {
                             .size_full()
                             .flex()
                             .flex_row()
-                            .gap(px(tokens::CARD_GAP))
                             .overflow_x_scroll()
                             .track_scroll(&self.scroll)
-                            .on_scroll(cx.listener(Self::on_wheel))
-                            .children(cards),
+                            .child(
+                                // A child's wheel listener runs before its scrolling parent's.
+                                div()
+                                    .id("clipboard-cards-strip")
+                                    .flex_none()
+                                    .min_w_full()
+                                    .h_full()
+                                    .flex()
+                                    .flex_row()
+                                    .gap(px(tokens::CARD_GAP))
+                                    .on_scroll(cx.listener(Self::on_wheel))
+                                    .children(cards),
+                            ),
                     )
                     .when(fade_left, |this| this.child(fade(false)))
                     .when(fade_right, |this| this.child(fade(true)))

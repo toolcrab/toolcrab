@@ -592,6 +592,8 @@ clipboard:
     no_matches: "Nenhum resultado"
     clear: "Limpar"
     clear_tooltip: "Limpar itens não fixados"
+    previous: "Cartões anteriores"
+    next: "Próximos cartões"
     privacy_on: "Modo de privacidade ativado: aponte para um item para lê-lo"
     privacy_off: "Modo de privacidade: ocultar os itens"
   quick:
