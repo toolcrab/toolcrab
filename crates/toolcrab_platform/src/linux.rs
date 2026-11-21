@@ -3,7 +3,8 @@
 //! selection rules are plain Rust, so they build and are tested on every OS. The tray is a
 //! StatusNotifierItem; X11 gives the displays, the popover's panel window, the clipboard, the
 //! focused window and the keyboard layout; the portal gives the hotkeys and the paste keys;
-//! `xdg-open` and the file manager open and show files; the Wayland module is a placeholder.
+//! `xdg-open` and the file manager open and show files; file previews come from the shared
+//! thumbnail cache; the Wayland module is a placeholder.
 
 use crate::PanelWindow;
 use session::Protocol;
@@ -22,6 +23,7 @@ pub mod selection;
 pub mod session;
 pub mod shortcuts;
 pub mod startup;
+pub mod thumbnail_cache;
 #[cfg(target_os = "linux")]
 pub(crate) mod tray;
 #[cfg(target_os = "linux")]
@@ -169,6 +171,25 @@ pub(crate) use clipboard::system_pasteboard;
 pub(crate) use files::{open_file, reveal_files, reveal_in_file_manager};
 #[cfg(target_os = "linux")]
 pub(crate) use x11::{overlay_debug, set_input_zone, set_overlay_frame, watch_screens};
+
+/// A cached thumbnail only: no thumbnailer is run, and there is no file type icon.
+#[cfg(target_os = "linux")]
+pub(crate) fn file_thumbnail(
+    path: &std::path::Path,
+    width: f64,
+    height: f64,
+    scale: f64,
+) -> anyhow::Result<Vec<u8>> {
+    crate::thumbnail_with(
+        path,
+        width,
+        height,
+        scale,
+        std::path::Path::exists,
+        |pixels| thumbnail_cache::lookup(path, pixels, |name| std::env::var(name).ok()),
+        |_| Err(crate::Unsupported("file type icons").into()),
+    )
+}
 
 #[cfg(target_os = "linux")]
 pub(crate) fn displays() -> Vec<crate::Display> {

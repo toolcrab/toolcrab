@@ -789,7 +789,8 @@ pub fn unfocus_overlay(window: &dyn raw_window_handle::HasWindowHandle) -> Resul
 }
 
 /// A PNG preview of a file that fits in `width` × `height` points at `scale` pixels per point:
-/// Quick Look's thumbnail (images, PDF, a video still, documents), else the file type's icon.
+/// Quick Look's thumbnail (images, PDF, a video still, documents), else the file type's icon;
+/// on Linux the shared thumbnail cache's, else an error.
 /// Blocks for up to a few seconds: call it off the main thread.
 pub fn file_thumbnail(
     path: &std::path::Path,
@@ -800,7 +801,10 @@ pub fn file_thumbnail(
     #[cfg(target_os = "macos")]
     return macos::file_thumbnail(path, width, height, scale);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::file_thumbnail(path, width, height, scale);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (path, width, height, scale);
         Err(Unsupported("file previews").into())

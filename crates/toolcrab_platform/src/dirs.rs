@@ -55,7 +55,7 @@ pub fn macos_dirs(home: &Path) -> AppDirs {
 }
 
 /// An absolute path from `env`; a relative or empty value is ignored, as the XDG spec says.
-fn absolute(env: &impl Fn(&str) -> Option<String>, name: &str) -> Option<PathBuf> {
+pub(crate) fn absolute(env: &impl Fn(&str) -> Option<String>, name: &str) -> Option<PathBuf> {
     env(name)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())

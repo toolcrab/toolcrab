@@ -166,7 +166,7 @@ pub fn file_uri(path: &Path) -> String {
 }
 
 /// The raw bytes of `path`: any bytes on Unix; its UTF-8 form, lossy, elsewhere.
-fn path_bytes(path: &Path) -> Vec<u8> {
+pub(crate) fn path_bytes(path: &Path) -> Vec<u8> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -180,9 +180,14 @@ fn path_bytes(path: &Path) -> Vec<u8> {
 
 /// `bytes` with each byte but RFC 3986's unreserved ones and `/` as an uppercase `%XX` escape.
 pub fn percent_encode(bytes: &[u8]) -> String {
+    percent_encode_keeping(bytes, b"-._~/")
+}
+
+/// `bytes` with each byte but ASCII letters, digits and `kept` as an uppercase `%XX` escape.
+pub fn percent_encode_keeping(bytes: &[u8], kept: &[u8]) -> String {
     let mut encoded = String::with_capacity(bytes.len());
     for &byte in bytes {
-        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+        if byte.is_ascii_alphanumeric() || kept.contains(&byte) {
             encoded.push(char::from(byte));
         } else {
             encoded.push_str(&format!("%{byte:02X}"));
