@@ -95,6 +95,11 @@ impl ksni::Tray for Item {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         sni_menu(&self.menu)
     }
+
+    // The host's `AboutToShow(0)`; it also sends one when it first loads the menu.
+    fn menu_about_to_show(&mut self) {
+        (self.on_event)(TrayEvent::MenuOpened);
+    }
 }
 
 impl Item {
@@ -247,6 +252,37 @@ mod tests {
             })
             .collect();
         assert_eq!(labels, ["Open Toolcrab", "Settings…", "Quit Toolcrab"]);
+    }
+
+    #[test]
+    fn each_menu_opening_is_reported_before_the_choice_and_leaves_the_menu_as_it_was() {
+        let menu = vec![action("open", "Open Toolcrab"), action("quit", "Quit")];
+        let (mut item, events) = recording_item(menu.clone());
+        ksni::Tray::menu_about_to_show(&mut item);
+        let sni = sni_menu(&item.menu);
+        let ksni::MenuItem::Standard(open) = &sni[0] else {
+            panic!("the first item is not an action");
+        };
+        (open.activate)(&mut item);
+        ksni::Tray::menu_about_to_show(&mut item);
+        ksni::Tray::menu_about_to_show(&mut item);
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                TrayEvent::MenuOpened,
+                TrayEvent::Menu("open".into()),
+                TrayEvent::MenuOpened,
+                TrayEvent::MenuOpened
+            ]
+        );
+        assert_eq!(item.menu, menu);
+    }
+
+    #[test]
+    fn an_empty_menu_opening_is_still_reported() {
+        let (mut item, events) = recording_item(Vec::new());
+        ksni::Tray::menu_about_to_show(&mut item);
+        assert_eq!(*events.lock().unwrap(), [TrayEvent::MenuOpened]);
     }
 
     #[test]

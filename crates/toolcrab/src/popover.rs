@@ -192,7 +192,7 @@ pub fn shown_section(cx: &App) -> Option<&'static str> {
     view.ids().get(view.active).copied()
 }
 
-/// Closes the popover if it is open (the island is opening).
+/// Closes the popover if it is open (the island or the tray menu is opening).
 pub fn close(cx: &mut App) {
     let Some(open) = take_popover(cx) else {
         return;

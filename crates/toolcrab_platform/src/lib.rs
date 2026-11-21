@@ -81,6 +81,9 @@ pub enum TrayEvent {
     Click(TrayClick),
     /// The menu item with this id was chosen.
     Menu(String),
+    /// The tray's menu is opening, on a host that draws the menu itself and says so (the
+    /// AppIndicator host); the popover would otherwise stay open under it.
+    MenuOpened,
 }
 
 /// The id of the menu item at `position` (its index in `items`), if that is an action item.

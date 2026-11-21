@@ -196,6 +196,10 @@ pub fn start(cx: &mut App) {
                     (click_frame(click), None)
                 }
                 AppEvent::Tray(TrayEvent::Click(_)) => continue,
+                AppEvent::Tray(TrayEvent::MenuOpened) => {
+                    cx.update(popover::close);
+                    continue;
+                }
                 AppEvent::Hotkeys(HotkeyEvent::Pressed(ISLAND)) => {
                     cx.update(island::hotkey);
                     continue;
