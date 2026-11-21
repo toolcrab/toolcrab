@@ -91,6 +91,25 @@ pub fn current(cx: &App) -> Attention {
     attention
 }
 
+/// Starts what pasting needs (`prepare_paste`) and redraws every window when the permission
+/// changes off a redraw (a grant at the portal), so the item and the settings row follow.
+pub fn watch_permission(cx: &mut App) {
+    use futures::StreamExt;
+    let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
+    toolcrab_platform::prepare_paste(
+        crate::APP_ID,
+        Box::new(move || {
+            let _ = sender.unbounded_send(());
+        }),
+    );
+    cx.spawn(async move |cx| {
+        while changes.next().await.is_some() {
+            cx.update(|cx| cx.refresh_windows());
+        }
+    })
+    .detach();
+}
+
 /// Redraws the view of `cx` whenever a feature's attention items may have changed.
 pub fn observe<V: 'static>(cx: &mut Context<V>) -> Vec<Subscription> {
     let uis = cx.global::<UiRegistry>().clone();

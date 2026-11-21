@@ -252,10 +252,10 @@ settings:
       others: "Pasting: allowed"
     accessibility_why:
       macos: Pasting needs Accessibility, so Toolcrab may press ⌘V for you in the active app.
-      others: "Toolcrab may press %{cmd}V for you in the active app to paste."
+      others: "To paste, Toolcrab presses %{cmd}V for you in the active app. The system asks once: Remote Desktop → turn on Allow Remote Interaction → Share. After each paste, a sharing indicator shows at the top of the screen for a few seconds."
     allow_accessibility:
       macos: Allow in System Settings…
-      others: "Allow in %{settings_app}…"
+      others: "Allow…"
     allow_accessibility_tooltip:
       macos: Shows the system's Accessibility prompt for Toolcrab
       others: "Shows the system's permission prompt for Toolcrab"
@@ -464,7 +464,7 @@ attention:
   accessibility:
     missing:
       macos: Accessibility permission is missing (paste and media keys)
-      others: "Toolcrab may not send keys (paste and media keys)"
+      others: "Toolcrab may not press %{cmd}V to paste"
   settings:
     config_broken: "config.toml could not be read, so the defaults are in use; it was kept as %{file}"
 

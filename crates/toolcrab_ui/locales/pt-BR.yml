@@ -250,10 +250,10 @@ settings:
       others: "Colar: permitido"
     accessibility_why:
       macos: "Colar requer Acessibilidade, para que o Toolcrab possa pressionar ⌘V por você no app ativo."
-      others: "Para colar, o Toolcrab pode pressionar %{cmd}V por você no app ativo."
+      others: "Para colar, o Toolcrab pressiona %{cmd}V por você no app ativo. O sistema pergunta uma vez: ative a interação remota e compartilhe. Depois de cada colagem, um indicador de compartilhamento aparece no alto da tela por alguns segundos."
     allow_accessibility:
       macos: "Permitir em Ajustes do Sistema…"
-      others: "Permitir em %{settings_app}…"
+      others: "Permitir…"
     allow_accessibility_tooltip:
       macos: "Mostra a solicitação de Acessibilidade do sistema para o Toolcrab"
       others: "Mostra a solicitação de permissão do sistema para o Toolcrab"
@@ -467,7 +467,7 @@ attention:
   accessibility:
     missing:
       macos: "Falta a permissão de Acessibilidade (colar e teclas de mídia)"
-      others: "O Toolcrab não pode enviar teclas (colar e teclas de mídia)"
+      others: "O Toolcrab não pode pressionar %{cmd}V para colar"
   settings:
     config_broken: "Não foi possível ler o config.toml, então os ajustes padrão estão em uso; o arquivo foi guardado como %{file}"
 

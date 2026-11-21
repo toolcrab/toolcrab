@@ -250,10 +250,10 @@ settings:
       others: "Pegar: permitido"
     accessibility_why:
       macos: "Pegar requiere Accesibilidad, para que Toolcrab pueda pulsar ⌘V en la app activa."
-      others: "Para pegar, Toolcrab puede pulsar %{cmd}V en la app activa."
+      others: "Para pegar, Toolcrab pulsa %{cmd}V por ti en la app activa. El sistema lo pregunta una vez: activa la interacción remota y comparte. Después de cada pegado, aparece unos segundos un indicador de uso compartido en la parte superior de la pantalla."
     allow_accessibility:
       macos: "Permitir en Ajustes del Sistema…"
-      others: "Permitir en %{settings_app}…"
+      others: "Permitir…"
     allow_accessibility_tooltip:
       macos: "Muestra la solicitud de Accesibilidad del sistema para Toolcrab"
       others: "Muestra la solicitud de permiso del sistema para Toolcrab"
@@ -467,7 +467,7 @@ attention:
   accessibility:
     missing:
       macos: "Falta el permiso de Accesibilidad (pegar y teclas multimedia)"
-      others: "Toolcrab no puede enviar teclas (pegar y teclas multimedia)"
+      others: "Toolcrab no puede pulsar %{cmd}V para pegar"
   settings:
     config_broken: "No se ha podido leer config.toml, así que se usan los ajustes predeterminados; el archivo se ha guardado como %{file}"
 

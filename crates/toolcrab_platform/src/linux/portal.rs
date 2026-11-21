@@ -1,5 +1,5 @@
-//! xdg-desktop-portal backend: GlobalShortcuts (hotkeys), RemoteDesktop (synthetic paste),
-//! Settings (theme and accent colour) and OpenURI (opening links and files).
+//! xdg-desktop-portal backend for the hotkeys (GlobalShortcuts), and the probes of the portal's
+//! GlobalShortcuts and RemoteDesktop (pasting, `paste`).
 //!
 //! The hotkeys use one connection on the thread `toolcrab-portal`, registered under the app id
 //! first (an unsandboxed app has no id otherwise, and the portal refuses a session without one),
@@ -20,6 +20,7 @@ use crate::{HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Su
 const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
 const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
+const REMOTE_DESKTOP: &str = "org.freedesktop.portal.RemoteDesktop";
 
 /// The pause before the one retry of a failed connection (`shortcuts::retries`).
 const RETRY_AFTER: Duration = Duration::from_secs(3);
@@ -30,12 +31,28 @@ pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
     shortcuts::hotkeys_support(portal_seen(connection).unwrap_or(PortalSeen::Missing))
 }
 
+/// What the bus says of the portal's RemoteDesktop; a portal that is not running is not started
+/// to ask.
+pub(super) fn remote_desktop_on(
+    connection: &zbus::blocking::Connection,
+) -> super::remote_desktop::PortalSeen {
+    use super::remote_desktop::PortalSeen as Seen;
+    match portal_seen(connection) {
+        Ok(PortalSeen::Running { .. }) => Seen::Running {
+            version: property(connection, REMOTE_DESKTOP, "version").ok(),
+            device_types: property(connection, REMOTE_DESKTOP, "AvailableDeviceTypes").ok(),
+        },
+        Ok(PortalSeen::Startable) => Seen::Startable,
+        Ok(PortalSeen::Missing) | Err(_) => Seen::Missing,
+    }
+}
+
 fn portal_seen(connection: &zbus::blocking::Connection) -> zbus::Result<PortalSeen> {
     let bus = zbus::blocking::fdo::DBusProxy::new(connection)?;
     let name = zbus::names::BusName::from_static_str(DESKTOP)?;
     if bus.name_has_owner(name)? {
         return Ok(PortalSeen::Running {
-            shortcuts_version: shortcuts_version(connection).ok(),
+            shortcuts_version: property(connection, SHORTCUTS, "version").ok(),
         });
     }
     let startable = bus
@@ -49,13 +66,18 @@ fn portal_seen(connection: &zbus::blocking::Connection) -> zbus::Result<PortalSe
     })
 }
 
-fn shortcuts_version(connection: &zbus::blocking::Connection) -> zbus::Result<u32> {
+/// The `u32` property `name` of the portal's `interface`.
+fn property(
+    connection: &zbus::blocking::Connection,
+    interface: &'static str,
+    name: &str,
+) -> zbus::Result<u32> {
     let properties = zbus::blocking::fdo::PropertiesProxy::builder(connection)
         .destination(DESKTOP)?
         .path(DESKTOP_PATH)?
         .build()?;
-    let interface = zbus::names::InterfaceName::from_static_str(SHORTCUTS)?;
-    Ok(u32::try_from(properties.get(interface, "version")?)?)
+    let interface = zbus::names::InterfaceName::from_static_str(interface)?;
+    Ok(u32::try_from(properties.get(interface, name)?)?)
 }
 
 /// The status and the app's callback, shared by the handle and the portal threads.
@@ -193,7 +215,7 @@ fn serve(
 }
 
 /// What a panic said, for the log.
-fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+pub(super) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
     panic
         .downcast_ref::<&str>()
         .map(|text| (*text).to_string())

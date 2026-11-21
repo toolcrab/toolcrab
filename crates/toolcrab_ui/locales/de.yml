@@ -244,10 +244,10 @@ settings:
       others: "Einsetzen: erlaubt"
     accessibility_why:
       macos: "Einsetzen erfordert Bedienungshilfen, damit Toolcrab in der aktiven App ⌘V drücken darf."
-      others: "Zum Einsetzen darf Toolcrab in der aktiven App %{cmd}V drücken."
+      others: "Zum Einsetzen drückt Toolcrab in der aktiven App %{cmd}V. Das System fragt einmal: Fernsteuerung einschalten und teilen. Nach jedem Einsetzen erscheint oben am Bildschirm einige Sekunden lang eine Freigabe-Anzeige."
     allow_accessibility:
       macos: "In Systemeinstellungen erlauben …"
-      others: "In %{settings_app} erlauben …"
+      others: "Erlauben …"
     allow_accessibility_tooltip:
       macos: "Zeigt die Bedienungshilfen-Abfrage des Systems für Toolcrab"
       others: "Zeigt die Berechtigungsabfrage des Systems für Toolcrab"
@@ -447,7 +447,7 @@ attention:
   accessibility:
     missing:
       macos: "Berechtigung für Bedienungshilfen fehlt (Einsetzen und Medientasten)"
-      others: "Toolcrab darf keine Tasten senden (Einsetzen und Medientasten)"
+      others: "Toolcrab darf zum Einsetzen nicht %{cmd}V drücken"
   settings:
     config_broken: "config.toml konnte nicht gelesen werden, daher gelten die Standardeinstellungen; die Datei wurde als %{file} aufbewahrt"
 

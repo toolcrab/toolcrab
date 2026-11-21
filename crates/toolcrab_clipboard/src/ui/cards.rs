@@ -404,7 +404,15 @@ impl ClipboardCards {
     fn choose_selected(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.selected(cx) {
             let choice = Choice::new(&entry.id, plain);
-            choose(&self.model, &self.dispatch, &self.close, choice, window, cx);
+            choose(
+                &self.model,
+                &self.dispatch,
+                &self.close,
+                true,
+                choice,
+                window,
+                cx,
+            );
         }
     }
 
@@ -412,7 +420,15 @@ impl ClipboardCards {
         let visible = self.visible(cx);
         if let Some(id) = selection::nth(&ids(&visible), action.n) {
             let choice = Choice::new(id, action.plain);
-            choose(&self.model, &self.dispatch, &self.close, choice, window, cx);
+            choose(
+                &self.model,
+                &self.dispatch,
+                &self.close,
+                true,
+                choice,
+                window,
+                cx,
+            );
         }
     }
 
@@ -1076,7 +1092,7 @@ impl ClipboardCards {
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 let choice = Choice::new(&plain_id, true);
-                choose(&model, &dispatch, &close, choice, window, cx);
+                choose(&model, &dispatch, &close, true, choice, window, cx);
             })
         });
 
@@ -1140,6 +1156,7 @@ impl ClipboardCards {
                     &choose_model,
                     &choose_dispatch,
                     &choose_close,
+                    true,
                     choice,
                     window,
                     cx,

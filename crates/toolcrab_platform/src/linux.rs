@@ -1,9 +1,9 @@
 //! Linux backend. Session detection, the os-release reader, the X11 screen arithmetic, the
-//! startup-notification message, the portal's shortcut rules and the clipboard's selection rules
-//! are plain Rust, so they build and are tested on every OS. The tray is a StatusNotifierItem; X11
-//! gives the displays, the popover's panel window and the clipboard; the portal gives the
-//! hotkeys; `xdg-open` and the file manager open and show files; the Wayland module is a
-//! placeholder.
+//! startup-notification message, the portal's shortcut and paste rules and the clipboard's
+//! selection rules are plain Rust, so they build and are tested on every OS. The tray is a
+//! StatusNotifierItem; X11 gives the displays, the popover's panel window, the clipboard, the
+//! focused window and the keyboard layout; the portal gives the hotkeys and the paste keys;
+//! `xdg-open` and the file manager open and show files; the Wayland module is a placeholder.
 
 use crate::PanelWindow;
 use session::Protocol;
@@ -13,7 +13,10 @@ mod clipboard;
 pub mod files;
 pub mod os_release;
 #[cfg(target_os = "linux")]
+pub(crate) mod paste;
+#[cfg(target_os = "linux")]
 pub(crate) mod portal;
+pub mod remote_desktop;
 pub mod screens;
 pub mod selection;
 pub mod session;
@@ -97,20 +100,34 @@ pub(crate) fn end_startup(id: &str) -> anyhow::Result<()> {
 #[cfg(target_os = "linux")]
 pub(crate) use portal::register_hotkeys;
 
-/// The tray's and the hotkeys' support, asked on one session bus connection that must answer
-/// within `tray::PROBE_TIMEOUT` in all; no answer in time offers neither.
+/// What the session bus offers.
 #[cfg(target_os = "linux")]
-pub(crate) fn bus_support() -> (crate::Support, crate::Support) {
-    let probe = || -> zbus::Result<_> {
+pub(crate) struct BusSupport {
+    pub tray: crate::Support,
+    pub hotkeys: crate::Support,
+    pub paste: crate::Support,
+}
+
+/// The tray's, the hotkeys' and the paste keys' support, asked on one session bus connection
+/// that must answer within `tray::PROBE_TIMEOUT` in all; no answer in time offers none.
+#[cfg(target_os = "linux")]
+pub(crate) fn bus_support() -> BusSupport {
+    let x11 = session::current().is_some_and(|session| x11_reachable(&session));
+    let probe = move || -> zbus::Result<_> {
         let connection = zbus::blocking::Connection::session()?;
-        Ok((
-            tray::support_on(&connection),
-            portal::support_on(&connection),
-        ))
+        Ok(BusSupport {
+            tray: tray::support_on(&connection),
+            hotkeys: portal::support_on(&connection),
+            paste: remote_desktop::paste_support(portal::remote_desktop_on(&connection), x11),
+        })
     };
     match tray::within(tray::PROBE_TIMEOUT, probe) {
         Some(Ok(found)) => found,
-        Some(Err(_)) | None => (crate::Support::Absent, crate::Support::Absent),
+        Some(Err(_)) | None => BusSupport {
+            tray: crate::Support::Absent,
+            hotkeys: crate::Support::Absent,
+            paste: crate::Support::Absent,
+        },
     }
 }
 

@@ -103,7 +103,7 @@ impl FeatureUi for MediaUi {
     }
 
     fn needs_accessibility(&self, cx: &App) -> bool {
-        toolcrab_ui::host::is_running(cx, ID)
+        toolcrab_ui::host::is_running(cx, ID) && toolcrab_platform::media_keys_need_accessibility()
     }
 }
 

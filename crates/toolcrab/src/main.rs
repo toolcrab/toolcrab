@@ -86,6 +86,7 @@ fn main() {
             }
             start_features(cx);
             tray::start(cx);
+            attention::watch_permission(cx);
             start_menus(cx);
             start_reopen(cx);
             main_window::raise_or_open(cx);

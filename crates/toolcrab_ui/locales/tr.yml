@@ -244,10 +244,10 @@ settings:
       others: "Yapıştırma: izin verildi"
     accessibility_why:
       macos: "Yapıştırma için Erişilebilirlik gerekir; böylece Toolcrab etkin uygulamada sizin için ⌘V'ye basabilir."
-      others: "Yapıştırmak için Toolcrab etkin uygulamada sizin için %{cmd}V tuşlarına basabilir."
+      others: "Yapıştırmak için Toolcrab etkin uygulamada sizin için %{cmd}V tuşlarına basar. Sistem bir kez sorar: uzaktan etkileşimi açın ve paylaşın. Her yapıştırmadan sonra ekranın üstünde birkaç saniye bir paylaşım göstergesi görünür."
     allow_accessibility:
       macos: "Sistem Ayarları'nda izin ver…"
-      others: "%{settings_app} uygulamasında izin ver…"
+      others: "İzin ver…"
     allow_accessibility_tooltip:
       macos: "Toolcrab için sistemin Erişilebilirlik istemini gösterir"
       others: "Toolcrab için sistemin izin istemini gösterir"
@@ -447,7 +447,7 @@ attention:
   accessibility:
     missing:
       macos: "Erişilebilirlik izni eksik (yapıştırma ve medya tuşları)"
-      others: "Toolcrab tuş gönderemiyor (yapıştırma ve medya tuşları)"
+      others: "Toolcrab yapıştırmak için %{cmd}V tuşlarına basamıyor"
   settings:
     config_broken: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor; dosya %{file} olarak saklandı"
 

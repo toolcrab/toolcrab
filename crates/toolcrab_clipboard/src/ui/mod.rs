@@ -45,7 +45,8 @@ use apps_logic::{Banner, UNDO_BAR_HEIGHT, UNDO_WINDOW, action_label, app_name, k
 use cards_logic::placeholder_bars;
 use cards_logic::{OpenTarget, open_target, open_tooltip, target_missing};
 use paste::{
-    PASTE_DELAY, effective_paste, plain_tooltip, row_tooltip, should_paste, shows_plain_button,
+    FOCUS_POLL, PASTE_DELAY, PasteStep, effective_paste, paste_step, plain_tooltip, row_tooltip,
+    shows_plain_button,
 };
 use row::{Row, RowContent};
 use secret_logic::{
@@ -919,7 +920,15 @@ impl ClipboardSection {
     fn choose_selected(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.selected(cx) {
             let choice = Choice::new(&entry.id, plain);
-            choose(&self.model, &self.dispatch, &self.close, choice, window, cx);
+            choose(
+                &self.model,
+                &self.dispatch,
+                &self.close,
+                !self.wide,
+                choice,
+                window,
+                cx,
+            );
         }
     }
 
@@ -927,7 +936,15 @@ impl ClipboardSection {
         let visible = self.visible(cx);
         if let Some(id) = selection::nth(&ids(&visible), action.n) {
             let choice = Choice::new(id, action.plain);
-            choose(&self.model, &self.dispatch, &self.close, choice, window, cx);
+            choose(
+                &self.model,
+                &self.dispatch,
+                &self.close,
+                !self.wide,
+                choice,
+                window,
+                cx,
+            );
         }
     }
 
@@ -1002,10 +1019,13 @@ impl<'a> Choice<'a> {
     }
 }
 
+/// `closes`: `close` really closes the surface (the popover, the island), which hands the focus
+/// back to the app the user worked in; the main window stays.
 fn choose(
     model: &Entity<ClipboardModel>,
     dispatch: &Dispatch,
     close: &CloseSection,
+    closes: bool,
     choice: Choice<'_>,
     window: &mut Window,
     cx: &mut App,
@@ -1024,13 +1044,28 @@ fn choose(
     };
     cx.spawn(async move |cx| {
         cx.background_executor().timer(PASTE_DELAY).await;
-        if should_paste(
-            before,
-            pasteboard.change_count(),
-            toolcrab_platform::this_app_is_active(),
-        ) && let Err(error) = toolcrab_platform::paste_into_frontmost()
-        {
-            eprintln!("toolcrab: cannot paste: {error:#}");
+        let mut waited = std::time::Duration::ZERO;
+        loop {
+            let step = paste_step(
+                before,
+                pasteboard.change_count(),
+                toolcrab_platform::this_app_is_active(),
+                closes,
+                waited,
+            );
+            match step {
+                PasteStep::Paste => {
+                    if let Err(error) = toolcrab_platform::paste_into_frontmost() {
+                        eprintln!("toolcrab: cannot paste: {error:#}");
+                    }
+                    return;
+                }
+                PasteStep::Skip => return,
+                PasteStep::Wait => {
+                    cx.background_executor().timer(FOCUS_POLL).await;
+                    waited += FOCUS_POLL;
+                }
+            }
         }
     })
     .detach();
@@ -1263,6 +1298,7 @@ impl ClipboardSection {
         let model = self.model.clone();
         let copy = self.dispatch.clone();
         let close = self.close.clone();
+        let closes = !self.wide;
         let pin = self.dispatch.clone();
         let delete = self.dispatch.clone();
         let pinned = row.pinned;
@@ -1397,7 +1433,7 @@ impl ClipboardSection {
             }))
             .on_click(move |event, window, cx| {
                 let choice = Choice::new(&id, event.modifiers().shift);
-                choose(&model, &copy, &close, choice, window, cx);
+                choose(&model, &copy, &close, closes, choice, window, cx);
             })
             .child(info);
         // A likely password trades pin, plain copy and "never save" for its own buttons; its
@@ -1429,7 +1465,7 @@ impl ClipboardSection {
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         let choice = Choice::new(&plain_id, true);
-                        choose(&model, &copy, &close, choice, window, cx);
+                        choose(&model, &copy, &close, closes, choice, window, cx);
                     })
                 })
                 .map(|button| quiet(group.clone(), selected).child(button)),

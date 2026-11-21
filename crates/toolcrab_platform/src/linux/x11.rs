@@ -1,6 +1,6 @@
 //! X11 backend, also used under XWayland: the displays (RandR monitors, `_NET_WORKAREA`), the
-//! popover's window made a panel and the end of a launch sequence, each through its own short
-//! x11rb connection.
+//! popover's window made a panel, the end of a launch sequence, the process of the active window
+//! and the keyboard mapping, each through its own short x11rb connection.
 
 use anyhow::{Context, Result, bail};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -34,6 +34,13 @@ x11rb::atom_manager! {
         _NET_STARTUP_INFO_BEGIN,
         _NET_STARTUP_INFO,
         _TOOLCRAB_TIME,
+    }
+}
+
+x11rb::atom_manager! {
+    FocusAtoms: FocusAtomsCookie {
+        _NET_ACTIVE_WINDOW,
+        _NET_WM_PID,
     }
 }
 
@@ -321,4 +328,36 @@ fn x_window(window: &dyn HasWindowHandle) -> Result<Window> {
         RawWindowHandle::Xlib(handle) => Ok(handle.window as Window),
         other => bail!("not an X11 window: {other:?}"),
     }
+}
+
+/// The process (`_NET_WM_PID`) of the window the root's `_NET_ACTIVE_WINDOW` names; `None` when
+/// no window is active (under XWayland: a Wayland app has the focus) or it names no process.
+pub(crate) fn active_window_pid() -> Result<Option<u32>> {
+    let (conn, number) = x11rb::connect(None).context("no X11 display")?;
+    let root = conn.setup().roots[number].root;
+    let atoms = FocusAtoms::new(&conn)?.reply()?;
+    let first = |window: Window, atom: u32, kind: AtomEnum| -> Result<Option<u32>> {
+        let reply = conn
+            .get_property(false, window, atom, kind, 0, 1)?
+            .reply()?;
+        Ok(reply.value32().and_then(|mut values| values.next()))
+    };
+    let Some(active) = first(root, atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW)?
+        .filter(|window| *window != x11rb::NONE)
+    else {
+        return Ok(None);
+    };
+    // The window may be gone by now; then it is no one's.
+    Ok(first(active, atoms._NET_WM_PID, AtomEnum::CARDINAL).unwrap_or(None))
+}
+
+/// The core keyboard mapping: the first keycode, the keysyms per keycode and the keysyms of
+/// every keycode from the first to the last, in order.
+pub(crate) fn keyboard_mapping() -> Result<(u8, u8, Vec<u32>)> {
+    let (conn, _) = x11rb::connect(None).context("no X11 display")?;
+    let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
+    let reply = conn
+        .get_keyboard_mapping(min, max.saturating_sub(min).saturating_add(1))?
+        .reply()?;
+    Ok((min, reply.keysyms_per_keycode, reply.keysyms))
 }

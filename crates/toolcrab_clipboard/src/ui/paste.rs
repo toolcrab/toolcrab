@@ -1,5 +1,6 @@
 //! When choosing an entry in the popover also pastes it. Pure rules; the caller passes the
-//! permission, the pasteboard change counts and whether Toolcrab is the active app.
+//! permission, the pasteboard change counts, whether Toolcrab is the active app and how long it
+//! has waited for the focus to leave it.
 
 use std::time::Duration;
 
@@ -22,10 +23,42 @@ pub fn effective_paste(paste_on_select: bool, accessibility_granted: bool) -> bo
     paste_on_select && accessibility_granted
 }
 
-/// At the moment of pasting: the pasteboard changed since before the copy (it holds the
-/// entry), and Toolcrab is not the active app (then ⌘V would land in its own settings window).
-pub fn should_paste(count_before_copy: i64, count_now: i64, toolcrab_active: bool) -> bool {
-    count_now != count_before_copy && !toolcrab_active
+/// How often, after `PASTE_DELAY`, the focus is checked while Toolcrab still has it.
+pub const FOCUS_POLL: Duration = Duration::from_millis(20);
+/// How long after `PASTE_DELAY` the focus may take to leave Toolcrab (a compositor that hands
+/// it back late); still with Toolcrab then, the entry is only copied.
+pub const FOCUS_WAIT: Duration = Duration::from_millis(400);
+
+/// What to do after waiting `waited` beyond `PASTE_DELAY`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteStep {
+    Paste,
+    /// Check again after `FOCUS_POLL`.
+    Wait,
+    /// Leave it copied.
+    Skip,
+}
+
+/// The next step: paste once the pasteboard changed since before the copy (it holds the entry)
+/// and Toolcrab is not the active app (the paste would land in its own window). Only a surface
+/// that `closed` hands the focus back, so only then is it waited for, up to `FOCUS_WAIT`; a
+/// surface that stays open is checked once, as the user may switch to another app meanwhile.
+pub fn paste_step(
+    count_before_copy: i64,
+    count_now: i64,
+    toolcrab_active: bool,
+    closed: bool,
+    waited: Duration,
+) -> PasteStep {
+    if count_now == count_before_copy {
+        PasteStep::Skip
+    } else if !toolcrab_active {
+        PasteStep::Paste
+    } else if !closed || waited >= FOCUS_WAIT {
+        PasteStep::Skip
+    } else {
+        PasteStep::Wait
+    }
 }
 
 /// The row's tooltip: what a click (or ↩) does.
@@ -92,20 +125,83 @@ mod tests {
 
     #[test]
     fn pastes_only_after_the_pasteboard_changed() {
-        assert!(should_paste(41, 42, false));
-        assert!(
-            !should_paste(42, 42, false),
-            "the copy did not reach the pasteboard"
-        );
-        assert!(
-            should_paste(42, 3, false),
-            "a counter that went down also changed"
-        );
+        for closed in [true, false] {
+            assert_eq!(
+                paste_step(41, 42, false, closed, Duration::ZERO),
+                PasteStep::Paste
+            );
+            assert_eq!(
+                paste_step(42, 42, false, closed, Duration::ZERO),
+                PasteStep::Skip,
+                "the copy did not reach the pasteboard"
+            );
+            assert_eq!(
+                paste_step(42, 42, true, closed, Duration::ZERO),
+                PasteStep::Skip,
+                "no waiting for a copy that failed"
+            );
+            assert_eq!(
+                paste_step(42, 3, false, closed, Duration::ZERO),
+                PasteStep::Paste,
+                "a counter that went down also changed"
+            );
+        }
+    }
+
+    const JUST_BELOW: Duration = FOCUS_WAIT.saturating_sub(Duration::from_millis(1));
+
+    #[test]
+    fn pastes_as_soon_as_the_focus_left_toolcrab() {
+        for closed in [true, false] {
+            assert_eq!(
+                paste_step(41, 42, false, closed, Duration::ZERO),
+                PasteStep::Paste,
+                "at once when the focus is already elsewhere (macOS)"
+            );
+            assert_eq!(
+                paste_step(41, 42, false, closed, JUST_BELOW),
+                PasteStep::Paste
+            );
+            assert_eq!(
+                paste_step(41, 42, false, closed, FOCUS_WAIT),
+                PasteStep::Paste
+            );
+            assert_eq!(
+                paste_step(41, 42, false, closed, FOCUS_WAIT * 2),
+                PasteStep::Paste,
+                "the focus is checked before the time is"
+            );
+        }
     }
 
     #[test]
-    fn never_pastes_into_toolcrab_itself() {
-        assert!(!should_paste(41, 42, true));
+    fn a_closed_popover_waits_a_while_for_the_focus_and_never_pastes_into_toolcrab() {
+        let step = |waited| paste_step(41, 42, true, true, waited);
+        assert_eq!(step(Duration::ZERO), PasteStep::Wait);
+        assert_eq!(step(FOCUS_POLL), PasteStep::Wait);
+        assert_eq!(step(JUST_BELOW), PasteStep::Wait);
+        assert_eq!(step(FOCUS_WAIT), PasteStep::Skip, "at the limit");
+        assert_eq!(step(FOCUS_WAIT + FOCUS_POLL), PasteStep::Skip);
+    }
+
+    #[test]
+    fn an_open_window_is_checked_once_and_never_waited_for() {
+        let step = |waited| paste_step(41, 42, true, false, waited);
+        assert_eq!(
+            step(Duration::ZERO),
+            PasteStep::Skip,
+            "the user may switch to another app while the window stays"
+        );
+        assert_eq!(step(JUST_BELOW), PasteStep::Skip);
+        assert_eq!(step(FOCUS_WAIT), PasteStep::Skip);
+        assert_eq!(step(FOCUS_WAIT + FOCUS_POLL), PasteStep::Skip);
+    }
+
+    #[test]
+    fn the_focus_wait_is_a_few_polls_and_short() {
+        assert!(FOCUS_POLL < FOCUS_WAIT);
+        assert!(FOCUS_WAIT.as_millis() / FOCUS_POLL.as_millis() >= 5);
+        assert!(PASTE_DELAY + FOCUS_WAIT <= Duration::from_millis(600));
     }
 
     #[test]

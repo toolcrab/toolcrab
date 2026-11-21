@@ -3,48 +3,14 @@
 //! made here is the owner's only (0600) and every folder made here too (0700): the app's data
 //! holds clipboard history, which can include passwords.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use toolcrab_platform::owner_only::{
-    create_dirs as create_private_dirs, create_file as create_private_file,
-};
+use toolcrab_platform::owner_only::create_file as create_private_file;
+pub use toolcrab_platform::owner_only::write_atomically;
 
 use anyhow::{Context, Result};
-
-/// Writes `bytes` to `path`, creating the parent directory. The data goes to `<path>.tmp` first,
-/// is flushed to the disk and is then renamed over `path`, so neither a crash nor a power loss
-/// leaves a half-written or empty file.
-pub fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
-    let dir = path.parent().context("path has no parent directory")?;
-    create_private_dirs(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    // Same directory as the target: a rename is atomic only within one file system.
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
-    let temp = Path::new(&temp);
-    // A stale temp may be looser or a link; a new file never writes through one.
-    if fs::symlink_metadata(temp).is_ok_and(|meta| !meta.is_dir()) {
-        let _ = fs::remove_file(temp);
-    }
-    // On macOS `sync_all` is F_FULLFSYNC, which also flushes the drive's cache.
-    let written = create_private_file(temp).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()
-    });
-    if let Err(error) = written {
-        let _ = fs::remove_file(temp);
-        return Err(error).with_context(|| format!("cannot write {}", temp.display()));
-    }
-    if let Err(error) = fs::rename(temp, path) {
-        let _ = fs::remove_file(temp);
-        return Err(error).with_context(|| format!("cannot replace {}", path.display()));
-    }
-    // Makes the rename itself durable; the new content is already in place, so a file system
-    // that cannot sync a directory is not an error.
-    let _ = File::open(dir).and_then(|dir| dir.sync_all());
-    Ok(())
-}
 
 /// Copies `path` to `<path>.broken`, or `<path>.broken.1`, `.2`, … when that name is taken:
 /// an existing copy is never replaced. A taken name that already holds the same bytes is

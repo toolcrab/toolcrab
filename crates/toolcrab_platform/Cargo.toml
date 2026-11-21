@@ -18,7 +18,7 @@ serde_json.workspace = true
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "=0.13.13", default-features = false, features = ["async-io", "global_shortcuts"] }
+ashpd = { version = "=0.13.13", default-features = false, features = ["async-io", "global_shortcuts", "remote_desktop", "screencast"] }
 ksni.workspace = true
 x11rb.workspace = true
 zbus.workspace = true

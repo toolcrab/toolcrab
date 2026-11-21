@@ -250,10 +250,10 @@ settings:
       others: "Collage : autorisé"
     accessibility_why:
       macos: "Le collage nécessite l’Accessibilité, afin que Toolcrab puisse appuyer sur ⌘V pour vous dans l’app active."
-      others: "Pour coller, Toolcrab peut appuyer sur %{cmd}V pour vous dans l’app active."
+      others: "Pour coller, Toolcrab appuie sur %{cmd}V pour vous dans l’app active. Le système le demande une fois : activez l’interaction à distance, puis partagez. Après chaque collage, un indicateur de partage s’affiche quelques secondes en haut de l’écran."
     allow_accessibility:
       macos: "Autoriser dans Réglages Système…"
-      others: "Autoriser dans %{settings_app}…"
+      others: "Autoriser…"
     allow_accessibility_tooltip:
       macos: "Affiche la demande d’Accessibilité du système pour Toolcrab"
       others: "Affiche la demande d’autorisation du système pour Toolcrab"
@@ -467,7 +467,7 @@ attention:
   accessibility:
     missing:
       macos: "L’autorisation d’Accessibilité manque (collage et touches multimédias)"
-      others: "Toolcrab ne peut pas envoyer de touches (collage et touches multimédias)"
+      others: "Toolcrab ne peut pas appuyer sur %{cmd}V pour coller"
   settings:
     config_broken: "Impossible de lire config.toml, les réglages par défaut sont donc utilisés. Le fichier a été conservé sous le nom %{file}"
 

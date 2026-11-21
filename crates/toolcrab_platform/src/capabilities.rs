@@ -134,10 +134,11 @@ fn probe() -> Capabilities {
 
     #[cfg(target_os = "linux")]
     return {
-        let (tray, global_hotkeys) = crate::linux::bus_support();
+        let bus = crate::linux::bus_support();
         Capabilities {
-            tray,
-            global_hotkeys,
+            tray: bus.tray,
+            global_hotkeys: bus.hotkeys,
+            synthetic_paste: bus.paste,
             pasteboard_watch: crate::linux::pasteboard_support(),
             ..Capabilities::NONE
         }
@@ -395,10 +396,12 @@ mod tests {
                 "macOS offers every function"
             );
         } else {
-            // The tray and the hotkeys depend on the session bus, the clipboard on an X server.
+            // The tray, the hotkeys and pasting depend on the session bus, the clipboard on an
+            // X server.
             let rest = Capabilities {
                 tray: Support::Absent,
                 global_hotkeys: Support::Absent,
+                synthetic_paste: Support::Absent,
                 pasteboard_watch: Support::Absent,
                 ..capabilities()
             };

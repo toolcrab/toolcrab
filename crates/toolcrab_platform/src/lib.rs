@@ -461,8 +461,9 @@ pub fn open_url(url: &str) -> Result<()> {
     }
 }
 
-/// Whether this app may control others (Accessibility in Privacy & Security on macOS), which
-/// a synthetic paste and the media keys need. Cheap enough to call on every redraw.
+/// Whether this app may send the keys of a paste and of the media keys: Accessibility in
+/// Privacy & Security on macOS; on Linux a restore token of the RemoteDesktop portal (`NotNeeded`
+/// where pasting is not offered). Cheap enough to call on every redraw.
 pub fn accessibility() -> Permission {
     #[cfg(target_os = "macos")]
     return if macos::accessibility_granted() {
@@ -471,7 +472,10 @@ pub fn accessibility() -> Permission {
         Permission::Missing { can_request: true }
     };
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::paste::permission();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Permission::NotNeeded
 }
 
@@ -480,14 +484,37 @@ pub fn accessibility_granted() -> bool {
     !accessibility().is_missing()
 }
 
-/// Asks the system to show its Accessibility prompt for this app (it offers to open System
-/// Settings). Call only on an explicit user action. Returns whether access is granted now.
+/// Whether the media keys are synthetic key presses that need `accessibility` (macOS); elsewhere
+/// they need no permission or are not offered (`media_keys`).
+pub fn media_keys_need_accessibility() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// Asks the system to show its prompt for `accessibility`: on macOS the Accessibility prompt
+/// (it offers to open System Settings); on Linux the portal's dialog, shown from the paste
+/// thread, after which `prepare_paste`'s callback runs if it was granted. Call only on an
+/// explicit user action; never blocks. Returns whether access is granted now.
 pub fn request_accessibility() -> bool {
     #[cfg(target_os = "macos")]
     return macos::request_accessibility();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::paste::request();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     false
+}
+
+/// Starts what pasting needs where it is offered and is not ready at once (the Linux paste
+/// thread, for the app `app_id`); `on_permission_change` then runs, on any thread, whenever
+/// `accessibility` changed without a redraw seeing it (a grant or a refusal at the portal).
+/// macOS reads its permission live and needs nothing. Main thread, once at start.
+pub fn prepare_paste(app_id: &str, on_permission_change: Box<dyn Fn() + Send>) {
+    #[cfg(target_os = "linux")]
+    linux::paste::prepare(app_id, on_permission_change);
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app_id, on_permission_change);
 }
 
 /// True when Toolcrab itself is the active app (for example its settings window is in front).
@@ -495,17 +522,24 @@ pub fn this_app_is_active() -> bool {
     #[cfg(target_os = "macos")]
     return macos::this_app_is_active();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::paste::this_app_is_active();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     false
 }
 
-/// Sends ⌘V to the app that has keyboard focus. Needs `accessibility_granted()`; without it
-/// the system drops the keys silently.
+/// Sends the paste shortcut (⌘V, Ctrl+V) to the app that has keyboard focus. Needs
+/// `accessibility_granted()`; without it the keys are dropped (macOS) or not sent (Linux). On
+/// Linux it only queues the paste for the paste thread and returns.
 pub fn paste_into_frontmost() -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::paste_into_frontmost();
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return linux::paste::paste();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Err(Unsupported("pasting").into())
 }
 

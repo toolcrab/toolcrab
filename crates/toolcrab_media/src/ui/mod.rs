@@ -322,7 +322,8 @@ impl MediaButtons {
 impl Render for MediaButtons {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Read at every draw, so coming back from System Settings shows the new state.
-        let allowed = toolcrab_platform::accessibility_granted();
+        let allowed = !toolcrab_platform::media_keys_need_accessibility()
+            || toolcrab_platform::accessibility_granted();
         self.drawn_at = Instant::now();
         self.hear_while_shown(cx);
         let audio = self.audio_playing(cx);

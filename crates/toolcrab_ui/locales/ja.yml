@@ -238,10 +238,10 @@ settings:
       others: "ペースト：許可済み"
     accessibility_why:
       macos: "ペーストにはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリで代わりに⌘Vを押せるようになります。"
-      others: "ペーストするため、Toolcrabが作業中のアプリで代わりに%{cmd}Vを押せます。"
+      others: "ペーストするため、Toolcrabが作業中のアプリで代わりに%{cmd}Vを押します。システムが一度だけ確認するので、リモート操作をオンにして共有してください。ペーストのたびに、画面上部に共有中の表示が数秒間出ます。"
     allow_accessibility:
       macos: "システム設定で許可…"
-      others: "%{settings_app}で許可…"
+      others: "許可…"
     allow_accessibility_tooltip:
       macos: "Toolcrabに対するシステムのアクセシビリティの確認画面を表示します"
       others: "Toolcrabに対するシステムの許可の確認画面を表示します"
@@ -427,7 +427,7 @@ attention:
   accessibility:
     missing:
       macos: "アクセシビリティの許可がありません（ペーストとメディアキー）"
-      others: "Toolcrabはキー入力を送信できません（ペーストとメディアキー）"
+      others: "Toolcrabは%{cmd}Vを押してペーストできません"
   settings:
     config_broken: "config.toml を読み込めなかったため、既定の設定を使用しています。ファイルは %{file} として保存されました"
 

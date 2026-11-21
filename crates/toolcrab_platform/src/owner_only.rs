@@ -48,6 +48,42 @@ pub fn create_file(path: &Path) -> io::Result<File> {
     }
 }
 
+/// Writes `bytes` to `path`, creating the parent directory. The data goes to `<path>.tmp` first,
+/// is flushed to the disk and is then renamed over `path`, so neither a crash nor a power loss
+/// leaves a half-written or empty file. The file and the folders made are the owner's only.
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::io::Write;
+
+    let dir = path.parent().context("path has no parent directory")?;
+    create_dirs(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    // Same directory as the target: a rename is atomic only within one file system.
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = Path::new(&temp);
+    // A stale temp may be looser or a link; a new file never writes through one.
+    if std::fs::symlink_metadata(temp).is_ok_and(|meta| !meta.is_dir()) {
+        let _ = std::fs::remove_file(temp);
+    }
+    // On macOS `sync_all` is F_FULLFSYNC, which also flushes the drive's cache.
+    let written = create_file(temp).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(temp);
+        return Err(error).with_context(|| format!("cannot write {}", temp.display()));
+    }
+    if let Err(error) = std::fs::rename(temp, path) {
+        let _ = std::fs::remove_file(temp);
+        return Err(error).with_context(|| format!("cannot replace {}", path.display()));
+    }
+    // Makes the rename itself durable; the new content is already in place, so a file system
+    // that cannot sync a directory is not an error.
+    let _ = File::open(dir).and_then(|dir| dir.sync_all());
+    Ok(())
+}
+
 /// Makes `dir` the owner's only: creates it (0700) when missing, then takes the group's and
 /// others' bits off it and off every folder and file inside. Links are neither changed nor
 /// followed, so nothing outside `dir` is touched; a `dir` that is itself a link is left alone.
