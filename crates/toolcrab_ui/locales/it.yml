@@ -164,6 +164,8 @@ settings:
         label: "Prima le app in riproduzione"
       order:
         label: "Ordine delle righe"
+      listen_mic:
+        label: "Mostra il livello del microfono"
       volumes:
         label: "Volumi salvati"
     color:
@@ -270,6 +272,7 @@ settings:
     sort_description: "No: il mixer mantiene il suo ordine mentre è aperto. Sì: le app in riproduzione salgono in cima, poi le app con un volume modificato."
     order_description: "Trascina un'app per l'icona o il nome (o premi %{alt}%{shift}↑ / %{alt}%{shift}↓) per impostare il tuo ordine; le app che non hai posizionato seguono in ordine automatico."
     reset_order: Ripristina ordine automatico
+    listen_mic_description: "Il pannello audio misura il microfono finché è sullo schermo. Disattivato: il microfono non viene mai registrato."
     volumes_description: I volumi che hai modificato vengono ricordati per ogni app. Attiva Audio per app in Moduli per ripristinarli.
     reset_volumes:
       one: Ripristina tutti i volumi (%{count} salvato)
@@ -542,6 +545,15 @@ audio:
     none_tooltip: "Uscita: Nessuna uscita — fai clic per cambiare"
     widget_tooltip: "Uscita: %{name} — apri il mixer per cambiare"
     widget_none_tooltip: "Uscita: Nessuna uscita — apri il mixer per cambiare"
+  master:
+    speakers: "Altoparlanti"
+    microphone: "Microfono"
+    listen: "Ascolta il livello del microfono"
+    stop_listening: "Smetti di ascoltare"
+  input:
+    none: "Nessun ingresso"
+    tooltip: "Ingresso: %{name} — fai clic per cambiare"
+    none_tooltip: "Ingresso: Nessun ingresso — fai clic per cambiare"
   reason:
     no_bundle: Non ha un bundle id, quindi il suo volume non può essere ricordato.
     toolcrab: È Toolcrab stesso.

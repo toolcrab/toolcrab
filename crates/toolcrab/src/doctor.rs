@@ -311,6 +311,9 @@ Capabilities:
   overlay_windows   available
   global_pointer    available
   terminal          available
+  output_level      available
+  input_level       available
+  input_choice      available
 
 Permissions (of this process):
   accessibility     missing
@@ -357,6 +360,9 @@ Directories:
                     "overlay_windows": "available",
                     "global_pointer": "available",
                     "terminal": "available",
+                    "output_level": "available",
+                    "input_level": "available",
+                    "input_choice": "available",
                 },
                 "permissions": { "accessibility": "missing" },
                 "directories": {

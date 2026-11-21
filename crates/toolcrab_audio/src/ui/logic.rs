@@ -697,6 +697,83 @@ pub fn balance_from_slider(value: f32) -> i32 {
     snap_balance(value.round() as i32)
 }
 
+/// Which parts of the master rows (the speakers and the microphone above the apps) show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MasterRows {
+    pub speakers: bool,
+    pub input_picker: bool,
+    pub mic: bool,
+    /// Both rows keep a meter slot of the same width, so their sliders line up.
+    pub meter_slot: bool,
+    pub speakers_meter: bool,
+    /// The button that turns the microphone's level on or off.
+    pub listen_button: bool,
+    pub mic_meter: bool,
+}
+
+/// The master rows for this OS (`capabilities`), the devices present (a default output, a
+/// default input, any input to choose) and the user's `listening` choice. Nothing here
+/// records: only `mic_meter` (and the service, by the same choice) does.
+pub fn master_rows(
+    capabilities: &toolcrab_platform::Capabilities,
+    has_output: bool,
+    has_input: bool,
+    has_inputs: bool,
+    listening: bool,
+) -> MasterRows {
+    use toolcrab_platform::Capability;
+    let output_level = has_output && capabilities.offers(Some(Capability::OutputLevel));
+    let input_level = has_input && capabilities.offers(Some(Capability::InputLevel));
+    MasterRows {
+        speakers: has_output,
+        input_picker: has_inputs && capabilities.offers(Some(Capability::InputChoice)),
+        mic: has_input,
+        meter_slot: output_level || input_level,
+        speakers_meter: output_level,
+        listen_button: input_level,
+        mic_meter: input_level && listening,
+    }
+}
+
+/// One master row (or the input picker) is one control high.
+pub const MASTER_ROW_HEIGHT: f32 = tokens::ICON_BUTTON;
+
+/// The height the master rows add above the apps (each with the gap below it).
+pub fn master_rows_space(rows: MasterRows) -> f32 {
+    let shown = [rows.speakers, rows.input_picker, rows.mic]
+        .into_iter()
+        .filter(|&shown| shown)
+        .count();
+    shown as f32 * (MASTER_ROW_HEIGHT + tokens::GAP)
+}
+
+/// A device volume (0..=1) as a whole percent (NaN: 0).
+pub fn device_percent(volume: f32) -> u16 {
+    (volume.clamp(0.0, 1.0) * 100.0).round() as u16
+}
+
+/// The tooltip of the listening button while the level is `on` or off.
+pub fn listen_tooltip(on: bool) -> String {
+    if on {
+        t!("audio.master.stop_listening")
+    } else {
+        t!("audio.master.listen")
+    }
+}
+
+/// The input picker's tooltip for the current device's `name` (`None`: no default input).
+pub fn input_tooltip(name: Option<&str>) -> String {
+    match name {
+        Some(name) => t!("audio.input.tooltip", name = name),
+        None => t!("audio.input.none_tooltip"),
+    }
+}
+
+/// The input picker's label for the current device's `name`.
+pub fn input_name(name: Option<&str>) -> String {
+    name.map_or_else(|| t!("audio.input.none"), str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1858,5 +1935,112 @@ mod tests {
             refused.ends_with("Screen & System Audio Recording."),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn master_rows_follow_the_capabilities_the_devices_and_the_listening_choice() {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let all = Capabilities::ALL;
+        let macos = all
+            .with(Capability::OutputLevel, Support::Absent)
+            .with(Capability::InputLevel, Support::Absent);
+        let off = master_rows(&all, true, true, true, false);
+        assert_eq!(
+            off,
+            MasterRows {
+                speakers: true,
+                input_picker: true,
+                mic: true,
+                meter_slot: true,
+                speakers_meter: true,
+                listen_button: true,
+                mic_meter: false,
+            },
+            "listening off: the mic row and its button show, its meter does not"
+        );
+        assert!(master_rows(&all, true, true, true, true).mic_meter);
+        assert_eq!(
+            master_rows(&macos, true, true, true, true),
+            MasterRows {
+                speakers: true,
+                input_picker: true,
+                mic: true,
+                ..MasterRows::default()
+            },
+            "no levels: sliders only, no meter slot, no listening button"
+        );
+        let no_input = master_rows(&all, true, false, false, true);
+        assert!(no_input.speakers && no_input.speakers_meter && no_input.meter_slot);
+        assert!(!no_input.mic && !no_input.input_picker && !no_input.listen_button);
+        assert!(!no_input.mic_meter, "no device, nothing to record");
+        let only_input = master_rows(&all, false, true, true, true);
+        assert!(!only_input.speakers && !only_input.speakers_meter);
+        assert!(only_input.mic_meter && only_input.meter_slot);
+        let no_choice = all.with(Capability::InputChoice, Support::Absent);
+        assert!(!master_rows(&no_choice, true, true, true, false).input_picker);
+        assert!(
+            !master_rows(&all, true, true, false, false).input_picker,
+            "an empty input list hides the picker"
+        );
+        let no_mixer = all.with(Capability::PerAppVolume, Support::Absent);
+        assert!(!master_rows(&no_mixer, true, true, true, true).meter_slot);
+        assert_eq!(
+            master_rows(&all, false, false, false, true),
+            MasterRows::default()
+        );
+    }
+
+    #[test]
+    fn master_rows_space_counts_the_shown_rows() {
+        let rows = |speakers, input_picker, mic| MasterRows {
+            speakers,
+            input_picker,
+            mic,
+            ..MasterRows::default()
+        };
+        let one = MASTER_ROW_HEIGHT + tokens::GAP;
+        assert_eq!(master_rows_space(rows(false, false, false)), 0.0);
+        assert_eq!(master_rows_space(rows(true, false, false)), one);
+        assert_eq!(master_rows_space(rows(true, false, true)), 2.0 * one);
+        assert_eq!(master_rows_space(rows(true, true, true)), 3.0 * one);
+    }
+
+    #[test]
+    fn a_device_volume_reads_as_a_clamped_whole_percent() {
+        assert_eq!(device_percent(0.0), 0);
+        assert_eq!(device_percent(0.454), 45);
+        assert_eq!(device_percent(0.455), 46);
+        assert_eq!(device_percent(1.0), 100);
+        assert_eq!(device_percent(1.7), 100);
+        assert_eq!(device_percent(-0.3), 0);
+        assert_eq!(device_percent(f32::NAN), 0);
+    }
+
+    #[test]
+    fn the_input_picker_lists_the_inputs_with_the_default_checked() {
+        let device = |uid: &str| toolcrab_platform::OutputDevice {
+            uid: uid.into(),
+            name: uid.to_uppercase(),
+            transport: toolcrab_platform::Transport::Other,
+        };
+        let inputs = [device("mic"), device("usb")];
+        let lines = default_device_menu(&inputs, Some("usb"));
+        let checked: Vec<_> = lines
+            .iter()
+            .map(|line| (line.label.as_str(), line.checked))
+            .collect();
+        assert_eq!(checked, [("MIC", false), ("USB", true)]);
+        assert!(
+            default_device_menu(&inputs, None)
+                .iter()
+                .all(|l| !l.checked)
+        );
+        assert!(default_device_menu(&[], Some("mic")).is_empty());
+        assert_eq!(input_name(Some("USB")), "USB");
+        assert_eq!(input_name(None), "No input");
+        assert_eq!(input_tooltip(Some("USB")), "Input: USB — click to switch");
+        assert_eq!(input_tooltip(None), "Input: No input — click to switch");
+        assert_eq!(listen_tooltip(false), "Listen to the microphone level");
+        assert_eq!(listen_tooltip(true), "Stop listening");
     }
 }

@@ -1,21 +1,22 @@
-//! The system output volume of the default output device, read only (Toolcrab never sets it):
-//! `kAudioDevicePropertyVolumeScalar` on the main element (output scope). A device with
-//! volume only per channel gets AudioToolbox's virtual main volume, the value the volume keys
-//! change. A device with neither has no volume (`None`). Reading starts no audio, so it needs
-//! no permission.
+//! The volume of the default output device (output scope) and of the default input device
+//! (input scope): `kAudioDevicePropertyVolumeScalar` on the main element. A device with volume
+//! only per channel gets AudioToolbox's virtual main volume, the value the volume keys change.
+//! A device with neither has no volume (`None`). Reading or setting it starts no audio, so it
+//! needs no permission.
 
 use std::ffi::c_void;
 use std::ptr::{NonNull, null};
 
+use anyhow::{Result, bail};
 use objc2_core_audio::{
     AudioObjectAddPropertyListener, AudioObjectGetPropertyData, AudioObjectHasProperty,
-    AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyElement,
-    AudioObjectPropertySelector, AudioObjectRemovePropertyListener,
-    kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeOutput,
+    AudioObjectID, AudioObjectIsPropertySettable, AudioObjectPropertyAddress,
+    AudioObjectPropertyElement, AudioObjectPropertySelector, AudioObjectRemovePropertyListener,
+    AudioObjectSetPropertyData, kAudioDevicePropertyVolumeScalar, kAudioObjectPropertyElementMain,
 };
 
 use super::audio::on_property_change;
+use super::mute::Side;
 
 /// `kAudioHardwareServiceDeviceProperty_VirtualMainVolume` ('vmvc'), from AudioToolbox.
 const VIRTUAL_MAIN_VOLUME: AudioObjectPropertySelector = 0x766d_7663;
@@ -34,6 +35,14 @@ unsafe extern "C" {
         size: *mut u32,
         data: *mut c_void,
     ) -> i32;
+    fn AudioHardwareServiceSetPropertyData(
+        object: AudioObjectID,
+        address: *const AudioObjectPropertyAddress,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        size: u32,
+        data: *const c_void,
+    ) -> i32;
 }
 
 /// The elements whose volume is listened to: the main one, and channels 1 and 2 (which the
@@ -43,19 +52,21 @@ const ELEMENTS: [AudioObjectPropertyElement; 3] = [kAudioObjectPropertyElementMa
 fn volume_address(
     selector: AudioObjectPropertySelector,
     element: AudioObjectPropertyElement,
+    side: Side,
 ) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
         mSelector: selector,
-        mScope: kAudioObjectPropertyScopeOutput,
+        mScope: side.scope(),
         mElement: element,
     }
 }
 
-/// The output volume of `device` from 0 to 1, or `None` when it has no volume control.
-pub(crate) fn device_volume(device: AudioObjectID) -> Option<f32> {
+/// The `side` volume of `device` from 0 to 1, or `None` when it has no volume control.
+pub(crate) fn device_volume(device: AudioObjectID, side: Side) -> Option<f32> {
     let main = volume_address(
         kAudioDevicePropertyVolumeScalar,
         kAudioObjectPropertyElementMain,
+        side,
     );
     // SAFETY: a valid address; the call only reads.
     if unsafe { AudioObjectHasProperty(device, NonNull::from(&main)) } {
@@ -74,7 +85,7 @@ pub(crate) fn device_volume(device: AudioObjectID) -> Option<f32> {
         };
         return (status == 0).then(|| crate::clamp_volume(value));
     }
-    let virtual_main = volume_address(VIRTUAL_MAIN_VOLUME, kAudioObjectPropertyElementMain);
+    let virtual_main = volume_address(VIRTUAL_MAIN_VOLUME, kAudioObjectPropertyElementMain, side);
     // SAFETY: a valid address that lives for the call; the call only reads.
     if unsafe { AudioHardwareServiceHasProperty(device, &virtual_main) } == 0 {
         return None;
@@ -95,10 +106,70 @@ pub(crate) fn device_volume(device: AudioObjectID) -> Option<f32> {
     (status == 0).then(|| crate::clamp_volume(value))
 }
 
-/// Starts telling the watcher (through `client`) about volume changes of `device`.
-pub(crate) fn listen(device: AudioObjectID, client: *mut c_void) {
+/// Sets the volume (0 to 1) of the default device of `side`: its main volume when settable,
+/// else the virtual main volume.
+pub(crate) fn set_volume(side: Side, volume: f32) -> Result<()> {
+    let Some(device) = side.device() else {
+        bail!("there is no audio {} device", side.name());
+    };
+    let size = size_of::<f32>() as u32;
+    let main = volume_address(
+        kAudioDevicePropertyVolumeScalar,
+        kAudioObjectPropertyElementMain,
+        side,
+    );
+    let mut settable = 0u8;
+    // SAFETY: valid address and out pointer; the calls only read.
+    let main_settable = unsafe {
+        AudioObjectHasProperty(device, NonNull::from(&main))
+            && AudioObjectIsPropertySettable(
+                device,
+                NonNull::from(&main),
+                NonNull::from(&mut settable),
+            ) == 0
+            && settable != 0
+    };
+    let status = if main_settable {
+        // SAFETY: `volume` is `size` readable bytes; the address is valid.
+        unsafe {
+            AudioObjectSetPropertyData(
+                device,
+                NonNull::from(&main),
+                0,
+                null(),
+                size,
+                NonNull::from(&volume).cast(),
+            )
+        }
+    } else {
+        let virtual_main =
+            volume_address(VIRTUAL_MAIN_VOLUME, kAudioObjectPropertyElementMain, side);
+        // SAFETY: a valid address; the call only reads.
+        if unsafe { AudioHardwareServiceHasProperty(device, &virtual_main) } == 0 {
+            bail!("this {} device has no volume control", side.name());
+        }
+        // SAFETY: `volume` is `size` readable bytes; the address is valid.
+        unsafe {
+            AudioHardwareServiceSetPropertyData(
+                device,
+                &virtual_main,
+                0,
+                null(),
+                size,
+                (&volume as *const f32).cast(),
+            )
+        }
+    };
+    if status != 0 {
+        bail!("the {} volume was refused (error {status})", side.name());
+    }
+    Ok(())
+}
+
+/// Starts telling the watcher (through `client`) about `side` volume changes of `device`.
+pub(crate) fn listen(device: AudioObjectID, side: Side, client: *mut c_void) {
     for element in ELEMENTS {
-        let address = volume_address(kAudioDevicePropertyVolumeScalar, element);
+        let address = volume_address(kAudioDevicePropertyVolumeScalar, element, side);
         // SAFETY: a valid address; the call only reads.
         if !unsafe { AudioObjectHasProperty(device, NonNull::from(&address)) } {
             continue;
@@ -116,9 +187,9 @@ pub(crate) fn listen(device: AudioObjectID, client: *mut c_void) {
     }
 }
 
-pub(crate) fn stop_listening(device: AudioObjectID, client: *mut c_void) {
+pub(crate) fn stop_listening(device: AudioObjectID, side: Side, client: *mut c_void) {
     for element in ELEMENTS {
-        let address = volume_address(kAudioDevicePropertyVolumeScalar, element);
+        let address = volume_address(kAudioDevicePropertyVolumeScalar, element, side);
         // SAFETY: same arguments as when the listener was added; one never added (or a gone
         // device) just returns an error.
         unsafe {
@@ -138,7 +209,9 @@ mod tests {
 
     #[test]
     fn a_missing_device_has_no_volume() {
-        assert_eq!(device_volume(0), None);
-        assert_eq!(device_volume(AudioObjectID::MAX), None);
+        for side in [Side::Output, Side::Input] {
+            assert_eq!(device_volume(0, side), None);
+            assert_eq!(device_volume(AudioObjectID::MAX, side), None);
+        }
     }
 }

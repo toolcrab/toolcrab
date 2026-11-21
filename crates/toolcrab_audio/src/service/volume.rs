@@ -261,10 +261,12 @@ pub fn active_routes(
         .collect()
 }
 
-/// The device a `device` argument means: an exact UID, else a unique name (case-insensitive).
+/// The `side` device a `device` argument means: an exact UID, else a unique name
+/// (case-insensitive).
 pub fn resolve_device<'a>(
     devices: &'a [toolcrab_platform::OutputDevice],
     wanted: &str,
+    side: toolcrab_platform::AudioSide,
 ) -> Result<&'a toolcrab_platform::OutputDevice, String> {
     let wanted = wanted.trim();
     if let Some(device) = devices.iter().find(|device| device.uid == wanted) {
@@ -277,7 +279,11 @@ pub fn resolve_device<'a>(
     match named.as_slice() {
         [device] => Ok(device),
         [] => Err(format!(
-            "no output device `{wanted}`; devices: {}",
+            "no {} device `{wanted}`; devices: {}",
+            match side {
+                toolcrab_platform::AudioSide::Output => "output",
+                toolcrab_platform::AudioSide::Input => "input",
+            },
             if devices.is_empty() {
                 "none".to_string()
             } else {
@@ -704,24 +710,37 @@ mod tests {
 
     #[test]
     fn devices_are_found_by_id_or_a_unique_name() {
+        use toolcrab_platform::AudioSide::{Input, Output};
         let devices = [
             device("uid-1", "Speakers"),
             device("uid-2", "Headset"),
             device("uid-3", "Headset"),
         ];
-        assert_eq!(resolve_device(&devices, "uid-2").unwrap().uid, "uid-2");
-        assert_eq!(resolve_device(&devices, " speakers ").unwrap().uid, "uid-1");
-        let twice = resolve_device(&devices, "Headset").unwrap_err();
+        assert_eq!(
+            resolve_device(&devices, "uid-2", Output).unwrap().uid,
+            "uid-2"
+        );
+        assert_eq!(
+            resolve_device(&devices, " speakers ", Output).unwrap().uid,
+            "uid-1"
+        );
+        let twice = resolve_device(&devices, "Headset", Output).unwrap_err();
         assert!(
             twice.contains("uid-2") && twice.contains("uid-3"),
             "{twice}"
         );
+        let missing = resolve_device(&devices, "nope", Output).unwrap_err();
         assert!(
-            resolve_device(&devices, "nope")
-                .unwrap_err()
-                .contains("Speakers")
+            missing.contains("Speakers") && missing.contains("no output device"),
+            "{missing}"
         );
-        assert!(resolve_device(&[], "x").unwrap_err().contains("none"));
+        let missing = resolve_device(&devices, "nope", Input).unwrap_err();
+        assert!(missing.contains("no input device"), "{missing}");
+        assert!(
+            resolve_device(&[], "x", Input)
+                .unwrap_err()
+                .contains("none")
+        );
     }
 
     #[test]

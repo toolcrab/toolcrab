@@ -47,6 +47,18 @@ fn save_mixer_order(order: Vec<String>, cx: &mut App) {
     host::update(cx, |settings| settings.set_key(ID, "order", order));
 }
 
+/// Saves `[audio] listen_mic`, chosen with the sound panel's listening button.
+fn save_listen_mic(on: bool, cx: &mut App) {
+    host::update(cx, |settings| settings.set_key(ID, "listen_mic", on));
+}
+
+/// Gives the service the saved `[audio] listen_mic`.
+fn apply_listen_mic(cx: &mut App) {
+    let on = audio_settings(cx).listen_mic;
+    model(cx).read(cx).handle().set_mic_listening(on);
+    model(cx).update(cx, |_, cx| cx.notify());
+}
+
 /// Gives the mixer the saved `[audio] order`.
 fn apply_mixer_order(cx: &mut App) {
     let order = audio_settings(cx).order;
@@ -163,6 +175,8 @@ impl FeatureUi for AudioFeatureUi {
             model.set_on_sort_change(Rc::new(save_sort_mode));
             model.set_manual_order(audio_config.order, cx);
             model.set_on_order_change(Rc::new(save_mixer_order));
+            model.handle().set_mic_listening(audio_config.listen_mic);
+            model.set_on_listen_change(Rc::new(save_listen_mic));
         });
         cx.set_global(AudioUi(model));
         if self.hears {
@@ -281,6 +295,7 @@ fn live(key: &str) -> Option<fn(&mut App)> {
     match key {
         "sort" => Some(apply_sort_mode),
         "order" => Some(apply_mixer_order),
+        "listen_mic" => Some(apply_listen_mic),
         _ => None,
     }
 }
@@ -343,6 +358,9 @@ fn audio_group() -> Group {
             })
             .into_any_element()
     });
+    let listen_field = Control::switch("audio.listen_mic", |cx| {
+        cx.global::<AudioUi>().0.read(cx).handle().mic_listening()
+    });
     Group::new()
         .row(
             Row::new(Text::SettingLabel("audio.sort"), sort_field)
@@ -351,6 +369,11 @@ fn audio_group() -> Group {
         .row(
             Row::new(Text::SettingLabel("audio.order"), order_field)
                 .description(Text::Key(key!("settings.audio.order_description"))),
+        )
+        .row(
+            Row::new(Text::SettingLabel("audio.listen_mic"), listen_field)
+                .description(Text::Key(key!("settings.audio.listen_mic_description")))
+                .needs(Some(toolcrab_platform::Capability::InputLevel)),
         )
         .row(
             Row::new(Text::SettingLabel("audio.volumes"), reset_field)
@@ -412,9 +435,10 @@ mod tests {
     }
 
     #[test]
-    fn only_sort_and_order_apply_live() {
+    fn only_sort_order_and_listening_apply_live() {
         assert!(live("sort").is_some());
         assert!(live("order").is_some());
+        assert!(live("listen_mic").is_some());
         for key in ["volumes", "", "Sort", "sort ", "order.x"] {
             assert!(live(key).is_none(), "{key:?}");
         }
@@ -463,6 +487,7 @@ mod tests {
             [
                 Text::SettingLabel("audio.sort"),
                 Text::SettingLabel("audio.order"),
+                Text::SettingLabel("audio.listen_mic"),
                 Text::SettingLabel("audio.volumes"),
                 Text::Key("settings.audio.never"),
             ]

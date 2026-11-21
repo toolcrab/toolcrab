@@ -75,6 +75,24 @@ impl AudioSource for MacAudioSource {
         super::balance::set_output_balance(balance)
     }
 
+    fn set_volume(&self, side: crate::AudioSide, volume: f32) -> Result<()> {
+        if volume.is_nan() {
+            anyhow::bail!("the volume is not a number");
+        }
+        super::volume::set_volume(mute_side(side), volume.clamp(0.0, 1.0))
+    }
+
+    fn set_default_input(&self, uid: &str) -> Result<()> {
+        super::devices::set_default_input(uid)
+    }
+
+    fn start_level(&self, _side: crate::AudioSide) -> Result<Box<dyn VolumeTap>, TapError> {
+        Err(TapError::Refused {
+            step: "device level",
+            status: 0,
+        })
+    }
+
     fn watch(&self, on_update: OnAudioUpdate) -> Result<Box<dyn AudioWatch>> {
         let (sender, receiver) = mpsc::channel();
         let wake = sender.clone();
@@ -136,13 +154,25 @@ fn watch_loop(
     let mut mute_device: Option<AudioObjectID> = None;
     let mut mic_device: Option<AudioObjectID> = None;
     let mut volume_device: Option<AudioObjectID> = None;
+    let mut mic_volume_device: Option<AudioObjectID> = None;
     loop {
         let output = default_output();
         let device = output.as_ref().map(|(device, _)| *device);
         follow_mute(&mut mute_device, device, super::mute::Side::Output, client);
-        follow_volume(&mut volume_device, device, client);
+        follow_volume(
+            &mut volume_device,
+            device,
+            super::mute::Side::Output,
+            client,
+        );
         let input = default_input();
         follow_mute(&mut mic_device, input, super::mute::Side::Input, client);
+        follow_volume(
+            &mut mic_volume_device,
+            input,
+            super::mute::Side::Input,
+            client,
+        );
         let update = read_process_objects().and_then(|objects| {
             sync_process_listeners(&mut watched, &objects, &mut listen_process);
             Ok(AudioSnapshot {
@@ -152,8 +182,16 @@ fn watch_loop(
                     .and_then(|device| super::mute::device_mute(device, super::mute::Side::Output)),
                 input_muted: input
                     .and_then(|device| super::mute::device_mute(device, super::mute::Side::Input)),
-                output_volume: device.and_then(super::volume::device_volume),
+                output_volume: device.and_then(|device| {
+                    super::volume::device_volume(device, super::mute::Side::Output)
+                }),
                 outputs: super::devices::output_devices(),
+                default_input: input
+                    .and_then(|device| read_string(device, kAudioDevicePropertyDeviceUID)),
+                input_volume: input.and_then(|device| {
+                    super::volume::device_volume(device, super::mute::Side::Input)
+                }),
+                inputs: super::devices::input_devices(),
             })
         });
         on_update(update);
@@ -172,7 +210,13 @@ fn watch_loop(
     sync_process_listeners(&mut watched, &[], &mut listen_process);
     follow_mute(&mut mute_device, None, super::mute::Side::Output, client);
     follow_mute(&mut mic_device, None, super::mute::Side::Input, client);
-    follow_volume(&mut volume_device, None, client);
+    follow_volume(&mut volume_device, None, super::mute::Side::Output, client);
+    follow_volume(
+        &mut mic_volume_device,
+        None,
+        super::mute::Side::Input,
+        client,
+    );
     // SAFETY: `client` came from `Box::into_raw` above and no listener refers to it any more.
     drop(unsafe { Box::from_raw(client.cast::<mpsc::Sender<()>>()) });
 }
@@ -300,21 +344,29 @@ fn follow_mute(
 fn follow_volume(
     listened: &mut Option<AudioObjectID>,
     device: Option<AudioObjectID>,
+    side: super::mute::Side,
     client: *mut c_void,
 ) {
     if *listened == device {
         return;
     }
     if let Some(old) = listened.take() {
-        super::volume::stop_listening(old, client);
+        super::volume::stop_listening(old, side, client);
     }
     if let Some(new) = device {
-        super::volume::listen(new, client);
+        super::volume::listen(new, side, client);
     }
     *listened = device;
 }
 
 /// The default input device, if there is one.
+fn mute_side(side: crate::AudioSide) -> super::mute::Side {
+    match side {
+        crate::AudioSide::Output => super::mute::Side::Output,
+        crate::AudioSide::Input => super::mute::Side::Input,
+    }
+}
+
 pub(crate) fn default_input() -> Option<AudioObjectID> {
     read_value::<AudioObjectID>(SYSTEM, kAudioHardwarePropertyDefaultInputDevice)
         .ok()

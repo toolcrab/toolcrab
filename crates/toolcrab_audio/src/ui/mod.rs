@@ -6,6 +6,7 @@
 
 pub mod contract;
 pub mod logic;
+mod master;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -120,12 +121,17 @@ pub struct AudioModel {
     manual_order: Vec<String>,
     /// Saves a new manual order (set by the app).
     on_order_change: Option<OnOrderChange>,
+    /// Saves the listening choice made with the microphone row's button (set by the app).
+    on_listen_change: Option<OnListenChange>,
     /// The last update at which an app played or had just stopped (`None`: none yet).
     played_at: Option<Instant>,
 }
 
 /// Called with the list to save after the user reordered the rows.
 pub type OnOrderChange = Rc<dyn Fn(Vec<String>, &mut App)>;
+
+/// Called with the new choice after the microphone row's listening button was clicked.
+pub type OnListenChange = Rc<dyn Fn(bool, &mut App)>;
 
 /// Called with the new mode after the mixer's sort button was clicked.
 pub type OnSortChange = Rc<dyn Fn(SortMode, &mut App)>;
@@ -155,6 +161,7 @@ impl AudioModel {
                 on_sort_change: None,
                 manual_order: Vec::new(),
                 on_order_change: None,
+                on_listen_change: None,
             };
             // Icons load in the background from the start, not when the mixer is first shown.
             model.load_icons(cx);
@@ -210,6 +217,11 @@ impl AudioModel {
         cx.notify();
     }
 
+    /// `save` is called when the user turns listening on or off with the microphone row.
+    pub fn set_on_listen_change(&mut self, save: OnListenChange) {
+        self.on_listen_change = Some(save);
+    }
+
     /// `save` is called when the user picks a mode with the mixer's button.
     pub fn set_on_sort_change(&mut self, save: OnSortChange) {
         self.on_sort_change = Some(save);
@@ -221,6 +233,7 @@ impl AudioModel {
         let rows = self.apps.iter().filter(|app| is_listed(app)).count();
         let layout = row_layout(width);
         mixer_height(rows, permission_refused(&self.apps), layout)
+            + logic::master_rows_space(self.master_rows())
             + logic::balance_row_space(self.balance_shown())
             + logic::app_balance_row_space(self.app_balance_shown().is_some(), layout)
     }
@@ -364,6 +377,9 @@ pub struct MixerSection {
     drawn_at: Instant,
     /// The smoothed level of each metered app, read on the timer.
     levels: BTreeMap<String, f32>,
+    master: master::MasterSliders,
+    /// The smoothed level of each running device level, read on the timer.
+    device_levels: BTreeMap<toolcrab_platform::AudioSide, f32>,
     /// The spectrum of each narrow row's meter: the latest reading and the bands shown,
     /// which fall towards it between reads (empty while the rows are wide).
     spectrum: BTreeMap<String, Bands>,
@@ -400,7 +416,10 @@ impl MixerSection {
         let app_balance_slider = new_slider(0, cx);
         let app_balance_events =
             cx.subscribe_in(&app_balance_slider, window, Self::on_app_balance_slider);
+        let master = master::MasterSliders::new(window, cx);
         Self {
+            master,
+            device_levels: BTreeMap::new(),
             balance_slider,
             balance_dragging: false,
             _balance_events: balance_events,
@@ -453,7 +472,11 @@ impl MixerSection {
                     } else {
                         cx.notify();
                     }
-                    let animating = this.levels.values().any(|&level| level >= LEVEL_SHOWN)
+                    let animating = this
+                        .levels
+                        .values()
+                        .chain(this.device_levels.values())
+                        .any(|&level| level >= LEVEL_SHOWN)
                         || this
                             .spectrum
                             .values()
@@ -478,6 +501,7 @@ impl MixerSection {
         let handle = self.model.read(cx).handle.clone();
         handle.refresh_players();
         self.levels = handle.levels();
+        self.device_levels = handle.device_levels();
         if row_layout(self.width.get()) == RowLayout::Narrow {
             let spectra = handle.spectra();
             self.spectrum.retain(|key, _| self.order.contains(key));
@@ -806,8 +830,9 @@ impl Render for MixerSection {
             bands.shown = logic::smooth_bands(&bands.shown, &bands.target, elapsed);
         }
         self.read_levels_while_shown(cx);
-        // Renews the meters' lease while shown; returns at once (the controller starts them).
-        self.model.read(cx).handle.keep_metering();
+        // Renews the panel's lease while shown; returns at once (the controller starts the
+        // meters).
+        self.model.read(cx).handle.keep_panel();
         let apps = self.model.read(cx).apps.clone();
         let audible: BTreeSet<String> = apps
             .iter()
@@ -829,6 +854,7 @@ impl Render for MixerSection {
         self.order = logic::with_manual_order(&self.model.read(cx).manual_order, &automatic);
         self.sync_sliders(&apps, window, cx);
         self.sync_balance_sliders(window, cx);
+        self.sync_master_sliders(window, cx);
         let device_balance = self.model.read(cx).balance_shown().then(|| {
             let balance = self.model.read(cx).output_balance.unwrap_or(0);
             let entity = cx.entity();
@@ -857,6 +883,7 @@ impl Render for MixerSection {
         .size_full();
         let layout = row_layout(self.width.get());
 
+        let master = self.render_master(self.model.read(cx).master_rows(), layout, cx);
         let notice = permission_refused(&apps).then(|| render_notice(cx));
         let body = if self.order.is_empty() {
             div()
@@ -937,6 +964,7 @@ impl Render for MixerSection {
             .child(measure)
             .child(self.render_header(cx))
             .children(device_balance)
+            .children(master)
             .children(notice)
             .child(body)
     }
@@ -1069,39 +1097,13 @@ fn output_picker(
     with_name: bool,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let (devices, default) = model.read(cx).handle.outputs();
-    let current = devices
-        .iter()
-        .find(|device| Some(&device.uid) == default.as_ref());
-    let icon = current.map_or(Lucide::Speaker, |device| {
-        logic::transport_icon(device.transport)
-    });
-    let name = current.map(|device| device.name.as_str());
-    let (tooltip, name) = (logic::output_tooltip(name), logic::output_name(name));
-    let handle = model.read(cx).handle.clone();
-    let button = Button::new(id)
-        .icon(icon)
-        .ghost()
-        .small()
-        .tab_stop(true)
-        .tooltip(toolcrab_ui::tooltip::text(tooltip))
-        .when(with_name, |this| this.label(name));
-    button.dropdown_menu(move |menu, _, _| {
-        let handle = handle.clone();
-        let (devices, default) = handle.outputs();
-        let lines = logic::default_device_menu(&devices, default.as_deref());
-        device_menu(
-            menu,
-            lines,
-            Rc::new(move |uid, _| {
-                if let Some(uid) = uid
-                    && let Err(error) = handle.set_default_output(&uid)
-                {
-                    eprintln!("toolcrab: {error}");
-                }
-            }),
-        )
-    })
+    master::device_picker(
+        model,
+        id,
+        toolcrab_platform::AudioSide::Output,
+        with_name,
+        cx,
+    )
 }
 
 pub const OUTPUT_ID: &str = "audio.output";

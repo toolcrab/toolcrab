@@ -164,6 +164,8 @@ settings:
         label: "Apps em reprodução primeiro"
       order:
         label: "Ordem das linhas"
+      listen_mic:
+        label: "Mostrar o nível do microfone"
       volumes:
         label: "Volumes salvos"
     color:
@@ -270,6 +272,7 @@ settings:
     sort_description: "Desativado: o mixer mantém a ordem enquanto está aberto. Ativado: os apps que reproduzem som vão para o topo, depois os apps com volume alterado."
     order_description: "Arraste um app pelo ícone ou pelo nome (ou pressione %{alt}%{shift}↑ / %{alt}%{shift}↓) para definir sua própria ordem; os apps que você não posicionou vêm depois, na ordem automática."
     reset_order: "Redefinir para a ordem automática"
+    listen_mic_description: "O painel de som mede o microfone enquanto está na tela. Desligado: o microfone nunca é gravado."
     volumes_description: "Os volumes que você alterou são lembrados por app. Ative Áudio por app em Módulos para redefini-los."
     reset_volumes:
       one: "Redefinir todos os volumes (%{count} salvo)"
@@ -542,6 +545,15 @@ audio:
     none_tooltip: "Saída: Sem saída — clique para alternar"
     widget_tooltip: "Saída: %{name} — abra o mixer para alternar"
     widget_none_tooltip: "Saída: Sem saída — abra o mixer para alternar"
+  master:
+    speakers: "Alto-falantes"
+    microphone: "Microfone"
+    listen: "Ouvir o nível do microfone"
+    stop_listening: "Parar de ouvir"
+  input:
+    none: "Sem entrada"
+    tooltip: "Entrada: %{name} — clique para alternar"
+    none_tooltip: "Entrada: Sem entrada — clique para alternar"
   reason:
     no_bundle: "Ele não tem ID de pacote, então o volume não pôde ser lembrado."
     toolcrab: "É o próprio Toolcrab."

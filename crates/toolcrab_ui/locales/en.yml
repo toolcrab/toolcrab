@@ -166,6 +166,8 @@ settings:
         label: "Playing apps first"
       order:
         label: "Row order"
+      listen_mic:
+        label: "Show the microphone level"
       volumes:
         label: "Saved volumes"
     color:
@@ -272,6 +274,7 @@ settings:
     sort_description: "Off: the mixer keeps its order while it is open. On: apps that play move to the top, then apps with a changed volume."
     order_description: "Drag an app by its icon or name (or press %{alt}%{shift}↑ / %{alt}%{shift}↓) to set your own order; apps you have not placed follow it in the automatic order."
     reset_order: Reset to automatic order
+    listen_mic_description: "The sound panel measures the microphone while it is on screen. Off: the microphone is never recorded."
     volumes_description: Volumes you changed are remembered per app. Turn on Per-app audio in Modules to reset them.
     reset_volumes:
       one: Reset all volumes (%{count} saved)
@@ -539,6 +542,15 @@ audio:
     none_tooltip: "Output: No output — click to switch"
     widget_tooltip: "Output: %{name} — open the mixer to switch"
     widget_none_tooltip: "Output: No output — open the mixer to switch"
+  master:
+    speakers: "Speakers"
+    microphone: "Microphone"
+    listen: "Listen to the microphone level"
+    stop_listening: "Stop listening"
+  input:
+    none: "No input"
+    tooltip: "Input: %{name} — click to switch"
+    none_tooltip: "Input: No input — click to switch"
   reason:
     no_bundle: It has no bundle id, so its volume could not be remembered.
     toolcrab: It is Toolcrab itself.

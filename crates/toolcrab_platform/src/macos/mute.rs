@@ -26,21 +26,21 @@ pub(crate) enum Side {
 }
 
 impl Side {
-    fn scope(self) -> AudioObjectPropertyScope {
+    pub(crate) fn scope(self) -> AudioObjectPropertyScope {
         match self {
             Side::Output => kAudioObjectPropertyScopeOutput,
             Side::Input => kAudioObjectPropertyScopeInput,
         }
     }
 
-    fn device(self) -> Option<AudioObjectID> {
+    pub(crate) fn device(self) -> Option<AudioObjectID> {
         match self {
             Side::Output => default_output().map(|(device, _)| device),
             Side::Input => default_input(),
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Side::Output => "output",
             Side::Input => "input",

@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use toolcrab_platform::AudioSide;
+
 use super::volume::TapTarget;
 
 /// Meters run while the UI renewed its request within this time (it renews about 12 times a
@@ -149,10 +151,169 @@ pub fn smooth(previous: f32, peak: f32, elapsed: Duration) -> f32 {
     fallen.max(target)
 }
 
+/// What decides which device levels (the master rows' meters) run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LevelWants {
+    /// A surface showing the sound panel renewed its lease (`lease_active`).
+    pub shown: bool,
+    /// The user turned the microphone part on (off by default).
+    pub mic_on: bool,
+    /// This OS measures the default output / input (`OutputLevel`, `InputLevel`).
+    pub output_level: bool,
+    pub input_level: bool,
+}
+
+/// A change to the running device levels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LevelAction {
+    /// Start measuring `side`, whose default device is the given one.
+    Start(AudioSide, String),
+    Stop(AudioSide),
+}
+
+/// The changes that make the running levels (`running`: side → device it measures) match
+/// `wants` and the default devices. A changed default is stopped, then started on the new one.
+/// The microphone is never recorded unless the panel shows and the user turned it on.
+pub fn plan_levels(
+    wants: LevelWants,
+    default_output: Option<&str>,
+    default_input: Option<&str>,
+    running: &BTreeMap<AudioSide, String>,
+) -> Vec<LevelAction> {
+    let wanted = [
+        (
+            AudioSide::Output,
+            default_output.filter(|_| wants.shown && wants.output_level),
+        ),
+        (
+            AudioSide::Input,
+            default_input.filter(|_| wants.shown && wants.mic_on && wants.input_level),
+        ),
+    ];
+    let mut actions = Vec::new();
+    for (side, device) in wanted {
+        let current = running.get(&side).map(String::as_str);
+        if current == device {
+            continue;
+        }
+        if current.is_some() {
+            actions.push(LevelAction::Stop(side));
+        }
+        if let Some(device) = device {
+            actions.push(LevelAction::Start(side, device.to_string()));
+        }
+    }
+    actions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use toolcrab_platform::Pid;
+
+    const ALL: LevelWants = LevelWants {
+        shown: true,
+        mic_on: true,
+        output_level: true,
+        input_level: true,
+    };
+
+    fn running(sides: &[(AudioSide, &str)]) -> BTreeMap<AudioSide, String> {
+        sides
+            .iter()
+            .map(|(side, device)| (*side, (*device).to_string()))
+            .collect()
+    }
+
+    fn start(side: AudioSide, device: &str) -> LevelAction {
+        LevelAction::Start(side, device.into())
+    }
+
+    #[test]
+    fn showing_the_panel_starts_both_levels_and_hiding_it_stops_them() {
+        use AudioSide::*;
+        let none = running(&[]);
+        assert_eq!(
+            plan_levels(ALL, Some("spk"), Some("mic"), &none),
+            [start(Output, "spk"), start(Input, "mic")]
+        );
+        let both = running(&[(Output, "spk"), (Input, "mic")]);
+        assert!(
+            plan_levels(ALL, Some("spk"), Some("mic"), &both).is_empty(),
+            "kept"
+        );
+        let hidden = LevelWants {
+            shown: false,
+            ..ALL
+        };
+        assert_eq!(
+            plan_levels(hidden, Some("spk"), Some("mic"), &both),
+            [LevelAction::Stop(Output), LevelAction::Stop(Input)]
+        );
+        assert!(plan_levels(hidden, Some("spk"), Some("mic"), &none).is_empty());
+    }
+
+    #[test]
+    fn the_microphone_is_recorded_only_when_turned_on() {
+        use AudioSide::*;
+        let off = LevelWants {
+            mic_on: false,
+            ..ALL
+        };
+        assert_eq!(
+            plan_levels(off, Some("spk"), Some("mic"), &running(&[])),
+            [start(Output, "spk")],
+            "off by default: the speakers only"
+        );
+        let both = running(&[(Output, "spk"), (Input, "mic")]);
+        assert_eq!(
+            plan_levels(off, Some("spk"), Some("mic"), &both),
+            [LevelAction::Stop(Input)],
+            "turning it off while shown stops it at once"
+        );
+        assert_eq!(
+            plan_levels(ALL, Some("spk"), Some("mic"), &running(&[(Output, "spk")])),
+            [start(Input, "mic")],
+            "turning it on while shown starts it at once"
+        );
+    }
+
+    #[test]
+    fn a_new_default_device_restarts_its_level_and_a_gone_one_stops_it() {
+        use AudioSide::*;
+        let both = running(&[(Output, "spk"), (Input, "mic")]);
+        assert_eq!(
+            plan_levels(ALL, Some("spk"), Some("usb-mic"), &both),
+            [LevelAction::Stop(Input), start(Input, "usb-mic")]
+        );
+        assert_eq!(
+            plan_levels(ALL, Some("hdmi"), Some("mic"), &both),
+            [LevelAction::Stop(Output), start(Output, "hdmi")]
+        );
+        assert_eq!(
+            plan_levels(ALL, None, None, &both),
+            [LevelAction::Stop(Output), LevelAction::Stop(Input)],
+            "no device: nothing to measure"
+        );
+    }
+
+    #[test]
+    fn an_absent_capability_never_starts_its_level() {
+        use AudioSide::*;
+        let no_input = LevelWants {
+            input_level: false,
+            ..ALL
+        };
+        assert_eq!(
+            plan_levels(no_input, Some("spk"), Some("mic"), &running(&[])),
+            [start(Output, "spk")]
+        );
+        let neither = LevelWants {
+            output_level: false,
+            ..no_input
+        };
+        assert!(plan_levels(neither, Some("spk"), Some("mic"), &running(&[])).is_empty());
+    }
 
     fn target(pids: &[u32]) -> TapTarget {
         TapTarget {

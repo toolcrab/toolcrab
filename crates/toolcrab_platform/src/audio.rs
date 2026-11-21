@@ -40,6 +40,20 @@ pub struct AudioSnapshot {
     pub output_volume: Option<f32>,
     /// The devices that can play sound (without Toolcrab's own tap devices).
     pub outputs: Vec<OutputDevice>,
+    /// Unique id of the default input device (a microphone, never the monitor of an output).
+    pub default_input: Option<String>,
+    /// The volume of that device, 0 to 1: `None` without a device or a volume control.
+    pub input_volume: Option<f32>,
+    /// The devices that can record sound (no monitors of outputs); empty where the backend
+    /// cannot choose the default input.
+    pub inputs: Vec<OutputDevice>,
+}
+
+/// The default output (the speakers) or the default input (the microphone).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AudioSide {
+    Output,
+    Input,
 }
 
 /// How an output device is connected; it picks the device's icon.
@@ -57,7 +71,7 @@ pub enum Transport {
     Other,
 }
 
-/// A device that can play sound.
+/// A device that can play sound (or, in `AudioSnapshot::inputs`, record it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputDevice {
     /// Stable across restarts and reconnects.
@@ -136,6 +150,22 @@ pub trait AudioSource: Send {
     /// other values are clamped to 0..=1. Fails without a device or a settable balance. Not
     /// on the main thread.
     fn set_output_balance(&self, balance: f32) -> Result<()>;
+
+    /// Sets the volume (0 to 1, clamped; NaN refused) of the default device of `side`, as the
+    /// volume keys or the input level control do. The new state arrives through `watch`.
+    /// Fails without a device or a volume control. Not on the main thread.
+    fn set_volume(&self, side: AudioSide, volume: f32) -> Result<()>;
+
+    /// Makes the input device `uid` (one of `AudioSnapshot::inputs`) the system default. The
+    /// new state arrives through `watch`. Not on the main thread.
+    fn set_default_input(&self, uid: &str) -> Result<()>;
+
+    /// Starts measuring the level of the default device of `side`: what the default output
+    /// plays, or what the default input hears. Only peaks reach the meter; no sample is kept
+    /// or forwarded (`want_samples` is never asked). It measures the device that is the
+    /// default now; a later change of the default needs a new one. Dropping it stops the
+    /// recording. Same threading rules as `start_tap`.
+    fn start_level(&self, side: AudioSide) -> Result<Box<dyn VolumeTap>, TapError>;
 }
 
 /// A running volume tap. Dropping it stops the tap.

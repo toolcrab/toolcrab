@@ -25,8 +25,8 @@ pub use balance::{
 };
 pub use debounce::Debounce;
 pub use meters::{
-    FailedStart, METER_LEASE, MeterAction, display_level, lease_active, plan_meters,
-    record_failure, retry_delay, smooth, waiting_targets,
+    FailedStart, LevelAction, LevelWants, METER_LEASE, MeterAction, display_level, lease_active,
+    plan_levels, plan_meters, record_failure, retry_delay, smooth, waiting_targets,
 };
 pub use players::{Playback, PlayerFacts, Players, SystemPlayers, assign, status_after};
 pub use store::VolumeStore;
@@ -46,8 +46,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use toolcrab_core::notice::Notifier;
 use toolcrab_platform::{
-    AppId, AudioSnapshot, AudioSource, AudioWatch, OutputDevice, Pid, TapError, TapLevels,
-    TapMeter, Transport, VolumeTap,
+    AppId, AudioSide, AudioSnapshot, AudioSource, AudioWatch, Capabilities, Capability,
+    OutputDevice, Pid, TapError, TapLevels, TapMeter, Transport, VolumeTap,
 };
 
 /// Samples older than this are not shown: the app stopped or its tap went away.
@@ -163,6 +163,10 @@ enum Message {
         muted: bool,
         reply: Option<mpsc::Sender<Result<(), String>>>,
     },
+    /// Set the volume (0..=1) of the default device of a side.
+    SetVolume(AudioSide, f32),
+    /// Make `uid` the default input device.
+    SetInput(String),
     /// Write the volumes file once changes have paused.
     SaveSoon,
     Stop,
@@ -178,6 +182,18 @@ pub struct Shared {
     passive: Mutex<BTreeMap<String, Arc<TapMeter>>>,
     /// Until when the UI wants passive meters (see `keep_metering`).
     metering_until: Mutex<Option<Instant>>,
+    /// Until when the sound panel is on screen (see `keep_panel`); the device levels follow it.
+    panel_until: Mutex<Option<Instant>>,
+    /// The user wants the microphone's level while the panel shows (off: never recorded).
+    mic_listening: Mutex<bool>,
+    /// Meters of the running device levels, and the last shown level of each.
+    device_meters: Mutex<BTreeMap<AudioSide, Arc<TapMeter>>>,
+    device_levels: Mutex<BTreeMap<AudioSide, (f32, Instant)>>,
+    /// The default devices' volumes (0..=1) from the last snapshot or the last change.
+    volumes: Mutex<BTreeMap<AudioSide, f32>>,
+    /// The input devices and the default one, from the last snapshot.
+    inputs: Mutex<Vec<OutputDevice>>,
+    default_input: Mutex<Option<String>>,
     /// The system output mute from the last snapshot (`None`: no mute control or not running).
     output_muted: Mutex<Option<bool>>,
     /// The microphone mute from the last snapshot (`None`: no mute control or not running).
@@ -338,7 +354,7 @@ impl Shared {
     /// the next update. With `Apply::Wait` the audio server's answer is the result.
     pub fn set_default_output(&self, device: &str, apply: Apply) -> Result<OutputDevice, String> {
         let devices = self.outputs();
-        let device = resolve_device(&devices, device)?.clone();
+        let device = resolve_device(&devices, device, AudioSide::Output)?.clone();
         let Some(control) = lock(&self.control).clone() else {
             return Err("per-app audio is not running".into());
         };
@@ -387,7 +403,7 @@ impl Shared {
             None => None,
             Some(device) => {
                 let devices = self.outputs();
-                let device = resolve_device(&devices, device)?;
+                let device = resolve_device(&devices, device, AudioSide::Output)?;
                 Some(Route {
                     uid: device.uid.clone(),
                     name: device.name.clone(),
@@ -544,6 +560,117 @@ impl Shared {
 
     fn metering(&self, now: Instant) -> bool {
         debug_meter() || lease_active(*lock(&self.metering_until), now)
+    }
+
+    /// Like `keep_metering`, for the sound panel only: it also holds the device levels (the
+    /// media buttons call `keep_metering` alone, so they never start the microphone).
+    pub fn keep_panel(&self) {
+        let now = Instant::now();
+        let was_active = {
+            let mut until = lock(&self.panel_until);
+            let was_active = lease_active(*until, now);
+            *until = Some(now + METER_LEASE);
+            was_active
+        };
+        self.keep_metering();
+        if !was_active {
+            self.ask_reconcile();
+        }
+    }
+
+    fn panel_shown(&self, now: Instant) -> bool {
+        lease_active(*lock(&self.panel_until), now)
+    }
+
+    fn ask_reconcile(&self) {
+        if let Some(control) = lock(&self.control).clone() {
+            let _ = control.send(Message::Reconcile {
+                retry: None,
+                reply: None,
+            });
+        }
+    }
+
+    pub fn mic_listening(&self) -> bool {
+        *lock(&self.mic_listening)
+    }
+
+    /// Turns the microphone's level on or off; while the panel shows it starts or stops at once.
+    pub fn set_mic_listening(&self, on: bool) {
+        let changed = std::mem::replace(&mut *lock(&self.mic_listening), on) != on;
+        if changed {
+            self.ask_reconcile();
+            self.notify();
+        }
+    }
+
+    /// The smoothed level (0–1) of each running device level, from the peaks since the
+    /// previous call. One reader only: the sound panel.
+    pub fn device_levels(&self) -> BTreeMap<AudioSide, f32> {
+        let now = Instant::now();
+        let meters = lock(&self.device_meters).clone();
+        let mut levels = lock(&self.device_levels);
+        levels.retain(|side, _| meters.contains_key(side));
+        meters
+            .into_iter()
+            .map(|(side, meter)| {
+                let peak = meter.take_display_peak();
+                let (previous, at) = levels.get(&side).copied().unwrap_or((0.0, now));
+                let level = smooth(previous, peak, now.saturating_duration_since(at));
+                levels.insert(side, (level, now));
+                (side, level)
+            })
+            .collect()
+    }
+
+    /// The volume (0..=1) of the default device of `side`: `None` without a device or a
+    /// volume control.
+    pub fn device_volume(&self, side: AudioSide) -> Option<f32> {
+        lock(&self.volumes).get(&side).copied()
+    }
+
+    /// Sets the volume of the default device of `side` (clamped to 0..=1) without waiting;
+    /// `device_volume` shows it at once. Returns the volume asked for.
+    pub fn set_device_volume(&self, side: AudioSide, volume: f32) -> Result<f32, String> {
+        if volume.is_nan() {
+            return Err("the volume is not a number".into());
+        }
+        let Some(control) = lock(&self.control).clone() else {
+            return Err("per-app audio is not running".into());
+        };
+        if self.device_volume(side).is_none() {
+            return Err("this device has no volume control".into());
+        }
+        let volume = volume.clamp(0.0, 1.0);
+        lock(&self.volumes).insert(side, volume);
+        if control.send(Message::SetVolume(side, volume)).is_err() {
+            return Err("per-app audio stopped".into());
+        }
+        self.notify();
+        Ok(volume)
+    }
+
+    /// The input devices now (empty while stopped or where the input cannot be chosen).
+    pub fn inputs(&self) -> Vec<OutputDevice> {
+        lock(&self.inputs).clone()
+    }
+
+    pub fn default_input(&self) -> Option<String> {
+        lock(&self.default_input).clone()
+    }
+
+    /// Makes the input `device` (a UID or a unique name) the default without waiting; the new
+    /// state arrives with the next update.
+    pub fn set_default_input(&self, device: &str) -> Result<OutputDevice, String> {
+        let inputs = self.inputs();
+        let device = resolve_device(&inputs, device, AudioSide::Input)?.clone();
+        let Some(control) = lock(&self.control).clone() else {
+            return Err("per-app audio is not running".into());
+        };
+        control
+            .send(Message::SetInput(device.uid.clone()))
+            .map_err(|_| "per-app audio stopped".to_string())?;
+        Ok(device)
     }
 
     /// The smoothed level (0–1) of every metered app (volume tap or passive meter), from the
@@ -753,7 +880,8 @@ pub struct AudioService {
 impl AudioService {
     /// Loads the remembered volumes from `store`, starts watching `source` and applies the
     /// volumes to apps as they appear. With `players`, the apps' own media players are read on
-    /// every audio change and on `refresh_players`.
+    /// every audio change and on `refresh_players`. `capabilities` say which device levels
+    /// this OS can measure.
     pub fn start(
         source: Box<dyn AudioSource>,
         owner: OwnerLookup,
@@ -761,6 +889,7 @@ impl AudioService {
         shared: Arc<Shared>,
         store: VolumeStore,
         players: Option<Arc<dyn Players>>,
+        capabilities: Capabilities,
     ) -> Result<Self> {
         let saved = store.load_all().unwrap_or_else(|error| {
             eprintln!("toolcrab: app volumes start empty: {error:#}");
@@ -805,6 +934,11 @@ impl AudioService {
             system: None,
             route_failed: BTreeMap::new(),
             route_attempts: BTreeMap::new(),
+            levels: BTreeMap::new(),
+            level_support: (
+                capabilities.offers(Some(Capability::OutputLevel)),
+                capabilities.offers(Some(Capability::InputLevel)),
+            ),
         };
         let thread = thread::Builder::new()
             .name("toolcrab-audio-control".into())
@@ -879,6 +1013,12 @@ impl Drop for AudioService {
         *lock(&self.shared.input_muted) = None;
         *lock(&self.shared.output_balance) = None;
         *lock(&self.shared.metering_until) = None;
+        *lock(&self.shared.panel_until) = None;
+        lock(&self.shared.device_meters).clear();
+        lock(&self.shared.device_levels).clear();
+        lock(&self.shared.volumes).clear();
+        lock(&self.shared.inputs).clear();
+        *lock(&self.shared.default_input) = None;
         lock(&self.shared.errors).clear();
         lock(&self.shared.previous).clear();
         self.shared.notify();
@@ -914,6 +1054,11 @@ struct Controller {
     /// device list changes or the user chooses again.
     route_failed: BTreeMap<String, String>,
     route_attempts: BTreeMap<String, u32>,
+    /// The device levels by side: the device measured, and the level (`None`: it failed to
+    /// start; tried again when the device changes or the panel shows again).
+    levels: BTreeMap<AudioSide, (String, Option<Box<dyn VolumeTap>>)>,
+    /// This OS measures the default output / input.
+    level_support: (bool, bool),
 }
 
 impl Controller {
@@ -927,13 +1072,20 @@ impl Controller {
                 lock(&self.shared.metering_until)
                     .map_or(Duration::ZERO, |until| until.saturating_duration_since(now))
             });
+            let panel = (!self.levels.is_empty()).then(|| {
+                lock(&self.shared.panel_until)
+                    .map_or(Duration::ZERO, |until| until.saturating_duration_since(now))
+            });
             let retry = self
                 .meter_failed
                 .values()
                 .chain(self.failed.values())
                 .map(|failed| failed.retry_at.saturating_duration_since(now))
                 .min();
-            let wait = [saving.wait(now), lease, retry].into_iter().flatten().min();
+            let wait = [saving.wait(now), lease, panel, retry]
+                .into_iter()
+                .flatten()
+                .min();
             let message = match wait {
                 Some(wait) => match messages.recv_timeout(wait) {
                     Ok(message) => message,
@@ -946,9 +1098,13 @@ impl Controller {
                             // Also re-plans the meters.
                             self.reconcile();
                             self.shared.notify();
-                        } else if !self.meter_taps.is_empty() || !self.meter_failed.is_empty() {
-                            let volume_apps: BTreeSet<String> = self.taps.keys().cloned().collect();
-                            self.reconcile_meters(&volume_apps);
+                        } else {
+                            if !self.meter_taps.is_empty() || !self.meter_failed.is_empty() {
+                                let volume_apps: BTreeSet<String> =
+                                    self.taps.keys().cloned().collect();
+                                self.reconcile_meters(&volume_apps);
+                            }
+                            self.reconcile_levels();
                             self.shared.notify();
                         }
                         continue;
@@ -994,6 +1150,15 @@ impl Controller {
                     self.output = snapshot.default_output;
                     *lock(&self.shared.output_muted) = snapshot.output_muted;
                     *lock(&self.shared.input_muted) = snapshot.input_muted;
+                    *lock(&self.shared.volumes) = [
+                        (AudioSide::Output, snapshot.output_volume),
+                        (AudioSide::Input, snapshot.input_volume),
+                    ]
+                    .into_iter()
+                    .filter_map(|(side, volume)| Some((side, volume?)))
+                    .collect();
+                    *lock(&self.shared.inputs) = snapshot.inputs;
+                    *lock(&self.shared.default_input) = snapshot.default_input;
                     if self.balance_read_for.as_ref() != Some(&self.output) {
                         self.balance_read_for = Some(self.output.clone());
                         self.read_balance();
@@ -1073,6 +1238,16 @@ impl Controller {
                         let _ = reply.send(outcome);
                     }
                 }
+                Message::SetVolume(side, volume) => {
+                    if let Err(error) = self.source.set_volume(side, volume) {
+                        eprintln!("toolcrab: cannot change the {side:?} volume: {error:#}");
+                    }
+                }
+                Message::SetInput(uid) => {
+                    if let Err(error) = self.source.set_default_input(&uid) {
+                        eprintln!("toolcrab: cannot switch the input device: {error:#}");
+                    }
+                }
                 Message::SaveSoon => saving.poke(Instant::now()),
                 Message::Stop => break,
             }
@@ -1083,6 +1258,7 @@ impl Controller {
         // Removing every tap gives every app its normal sound back.
         self.taps.clear();
         self.meter_taps.clear();
+        self.levels.clear();
         lock(&self.shared.meters).clear();
         lock(&self.shared.passive).clear();
         drop(watch);
@@ -1187,6 +1363,49 @@ impl Controller {
         // An app whose volume tap just went (reset to 100 %) gets its meter back now.
         let volume_apps: BTreeSet<String> = self.taps.keys().cloned().collect();
         self.reconcile_meters(&volume_apps);
+        self.reconcile_levels();
+    }
+
+    /// Starts and stops the device levels of the sound panel (see `plan_levels`).
+    fn reconcile_levels(&mut self) {
+        let wants = LevelWants {
+            shown: self.shared.panel_shown(Instant::now()),
+            mic_on: self.shared.mic_listening(),
+            output_level: self.level_support.0,
+            input_level: self.level_support.1,
+        };
+        let default_input = self.shared.default_input();
+        let running: BTreeMap<AudioSide, String> = self
+            .levels
+            .iter()
+            .map(|(side, (device, _))| (*side, device.clone()))
+            .collect();
+        for action in plan_levels(
+            wants,
+            self.output.as_deref(),
+            default_input.as_deref(),
+            &running,
+        ) {
+            match action {
+                LevelAction::Stop(side) => {
+                    self.levels.remove(&side);
+                    lock(&self.shared.device_meters).remove(&side);
+                }
+                LevelAction::Start(side, device) => {
+                    let level = match self.source.start_level(side) {
+                        Ok(level) => {
+                            lock(&self.shared.device_meters).insert(side, level.meter());
+                            Some(level)
+                        }
+                        Err(error) => {
+                            eprintln!("toolcrab: no {side:?} level on {device}: {error}");
+                            None
+                        }
+                    };
+                    self.levels.insert(side, (device, level));
+                }
+            }
+        }
     }
 
     /// Starts and stops passive meters. `volume_apps` have (or are about to get) a volume tap.

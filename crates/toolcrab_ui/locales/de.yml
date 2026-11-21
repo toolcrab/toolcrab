@@ -158,6 +158,8 @@ settings:
         label: "Spielende Apps zuerst"
       order:
         label: "Reihenfolge"
+      listen_mic:
+        label: "Mikrofonpegel anzeigen"
       volumes:
         label: "Gespeicherte Lautstärken"
     color:
@@ -264,6 +266,7 @@ settings:
     sort_description: "Aus: Der Mixer behält seine Reihenfolge, solange er offen ist. Ein: Spielende Apps rücken nach oben, danach Apps mit geänderter Lautstärke."
     order_description: "Eine App an Symbol oder Namen ziehen (oder %{alt}%{shift}↑ / %{alt}%{shift}↓ drücken), um eine eigene Reihenfolge festzulegen; nicht platzierte Apps folgen in automatischer Reihenfolge."
     reset_order: "Auf automatische Reihenfolge zurücksetzen"
+    listen_mic_description: "Das Klangfeld misst das Mikrofon, solange es zu sehen ist. Aus: Das Mikrofon wird nie aufgenommen."
     volumes_description: "Geänderte Lautstärken werden pro App gemerkt. Zum Zurücksetzen „Audio pro App“ in „Module“ einschalten."
     reset_volumes:
       one: "Alle Lautstärken zurücksetzen (%{count} gespeichert)"
@@ -522,6 +525,15 @@ audio:
     none_tooltip: "Ausgabe: Keine Ausgabe – zum Wechseln klicken"
     widget_tooltip: "Ausgabe: %{name} – zum Wechseln den Mixer öffnen"
     widget_none_tooltip: "Ausgabe: Keine Ausgabe – zum Wechseln den Mixer öffnen"
+  master:
+    speakers: "Lautsprecher"
+    microphone: "Mikrofon"
+    listen: "Mikrofonpegel anzeigen"
+    stop_listening: "Nicht mehr zuhören"
+  input:
+    none: "Kein Eingang"
+    tooltip: "Eingang: %{name} – zum Wechseln klicken"
+    none_tooltip: "Eingang: Kein Eingang – zum Wechseln klicken"
   reason:
     no_bundle: "Sie hat keine Bundle-ID, daher konnte ihre Lautstärke nicht gemerkt werden."
     toolcrab: "Es ist Toolcrab selbst."

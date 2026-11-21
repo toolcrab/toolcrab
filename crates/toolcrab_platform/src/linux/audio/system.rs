@@ -16,7 +16,7 @@ use pulse_native::{
 
 use super::meter::{self, Recording};
 use super::restore::StateFile;
-use super::server::{self, Call, Server, ServerInfo, Sink, Source, Stream, Subscription};
+use super::server::{self, Call, Recorded, Server, ServerInfo, Sink, Source, Stream, Subscription};
 use super::source::{Backoff, PulseAudioSource, lock};
 use crate::{AudioSource, Support};
 
@@ -228,7 +228,11 @@ impl Server for NativeServer {
             }
             Call::SinkMute { sink, muted } => conn.set_sink_mute(sink, *muted),
             Call::SourceMute { source, muted } => conn.set_source_mute(source, *muted),
+            Call::SourceVolume { source, volumes } => {
+                conn.set_source_volume(source, &server::channel_volume(volumes, volumes.len()))
+            }
             Call::DefaultSink(sink) => conn.set_default_sink(sink),
+            Call::DefaultSource(source) => conn.set_default_source(source),
         })
     }
 
@@ -262,22 +266,31 @@ impl Server for NativeServer {
         })
     }
 
-    fn record(&self, index: u32) -> Result<Recording> {
-        let monitor = self
-            .with(|conn| {
-                let sink = conn.sink_input(index)?.sink;
-                Ok(conn.sink(sink)?.monitor_source)
-            })?
-            .context("the stream's output has no monitor")?;
-        let spec = SampleSpec {
-            format: SampleFormat::S16Le,
-            channels: 1,
-            rate: meter::RATE,
+    fn record(&self, what: Recorded) -> Result<Recording> {
+        let (source, direct) = match what {
+            Recorded::Stream(index) => {
+                let monitor = self
+                    .with(|conn| {
+                        let sink = conn.sink_input(index)?.sink;
+                        Ok(conn.sink(sink)?.monitor_source)
+                    })?
+                    .context("the stream's output has no monitor")?;
+                (pulse_native::Source::Index(monitor), Some(index))
+            }
+            Recorded::Default(crate::AudioSide::Output) => {
+                let monitor = self
+                    .with(|conn| Ok(conn.sink(DEFAULT_SINK)?.monitor_source))?
+                    .context("the output device has no monitor")?;
+                (pulse_native::Source::Index(monitor), None)
+            }
+            Recorded::Default(crate::AudioSide::Input) => {
+                let (info, sources) = (self.info()?, self.sources()?);
+                let input = super::snapshot::default_input(&info, &sources)
+                    .context("there is no audio input device")?;
+                (pulse_native::Source::Name(input.name.clone()), None)
+            }
         };
-        let mut params = RecordParams::new(pulse_native::Source::Index(monitor), spec);
-        params.direct_on_input = Some(index);
-        params.fragment_size = meter::FRAGMENT_BYTES;
-        params.adjust_latency = true;
+        let params = record_params(source, direct);
         let conn = connect(CONNECT_TIMEOUT)?;
         conn.get_ref().set_read_timeout(Some(CALL_TIMEOUT))?;
         let mut stream = RecordStream::open(conn, &params)?;
@@ -297,6 +310,23 @@ impl Server for NativeServer {
             }),
         })
     }
+}
+
+const DEFAULT_SINK: &str = "@DEFAULT_SINK@";
+
+/// A meter's record stream on `source`: mono s16le at `meter::RATE` in fragments of
+/// `meter::LATENCY_MSEC`, only the sink input `direct` when given.
+fn record_params(source: pulse_native::Source, direct: Option<u32>) -> RecordParams {
+    let spec = SampleSpec {
+        format: SampleFormat::S16Le,
+        channels: 1,
+        rate: meter::RATE,
+    };
+    let mut params = RecordParams::new(source, spec);
+    params.direct_on_input = direct;
+    params.fragment_size = meter::FRAGMENT_BYTES;
+    params.adjust_latency = true;
+    params
 }
 
 /// The samples of a record stream; they end when it is stopped, killed or the server goes.
@@ -404,6 +434,26 @@ mod tests {
 
     fn io(kind: ErrorKind) -> pulse_native::Error {
         pulse_native::Error::Io(kind.into())
+    }
+
+    #[test]
+    fn a_stream_meter_records_its_input_and_a_device_meter_the_whole_source() {
+        let stream = record_params(pulse_native::Source::Index(7), Some(42));
+        assert_eq!(stream.direct_on_input, Some(42));
+        assert!(matches!(stream.source, pulse_native::Source::Index(7)));
+        let device = record_params(pulse_native::Source::Name("mic".into()), None);
+        assert_eq!(
+            device.direct_on_input, None,
+            "the whole source, not one stream"
+        );
+        assert!(matches!(&device.source, pulse_native::Source::Name(name) if name == "mic"));
+        for params in [stream, device] {
+            assert_eq!(params.sample_spec.format, SampleFormat::S16Le);
+            assert_eq!(params.sample_spec.channels, 1);
+            assert_eq!(params.sample_spec.rate, 32_000);
+            assert_eq!(params.fragment_size, meter::FRAGMENT_BYTES);
+            assert!(params.adjust_latency);
+        }
     }
 
     #[test]

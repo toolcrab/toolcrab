@@ -27,10 +27,10 @@ mod unix;
 pub use app_group::{AppGroup, app_group_of, macos_app_group};
 pub use app_id::{AppId, AppIdKind};
 pub use audio::{
-    AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSnapshot, AudioSource, AudioWatch, ChannelGains,
-    MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice, TapError,
-    TapLevels, TapMeter, Transport, VolumeTap, audible_within, checked_balance, clamp_volume,
-    is_listed_output, merge_burst,
+    AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch,
+    ChannelGains, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice,
+    TapError, TapLevels, TapMeter, Transport, VolumeTap, audible_within, checked_balance,
+    clamp_volume, is_listed_output, merge_burst,
 };
 
 pub use capabilities::{

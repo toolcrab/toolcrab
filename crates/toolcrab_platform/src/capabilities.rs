@@ -48,6 +48,15 @@ pub struct Capabilities {
     pub global_pointer: Support,
     /// Opening a terminal app (`open_terminal`).
     pub terminal: Support,
+    /// The level of the default output (`AudioSource::start_level`); offered only with
+    /// `per_app_volume`.
+    pub output_level: Support,
+    /// The level of the default input, the microphone (`AudioSource::start_level`); offered
+    /// only with `per_app_volume`.
+    pub input_level: Support,
+    /// The list of input devices and choosing the default one (`AudioSnapshot::inputs`,
+    /// `AudioSource::set_default_input`); offered only with `per_app_volume`.
+    pub input_choice: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -71,11 +80,14 @@ pub enum Capability {
     OverlayWindows,
     GlobalPointer,
     Terminal,
+    OutputLevel,
+    InputLevel,
+    InputChoice,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 17] = [
+    pub const ALL: [Capability; 20] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -93,6 +105,9 @@ impl Capability {
         Capability::OverlayWindows,
         Capability::GlobalPointer,
         Capability::Terminal,
+        Capability::OutputLevel,
+        Capability::InputLevel,
+        Capability::InputChoice,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -115,6 +130,9 @@ impl Capability {
             Capability::OverlayWindows => "overlay_windows",
             Capability::GlobalPointer => "global_pointer",
             Capability::Terminal => "terminal",
+            Capability::OutputLevel => "output_level",
+            Capability::InputLevel => "input_level",
+            Capability::InputChoice => "input_choice",
         }
     }
 
@@ -122,6 +140,9 @@ impl Capability {
     pub fn requires(self) -> Option<Capability> {
         match self {
             Capability::GpuSample => Some(Capability::SystemSample),
+            Capability::OutputLevel | Capability::InputLevel | Capability::InputChoice => {
+                Some(Capability::PerAppVolume)
+            }
             _ => None,
         }
     }
@@ -159,14 +180,19 @@ pub fn capabilities() -> Capabilities {
 
 /// What the backend finds in this session.
 fn probe() -> Capabilities {
-    // macOS has no public way to command one app's player.
+    // macOS has no public way to command one app's player. Its level meters need a process
+    // tap on the output or the microphone permission.
     #[cfg(target_os = "macos")]
-    return Capabilities::ALL.with(Capability::PerAppPlayback, Support::Absent);
+    return Capabilities::ALL
+        .with(Capability::PerAppPlayback, Support::Absent)
+        .with(Capability::OutputLevel, Support::Absent)
+        .with(Capability::InputLevel, Support::Absent);
 
     #[cfg(target_os = "linux")]
     return {
         let bus = crate::linux::bus_support();
         let pasteboard = crate::linux::pasteboard_support();
+        let audio = crate::linux::audio::system::support();
         Capabilities {
             tray: bus.tray,
             global_hotkeys: bus.hotkeys,
@@ -181,7 +207,10 @@ fn probe() -> Capabilities {
             gpu_sample: crate::linux::gpu::support(),
             processes: crate::linux::processes::support(),
             terminal: crate::linux::programs::terminal_support(),
-            per_app_volume: crate::linux::audio::system::support(),
+            per_app_volume: audio,
+            output_level: audio,
+            input_level: audio,
+            input_choice: audio,
             per_app_playback: bus.media,
             ..Capabilities::NONE
         }
@@ -216,6 +245,9 @@ impl Capabilities {
             overlay_windows: support,
             global_pointer: support,
             terminal: support,
+            output_level: support,
+            input_level: support,
+            input_choice: support,
         }
     }
 
@@ -239,6 +271,9 @@ impl Capabilities {
             Capability::OverlayWindows => self.overlay_windows,
             Capability::GlobalPointer => self.global_pointer,
             Capability::Terminal => self.terminal,
+            Capability::OutputLevel => self.output_level,
+            Capability::InputLevel => self.input_level,
+            Capability::InputChoice => self.input_choice,
         }
     }
 
@@ -271,13 +306,16 @@ impl Capabilities {
             Capability::OverlayWindows => &mut self.overlay_windows,
             Capability::GlobalPointer => &mut self.global_pointer,
             Capability::Terminal => &mut self.terminal,
+            Capability::OutputLevel => &mut self.output_level,
+            Capability::InputLevel => &mut self.input_level,
+            Capability::InputChoice => &mut self.input_choice,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 17] {
+    pub fn entries(&self) -> [(&'static str, Support); 20] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -297,6 +335,9 @@ impl Capabilities {
             overlay_windows,
             global_pointer,
             terminal,
+            output_level,
+            input_level,
+            input_choice,
         } = *self;
         [
             ("tray", tray),
@@ -316,6 +357,9 @@ impl Capabilities {
             ("overlay_windows", overlay_windows),
             ("global_pointer", global_pointer),
             ("terminal", terminal),
+            ("output_level", output_level),
+            ("input_level", input_level),
+            ("input_choice", input_choice),
         ]
     }
 }
@@ -454,6 +498,15 @@ mod tests {
             "a Linux session without a GPU source: samples without the GPU"
         );
         assert!(samples.offers(Some(Capability::SystemSample)));
+        let no_mixer = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
+        for level in [
+            Capability::OutputLevel,
+            Capability::InputLevel,
+            Capability::InputChoice,
+        ] {
+            assert!(Capabilities::ALL.offers(Some(level)));
+            assert!(!no_mixer.offers(Some(level)), "{level:?} without the mixer");
+        }
         let no_samples = Capabilities::ALL.with(Capability::SystemSample, Support::Absent);
         assert!(!no_samples.offers(gpu), "no GPU load without samples");
         let limited = samples.with(Capability::GpuSample, Support::Limited("platform.x"));
@@ -481,8 +534,12 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert_eq!(
                 capabilities(),
-                Capabilities::ALL.with(Capability::PerAppPlayback, Support::Absent),
-                "macOS offers every function but commanding one app's player"
+                Capabilities::ALL
+                    .with(Capability::PerAppPlayback, Support::Absent)
+                    .with(Capability::OutputLevel, Support::Absent)
+                    .with(Capability::InputLevel, Support::Absent),
+                "macOS offers every function but commanding one app's player and the device \
+                 levels"
             );
         } else {
             // The tray, the hotkeys, pasting, the media keys, per-app playback, keep awake and the colour picker
@@ -495,6 +552,9 @@ mod tests {
                 gpu_sample: Support::Absent,
                 processes: Support::Absent,
                 per_app_volume: Support::Absent,
+                output_level: Support::Absent,
+                input_level: Support::Absent,
+                input_choice: Support::Absent,
                 tray: Support::Absent,
                 global_hotkeys: Support::Absent,
                 synthetic_paste: Support::Absent,

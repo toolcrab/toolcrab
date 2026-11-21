@@ -94,10 +94,38 @@ pub fn outputs(sinks: &[Sink]) -> Vec<OutputDevice> {
     outputs
 }
 
+/// The listed input devices (monitors left out), sorted as `outputs`. A source has no
+/// transport the icon could tell, so it is `Other`.
+pub fn inputs(sources: &[Source]) -> Vec<OutputDevice> {
+    let mut inputs: Vec<OutputDevice> = sources
+        .iter()
+        .filter(|source| !source.monitor)
+        .map(|source| OutputDevice {
+            uid: source.name.clone(),
+            name: source
+                .description
+                .clone()
+                .unwrap_or_else(|| source.name.clone()),
+            transport: Transport::Other,
+        })
+        .collect();
+    inputs.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.uid.cmp(&b.uid))
+    });
+    inputs
+}
+
 /// The volume of the loudest channel, 0 to 1 (more than 100 % reads as 1); `None` without
 /// channel volumes.
 pub fn output_volume(sink: &Sink) -> Option<f32> {
-    let loudest = sink.channels.iter().map(|channel| channel.volume).max()?;
+    volume(&sink.channels)
+}
+
+fn volume(channels: &[super::server::Channel]) -> Option<f32> {
+    let loudest = channels.iter().map(|channel| channel.volume).max()?;
     Some(crate::clamp_volume(
         (f64::from(loudest) / f64::from(VOLUME_NORM)) as f32,
     ))
@@ -204,13 +232,17 @@ pub fn default_input<'a>(info: &ServerInfo, sources: &'a [Source]) -> Option<&'a
 
 pub fn snapshot(lists: &Lists, apps: &dyn Fn(&str) -> Option<DesktopEntry>) -> AudioSnapshot {
     let output = default_sink(&lists.info, &lists.sinks);
+    let input = default_input(&lists.info, &lists.sources);
     AudioSnapshot {
         processes: processes(&lists.streams, apps),
         default_output: output.map(|sink| sink.name.clone()),
         output_muted: output.and_then(|sink| sink.mute),
-        input_muted: default_input(&lists.info, &lists.sources).and_then(|source| source.mute),
+        input_muted: input.and_then(|source| source.mute),
         output_volume: output.and_then(output_volume),
         outputs: outputs(&lists.sinks),
+        default_input: input.map(|source| source.name.clone()),
+        input_volume: input.and_then(|source| volume(&source.channels)),
+        inputs: inputs(&lists.sources),
     }
 }
 
@@ -246,6 +278,62 @@ mod tests {
                 .collect::<HashMap<_, _>>(),
             ..Stream::default()
         }
+    }
+
+    fn source(name: &str, description: Option<&str>, monitor: bool, volume: u32) -> Source {
+        Source {
+            name: name.into(),
+            description: description.map(Into::into),
+            monitor,
+            mute: Some(false),
+            channels: vec![Channel {
+                position: "mono".into(),
+                volume,
+            }],
+        }
+    }
+
+    #[test]
+    fn the_input_list_leaves_out_monitors_and_the_default_is_a_microphone() {
+        let sources = vec![
+            source(
+                "speakers.monitor",
+                Some("Monitor of Speakers"),
+                true,
+                VOLUME_NORM,
+            ),
+            source("usb-mic", Some("USB microphone"), false, VOLUME_NORM / 2),
+            source("builtin-mic", Some("built-in Mic"), false, VOLUME_NORM),
+            source("nameless", None, false, 0),
+        ];
+        let mut lists = Lists {
+            sources,
+            ..Lists::default()
+        };
+        lists.info.default_source = Some("usb-mic".into());
+        let shot = snapshot(&lists, &none);
+        let uids: Vec<&str> = shot.inputs.iter().map(|input| input.uid.as_str()).collect();
+        assert_eq!(
+            uids,
+            ["builtin-mic", "nameless", "usb-mic"],
+            "by name, no monitor"
+        );
+        assert_eq!(shot.inputs[1].name, "nameless", "no description: the name");
+        assert_eq!(shot.default_input.as_deref(), Some("usb-mic"));
+        assert_eq!(shot.input_volume, Some(0.5));
+        assert_eq!(shot.input_muted, Some(false));
+
+        lists.info.default_source = Some("speakers.monitor".into());
+        let shot = snapshot(&lists, &none);
+        assert_eq!(shot.default_input, None, "a monitor is no microphone");
+        assert_eq!((shot.input_volume, shot.input_muted), (None, None));
+        assert_eq!(shot.inputs.len(), 3);
+
+        lists.sources.retain(|source| source.monitor);
+        assert!(
+            snapshot(&lists, &none).inputs.is_empty(),
+            "only monitors: no input"
+        );
     }
 
     #[test]
@@ -599,6 +687,7 @@ mod tests {
                 name: "mic".into(),
                 mute: Some(true),
                 monitor: false,
+                ..Source::default()
             }],
             streams: vec![stream(&[("application.process.id", "7")], false)],
         };
@@ -627,6 +716,7 @@ mod tests {
                 name: "speakers.monitor".into(),
                 mute: Some(false),
                 monitor: true,
+                ..Source::default()
             }],
             streams: Vec::new(),
         };

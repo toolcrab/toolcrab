@@ -158,6 +158,8 @@ settings:
         label: "Önce çalan uygulamalar"
       order:
         label: "Satır sırası"
+      listen_mic:
+        label: "Mikrofon seviyesini göster"
       volumes:
         label: "Kaydedilen ses düzeyleri"
     color:
@@ -264,6 +266,7 @@ settings:
     sort_description: "Kapalı: mikser açıkken sırasını korur. Açık: ses çalan uygulamalar en üste çıkar, ardından ses düzeyi değiştirilmiş uygulamalar gelir."
     order_description: "Kendi sıranızı belirlemek için bir uygulamayı simgesinden veya adından sürükleyin (ya da %{alt}%{shift}↑ / %{alt}%{shift}↓ tuşlarına basın); yerleştirmediğiniz uygulamalar ardından otomatik sırayla gelir."
     reset_order: "Otomatik sıraya sıfırla"
+    listen_mic_description: "Ses paneli ekrandayken mikrofonu ölçer. Kapalı: mikrofon hiçbir zaman kaydedilmez."
     volumes_description: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır. Bunları sıfırlamak için Modüller'de “Uygulama başına ses” modülünü açın."
     reset_volumes:
       one: "Tüm ses düzeylerini sıfırla (%{count} kayıtlı)"
@@ -522,6 +525,15 @@ audio:
     none_tooltip: "Çıkış: Çıkış yok — değiştirmek için tıklayın"
     widget_tooltip: "Çıkış: %{name} — değiştirmek için mikseri açın"
     widget_none_tooltip: "Çıkış: Çıkış yok — değiştirmek için mikseri açın"
+  master:
+    speakers: "Hoparlörler"
+    microphone: "Mikrofon"
+    listen: "Mikrofon seviyesini dinle"
+    stop_listening: "Dinlemeyi durdur"
+  input:
+    none: "Giriş yok"
+    tooltip: "Giriş: %{name} — değiştirmek için tıklayın"
+    none_tooltip: "Giriş: Giriş yok — değiştirmek için tıklayın"
   reason:
     no_bundle: "Bundle kimliği yok, bu yüzden ses düzeyi hatırlanamadı."
     toolcrab: "Bu, Toolcrab'ın kendisi."

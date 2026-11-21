@@ -1,4 +1,5 @@
-//! The output devices (name, UID, transport) from the HAL, and switching the default output.
+//! The output and input devices (name, UID, transport) from the HAL, and switching the
+//! default ones.
 //! Called on the audio watcher's and controller's threads, never on the main thread.
 
 use std::ptr::{NonNull, null};
@@ -6,24 +7,25 @@ use std::ptr::{NonNull, null};
 use anyhow::{Result, bail};
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
-    AudioObjectPropertyAddress, AudioObjectPropertySelector, AudioObjectSetPropertyData,
-    kAudioDevicePropertyDataSource, kAudioDevicePropertyDeviceUID, kAudioDevicePropertyStreams,
-    kAudioDevicePropertyTransportType, kAudioHardwarePropertyDefaultOutputDevice,
+    AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
+    AudioObjectSetPropertyData, kAudioDevicePropertyDataSource, kAudioDevicePropertyDeviceUID,
+    kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType,
+    kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
     kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain, kAudioObjectPropertyName,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput,
 };
 
 use super::audio::{SYSTEM, read_string, read_value};
 use crate::{OutputDevice, Transport, is_listed_output};
 
-fn scoped(selector: AudioObjectPropertySelector, output: bool) -> AudioObjectPropertyAddress {
+fn scoped(
+    selector: AudioObjectPropertySelector,
+    scope: AudioObjectPropertyScope,
+) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
         mSelector: selector,
-        mScope: if output {
-            kAudioObjectPropertyScopeOutput
-        } else {
-            kAudioObjectPropertyScopeGlobal
-        },
+        mScope: scope,
         mElement: kAudioObjectPropertyElementMain,
     }
 }
@@ -46,7 +48,10 @@ fn data_size(object: AudioObjectID, address: &AudioObjectPropertyAddress) -> usi
 
 /// Every audio device object.
 fn device_ids() -> Vec<AudioObjectID> {
-    let address = scoped(kAudioHardwarePropertyDevices, false);
+    let address = scoped(
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+    );
     let mut ids: Vec<AudioObjectID> =
         vec![0; data_size(SYSTEM, &address) / size_of::<AudioObjectID>()];
     if ids.is_empty() {
@@ -76,7 +81,7 @@ fn device_ids() -> Vec<AudioObjectID> {
 
 /// A `u32` property of the output scope (the data source of a built-in device).
 fn output_u32(device: AudioObjectID, selector: AudioObjectPropertySelector) -> Option<u32> {
-    let address = scoped(selector, true);
+    let address = scoped(selector, kAudioObjectPropertyScopeOutput);
     if data_size(device, &address) != size_of::<u32>() {
         return None;
     }
@@ -119,18 +124,31 @@ fn transport_of(transport: u32, data_source: Option<u32>) -> Transport {
 
 /// The devices that can play sound, without Toolcrab's own tap devices.
 pub(crate) fn output_devices() -> Vec<OutputDevice> {
+    devices(kAudioObjectPropertyScopeOutput)
+}
+
+/// The devices that can record sound, without Toolcrab's own tap devices.
+pub(crate) fn input_devices() -> Vec<OutputDevice> {
+    devices(kAudioObjectPropertyScopeInput)
+}
+
+/// The devices with streams in `scope` (output or input).
+fn devices(scope: AudioObjectPropertyScope) -> Vec<OutputDevice> {
     device_ids()
         .into_iter()
         .filter_map(|device| {
             let uid = read_string(device, kAudioDevicePropertyDeviceUID)?;
-            let streams = data_size(device, &scoped(kAudioDevicePropertyStreams, true))
+            let streams = data_size(device, &scoped(kAudioDevicePropertyStreams, scope))
                 / size_of::<AudioObjectID>();
             if !is_listed_output(&uid, streams) {
                 return None;
             }
             let transport =
                 read_value::<u32>(device, kAudioDevicePropertyTransportType).unwrap_or(0);
-            let source = output_u32(device, kAudioDevicePropertyDataSource);
+            // The headphones data source exists on the output side only.
+            let source = (scope == kAudioObjectPropertyScopeOutput)
+                .then(|| output_u32(device, kAudioDevicePropertyDataSource))
+                .flatten();
             Some(OutputDevice {
                 name: read_string(device, kAudioObjectPropertyName).unwrap_or_else(|| uid.clone()),
                 uid,
@@ -148,10 +166,19 @@ pub(crate) fn device_of(uid: &str) -> Option<AudioObjectID> {
 }
 
 pub(crate) fn set_default_output(uid: &str) -> Result<()> {
+    set_default(kAudioHardwarePropertyDefaultOutputDevice, uid, "output")
+}
+
+pub(crate) fn set_default_input(uid: &str) -> Result<()> {
+    set_default(kAudioHardwarePropertyDefaultInputDevice, uid, "input")
+}
+
+/// Writes the device `uid` to the system's default-device property `selector`.
+fn set_default(selector: AudioObjectPropertySelector, uid: &str, side: &str) -> Result<()> {
     let Some(device) = device_of(uid) else {
-        bail!("the output device `{uid}` is not connected");
+        bail!("the {side} device `{uid}` is not connected");
     };
-    let address = scoped(kAudioHardwarePropertyDefaultOutputDevice, false);
+    let address = scoped(selector, kAudioObjectPropertyScopeGlobal);
     // SAFETY: `device` is a readable `AudioObjectID` of the size given; the address is valid.
     let status = unsafe {
         AudioObjectSetPropertyData(
@@ -164,7 +191,7 @@ pub(crate) fn set_default_output(uid: &str) -> Result<()> {
         )
     };
     if status != 0 {
-        bail!("Core Audio could not switch the output device (error {status})");
+        bail!("Core Audio could not switch the {side} device (error {status})");
     }
     Ok(())
 }
@@ -206,13 +233,18 @@ mod tests {
 
     #[test]
     fn listing_the_devices_reads_only() {
-        let devices = output_devices();
-        assert!(
-            devices
-                .iter()
-                .all(|device| !device.uid.starts_with(crate::OWN_DEVICE_PREFIX))
-        );
+        for devices in [output_devices(), input_devices()] {
+            assert!(
+                devices
+                    .iter()
+                    .all(|device| !device.uid.starts_with(crate::OWN_DEVICE_PREFIX))
+            );
+        }
         assert_eq!(device_of("toolcrab-no-such-device"), None);
+        assert!(
+            set_default_input("toolcrab-no-such-device").is_err(),
+            "an unknown device is refused before anything is written"
+        );
     }
 
     /// Prints the transports and the count (no names), to compare with System Information:

@@ -1667,7 +1667,7 @@ pub(crate) mod tests {
                 .collect()
         };
         let everything = names(list(&specs, None, &settings, &lacks, &session).unwrap());
-        assert_eq!(everything.len(), specs.len() - 6, "{everything:?}");
+        assert_eq!(everything.len(), specs.len() - 7, "{everything:?}");
         assert!(!everything.iter().any(|name| name.starts_with("audio.")));
         assert!(!everything.contains(&"clipboard.paste_on_select".to_string()));
         assert!(everything.contains(&"clipboard.privacy".to_string()));

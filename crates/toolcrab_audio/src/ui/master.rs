@@ -1,0 +1,366 @@
+//! The master rows above the apps: the speakers, the input picker and the microphone, each a
+//! mute toggle, an optional meter slot, a slider and the percent (`logic::master_rows` picks
+//! what shows). Their columns line up with the app rows'.
+
+use toolcrab_platform::AudioSide;
+
+use super::*;
+use logic::{
+    MASTER_ROW_HEIGHT, MasterRows, ROW_PART_GAP, device_percent, input_name, input_tooltip,
+    listen_tooltip,
+};
+
+/// Three 2 pt bars with 1 pt between them (`level_indicator`).
+const INDICATOR_WIDTH: f32 = 8.0;
+
+/// The sliders of the speakers and the microphone (0–100 %).
+pub(super) struct MasterSliders {
+    speakers: Entity<SliderState>,
+    mic: Entity<SliderState>,
+    /// The side whose slider is held down.
+    dragging: Option<AudioSide>,
+    _events: [Subscription; 2],
+}
+
+impl MasterSliders {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<MixerSection>) -> Self {
+        let slider = |side: AudioSide, cx: &mut Context<MixerSection>| {
+            let state = cx.new(|_| {
+                SliderState::new()
+                    .min(0.0)
+                    .max(100.0)
+                    .step(1.0)
+                    .default_value(0.0)
+            });
+            let events = cx.subscribe_in(&state, window, move |this, state, event, window, cx| {
+                this.on_master_slider(side, state, event, window, cx);
+            });
+            (state, events)
+        };
+        let (speakers, speakers_events) = slider(AudioSide::Output, cx);
+        let (mic, mic_events) = slider(AudioSide::Input, cx);
+        Self {
+            speakers,
+            mic,
+            dragging: None,
+            _events: [speakers_events, mic_events],
+        }
+    }
+
+    fn state(&self, side: AudioSide) -> &Entity<SliderState> {
+        match side {
+            AudioSide::Output => &self.speakers,
+            AudioSide::Input => &self.mic,
+        }
+    }
+}
+
+impl AudioModel {
+    /// The master rows for this OS, the devices now and the listening choice.
+    pub(super) fn master_rows(&self) -> MasterRows {
+        let (_, output) = self.handle.outputs();
+        let (inputs, input) = self.handle.inputs();
+        logic::master_rows(
+            &toolcrab_platform::capabilities(),
+            output.is_some(),
+            input.is_some(),
+            !inputs.is_empty(),
+            self.handle.mic_listening(),
+        )
+    }
+
+    /// Turns the microphone's level on or off and saves the choice.
+    fn set_listening(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.handle.set_mic_listening(on);
+        if let Some(save) = self.on_listen_change.clone() {
+            save(on, cx);
+        }
+        cx.notify();
+    }
+}
+
+impl MixerSection {
+    fn on_master_slider(
+        &mut self,
+        side: AudioSide,
+        state: &Entity<SliderState>,
+        event: &SliderEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SliderEvent::Change(value) => {
+                let percent = value.end().round();
+                self.master.dragging = Some(side);
+                if value.end() != percent {
+                    state.update(cx, |state, cx| state.set_value(percent, window, cx));
+                }
+                let handle = self.model.read(cx).handle.clone();
+                if let Err(error) = handle.set_device_volume(side, percent / 100.0) {
+                    eprintln!("toolcrab: {error}");
+                }
+                cx.notify();
+            }
+            SliderEvent::Release(_) => {
+                self.master.dragging = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Moves the master sliders to the devices' volumes (changed by the volume keys too),
+    /// unless the pointer holds them.
+    pub(super) fn sync_master_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.model.read(cx).handle.clone();
+        for side in [AudioSide::Output, AudioSide::Input] {
+            let Some(volume) = handle.device_volume(side) else {
+                continue;
+            };
+            let percent = f32::from(device_percent(volume));
+            let state = self.master.state(side).clone();
+            if self.master.dragging != Some(side) && state.read(cx).value().end() != percent {
+                state.update(cx, |state, cx| state.set_value(percent, window, cx));
+            }
+        }
+    }
+
+    /// The master rows that show, top to bottom.
+    pub(super) fn render_master(
+        &self,
+        rows: MasterRows,
+        layout: RowLayout,
+        cx: &Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let speakers = rows
+            .speakers
+            .then(|| self.master_row(AudioSide::Output, rows, layout, cx));
+        let picker = rows.input_picker.then(|| {
+            h_flex()
+                .h(px(MASTER_ROW_HEIGHT))
+                .flex_none()
+                .min_w_0()
+                .child(device_picker(
+                    &self.model,
+                    "mixer-input",
+                    AudioSide::Input,
+                    true,
+                    cx,
+                ))
+                .into_any_element()
+        });
+        let mic = rows
+            .mic
+            .then(|| self.master_row(AudioSide::Input, rows, layout, cx));
+        [speakers, picker, mic].into_iter().flatten().collect()
+    }
+
+    fn master_row(
+        &self,
+        side: AudioSide,
+        rows: MasterRows,
+        layout: RowLayout,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = cx.theme();
+        let model = self.model.read(cx);
+        let handle = model.handle.clone();
+        let (id, label, (tooltip, muted, no_control), icon) = match side {
+            AudioSide::Output => {
+                let state = logic::mute_all_button(model.output_muted);
+                let icon = if state.1 {
+                    Lucide::VolumeX
+                } else {
+                    Lucide::Volume2
+                };
+                ("master-speakers", t!("audio.master.speakers"), state, icon)
+            }
+            AudioSide::Input => {
+                let state = logic::mic_button(model.input_muted);
+                let icon = if state.1 { Lucide::MicOff } else { Lucide::Mic };
+                ("master-mic", t!("audio.master.microphone"), state, icon)
+            }
+        };
+        let refresh = self.model.clone();
+        let mute_handle = handle.clone();
+        let mute = icon_button(SharedString::from(format!("{id}-mute")), icon, tooltip)
+            .flex_none()
+            .when(muted, |this| this.danger())
+            .disabled(no_control)
+            .on_click(move |_, _, cx| {
+                let result = match side {
+                    AudioSide::Output => mute_handle.mute_all(None),
+                    AudioSide::Input => mute_handle.mic_mute(None),
+                };
+                if let Err(error) = result {
+                    eprintln!("toolcrab: {error}");
+                }
+                refresh.update(cx, |model, cx| model.refresh(cx));
+            });
+        let lead = h_flex()
+            .w(px(lead_width(layout)))
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .child(mute)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .child(label.clone()),
+            )
+            .children(
+                rows.meter_slot
+                    .then(|| self.meter_slot(side, rows, cx).into_any_element()),
+            );
+        let volume = handle.device_volume(side);
+        let slider = div()
+            .id(SharedString::from(format!("{id}-slider")))
+            .flex_1()
+            .min_w_0()
+            .child(Slider::new(self.master.state(side)).disabled(volume.is_none()))
+            .tooltip(move |window, cx| {
+                Tooltip::new(toolcrab_ui::tooltip::text(label.clone())).build(window, cx)
+            });
+        let percent = div()
+            .w(px(PERCENT_WIDTH))
+            .flex_none()
+            .text_right()
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(tokens::TEXT_SMALL))
+            .text_color(theme.muted_foreground)
+            .children(volume.map(|volume| percent_text(device_percent(volume))));
+        h_flex()
+            .id(SharedString::from(format!("{id}-row")))
+            .h(px(MASTER_ROW_HEIGHT))
+            .flex_none()
+            .px_1()
+            .gap_1()
+            .items_center()
+            .child(lead)
+            .child(slider)
+            .child(percent)
+            // Under the app rows' buttons, so the sliders end in the same column.
+            .when(layout == RowLayout::Wide, |this| {
+                this.child(div().w(px(buttons_width())).flex_none())
+            })
+            .into_any_element()
+    }
+
+    /// The listening button's place (a blank on the speakers row) and the level: the same
+    /// width in every state, so nothing moves when listening starts.
+    fn meter_slot(&self, side: AudioSide, rows: MasterRows, cx: &Context<Self>) -> gpui::Div {
+        let theme = cx.theme();
+        let shows_meter = match side {
+            AudioSide::Output => rows.speakers_meter,
+            AudioSide::Input => rows.mic_meter,
+        };
+        let level = self.device_levels.get(&side).copied().unwrap_or(0.0);
+        let bars = bar_heights(level, bar_time(self.epoch.elapsed())).filter(|_| shows_meter);
+        let meter = h_flex()
+            .w(px(INDICATOR_WIDTH))
+            .flex_none()
+            .justify_end()
+            .when_some(bars, |this, bars| {
+                this.child(level_indicator(bars, theme.success))
+            });
+        let button = match side {
+            AudioSide::Input if rows.listen_button => {
+                let on = self.model.read(cx).handle.mic_listening();
+                let model = self.model.clone();
+                icon_button("master-listen", Lucide::AudioLines, listen_tooltip(on))
+                    .flex_none()
+                    .selected(on)
+                    .on_click(move |_, _, cx| {
+                        model.update(cx, |model, cx| model.set_listening(!on, cx));
+                    })
+                    .into_any_element()
+            }
+            _ => div()
+                .size(px(tokens::ICON_BUTTON))
+                .flex_none()
+                .into_any_element(),
+        };
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .child(button)
+            .child(meter)
+    }
+}
+
+/// The width of an app row's grip, icon and name, so a master slider starts where theirs do.
+fn lead_width(layout: RowLayout) -> f32 {
+    let name = match layout {
+        RowLayout::Narrow => NARROW_NAME_WIDTH,
+        RowLayout::Wide => NAME_WIDTH,
+    };
+    toolcrab_ui::sortable::GRIP_SIZE + tokens::APP_ICON + name + 2.0 * ROW_PART_GAP
+}
+
+/// The width of a wide app row's buttons (the play button only where it is offered).
+fn buttons_width() -> f32 {
+    let play = toolcrab_platform::capabilities()
+        .offers(Some(toolcrab_platform::Capability::PerAppPlayback));
+    let buttons = logic::ROW_BUTTONS + usize::from(play);
+    buttons as f32 * tokens::ICON_BUTTON + (buttons - 1) as f32 * ROW_PART_GAP
+}
+
+/// The default device picker of `side`: the current device's icon (and name), a menu of the
+/// devices.
+pub(super) fn device_picker(
+    model: &Entity<AudioModel>,
+    id: &'static str,
+    side: AudioSide,
+    with_name: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let handle = model.read(cx).handle.clone();
+    let list = move |handle: &AudioHandle| match side {
+        AudioSide::Output => handle.outputs(),
+        AudioSide::Input => handle.inputs(),
+    };
+    let (devices, default) = list(&handle);
+    let current = devices
+        .iter()
+        .find(|device| Some(&device.uid) == default.as_ref());
+    let name = current.map(|device| device.name.as_str());
+    let (icon, tooltip, name) = match side {
+        AudioSide::Output => (
+            current.map_or(Lucide::Speaker, |device| {
+                logic::transport_icon(device.transport)
+            }),
+            logic::output_tooltip(name),
+            logic::output_name(name),
+        ),
+        AudioSide::Input => (Lucide::Mic, input_tooltip(name), input_name(name)),
+    };
+    let button = Button::new(id)
+        .icon(icon)
+        .ghost()
+        .small()
+        .tab_stop(true)
+        .tooltip(toolcrab_ui::tooltip::text(tooltip))
+        .when(with_name, |this| this.label(name));
+    button.dropdown_menu(move |menu, _, _| {
+        let handle = handle.clone();
+        let (devices, default) = list(&handle);
+        let lines = logic::default_device_menu(&devices, default.as_deref());
+        device_menu(
+            menu,
+            lines,
+            Rc::new(move |uid, _| {
+                let Some(uid) = uid else { return };
+                let result = match side {
+                    AudioSide::Output => handle.set_default_output(&uid),
+                    AudioSide::Input => handle.set_default_input(&uid),
+                };
+                if let Err(error) = result {
+                    eprintln!("toolcrab: {error}");
+                }
+            }),
+        )
+    })
+}

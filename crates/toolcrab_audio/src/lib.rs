@@ -53,6 +53,8 @@ pub struct AudioSettings {
     /// The mixer rows in the order the user dragged them (row keys: bundle ids). Empty: the
     /// automatic order. Apps not in the list follow it in the automatic order.
     pub order: Vec<String>,
+    /// The sound panel shows the microphone's level (recording it while the panel shows).
+    pub listen_mic: bool,
 }
 
 impl AudioSettings {
@@ -85,6 +87,15 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::List { members: None },
             json!([]),
             "The mixer rows by bundle id in your order; empty: the automatic order.",
+        )
+        .page("Audio"),
+        SettingSpec::new(
+            "audio",
+            "listen_mic",
+            "Show the microphone level",
+            Kind::Bool,
+            json!(false),
+            "The sound panel measures the microphone while it is on screen; off: it is never recorded.",
         )
         .page("Audio"),
         SettingSpec::new(
@@ -242,6 +253,51 @@ impl AudioHandle {
         self.shared.keep_metering();
     }
 
+    /// Keeps the app meters and the device levels running for about a second; call it
+    /// repeatedly while the sound panel is on screen (only there: it may record the mic).
+    pub fn keep_panel(&self) {
+        self.shared.keep_panel();
+    }
+
+    /// The user wants the microphone's level in the sound panel (off by default).
+    pub fn mic_listening(&self) -> bool {
+        self.shared.mic_listening()
+    }
+
+    /// Turns the microphone's level on or off.
+    pub fn set_mic_listening(&self, on: bool) {
+        self.shared.set_mic_listening(on);
+    }
+
+    /// The smoothed level (0–1) of the running device levels. One reader only: the panel.
+    pub fn device_levels(&self) -> std::collections::BTreeMap<toolcrab_platform::AudioSide, f32> {
+        self.shared.device_levels()
+    }
+
+    /// The volume (0..=1) of the default device of `side` (`None`: no volume control).
+    pub fn device_volume(&self, side: toolcrab_platform::AudioSide) -> Option<f32> {
+        self.shared.device_volume(side)
+    }
+
+    /// Sets the volume of the default device of `side` (clamped to 0..=1) without waiting.
+    pub fn set_device_volume(
+        &self,
+        side: toolcrab_platform::AudioSide,
+        volume: f32,
+    ) -> Result<f32, String> {
+        self.shared.set_device_volume(side, volume)
+    }
+
+    /// The input devices now and the default one's UID.
+    pub fn inputs(&self) -> (Vec<toolcrab_platform::OutputDevice>, Option<String>) {
+        (self.shared.inputs(), self.shared.default_input())
+    }
+
+    /// Makes `uid` the default input device (the answer arrives with the next update).
+    pub fn set_default_input(&self, uid: &str) -> Result<(), String> {
+        self.shared.set_default_input(uid).map(|_| ())
+    }
+
     /// The smoothed level (0–1) of every metered app by bundle id. One reader only: the mixer.
     pub fn levels(&self) -> std::collections::BTreeMap<String, f32> {
         self.shared.levels()
@@ -330,6 +386,7 @@ impl Feature for AudioFeature {
                 self.shared.clone(),
                 store,
                 self.fake_players.clone(),
+                toolcrab_platform::Capabilities::ALL,
             )?;
             self.service = Some(service);
             return Ok(());
@@ -347,6 +404,7 @@ impl Feature for AudioFeature {
             self.shared.clone(),
             store,
             players,
+            toolcrab_platform::capabilities(),
         )?);
         Ok(())
     }
@@ -719,8 +777,8 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
     use toolcrab_core::{ErrorCode, Registry};
     use toolcrab_platform::{
-        AudioProcess, AudioSnapshot, AudioSource, AudioWatch, OnAudioUpdate, Pid, TapError,
-        TapMeter, VolumeTap,
+        AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, OnAudioUpdate, Pid,
+        TapError, TapMeter, VolumeTap,
     };
 
     pub(crate) use toolcrab_core::testing::TempDir;
@@ -758,6 +816,15 @@ pub(crate) mod tests {
         balance_reads: usize,
         /// Each `set_output_balance` call, in order.
         balance_calls: Vec<f32>,
+        /// Each `set_volume` and `set_default_input` call, in order.
+        volume_calls: Vec<(AudioSide, f32)>,
+        input_calls: Vec<String>,
+        /// The device levels running now.
+        levels: Vec<(AudioSide, Arc<TapMeter>)>,
+        /// The input side as the next snapshot reports it.
+        inputs: Vec<toolcrab_platform::OutputDevice>,
+        default_input: Option<String>,
+        input_volume: Option<f32>,
         balance_fails: bool,
     }
 
@@ -822,22 +889,19 @@ pub(crate) mod tests {
 
     impl FakeSource {
         fn emit(&self, processes: Vec<AudioProcess>, output: Option<&str>) {
-            let (output_muted, input_muted, output_volume, outputs) = {
+            let snapshot = {
                 let state = self.0.lock().unwrap();
-                (
-                    state.output_muted,
-                    state.input_muted,
-                    state.output_volume,
-                    state.outputs.clone(),
-                )
-            };
-            let snapshot = AudioSnapshot {
-                processes,
-                default_output: output.map(str::to_string),
-                output_muted,
-                input_muted,
-                output_volume,
-                outputs,
+                AudioSnapshot {
+                    processes,
+                    default_output: output.map(str::to_string),
+                    output_muted: state.output_muted,
+                    input_muted: state.input_muted,
+                    output_volume: state.output_volume,
+                    outputs: state.outputs.clone(),
+                    default_input: state.default_input.clone(),
+                    input_volume: state.input_volume,
+                    inputs: state.inputs.clone(),
+                }
             };
             let callback = {
                 let mut state = self.0.lock().unwrap();
@@ -886,6 +950,30 @@ pub(crate) mod tests {
             let state = self.0.lock().unwrap();
             let found = state.meters.iter().find(|(on, _)| on == pids);
             found.expect("a meter on these pids").1.clone()
+        }
+
+        /// The running device levels, by side.
+        fn levels(&self) -> Vec<AudioSide> {
+            let state = self.0.lock().unwrap();
+            state.levels.iter().map(|(side, _)| *side).collect()
+        }
+
+        fn level_meter(&self, side: AudioSide) -> Arc<TapMeter> {
+            let state = self.0.lock().unwrap();
+            let found = state.levels.iter().find(|(on, _)| *on == side);
+            found.expect("a level on this side").1.clone()
+        }
+
+        /// The default input (and its volume) changes; the watcher reports it.
+        fn external_input(&self, uid: Option<&str>, volume: Option<f32>) {
+            let (processes, output) = {
+                let mut state = self.0.lock().unwrap();
+                state.default_input = uid.map(str::to_string);
+                state.input_volume = volume;
+                let snapshot = &state.snapshot;
+                (snapshot.processes.clone(), snapshot.default_output.clone())
+            };
+            self.emit(processes, output.as_deref());
         }
 
         /// The system volume changes (the volume keys); the watcher reports it.
@@ -1044,6 +1132,25 @@ pub(crate) mod tests {
             Ok(())
         }
 
+        fn set_volume(&self, side: AudioSide, volume: f32) -> Result<()> {
+            self.0.lock().unwrap().volume_calls.push((side, volume));
+            Ok(())
+        }
+
+        fn set_default_input(&self, uid: &str) -> Result<()> {
+            self.0.lock().unwrap().input_calls.push(uid.to_string());
+            Ok(())
+        }
+
+        fn start_level(&self, side: AudioSide) -> Result<Box<dyn VolumeTap>, TapError> {
+            let meter = Arc::new(TapMeter::new(1.0));
+            self.0.lock().unwrap().levels.push((side, meter.clone()));
+            Ok(Box::new(FakeLevel {
+                state: self.0.clone(),
+                meter,
+            }))
+        }
+
         fn start_meter(&self, pids: &[Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
             let mut state = self.0.lock().unwrap();
             if state.fail_meters {
@@ -1058,6 +1165,27 @@ pub(crate) mod tests {
                 state: self.0.clone(),
                 meter,
             }))
+        }
+    }
+
+    /// A device level of the fake; dropping it ends it.
+    struct FakeLevel {
+        state: Arc<Mutex<FakeState>>,
+        meter: Arc<TapMeter>,
+    }
+
+    impl VolumeTap for FakeLevel {
+        fn meter(&self) -> Arc<TapMeter> {
+            self.meter.clone()
+        }
+    }
+
+    impl Drop for FakeLevel {
+        fn drop(&mut self) {
+            let mut state = self.state.lock().unwrap();
+            state
+                .levels
+                .retain(|(_, meter)| !Arc::ptr_eq(meter, &self.meter));
         }
     }
 
@@ -1344,6 +1472,41 @@ pub(crate) mod tests {
         assert!(
             read(&settings).is_err(),
             "not a string: the caller uses the default"
+        );
+    }
+
+    #[test]
+    fn mic_listening_is_off_by_default_and_survives_a_save_and_load() {
+        let dir = TempDir::new("au-listen-setting");
+        let path = dir.path().join("config.toml");
+        let read = |settings: &toolcrab_core::Settings| {
+            settings
+                .section::<AudioSettings>("audio")
+                .map(|section| section.listen_mic)
+        };
+        let mut settings = toolcrab_core::Settings::default();
+        assert!(!read(&settings).unwrap(), "off without a section");
+        settings.set_key("audio", "sort", SortMode::ActiveFirst.as_config());
+        assert!(!read(&settings).unwrap(), "off when the key is missing");
+        settings.set_key("audio", "listen_mic", true);
+        settings.save(&path).unwrap();
+        let loaded = toolcrab_core::Settings::load(&path).unwrap();
+        assert!(read(&loaded).unwrap());
+        assert_eq!(
+            loaded
+                .section::<AudioSettings>("audio")
+                .unwrap()
+                .sort_mode(),
+            SortMode::ActiveFirst,
+            "the other keys kept"
+        );
+        settings.set_key("audio", "listen_mic", false);
+        settings.save(&path).unwrap();
+        assert!(!read(&toolcrab_core::Settings::load(&path).unwrap()).unwrap());
+        settings.set_key("audio", "listen_mic", "yes");
+        assert!(
+            read(&settings).is_err(),
+            "not a bool: the caller uses the default"
         );
     }
 
@@ -3089,5 +3252,162 @@ pub(crate) mod tests {
             setup.handle.toggle_playback(&made_up).is_err(),
             "the thread is gone"
         );
+    }
+
+    /// Speakers and a microphone at 40 % / 50 %, two inputs, Music (200) playing.
+    fn with_mic(name: &str) -> Setup {
+        let mut setup = setup(name);
+        {
+            let mut state = setup.source.0.lock().unwrap();
+            state.output_volume = Some(0.4);
+            state.inputs = vec![device("mic", "Built-in Mic"), device("usb", "USB Mic")];
+            state.default_input = Some("mic".into());
+            state.input_volume = Some(0.5);
+        }
+        start(&mut setup);
+        setup
+            .source
+            .emit(vec![process(200, None, true)], Some("speakers"));
+        wait_until("input", || setup.handle.inputs().1.is_some());
+        setup
+    }
+
+    /// Renews the panel's lease, as the shown sound panel does, until `done` (3 s at most).
+    fn keep_panel_until(setup: &Setup, what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            setup.handle.keep_panel();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Renews the panel's lease for `time`, asserting `check` all along.
+    fn keep_panel_for(setup: &Setup, time: Duration, check: impl Fn() -> bool, what: &str) {
+        let until = Instant::now() + time;
+        while Instant::now() < until {
+            setup.handle.keep_panel();
+            assert!(check(), "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn the_panel_measures_the_speakers_but_never_the_mic_until_listening_is_on() {
+        use AudioSide::*;
+        let setup = with_mic("au-level-off");
+        assert!(!setup.handle.mic_listening(), "off by default");
+        assert!(
+            setup.source.levels().is_empty(),
+            "nothing before the panel shows"
+        );
+        keep_panel_until(&setup, "speakers level", || {
+            setup.source.levels() == [Output]
+        });
+        keep_panel_for(
+            &setup,
+            Duration::from_millis(200),
+            || setup.source.levels() == [Output],
+            "the mic is not recorded while listening is off",
+        );
+        setup.handle.set_mic_listening(true);
+        keep_panel_until(&setup, "mic level", || setup.source.levels().len() == 2);
+        setup.handle.set_mic_listening(false);
+        wait_until("mic stops at once", || setup.source.levels() == [Output]);
+    }
+
+    #[test]
+    fn hiding_the_panel_stops_both_levels_within_a_second() {
+        let setup = with_mic("au-level-hide");
+        setup.handle.set_mic_listening(true);
+        keep_panel_until(&setup, "both levels", || setup.source.levels().len() == 2);
+        let meter = setup.source.level_meter(AudioSide::Output);
+        meter.record(0.8, 0.8, Instant::now());
+        let levels = setup.handle.device_levels();
+        assert!(levels[&AudioSide::Output] > 0.0, "{levels:?}");
+        assert_eq!(levels[&AudioSide::Input], 0.0, "a silent mic");
+        wait_until_within("levels stop", Duration::from_millis(1200), || {
+            setup.source.levels().is_empty()
+        });
+        assert!(setup.handle.device_levels().is_empty());
+        assert!(
+            setup.handle.mic_listening(),
+            "the choice outlives the panel"
+        );
+    }
+
+    #[test]
+    fn the_media_buttons_lease_never_starts_a_device_level() {
+        let setup = with_mic("au-level-media");
+        setup.handle.set_mic_listening(true);
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            setup.handle.keep_metering();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(setup.source.levels().is_empty());
+        assert!(!setup.source.meters().is_empty(), "the app meters run");
+    }
+
+    #[test]
+    fn a_new_default_input_restarts_the_mic_level() {
+        let setup = with_mic("au-level-restart");
+        setup.handle.set_mic_listening(true);
+        keep_panel_until(&setup, "both levels", || setup.source.levels().len() == 2);
+        let before = setup.source.level_meter(AudioSide::Input);
+        setup.source.external_input(Some("usb"), Some(0.7));
+        keep_panel_until(&setup, "restarted mic level", || {
+            setup.source.levels().len() == 2
+                && !Arc::ptr_eq(&before, &setup.source.level_meter(AudioSide::Input))
+        });
+        assert_eq!(setup.handle.inputs().1.as_deref(), Some("usb"));
+        assert_eq!(setup.handle.device_volume(AudioSide::Input), Some(0.7));
+        setup.source.external_input(None, None);
+        keep_panel_until(&setup, "no input, no mic level", || {
+            setup.source.levels() == [AudioSide::Output]
+        });
+    }
+
+    #[test]
+    fn a_device_volume_is_clamped_shown_at_once_and_refused_without_a_control() {
+        use AudioSide::*;
+        let setup = with_mic("au-device-volume");
+        assert_eq!(setup.handle.device_volume(Output), Some(0.4));
+        assert_eq!(setup.handle.set_device_volume(Input, 1.5), Ok(1.0));
+        assert_eq!(setup.handle.device_volume(Input), Some(1.0));
+        assert_eq!(setup.handle.set_device_volume(Output, -0.2), Ok(0.0));
+        assert_eq!(setup.handle.set_device_volume(Output, 0.45), Ok(0.45));
+        assert!(setup.handle.set_device_volume(Output, f32::NAN).is_err());
+        wait_until("volume calls", || {
+            setup.source.0.lock().unwrap().volume_calls.len() == 3
+        });
+        assert_eq!(
+            setup.source.0.lock().unwrap().volume_calls,
+            [(Input, 1.0), (Output, 0.0), (Output, 0.45)]
+        );
+        setup.source.external_input(Some("mic"), None);
+        wait_until("no input volume", || {
+            setup.handle.device_volume(Input).is_none()
+        });
+        assert!(setup.handle.set_device_volume(Input, 0.5).is_err());
+    }
+
+    #[test]
+    fn the_default_input_is_chosen_from_the_listed_inputs_only() {
+        let setup = with_mic("au-set-input");
+        let (inputs, default) = setup.handle.inputs();
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(default.as_deref(), Some("mic"));
+        assert_eq!(setup.handle.set_default_input("usb"), Ok(()));
+        assert_eq!(setup.handle.set_default_input("built-in mic"), Ok(()));
+        assert!(
+            setup.handle.set_default_input("speakers").is_err(),
+            "an output"
+        );
+        assert!(setup.handle.set_default_input("").is_err());
+        wait_until("input calls", || {
+            setup.source.0.lock().unwrap().input_calls.len() == 2
+        });
+        assert_eq!(setup.source.0.lock().unwrap().input_calls, ["usb", "mic"]);
     }
 }

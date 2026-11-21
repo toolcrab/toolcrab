@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use super::meter::{Hears, Recorder};
 use super::restore::{self, Ledger, StateFile, Touched};
-use super::server::{Call, Server, Stream, VOLUME_MAX, VOLUME_NORM};
+use super::server::{Call, Recorded, Server, Stream, VOLUME_MAX, VOLUME_NORM};
 use crate::audio::{ChannelGains, TapError, TapMeter, VolumeTap};
 
 /// How often a volume tap looks for a new gain or balance.
@@ -307,10 +307,12 @@ impl Worker {
                 return;
             }
             if tracked.recorder.is_none() {
-                tracked.recorder =
-                    self.hub.server.record(*index).ok().and_then(|recording| {
-                        Recorder::start(recording, self.meter.clone(), hears)
-                    });
+                tracked.recorder = self
+                    .hub
+                    .server
+                    .record(Recorded::Stream(*index))
+                    .ok()
+                    .and_then(|recording| Recorder::start(recording, self.meter.clone(), hears));
                 free -= usize::from(tracked.recorder.is_some());
             }
         }

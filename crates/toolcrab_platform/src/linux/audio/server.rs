@@ -52,7 +52,10 @@ pub struct Sink {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Source {
     pub name: String,
+    pub description: Option<String>,
     pub mute: Option<bool>,
+    /// Channel positions with their raw volumes, as for a sink.
+    pub channels: Vec<Channel>,
     /// True for the monitor of a sink, which is not a microphone.
     pub monitor: bool,
 }
@@ -214,7 +217,22 @@ pub enum Call {
         source: String,
         muted: bool,
     },
+    SourceVolume {
+        source: String,
+        volumes: Vec<u32>,
+    },
     DefaultSink(String),
+    DefaultSource(String),
+}
+
+/// What a record stream listens to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recorded {
+    /// One sink input (`direct_on_input` on its sink's monitor).
+    Stream(u32),
+    /// The default sink's monitor (`Output`) or the default source (`Input`), as they are when
+    /// the stream opens.
+    Default(crate::AudioSide),
 }
 
 /// The operations of the sound server the audio feature uses. Every call may block for a
@@ -227,8 +245,8 @@ pub trait Server: Send + Sync + 'static {
     fn call(&self, call: &Call) -> Result<()>;
     /// Starts listening to the server's change events.
     fn subscribe(&self) -> Result<Subscription>;
-    /// Starts recording the stream `index` (see `meter`).
-    fn record(&self, index: u32) -> Result<Recording>;
+    /// Starts recording `what` (see `meter`).
+    fn record(&self, what: Recorded) -> Result<Recording>;
 }
 
 /// A running subscription to the server's change events.
@@ -394,9 +412,12 @@ impl From<SourceInfo> for Source {
     fn from(info: SourceInfo) -> Self {
         let monitor = info.monitor_of_sink.is_some()
             || info.properties.get_str("device.class") == Some("monitor");
+        let (channels, _) = channels(&info.channel_map, &info.volume);
         Source {
             name: info.name,
+            description: non_empty(info.description),
             mute: Some(info.muted),
+            channels,
             monitor,
         }
     }

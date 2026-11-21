@@ -164,6 +164,8 @@ settings:
         label: "Primero las apps que reproducen"
       order:
         label: "Orden de las filas"
+      listen_mic:
+        label: "Mostrar el nivel del micrófono"
       volumes:
         label: "Volúmenes guardados"
     color:
@@ -270,6 +272,7 @@ settings:
     sort_description: "Desactivado: el mezclador mantiene su orden mientras está abierto. Activado: las apps que reproducen suben arriba y luego las que tienen el volumen cambiado."
     order_description: "Arrastrar una app por su ícono o su nombre (o presionar %{alt}%{shift}↑ / %{alt}%{shift}↓) para definir un orden propio; las apps sin ubicar siguen en orden automático."
     reset_order: "Restablecer el orden automático"
+    listen_mic_description: "El panel de sonido mide el micrófono mientras está en pantalla. Desactivado: el micrófono nunca se graba."
     volumes_description: "Los volúmenes cambiados se recuerdan por app. Para restablecerlos, activa Audio por app en Módulos."
     reset_volumes:
       one: "Restablecer todos los volúmenes (%{count} guardado)"
@@ -542,6 +545,15 @@ audio:
     none_tooltip: "Salida: sin salida; clic para cambiar"
     widget_tooltip: "Salida: %{name}; abrir el mezclador para cambiar"
     widget_none_tooltip: "Salida: sin salida; abrir el mezclador para cambiar"
+  master:
+    speakers: "Altavoces"
+    microphone: "Micrófono"
+    listen: "Escuchar el nivel del micrófono"
+    stop_listening: "Dejar de escuchar"
+  input:
+    none: "Sin entrada"
+    tooltip: "Entrada: %{name}; clic para cambiar"
+    none_tooltip: "Entrada: sin entrada; clic para cambiar"
   reason:
     no_bundle: "No tiene ID de paquete, así que no se pudo recordar su volumen."
     toolcrab: "Es el propio Toolcrab."

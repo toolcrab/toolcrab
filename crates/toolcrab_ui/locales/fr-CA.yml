@@ -164,6 +164,8 @@ settings:
         label: "Apps en lecture en premier"
       order:
         label: "Ordre des lignes"
+      listen_mic:
+        label: "Afficher le niveau du micro"
       volumes:
         label: "Volumes enregistrés"
     color:
@@ -270,6 +272,7 @@ settings:
     sort_description: "Désactivé : le mélangeur garde son ordre tant qu’il est ouvert. Activé : les apps en lecture passent en haut, puis les apps dont le volume a été modifié."
     order_description: "Faites glisser une app par son icône ou son nom (ou appuyez sur %{alt}%{shift}↑ / %{alt}%{shift}↓) pour définir votre propre ordre; les apps que vous n’avez pas placées suivent dans l’ordre automatique."
     reset_order: "Rétablir l’ordre automatique"
+    listen_mic_description: "Le panneau du son mesure le micro tant qu'il est à l'écran. Désactivé : le micro n'est jamais enregistré."
     volumes_description: "Les volumes que vous avez modifiés sont mémorisés par app. Activez Audio par app dans Modules pour les réinitialiser."
     reset_volumes:
       one: "Réinitialiser tous les volumes (%{count} enregistré)"
@@ -542,6 +545,15 @@ audio:
     none_tooltip: "Sortie : aucune — cliquez pour changer"
     widget_tooltip: "Sortie : %{name} — ouvrez le mélangeur pour changer"
     widget_none_tooltip: "Sortie : aucune — ouvrez le mélangeur pour changer"
+  master:
+    speakers: "Haut-parleurs"
+    microphone: "Micro"
+    listen: "Écouter le niveau du micro"
+    stop_listening: "Arrêter d'écouter"
+  input:
+    none: "Aucune entrée"
+    tooltip: "Entrée : %{name} — cliquez pour changer"
+    none_tooltip: "Entrée : aucune — cliquez pour changer"
   reason:
     no_bundle: "Elle n’a pas d’identifiant de bundle, son volume n’a donc pas pu être mémorisé."
     toolcrab: "C’est Toolcrab lui-même."

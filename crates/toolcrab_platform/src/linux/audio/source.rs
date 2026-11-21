@@ -16,8 +16,9 @@ use anyhow::{Context, Result, bail};
 use pulse_native::Facility;
 
 use super::balance;
+use super::meter::{Hears, Recorder};
 use super::restore::StateFile;
-use super::server::{self, Call, Server, Sink};
+use super::server::{self, Call, Recorded, Server, Sink};
 use super::snapshot::{self, DesktopLookup, Lists};
 use super::tap::{self, Hub};
 use crate::audio::{
@@ -225,6 +226,64 @@ impl AudioSource for PulseAudioSource {
         })
     }
 
+    fn set_volume(&self, side: crate::AudioSide, volume: f32) -> Result<()> {
+        if volume.is_nan() {
+            bail!("the volume is not a number");
+        }
+        // Linear in the raw volume, as the snapshot reads it and the system mixers show it.
+        let raw =
+            (f64::from(volume.clamp(0.0, 1.0)) * f64::from(server::VOLUME_NORM)).round() as u32;
+        let lists = self.reader.lists()?;
+        let call = match side {
+            crate::AudioSide::Output => {
+                let sink = snapshot::default_sink(&lists.info, &lists.sinks)
+                    .context("there is no audio output device")?;
+                Call::SinkVolume {
+                    sink: checked_name(&sink.name)?.to_owned(),
+                    volumes: device_volumes(&sink.channels, raw),
+                }
+            }
+            crate::AudioSide::Input => {
+                let source = snapshot::default_input(&lists.info, &lists.sources)
+                    .context("there is no audio input device")?;
+                Call::SourceVolume {
+                    source: checked_name(&source.name)?.to_owned(),
+                    volumes: device_volumes(&source.channels, raw),
+                }
+            }
+        };
+        self.reader.server.call(&call)
+    }
+
+    fn set_default_input(&self, uid: &str) -> Result<()> {
+        let uid = checked_name(uid)?;
+        let sources = self.reader.server.sources()?;
+        if !snapshot::inputs(&sources)
+            .iter()
+            .any(|input| input.uid == uid)
+        {
+            bail!("there is no input device {uid:?}");
+        }
+        self.reader
+            .server
+            .call(&Call::DefaultSource(uid.to_owned()))
+    }
+
+    fn start_level(&self, side: crate::AudioSide) -> Result<Box<dyn VolumeTap>, TapError> {
+        let recording = self
+            .reader
+            .server
+            .record(Recorded::Default(side))
+            .map_err(|_| TapError::NoOutputDevice)?;
+        let meter = Arc::new(crate::TapMeter::new(1.0));
+        let recorder = Recorder::start(recording, meter.clone(), Hears::AsIs)
+            .ok_or(TapError::NoOutputDevice)?;
+        Ok(Box::new(LevelTap {
+            meter,
+            _recorder: recorder,
+        }))
+    }
+
     fn output_balance(&self) -> Result<Option<f32>> {
         Ok(self
             .reader
@@ -247,6 +306,31 @@ impl AudioSource for PulseAudioSource {
             sink: checked_name(&sink.name)?.to_owned(),
             volumes,
         })
+    }
+}
+
+/// A device's volume at `raw` on every channel, keeping its balance: the loudest channel gets
+/// `raw`, the others their share of it.
+fn device_volumes(channels: &[server::Channel], raw: u32) -> Vec<u32> {
+    let loudest = channels.iter().map(|channel| channel.volume).max();
+    match loudest {
+        Some(loudest) if loudest > 0 && channels.len() > 1 => channels
+            .iter()
+            .map(|channel| (u64::from(channel.volume) * u64::from(raw) / u64::from(loudest)) as u32)
+            .collect(),
+        _ => vec![raw],
+    }
+}
+
+/// The level of a default device; dropping it ends the recording.
+struct LevelTap {
+    meter: Arc<crate::TapMeter>,
+    _recorder: Recorder,
+}
+
+impl VolumeTap for LevelTap {
+    fn meter(&self) -> Arc<crate::TapMeter> {
+        self.meter.clone()
     }
 }
 
@@ -435,11 +519,19 @@ mod tests {
             Call::SourceMute { source, muted } => {
                 format!("set-source-mute {source} {}", flag(*muted))
             }
+            Call::SourceVolume { source, volumes } => {
+                format!("set-source-volume {source} {}", raw(volumes))
+            }
             Call::DefaultSink(sink) => format!("set-default-sink {sink}"),
+            Call::DefaultSource(source) => format!("set-default-source {source}"),
         }
     }
 
     type Events = Arc<Mutex<Option<Sender<Facility>>>>;
+
+    /// The feeds of the default devices' recordings, apart from any stream index.
+    const DEFAULT_OUTPUT_FEED: u32 = u32::MAX;
+    const DEFAULT_INPUT_FEED: u32 = u32::MAX - 1;
 
     /// Answers reads from a table and records every read and call; nothing real is reached.
     #[derive(Default)]
@@ -559,7 +651,12 @@ mod tests {
             }
         }
 
-        fn record(&self, index: u32) -> Result<Recording> {
+        fn record(&self, what: Recorded) -> Result<Recording> {
+            let index = match what {
+                Recorded::Stream(index) => index,
+                Recorded::Default(crate::AudioSide::Output) => DEFAULT_OUTPUT_FEED,
+                Recorded::Default(crate::AudioSide::Input) => DEFAULT_INPUT_FEED,
+            };
             if self.record_fails.load(Ordering::SeqCst) {
                 bail!("the server refused the record stream");
             }
@@ -702,6 +799,88 @@ mod tests {
             reads, 2,
             "one read for the first name, one for the unknown one"
         );
+    }
+
+    #[test]
+    fn device_volumes_go_to_the_default_devices_linearly_and_keep_the_balance() {
+        let fake = FakeServer::standard();
+        let source = source(&fake);
+        source.set_volume(crate::AudioSide::Input, 0.5).unwrap();
+        source.set_volume(crate::AudioSide::Input, 7.0).unwrap();
+        source.set_volume(crate::AudioSide::Input, -1.0).unwrap();
+        assert!(
+            source
+                .set_volume(crate::AudioSide::Input, f32::NAN)
+                .is_err()
+        );
+        source.set_volume(crate::AudioSide::Output, 0.25).unwrap();
+        let setters = fake.setters();
+        assert_eq!(
+            setters[..3],
+            [
+                "set-source-volume mic 32768 32768",
+                "set-source-volume mic 65536 65536",
+                "set-source-volume mic 0 0",
+            ]
+        );
+        assert!(setters[3].starts_with(&format!("set-sink-volume {SPEAKERS} ")));
+        assert_eq!(setters.len(), 4, "NaN changes nothing");
+
+        let channel = |volume| server::Channel {
+            position: String::new(),
+            volume,
+        };
+        assert_eq!(device_volumes(&[], 100), [100], "unknown map: one for all");
+        assert_eq!(device_volumes(&[channel(0), channel(0)], 100), [100]);
+        assert_eq!(
+            device_volumes(&[channel(65536), channel(32768)], 1000),
+            [1000, 500],
+            "the quieter side keeps its share"
+        );
+    }
+
+    #[test]
+    fn only_a_listed_input_becomes_the_default() {
+        let fake = FakeServer::standard();
+        let source = source(&fake);
+        source.set_default_input("mic").unwrap();
+        assert!(
+            source
+                .set_default_input(&format!("{SPEAKERS}.monitor"))
+                .is_err()
+        );
+        assert!(source.set_default_input("gone").is_err());
+        assert_eq!(fake.setters(), ["set-default-source mic"]);
+    }
+
+    #[test]
+    fn a_device_level_records_its_default_and_stops_when_dropped() {
+        let fake = FakeServer::standard();
+        let source = source(&fake);
+        let speakers = source.start_level(crate::AudioSide::Output).unwrap();
+        let mic = source.start_level(crate::AudioSide::Input).unwrap();
+        assert_eq!(
+            *lock(&fake.recorded),
+            [DEFAULT_OUTPUT_FEED, DEFAULT_INPUT_FEED]
+        );
+        let feed = lock(&fake.feeds).get(&DEFAULT_INPUT_FEED).cloned().unwrap();
+        feed.send(vec![0x00, 0x40]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while mic.meter().take_display_peak() == 0.0 {
+            assert!(Instant::now() < deadline, "no level");
+            thread::sleep(Duration::from_millis(2));
+        }
+        drop(feed);
+        drop(mic);
+        assert!(
+            !lock(&fake.feeds).contains_key(&DEFAULT_INPUT_FEED),
+            "mic closed"
+        );
+        assert!(lock(&fake.feeds).contains_key(&DEFAULT_OUTPUT_FEED));
+        drop(speakers);
+        assert!(lock(&fake.feeds).is_empty());
+        fake.record_fails.store(true, Ordering::SeqCst);
+        assert!(source.start_level(crate::AudioSide::Input).is_err());
     }
 
     #[test]

@@ -280,7 +280,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("modules", 10),
             ("agents", 3),
             ("clipboard", 9),
-            ("audio", 4),
+            ("audio", 5),
             ("island", 26),
             ("color", 12),
             ("monitor", 1),
@@ -1133,6 +1133,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
     assert_eq!(
         hidden(Capability::PerAppVolume),
         [
+            "audio.listen_mic",
             "audio.order",
             "audio.sort",
             "audio.volumes",
@@ -1142,6 +1143,11 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         .map(String::from)
         .into(),
         "the feature's switch, its settings and the island option that is its"
+    );
+    assert_eq!(
+        hidden(Capability::InputLevel),
+        ["audio.listen_mic"].map(String::from).into(),
+        "no microphone level: no listening switch"
     );
     let none = offered(&Capabilities::NONE);
     for kept in [
