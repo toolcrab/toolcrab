@@ -228,6 +228,8 @@ impl Proplist {
     pub const APPLICATION_PROCESS_ID: &'static str = "application.process.id";
     /// `application.process.binary`.
     pub const APPLICATION_PROCESS_BINARY: &'static str = "application.process.binary";
+    /// `pipewire.sec.pid`: the peer pid PipeWire read from the client's socket.
+    pub const PIPEWIRE_SEC_PID: &'static str = "pipewire.sec.pid";
     /// `application.icon_name`.
     pub const APPLICATION_ICON_NAME: &'static str = "application.icon_name";
     /// `media.name`.
@@ -267,6 +269,12 @@ impl Proplist {
             .trim()
             .parse()
             .ok()
+    }
+
+    /// `pipewire.sec.pid`, parsed as a number. Set by PipeWire (pipewire-pulse) on clients and
+    /// often on their streams, also when the application did not name its process.
+    pub fn security_pid(&self) -> Option<u32> {
+        self.get_str(Self::PIPEWIRE_SEC_PID)?.trim().parse().ok()
     }
 
     /// `application.process.binary`.
@@ -949,6 +957,7 @@ mod tests {
             ("application.process.binary", "firefox"),
             ("application.icon_name", "firefox"),
             ("media.name", "Video"),
+            ("pipewire.sec.pid", " 977 "),
         ]);
         let b = bytes(|w| {
             w.put_proplist(&p).put_proplist(&Proplist::new());
@@ -961,6 +970,7 @@ mod tests {
         assert_eq!(got.process_binary(), Some("firefox"));
         assert_eq!(got.icon_name(), Some("firefox"));
         assert_eq!(got.media_name(), Some("Video"));
+        assert_eq!(got.security_pid(), Some(977));
         assert_eq!(r.read_proplist().unwrap(), Proplist::new());
     }
 
@@ -972,6 +982,11 @@ mod tests {
         p.0.insert("media.name".into(), vec![0xff, 0]);
         assert_eq!(p.application_name(), Some("no-nul"));
         assert_eq!(p.process_id(), None);
+        assert_eq!(p.security_pid(), None, "absent");
+        p.set_str("pipewire.sec.pid", "-3");
+        assert_eq!(p.security_pid(), None, "negative");
+        p.set_str("pipewire.sec.pid", "4294967296");
+        assert_eq!(p.security_pid(), None, "out of range");
         assert_eq!(p.media_name(), None);
         assert_eq!(p.icon_name(), None);
     }

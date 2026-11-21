@@ -26,4 +26,6 @@ First release.
   update the stream.
 - Timed waits (`next_event_timeout`, `RecordStream::read_timeout`) that keep half-received
   packets, and a shutdown handle for Unix sockets.
+- Typed `Proplist` getters, among them `security_pid` (`pipewire.sec.pid`) for clients and
+  streams that do not set `application.process.id`.
 - `Volume` and `ChannelVolume` helpers for percent, linear gain and uniform volumes.
