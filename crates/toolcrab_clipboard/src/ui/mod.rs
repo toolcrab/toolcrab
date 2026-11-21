@@ -36,7 +36,8 @@ use toolcrab_core::Command;
 use toolcrab_platform::AppId;
 
 use toolcrab_ui::{
-    CloseSection, Lucide, Presentation, QuickItem, QuickShape, Section, icon_button, t, tokens,
+    CloseSection, DebugLog, Lucide, Presentation, QuickItem, QuickShape, Section, icon_button, t,
+    tokens,
 };
 
 use crate::ClipboardHandle;
@@ -775,17 +776,18 @@ pub fn section_height(rows: usize) -> f32 {
 /// The clipboard's section: the list for the popover and the main window, the cards for the
 /// island. `model` is
 /// the app's one `ClipboardModel`; `close` closes the window it is shown in (after an entry
-/// was chosen).
+/// was chosen); `debug` logs the island's scroll events.
 pub fn section(
     model: Entity<ClipboardModel>,
     dispatch: Dispatch,
     close: CloseSection,
     presentation: Presentation,
+    debug: Option<DebugLog>,
     window: &mut Window,
     cx: &mut App,
 ) -> Section {
     if presentation == Presentation::Island {
-        return cards::island_section(model, dispatch, close, window, cx);
+        return cards::island_section(model, dispatch, close, debug, window, cx);
     }
     let wide = presentation == Presentation::Window;
     let view = cx.new(|cx| ClipboardSection::new(model, dispatch, close, wide, window, cx));

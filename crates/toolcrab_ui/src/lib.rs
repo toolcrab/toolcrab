@@ -194,6 +194,9 @@ pub type SectionFocus = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Closes the window a section is shown in (the popover goes away, the island collapses).
 pub type CloseSection = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Prints one diagnostic line with the showing window's prefix and clock.
+pub type DebugLog = Rc<dyn Fn(&str)>;
+
 /// Shows the section with this feature id in the panel a quick item sits in; false when that
 /// panel does not show it.
 pub type ShowSection = Rc<dyn Fn(&str, &mut Window, &mut App) -> bool>;

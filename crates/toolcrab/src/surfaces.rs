@@ -245,3 +245,24 @@ fn with_every_capability_the_surfaces_are_as_before() {
         }
     );
 }
+
+#[test]
+fn an_island_without_audio_still_shows_a_section_by_default() {
+    let no_audio = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
+    assert_eq!(
+        shown(&Settings::default(), &no_audio, false).island_sections,
+        ["clipboard"]
+    );
+    let neither = no_audio.with(Capability::PasteboardWatch, Support::Absent);
+    assert_eq!(
+        shown(&Settings::default(), &neither, false).island_sections,
+        ["color"],
+        "the first running tab"
+    );
+    let mut empty = Settings::default();
+    empty.set_key(toolcrab_island::ID, "sections", Vec::<String>::new());
+    assert!(
+        shown(&empty, &no_audio, false).island_sections.is_empty(),
+        "an explicit empty list stays empty"
+    );
+}

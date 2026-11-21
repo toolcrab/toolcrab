@@ -8,7 +8,9 @@ use gpui::{App, Global, Subscription};
 use toolcrab_core::Settings;
 use toolcrab_core::notice::Notifier;
 use toolcrab_island::ui::{BuildSections, CaptureHidden, Island, OpenSettings};
-use toolcrab_island::{ID, IslandSettings, default_enabled, shown_sections, toggle_section};
+use toolcrab_island::{
+    ID, IslandSettings, default_enabled, default_section, shown_sections, toggle_section,
+};
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::{Presentation, QuickShape};
 
@@ -34,21 +36,22 @@ fn capture_hidden(mode: CaptureMode, drawn: Option<&str>) -> bool {
 }
 
 /// Whether feature `id` should run: as the config says; the island, when the config does not
-/// say, only on a screen with a notch.
-pub fn feature_enabled(settings: &Settings, id: &str, has_notch: bool) -> bool {
+/// say, only where its closed place is `unobtrusive` (see `closed_place_unobtrusive`).
+pub fn feature_enabled(settings: &Settings, id: &str, unobtrusive: bool) -> bool {
     if id == ID {
         return settings
             .features
             .get(id)
             .copied()
-            .unwrap_or_else(|| default_enabled(has_notch));
+            .unwrap_or_else(|| default_enabled(unobtrusive));
     }
     settings.feature_enabled(id)
 }
 
-/// True when the primary screen has a notch now. Main thread only.
-pub fn has_notch() -> bool {
-    toolcrab_platform::top_of_screen().is_some_and(|top| top.notch.is_some())
+/// `toolcrab_island::closed_place_unobtrusive` on the primary screen now. Main thread only.
+pub fn closed_place_unobtrusive() -> bool {
+    toolcrab_platform::top_of_screen()
+        .is_some_and(|top| toolcrab_island::closed_place_unobtrusive(&top))
 }
 
 /// The `[island]` section, or its defaults when it is broken.
@@ -65,12 +68,12 @@ pub fn sync(cx: &mut App) {
             let built_for: Rc<RefCell<Vec<&'static str>>> = Rc::default();
             let record = built_for.clone();
             // Read at every opening, so a change in the settings shows the next time.
-            let build: BuildSections = Rc::new(move |close, window, cx| {
+            let build: BuildSections = Rc::new(move |close, debug, window, cx| {
                 let running = popover::running_section_ids(cx);
                 *record.borrow_mut() = running.clone();
                 let configured = island_settings(cx).sections;
                 let ids = shown_sections(configured.as_deref(), &running);
-                popover::build_sections(&ids, Presentation::Island, close, window, cx)
+                popover::build_sections(&ids, Presentation::Island, close, debug, window, cx)
             });
             let open_settings: OpenSettings =
                 Rc::new(|cx| main_window::show_settings(SettingsPage::ISLAND, cx));
@@ -245,15 +248,19 @@ pub fn hotkey(cx: &mut App) {
     }
 }
 
-/// Whether the island shows section `id` (as configured, the feature may be off).
+/// Whether the island shows section `id` (as configured, the feature may be off; the default
+/// depends on the running sections).
 pub fn shows_section(id: &str, cx: &App) -> bool {
-    let configured = island_settings(cx).sections;
-    shown_sections(configured.as_deref(), &[id]).contains(&id)
+    match island_settings(cx).sections {
+        Some(configured) => configured.iter().any(|chosen| chosen == id),
+        None => default_section(&popover::running_section_ids(cx)) == Some(id),
+    }
 }
 
 /// `[island] sections` with section `id` shown (`on`) or hidden.
 pub fn sections_after(id: &str, on: bool, cx: &App) -> Vec<String> {
-    toggle_section(island_settings(cx).sections.as_deref(), id, on)
+    let running = popover::running_section_ids(cx);
+    toggle_section(island_settings(cx).sections.as_deref(), &running, id, on)
 }
 
 /// Gives an open island the saved `close_on_leave` and `close_delay_ms`.
@@ -298,19 +305,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_island_defaults_to_the_notch_and_the_config_wins() {
+    fn the_island_defaults_to_an_unobtrusive_place_and_the_config_wins() {
         let mut settings = Settings::default();
         assert!(feature_enabled(&settings, ID, true));
         assert!(!feature_enabled(&settings, ID, false));
         settings.features.insert(ID.into(), true);
         assert!(
             feature_enabled(&settings, ID, false),
-            "turned on without a notch"
+            "turned on where the closed island would hide something"
         );
         settings.features.insert(ID.into(), false);
         assert!(
             !feature_enabled(&settings, ID, true),
-            "turned off with a notch"
+            "turned off where it would hide nothing"
         );
     }
 

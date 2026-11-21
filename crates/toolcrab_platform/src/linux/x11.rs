@@ -1,8 +1,8 @@
 //! X11 backend, also used under XWayland: the displays (RandR monitors, `_NET_WORKAREA`), the
 //! popover's window made a panel, the island's overlay window placed and its input shaped, the
 //! end of a launch sequence, the process of the active window and the keyboard mapping, each
-//! through its own short x11rb connection; screen changes and window switches through a
-//! watcher's own one.
+//! through its own short x11rb connection, except the overlay calls, which keep one on the UI
+//! thread; screen changes and window switches through a watcher's own one.
 
 use anyhow::{Context, Result, bail};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -259,47 +259,104 @@ pub(crate) fn finish_panel(window: &dyn HasWindowHandle, frame: ScreenRect) -> R
 /// Places the override-redirect `window` at `frame` (global points), above every other window.
 pub(crate) fn set_overlay_frame(window: &dyn HasWindowHandle, frame: ScreenRect) -> Result<()> {
     let id = x_window(window)?;
-    let screen = connect()?;
-    let place = screens::pixels(frame, screen.scale);
-    let aux = ConfigureWindowAux::new()
-        .x(place.x)
-        .y(place.y)
-        .width(place.width)
-        .height(place.height)
-        .stack_mode(StackMode::ABOVE);
-    screen.conn.configure_window(id, &aux)?;
-    screen.conn.sync().context("X11 overlay frame")?;
-    Ok(())
+    with_overlay(|overlay| {
+        let screen = &overlay.screen;
+        let place = screens::pixels(frame, screen.scale);
+        let aux = ConfigureWindowAux::new()
+            .x(place.x)
+            .y(place.y)
+            .width(place.width)
+            .height(place.height)
+            .stack_mode(StackMode::ABOVE);
+        screen.conn.configure_window(id, &aux)?;
+        screen.conn.flush().context("X11 overlay frame")?;
+        Ok(())
+    })
 }
 
 /// Shapes `window`'s input (XFIXES) to `zone`, window-local points: the pointer passes through
 /// everywhere else, and through all of it for `None`.
 pub(crate) fn set_input_zone(window: &dyn HasWindowHandle, zone: Option<LocalRect>) -> Result<()> {
     let id = x_window(window)?;
-    let screen = connect()?;
-    let conn = &screen.conn;
-    let size = conn.get_geometry(id)?.reply()?;
-    let rectangles: Vec<Rectangle> = screens::input_rect(
-        zone,
-        u32::from(size.width),
-        u32::from(size.height),
-        screen.scale,
-    )
-    .map(|rect| Rectangle {
-        x: rect.x as i16,
-        y: rect.y as i16,
-        width: rect.width as u16,
-        height: rect.height as u16,
+    with_overlay(|overlay| {
+        let conn = &overlay.screen.conn;
+        let size = conn.get_geometry(id)?.reply()?;
+        let rectangles: Vec<Rectangle> = screens::input_rect(
+            zone,
+            u32::from(size.width),
+            u32::from(size.height),
+            overlay.screen.scale,
+        )
+        .map(|rect| Rectangle {
+            x: rect.x as i16,
+            y: rect.y as i16,
+            width: rect.width as u16,
+            height: rect.height as u16,
+        })
+        .into_iter()
+        .collect();
+        if !overlay.xfixes {
+            conn.xfixes_query_version(5, 0)?.reply()?;
+            overlay.xfixes = true;
+        }
+        let region = conn.generate_id()?;
+        conn.xfixes_create_region(region, &rectangles)?;
+        conn.xfixes_set_window_shape_region(id, shape::SK::INPUT, 0, 0, region)?;
+        conn.xfixes_destroy_region(region)?;
+        conn.flush().context("X11 input shape")?;
+        Ok(())
     })
-    .into_iter()
-    .collect();
-    conn.xfixes_query_version(5, 0)?.reply()?;
-    let region = conn.generate_id()?;
-    conn.xfixes_create_region(region, &rectangles)?;
-    conn.xfixes_set_window_shape_region(id, shape::SK::INPUT, 0, 0, region)?;
-    conn.xfixes_destroy_region(region)?;
-    conn.sync().context("X11 input shape")?;
-    Ok(())
+}
+
+/// The connection the overlay calls keep on the UI thread: opening one costs about seven round
+/// trips, and the island reshapes its input while it scrolls.
+struct Overlay {
+    screen: Screen,
+    /// XFIXES' version is negotiated on this connection.
+    xfixes: bool,
+}
+
+thread_local! {
+    static OVERLAY: std::cell::RefCell<Option<Overlay>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Set by the screen watch: the kept overlay connection's scale may be out of date.
+static OVERLAY_STALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs `call` on the kept overlay connection, opened when there is none or the screens
+/// changed. A failure drops it; a kept one that failed gets one more try on a new one.
+fn with_overlay<T>(call: impl Fn(&mut Overlay) -> Result<T>) -> Result<T> {
+    OVERLAY.with_borrow_mut(|kept| {
+        if OVERLAY_STALE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            *kept = None;
+        }
+        let reused = kept.is_some();
+        match run_overlay(kept, &call) {
+            Err(_) if reused => run_overlay(kept, &call),
+            result => result,
+        }
+    })
+}
+
+fn run_overlay<T>(
+    kept: &mut Option<Overlay>,
+    call: &impl Fn(&mut Overlay) -> Result<T>,
+) -> Result<T> {
+    let mut overlay = match kept.take() {
+        Some(overlay) => overlay,
+        None => Overlay {
+            screen: connect()?,
+            xfixes: false,
+        },
+    };
+    // Errors of earlier requests that nobody waited for; dropped as before, when each call's
+    // connection closed with them unread.
+    while let Ok(Some(_)) = overlay.screen.conn.poll_for_event() {}
+    let result = call(&mut overlay);
+    if result.is_ok() {
+        *kept = Some(overlay);
+    }
+    result
 }
 
 /// `window`'s place, size and override-redirect flag as one line.
@@ -396,7 +453,15 @@ pub(crate) fn watch_screens(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn S
             loop {
                 match watcher.wait_for_event() {
                     Ok(Event::DestroyNotify(event)) if event.window == stop => return,
-                    Ok(Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_)) => on_change(),
+                    Ok(Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_)) => {
+                        OVERLAY_STALE.store(true, std::sync::atomic::Ordering::Relaxed);
+                        on_change()
+                    }
+                    Ok(Event::PropertyNotify(event))
+                        if event.atom == u32::from(AtomEnum::RESOURCE_MANAGER) =>
+                    {
+                        OVERLAY_STALE.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     Ok(Event::PropertyNotify(event)) if event.atom == atoms._NET_WORKAREA => {
                         on_change()
                     }

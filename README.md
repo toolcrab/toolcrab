@@ -168,7 +168,7 @@ quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
 
 [island]
 hotkey = "ctrl+opt+cmd+i"      # none by default
-sections = ["audio", "clipboard"]
+sections = ["audio", "clipboard"]   # absent: audio, else clipboard, else the first tab
 quick = ["audio.output_mute", "monitor.gpu"]
 widgets = ["cpu", "memory", "media", "timer"]
 wide_widgets = ["media"]
@@ -202,7 +202,8 @@ Quick-strip ids: `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pic
 `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`. The timer and the media
 controls also show by themselves while a timer exists or something plays. Feature ids for
 `[features]`: `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`,
-`homebrew`, `timer`, `media`. The island is on by default only on a screen with a notch.
+`homebrew`, `timer`, `media`. The island is on by default only where its closed
+shape hides nothing: in a notch, or as a thin strip over a desktop panel.
 
 ## CLI and MCP
 

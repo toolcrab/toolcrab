@@ -387,7 +387,8 @@ impl MainWindow {
             // The window stays after a choice: a clipboard entry is only copied here (Toolcrab is
             // the active app, so no ⌘V is sent), a colour pick starts with the window on screen.
             let close: CloseSection = Rc::new(|_, _| {});
-            let built = popover::build_sections(&missing, Presentation::Window, close, window, cx);
+            let built =
+                popover::build_sections(&missing, Presentation::Window, close, None, window, cx);
             self.tools.extend(built);
         }
         self.tools

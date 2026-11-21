@@ -150,8 +150,8 @@ pub fn start_features(cx: &mut App) {
         registry.register(feature);
     }
     let settings = settings::get(cx);
-    let notch = island::has_notch();
-    for (_, error) in registry.sync(&|id| island::feature_enabled(settings, id, notch)) {
+    let unobtrusive = island::closed_place_unobtrusive();
+    for (_, error) in registry.sync(&|id| island::feature_enabled(settings, id, unobtrusive)) {
         eprintln!("toolcrab: {error:#}");
     }
     cx.set_global(Features(registry));
@@ -183,11 +183,11 @@ pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), 
         settings.features.insert(id.to_string(), enabled);
     });
     let settings = settings::get(cx).clone();
-    let notch = island::has_notch();
+    let unobtrusive = island::closed_place_unobtrusive();
     let errors = cx
         .global_mut::<Features>()
         .0
-        .sync(&|feature| island::feature_enabled(&settings, feature, notch));
+        .sync(&|feature| island::feature_enabled(&settings, feature, unobtrusive));
     let mut own = None;
     for (feature, error) in errors {
         if feature == id {

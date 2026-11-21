@@ -11,7 +11,7 @@ use toolcrab_core::setting::SettingSpec;
 
 use crate::attention::Item;
 use crate::settings_page::PageSpec;
-use crate::{CloseSection, Presentation, QuickItem, QuickShape, Section, ShowSection};
+use crate::{CloseSection, DebugLog, Presentation, QuickItem, QuickShape, Section, ShowSection};
 
 /// A feature's section: its tab in the popover and the island, its tool in the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub struct SectionSpec {
 pub struct SectionContext {
     pub presentation: Presentation,
     pub close: CloseSection,
+    /// Given only while the window's debug output is on.
+    pub debug: Option<DebugLog>,
 }
 
 /// A quick item the user can choose for a strip.

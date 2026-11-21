@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{App, Window};
 use toolcrab_ui::feature::{FeatureUi, SectionContext, UiRegistry};
-use toolcrab_ui::{CloseSection, Presentation, Section};
+use toolcrab_ui::{CloseSection, DebugLog, Presentation, Section};
 
 use crate::Features;
 
@@ -77,17 +77,20 @@ pub(super) fn first_section_height(id: &str, cx: &App) -> f32 {
 }
 
 /// Builds the view of every section in `ids`, in that order, for a window that `close` closes
-/// (the popover, the island or the main window). An id that is no section is left out.
+/// (the popover, the island or the main window), with the window's `debug` log if it has one.
+/// An id that is no section is left out.
 pub(crate) fn build_sections(
     ids: &[&str],
     presentation: Presentation,
     close: CloseSection,
+    debug: Option<DebugLog>,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<Section> {
     let at = SectionContext {
         presentation,
         close,
+        debug,
     };
     let uis: Vec<Rc<dyn FeatureUi>> = ids.iter().filter_map(|id| known_section(id, cx)).collect();
     uis.iter()

@@ -396,6 +396,7 @@ impl Popover {
             ids,
             Presentation::Popover,
             Rc::new(|window, _| window.remove_window()),
+            None,
             window,
             cx,
         );
@@ -442,7 +443,7 @@ impl Popover {
         let active = self.sections.get(self.active).map(|section| section.id);
         self.sections.retain(|section| !stale.contains(&section.id));
         let close: CloseSection = Rc::new(|window, _| window.remove_window());
-        let built = build_sections(&missing, Presentation::Popover, close, window, cx);
+        let built = build_sections(&missing, Presentation::Popover, close, None, window, cx);
         self.sections.extend(built);
         self.sections
             .sort_by_key(|section| running.iter().position(|id| *id == section.id));

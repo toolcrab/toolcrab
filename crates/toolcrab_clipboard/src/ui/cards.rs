@@ -10,13 +10,13 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, ImageSource, ObjectFit, ScrollEvent, ScrollHandle, SharedString,
-    StyledImage, Subscription, Task, Window, div, img, linear_color_stop, linear_gradient, point,
-    px,
+    App, Context, Entity, ImageSource, ObjectFit, ScrollDelta, ScrollEvent, ScrollHandle,
+    SharedString, StyledImage, Subscription, Task, Window, div, img, linear_color_stop,
+    linear_gradient, point, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
-use toolcrab_ui::{CloseSection, Lucide, Section, icon_button, t, tokens};
+use toolcrab_ui::{CloseSection, DebugLog, Lucide, Section, icon_button, t, tokens};
 
 use super::apps_logic::banner_height;
 use super::cards_logic::card_lines_styled;
@@ -77,10 +77,11 @@ pub fn island_section(
     model: Entity<ClipboardModel>,
     dispatch: Dispatch,
     close: CloseSection,
+    debug: Option<DebugLog>,
     window: &mut Window,
     cx: &mut App,
 ) -> Section {
-    let view = cx.new(|cx| ClipboardCards::new(model, dispatch, close, window, cx));
+    let view = cx.new(|cx| ClipboardCards::new(model, dispatch, close, debug, window, cx));
     let height_view = view.clone();
     let focus_view = view.clone();
     Section {
@@ -97,10 +98,24 @@ pub fn island_section(
     }
 }
 
+/// The debug line of a scroll event: `scroll dx … dy … (lines|pixels)`.
+fn scroll_line(delta: &ScrollDelta) -> String {
+    match delta {
+        ScrollDelta::Pixels(point) => format!(
+            "scroll dx {:.1} dy {:.1} (pixels)",
+            point.x.as_f32(),
+            point.y.as_f32()
+        ),
+        ScrollDelta::Lines(point) => format!("scroll dx {:.2} dy {:.2} (lines)", point.x, point.y),
+    }
+}
+
 pub struct ClipboardCards {
     model: Entity<ClipboardModel>,
     dispatch: Dispatch,
     close: CloseSection,
+    /// Logs each scroll event that reaches the row (`TOOLCRAB_DEBUG_ISLAND=1`).
+    debug: Option<DebugLog>,
     search: Entity<InputState>,
     /// The search field's placeholder as last set, set again when the language changes.
     placeholder: String,
@@ -131,6 +146,7 @@ impl ClipboardCards {
         model: Entity<ClipboardModel>,
         dispatch: Dispatch,
         close: CloseSection,
+        debug: Option<DebugLog>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -162,6 +178,7 @@ impl ClipboardCards {
             model,
             dispatch,
             close,
+            debug,
             search,
             placeholder,
             query: String::new(),
@@ -492,7 +509,10 @@ impl ClipboardCards {
 
     /// GPUI already turns a vertical wheel into sideways scrolling for a row that scrolls only
     /// sideways; this only redraws so the edge fades follow the position.
-    fn on_wheel(&mut self, _: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(debug) = &self.debug {
+            debug(&scroll_line(&event.delta));
+        }
         cx.notify();
     }
 
@@ -1194,6 +1214,21 @@ impl ClipboardCards {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scroll_line_names_both_axes_and_the_unit() {
+        assert_eq!(
+            scroll_line(&ScrollDelta::Pixels(gpui::point(
+                gpui::px(-12.5),
+                gpui::px(0.0)
+            ))),
+            "scroll dx -12.5 dy 0.0 (pixels)"
+        );
+        assert_eq!(
+            scroll_line(&ScrollDelta::Lines(gpui::point(0.0, 1.0))),
+            "scroll dx 0.00 dy 1.00 (lines)"
+        );
+    }
 
     #[test]
     fn each_basic_style_has_its_look_and_nothing_else_is_taken() {

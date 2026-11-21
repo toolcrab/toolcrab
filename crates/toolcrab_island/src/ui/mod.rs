@@ -27,7 +27,8 @@ use toolcrab_core::notice::{Detail, Glance, Glyph, Label, Notice, Notifier};
 use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch, is_unsupported};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
-    CloseSection, Lucide, QuickItem, QuickShape, Section, ShowSection, quick_strip_height, tokens,
+    CloseSection, DebugLog, Lucide, QuickItem, QuickShape, Section, ShowSection,
+    quick_strip_height, tokens,
 };
 
 use crate::service::board::{Board, Item};
@@ -61,8 +62,10 @@ pub fn init(cx: &mut App) {
 }
 
 /// Builds the sections of the running features for one opening of the island. `close`
-/// collapses the island (a section calls it after an entry was chosen).
-pub type BuildSections = Rc<dyn Fn(CloseSection, &mut Window, &mut App) -> Vec<Section>>;
+/// collapses the island (a section calls it after an entry was chosen); the log is given only
+/// with `TOOLCRAB_DEBUG_ISLAND=1`.
+pub type BuildSections =
+    Rc<dyn Fn(CloseSection, Option<DebugLog>, &mut Window, &mut App) -> Vec<Section>>;
 
 /// Opens the settings page that chooses the island's sections.
 pub type OpenSettings = Rc<dyn Fn(&mut App)>;
@@ -1084,7 +1087,16 @@ impl IslandView {
                 view.after_step(before, effect, window, cx);
             });
         });
-        self.sections = (self.build_sections)(close, window, cx);
+        let epoch = self.epoch;
+        let debug: Option<DebugLog> = debug_island().then(|| {
+            Rc::new(move |line: &str| {
+                eprintln!(
+                    "toolcrab: island: {:.3} s {line}",
+                    epoch.elapsed().as_secs_f32()
+                )
+            }) as DebugLog
+        });
+        self.sections = (self.build_sections)(close, debug, window, cx);
         self.make_quick(cx);
         self.built = true;
         self.active = self.active.min(self.sections.len().saturating_sub(1));

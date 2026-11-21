@@ -186,6 +186,7 @@ impl FeatureUi for ClipboardFeatureUi {
             Rc::new(host::dispatch),
             at.close.clone(),
             at.presentation,
+            at.debug.clone(),
             window,
             cx,
         ))

@@ -34,7 +34,7 @@ pub struct IslandSettings {
     /// Milliseconds; kept between 200 and 5000 (see `close_delay`).
     pub close_delay_ms: i64,
     /// The section ids the island shows (which ones; the order is the shared tab order);
-    /// `None` (key absent) = `DEFAULT_SECTIONS`.
+    /// `None` (key absent) = `default_section`.
     pub sections: Option<Vec<String>>,
     /// The closed island shows "Copied" when another app copies something.
     pub notify_copy: bool,
@@ -231,15 +231,28 @@ pub const HOVER_MODIFIER_CHOICES: [(&str, &str); 6] = [
     ("fn", "Fn"),
 ];
 
-/// What the island shows when `[island] sections` is absent.
-pub const DEFAULT_SECTIONS: &[&str] = &["audio"];
+/// The `[island] sections` default of the settings spec: what a session where audio runs shows.
+pub const DEFAULT_SECTIONS: &[&str] = &[PREFERRED_SECTIONS[0]];
+
+/// The sections an absent `[island] sections` key prefers, best first.
+const PREFERRED_SECTIONS: [&str; 2] = ["audio", "clipboard"];
+
+/// The section the island shows when `[island] sections` is absent: the first running one of
+/// `PREFERRED_SECTIONS`, else the first of `available` (the running sections, in tab order).
+pub fn default_section<'a>(available: &[&'a str]) -> Option<&'a str> {
+    PREFERRED_SECTIONS
+        .iter()
+        .find_map(|preferred| available.iter().find(|id| *id == preferred).copied())
+        .or_else(|| available.first().copied())
+}
 
 /// The sections the island shows: those of `available` (the running sections, in the shared
-/// tab order) that `[island] sections` names (or `DEFAULT_SECTIONS` when the key is absent),
+/// tab order) that `[island] sections` names (or `default_section` when the key is absent),
 /// in the order of `available`. Unknown ids are skipped here and stay in the config.
 pub fn shown_sections<'a>(configured: Option<&[String]>, available: &[&'a str]) -> Vec<&'a str> {
-    let default: Vec<String> = DEFAULT_SECTIONS.iter().map(|id| id.to_string()).collect();
-    let chosen = configured.unwrap_or(&default);
+    let Some(chosen) = configured else {
+        return default_section(available).into_iter().collect();
+    };
     available
         .iter()
         .filter(|id| chosen.iter().any(|chosen| chosen == **id))
@@ -248,11 +261,20 @@ pub fn shown_sections<'a>(configured: Option<&[String]>, available: &[&'a str]) 
 }
 
 /// The configured list after turning section `id` on (appended at the end) or off (removed).
-/// Starts from `DEFAULT_SECTIONS` when the key is absent; other ids, also unknown ones, stay.
-pub fn toggle_section(configured: Option<&[String]>, id: &str, on: bool) -> Vec<String> {
+/// Starts from `default_section(available)` when the key is absent; other ids, also unknown
+/// ones, stay.
+pub fn toggle_section(
+    configured: Option<&[String]>,
+    available: &[&str],
+    id: &str,
+    on: bool,
+) -> Vec<String> {
     let mut list: Vec<String> = match configured {
         Some(list) => list.to_vec(),
-        None => DEFAULT_SECTIONS.iter().map(|id| id.to_string()).collect(),
+        None => default_section(available)
+            .into_iter()
+            .map(String::from)
+            .collect(),
     };
     list.retain(|existing| existing != id);
     if on {
@@ -261,9 +283,16 @@ pub fn toggle_section(configured: Option<&[String]>, id: &str, on: bool) -> Vec<
     list
 }
 
-/// Whether the island runs when the config does not say: only on a screen with a notch.
-pub fn default_enabled(has_notch: bool) -> bool {
-    has_notch
+/// Whether the closed island hides nothing on `top`: it sits in a notch, or is a thin strip
+/// over a panel. A capsule under a notchless menu bar covers part of it.
+pub fn closed_place_unobtrusive(top: &toolcrab_platform::TopOfScreen) -> bool {
+    top.notch.is_some() || top.over_foreign_content
+}
+
+/// Whether the island runs when the config does not say: where its closed place is
+/// `unobtrusive` (see `closed_place_unobtrusive`).
+pub fn default_enabled(unobtrusive: bool) -> bool {
+    unobtrusive
 }
 
 /// The island feature. It has no background work: running means the app shows the window.
@@ -384,9 +413,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_on_only_with_a_notch() {
-        assert!(default_enabled(true));
-        assert!(!default_enabled(false));
+    fn default_on_only_where_the_closed_island_hides_nothing() {
+        use toolcrab_platform::{NotchSize, ScreenRect, TopOfScreen};
+        let top = |notch: bool, over_foreign_content| TopOfScreen {
+            screen: ScreenRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1512.0,
+                height: 982.0,
+            },
+            menu_bar_height: 37.0,
+            notch: notch.then_some(NotchSize {
+                width: 185.0,
+                height: 32.0,
+            }),
+            centre_x: None,
+            over_foreign_content,
+        };
+        let default = |notch, strip| default_enabled(closed_place_unobtrusive(&top(notch, strip)));
+        assert!(default(true, false), "a Mac with a notch");
+        assert!(default(false, true), "a strip over a desktop panel");
+        assert!(default(true, true));
+        assert!(!default(false, false), "a Mac without a notch: a capsule");
     }
 
     #[test]
@@ -455,40 +503,94 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_key_means_the_default_and_an_empty_list_means_nothing() {
-        assert_eq!(shown_sections(None, RUNNING), ["audio"]);
-        assert!(shown_sections(Some(&[]), RUNNING).is_empty());
+    fn an_absent_key_shows_the_first_running_preferred_section() {
+        assert_eq!(shown_sections(None, RUNNING), ["audio"], "audio runs");
+        assert_eq!(
+            shown_sections(None, &["monitor", "audio"]),
+            ["audio"],
+            "preferred over an earlier tab"
+        );
+        assert_eq!(
+            shown_sections(None, &["monitor", "clipboard", "timer"]),
+            ["clipboard"],
+            "only clipboard of the preferred ones runs"
+        );
+        assert_eq!(
+            shown_sections(None, &["timer", "monitor"]),
+            ["timer"],
+            "neither preferred one runs: the first running tab"
+        );
+        assert!(shown_sections(None, &[]).is_empty(), "nothing runs");
+    }
+
+    #[test]
+    fn an_explicit_key_wins_over_the_default() {
         assert!(
-            shown_sections(None, &["clipboard"]).is_empty(),
-            "default feature stopped"
+            shown_sections(Some(&[]), RUNNING).is_empty(),
+            "an empty list shows nothing"
+        );
+        assert!(shown_sections(Some(&[]), &["timer"]).is_empty());
+        assert_eq!(
+            shown_sections(Some(&ids(&["timer"])), &["clipboard", "timer"]),
+            ["timer"]
+        );
+        assert!(
+            shown_sections(Some(&ids(&["audio"])), &["clipboard"]).is_empty(),
+            "a configured section whose feature stopped is not replaced"
         );
     }
 
     #[test]
     fn toggling_appends_or_removes_and_keeps_other_ids() {
         assert_eq!(
-            toggle_section(None, "clipboard", true),
+            toggle_section(None, RUNNING, "clipboard", true),
             ids(&["audio", "clipboard"])
         );
-        assert_eq!(toggle_section(None, "audio", false), Vec::<String>::new());
+        assert_eq!(
+            toggle_section(None, RUNNING, "audio", false),
+            Vec::<String>::new()
+        );
         let configured = ids(&["timer", "audio"]);
         assert_eq!(
-            toggle_section(Some(&configured), "clipboard", true),
+            toggle_section(Some(&configured), RUNNING, "clipboard", true),
             ids(&["timer", "audio", "clipboard"])
         );
         assert_eq!(
-            toggle_section(Some(&configured), "audio", false),
+            toggle_section(Some(&configured), RUNNING, "audio", false),
             ids(&["timer"])
         );
         assert_eq!(
-            toggle_section(Some(&configured), "audio", true),
+            toggle_section(Some(&configured), RUNNING, "audio", true),
             ids(&["timer", "audio"]),
             "on twice: once"
         );
         let doubled = ids(&["audio", "audio"]);
         assert_eq!(
-            toggle_section(Some(&doubled), "audio", false),
+            toggle_section(Some(&doubled), RUNNING, "audio", false),
             Vec::<String>::new()
+        );
+        assert_eq!(
+            toggle_section(Some(&[]), RUNNING, "timer", true),
+            ids(&["timer"]),
+            "an explicit empty list does not bring the default back"
+        );
+    }
+
+    #[test]
+    fn toggling_without_audio_starts_from_the_resolved_default() {
+        let running = &["clipboard", "timer"];
+        assert_eq!(
+            toggle_section(None, running, "timer", true),
+            ids(&["clipboard", "timer"])
+        );
+        assert_eq!(
+            toggle_section(None, running, "clipboard", false),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            toggle_section(None, &[], "timer", true),
+            ids(&["timer"]),
+            "nothing runs: only the toggled one"
         );
     }
 

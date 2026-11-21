@@ -28,11 +28,12 @@ pub const CAPABILITIES: &str = "toolcrab.capabilities";
 /// The `[features]` section: one switch per feature.
 const FEATURES: &str = "features";
 
-/// Every setting of the app, grouped by section. `has_notch` decides the island's default.
-pub fn all(features: &[FeatureInfo], has_notch: bool) -> Vec<SettingSpec> {
+/// Every setting of the app, grouped by section. `unobtrusive` (the closed island hides
+/// nothing) decides the island's default.
+pub fn all(features: &[FeatureInfo], unobtrusive: bool) -> Vec<SettingSpec> {
     let mut specs = vec![crate::theme::setting()];
     for feature in features {
-        let default = island::feature_enabled(&Settings::default(), feature.id, has_notch);
+        let default = island::feature_enabled(&Settings::default(), feature.id, unobtrusive);
         let spec = SettingSpec::new(
             FEATURES,
             feature.id,
@@ -392,9 +393,12 @@ fn check_table_command(
     }
 }
 
-/// Every setting with the defaults of this Mac.
+/// Every setting with the defaults of this machine.
 pub(crate) fn all_now(cx: &App) -> Vec<SettingSpec> {
-    all(&cx.global::<Features>().0.features(), island::has_notch())
+    all(
+        &cx.global::<Features>().0.features(),
+        island::closed_place_unobtrusive(),
+    )
 }
 
 fn invalid(message: String) -> CommandError {
@@ -1068,12 +1072,12 @@ pub(crate) mod tests {
         );
         for feature in feature_infos() {
             let spec = named(&key_name(FEATURES, feature.id));
-            let without_notch = island::feature_enabled(&Settings::default(), feature.id, false);
-            assert_eq!(spec.default, without_notch, "{}", feature.id);
+            let obtrusive = island::feature_enabled(&Settings::default(), feature.id, false);
+            assert_eq!(spec.default, obtrusive, "{}", feature.id);
         }
-        let with_notch = all(&feature_infos(), true);
+        let unobtrusive = all(&feature_infos(), true);
         assert_eq!(
-            setting::find(&with_notch, "features.island")
+            setting::find(&unobtrusive, "features.island")
                 .unwrap()
                 .default,
             true
