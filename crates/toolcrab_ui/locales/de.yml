@@ -541,6 +541,7 @@ audio:
     pro_audio: "Es ist eine Musikproduktions-App, die ihr Audio selbst verwaltet."
     processes_gone: "Die Audioprozesse der App sind beendet."
     no_output_device: "Es gibt kein Audioausgabegerät."
+    no_microphone_access: "Toolcrab darf das Mikrofon nicht verwenden."
     refused:
       macos: "macOS hat den Audio-Tap abgelehnt (%{step}, Fehler %{status}); wahrscheinlich fehlt die Berechtigung zur Audioaufnahme: Toolcrab in Systemeinstellungen → Datenschutz & Sicherheit → Bildschirm- & Systemaudioaufnahme erlauben."
       others: "%{os} hat die Audioaufnahme abgelehnt (%{step}, Fehler %{status}); wahrscheinlich fehlt die Berechtigung zur Audioaufnahme: Toolcrab in %{settings_app} erlauben."

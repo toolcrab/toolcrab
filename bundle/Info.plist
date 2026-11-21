@@ -27,5 +27,7 @@
 	<string>14.4</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Toolcrab reads the audio of other apps only to change their volume. It does not record or store any audio.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Toolcrab shows the microphone level in the sound panel while you turn on listening. Audio is never stored or sent.</string>
 </dict>
 </plist>

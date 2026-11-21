@@ -541,6 +541,7 @@ audio:
     pro_audio: "Kendi sesini yöneten bir müzik prodüksiyon uygulaması."
     processes_gone: "Uygulamanın ses işlemleri sona erdi."
     no_output_device: "Ses çıkış aygıtı yok."
+    no_microphone_access: "Toolcrab'in mikrofonu kullanma izni yok."
     refused:
       macos: "macOS ses yakalamayı (audio tap) reddetti (%{step}, hata %{status}); ses yakalama izni büyük olasılıkla eksik: Sistem Ayarları → Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünde Toolcrab'a izin verin."
       others: "%{os} ses yakalamayı reddetti (%{step}, hata %{status}); ses yakalama izni büyük olasılıkla eksik: %{settings_app} uygulamasında Toolcrab'a izin verin."

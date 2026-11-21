@@ -1,2 +1,3 @@
 /* The usage descriptions of Info.plist in this language. */
 "NSAudioCaptureUsageDescription" = "Toolcrab reads the audio of other apps only to change their volume. It does not record or store any audio.";
+"NSMicrophoneUsageDescription" = "Toolcrab shows the microphone level in the sound panel while you turn on listening. Audio is never stored or sent.";

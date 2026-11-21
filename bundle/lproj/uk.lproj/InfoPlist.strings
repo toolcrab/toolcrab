@@ -1,2 +1,3 @@
 /* The usage descriptions of Info.plist in this language. */
 "NSAudioCaptureUsageDescription" = "Toolcrab зчитує звук інших програм лише для того, щоб змінювати їхню гучність. Він не записує й не зберігає звук.";
+"NSMicrophoneUsageDescription" = "Toolcrab показує рівень мікрофона на панелі звуку, поки ввімкнено прослуховування. Звук ніколи не зберігається й не надсилається.";

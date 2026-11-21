@@ -130,6 +130,7 @@ pub fn reason_label(app: &AudioApp) -> Option<String> {
     app.tap_error.as_ref().map(|error| match error {
         TapError::ProcessesGone => t!("audio.reason.processes_gone"),
         TapError::NoOutputDevice => t!("audio.reason.no_output_device"),
+        TapError::NoMicrophoneAccess => t!("audio.reason.no_microphone_access"),
         TapError::Refused { step, status } => {
             t!("audio.reason.refused", step = step, status = status)
         }
@@ -1929,6 +1930,10 @@ mod tests {
             reason_label(&failed(TapError::NoOutputDevice)).unwrap(),
             "There is no audio output device."
         );
+        assert_eq!(
+            reason_label(&failed(TapError::NoMicrophoneAccess)).unwrap(),
+            "Toolcrab is not allowed to use the microphone."
+        );
         let refused = reason_label(&failed(TapError::Refused {
             step: "create the tap",
             status: -50,
@@ -1948,7 +1953,7 @@ mod tests {
     fn master_rows_follow_the_capabilities_the_devices_and_the_listening_choice() {
         use toolcrab_platform::{Capabilities, Capability, Support};
         let all = Capabilities::ALL;
-        let macos = all
+        let no_levels = all
             .with(Capability::OutputLevel, Support::Absent)
             .with(Capability::InputLevel, Support::Absent);
         let off = master_rows(&all, true, true, true, false);
@@ -1967,7 +1972,7 @@ mod tests {
         );
         assert!(master_rows(&all, true, true, true, true).mic_meter);
         assert_eq!(
-            master_rows(&macos, true, true, true, true),
+            master_rows(&no_levels, true, true, true, true),
             MasterRows {
                 speakers: true,
                 input_picker: true,
@@ -1976,6 +1981,28 @@ mod tests {
             },
             "no levels: sliders only, no meter slot, no listening button"
         );
+        let mic_only = all.with(Capability::OutputLevel, Support::Absent);
+        for listening in [false, true] {
+            assert_eq!(
+                master_rows(&mic_only, true, true, true, listening),
+                MasterRows {
+                    speakers: true,
+                    input_picker: true,
+                    mic: true,
+                    meter_slot: true,
+                    speakers_meter: false,
+                    listen_button: true,
+                    mic_meter: listening,
+                },
+                "macOS: the speakers row keeps a blank slot so both sliders start alike"
+            );
+        }
+        let mic_only_no_input = master_rows(&mic_only, true, false, false, true);
+        assert!(
+            !mic_only_no_input.meter_slot,
+            "no microphone: no slot at all"
+        );
+        assert!(!mic_only_no_input.listen_button && !mic_only_no_input.mic_meter);
         let no_input = master_rows(&all, true, false, false, true);
         assert!(no_input.speakers && no_input.speakers_meter && no_input.meter_slot);
         assert!(!no_input.mic && !no_input.input_picker && !no_input.listen_button);

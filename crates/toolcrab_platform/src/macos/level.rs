@@ -1,0 +1,320 @@
+//! The microphone level: an IO proc on the default input device that keeps only the peak of
+//! each buffer (`TapMeter::record`), never the samples. It needs the microphone permission,
+//! asked through AVFoundation (`AVCaptureDevice`) before the device starts.
+//!
+//! The IO proc runs on the audio server's realtime thread and only reads the input buffers
+//! and stores the peak in atomics. `Drop` stops the device and destroys the IO proc, which ends
+//! the recording (and the system's microphone indicator).
+
+use std::ptr::{NonNull, null};
+use std::sync::Arc;
+use std::time::Instant;
+
+use block2::RcBlock;
+use objc2::rc::autoreleasepool;
+use objc2::runtime::Bool;
+use objc2::{class, msg_send};
+use objc2_core_audio::{
+    AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID,
+    AudioDeviceStart, AudioDeviceStop, AudioObjectGetPropertyData, AudioObjectID,
+    AudioObjectPropertyAddress, kAudioDevicePropertyStreams, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioStreamPropertyVirtualFormat,
+};
+use objc2_core_audio_types::{
+    AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
+    kAudioFormatFlagIsBigEndian, kAudioFormatFlagIsFloat, kAudioFormatFlagIsSignedInteger,
+    kAudioFormatLinearPCM,
+};
+use objc2_foundation::NSString;
+
+use super::audio::default_input;
+use crate::audio::{SampleFormat, TapError, TapMeter, VolumeTap, peak_of_bytes};
+
+#[link(name = "AVFoundation", kind = "framework")]
+unsafe extern "C" {
+    static AVMediaTypeAudio: &'static NSString;
+}
+
+/// What to do with the microphone permission before recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MicStart {
+    Start,
+    /// Show the system prompt; the level starts the next time it is asked for.
+    Ask,
+    Refuse,
+}
+
+/// The decision for an `AVAuthorizationStatus`: 0 not determined, 1 restricted, 2 denied,
+/// 3 authorized. An unknown value refuses.
+fn mic_start(status: isize) -> MicStart {
+    match status {
+        3 => MicStart::Start,
+        0 => MicStart::Ask,
+        _ => MicStart::Refuse,
+    }
+}
+
+/// The sample format of a stream, if the level can read it.
+fn sample_format(format: &AudioStreamBasicDescription) -> Option<SampleFormat> {
+    let flags = format.mFormatFlags;
+    let native = (flags & kAudioFormatFlagIsBigEndian != 0) == cfg!(target_endian = "big");
+    if format.mFormatID != kAudioFormatLinearPCM || !native {
+        return None;
+    }
+    match (format.mBitsPerChannel, flags & kAudioFormatFlagIsFloat != 0) {
+        (32, true) => Some(SampleFormat::F32),
+        (16, false) if flags & kAudioFormatFlagIsSignedInteger != 0 => Some(SampleFormat::I16),
+        _ => None,
+    }
+}
+
+/// A running level on one input device.
+struct MacLevel {
+    device: AudioObjectID,
+    io_proc: AudioDeviceIOProcID,
+    started: bool,
+    meter: Arc<TapMeter>,
+}
+
+impl VolumeTap for MacLevel {
+    fn meter(&self) -> Arc<TapMeter> {
+        self.meter.clone()
+    }
+}
+
+impl Drop for MacLevel {
+    fn drop(&mut self) {
+        // SAFETY: the IO proc was created on this device and is stopped and destroyed once.
+        unsafe {
+            if self.started {
+                AudioDeviceStop(self.device, self.io_proc);
+            }
+            if self.io_proc.is_some() {
+                AudioDeviceDestroyIOProcID(self.device, self.io_proc);
+            }
+        }
+    }
+}
+
+fn refused(step: &'static str, status: i32) -> TapError {
+    TapError::Refused { step, status }
+}
+
+/// Starts the level of the default input device, after the microphone permission.
+pub(crate) fn start_input() -> Result<Box<dyn VolumeTap>, TapError> {
+    autoreleasepool(|_| {
+        match mic_start(microphone_status()) {
+            MicStart::Start => {}
+            MicStart::Ask => {
+                request_microphone();
+                return Err(TapError::NoMicrophoneAccess);
+            }
+            MicStart::Refuse => return Err(TapError::NoMicrophoneAccess),
+        }
+        let device = default_input().ok_or(refused("find the input device", 0))?;
+        let format = input_format(device)
+            .and_then(|format| sample_format(&format))
+            .ok_or(refused("read the input format", 0))?;
+        let mut level = MacLevel {
+            device,
+            io_proc: None,
+            started: false,
+            meter: Arc::new(TapMeter::new(1.0)),
+        };
+        let meter = level.meter.clone();
+        let block = RcBlock::new(
+            move |_now: NonNull<AudioTimeStamp>,
+                  input: NonNull<AudioBufferList>,
+                  _input_time: NonNull<AudioTimeStamp>,
+                  _output: NonNull<AudioBufferList>,
+                  _output_time: NonNull<AudioTimeStamp>| {
+                // SAFETY: the audio server passes a valid input list for the duration of the call.
+                let inputs = unsafe { super::tap::buffers(input) };
+                let peak = inputs
+                    .iter()
+                    // SAFETY: each buffer holds `mDataByteSize` bytes (or is null).
+                    .map(|buffer| peak_of_bytes(unsafe { bytes(buffer) }, format))
+                    .fold(0.0, f32::max);
+                meter.record(peak, peak, Instant::now());
+            },
+        );
+        // SAFETY: valid out-pointer and device; the audio server copies the block.
+        let status = unsafe {
+            AudioDeviceCreateIOProcIDWithBlock(
+                NonNull::from(&mut level.io_proc),
+                device,
+                None,
+                RcBlock::as_ptr(&block),
+            )
+        };
+        if status != 0 || level.io_proc.is_none() {
+            return Err(refused("create the IO proc", status));
+        }
+        // SAFETY: the device and IO proc were created above.
+        let status = unsafe { AudioDeviceStart(device, level.io_proc) };
+        if status != 0 {
+            return Err(refused("start the input device", status));
+        }
+        level.started = true;
+        Ok(Box::new(level) as Box<dyn VolumeTap>)
+    })
+}
+
+/// The `AVAuthorizationStatus` of the microphone.
+fn microphone_status() -> isize {
+    // SAFETY: a class method of AVCaptureDevice with AVFoundation's own media-type constant.
+    unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: AVMediaTypeAudio] }
+}
+
+/// Shows the system's microphone prompt; the answer is read at the next start.
+fn request_microphone() {
+    let done = RcBlock::new(|_granted: Bool| {});
+    // SAFETY: a class method of AVCaptureDevice; it copies the completion block.
+    unsafe {
+        let _: () = msg_send![
+            class!(AVCaptureDevice),
+            requestAccessForMediaType: AVMediaTypeAudio,
+            completionHandler: &*done,
+        ];
+    }
+}
+
+/// The virtual format of the device's first input stream (what the IO proc receives).
+fn input_format(device: AudioObjectID) -> Option<AudioStreamBasicDescription> {
+    let streams = AudioObjectPropertyAddress {
+        mSelector: kAudioDevicePropertyStreams,
+        mScope: kAudioObjectPropertyScopeInput,
+        mElement: kAudioObjectPropertyElementMain,
+    };
+    // Room for more streams than a device has; the HAL fills what there is.
+    let mut ids = [0 as AudioObjectID; 16];
+    read(device, streams, &mut ids)?;
+    let stream = ids[0];
+    if stream == 0 {
+        return None;
+    }
+    let virtual_format = AudioObjectPropertyAddress {
+        mSelector: kAudioStreamPropertyVirtualFormat,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain,
+    };
+    let mut format = AudioStreamBasicDescription {
+        mSampleRate: 0.0,
+        mFormatID: 0,
+        mFormatFlags: 0,
+        mBytesPerPacket: 0,
+        mFramesPerPacket: 0,
+        mBytesPerFrame: 0,
+        mChannelsPerFrame: 0,
+        mBitsPerChannel: 0,
+        mReserved: 0,
+    };
+    read(stream, virtual_format, &mut format)?;
+    Some(format)
+}
+
+/// Reads a fixed-size property into `value`; `None` when the HAL refuses.
+fn read<T: Copy>(
+    object: AudioObjectID,
+    address: AudioObjectPropertyAddress,
+    value: &mut T,
+) -> Option<()> {
+    let mut size = size_of::<T>() as u32;
+    // SAFETY: `value` is a writable buffer of exactly `size` bytes; the address is valid.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            object,
+            NonNull::from(&address),
+            0,
+            null(),
+            NonNull::from(&mut size),
+            NonNull::from(value).cast(),
+        )
+    };
+    (status == 0).then_some(())
+}
+
+/// # Safety
+/// The buffer's data must hold `mDataByteSize` readable bytes (or be null).
+unsafe fn bytes<'a>(buffer: &AudioBuffer) -> &'a [u8] {
+    if buffer.mData.is_null() {
+        return &[];
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe { std::slice::from_raw_parts(buffer.mData.cast::<u8>(), buffer.mDataByteSize as usize) }
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_core_audio_types::{kAudioFormatFlagIsNonInterleaved, kAudioFormatFlagIsPacked};
+
+    use super::*;
+
+    fn pcm(flags: u32, bits: u32) -> AudioStreamBasicDescription {
+        AudioStreamBasicDescription {
+            mSampleRate: 48_000.0,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: flags,
+            mBytesPerPacket: bits / 8,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: bits / 8,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: bits,
+            mReserved: 0,
+        }
+    }
+
+    #[test]
+    fn the_permission_status_decides_whether_the_microphone_starts() {
+        assert_eq!(mic_start(3), MicStart::Start, "authorized");
+        assert_eq!(mic_start(0), MicStart::Ask, "not determined: the prompt");
+        assert_eq!(mic_start(2), MicStart::Refuse, "denied: no prompt again");
+        assert_eq!(mic_start(1), MicStart::Refuse, "restricted by a profile");
+        assert_eq!(mic_start(4), MicStart::Refuse, "unknown");
+        assert_eq!(mic_start(-1), MicStart::Refuse);
+    }
+
+    #[test]
+    fn float32_and_int16_streams_are_read_in_either_layout() {
+        let float = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+        assert_eq!(sample_format(&pcm(float, 32)), Some(SampleFormat::F32));
+        let planar = float | kAudioFormatFlagIsNonInterleaved;
+        assert_eq!(sample_format(&pcm(planar, 32)), Some(SampleFormat::F32));
+        let int = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
+        assert_eq!(sample_format(&pcm(int, 16)), Some(SampleFormat::I16));
+        assert_eq!(
+            sample_format(&pcm(int | kAudioFormatFlagIsNonInterleaved, 16)),
+            Some(SampleFormat::I16)
+        );
+    }
+
+    #[test]
+    fn other_stream_formats_are_refused() {
+        let float = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+        assert_eq!(sample_format(&pcm(float, 64)), None, "float64");
+        let int = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
+        assert_eq!(sample_format(&pcm(int, 24)), None, "int24");
+        assert_eq!(sample_format(&pcm(int, 32)), None, "int32");
+        assert_eq!(
+            sample_format(&pcm(kAudioFormatFlagIsPacked, 16)),
+            None,
+            "unsigned"
+        );
+        let swapped = if cfg!(target_endian = "big") {
+            0
+        } else {
+            kAudioFormatFlagIsBigEndian
+        };
+        assert_eq!(
+            sample_format(&pcm(float | swapped, 32)),
+            None,
+            "foreign byte order"
+        );
+        let compressed = AudioStreamBasicDescription {
+            mFormatID: u32::from_be_bytes(*b"aac "),
+            ..pcm(float, 32)
+        };
+        assert_eq!(sample_format(&compressed), None, "not linear PCM");
+    }
+}

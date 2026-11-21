@@ -316,7 +316,7 @@ unsafe fn measure(
 ///
 /// # Safety
 /// `list` must be a valid `AudioBufferList` for the returned lifetime.
-unsafe fn buffers<'a>(list: NonNull<AudioBufferList>) -> &'a [AudioBuffer] {
+pub(super) unsafe fn buffers<'a>(list: NonNull<AudioBufferList>) -> &'a [AudioBuffer] {
     // SAFETY: an AudioBufferList is followed by `mNumberBuffers` AudioBuffers in memory.
     unsafe {
         let list = list.as_ptr();

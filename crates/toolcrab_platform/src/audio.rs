@@ -183,6 +183,8 @@ pub enum TapError {
     NoOutputDevice,
     /// The audio server refused a step. The usual cause is a missing audio-capture permission.
     Refused { step: &'static str, status: i32 },
+    /// The user has not allowed (or not yet answered) access to the microphone.
+    NoMicrophoneAccess,
 }
 
 impl std::fmt::Display for TapError {
@@ -197,6 +199,9 @@ impl std::fmt::Display for TapError {
                     "{} refused the audio tap ({step}, error {status}); {}",
                     words.name, words.audio_capture_hint
                 )
+            }
+            TapError::NoMicrophoneAccess => {
+                f.write_str("Toolcrab is not allowed to use the microphone")
             }
         }
     }
@@ -412,6 +417,34 @@ pub fn peak_of(samples: &[f32]) -> f32 {
     samples
         .iter()
         .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
+}
+
+/// How the samples of a captured buffer are stored, in the machine's byte order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleFormat {
+    F32,
+    I16,
+}
+
+/// The largest absolute sample in the raw bytes of one buffer, whatever its channel layout
+/// (`i16` full scale is 1.0). A trailing partial sample, NaN and infinity are skipped. No
+/// allocation, so the realtime audio thread can call it.
+pub fn peak_of_bytes(data: &[u8], format: SampleFormat) -> f32 {
+    match format {
+        SampleFormat::F32 => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_ne_bytes(*bytes).abs())
+            .filter(|sample| sample.is_finite())
+            .fold(0.0, f32::max),
+        SampleFormat::I16 => data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|bytes| f32::from(i16::from_ne_bytes(*bytes)).abs() / 32768.0)
+            .fold(0.0, f32::max),
+    }
 }
 
 /// The factors a volume tap multiplies the left and right output channels with: the app's
@@ -698,6 +731,109 @@ mod tests {
         assert_eq!(peak_of(&[0.0, 0.0]), 0.0);
         assert_eq!(peak_of(&[0.2, -0.7, 0.5]), 0.7);
         assert_eq!(peak_of(&[1.5]), 1.5, "not clamped");
+    }
+
+    fn f32_bytes(samples: &[f32]) -> Vec<u8> {
+        samples.iter().flat_map(|s| s.to_ne_bytes()).collect()
+    }
+
+    fn i16_bytes(samples: &[i16]) -> Vec<u8> {
+        samples.iter().flat_map(|s| s.to_ne_bytes()).collect()
+    }
+
+    /// The peak over several buffers, as the input callback takes it.
+    fn peak_over(buffers: &[Vec<u8>], format: SampleFormat) -> f32 {
+        buffers
+            .iter()
+            .map(|data| peak_of_bytes(data, format))
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_float_buffer_peak_is_its_loudest_sample_in_any_layout() {
+        use SampleFormat::F32;
+        assert_eq!(peak_of_bytes(&[], F32), 0.0, "an empty buffer");
+        assert_eq!(peak_of_bytes(&f32_bytes(&[0.0; 512]), F32), 0.0, "silence");
+        assert_eq!(
+            peak_of_bytes(&f32_bytes(&[-0.25]), F32),
+            0.25,
+            "one mono frame"
+        );
+        let stereo = f32_bytes(&[0.1, -0.4, 0.3, 0.2]);
+        assert_eq!(
+            peak_of_bytes(&stereo, F32),
+            0.4,
+            "interleaved, right channel"
+        );
+        let planar = [f32_bytes(&[0.1, 0.3]), f32_bytes(&[-0.4, 0.2])];
+        assert_eq!(peak_over(&planar, F32), 0.4, "one buffer per channel");
+        let mut six = vec![0.05f32; 6 * 64];
+        six[6 * 40 + 5] = -0.9;
+        assert_eq!(
+            peak_of_bytes(&f32_bytes(&six), F32),
+            0.9,
+            "5.1, last channel"
+        );
+        let six_planar: Vec<Vec<u8>> = (0..6)
+            .map(|channel| f32_bytes(&[channel as f32 / 8.0; 32]))
+            .collect();
+        assert_eq!(peak_over(&six_planar, F32), 0.625, "the sixth buffer");
+        assert!(peak_over(&[], F32) == 0.0, "no buffers at all");
+    }
+
+    #[test]
+    fn a_float_buffer_keeps_clipping_and_skips_garbage() {
+        use SampleFormat::F32;
+        assert_eq!(
+            peak_of_bytes(&f32_bytes(&[1.0, -1.0]), F32),
+            1.0,
+            "full scale"
+        );
+        assert_eq!(
+            peak_of_bytes(&f32_bytes(&[0.5, -1.75]), F32),
+            1.75,
+            "clipping shows"
+        );
+        let garbage = f32_bytes(&[f32::NAN, 0.3, f32::INFINITY, f32::NEG_INFINITY]);
+        assert_eq!(peak_of_bytes(&garbage, F32), 0.3);
+        assert_eq!(
+            peak_of_bytes(&f32_bytes(&[f32::NAN]), F32),
+            0.0,
+            "NaN alone"
+        );
+        let mut partial = f32_bytes(&[0.2]);
+        partial.extend([0xff, 0xff, 0x7f]);
+        assert_eq!(peak_of_bytes(&partial, F32), 0.2, "a cut sample is skipped");
+        assert_eq!(
+            peak_of_bytes(&[0x00, 0x00, 0x80], F32),
+            0.0,
+            "shorter than one"
+        );
+    }
+
+    #[test]
+    fn an_int16_buffer_peak_is_scaled_to_full_scale_one() {
+        use SampleFormat::I16;
+        assert_eq!(peak_of_bytes(&[], I16), 0.0);
+        assert_eq!(peak_of_bytes(&i16_bytes(&[0; 256]), I16), 0.0, "silence");
+        assert_eq!(
+            peak_of_bytes(&i16_bytes(&[i16::MIN]), I16),
+            1.0,
+            "most negative"
+        );
+        assert_eq!(
+            peak_of_bytes(&i16_bytes(&[i16::MAX]), I16),
+            32767.0 / 32768.0,
+            "most positive is just under one"
+        );
+        assert_eq!(peak_of_bytes(&i16_bytes(&[100, -16384, 50]), I16), 0.5);
+        let planar = [i16_bytes(&[1, 2]), i16_bytes(&[-8192, 3])];
+        assert_eq!(peak_over(&planar, I16), 0.25, "one buffer per channel");
+        let six: Vec<i16> = (0..6 * 10)
+            .map(|i| if i == 59 { 16384 } else { 1 })
+            .collect();
+        assert_eq!(peak_of_bytes(&i16_bytes(&six), I16), 0.5, "5.1, last frame");
+        assert_eq!(peak_of_bytes(&[0x7f], I16), 0.0, "half a sample");
     }
 
     #[test]
@@ -1137,6 +1273,10 @@ mod tests {
         assert_eq!(
             TapError::ProcessesGone.to_string(),
             "the app's audio processes are gone"
+        );
+        assert_eq!(
+            TapError::NoMicrophoneAccess.to_string(),
+            "Toolcrab is not allowed to use the microphone"
         );
         let refused = TapError::Refused {
             step: "create the tap",

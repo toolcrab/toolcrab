@@ -1,2 +1,3 @@
 /* The usage descriptions of Info.plist in this language. */
 "NSAudioCaptureUsageDescription" = "Toolcrab liest den Ton anderer Apps nur, um ihre Lautstärke zu ändern. Ton wird weder aufgenommen noch gespeichert.";
+"NSMicrophoneUsageDescription" = "Toolcrab zeigt den Mikrofonpegel im Ton-Panel, solange das Mithören eingeschaltet ist. Ton wird nie gespeichert oder gesendet.";

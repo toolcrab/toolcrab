@@ -29,8 +29,8 @@ pub use app_id::{AppId, AppIdKind};
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch,
     ChannelGains, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice,
-    TapError, TapLevels, TapMeter, Transport, VolumeTap, audible_within, checked_balance,
-    clamp_volume, is_listed_output, merge_burst,
+    SampleFormat, TapError, TapLevels, TapMeter, Transport, VolumeTap, audible_within,
+    checked_balance, clamp_volume, is_listed_output, merge_burst, peak_of_bytes,
 };
 
 pub use capabilities::{

@@ -28,6 +28,7 @@ mod devices;
 mod hotkey;
 mod icon;
 mod keyboard_layout;
+mod level;
 mod media;
 mod monitor;
 mod mute;

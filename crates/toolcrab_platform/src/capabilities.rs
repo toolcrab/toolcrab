@@ -180,13 +180,12 @@ pub fn capabilities() -> Capabilities {
 
 /// What the backend finds in this session.
 fn probe() -> Capabilities {
-    // macOS has no public way to command one app's player. Its level meters need a process
-    // tap on the output or the microphone permission.
+    // macOS has no public way to command one app's player. Its output level would need a
+    // process tap on everything playing; the microphone level asks for the microphone only.
     #[cfg(target_os = "macos")]
     return Capabilities::ALL
         .with(Capability::PerAppPlayback, Support::Absent)
-        .with(Capability::OutputLevel, Support::Absent)
-        .with(Capability::InputLevel, Support::Absent);
+        .with(Capability::OutputLevel, Support::Absent);
 
     #[cfg(target_os = "linux")]
     return {
@@ -536,10 +535,9 @@ mod tests {
                 capabilities(),
                 Capabilities::ALL
                     .with(Capability::PerAppPlayback, Support::Absent)
-                    .with(Capability::OutputLevel, Support::Absent)
-                    .with(Capability::InputLevel, Support::Absent),
-                "macOS offers every function but commanding one app's player and the device \
-                 levels"
+                    .with(Capability::OutputLevel, Support::Absent),
+                "macOS offers every function but commanding one app's player and the output \
+                 level"
             );
         } else {
             // The tray, the hotkeys, pasting, the media keys, per-app playback, keep awake and the colour picker

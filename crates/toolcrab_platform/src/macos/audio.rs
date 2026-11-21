@@ -86,11 +86,14 @@ impl AudioSource for MacAudioSource {
         super::devices::set_default_input(uid)
     }
 
-    fn start_level(&self, _side: crate::AudioSide) -> Result<Box<dyn VolumeTap>, TapError> {
-        Err(TapError::Refused {
-            step: "device level",
-            status: 0,
-        })
+    fn start_level(&self, side: crate::AudioSide) -> Result<Box<dyn VolumeTap>, TapError> {
+        match side {
+            crate::AudioSide::Input => super::level::start_input(),
+            crate::AudioSide::Output => Err(TapError::Refused {
+                step: "device level",
+                status: 0,
+            }),
+        }
     }
 
     fn watch(&self, on_update: OnAudioUpdate) -> Result<Box<dyn AudioWatch>> {

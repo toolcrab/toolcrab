@@ -521,6 +521,7 @@ audio:
     pro_audio: "独自にオーディオを管理する音楽制作アプリです。"
     processes_gone: "アプリのオーディオプロセスが終了しました。"
     no_output_device: "オーディオ出力装置がありません。"
+    no_microphone_access: "Toolcrab にはマイクの使用が許可されていません。"
     refused:
       macos: "macOSがオーディオタップを拒否しました（%{step}、エラー %{status}）。オーディオ収録の許可がない可能性があります。「システム設定」→「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」でToolcrabを許可してください。"
       others: "%{os}がオーディオキャプチャを拒否しました（%{step}、エラー %{status}）。オーディオ収録の許可がない可能性があります。%{settings_app}でToolcrabを許可してください。"
