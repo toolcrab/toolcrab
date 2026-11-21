@@ -36,6 +36,8 @@ pub struct Screen {
     pub menu_bar_height: f32,
     /// Width and height of the notch, if any.
     pub notch: Option<(f32, f32)>,
+    /// The x (global) every shape centres on; `None`: the frame's centre.
+    pub centre_x: Option<f32>,
     /// The closed island's place lies over other programs' content (a desktop panel's clock).
     pub over_foreign_content: bool,
 }
@@ -210,13 +212,24 @@ pub fn content_rect(screen: &Screen, shape: &Shape, window_width: f32) -> Rect {
 }
 
 /// The fixed window: wide and tall enough for the open shape, its ears and an overshoot,
-/// centred at the top of the screen (global top-left coordinates).
+/// centred on `Screen::centre_x` at the top of the screen (global top-left coordinates), moved
+/// only as far as keeps the widest open shape its edge margin from the screen's sides.
 pub fn window_frame(screen: &Screen) -> Rect {
-    let width =
-        expanded_width(screen, Some(MAX_EXPANDED_WIDTH)) + 2.0 * (EXPANDED_EAR + OVERSHOOT_ROOM);
+    let widest = expanded_width(screen, Some(MAX_EXPANDED_WIDTH));
+    let width = widest + 2.0 * (EXPANDED_EAR + OVERSHOOT_ROOM);
     let height = MAX_EXPANDED_HEIGHT + OVERSHOOT_ROOM;
+    let centred = screen.frame.x + (screen.frame.width - width) / 2.0;
+    let half = widest / 2.0 + SCREEN_EDGE_MARGIN;
+    let (lowest, highest) = (
+        screen.frame.x + half,
+        screen.frame.x + screen.frame.width - half,
+    );
+    let x = match screen.centre_x {
+        Some(centre) if lowest <= highest => centre.clamp(lowest, highest) - width / 2.0,
+        _ => centred,
+    };
     Rect {
-        x: screen.frame.x + (screen.frame.width - width) / 2.0,
+        x,
         y: screen.frame.y,
         width,
         height,
@@ -618,6 +631,7 @@ mod tests {
             },
             menu_bar_height: 33.0,
             notch: Some((185.0, 32.0)),
+            centre_x: None,
             over_foreign_content: false,
         }
     }
@@ -689,6 +703,120 @@ mod tests {
             STRIP_HEIGHT < panel().menu_bar_height / 4.0,
             "leaves the panel visible"
         );
+    }
+
+    /// Where every shape's centre lands on the screen (global x).
+    fn shape_centres(screen: &Screen) -> Vec<f32> {
+        let window = window_frame(screen);
+        let expanded = Shape::expanded(screen, MAX_EXPANDED_WIDTH, 200.0);
+        let shapes = [
+            Shape::closed(screen),
+            Shape::eared(screen, 1.0, 0.0),
+            expanded,
+        ];
+        let mut centres: Vec<f32> = shapes
+            .iter()
+            .map(|shape| {
+                let body = shape.body(window.width);
+                window.x + body.x + body.width / 2.0
+            })
+            .collect();
+        let zone = pointer_zone(&expanded, window.width, CLOSE_MARGIN);
+        centres.push(window.x + zone.x + zone.width / 2.0);
+        centres.push(window.x + window.width / 2.0);
+        centres
+    }
+
+    fn centred_on(x: f32) -> Screen {
+        Screen {
+            centre_x: Some(x),
+            ..panel()
+        }
+    }
+
+    #[test]
+    fn every_shape_the_window_and_its_zone_follow_the_work_area_centre() {
+        // 1728 wide; a 67-point dock on the left, on the right, none.
+        for centre in [67.0 + (1728.0 - 67.0) / 2.0, (1728.0 - 67.0) / 2.0, 864.0] {
+            for at in shape_centres(&centred_on(centre)) {
+                assert_eq!(at, centre);
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_centre_the_shapes_stay_on_the_screen_centre_to_the_bit() {
+        for screen in [notched(), plain(), panel()] {
+            let before = Rect {
+                x: screen.frame.x
+                    + (screen.frame.width
+                        - (MAX_EXPANDED_WIDTH + 2.0 * (EXPANDED_EAR + OVERSHOOT_ROOM)))
+                        / 2.0,
+                y: screen.frame.y,
+                width: MAX_EXPANDED_WIDTH + 2.0 * (EXPANDED_EAR + OVERSHOOT_ROOM),
+                height: MAX_EXPANDED_HEIGHT + OVERSHOOT_ROOM,
+            };
+            assert_eq!(window_frame(&screen), before);
+            for at in shape_centres(&screen) {
+                assert_eq!(at, 864.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_centre_on_a_screen_away_from_the_origin_is_global() {
+        let screen = Screen {
+            frame: Rect {
+                x: 1920.0,
+                y: 100.0,
+                ..panel().frame
+            },
+            centre_x: Some(1920.0 + 900.0),
+            ..panel()
+        };
+        assert_eq!(window_frame(&screen).y, 100.0);
+        for at in shape_centres(&screen) {
+            assert_eq!(at, 2820.0);
+        }
+    }
+
+    #[test]
+    fn a_centre_near_an_edge_stops_where_the_open_island_keeps_its_margin() {
+        let half = MAX_EXPANDED_WIDTH / 2.0 + SCREEN_EDGE_MARGIN;
+        for (asked, kept) in [
+            (100.0, half),
+            (-50.0, half),
+            (1700.0, 1728.0 - half),
+            (5000.0, 1728.0 - half),
+            (half, half),
+        ] {
+            let screen = centred_on(asked);
+            let window = window_frame(&screen);
+            let body = Shape::expanded(&screen, MAX_EXPANDED_WIDTH, 200.0).body(window.width);
+            assert_eq!(window.x + window.width / 2.0, kept, "{asked}");
+            assert_eq!(
+                window.x + body.x,
+                kept - MAX_EXPANDED_WIDTH / 2.0,
+                "{asked}"
+            );
+            assert!(window.x + body.x - EXPANDED_EAR >= 0.0, "{asked}");
+            assert!(
+                window.x + body.x + body.width + EXPANDED_EAR <= 1728.0,
+                "{asked}"
+            );
+        }
+    }
+
+    #[test]
+    fn on_a_narrow_screen_a_moved_centre_falls_back_to_the_screen_centre() {
+        // The open island fills the screen but its margins: no room to move.
+        let fits = sized(centred_on(150.0), 500.0);
+        assert_eq!(window_frame(&fits), window_frame(&sized(panel(), 500.0)));
+        // Narrower than the smallest open island: centred as before.
+        let tiny = sized(centred_on(50.0), 300.0);
+        assert_eq!(window_frame(&tiny), window_frame(&sized(panel(), 300.0)));
+        let window = window_frame(&tiny);
+        assert_eq!(window.x + window.width / 2.0, 150.0);
     }
 
     #[test]

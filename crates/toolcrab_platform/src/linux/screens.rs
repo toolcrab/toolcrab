@@ -151,7 +151,8 @@ pub fn pixels(frame: ScreenRect, scale: f64) -> PixelRect {
 
 /// The top of the first of `displays` (the primary one, as `displays_from` orders them): its
 /// frame, the height of the panel above its visible area (0 where nothing covers its top), no
-/// notch, and the top belonging to the panel or the windows; `None` without displays.
+/// notch, the middle of its visible area's span (where the desktop centres its clock) and the
+/// top belonging to the panel or the windows; `None` without displays.
 pub fn top_from(displays: &[Display]) -> Option<TopOfScreen> {
     let primary = displays.first()?;
     let bar = (primary.visible.y - primary.frame.y).clamp(0.0, primary.frame.height);
@@ -159,6 +160,7 @@ pub fn top_from(displays: &[Display]) -> Option<TopOfScreen> {
         screen: primary.frame,
         menu_bar_height: bar,
         notch: None,
+        centre_x: Some(primary.visible.x + primary.visible.width / 2.0),
         over_foreign_content: true,
     })
 }
@@ -510,6 +512,73 @@ mod tests {
             "a panel at the bottom"
         );
         assert_eq!(top_from(&[]), None);
+    }
+
+    fn centre(monitors: &[Monitor], workarea: Option<PixelRect>, scale: f64) -> Option<f64> {
+        top_from(&displays_from(monitors, workarea, scale))?.centre_x
+    }
+
+    #[test]
+    fn the_centre_is_the_middle_of_the_work_area_span_a_side_dock_moves() {
+        let monitors = [monitor(1, rect(0, 0, 1280, 800), (339, 212), true)];
+        // The measured session: a 67-pixel dock on the left; GNOME's clock sits 33.5 right.
+        let left = centre(&monitors, Some(rect(67, 32, 1213, 768)), 1.0);
+        assert_eq!(left, Some(673.5));
+        let right = centre(&monitors, Some(rect(0, 32, 1213, 768)), 1.0);
+        assert_eq!(right, Some(606.5), "a dock on the right");
+        let top_only = centre(&monitors, Some(rect(0, 32, 1280, 768)), 1.0);
+        assert_eq!(top_only, Some(640.0), "no side dock: the screen's centre");
+        let bottom_dock = centre(&monitors, Some(rect(0, 32, 1280, 700)), 1.0);
+        assert_eq!(bottom_dock, Some(640.0), "a bottom dock does not move it");
+        assert_eq!(
+            centre(&monitors, Some(rect(67, 32, 1213, 768)), 2.0),
+            Some(336.75)
+        );
+    }
+
+    #[test]
+    fn a_missing_empty_or_disjoint_work_area_centres_on_the_monitor() {
+        let monitors = [monitor(1, rect(0, 0, 1280, 800), (339, 212), true)];
+        assert_eq!(centre(&monitors, None, 1.0), Some(640.0), "missing");
+        assert_eq!(
+            centre(&monitors, Some(rect(67, 32, 0, 768)), 1.0),
+            Some(640.0),
+            "no width"
+        );
+        assert_eq!(
+            centre(&monitors, Some(rect(2000, 0, 800, 600)), 1.0),
+            Some(640.0),
+            "off the monitor"
+        );
+        assert_eq!(
+            centre(&monitors, Some(rect(1280, 0, 100, 800)), 1.0),
+            Some(640.0),
+            "touching its right edge only"
+        );
+    }
+
+    #[test]
+    fn the_centre_of_a_primary_away_from_the_origin_uses_its_own_part_of_the_work_area() {
+        // One work area for the whole X screen, the dock on the left monitor only.
+        let monitors = [
+            monitor(1, rect(0, 0, 1920, 1080), (508, 286), false),
+            monitor(2, rect(1920, 100, 1280, 800), (339, 212), true),
+        ];
+        let workarea = rect(67, 132, 3133, 768);
+        assert_eq!(centre(&monitors, Some(workarea), 1.0), Some(2560.0));
+        let docked_right = rect(0, 132, 3100, 768);
+        assert_eq!(
+            centre(&monitors, Some(docked_right), 1.0),
+            Some(1920.0 + 1180.0 / 2.0)
+        );
+        let left_primary = [
+            monitor(1, rect(0, 0, 1920, 1080), (508, 286), true),
+            monitor(2, rect(1920, 100, 1280, 800), (339, 212), false),
+        ];
+        assert_eq!(
+            centre(&left_primary, Some(workarea), 1.0),
+            Some(67.0 + 1853.0 / 2.0)
+        );
     }
 
     #[test]

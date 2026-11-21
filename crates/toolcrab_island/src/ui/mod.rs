@@ -384,6 +384,7 @@ fn current_screen() -> Option<Screen> {
         notch: top
             .notch
             .map(|notch| (notch.width as f32, notch.height as f32)),
+        centre_x: top.centre_x.map(|x| x as f32),
         over_foreign_content: top.over_foreign_content,
     })
 }
@@ -479,6 +480,7 @@ fn drawn_section(built: bool, shown: Option<&'static str>) -> Option<&'static st
 enum Signal {
     Pointer(PointerEvent),
     Screens,
+    WindowSwitch,
     Glance(Glance),
 }
 
@@ -614,11 +616,22 @@ impl IslandView {
                 .ok()
             })
             .flatten();
-        let screens = toolcrab_platform::watch_screens(Box::new(move || {
+        let switch_sender = sender.clone();
+        let mut screens = toolcrab_platform::watch_screens(Box::new(move || {
             let _ = sender.unbounded_send(Signal::Screens);
         }))
         .map_err(|error| eprintln!("toolcrab: the island cannot follow screen changes: {error:#}"))
         .ok();
+        if let Some(watch) = screens.as_mut().filter(|_| !global_pointer) {
+            let switched = watch.watch_window_switches(Box::new(move || {
+                let _ = switch_sender.unbounded_send(Signal::WindowSwitch);
+            }));
+            if let Err(error) = switched
+                && !is_unsupported(&error)
+            {
+                eprintln!("toolcrab: the island cannot follow window switches: {error:#}");
+            }
+        }
         let signal_task = cx.spawn(async move |this, cx| {
             while let Some(signal) = signals.next().await {
                 let alive = this.update(cx, |this, cx| this.signal(signal, cx));
@@ -757,6 +770,7 @@ impl IslandView {
         self.with_window(cx, move |view, window, cx| match signal {
             Signal::Pointer(event) => view.pointer(event, window, cx),
             Signal::Screens => view.screens_changed(window, cx),
+            Signal::WindowSwitch => view.handle(Event::WindowSwitch, window, cx),
             Signal::Glance(glance) => view.glance(glance, window, cx),
         });
     }
@@ -1871,6 +1885,7 @@ mod tests {
             },
             menu_bar_height: 32.0,
             notch: None,
+            centre_x: None,
             over_foreign_content: true,
         }
     }

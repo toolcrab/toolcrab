@@ -1,7 +1,8 @@
 //! X11 backend, also used under XWayland: the displays (RandR monitors, `_NET_WORKAREA`), the
 //! popover's window made a panel, the island's overlay window placed and its input shaped, the
 //! end of a launch sequence, the process of the active window and the keyboard mapping, each
-//! through its own short x11rb connection; screen changes through a watcher's own one.
+//! through its own short x11rb connection; screen changes and window switches through a
+//! watcher's own one.
 
 use anyhow::{Context, Result, bail};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -318,13 +319,32 @@ pub(crate) fn overlay_debug(window: &dyn HasWindowHandle) -> Result<String> {
     ))
 }
 
+x11rb::atom_manager! {
+    RootAtoms: RootAtomsCookie {
+        _NET_WORKAREA,
+        _NET_CLIENT_LIST_STACKING,
+        _NET_ACTIVE_WINDOW,
+    }
+}
+
+type OnSwitch = std::sync::Arc<std::sync::Mutex<Option<Box<dyn Fn() + Send>>>>;
+
 struct X11ScreenWatch {
     conn: std::sync::Arc<RustConnection>,
     /// The watcher's own window; destroying it ends the watcher thread.
     stop: Window,
+    on_switch: OnSwitch,
 }
 
-impl ScreenWatch for X11ScreenWatch {}
+impl ScreenWatch for X11ScreenWatch {
+    fn watch_window_switches(&mut self, on_switch: Box<dyn Fn() + Send>) -> Result<()> {
+        *self
+            .on_switch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(on_switch);
+        Ok(())
+    }
+}
 
 impl Drop for X11ScreenWatch {
     fn drop(&mut self) {
@@ -334,15 +354,12 @@ impl Drop for X11ScreenWatch {
 }
 
 /// Calls `on_change` on a watcher thread when RandR reports a change of the screen, its
-/// outputs or CRTCs, or the window manager changes `_NET_WORKAREA`. Dropping the result stops it.
+/// outputs or CRTCs, or the window manager changes `_NET_WORKAREA`; window switches from the
+/// same root property changes. Dropping the result stops it.
 pub(crate) fn watch_screens(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn ScreenWatch>> {
     let (conn, number) = x11rb::connect(None).context("no X11 display")?;
     let root = conn.setup().roots[number].root;
-    let workarea = conn
-        .intern_atom(false, b"_NET_WORKAREA")?
-        .reply()
-        .context("_NET_WORKAREA")?
-        .atom;
+    let atoms = RootAtoms::new(&conn)?.reply().context("root atoms")?;
     let stop = conn.generate_id()?;
     conn.create_window(
         COPY_DEPTH_FROM_PARENT,
@@ -370,6 +387,9 @@ pub(crate) fn watch_screens(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn S
     conn.sync().context("X11 screen watch")?;
     let conn = std::sync::Arc::new(conn);
     let watcher = conn.clone();
+    let on_switch = OnSwitch::default();
+    let switched = on_switch.clone();
+    let switch_atoms = [atoms._NET_CLIENT_LIST_STACKING, atoms._NET_ACTIVE_WINDOW];
     std::thread::Builder::new()
         .name("toolcrab-screens".into())
         .spawn(move || {
@@ -377,7 +397,17 @@ pub(crate) fn watch_screens(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn S
                 match watcher.wait_for_event() {
                     Ok(Event::DestroyNotify(event)) if event.window == stop => return,
                     Ok(Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_)) => on_change(),
-                    Ok(Event::PropertyNotify(event)) if event.atom == workarea => on_change(),
+                    Ok(Event::PropertyNotify(event)) if event.atom == atoms._NET_WORKAREA => {
+                        on_change()
+                    }
+                    Ok(Event::PropertyNotify(event)) if switch_atoms.contains(&event.atom) => {
+                        let slot = switched
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(on_switch) = slot.as_ref() {
+                            on_switch();
+                        }
+                    }
                     Ok(_) => {}
                     Err(error) => {
                         eprintln!("toolcrab: the screen watch ended: {error}");
@@ -387,7 +417,11 @@ pub(crate) fn watch_screens(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn S
             }
         })
         .context("the screen watch thread")?;
-    Ok(Box::new(X11ScreenWatch { conn, stop }))
+    Ok(Box::new(X11ScreenWatch {
+        conn,
+        stop,
+        on_switch,
+    }))
 }
 
 /// Broadcasts the startup-notification `remove` message for the sequence `id` to the window

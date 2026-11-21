@@ -378,6 +378,7 @@ mod tests {
             },
             menu_bar_height: 37.0,
             notch,
+            centre_x: None,
             over_foreign_content: false,
         };
         for notice in [

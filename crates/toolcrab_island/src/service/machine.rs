@@ -30,6 +30,8 @@ pub enum Event {
     Release,
     Escape,
     Hotkey,
+    /// The user switched to another window (a click elsewhere where no global pointer tells).
+    WindowSwitch,
     /// Time passed (the caller ticks at `next_deadline`).
     Tick,
 }
@@ -201,7 +203,18 @@ impl Machine {
                     Effect::Focus
                 }
             },
+            Event::WindowSwitch => self.window_switch(),
             Event::Tick => self.tick(now),
+        }
+    }
+
+    /// Closes a peek or an open island the pointer has left; one opened elsewhere (the hotkey)
+    /// stays until the pointer came and went, since taking focus may itself switch windows.
+    fn window_switch(&mut self) -> Effect {
+        match self.phase {
+            Phase::Peek if !self.inside => self.close_now(),
+            Phase::Expanded { .. } if self.left_at.is_some() => self.close_now(),
+            _ => Effect::None,
         }
     }
 
@@ -1106,5 +1119,103 @@ mod tests {
             Effect::None
         );
         assert_eq!(machine.phase(), Phase::Closed);
+    }
+
+    #[test]
+    fn a_window_switch_closes_an_island_the_pointer_left_at_once() {
+        let (mut machine, open) = expanded_by_hover();
+        let left = open + Duration::from_secs(2);
+        machine.step(Event::Pointer(false), left);
+        assert_eq!(machine.step(Event::WindowSwitch, left + MS), Effect::None);
+        assert_eq!(machine.phase(), Phase::Closed, "before the close delay");
+        assert_eq!(machine.next_deadline(), None);
+        let (mut machine, left) = click_open_then_leave(DEFAULT_CLOSE_DELAY);
+        assert_eq!(
+            machine.step(Event::WindowSwitch, left),
+            Effect::Unfocus,
+            "click-opened, then left"
+        );
+        assert_eq!(machine.phase(), Phase::Closed);
+    }
+
+    #[test]
+    fn a_window_switch_under_the_pointer_keeps_the_island_open() {
+        let (mut machine, open) = expanded_by_hover();
+        assert_eq!(machine.step(Event::WindowSwitch, open), Effect::None);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
+        // A click on a button that opens one of the app's own windows: pointer still inside.
+        machine.step(Event::Press(Place::Content), open);
+        machine.step(Event::WindowSwitch, open + MS);
+        machine.step(Event::Release, open + MS);
+        machine.step(Event::WindowSwitch, open + 2 * MS);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
+        // Back inside after leaving: the timer stopped, so it stays too.
+        let (mut machine, open) = expanded_by_hover();
+        machine.step(Event::Pointer(false), open);
+        machine.step(Event::Pointer(true), open + MS);
+        machine.step(Event::WindowSwitch, open + 2 * MS);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: true });
+    }
+
+    #[test]
+    fn a_window_switch_leaves_an_island_opened_away_from_the_pointer() {
+        let mut machine = Machine::new(true);
+        let now = Instant::now();
+        machine.step(Event::Hotkey, now);
+        assert_eq!(machine.step(Event::WindowSwitch, now + MS), Effect::None);
+        assert_eq!(machine.phase(), Phase::Expanded { by_hover: false });
+    }
+
+    #[test]
+    fn a_window_switch_does_nothing_to_a_closed_island() {
+        let mut machine = Machine::new(true);
+        let now = Instant::now();
+        assert_eq!(machine.step(Event::WindowSwitch, now), Effect::None);
+        assert_eq!(machine.phase(), Phase::Closed);
+        let (mut machine, start) = hovered(true);
+        machine.step(Event::WindowSwitch, start + MS);
+        assert_eq!(
+            machine.next_deadline(),
+            Some(start + PEEK_DELAY),
+            "hover runs on"
+        );
+        machine.step(Event::Tick, start + PEEK_DELAY);
+        assert_eq!(machine.phase(), Phase::Peek);
+    }
+
+    #[test]
+    fn a_window_switch_ends_a_peek_the_pointer_is_not_on() {
+        let (mut machine, start) = hovered(true);
+        machine.step(Event::Tick, start + PEEK_DELAY);
+        machine.step(Event::WindowSwitch, start + PEEK_DELAY);
+        assert_eq!(machine.phase(), Phase::Peek, "under the pointer");
+        machine.inside = false;
+        assert_eq!(
+            machine.step(Event::WindowSwitch, start + PEEK_DELAY),
+            Effect::None
+        );
+        assert_eq!(machine.phase(), Phase::Closed);
+    }
+
+    #[test]
+    fn a_burst_of_window_switches_closes_once_and_rearms_hover() {
+        let (mut machine, left) = click_open_then_leave(DEFAULT_CLOSE_DELAY);
+        let effects: Vec<Effect> = (0..5)
+            .map(|step| machine.step(Event::WindowSwitch, left + step * MS))
+            .collect();
+        assert_eq!(effects[0], Effect::Unfocus);
+        assert!(
+            effects[1..].iter().all(|effect| *effect == Effect::None),
+            "{effects:?}"
+        );
+        assert_eq!(machine.phase(), Phase::Closed);
+        let back = left + Duration::from_secs(1);
+        machine.step(Event::Pointer(true), back);
+        machine.step(Event::Tick, back + DEFAULT_OPEN_DELAY);
+        assert_eq!(
+            machine.phase(),
+            Phase::Expanded { by_hover: true },
+            "hover opens again"
+        );
     }
 }

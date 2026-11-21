@@ -568,6 +568,9 @@ pub struct TopOfScreen {
     pub menu_bar_height: f64,
     /// `None` on a screen without a notch.
     pub notch: Option<NotchSize>,
+    /// The x (top-left coordinates) the island centres on where it is not the screen's centre:
+    /// the middle of the work area's span, which a dock at a side moves. `None`: the screen's.
+    pub centre_x: Option<f64>,
     /// The island's closed place lies over what other programs draw there (a desktop panel's
     /// clock, windows), so a closed shape would hide it; false over the system's own menu bar.
     pub over_foreign_content: bool,
@@ -676,7 +679,16 @@ pub fn modifier_held(key: ModifierKey) -> bool {
 pub trait PointerWatch {}
 
 /// An active screen watch; dropping it stops it.
-pub trait ScreenWatch {}
+pub trait ScreenWatch {
+    /// Also calls `on_switch`, on the watch's thread, when the user switches to another window
+    /// (X11: the window manager rewrites `_NET_CLIENT_LIST_STACKING` or `_NET_ACTIVE_WINDOW`,
+    /// also for a restack with the same top window). For sessions without `GlobalPointer`,
+    /// whose clicks outside say nothing; `Unsupported` where the watch cannot tell.
+    fn watch_window_switches(&mut self, on_switch: Box<dyn Fn() + Send>) -> Result<()> {
+        let _ = on_switch;
+        Err(Unsupported("window switch watching").into())
+    }
+}
 
 /// Calls `on_event` on the main thread for pointer moves and presses anywhere on screen, in
 /// any app, without a permission. Main thread only.
