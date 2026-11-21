@@ -72,11 +72,14 @@ pub fn init(cx: &mut App) {
     cx.bind_keys(key_bindings());
 }
 
+/// The popover's key context; gpui-component's own popover element already uses "Popover".
+pub(crate) const CONTEXT: &str = "TrayPopover";
+
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("escape", ClosePopover, Some("Popover")),
-        KeyBinding::new("ctrl-tab", NextSection, Some("Popover")),
-        KeyBinding::new("ctrl-shift-tab", PreviousSection, Some("Popover")),
+        KeyBinding::new("escape", ClosePopover, Some(CONTEXT)),
+        KeyBinding::new("ctrl-tab", NextSection, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-tab", PreviousSection, Some(CONTEXT)),
     ]
 }
 
@@ -367,13 +370,19 @@ impl Popover {
         });
         // … and so does any press outside it: a click in the menu bar takes no key status.
         let (sender, mut presses) = mpsc::unbounded::<(f64, f64)>();
-        let watch = toolcrab_platform::watch_pointer(Box::new(move |event| {
-            if let PointerEvent::Down(x, y) = event {
-                let _ = sender.unbounded_send((x, y));
-            }
-        }))
-        .map_err(|error| eprintln!("toolcrab: the popover cannot watch clicks: {error:#}"))
-        .ok();
+        let watch = toolcrab_platform::capabilities()
+            .overlay_windows
+            .usable()
+            .then(|| {
+                toolcrab_platform::watch_pointer(Box::new(move |event| {
+                    if let PointerEvent::Down(x, y) = event {
+                        let _ = sender.unbounded_send((x, y));
+                    }
+                }))
+                .map_err(|error| eprintln!("toolcrab: the popover cannot watch clicks: {error:#}"))
+                .ok()
+            })
+            .flatten();
         let handle = window.window_handle();
         let close_on_press = cx.spawn(async move |_, cx| {
             while let Some((x, y)) = presses.next().await {
@@ -449,9 +458,10 @@ impl Popover {
     /// Shows section `index` and gives it focus. Only swaps which existing view is drawn; the
     /// window keeps its size.
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // A section that takes no focus (or the old section's now-hidden handle) would leave
+        // nothing drawn focused, and the popover's keys need a focused element inside it.
+        window.focus(&self.focus, cx);
         let Some(section) = self.sections.get(index) else {
-            // Without a section nothing else takes focus, and Esc needs a focused element.
-            window.focus(&self.focus, cx);
             return;
         };
         if debug_timing() {
@@ -606,7 +616,7 @@ impl Render for Popover {
                 ))
         });
         v_flex()
-            .key_context("Popover")
+            .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::next_section))

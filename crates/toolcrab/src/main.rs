@@ -168,7 +168,9 @@ fn start_reopen(cx: &mut App) {
         let _ = sender.unbounded_send(());
     });
     if let Err(error) = toolcrab_platform::on_reopen(handler) {
-        eprintln!("toolcrab: {error:#}");
+        if !toolcrab_platform::is_unsupported(&error) {
+            eprintln!("toolcrab: {error:#}");
+        }
         return;
     }
     cx.spawn(async move |cx| {

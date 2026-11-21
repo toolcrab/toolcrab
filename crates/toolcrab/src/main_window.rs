@@ -410,9 +410,10 @@ impl MainWindow {
             Mode::Tools => {
                 let ids = self.sync_tools(window, cx);
                 let shown = self.nav.reselect(&ids);
-                match self.tools.iter().find(|section| Some(section.id) == shown) {
-                    Some(section) => (section.focus)(window, cx),
-                    None => window.focus(&self.focus, cx),
+                // First, so a tool that takes no focus still leaves the window's keys working.
+                window.focus(&self.focus, cx);
+                if let Some(section) = self.tools.iter().find(|section| Some(section.id) == shown) {
+                    (section.focus)(window, cx);
                 }
             }
         }
@@ -1008,7 +1009,11 @@ mod tests {
         let in_search = [CONTEXT, "ClipboardSection", "Input"];
         assert_eq!(winner("ctrl-tab", &in_search), NextTool.name());
         assert_eq!(winner("ctrl-shift-tab", &in_search), PreviousTool.name());
-        assert_eq!(winner("ctrl-tab", &["Popover"]), "", "not in the popover");
+        assert_eq!(
+            winner("ctrl-tab", &[popover::CONTEXT]),
+            "",
+            "not in the popover"
+        );
         assert_eq!(winner("tab", &in_search), "", "plain Tab moves the focus");
         assert_eq!(
             winner(toolcrab_ui::primary!("w"), &in_search),
@@ -1019,7 +1024,7 @@ mod tests {
             Minimize.name()
         );
         assert_eq!(
-            winner(toolcrab_ui::primary!("w"), &["Popover"]),
+            winner(toolcrab_ui::primary!("w"), &[popover::CONTEXT]),
             "",
             "the popover is not closed by ⌘W"
         );

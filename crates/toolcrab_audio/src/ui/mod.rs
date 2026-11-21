@@ -1644,7 +1644,7 @@ mod tests {
     fn winner(keys: &'static str) -> String {
         let keymap = Keymap::new(key_bindings());
         let stack = [
-            KeyContext::parse("Popover").unwrap(),
+            KeyContext::parse("TrayPopover").unwrap(),
             KeyContext::parse(CONTEXT).unwrap(),
         ];
         let (found, _) = keymap.bindings_for_input(&[Keystroke::parse(keys).unwrap()], &stack);

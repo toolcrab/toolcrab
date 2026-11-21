@@ -498,6 +498,9 @@ pub struct IslandView {
     /// The mouse button went down on the zone and is not released yet.
     pressed_inside: bool,
     focus: FocusHandle,
+    /// The shown section takes focus once the content is drawn: a focused handle that is not
+    /// drawn sends keys past the island's own bindings.
+    section_focus_pending: bool,
     window: AnyWindowHandle,
     /// The notice and the activities of the closed island.
     board: Board,
@@ -578,6 +581,7 @@ impl IslandView {
             pointer_at: None,
             pressed_inside: false,
             focus: cx.focus_handle(),
+            section_focus_pending: false,
             window: window.window_handle(),
             board: Board::default(),
             ears_side: Animated::at(0.0),
@@ -912,12 +916,10 @@ impl IslandView {
                 if let Err(error) = toolcrab_platform::focus_overlay(window) {
                     eprintln!("toolcrab: {error:#}");
                 }
-                window.focus(&self.focus, cx);
-                if let Some(section) = self.sections.get(self.active) {
-                    (section.focus)(window, cx);
-                }
+                self.focus_section(window, cx);
             }
             Effect::Unfocus => {
+                self.section_focus_pending = false;
                 if let Err(error) = toolcrab_platform::unfocus_overlay(window) {
                     eprintln!("toolcrab: {error:#}");
                 }
@@ -1223,11 +1225,16 @@ impl IslandView {
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
-        if matches!(self.machine.phase(), Phase::Expanded { by_hover: false })
-            && let Some(section) = self.sections.get(index)
-        {
-            (section.focus)(window, cx);
+        if matches!(self.machine.phase(), Phase::Expanded { by_hover: false }) {
+            self.focus_section(window, cx);
         }
+        cx.notify();
+    }
+
+    /// Focuses the island now and the shown section once the content is drawn (see `render`).
+    fn focus_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.section_focus_pending = true;
         cx.notify();
     }
 }
@@ -1366,6 +1373,16 @@ impl Render for IslandView {
                         .child(inner),
                 )
         });
+
+        if content.is_some() && std::mem::take(&mut self.section_focus_pending) {
+            cx.defer_in(window, |view, window, cx| {
+                if matches!(view.machine.phase(), Phase::Expanded { by_hover: false })
+                    && let Some(section) = view.sections.get(view.active)
+                {
+                    (section.focus)(window, cx);
+                }
+            });
+        }
 
         let ears = frame
             .ear_content

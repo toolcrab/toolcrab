@@ -677,10 +677,10 @@ fn section_keys_reach_the_popover_from_inside_any_section() {
             .map(|binding| binding.action().name())
             .unwrap_or_default()
     };
-    let in_search = ["Popover", "ClipboardSection", "Input"];
+    let in_search = [CONTEXT, "ClipboardSection", "Input"];
     assert_eq!(winner("ctrl-tab", &in_search), NextSection.name());
     assert_eq!(
-        winner("ctrl-shift-tab", &["Popover", "MixerSection"]),
+        winner("ctrl-shift-tab", &[CONTEXT, "MixerSection"]),
         PreviousSection.name()
     );
     assert_eq!(winner("tab", &in_search), "", "plain Tab is not taken");
@@ -689,6 +689,24 @@ fn section_keys_reach_the_popover_from_inside_any_section() {
         winner("ctrl-tab", &["Settings"]),
         "",
         "only inside the popover"
+    );
+    let monitor = [CONTEXT];
+    assert_eq!(winner("escape", &monitor), ClosePopover.name());
+    assert_eq!(winner("ctrl-tab", &monitor), NextSection.name());
+    assert_eq!(
+        winner("tab", &monitor),
+        "",
+        "plain Tab does not switch sections"
+    );
+    assert_eq!(
+        winner("escape", &[]),
+        "",
+        "nothing focused inside: hence the root focus"
+    );
+    assert_eq!(
+        winner("escape", &["Popover"]),
+        "",
+        "gpui-component's popover element is not ours"
     );
 }
 
