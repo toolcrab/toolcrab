@@ -719,8 +719,15 @@ impl Render for ClearButton {
         // Both labels sit invisibly in one grid cell, so arming does not move the search field
         // or slip the button out from under the pointer (which would disarm it).
         div()
+            .id("clipboard-clear-hover")
             .flex_none()
             .grid()
+            // The tooltip takes the Button's only hover slot; the grid's bounds are the button's.
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered && this.arm.armed(Instant::now()) {
+                    this.disarm(cx);
+                }
+            }))
             .child(
                 cell()
                     .invisible()
@@ -737,12 +744,7 @@ impl Render for ClearButton {
                         .w_full()
                         .tooltip(toolcrab_ui::tooltip::text(tooltip))
                         .disabled(!enabled)
-                        .on_click(cx.listener(|this, _, _, cx| this.click(cx)))
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if !hovered && this.arm.armed(Instant::now()) {
-                                this.disarm(cx);
-                            }
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.click(cx))),
                 ),
             )
     }
