@@ -570,7 +570,7 @@ clipboard:
     search: "Verlauf durchsuchen"
     empty: "Noch nichts kopiert"
     no_matches: "Keine Treffer"
-    clear: "Leeren"
+    clear: "Alles löschen"
     clear_tooltip: "Nicht angeheftete Einträge löschen"
     previous: "Vorherige Karten"
     next: "Nächste Karten"

@@ -590,7 +590,7 @@ clipboard:
     search: "Buscar no histórico"
     empty: "Nada copiado ainda"
     no_matches: "Nenhum resultado"
-    clear: "Limpar"
+    clear: "Limpar tudo"
     clear_tooltip: "Limpar itens não fixados"
     previous: "Cartões anteriores"
     next: "Próximos cartões"

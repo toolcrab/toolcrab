@@ -570,7 +570,7 @@ clipboard:
     search: "Geçmişte ara"
     empty: "Henüz bir şey kopyalanmadı"
     no_matches: "Eşleşme yok"
-    clear: "Temizle"
+    clear: "Tümünü temizle"
     clear_tooltip: "Sabitlenmemiş öğeleri temizle"
     previous: "Önceki kartlar"
     next: "Sonraki kartlar"

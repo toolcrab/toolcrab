@@ -550,7 +550,7 @@ clipboard:
     search: "履歴を検索"
     empty: "まだ何もコピーされていません"
     no_matches: "一致する項目はありません"
-    clear: "消去"
+    clear: "すべて消去"
     clear_tooltip: "ピン留めされていない項目を消去"
     previous: "前のカード"
     next: "次のカード"

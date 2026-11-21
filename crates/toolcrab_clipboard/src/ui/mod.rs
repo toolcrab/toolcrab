@@ -639,12 +639,12 @@ fn delete_tooltip() -> String {
     t!("clipboard.entry.delete")
 }
 
-/// True when there is something for "Clear" to remove: an unpinned entry.
+/// True when there is something for "Clear all" to remove: an unpinned entry.
 pub fn can_clear(entries: &[Entry]) -> bool {
     entries.iter().any(|entry| !entry.pinned)
 }
 
-/// The "Clear" button of the popover list and the island cards: runs `clipboard.clear`
+/// The "Clear all" button of the popover list and the island cards: runs `clipboard.clear`
 /// (pinned entries stay); disabled unless `enabled` (see `can_clear`).
 fn clear_button(dispatch: Dispatch, enabled: bool) -> Button {
     Button::new("clipboard-clear")

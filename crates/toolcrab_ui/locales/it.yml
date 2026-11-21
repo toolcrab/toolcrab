@@ -590,7 +590,7 @@ clipboard:
     search: Cerca nella cronologia
     empty: Ancora niente di copiato
     no_matches: Nessuna corrispondenza
-    clear: Svuota
+    clear: Svuota tutto
     clear_tooltip: Svuota le voci non fissate
     previous: "Schede precedenti"
     next: "Schede successive"

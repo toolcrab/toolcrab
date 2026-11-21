@@ -590,7 +590,7 @@ clipboard:
     search: "Rechercher dans l’historique"
     empty: "Rien n’a encore été copié"
     no_matches: "Aucun résultat"
-    clear: "Effacer"
+    clear: "Tout effacer"
     clear_tooltip: "Effacer les entrées non épinglées"
     previous: "Cartes précédentes"
     next: "Cartes suivantes"

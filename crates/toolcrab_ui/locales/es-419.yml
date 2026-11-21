@@ -590,7 +590,7 @@ clipboard:
     search: "Buscar en el historial"
     empty: "Aún no se copió nada"
     no_matches: "Sin coincidencias"
-    clear: "Borrar"
+    clear: "Borrar todo"
     clear_tooltip: "Borrar las entradas no fijadas"
     previous: "Tarjetas anteriores"
     next: "Tarjetas siguientes"

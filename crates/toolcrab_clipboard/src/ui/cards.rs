@@ -645,11 +645,16 @@ impl Render for ClipboardCards {
         let paste = model.pastes();
 
         let (can_back, can_on) = can_page(self.destination(), visible.len(), self.viewport());
-        // The same "Clear" as the popover's list; the search field takes the rest of the row.
+        // The same "Clear all" as the popover's list, on the edge away from the paging arrows
+        // so a missed Next does not wipe the history; the search field takes the rest.
         let search = h_flex()
             .h(px(tokens::SEARCH_HEIGHT))
             .gap(px(tokens::GAP))
             .items_center()
+            .child(super::clear_button(
+                self.dispatch.clone(),
+                super::can_clear(&self.model.read(cx).entries),
+            ))
             .child(div().flex_1().child(Input::new(&self.search).small()))
             .child(privacy_button(&self.model, "clipboard-cards-privacy", cx))
             .child(
@@ -675,11 +680,7 @@ impl Render for ClipboardCards {
                     cx.stop_propagation();
                     this.page(true, cx);
                 })),
-            )
-            .child(super::clear_button(
-                self.dispatch.clone(),
-                super::can_clear(&self.model.read(cx).entries),
-            ));
+            );
         let preview = self.preview.shown().and_then(|id| {
             let index = visible.iter().position(|entry| entry.id == id)?;
             let source: ImageSource = match self.thumbnail_of(&visible[index]) {
