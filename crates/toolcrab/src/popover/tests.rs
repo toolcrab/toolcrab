@@ -507,17 +507,31 @@ fn the_quick_strip_adds_its_rows_to_the_height_and_nothing_without_items() {
         popover_height(body + one_row, SCREEN),
         plain + tokens::QUICK_ROW_HEIGHT + below
     );
-    // Ten toggles fill the row; an eleventh splits their container onto a second row.
-    let ten = 10.0 * tokens::QUICK_TOGGLE_WIDTH
-        + 9.0 * tokens::QUICK_GROUP_GAP
-        + 2.0 * tokens::QUICK_GROUP_PADDING;
-    assert!(ten <= CONTENT_WIDTH);
-    assert!(ten + tokens::QUICK_GROUP_GAP + tokens::QUICK_TOGGLE_WIDTH > CONTENT_WIDTH);
-    assert_eq!(
-        quick_strip_height(&[QuickShape::TOGGLE; 10], CONTENT_WIDTH),
-        one_row
-    );
-    let wrapped = quick_strip_height(&[QuickShape::TOGGLE; 11], CONTENT_WIDTH);
+    // A full row of toggles stays one row; one more splits their container onto a second row.
+    let toggles = |count: usize| {
+        count as f32 * tokens::QUICK_TOGGLE_WIDTH
+            + (count - 1) as f32 * tokens::QUICK_GROUP_GAP
+            + 2.0 * tokens::QUICK_GROUP_PADDING
+    };
+    for (panel, full) in [
+        (toolcrab_platform::sizes::MACOS_PANEL_WIDTH, 10),
+        (toolcrab_platform::sizes::LINUX_PANEL_WIDTH, 12),
+    ] {
+        let width = content_width(panel);
+        assert!(toggles(full) <= width, "{panel}");
+        assert!(toggles(full + 1) > width, "{panel}");
+        assert_eq!(
+            quick_strip_height(&vec![QuickShape::TOGGLE; full], width),
+            one_row,
+            "{panel}"
+        );
+        assert_eq!(
+            quick_strip_height(&vec![QuickShape::TOGGLE; full + 1], width),
+            2.0 * tokens::QUICK_ROW_HEIGHT + tokens::QUICK_GAP + below,
+            "{panel}"
+        );
+    }
+    let wrapped = quick_strip_height(&[QuickShape::TOGGLE; 13], CONTENT_WIDTH);
     assert_eq!(
         popover_height(body + wrapped, SCREEN),
         plain + 2.0 * tokens::QUICK_ROW_HEIGHT + tokens::QUICK_GAP + below

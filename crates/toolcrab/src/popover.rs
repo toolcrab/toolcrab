@@ -30,7 +30,12 @@ use crate::{Features, main_window, quick, settings, theme};
 
 const WIDTH: f32 = tokens::PANEL_WIDTH;
 /// The width inside the padding, where the quick strip wraps.
-pub(crate) const CONTENT_WIDTH: f32 = WIDTH - 2.0 * tokens::PANEL_PADDING;
+pub(crate) const CONTENT_WIDTH: f32 = content_width(WIDTH);
+
+/// The width inside the padding of a popover `panel` wide.
+pub(crate) const fn content_width(panel: f32) -> f32 {
+    panel - 2.0 * tokens::PANEL_PADDING
+}
 /// Footer: top border, gap above the buttons, buttons.
 const FOOTER_HEIGHT: f32 = 1.0 + tokens::GAP + tokens::FOOTER_BUTTON_HEIGHT;
 

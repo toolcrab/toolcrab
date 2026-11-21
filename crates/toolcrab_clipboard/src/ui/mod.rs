@@ -1371,6 +1371,7 @@ impl ClipboardSection {
             .children(badge)
             .child(
                 div()
+                    .flex_none()
                     .text_size(px(tokens::TEXT_SMALL))
                     .text_color(muted)
                     .whitespace_nowrap()
@@ -1379,7 +1380,9 @@ impl ClipboardSection {
             .when_some(number_hint, |this, hint| {
                 this.child(
                     div()
-                        .w(px(tokens::ICON_BUTTON))
+                        .flex_none()
+                        .min_w(px(tokens::ICON_BUTTON))
+                        .whitespace_nowrap()
                         .text_size(px(tokens::TEXT_SMALL))
                         .text_color(muted)
                         .child(hint),

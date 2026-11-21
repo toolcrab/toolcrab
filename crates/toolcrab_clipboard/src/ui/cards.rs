@@ -1163,12 +1163,13 @@ impl ClipboardCards {
                     .flex_none()
                     .bg(card_background)
                     .px_2()
+                    .gap_1()
                     .justify_between()
                     .items_center()
                     .text_size(px(tokens::TEXT_SMALL - 1.0))
                     .text_color(muted.opacity(0.8))
-                    .child(click)
-                    .children(hint),
+                    .child(div().flex_1().min_w_0().truncate().child(click))
+                    .children(hint.map(|hint| div().flex_none().whitespace_nowrap().child(hint))),
             )
             .child(bar)
     }

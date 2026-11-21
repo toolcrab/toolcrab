@@ -176,23 +176,25 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
 #[test]
 fn the_sizes_the_app_hands_to_the_sections_stay() {
     use crate::features::expected_width;
+    use toolcrab_platform::sizes::{LINUX_PANEL_WIDTH, MACOS_PANEL_WIDTH, WINDOWS_PANEL_WIDTH};
     let width = |presentation| expected_width(presentation, None);
     let monitor =
         |presentation| expected_width(presentation, Some(toolcrab_monitor::ui::ISLAND_WIDTH));
-    let mut items: Vec<Value> = [
-        Presentation::Popover,
-        Presentation::Island,
-        Presentation::Window,
-    ]
-    .into_iter()
-    .map(|presentation| {
-        json!({
-            "presentation": format!("{presentation:?}"),
-            "audio_width": width(presentation),
-            "monitor_width": monitor(presentation),
+    // The popover's width is the OS's; the file lists every OS's, so it is the same everywhere.
+    let popover = crate::popover::CONTENT_WIDTH;
+    assert_eq!(width(Presentation::Popover), popover);
+    assert_eq!(monitor(Presentation::Popover), popover);
+    assert_eq!(popover, crate::popover::content_width(tokens::PANEL_WIDTH));
+    let mut items: Vec<Value> = [Presentation::Island, Presentation::Window]
+        .into_iter()
+        .map(|presentation| {
+            json!({
+                "presentation": format!("{presentation:?}"),
+                "audio_width": width(presentation),
+                "monitor_width": monitor(presentation),
+            })
         })
-    })
-    .collect();
+        .collect();
     items.push(json!({
         "clipboard_first_height": (0..=12)
             .map(toolcrab_clipboard::ui::section_height)
@@ -201,10 +203,19 @@ fn the_sizes_the_app_hands_to_the_sections_stay() {
     items.push(json!({
         "attention_row": crate::attention::ROW_HEIGHT,
         "attention_header": [crate::attention::header_height(0), crate::attention::header_height(2)],
-        "panel_width": tokens::PANEL_WIDTH,
-        "content_width": crate::popover::CONTENT_WIDTH,
         "widget_panel_heights": (0..=3).map(toolcrab_ui::widget_panel_height).collect::<Vec<f32>>(),
     }));
+    for (os, panel) in [
+        ("macos", MACOS_PANEL_WIDTH),
+        ("linux", LINUX_PANEL_WIDTH),
+        ("windows", WINDOWS_PANEL_WIDTH),
+    ] {
+        items.push(json!({
+            "os": os,
+            "panel_width": panel,
+            "content_width": crate::popover::content_width(panel),
+        }));
+    }
     check("ui_sizes.jsonl", &lines(&items));
 }
 

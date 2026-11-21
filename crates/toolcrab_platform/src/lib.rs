@@ -20,6 +20,7 @@ pub mod os_words;
 pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
+pub mod sizes;
 #[cfg(unix)]
 mod unix;
 

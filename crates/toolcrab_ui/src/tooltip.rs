@@ -15,10 +15,17 @@ const FONT_SIZE: f32 = 14.0;
 const CHROME: f32 = 2.0 * 8.0 + 2.0;
 /// Joins a key hint to the word before it while lines are made; a space in the result.
 const GLUE: char = '\u{e000}';
-const _: () = assert!(
-    MAX_WIDTH + 2.0 * 12.0 <= crate::tokens::PANEL_WIDTH,
-    "a tooltip fits the popover with its margin"
-);
+const _: () = {
+    let widths = toolcrab_platform::sizes::PANEL_WIDTHS;
+    let mut at = 0;
+    while at < widths.len() {
+        assert!(
+            MAX_WIDTH + 2.0 * 12.0 <= widths[at],
+            "a tooltip fits the popover with its margin, on every OS"
+        );
+        at += 1;
+    }
+};
 
 /// A key hint in parentheses (`(⌘P)`) up to this many characters stays with the word before.
 const HINT_CHARS: usize = 8;

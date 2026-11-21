@@ -700,6 +700,12 @@ pub fn balance_from_slider(value: f32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_platform::sizes::{LINUX_PANEL_WIDTH, MACOS_PANEL_WIDTH, PANEL_WIDTHS};
+
+    /// The popover's content width when the popover is `panel` wide.
+    fn popover(panel: f32) -> f32 {
+        panel - 2.0 * tokens::PANEL_PADDING
+    }
 
     fn device(uid: &str, name: &str) -> toolcrab_platform::OutputDevice {
         toolcrab_platform::OutputDevice {
@@ -1444,8 +1450,9 @@ mod tests {
         let slider = |width: f32| {
             width - 2.0 * ROW_PADDING - (12.0 + 20.0 + NARROW_NAME_WIDTH + 8.0) - 8.0 - 32.0
         };
-        let popover = tokens::PANEL_WIDTH - 2.0 * tokens::PANEL_PADDING;
-        assert_eq!(slider(popover), 140.0);
+        for (panel, room) in [(MACOS_PANEL_WIDTH, 140.0), (LINUX_PANEL_WIDTH, 188.0)] {
+            assert_eq!(slider(popover(panel)), room, "{panel}");
+        }
         assert_eq!(
             slider(MIN_NARROW_WIDTH),
             35.0,
@@ -1467,8 +1474,10 @@ mod tests {
 
     #[test]
     fn the_usual_widths_get_their_layout() {
-        let popover = tokens::PANEL_WIDTH - 2.0 * tokens::PANEL_PADDING;
-        assert_eq!(row_layout(popover), RowLayout::Narrow);
+        for panel in PANEL_WIDTHS {
+            assert_eq!(row_layout(popover(panel)), RowLayout::Narrow, "{panel}");
+        }
+        assert_eq!(row_layout(popover(tokens::PANEL_WIDTH)), RowLayout::Narrow);
         let window = tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
         assert_eq!(row_layout(window), RowLayout::Wide);
     }
@@ -1480,12 +1489,13 @@ mod tests {
         assert_eq!(BUTTONS_WIDTH, 4.0 * 22.0 + 3.0 * 4.0);
         assert_eq!(MIN_NARROW_WIDTH, 8.0 + 87.0 + 8.0 + 100.0);
         let line = |width: f32| width - 2.0 * ROW_PADDING;
-        let popover = tokens::PANEL_WIDTH - 2.0 * tokens::PANEL_PADDING;
-        assert_eq!(
-            line(popover) - METER_WIDTH - BUTTONS_WIDTH,
-            113.0,
-            "space between them in the popover"
-        );
+        for (panel, space) in [(MACOS_PANEL_WIDTH, 113.0), (LINUX_PANEL_WIDTH, 161.0)] {
+            assert_eq!(
+                line(popover(panel)) - METER_WIDTH - BUTTONS_WIDTH,
+                space,
+                "space between them in the popover {panel} wide"
+            );
+        }
         assert_eq!(
             line(MIN_NARROW_WIDTH) - METER_WIDTH - BUTTONS_WIDTH,
             METER_BUTTONS_GAP,

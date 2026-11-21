@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     #[allow(clippy::single_range_in_vec_init)]
-    fn every_item_at_once_takes_three_rows_in_the_popover() {
+    fn every_item_at_once_takes_three_rows_in_the_macos_popover_and_two_in_the_linux_one() {
         use toolcrab_ui::quick_layout;
         let shapes: Vec<QuickShape> = all()
             .iter()
@@ -586,10 +586,16 @@ mod tests {
             })
             .collect();
         let width = crate::popover::CONTENT_WIDTH;
+        let at = |panel| quick_layout(&shapes, crate::popover::content_width(panel));
         assert_eq!(
-            quick_layout(&shapes, width),
+            at(toolcrab_platform::sizes::MACOS_PANEL_WIDTH),
             [vec![0..5], vec![5..7], vec![7..8, 8..9, 9..10]],
             "five toggles; the two indicators; the timer, media and the output toggle"
+        );
+        assert_eq!(
+            at(toolcrab_platform::sizes::LINUX_PANEL_WIDTH),
+            [vec![0..5, 5..7], vec![7..8, 8..9, 9..10]],
+            "Linux's wider popover puts the indicators beside the toggles"
         );
         let defaults: Vec<QuickShape> = defaults().iter().map(|id| shape(id)).collect();
         assert_eq!(

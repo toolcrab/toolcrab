@@ -52,8 +52,8 @@ pub use gpui_kit_assets::IconName as Lucide;
 /// Sizes in points. Controls that come from gpui-component keep its own scale; these tokens
 /// are where that scale has no value or the layout must know a height in advance.
 pub mod tokens {
-    /// Popover width.
-    pub const PANEL_WIDTH: f32 = 332.0;
+    /// Popover width: this OS's (`toolcrab_platform::sizes`).
+    pub const PANEL_WIDTH: f32 = toolcrab_platform::sizes::PANEL_WIDTH;
     /// Padding inside the popover.
     pub const PANEL_PADDING: f32 = 12.0;
     /// Space between the popover's blocks (tabs, search, list, footer).
@@ -161,8 +161,15 @@ pub mod tokens {
     // A widget's two hover buttons stack inside its padding; a quick item fits a widget.
     const _: () = assert!(2.0 * WIDGET_CONTROL <= WIDGET_HEIGHT - 2.0 * WIDGET_PADDING);
     const _: () = assert!(QUICK_ITEM_HEIGHT <= WIDGET_HEIGHT - 2.0 * WIDGET_PADDING);
-    // The smallest window still leaves a tool wider than the popover.
-    const _: () = assert!(WINDOW_MIN_WIDTH - WINDOW_SIDEBAR - 2.0 * WINDOW_PADDING > PANEL_WIDTH);
+    // The smallest window still leaves a tool wider than the popover, on every OS.
+    const _: () = {
+        let widths = toolcrab_platform::sizes::PANEL_WIDTHS;
+        let mut at = 0;
+        while at < widths.len() {
+            assert!(WINDOW_MIN_WIDTH - WINDOW_SIDEBAR - 2.0 * WINDOW_PADDING > widths[at]);
+            at += 1;
+        }
+    };
 }
 
 /// A small ghost button showing only `icon`, with `tooltip` naming the action and its key.

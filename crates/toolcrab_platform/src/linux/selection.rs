@@ -6,7 +6,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::pasteboard_kind::{Kinds, marker};
+use crate::pasteboard_kind::{Kinds, MAX_RICH_BYTES, marker};
+use crate::{PasteboardContent, PasteboardRead};
 
 pub const TARGETS: &str = "TARGETS";
 pub const UTF8_STRING: &str = "UTF8_STRING";
@@ -45,7 +46,15 @@ pub const MAX_FILE_LIST_BYTES: usize = 1024 * 1024;
 pub const MAX_TARGETS_BYTES: usize = 64 * 1024;
 
 /// Targets that say nothing about the content.
-const META_TARGETS: [&str; 4] = [TARGETS, "TIMESTAMP", "MULTIPLE", "SAVE_TARGETS"];
+const META_TARGETS: [&str; 7] = [
+    TARGETS,
+    "TIMESTAMP",
+    "MULTIPLE",
+    "SAVE_TARGETS",
+    "DELETE",
+    "INSERT_SELECTION",
+    "INSERT_PROPERTY",
+];
 
 /// The first of `wanted` that `offered` lists.
 pub fn first_offered<'a>(offered: &[String], wanted: &[&'a str]) -> Option<&'a str> {
@@ -259,6 +268,112 @@ pub fn reread(before: u64, after: u64, rereads: u32, deadline_reached: bool) -> 
     }
 }
 
+/// Whether `targets` are what mutter's clipboard manager offers when it puts back the text of an
+/// app that quit: no data target but `text/plain;charset=utf-8` and `UTF8_STRING`. It drops
+/// every other target, a password manager's marker included.
+pub fn is_restore(targets: &[String]) -> bool {
+    let mut data = targets
+        .iter()
+        .map(String::as_str)
+        .filter(|target| !META_TARGETS.contains(target));
+    let mut seen = [false; 2];
+    let only_restored = data.all(|target| match target {
+        TEXT_PLAIN_UTF8 => !std::mem::replace(&mut seen[0], true),
+        UTF8_STRING => !std::mem::replace(&mut seen[1], true),
+        _ => false,
+    });
+    only_restored && seen == [true, true]
+}
+
+/// Whether `targets` offer anything but meta targets; an offer without any (no owner, or an
+/// owner that answers nothing) neither replaces nor clears `LastRead`.
+fn has_data(targets: &[String]) -> bool {
+    targets
+        .iter()
+        .any(|target| !META_TARGETS.contains(&target.as_str()))
+}
+
+/// The largest text copy, formatting included, that `LastRead` keeps; a larger one is not kept,
+/// so its restore reads as plain text.
+pub const MAX_REMEMBERED_BYTES: usize = MAX_RICH_BYTES;
+
+/// What the previous read gave, as far as a restore needs it (see [`is_restore`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum LastRead {
+    /// Nothing read yet, or a read a restore cannot repeat (an image, files, a large text).
+    #[default]
+    Unknown,
+    /// A password manager's copy, never fetched: its restore is not fetched either.
+    Concealed,
+    /// A text copy at most `MAX_REMEMBERED_BYTES`: its restore reads as this same read.
+    Text(PasteboardRead),
+}
+
+impl LastRead {
+    /// What an offer of `targets` reads as, `fetch` reading it the usual way: a restore of a
+    /// concealed copy stays concealed unfetched, and a restore of the remembered text gives the
+    /// remembered read, formatting and all.
+    pub fn read(
+        &self,
+        targets: &[String],
+        fetch: impl FnOnce() -> anyhow::Result<PasteboardRead>,
+    ) -> anyhow::Result<PasteboardRead> {
+        if !is_restore(targets) {
+            return fetch();
+        }
+        match self {
+            Self::Unknown => fetch(),
+            Self::Concealed => Ok(PasteboardRead::Concealed),
+            Self::Text(previous) => {
+                let read = fetch()?;
+                Ok(if plain_text(&read) == plain_text(previous) {
+                    previous.clone()
+                } else {
+                    read
+                })
+            }
+        }
+    }
+
+    /// Takes in a kept `read` of an offer of `targets`.
+    pub fn update(&mut self, targets: &[String], read: &PasteboardRead) {
+        if has_data(targets) {
+            *self = Self::of(read);
+        }
+    }
+
+    fn of(read: &PasteboardRead) -> Self {
+        match read {
+            PasteboardRead::Concealed => Self::Concealed,
+            PasteboardRead::Content {
+                content: PasteboardContent::Text(text),
+                rich,
+                ..
+            } => {
+                let size = text.len()
+                    + rich.rtf.as_ref().map_or(0, Vec::len)
+                    + rich.html.as_ref().map_or(0, Vec::len);
+                if size <= MAX_REMEMBERED_BYTES {
+                    Self::Text(read.clone())
+                } else {
+                    Self::Unknown
+                }
+            }
+            _ => Self::Unknown,
+        }
+    }
+}
+
+fn plain_text(read: &PasteboardRead) -> Option<&str> {
+    match read {
+        PasteboardRead::Content {
+            content: PasteboardContent::Text(text),
+            ..
+        } => Some(text),
+        _ => None,
+    }
+}
+
 /// Transfer properties per read, more than the fetches one read makes, so a transfer the read
 /// gave up on can never answer a later fetch.
 pub const TRANSFER_SLOTS: usize = 8;
@@ -312,8 +427,8 @@ impl Transfer {
 mod tests {
     use super::*;
     use crate::pasteboard_kind::{RawPasteboard, ReadAs, read_as, read_offer};
-    use crate::{AppId, PasteboardContent, PasteboardRead, RichText};
-    use std::cell::RefCell;
+    use crate::{AppId, RichText};
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
     fn strings(kinds: &[&str]) -> Vec<String> {
@@ -786,5 +901,207 @@ mod tests {
             "an empty transfer"
         );
         assert_eq!(empty.push(b"x"), Chunk::TooLarge);
+    }
+
+    /// mutter's put-back of a closed app's text, as measured on GNOME.
+    const RESTORE: [&str; 4] = [TEXT_PLAIN_UTF8, UTF8_STRING, TARGETS, "TIMESTAMP"];
+    /// A GTK app's own text copy.
+    const GTK_COPY: [&str; 6] = [
+        TEXT_PLAIN,
+        TEXT_PLAIN_UTF8,
+        UTF8_STRING,
+        STRING,
+        TARGETS,
+        "TIMESTAMP",
+    ];
+
+    fn text_read(text: &str, html: Option<&[u8]>) -> PasteboardRead {
+        PasteboardRead::Content {
+            content: PasteboardContent::Text(text.into()),
+            source_app: None,
+            rich: RichText {
+                rtf: None,
+                html: html.map(<[u8]>::to_vec),
+            },
+        }
+    }
+
+    /// What `last` reads an offer of `targets` as when a fetch would give `fetched`, and
+    /// whether it fetched.
+    fn read_with(
+        last: &LastRead,
+        targets: &[&str],
+        fetched: PasteboardRead,
+    ) -> (PasteboardRead, bool) {
+        let fetches = Cell::new(false);
+        let read = last
+            .read(&strings(targets), || {
+                fetches.set(true);
+                Ok(fetched)
+            })
+            .unwrap();
+        (read, fetches.get())
+    }
+
+    #[test]
+    fn a_restore_offers_the_two_utf8_text_targets_and_meta_targets_only() {
+        assert!(is_restore(&strings(&RESTORE)));
+        assert!(is_restore(&strings(&[
+            "TIMESTAMP",
+            UTF8_STRING,
+            "SAVE_TARGETS",
+            TARGETS,
+            "MULTIPLE",
+            TEXT_PLAIN_UTF8,
+        ])));
+        assert!(
+            is_restore(&strings(&[UTF8_STRING, TEXT_PLAIN_UTF8])),
+            "no meta target"
+        );
+        assert!(!is_restore(&strings(&GTK_COPY)), "an app's own copy");
+        for extra in [TEXT_PLAIN, STRING, HTML, PASSWORD_HINT, PNG, URI_LIST] {
+            let mut targets = RESTORE.to_vec();
+            targets.push(extra);
+            assert!(!is_restore(&strings(&targets)), "{extra} is data");
+        }
+        assert!(
+            !is_restore(&strings(&[UTF8_STRING, TARGETS])),
+            "one of the two"
+        );
+        assert!(!is_restore(&strings(&[TEXT_PLAIN_UTF8, "TIMESTAMP"])));
+        assert!(
+            !is_restore(&strings(&[UTF8_STRING, UTF8_STRING, TARGETS])),
+            "the same one twice"
+        );
+        assert!(
+            !is_restore(&strings(&[UTF8_STRING, TEXT_PLAIN_UTF8, UTF8_STRING])),
+            "a third data target, even a repeated one"
+        );
+        assert!(!is_restore(&strings(&[TARGETS, "TIMESTAMP"])));
+        assert!(!is_restore(&[]));
+    }
+
+    #[test]
+    fn an_offer_that_is_no_restore_is_read_as_usual_whatever_came_before() {
+        let copy = text_read("b", None);
+        for last in [
+            LastRead::Unknown,
+            LastRead::Concealed,
+            LastRead::Text(text_read("b", Some(b"<b>b</b>"))),
+        ] {
+            assert_eq!(
+                read_with(&last, &GTK_COPY, copy.clone()),
+                (copy.clone(), true),
+                "{last:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_remembered_read_a_restore_is_read_as_text() {
+        let restored = text_read("a", None);
+        assert_eq!(
+            read_with(&LastRead::Unknown, &RESTORE, restored.clone()),
+            (restored, true)
+        );
+    }
+
+    #[test]
+    fn a_concealed_copy_stays_concealed_through_its_restores_until_a_real_copy() {
+        let mut last = LastRead::default();
+        let marked = strings(&[UTF8_STRING, TEXT_PLAIN_UTF8, PASSWORD_HINT, TARGETS]);
+        last.update(&marked, &PasteboardRead::Concealed);
+        assert_eq!(last, LastRead::Concealed);
+        for restore in 1..=2 {
+            let (read, fetched) = read_with(&last, &RESTORE, text_read("secret", None));
+            assert_eq!(read, PasteboardRead::Concealed, "restore {restore}");
+            assert!(!fetched, "restore {restore} fetches nothing");
+            last.update(&strings(&RESTORE), &read);
+            assert_eq!(last, LastRead::Concealed, "restore {restore}");
+        }
+        // No owner, or an owner that answers no data target: still concealed.
+        for empty in [&[][..], &[TARGETS, "TIMESTAMP"][..]] {
+            last.update(&strings(empty), &PasteboardRead::Empty);
+            assert_eq!(last, LastRead::Concealed, "{empty:?}");
+        }
+        let copy = text_read("next", None);
+        last.update(&strings(&GTK_COPY), &copy);
+        assert_eq!(last, LastRead::Text(copy));
+        let restored = text_read("secret", None);
+        assert_eq!(
+            read_with(&last, &RESTORE, restored.clone()),
+            (restored, true),
+            "released: a restore of other text reads as text"
+        );
+    }
+
+    #[test]
+    fn a_restore_of_the_remembered_text_repeats_that_read_and_other_text_reads_plain() {
+        let formatted = text_read("a", Some(b"<b>a</b>"));
+        let mut last = LastRead::default();
+        last.update(&strings(&GTK_COPY), &formatted);
+        let same = read_with(&last, &RESTORE, text_read("a", None));
+        assert_eq!(same, (formatted.clone(), true), "formatting kept");
+        last.update(&strings(&RESTORE), &same.0);
+        assert_eq!(
+            read_with(&last, &RESTORE, text_read("a", None)).0,
+            formatted,
+            "a second restore too"
+        );
+        for other in ["b", "a ", "A", ""] {
+            let plain = text_read(other, None);
+            assert_eq!(
+                read_with(&last, &RESTORE, plain.clone()).0,
+                plain,
+                "{other:?} differs"
+            );
+        }
+        assert_eq!(
+            read_with(&last, &RESTORE, PasteboardRead::Empty).0,
+            PasteboardRead::Empty,
+            "a restore that could not be fetched is not the remembered text"
+        );
+    }
+
+    #[test]
+    fn an_image_or_files_copy_is_not_remembered_so_a_restore_reads_as_text() {
+        let image = PasteboardRead::Content {
+            content: PasteboardContent::Image(vec![1, 2, 3]),
+            source_app: None,
+            rich: RichText::default(),
+        };
+        let files = PasteboardRead::Content {
+            content: PasteboardContent::Files(vec![PathBuf::from("/tmp/a")]),
+            source_app: None,
+            rich: RichText::default(),
+        };
+        for read in [image, files, PasteboardRead::Empty] {
+            let mut last = LastRead::Concealed;
+            last.update(&strings(&[PNG, URI_LIST, TARGETS]), &read);
+            assert_eq!(last, LastRead::Unknown, "{read:?}");
+            let restored = text_read("a", None);
+            assert_eq!(
+                read_with(&last, &RESTORE, restored.clone()),
+                (restored, true)
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_text_copy_up_to_the_bound_is_remembered() {
+        let at_bound = "a".repeat(MAX_REMEMBERED_BYTES - 3);
+        let mut last = LastRead::default();
+        let kept = text_read(&at_bound, Some(b"<b>"));
+        last.update(&strings(&GTK_COPY), &kept);
+        assert_eq!(last, LastRead::Text(kept), "at the bound");
+        let over = text_read(&at_bound, Some(b"<b>a"));
+        last.update(&strings(&GTK_COPY), &over);
+        assert_eq!(last, LastRead::Unknown, "one byte over");
+        let restored = text_read(&at_bound, None);
+        assert_eq!(
+            read_with(&last, &RESTORE, restored.clone()).0,
+            restored,
+            "its restore reads plain"
+        );
     }
 }

@@ -4,8 +4,8 @@
 
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -20,8 +20,8 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME};
 
 use super::selection::{
-    self, Burst, Chunk, HTML, KINDS, MAX_FILE_LIST_BYTES, MAX_IMAGE_BYTES, MAX_TARGETS_BYTES,
-    MAX_TEXT_BYTES, PNG, RTF, Reread, TEXT, TRANSFER_SLOTS, Transfer,
+    self, Burst, Chunk, HTML, KINDS, LastRead, MAX_FILE_LIST_BYTES, MAX_IMAGE_BYTES,
+    MAX_TARGETS_BYTES, MAX_TEXT_BYTES, PNG, RTF, Reread, TEXT, TRANSFER_SLOTS, Transfer,
 };
 use crate::pasteboard_kind::{MAX_RICH_BYTES, RawPasteboard, read_offer};
 use crate::{AppId, Pasteboard, PasteboardContent, PasteboardRead, RichText, Unsupported};
@@ -38,6 +38,8 @@ static CHANGES: AtomicI64 = AtomicI64::new(0);
 /// Every owner change, counted at once: a read checks it did not span one.
 static OWNER_EVENTS: AtomicU64 = AtomicU64::new(0);
 static WATCHER: OnceLock<Result<(), String>> = OnceLock::new();
+/// The last kept read, which decides what a clipboard manager's restore of it reads as.
+static LAST_READ: Mutex<LastRead> = Mutex::new(LastRead::Unknown);
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -95,13 +97,17 @@ impl Pasteboard for X11Clipboard {
     // it, and `CHANGES` moves only once that copy's burst settles.
     fn read(&self) -> Result<PasteboardRead> {
         let deadline = Instant::now() + READ_TIMEOUT;
+        let last = last_read().clone();
         let mut rereads = 0;
         loop {
             let before = OWNER_EVENTS.load(Ordering::SeqCst);
-            let read = read_once(deadline)?;
+            let (targets, read) = read_once(&last, deadline)?;
             let after = OWNER_EVENTS.load(Ordering::SeqCst);
             match selection::reread(before, after, rereads, Instant::now() >= deadline) {
-                Reread::Keep => return Ok(read),
+                Reread::Keep => {
+                    last_read().update(&targets, &read);
+                    return Ok(read);
+                }
                 Reread::Again => rereads += 1,
                 Reread::GiveUp => return Ok(PasteboardRead::Empty),
             }
@@ -113,19 +119,27 @@ impl Pasteboard for X11Clipboard {
     }
 }
 
-/// One read on its own connection; closing it destroys the window and every transfer
-/// property left on it.
-fn read_once(deadline: Instant) -> Result<PasteboardRead> {
+fn last_read() -> std::sync::MutexGuard<'static, LastRead> {
+    LAST_READ.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One read on its own connection, with the targets it was offered; closing the connection
+/// destroys the window and every transfer property left on it.
+fn read_once(last: &LastRead, deadline: Instant) -> Result<(Vec<String>, PasteboardRead)> {
     let reader = Reader::new(deadline)?;
     let targets = reader.targets();
-    let (types, files) =
-        selection::file_offer(targets, |kind| reader.fetch(kind, MAX_FILE_LIST_BYTES));
-    let offer = Offer {
-        reader: &reader,
-        types: &types,
-        files,
-    };
-    read_offer(&types, &KINDS, &offer)
+    let read = last.read(&targets, || {
+        let (types, files) = selection::file_offer(targets.clone(), |kind| {
+            reader.fetch(kind, MAX_FILE_LIST_BYTES)
+        });
+        let offer = Offer {
+            reader: &reader,
+            types: &types,
+            files,
+        };
+        read_offer(&types, &KINDS, &offer)
+    })?;
+    Ok((targets, read))
 }
 
 fn start_watcher() -> Result<()> {

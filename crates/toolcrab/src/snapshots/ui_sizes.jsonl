@@ -1,5 +1,7 @@
-{"presentation":"Popover","audio_width":308.0,"monitor_width":308.0}
 {"presentation":"Island","audio_width":436.0,"monitor_width":556.0}
 {"presentation":"Window","audio_width":548.0,"monitor_width":548.0}
 {"clipboard_first_height":[96.0,64.0,98.0,132.0,166.0,200.0,234.0,268.0,302.0,336.0,370.0,404.0,438.0]}
-{"attention_row":22.0,"attention_header":[0.0,30.0],"panel_width":332.0,"content_width":308.0,"widget_panel_heights":[0.0,59.0,109.0,159.0]}
+{"attention_row":22.0,"attention_header":[0.0,30.0],"widget_panel_heights":[0.0,59.0,109.0,159.0]}
+{"os":"macos","panel_width":332.0,"content_width":308.0}
+{"os":"linux","panel_width":380.0,"content_width":356.0}
+{"os":"windows","panel_width":332.0,"content_width":308.0}
