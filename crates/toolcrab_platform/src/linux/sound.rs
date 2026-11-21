@@ -85,7 +85,7 @@ pub(crate) fn play_system_sound(name: &str) -> bool {
         sound_file(&dirs, id, Path::is_file)
     };
     let find = |program: &str| super::programs::find(&[program]);
-    play_command(id, find, file).is_some_and(|command| crate::spawn_and_reap(command).is_ok())
+    play_command(id, find, file).is_some_and(|command| super::launch(command).is_ok())
 }
 
 #[cfg(test)]

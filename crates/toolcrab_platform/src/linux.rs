@@ -56,8 +56,13 @@ mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
 
+/// The `WAYLAND_DISPLAY` that [`choose_display_backend`] hid from GPUI.
+#[cfg(target_os = "linux")]
+static HIDDEN_WAYLAND_DISPLAY: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
 /// Steers GPUI to [`session::backend`]: on GNOME it hides `WAYLAND_DISPLAY` so GPUI connects to
-/// XWayland. Runs while the process has a single thread.
+/// XWayland; programs started through [`launch`] get it back. Runs while the process has a
+/// single thread.
 #[cfg(target_os = "linux")]
 pub(crate) fn choose_display_backend() {
     let Some(session) = session::current() else {
@@ -66,9 +71,34 @@ pub(crate) fn choose_display_backend() {
     if session.protocol == session::Protocol::Wayland
         && session::backend(&session) == session::Protocol::X11
     {
+        if let Some(display) = std::env::var_os("WAYLAND_DISPLAY") {
+            let _ = HIDDEN_WAYLAND_DISPLAY.set(display);
+        }
         // SAFETY: `main` calls this before GPUI or any other thread starts.
         unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
     }
+}
+
+/// `command` with the session's `WAYLAND_DISPLAY` set again when `hidden` holds it, so a
+/// program this app starts (a browser, a terminal) joins the desktop's Wayland session rather
+/// than XWayland; the rest of the environment is inherited unchanged.
+pub fn with_session_display(
+    mut command: std::process::Command,
+    hidden: Option<&std::ffi::OsStr>,
+) -> std::process::Command {
+    if let Some(display) = hidden {
+        command.env("WAYLAND_DISPLAY", display);
+    }
+    command
+}
+
+/// Starts `command` in the desktop's session (see [`with_session_display`]) without waiting.
+#[cfg(target_os = "linux")]
+pub(crate) fn launch(command: std::process::Command) -> anyhow::Result<()> {
+    let hidden = HIDDEN_WAYLAND_DISPLAY
+        .get()
+        .map(std::ffi::OsString::as_os_str);
+    crate::spawn_and_reap(with_session_display(command, hidden))
 }
 
 /// How the popover's window is made where the app's windows use `backend`: X11 window managers

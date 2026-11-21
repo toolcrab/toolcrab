@@ -56,12 +56,12 @@ mod os {
     const SHOW_TIMEOUT: Duration = Duration::from_secs(2);
 
     pub(crate) fn open_file(path: &Path) -> Result<()> {
-        crate::spawn_and_reap(super::xdg_open(path)).context("cannot run `xdg-open`")
+        super::super::launch(super::xdg_open(path)).context("cannot run `xdg-open`")
     }
 
     pub(crate) fn open_url(url: &str) -> Result<()> {
         ensure!(super::has_scheme(url), "not a URL: {url}");
-        crate::spawn_and_reap(super::xdg_open(Path::new(url))).context("cannot run `xdg-open`")
+        super::super::launch(super::xdg_open(Path::new(url))).context("cannot run `xdg-open`")
     }
 
     pub(crate) fn reveal_files(paths: &[PathBuf]) -> Result<()> {
@@ -120,6 +120,33 @@ mod tests {
             assert_eq!(command.get_program(), "xdg-open");
             assert_eq!(args(&command), [std::ffi::OsStr::new(path)], "{path}");
         }
+    }
+
+    #[test]
+    fn the_opener_gets_the_hidden_wayland_display_back_and_keeps_the_rest() {
+        use std::ffi::OsStr;
+
+        let url = "https://brew.sh";
+        let restored = super::super::with_session_display(
+            xdg_open(Path::new(url)),
+            Some(OsStr::new("wayland-0")),
+        );
+        assert_eq!(restored.get_program(), "xdg-open");
+        assert_eq!(args(&restored), [OsStr::new(url)]);
+        let envs: Vec<_> = restored.get_envs().collect();
+        assert_eq!(
+            envs,
+            [(OsStr::new("WAYLAND_DISPLAY"), Some(OsStr::new("wayland-0")))],
+            "only the display is set; nothing is cleared or removed"
+        );
+
+        let untouched = super::super::with_session_display(xdg_open(Path::new(url)), None);
+        assert_eq!(
+            untouched.get_envs().count(),
+            0,
+            "nothing hidden: inherited as is"
+        );
+        assert_eq!(args(&untouched), [OsStr::new(url)]);
     }
 
     #[test]

@@ -273,6 +273,12 @@ mod tests {
         rows.into_iter().map(|p| p.name.as_str()).collect()
     }
 
+    #[test]
+    fn the_get_homebrew_link_is_a_url_the_linux_opener_takes() {
+        assert!(toolcrab_platform::linux::files::has_scheme(BREW_URL));
+        assert!(BREW_URL.starts_with("https://"));
+    }
+
     fn sample() -> Vec<Package> {
         vec![
             package("zip-tool", Kind::Formula, None),

@@ -71,7 +71,7 @@ mod os {
     pub(crate) fn open_terminal() -> Result<()> {
         let program = find(&super::TERMINALS).ok_or(crate::Unsupported("opening a terminal"))?;
         let home = crate::dirs::absolute(&env, "HOME");
-        crate::spawn_and_reap(super::terminal_command(&program, home))
+        super::super::launch(super::terminal_command(&program, home))
             .with_context(|| format!("cannot run `{}`", program.display()))
     }
 }
