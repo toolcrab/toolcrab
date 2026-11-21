@@ -122,6 +122,8 @@ pub struct AudioFeature {
     /// Tests use a fake audio source, owner lookup and directory instead of the system ones.
     #[cfg(test)]
     fake: Option<(tests::FakeSource, OwnerLookup, std::path::PathBuf)>,
+    #[cfg(test)]
+    fake_players: Option<Arc<dyn service::Players>>,
 }
 
 impl AudioFeature {
@@ -149,6 +151,17 @@ impl AudioHandle {
     /// Every app using audio with its volume state; empty while the feature is stopped.
     pub fn apps(&self) -> Vec<AudioApp> {
         self.shared.apps()
+    }
+
+    /// Has the apps' media players read again, at most every `PLAYERS_REFRESH`; for a view
+    /// on screen that ticks anyway.
+    pub fn refresh_players(&self) {
+        self.shared.refresh_players();
+    }
+
+    /// Plays or pauses the app's own player without waiting.
+    pub fn toggle_playback(&self, playback: &service::Playback) -> Result<(), String> {
+        self.shared.toggle_playback(playback)
     }
 
     /// Calls `callback` after every change of the list or a volume.
@@ -316,6 +329,7 @@ impl Feature for AudioFeature {
                 self_pid,
                 self.shared.clone(),
                 store,
+                self.fake_players.clone(),
             )?;
             self.service = Some(service);
             return Ok(());
@@ -323,12 +337,16 @@ impl Feature for AudioFeature {
         let source = toolcrab_platform::system_audio_source()?;
         let owner: OwnerLookup = Arc::new(toolcrab_platform::owning_app);
         let store = VolumeStore::new(toolcrab_platform::app_dirs()?.state.join("audio"));
+        let players = toolcrab_platform::capabilities()
+            .offers(Some(toolcrab_platform::Capability::PerAppPlayback))
+            .then(|| Arc::new(service::SystemPlayers) as Arc<dyn service::Players>);
         self.service = Some(AudioService::start(
             source,
             owner,
             self_pid,
             self.shared.clone(),
             store,
+            players,
         )?);
         Ok(())
     }
@@ -2874,5 +2892,202 @@ pub(crate) mod tests {
             setup.source.tap_balances() == [(vec![200], 1.0, -0.45)]
         });
         assert_eq!(music(&setup).balance, -45);
+    }
+
+    #[derive(Default)]
+    struct PlayersState {
+        players: Vec<service::PlayerFacts>,
+        commands: Vec<(String, toolcrab_platform::PlayerCommand)>,
+        reads: usize,
+    }
+
+    #[derive(Clone, Default)]
+    struct FakePlayers(Arc<Mutex<PlayersState>>);
+
+    impl service::Players for FakePlayers {
+        fn list(&self) -> Result<Vec<service::PlayerFacts>, String> {
+            let mut state = self.0.lock().unwrap();
+            state.reads += 1;
+            Ok(state.players.clone())
+        }
+
+        fn command(
+            &self,
+            id: &str,
+            command: toolcrab_platform::PlayerCommand,
+        ) -> Result<(), String> {
+            self.0
+                .lock()
+                .unwrap()
+                .commands
+                .push((id.to_string(), command));
+            Ok(())
+        }
+    }
+
+    impl FakePlayers {
+        fn set_status(&self, id: &str, status: toolcrab_platform::PlaybackStatus) {
+            for facts in &mut self.0.lock().unwrap().players {
+                if facts.player.id == id {
+                    facts.player.status = status;
+                }
+            }
+        }
+
+        fn reads(&self) -> usize {
+            self.0.lock().unwrap().reads
+        }
+    }
+
+    const BROWSER_PLAYER: &str = "org.mpris.MediaPlayer2.browser.instance_1_42";
+
+    fn media_player(
+        id: &str,
+        pid: u32,
+        status: toolcrab_platform::PlaybackStatus,
+    ) -> service::PlayerFacts {
+        service::PlayerFacts {
+            player: toolcrab_platform::MediaPlayer {
+                id: id.into(),
+                pid: Some(Pid(pid)),
+                desktop_entry: None,
+                identity: None,
+                status,
+            },
+            owner: owners(Pid(pid)),
+            group: None,
+        }
+    }
+
+    fn with_players(name: &str) -> (Setup, FakePlayers) {
+        use toolcrab_platform::PlaybackStatus::*;
+        let players = FakePlayers::default();
+        players.0.lock().unwrap().players = vec![
+            media_player(BROWSER_PLAYER, 100, Playing),
+            media_player("org.mpris.MediaPlayer2.vlc", 777, Paused),
+        ];
+        let mut setup = setup(name);
+        let dir = setup.dir.path().to_path_buf();
+        let feature = AudioFeature {
+            fake: Some((setup.source.clone(), Arc::new(owners), dir)),
+            fake_players: Some(Arc::new(players.clone())),
+            ..AudioFeature::default()
+        };
+        setup.handle = feature.audio_handle();
+        setup.registry = Registry::default();
+        setup.registry.register(Box::new(feature));
+        (setup, players)
+    }
+
+    fn playback(setup: &Setup, name: &str) -> Option<service::Playback> {
+        setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|app| app.name == name)
+            .and_then(|app| app.playback)
+    }
+
+    #[test]
+    fn each_app_gets_its_own_player_and_the_button_commands_only_it() {
+        let (mut setup, players) = with_players("au-players");
+        started(&mut setup);
+        wait_until("the browser's player", || {
+            playback(&setup, "Browser").is_some()
+        });
+        let browser = playback(&setup, "Browser").unwrap();
+        assert_eq!(
+            browser.player, BROWSER_PLAYER,
+            "the main process plays for its helpers"
+        );
+        assert!(browser.playing);
+        assert_eq!(playback(&setup, "Music"), None, "no player of its own");
+        assert_eq!(
+            playback(&setup, "proc600"),
+            None,
+            "a daemon without a player"
+        );
+
+        setup.handle.toggle_playback(&browser).unwrap();
+        wait_until("the pause is shown", || {
+            playback(&setup, "Browser").is_some_and(|shown| !shown.playing)
+        });
+        assert_eq!(
+            players.0.lock().unwrap().commands,
+            [(
+                BROWSER_PLAYER.to_string(),
+                toolcrab_platform::PlayerCommand::Pause
+            )],
+            "vlc, though paused and remembered nowhere, is not touched"
+        );
+        let paused = playback(&setup, "Browser").unwrap();
+        setup.handle.toggle_playback(&paused).unwrap();
+        wait_until("the second command", || {
+            players.0.lock().unwrap().commands.len() == 2
+        });
+        assert_eq!(
+            players.0.lock().unwrap().commands[1].1,
+            toolcrab_platform::PlayerCommand::Play
+        );
+    }
+
+    #[test]
+    fn a_pause_in_the_apps_own_window_shows_on_the_next_read() {
+        let (mut setup, players) = with_players("au-players-follow");
+        started(&mut setup);
+        wait_until("the browser's player", || {
+            playback(&setup, "Browser").is_some_and(|shown| shown.playing)
+        });
+        players.set_status(BROWSER_PLAYER, toolcrab_platform::PlaybackStatus::Paused);
+        setup.handle.refresh_players();
+        wait_until("the paused state", || {
+            playback(&setup, "Browser").is_some_and(|shown| !shown.playing)
+        });
+        let reads = players.reads();
+        setup.handle.refresh_players();
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(
+            players.reads(),
+            reads,
+            "the mixer's tick asks at most every 2 s"
+        );
+        players.set_status(BROWSER_PLAYER, toolcrab_platform::PlaybackStatus::Playing);
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("an audio change reads at once", || {
+            playback(&setup, "Browser").is_some_and(|shown| shown.playing)
+        });
+    }
+
+    #[test]
+    fn without_players_no_app_has_a_button() {
+        let mut setup = setup("au-no-players");
+        started(&mut setup);
+        assert!(setup.handle.apps().iter().all(|app| app.playback.is_none()));
+        let made_up = service::Playback {
+            player: BROWSER_PLAYER.into(),
+            status: toolcrab_platform::PlaybackStatus::Playing,
+            playing: true,
+        };
+        assert!(setup.handle.toggle_playback(&made_up).is_err());
+    }
+
+    #[test]
+    fn stopping_the_feature_forgets_the_players() {
+        let (mut setup, _players) = with_players("au-players-stop");
+        started(&mut setup);
+        wait_until("the browser's player", || {
+            playback(&setup, "Browser").is_some()
+        });
+        assert!(setup.registry.sync(&|_| false).is_empty());
+        assert!(setup.handle.apps().is_empty());
+        let made_up = service::Playback {
+            player: BROWSER_PLAYER.into(),
+            status: toolcrab_platform::PlaybackStatus::Paused,
+            playing: false,
+        };
+        assert!(
+            setup.handle.toggle_playback(&made_up).is_err(),
+            "the thread is gone"
+        );
     }
 }

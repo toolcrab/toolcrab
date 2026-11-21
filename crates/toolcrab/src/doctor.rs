@@ -302,6 +302,7 @@ Capabilities:
   global_hotkeys    available
   media_keys        absent
   per_app_volume    available
+  per_app_playback  available
   color_pick        available
   keep_awake        available
   system_sample     available
@@ -347,6 +348,7 @@ Directories:
                     "global_hotkeys": "available",
                     "media_keys": "absent",
                     "per_app_volume": "available",
+                    "per_app_playback": "available",
                     "color_pick": "available",
                     "keep_awake": "available",
                     "system_sample": "available",

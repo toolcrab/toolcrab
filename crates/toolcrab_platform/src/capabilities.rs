@@ -27,6 +27,8 @@ pub struct Capabilities {
     pub media_keys: Support,
     /// Per-app volume, level meters and output devices (`system_audio_source`).
     pub per_app_volume: Support,
+    /// Play / pause of one app's own player (`media_players`, `command_player`).
+    pub per_app_playback: Support,
     /// The screen colour picker (`pick_color`).
     pub color_pick: Support,
     /// Keeping the machine awake (`keep_awake`).
@@ -60,6 +62,7 @@ pub enum Capability {
     GlobalHotkeys,
     MediaKeys,
     PerAppVolume,
+    PerAppPlayback,
     ColorPick,
     KeepAwake,
     SystemSample,
@@ -72,7 +75,7 @@ pub enum Capability {
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 16] = [
+    pub const ALL: [Capability; 17] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -81,6 +84,7 @@ impl Capability {
         Capability::GlobalHotkeys,
         Capability::MediaKeys,
         Capability::PerAppVolume,
+        Capability::PerAppPlayback,
         Capability::ColorPick,
         Capability::KeepAwake,
         Capability::SystemSample,
@@ -102,6 +106,7 @@ impl Capability {
             Capability::GlobalHotkeys => "global_hotkeys",
             Capability::MediaKeys => "media_keys",
             Capability::PerAppVolume => "per_app_volume",
+            Capability::PerAppPlayback => "per_app_playback",
             Capability::ColorPick => "color_pick",
             Capability::KeepAwake => "keep_awake",
             Capability::SystemSample => "system_sample",
@@ -154,8 +159,9 @@ pub fn capabilities() -> Capabilities {
 
 /// What the backend finds in this session.
 fn probe() -> Capabilities {
+    // macOS has no public way to command one app's player.
     #[cfg(target_os = "macos")]
-    return Capabilities::ALL;
+    return Capabilities::ALL.with(Capability::PerAppPlayback, Support::Absent);
 
     #[cfg(target_os = "linux")]
     return {
@@ -176,6 +182,7 @@ fn probe() -> Capabilities {
             processes: crate::linux::processes::support(),
             terminal: crate::linux::programs::terminal_support(),
             per_app_volume: crate::linux::audio::system::support(),
+            per_app_playback: bus.media,
             ..Capabilities::NONE
         }
     };
@@ -200,6 +207,7 @@ impl Capabilities {
             global_hotkeys: support,
             media_keys: support,
             per_app_volume: support,
+            per_app_playback: support,
             color_pick: support,
             keep_awake: support,
             system_sample: support,
@@ -222,6 +230,7 @@ impl Capabilities {
             Capability::GlobalHotkeys => self.global_hotkeys,
             Capability::MediaKeys => self.media_keys,
             Capability::PerAppVolume => self.per_app_volume,
+            Capability::PerAppPlayback => self.per_app_playback,
             Capability::ColorPick => self.color_pick,
             Capability::KeepAwake => self.keep_awake,
             Capability::SystemSample => self.system_sample,
@@ -253,6 +262,7 @@ impl Capabilities {
             Capability::GlobalHotkeys => &mut self.global_hotkeys,
             Capability::MediaKeys => &mut self.media_keys,
             Capability::PerAppVolume => &mut self.per_app_volume,
+            Capability::PerAppPlayback => &mut self.per_app_playback,
             Capability::ColorPick => &mut self.color_pick,
             Capability::KeepAwake => &mut self.keep_awake,
             Capability::SystemSample => &mut self.system_sample,
@@ -267,7 +277,7 @@ impl Capabilities {
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 16] {
+    pub fn entries(&self) -> [(&'static str, Support); 17] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -278,6 +288,7 @@ impl Capabilities {
             global_hotkeys,
             media_keys,
             per_app_volume,
+            per_app_playback,
             color_pick,
             keep_awake,
             system_sample,
@@ -296,6 +307,7 @@ impl Capabilities {
             ("global_hotkeys", global_hotkeys),
             ("media_keys", media_keys),
             ("per_app_volume", per_app_volume),
+            ("per_app_playback", per_app_playback),
             ("color_pick", color_pick),
             ("keep_awake", keep_awake),
             ("system_sample", system_sample),
@@ -400,7 +412,7 @@ mod tests {
         );
         assert_eq!(entries[0], ("tray", Support::Available));
         assert_eq!(
-            entries[12],
+            entries[13],
             ("processes", Support::Limited("platform.limited.x"))
         );
     }
@@ -469,11 +481,11 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert_eq!(
                 capabilities(),
-                Capabilities::ALL,
-                "macOS offers every function"
+                Capabilities::ALL.with(Capability::PerAppPlayback, Support::Absent),
+                "macOS offers every function but commanding one app's player"
             );
         } else {
-            // The tray, the hotkeys, pasting, the media keys, keep awake and the colour picker
+            // The tray, the hotkeys, pasting, the media keys, per-app playback, keep awake and the colour picker
             // depend on the session bus, the clipboard and the overlay windows on an X server,
             // the samples and the processes on procfs, the GPU load on sysfs (`nvidia-smi`
             // outside tests), the terminal on `PATH`; the sound server is never connected to here.
@@ -487,6 +499,7 @@ mod tests {
                 global_hotkeys: Support::Absent,
                 synthetic_paste: Support::Absent,
                 media_keys: Support::Absent,
+                per_app_playback: Support::Absent,
                 keep_awake: Support::Absent,
                 color_pick: Support::Absent,
                 pasteboard_watch: Support::Absent,

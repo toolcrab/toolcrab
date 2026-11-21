@@ -1048,6 +1048,56 @@ pub fn send_media_key(key: MediaKey) -> std::result::Result<(), MediaKeyError> {
     }
 }
 
+pub use linux::media::Status as PlaybackStatus;
+
+/// A media player that takes commands, as the per-app play button sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaPlayer {
+    /// Its own address, for `command_player` (on Linux the MPRIS bus name).
+    pub id: String,
+    /// The process that runs it, when the system says.
+    pub pid: Option<Pid>,
+    /// The desktop-file id it names, without `.desktop`.
+    pub desktop_entry: Option<String>,
+    /// Its own name for itself ("VLC media player").
+    pub identity: Option<String>,
+    pub status: PlaybackStatus,
+}
+
+/// What `command_player` asks one player to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerCommand {
+    Play,
+    Pause,
+    PlayPause,
+}
+
+/// Every media player that takes commands (`Capability::PerAppPlayback`); on Linux the MPRIS
+/// players on the session bus, read within `linux::media::LIST_BUDGET`. Not on the main thread.
+pub fn media_players() -> std::result::Result<Vec<MediaPlayer>, MediaKeyError> {
+    #[cfg(target_os = "linux")]
+    return linux::media::media_players();
+
+    #[cfg(not(target_os = "linux"))]
+    Err(MediaKeyError::Failed(
+        Unsupported("commanding one media player").to_string(),
+    ))
+}
+
+/// Sends `command` to the player `id` (a `MediaPlayer::id`) only. Not on the main thread.
+pub fn command_player(id: &str, command: PlayerCommand) -> std::result::Result<(), MediaKeyError> {
+    #[cfg(target_os = "linux")]
+    return linux::media::command_player(id, command);
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (id, command);
+        Err(MediaKeyError::Failed(
+            Unsupported("commanding one media player").to_string(),
+        ))
+    }
+}
+
 /// Plays the system sound `name` (one of /System/Library/Sounds, such as "Glass") once,
 /// at the system volume; false when there is no such sound (on Linux: no freedesktop sound
 /// for it or no player). Returns at once.

@@ -1,10 +1,13 @@
-//! The media keys as MPRIS calls (<https://specifications.freedesktop.org/mpris-spec/latest/>):
-//! the players on the session bus, which one a key goes to and the budget of the calls are plain
-//! Rust, tested on every OS; asking the bus and calling the player is Linux only.
+//! The media keys and the per-app play button as MPRIS calls
+//! (<https://specifications.freedesktop.org/mpris-spec/latest/>): the players on the session bus,
+//! which one a key goes to and the budget of the calls are plain Rust, tested on every OS; asking
+//! the bus and calling the player is Linux only.
 //!
 //! The choice: `playerctld` alone when it runs (it forwards to the player used last); else a
-//! player that can do the key before one that says it cannot, then a playing one, then a paused
-//! one, then the rest, each group by bus name.
+//! player that can do the key before one that says it cannot, then a playing one (the first by
+//! bus name when several play), then the last active player (the one last seen playing or last
+//! sent a command, while it is still there), then a paused one, then the rest, each group by bus
+//! name.
 
 use std::time::Duration;
 
@@ -88,32 +91,65 @@ pub fn is_player(name: &str) -> bool {
 
 /// The players to ask among the bus's `names`, sorted: `playerctld` alone when it is there.
 pub fn players(names: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut players: Vec<String> = names.into_iter().filter(|name| is_player(name)).collect();
-    if players.iter().any(|name| name == PLAYERCTLD) {
+    let names: Vec<String> = names.into_iter().collect();
+    if names.iter().any(|name| name == PLAYERCTLD) {
         return vec![PLAYERCTLD.to_string()];
     }
+    own_players(names)
+}
+
+/// The real players among the bus's `names` (not `playerctld`, which only forwards), sorted.
+pub fn own_players(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut players: Vec<String> = names
+        .into_iter()
+        .filter(|name| is_player(name) && name != PLAYERCTLD)
+        .collect();
     players.sort();
     players.dedup();
     players
 }
 
-/// The player `key` goes to: `NoPlayer` when there is none, `Failed` when every player says it
-/// cannot do it.
-pub fn choose(players: &[Player], key: MediaKey) -> Result<&Player, MediaKeyError> {
-    let rank = |status: Status| match status {
+/// The last active player after reading `players`: `last` while it plays, else the first
+/// playing one by name, else `last` while it is still there; `None` when it is gone.
+pub fn remembered(last: Option<&str>, players: &[Player]) -> Option<String> {
+    let playing = |name: &str| {
+        players
+            .iter()
+            .any(|player| player.name == name && player.status == Status::Playing)
+    };
+    if let Some(last) = last.filter(|last| playing(last)) {
+        return Some(last.to_string());
+    }
+    players
+        .iter()
+        .filter(|player| player.status == Status::Playing)
+        .map(|player| &player.name)
+        .min()
+        .or_else(|| {
+            players
+                .iter()
+                .map(|player| &player.name)
+                .find(|name| Some(name.as_str()) == last)
+        })
+        .cloned()
+}
+
+/// The player `key` goes to, with `last` the last active player (see the module docs):
+/// `NoPlayer` when there is none, `Failed` when every player says it cannot do it.
+pub fn choose<'a>(
+    players: &'a [Player],
+    key: MediaKey,
+    last: Option<&str>,
+) -> Result<&'a Player, MediaKeyError> {
+    let rank = |player: &Player| match player.status {
         Status::Playing => 0,
-        Status::Paused => 1,
-        Status::Stopped | Status::Unknown => 2,
+        _ if Some(player.name.as_str()) == last => 1,
+        Status::Paused => 2,
+        Status::Stopped | Status::Unknown => 3,
     };
     let best = players
         .iter()
-        .min_by_key(|player| {
-            (
-                player.can(key) == Some(false),
-                rank(player.status),
-                &player.name,
-            )
-        })
+        .min_by_key(|player| (player.can(key) == Some(false), rank(player), &player.name))
         .ok_or(MediaKeyError::NoPlayer)?;
     if best.can(key) == Some(false) {
         return Err(MediaKeyError::Failed(format!(
@@ -144,17 +180,53 @@ pub fn method(key: MediaKey) -> &'static str {
     }
 }
 
-/// How many more bus calls fit in `BUDGET` after `elapsed`.
-pub fn calls_left(elapsed: Duration) -> u32 {
-    let left = BUDGET.saturating_sub(elapsed).as_millis() / CALL_TIMEOUT.as_millis();
+/// The `org.mpris.MediaPlayer2.Player` method of `command`.
+pub fn command_method(command: crate::PlayerCommand) -> &'static str {
+    match command {
+        crate::PlayerCommand::Play => "Play",
+        crate::PlayerCommand::Pause => "Pause",
+        crate::PlayerCommand::PlayPause => "PlayPause",
+    }
+}
+
+/// The player `name` as the per-app play button sees it, from what it said (`player`, its
+/// root-interface `desktop_entry` and `identity`) and the `pid` the bus gave; `None` when it
+/// says it takes no commands.
+pub fn media_player(
+    player: &Player,
+    pid: Option<u32>,
+    desktop_entry: Option<&str>,
+    identity: Option<&str>,
+) -> Option<crate::MediaPlayer> {
+    let text = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    (player.can_control != Some(false)).then(|| crate::MediaPlayer {
+        id: player.name.clone(),
+        pid: pid.filter(|pid| *pid > 0).map(crate::Pid),
+        desktop_entry: text(desktop_entry)
+            .map(|entry| entry.trim_end_matches(".desktop").to_string()),
+        identity: text(identity),
+        status: player.status,
+    })
+}
+
+/// How many more bus calls fit in `budget` after `elapsed`.
+pub fn calls_left(budget: Duration, elapsed: Duration) -> u32 {
+    let left = budget.saturating_sub(elapsed).as_millis() / CALL_TIMEOUT.as_millis();
     u32::try_from(left).unwrap_or(u32::MAX)
 }
+
+/// The longest reading every player for the per-app play buttons may take (three calls each).
+pub const LIST_BUDGET: Duration = Duration::from_millis(1500);
 
 /// Sends `key` to the player `choose` picks, within `BUDGET`; a call that would end after it is
 /// not made, so a key never reaches a player after the caller was told it failed.
 #[cfg(target_os = "linux")]
 pub(crate) fn send_media_key(key: MediaKey) -> Result<(), MediaKeyError> {
-    let late = || MediaKeyError::Failed("the session bus did not answer in time".into());
     super::tray::within(BUDGET + Duration::from_millis(100), move || {
         send_on_bus(key, std::time::Instant::now())
     })
@@ -162,67 +234,170 @@ pub(crate) fn send_media_key(key: MediaKey) -> Result<(), MediaKeyError> {
 }
 
 #[cfg(target_os = "linux")]
-fn send_on_bus(key: MediaKey, started: std::time::Instant) -> Result<(), MediaKeyError> {
-    const PATH: &str = "/org/mpris/MediaPlayer2";
-    const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
-    let failed = |what: &str, error: zbus::Error| MediaKeyError::Failed(format!("{what}: {error}"));
-    let connection = zbus::blocking::connection::Builder::session()
+fn late() -> MediaKeyError {
+    MediaKeyError::Failed("the session bus did not answer in time".into())
+}
+
+/// The last active player's bus name (see `remembered`), for the whole process.
+#[cfg(target_os = "linux")]
+static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+fn last() -> std::sync::MutexGuard<'static, Option<String>> {
+    LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(target_os = "linux")]
+const PATH: &str = "/org/mpris/MediaPlayer2";
+#[cfg(target_os = "linux")]
+const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
+
+#[cfg(target_os = "linux")]
+type Properties = std::collections::HashMap<String, zbus::zvariant::OwnedValue>;
+
+#[cfg(target_os = "linux")]
+fn failed(what: &str, error: zbus::Error) -> MediaKeyError {
+    MediaKeyError::Failed(format!("{what}: {error}"))
+}
+
+#[cfg(target_os = "linux")]
+fn connect() -> Result<zbus::blocking::Connection, MediaKeyError> {
+    zbus::blocking::connection::Builder::session()
         .map(|builder| builder.method_timeout(CALL_TIMEOUT))
         .and_then(|builder| builder.build())
-        .map_err(|error| failed("the session bus is not reachable", error))?;
-    let names = zbus::blocking::fdo::DBusProxy::new(&connection)
+        .map_err(|error| failed("the session bus is not reachable", error))
+}
+
+#[cfg(target_os = "linux")]
+fn bus_names(connection: &zbus::blocking::Connection) -> Result<Vec<String>, MediaKeyError> {
+    zbus::blocking::fdo::DBusProxy::new(connection)
         .and_then(|bus| Ok(bus.list_names()?))
-        .map_err(|error| failed("the session bus did not list its names", error))?;
-    let names = players(names.into_iter().map(|name| name.to_string()));
+        .map(|names| names.into_iter().map(|name| name.to_string()).collect())
+        .map_err(|error| failed("the session bus did not list its names", error))
+}
+
+#[cfg(target_os = "linux")]
+fn properties(
+    connection: &zbus::blocking::Connection,
+    name: &str,
+    interface: &str,
+) -> Option<Properties> {
+    connection
+        .call_method(
+            Some(name),
+            PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "GetAll",
+            &(interface,),
+        )
+        .and_then(|reply| reply.body().deserialize::<Properties>())
+        .ok()
+}
+
+#[cfg(target_os = "linux")]
+fn call(
+    connection: &zbus::blocking::Connection,
+    name: &str,
+    method: &str,
+) -> Result<(), MediaKeyError> {
+    connection
+        .call_method(Some(name), PATH, Some(PLAYER), method, &())
+        .map(drop)
+        .map_err(|error| failed(short_name(name), error))
+}
+
+#[cfg(target_os = "linux")]
+fn send_on_bus(key: MediaKey, started: std::time::Instant) -> Result<(), MediaKeyError> {
+    let connection = connect()?;
+    let names = players(bus_names(&connection)?);
     let read: Vec<Player> = names
         .iter()
         .map(|name| {
-            if calls_left(started.elapsed()) < 2 {
+            if calls_left(BUDGET, started.elapsed()) < 2 {
                 return Player::unread(name);
             }
-            connection
-                .call_method(
-                    Some(name.as_str()),
-                    PATH,
-                    Some("org.freedesktop.DBus.Properties"),
-                    "GetAll",
-                    &(PLAYER,),
-                )
-                .and_then(|reply| {
-                    reply.body().deserialize::<std::collections::HashMap<
-                        String,
-                        zbus::zvariant::OwnedValue,
-                    >>()
-                })
-                .map_or_else(
-                    |_| Player::unread(name),
-                    |properties| player_from(name, &properties),
-                )
+            properties(&connection, name, PLAYER)
+                .map_or_else(|| Player::unread(name), |found| player_from(name, &found))
         })
         .collect();
-    let target = choose(&read, key)?;
-    if calls_left(started.elapsed()) < 1 {
+    let remembered = remembered(last().as_deref(), &read);
+    let target = choose(&read, key, remembered.as_deref())?;
+    if calls_left(BUDGET, started.elapsed()) < 1 {
         return Err(MediaKeyError::Failed(
             "the players did not answer in time".into(),
         ));
     }
-    connection
-        .call_method(
-            Some(target.name.as_str()),
-            PATH,
-            Some(PLAYER),
-            method(key),
-            &(),
-        )
-        .map(drop)
-        .map_err(|error| failed(short_name(&target.name), error))
+    call(&connection, &target.name, method(key))?;
+    if target.name != PLAYERCTLD {
+        *last() = Some(target.name.clone());
+    }
+    Ok(())
+}
+
+/// Every player but `playerctld` with its pid, desktop entry, identity and status, within
+/// `LIST_BUDGET`; a player not read in time is listed with what was read.
+#[cfg(target_os = "linux")]
+pub(crate) fn media_players() -> Result<Vec<crate::MediaPlayer>, MediaKeyError> {
+    super::tray::within(LIST_BUDGET + Duration::from_millis(100), || {
+        let started = std::time::Instant::now();
+        let connection = connect()?;
+        let bus = zbus::blocking::fdo::DBusProxy::new(&connection)
+            .map_err(|error| failed("the session bus did not answer", error))?;
+        let mut read = Vec::new();
+        let mut listed = Vec::new();
+        for name in own_players(bus_names(&connection)?) {
+            let left = || calls_left(LIST_BUDGET, started.elapsed());
+            let player = (left() >= 1)
+                .then(|| properties(&connection, &name, PLAYER))
+                .flatten()
+                .map_or_else(|| Player::unread(&name), |found| player_from(&name, &found));
+            let root = (left() >= 1)
+                .then(|| properties(&connection, &name, "org.mpris.MediaPlayer2"))
+                .flatten()
+                .unwrap_or_default();
+            let pid = (left() >= 1)
+                .then(|| {
+                    zbus::names::BusName::try_from(name.as_str())
+                        .ok()
+                        .and_then(|bus_name| bus.get_connection_unix_process_id(bus_name).ok())
+                })
+                .flatten();
+            let text = |key: &str| root.get(key).and_then(|value| <&str>::try_from(value).ok());
+            listed.extend(media_player(
+                &player,
+                pid,
+                text("DesktopEntry"),
+                text("Identity"),
+            ));
+            read.push(player);
+        }
+        let mut last = last();
+        *last = remembered(last.as_deref(), &read);
+        Ok(listed)
+    })
+    .unwrap_or_else(|| Err(late()))
+}
+
+/// Sends `command` to the player `name` only, and remembers it as the last active player.
+#[cfg(target_os = "linux")]
+pub(crate) fn command_player(
+    name: &str,
+    command: crate::PlayerCommand,
+) -> Result<(), MediaKeyError> {
+    if !is_player(name) || name == PLAYERCTLD {
+        return Err(MediaKeyError::NoPlayer);
+    }
+    let name = name.to_string();
+    super::tray::within(BUDGET + Duration::from_millis(100), move || {
+        call(&connect()?, &name, command_method(command))?;
+        *last() = Some(name);
+        Ok(())
+    })
+    .unwrap_or_else(|| Err(late()))
 }
 
 #[cfg(target_os = "linux")]
-fn player_from(
-    name: &str,
-    properties: &std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
-) -> Player {
+fn player_from(name: &str, properties: &Properties) -> Player {
     let flag = |key: &str| {
         properties
             .get(key)
@@ -259,7 +434,7 @@ mod tests {
     }
 
     fn chosen(players: &[Player], key: MediaKey) -> String {
-        short_name(&choose(players, key).unwrap().name).to_string()
+        short_name(&choose(players, key, None).unwrap().name).to_string()
     }
 
     #[test]
@@ -426,14 +601,14 @@ mod tests {
     #[test]
     fn no_player_and_no_capable_player_are_told_apart() {
         for key in KEYS {
-            assert_eq!(choose(&[], key), Err(MediaKeyError::NoPlayer));
+            assert_eq!(choose(&[], key, None), Err(MediaKeyError::NoPlayer));
         }
         let radio = Player {
             can_go_next: Some(false),
             ..player("radio.instance7", Status::Playing)
         };
         assert_eq!(
-            choose(std::slice::from_ref(&radio), MediaKey::Next),
+            choose(std::slice::from_ref(&radio), MediaKey::Next, None),
             Err(MediaKeyError::Failed(
                 "radio cannot skip to the next track".into()
             ))
@@ -443,7 +618,7 @@ mod tests {
             ..player("frozen", Status::Paused)
         };
         assert_eq!(
-            choose(&[frozen], MediaKey::PlayPause),
+            choose(&[frozen], MediaKey::PlayPause, None),
             Err(MediaKeyError::Failed("frozen cannot play or pause".into()))
         );
         let no_previous = Player {
@@ -451,7 +626,7 @@ mod tests {
             ..player("p", Status::Stopped)
         };
         assert_eq!(
-            choose(&[no_previous], MediaKey::Previous)
+            choose(&[no_previous], MediaKey::Previous, None)
                 .unwrap_err()
                 .to_string(),
             "the media key was not sent: p cannot go to the previous track"
@@ -460,6 +635,234 @@ mod tests {
             MediaKeyError::NoPlayer.to_string(),
             MediaKeyError::NeedsAccessibility.to_string()
         );
+    }
+
+    /// Pressing play / pause as the app does: read, remember, choose, then remember the target.
+    fn press(players: &[Player], last: &mut Option<String>) -> String {
+        let remembered = remembered(last.as_deref(), players);
+        let target = choose(players, MediaKey::PlayPause, remembered.as_deref())
+            .unwrap()
+            .name
+            .clone();
+        *last = Some(target.clone());
+        short_name(&target).to_string()
+    }
+
+    #[test]
+    fn play_resumes_the_player_that_was_paused_not_another_paused_one() {
+        let firefox = "firefox.instance_1_42";
+        let mut last = None;
+        let before = [
+            player(firefox, Status::Paused),
+            player("vlc", Status::Playing),
+        ];
+        assert_eq!(press(&before, &mut last), "vlc", "the playing one pauses");
+        let after = [
+            player(firefox, Status::Paused),
+            player("vlc", Status::Paused),
+        ];
+        assert_eq!(
+            press(&after, &mut last),
+            "vlc",
+            "the one just paused resumes, though firefox sorts first"
+        );
+        for key in [MediaKey::Next, MediaKey::Previous] {
+            assert_eq!(
+                short_name(&choose(&after, key, last.as_deref()).unwrap().name),
+                "vlc"
+            );
+        }
+        assert_eq!(
+            chosen(&after, MediaKey::PlayPause),
+            "firefox",
+            "with nothing remembered, the first paused one by name, as before"
+        );
+    }
+
+    #[test]
+    fn a_player_seen_playing_becomes_the_last_active_one() {
+        let paused = |name| player(name, Status::Paused);
+        let vlc = format!("{PREFIX}vlc");
+        let seen = [
+            paused("firefox.instance_1_42"),
+            player("vlc", Status::Playing),
+        ];
+        assert_eq!(remembered(None, &seen), Some(vlc.clone()));
+        let fox = format!("{PREFIX}firefox.instance_1_42");
+        let fox_plays = [
+            player("firefox.instance_1_42", Status::Playing),
+            paused("vlc"),
+        ];
+        assert_eq!(
+            remembered(Some(&vlc), &fox_plays),
+            Some(fox.clone()),
+            "started from its own window"
+        );
+        let both_paused = [paused("firefox.instance_1_42"), paused("vlc")];
+        assert_eq!(
+            remembered(Some(&fox), &both_paused),
+            Some(fox.clone()),
+            "kept"
+        );
+        assert_eq!(remembered(None, &both_paused), None, "nothing to learn");
+    }
+
+    #[test]
+    fn a_remembered_player_that_quit_is_forgotten_and_the_old_rule_applies() {
+        let mut last = Some(format!("{PREFIX}vlc"));
+        let left = [
+            player("firefox.instance_1_42", Status::Paused),
+            player("audacious", Status::Paused),
+        ];
+        assert_eq!(remembered(last.as_deref(), &left), None);
+        assert_eq!(press(&left, &mut last), "audacious", "first paused by name");
+        assert_eq!(
+            chosen(&[player("zz", Status::Stopped)], MediaKey::PlayPause),
+            "zz"
+        );
+    }
+
+    #[test]
+    fn a_new_instance_of_the_same_app_is_another_player() {
+        let last = Some(format!("{PREFIX}firefox.instance_1_42"));
+        let later = [
+            player("firefox.instance_1_99", Status::Paused),
+            player("vlc", Status::Stopped),
+        ];
+        assert_eq!(
+            remembered(last.as_deref(), &later),
+            None,
+            "the instance suffix names one run"
+        );
+        let target = choose(&later, MediaKey::PlayPause, last.as_deref()).unwrap();
+        assert_eq!(target.name, format!("{PREFIX}firefox.instance_1_99"));
+    }
+
+    #[test]
+    fn a_player_that_appears_later_does_not_steal_the_remembered_one() {
+        let mut last = Some(format!("{PREFIX}vlc"));
+        let later = [
+            player("audacious", Status::Paused),
+            player("vlc", Status::Paused),
+        ];
+        assert_eq!(press(&later, &mut last), "vlc");
+        let it_plays = [
+            player("audacious", Status::Playing),
+            player("vlc", Status::Paused),
+        ];
+        assert_eq!(
+            press(&it_plays, &mut last),
+            "audacious",
+            "a playing one wins"
+        );
+    }
+
+    #[test]
+    fn with_several_playing_the_first_by_name_wins_whoever_was_last() {
+        let both = [
+            player("vlc", Status::Playing),
+            player("audacious", Status::Playing),
+        ];
+        let vlc = format!("{PREFIX}vlc");
+        for key in KEYS {
+            assert_eq!(
+                short_name(&choose(&both, key, Some(&vlc)).unwrap().name),
+                "audacious"
+            );
+        }
+        assert_eq!(
+            remembered(Some(&vlc), &both),
+            Some(vlc.clone()),
+            "still playing"
+        );
+        assert_eq!(remembered(None, &both), Some(format!("{PREFIX}audacious")));
+    }
+
+    #[test]
+    fn a_remembered_player_that_cannot_do_the_key_is_passed_over() {
+        let radio = Player {
+            can_go_next: Some(false),
+            ..player("radio", Status::Paused)
+        };
+        let music = player("music", Status::Stopped);
+        let last = format!("{PREFIX}radio");
+        let both = [radio, music];
+        assert_eq!(
+            short_name(&choose(&both, MediaKey::Next, Some(&last)).unwrap().name),
+            "music"
+        );
+        assert_eq!(
+            short_name(
+                &choose(&both, MediaKey::PlayPause, Some(&last))
+                    .unwrap()
+                    .name
+            ),
+            "radio"
+        );
+    }
+
+    #[test]
+    fn playerctld_is_not_listed_for_the_per_app_buttons() {
+        let names = [
+            "org.mpris.MediaPlayer2.vlc",
+            PLAYERCTLD,
+            ":1.4",
+            "org.mpris.MediaPlayer2.firefox.instance_1_42",
+            "org.mpris.MediaPlayer2.vlc",
+        ]
+        .map(String::from);
+        assert_eq!(
+            own_players(names),
+            [
+                "org.mpris.MediaPlayer2.firefox.instance_1_42",
+                "org.mpris.MediaPlayer2.vlc"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_media_player_keeps_what_it_said_and_drops_empty_words() {
+        let vlc = player("vlc", Status::Paused);
+        let listed = media_player(
+            &vlc,
+            Some(4242),
+            Some("vlc.desktop"),
+            Some(" VLC media player "),
+        )
+        .unwrap();
+        assert_eq!(listed.id, format!("{PREFIX}vlc"));
+        assert_eq!(listed.pid, Some(crate::Pid(4242)));
+        assert_eq!(listed.desktop_entry.as_deref(), Some("vlc"));
+        assert_eq!(listed.identity.as_deref(), Some("VLC media player"));
+        assert_eq!(listed.status, Status::Paused);
+        let bare = media_player(
+            &Player::unread("org.mpris.MediaPlayer2.mpv"),
+            Some(0),
+            Some(" "),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (bare.pid, bare.desktop_entry, bare.identity),
+            (None, None, None)
+        );
+        assert_eq!(bare.status, Status::Unknown);
+        let display_only = Player {
+            can_control: Some(false),
+            ..vlc
+        };
+        assert_eq!(media_player(&display_only, Some(1), None, None), None);
+    }
+
+    #[test]
+    fn each_command_is_its_own_mpris_method() {
+        use crate::PlayerCommand::*;
+        assert_eq!(
+            [Play, Pause, PlayPause].map(command_method),
+            ["Play", "Pause", "PlayPause"]
+        );
+        assert!(LIST_BUDGET >= CALL_TIMEOUT * 3, "one player fits");
+        assert!(LIST_BUDGET < Duration::from_secs(2));
     }
 
     #[test]
@@ -478,13 +881,19 @@ mod tests {
     #[test]
     fn the_calls_stop_where_the_budget_ends() {
         let per = CALL_TIMEOUT;
-        assert_eq!(calls_left(Duration::ZERO), 4);
-        assert_eq!(calls_left(BUDGET - per * 2), 2);
-        assert_eq!(calls_left(BUDGET - per * 2 + Duration::from_millis(1)), 1);
-        assert_eq!(calls_left(BUDGET - per), 1);
-        assert_eq!(calls_left(BUDGET - per + Duration::from_millis(1)), 0);
-        assert_eq!(calls_left(BUDGET), 0);
-        assert_eq!(calls_left(BUDGET * 10), 0, "long past");
+        assert_eq!(calls_left(BUDGET, Duration::ZERO), 4);
+        assert_eq!(calls_left(BUDGET, BUDGET - per * 2), 2);
+        assert_eq!(
+            calls_left(BUDGET, BUDGET - per * 2 + Duration::from_millis(1)),
+            1
+        );
+        assert_eq!(calls_left(BUDGET, BUDGET - per), 1);
+        assert_eq!(
+            calls_left(BUDGET, BUDGET - per + Duration::from_millis(1)),
+            0
+        );
+        assert_eq!(calls_left(BUDGET, BUDGET), 0);
+        assert_eq!(calls_left(BUDGET, BUDGET * 10), 0, "long past");
         assert!(
             BUDGET < Duration::from_secs(1),
             "short enough not to freeze the UI for long"

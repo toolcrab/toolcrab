@@ -10,6 +10,7 @@ mod apps;
 mod balance;
 mod debounce;
 mod meters;
+mod players;
 pub mod spectrum;
 mod store;
 mod system;
@@ -27,6 +28,7 @@ pub use meters::{
     FailedStart, METER_LEASE, MeterAction, display_level, lease_active, plan_meters,
     record_failure, retry_delay, smooth, waiting_targets,
 };
+pub use players::{Playback, PlayerFacts, Players, SystemPlayers, assign, status_after};
 pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 pub use volume::{
@@ -59,6 +61,10 @@ pub const AUDIBLE_HOLD: Duration = Duration::from_millis(1500);
 
 /// How long a command waits for a new tap to start before it answers.
 const TAP_START_WAIT: Duration = Duration::from_secs(3);
+
+/// How often an open mixer has the players read again, so a pause in the app's own window
+/// shows on its button.
+pub const PLAYERS_REFRESH: Duration = Duration::from_secs(2);
 
 /// How long after the last change (a dragged slider) the volumes file is written.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -95,6 +101,8 @@ pub struct AudioApp {
     pub has_owner: bool,
     /// The device chosen for this app (`None`: the system default).
     pub output: Option<AppOutput>,
+    /// The app's own media player (`None`: none found, or not offered here).
+    pub playback: Option<Playback>,
 }
 
 impl AudioApp {
@@ -194,6 +202,19 @@ pub struct Shared {
     on_change: Mutex<Option<OnChange>>,
     /// Where the volume notice goes.
     notifier: Mutex<Notifier>,
+    /// The media players as last read (empty without the players thread).
+    players: Mutex<Vec<PlayerFacts>>,
+    players_control: Mutex<Option<mpsc::Sender<PlayerMessage>>>,
+    /// When the mixer last had the players read (see `refresh_players`).
+    players_asked: Mutex<Option<Instant>>,
+}
+
+enum PlayerMessage {
+    Read,
+    Command {
+        player: String,
+        command: toolcrab_platform::PlayerCommand,
+    },
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -233,9 +254,12 @@ impl Shared {
         let errors = lock(&self.errors).clone();
         let routes = lock(&self.routes).clone();
         let devices = lock(&self.devices).clone();
+        let players = lock(&self.players).clone();
+        let playback = assign(&rows, &players);
         let now = Instant::now();
         rows.into_iter()
-            .map(|row| {
+            .zip(playback)
+            .map(|(row, player)| {
                 let key = row.key().unwrap_or_default();
                 let setting = settings.get(&key).copied().unwrap_or_default();
                 let denied = not_controllable_reason(&row);
@@ -246,6 +270,8 @@ impl Shared {
                 });
                 AudioApp {
                     output,
+                    playback: player
+                        .map(|index| Playback::new(&players[index].player, row.playing)),
                     audible: meters
                         .get(&key)
                         .map(|meter| meter.audible(now, AUDIBLE_HOLD)),
@@ -263,6 +289,39 @@ impl Shared {
                 }
             })
             .collect()
+    }
+
+    /// Has the players read again now (nothing without the players thread).
+    fn ask_players(&self) {
+        if let Some(control) = lock(&self.players_control).as_ref() {
+            let _ = control.send(PlayerMessage::Read);
+        }
+    }
+
+    /// Has the players read again when the last read was asked `PLAYERS_REFRESH` ago or more;
+    /// for a view on screen that ticks anyway.
+    pub fn refresh_players(&self) {
+        let now = Instant::now();
+        let mut asked = lock(&self.players_asked);
+        if asked.is_some_and(|asked| now.duration_since(asked) < PLAYERS_REFRESH) {
+            return;
+        }
+        *asked = Some(now);
+        drop(asked);
+        self.ask_players();
+    }
+
+    /// Plays or pauses the app's own player (`playback`), without waiting; the button shows
+    /// the new state at once.
+    pub fn toggle_playback(&self, playback: &Playback) -> Result<(), String> {
+        let control = lock(&self.players_control).clone();
+        let control = control.ok_or("media players are not available here")?;
+        control
+            .send(PlayerMessage::Command {
+                player: playback.player.clone(),
+                command: playback.command(),
+            })
+            .map_err(|_| "the media players thread has stopped".to_string())
     }
 
     /// The output devices now (empty while the service is stopped).
@@ -688,17 +747,20 @@ fn debug_meter() -> bool {
 pub struct AudioService {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    players: Option<JoinHandle<()>>,
 }
 
 impl AudioService {
     /// Loads the remembered volumes from `store`, starts watching `source` and applies the
-    /// volumes to apps as they appear.
+    /// volumes to apps as they appear. With `players`, the apps' own media players are read on
+    /// every audio change and on `refresh_players`.
     pub fn start(
         source: Box<dyn AudioSource>,
         owner: OwnerLookup,
         self_pid: Pid,
         shared: Arc<Shared>,
         store: VolumeStore,
+        players: Option<Arc<dyn Players>>,
     ) -> Result<Self> {
         let saved = store.load_all().unwrap_or_else(|error| {
             eprintln!("toolcrab: app volumes start empty: {error:#}");
@@ -708,6 +770,20 @@ impl AudioService {
         *lock(&shared.routes) = saved.outputs;
         *lock(&shared.store) = Some(store);
 
+        let players = match players {
+            Some(players) => {
+                let (control, messages) = mpsc::channel();
+                *lock(&shared.players_control) = Some(control);
+                let shared = shared.clone();
+                Some(
+                    thread::Builder::new()
+                        .name("toolcrab-audio-players".into())
+                        .spawn(move || run_players(players.as_ref(), &shared, &messages))
+                        .context("cannot start the media players thread")?,
+                )
+            }
+            None => None,
+        };
         let (sender, messages) = mpsc::channel();
         let updates = sender.clone();
         let watch = source.watch(Box::new(move |update| {
@@ -737,7 +813,47 @@ impl AudioService {
         Ok(Self {
             shared,
             thread: Some(thread),
+            players,
         })
+    }
+}
+
+/// Reads the players when asked (once for a queue of asks) and sends commands, until the
+/// service drops its sender.
+fn run_players(players: &dyn Players, shared: &Shared, messages: &mpsc::Receiver<PlayerMessage>) {
+    while let Ok(first) = messages.recv() {
+        let mut read = false;
+        for message in std::iter::once(first).chain(messages.try_iter()) {
+            match message {
+                PlayerMessage::Read => read = true,
+                PlayerMessage::Command { player, command } => {
+                    match players.command(&player, command) {
+                        Ok(()) => {
+                            for facts in lock(&shared.players).iter_mut() {
+                                if facts.player.id == player {
+                                    facts.player.status =
+                                        status_after(command, facts.player.status);
+                                }
+                            }
+                            shared.notify();
+                        }
+                        Err(error) => eprintln!("toolcrab: cannot play or pause {player}: {error}"),
+                    }
+                }
+            }
+        }
+        if read {
+            match players.list() {
+                Ok(found) => {
+                    let changed = *lock(&shared.players) != found;
+                    *lock(&shared.players) = found;
+                    if changed {
+                        shared.notify();
+                    }
+                }
+                Err(error) => eprintln!("toolcrab: cannot read the media players: {error}"),
+            }
+        }
     }
 }
 
@@ -749,6 +865,12 @@ impl Drop for AudioService {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        lock(&self.shared.players_control).take();
+        if let Some(thread) = self.players.take() {
+            let _ = thread.join();
+        }
+        lock(&self.shared.players).clear();
+        *lock(&self.shared.players_asked) = None;
         lock(&self.shared.rows).clear();
         lock(&self.shared.meters).clear();
         lock(&self.shared.passive).clear();
@@ -878,6 +1000,7 @@ impl Controller {
                     }
                     self.reconcile();
                     self.shared.notify();
+                    self.shared.ask_players();
                 }
                 Message::Update(Err(error)) => {
                     eprintln!("toolcrab: cannot read audio processes: {error:#}")

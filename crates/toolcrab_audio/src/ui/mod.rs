@@ -470,6 +470,7 @@ impl MixerSection {
     /// samples), and the app list (for `audible`).
     fn read_levels(&mut self, cx: &mut Context<Self>) {
         let handle = self.model.read(cx).handle.clone();
+        handle.refresh_players();
         self.levels = handle.levels();
         if row_layout(self.width.get()) == RowLayout::Narrow {
             let spectra = handle.spectra();
@@ -534,6 +535,15 @@ impl MixerSection {
     fn toggle_mute(&mut self, app: &AudioApp, cx: &mut Context<Self>) {
         let muted = !app.muted;
         self.change(app, |handle, id| handle.set_muted(id, muted), cx);
+    }
+
+    fn toggle_playback(&mut self, app: &AudioApp, cx: &mut Context<Self>) {
+        let Some(playback) = &app.playback else {
+            return;
+        };
+        if let Err(error) = self.model.read(cx).handle.toggle_playback(playback) {
+            eprintln!("toolcrab: {error}");
+        }
     }
 
     /// Back to 100 % and unmuted; the balance has its own reset.
@@ -1536,6 +1546,31 @@ impl MixerSection {
             entity.update(cx, |this, cx| this.toggle_mute(&mute_app, cx));
         });
 
+        // Offered here: every row keeps the slot, so the other buttons stay in their columns.
+        let playback = toolcrab_platform::capabilities()
+            .offers(Some(toolcrab_platform::Capability::PerAppPlayback))
+            .then(|| match &app.playback {
+                Some(playback) => {
+                    let play_app = app.clone();
+                    let play_entity = cx.entity();
+                    let (icon, tooltip) = if playback.playing {
+                        (Lucide::Pause, t!("media.play.pause"))
+                    } else {
+                        (Lucide::Play, t!("media.play.play"))
+                    };
+                    icon_button(SharedString::from(format!("play-{key}")), icon, tooltip)
+                        .flex_none()
+                        .on_click(move |_, _, cx| {
+                            play_entity.update(cx, |this, cx| this.toggle_playback(&play_app, cx));
+                        })
+                        .into_any_element()
+                }
+                None => div()
+                    .size(px(tokens::ICON_BUTTON))
+                    .flex_none()
+                    .into_any_element(),
+            });
+
         let select_key = key.clone();
         let select_entity = cx.entity();
         let press = cx.entity();
@@ -1588,6 +1623,7 @@ impl MixerSection {
         let buttons = h_flex()
             .flex_none()
             .gap_1()
+            .children(playback)
             .child(reset)
             .child(balance)
             .child(device)

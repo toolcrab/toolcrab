@@ -801,6 +801,7 @@ mod tests {
             tap_error: None,
             has_owner: true,
             output: None,
+            playback: None,
         }
     }
 
