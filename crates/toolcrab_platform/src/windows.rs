@@ -3,10 +3,10 @@
 //! hotkeys live on their own thread, a paste is a synthetic Ctrl+V and keep awake is a power
 //! request. The screen arithmetic, the tray glyph, the tray menu's model, the keys' numbers,
 //! the clipboard's formats, the naming of apps, the machine load's arithmetic, the process
-//! table's rules, the colour loupe's rules and the settings pages are plain Rust, so they build
-//! and are tested on every OS; `shell`, `monitors`, `hotkeys`, `paste`, `clipboard`, `apps`,
-//! `imaging`, `awake`, `sampler`, `processes`, `autostart`, `color` and `console` (its Win32
-//! half) talk to Win32.
+//! table's rules, the colour loupe's rules, the settings pages and the media sessions' names are
+//! plain Rust, so they build and are tested on every OS; `shell`, `monitors`, `hotkeys`,
+//! `paste`, `clipboard`, `apps`, `imaging`, `awake`, `sampler`, `processes`, `autostart`,
+//! `color` and `console` (its Win32 half) talk to Win32, `media` to WinRT.
 
 pub mod app_names;
 #[cfg(target_os = "windows")]
@@ -29,6 +29,9 @@ mod imaging;
 pub mod keys;
 pub mod load;
 pub mod loupe;
+#[cfg(target_os = "windows")]
+pub(crate) mod media;
+pub mod media_names;
 pub mod menu;
 #[cfg(target_os = "windows")]
 pub(crate) mod monitors;

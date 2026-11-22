@@ -234,6 +234,8 @@ fn probe() -> Capabilities {
         tray: Support::Available,
         global_hotkeys: Support::Available,
         synthetic_paste: Support::Available,
+        media_keys: crate::windows::media::support(),
+        per_app_playback: crate::windows::media::support(),
         pasteboard_watch: crate::windows::clipboard_support(),
         source_app: crate::windows::clipboard_support(),
         keep_awake: crate::windows::awake::support(),
@@ -579,15 +581,16 @@ mod tests {
     }
 
     #[test]
-    fn windows_test_build_offers_its_functions_but_no_watch_awake_gpu_or_login() {
+    fn windows_test_build_offers_its_functions_but_no_watch_awake_gpu_login_or_media() {
         if !cfg!(target_os = "windows") {
             return;
         }
         // A test build never watches the clipboard, names its app, keeps the computer awake,
-        // hooks the input for a colour pick, opens the GPU's PDH query nor writes the login
-        // items, so `PasteboardWatch`, `SourceApp`, `KeepAwake`, `ColorPick`, `GpuSample` and
-        // `LaunchAtLogin` stay absent here; the
-        // processes are only read, and the only test that stops one stops a child it started.
+        // hooks the input for a colour pick, opens the GPU's PDH query, writes the login items
+        // nor talks to the media sessions or presses a media key, so `PasteboardWatch`,
+        // `SourceApp`, `KeepAwake`, `ColorPick`, `GpuSample`, `LaunchAtLogin`, `MediaKeys` and
+        // `PerAppPlayback` stay absent here; the processes are only read, and the only test that
+        // stops one stops a child it started.
         let offered = [
             Capability::Tray,
             Capability::GlobalHotkeys,
@@ -616,6 +619,32 @@ mod tests {
             assert_eq!(capabilities().pasteboard_watch, Support::Absent);
             assert!(crate::system_pasteboard().is_err());
         }
+    }
+
+    #[test]
+    fn a_test_build_never_reaches_the_windows_media_sessions() {
+        // Elsewhere the same calls would press a real media key.
+        if !cfg!(target_os = "windows") {
+            return;
+        }
+        assert_eq!(capabilities().media_keys, Support::Absent);
+        assert_eq!(capabilities().per_app_playback, Support::Absent);
+        let refused = |result: Result<(), crate::MediaKeyError>| {
+            matches!(result, Err(crate::MediaKeyError::Failed(reason))
+                if reason.contains("not available"))
+        };
+        for key in [
+            crate::MediaKey::PlayPause,
+            crate::MediaKey::Next,
+            crate::MediaKey::Previous,
+        ] {
+            assert!(refused(crate::send_media_key(key)), "{key:?}");
+        }
+        assert!(refused(crate::media_players().map(drop)));
+        assert!(refused(crate::command_player(
+            "Spotify.exe",
+            crate::PlayerCommand::Play
+        )));
     }
 
     #[test]

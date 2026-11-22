@@ -69,6 +69,14 @@ impl AppId {
     pub fn as_bundle(&self) -> Option<&str> {
         (self.kind == AppIdKind::Bundle).then_some(self.value.as_str())
     }
+
+    /// For an `Exe`, its file name without a Windows `.exe` in any case: `Spotify` for
+    /// `C:\App\Spotify.exe`, `mpv` for `/usr/bin/mpv`; `None` without a file name.
+    pub fn exe_name(&self) -> Option<&str> {
+        let name = self.value.rsplit(['/', '\\']).next()?;
+        let name = crate::windows::app_names::strip_exe(name);
+        (self.kind == AppIdKind::Exe && !name.is_empty()).then_some(name)
+    }
 }
 
 impl fmt::Display for AppId {
@@ -259,5 +267,26 @@ mod tests {
                 AppId::new(Exe, "/a"),
             ]
         );
+    }
+
+    #[test]
+    fn an_exe_name_is_the_file_name_without_a_windows_exe() {
+        let name = |kind, value: &str| AppId::new(kind, value).exe_name().map(str::to_string);
+        assert_eq!(
+            name(Exe, r"c:\program files\spotify\Spotify.EXE").as_deref(),
+            Some("Spotify")
+        );
+        assert_eq!(name(Exe, "/usr/bin/mpv").as_deref(), Some("mpv"));
+        assert_eq!(name(Exe, "C:/mixed/app.exe").as_deref(), Some("app"));
+        assert_eq!(
+            name(Exe, "/opt/app.exe.bak").as_deref(),
+            Some("app.exe.bak")
+        );
+        assert_eq!(name(Exe, "plain").as_deref(), Some("plain"));
+        assert_eq!(name(Exe, ".exe"), None, "nothing before the suffix");
+        assert_eq!(name(Exe, r"c:\dir\"), None, "no file name");
+        assert_eq!(name(Exe, ""), None);
+        assert_eq!(name(Desktop, "app.exe"), None, "only an exe has one");
+        assert_eq!(name(Aumid, r"c:\app.exe"), None);
     }
 }

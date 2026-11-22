@@ -11,6 +11,9 @@
 
 use std::time::Duration;
 
+use crate::media::short_name;
+#[cfg(any(test, target_os = "linux"))]
+use crate::media::{BUDGET, LIST_BUDGET};
 use crate::{MediaKey, MediaKeyError};
 
 /// What every MPRIS player's bus name starts with.
@@ -19,9 +22,6 @@ pub const PREFIX: &str = "org.mpris.MediaPlayer2.";
 pub const PLAYERCTLD: &str = "org.mpris.MediaPlayer2.playerctld";
 /// The longest a single bus call may take.
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(150);
-/// The longest a key may take from connecting to the last call, so a hung player cannot hold
-/// up the caller (the UI thread).
-pub const BUDGET: Duration = Duration::from_millis(600);
 
 /// A player's `PlaybackStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,12 +165,6 @@ pub fn choose<'a>(
     Ok(best)
 }
 
-/// The player's own part of its bus name, without an instance suffix: `vlc`.
-pub fn short_name(name: &str) -> &str {
-    let rest = name.strip_prefix(PREFIX).unwrap_or(name);
-    rest.split('.').next().unwrap_or(rest)
-}
-
 /// The `org.mpris.MediaPlayer2.Player` method of `key`.
 pub fn method(key: MediaKey) -> &'static str {
     match key {
@@ -219,9 +213,6 @@ pub fn calls_left(budget: Duration, elapsed: Duration) -> u32 {
     let left = budget.saturating_sub(elapsed).as_millis() / CALL_TIMEOUT.as_millis();
     u32::try_from(left).unwrap_or(u32::MAX)
 }
-
-/// The longest reading every player for the per-app play buttons may take (three calls each).
-pub const LIST_BUDGET: Duration = Duration::from_millis(1500);
 
 /// Sends `key` to the player `choose` picks, within `BUDGET`; a call that would end after it is
 /// not made, so a key never reaches a player after the caller was told it failed.
@@ -868,14 +859,6 @@ mod tests {
     #[test]
     fn each_key_is_its_own_mpris_method() {
         assert_eq!(KEYS.map(method), ["PlayPause", "Next", "Previous"]);
-    }
-
-    #[test]
-    fn the_short_name_drops_the_prefix_and_the_instance() {
-        assert_eq!(short_name("org.mpris.MediaPlayer2.vlc"), "vlc");
-        assert_eq!(short_name("org.mpris.MediaPlayer2.vlc.instance123"), "vlc");
-        assert_eq!(short_name(PLAYERCTLD), "playerctld");
-        assert_eq!(short_name("other"), "other");
     }
 
     #[test]

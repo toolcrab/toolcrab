@@ -35,6 +35,8 @@ zbus.workspace = true
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = [
     "std",
+    "ApplicationModel",
+    "Media_Control",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",

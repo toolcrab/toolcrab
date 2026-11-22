@@ -97,7 +97,7 @@ pub fn display_name(description: Option<&str>, exe: &str) -> Option<String> {
 }
 
 /// `text` without a trailing `.exe` in any case.
-fn strip_exe(text: &str) -> &str {
+pub fn strip_exe(text: &str) -> &str {
     text.len()
         .checked_sub(4)
         .and_then(|at| Some((text.get(..at)?, text.get(at..)?)))

@@ -93,7 +93,7 @@ pub fn register_error(code: u32) -> anyhow::Error {
 pub struct KeyStroke {
     pub key: u16,
     pub up: bool,
-    /// `KEYEVENTF_EXTENDEDKEY`: the right Ctrl and Alt and both Win keys.
+    /// `KEYEVENTF_EXTENDEDKEY`: the right Ctrl and Alt, both Win keys and the media keys.
     pub extended: bool,
 }
 

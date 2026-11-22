@@ -25,6 +25,7 @@ pub mod linux;
 pub mod login_item;
 #[cfg(target_os = "macos")]
 mod macos;
+pub mod media;
 pub mod os_words;
 pub mod owner_only;
 pub mod pasteboard_kind;
@@ -1095,7 +1096,8 @@ impl std::error::Error for MediaKeyError {}
 
 /// Sends `key` (down, then up) as the system media key: macOS hands it to whatever it treats
 /// as the current player (needs Accessibility; never prompts); on Linux it is the MPRIS call of
-/// the player `linux::media::choose` picks, within `linux::media::BUDGET`.
+/// the player `linux::media::choose` picks; on Windows the current media session's call, else
+/// the key itself. Linux and Windows answer within `media::BUDGET`.
 pub fn send_media_key(key: MediaKey) -> std::result::Result<(), MediaKeyError> {
     #[cfg(target_os = "macos")]
     return macos::send_media_key(key);
@@ -1103,7 +1105,10 @@ pub fn send_media_key(key: MediaKey) -> std::result::Result<(), MediaKeyError> {
     #[cfg(target_os = "linux")]
     return linux::media::send_media_key(key);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::media::send_media_key(key);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = key;
         Err(MediaKeyError::Failed(
@@ -1117,13 +1122,15 @@ pub use linux::media::Status as PlaybackStatus;
 /// A media player that takes commands, as the per-app play button sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaPlayer {
-    /// Its own address, for `command_player` (on Linux the MPRIS bus name).
+    /// Its own address, for `command_player` (on Linux the MPRIS bus name, on Windows the
+    /// media session's AppUserModelID).
     pub id: String,
-    /// The process that runs it, when the system says.
+    /// The process that runs it, when the system says (never on Windows).
     pub pid: Option<Pid>,
-    /// The desktop-file id it names, without `.desktop`.
+    /// The desktop-file id it names, without `.desktop`; on Windows the app part of its
+    /// AppUserModelID (`windows::media_names::player_name`).
     pub desktop_entry: Option<String>,
-    /// Its own name for itself ("VLC media player").
+    /// Its own name for itself ("VLC media player"; on Windows the app's display name).
     pub identity: Option<String>,
     pub status: PlaybackStatus,
 }
@@ -1137,12 +1144,16 @@ pub enum PlayerCommand {
 }
 
 /// Every media player that takes commands (`Capability::PerAppPlayback`); on Linux the MPRIS
-/// players on the session bus, read within `linux::media::LIST_BUDGET`. Not on the main thread.
+/// players on the session bus, on Windows the media sessions, read within `media::LIST_BUDGET`.
+/// Not on the main thread.
 pub fn media_players() -> std::result::Result<Vec<MediaPlayer>, MediaKeyError> {
     #[cfg(target_os = "linux")]
     return linux::media::media_players();
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    return windows::media::media_players();
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     Err(MediaKeyError::Failed(
         Unsupported("commanding one media player").to_string(),
     ))
@@ -1153,7 +1164,10 @@ pub fn command_player(id: &str, command: PlayerCommand) -> std::result::Result<(
     #[cfg(target_os = "linux")]
     return linux::media::command_player(id, command);
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    return windows::media::command_player(id, command);
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = (id, command);
         Err(MediaKeyError::Failed(

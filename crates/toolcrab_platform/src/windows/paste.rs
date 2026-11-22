@@ -21,15 +21,17 @@ pub(crate) fn this_app_is_active() -> bool {
 }
 
 pub(crate) fn paste_into_frontmost() -> anyhow::Result<()> {
-    let inputs: Vec<INPUT> = keys::paste_strokes(is_down)
-        .into_iter()
-        .map(input)
-        .collect();
+    send_strokes(&keys::paste_strokes(is_down), "Ctrl+V")
+}
+
+/// Sends `strokes` as one `SendInput`; `what` names them in the error.
+pub(crate) fn send_strokes(strokes: &[KeyStroke], what: &str) -> anyhow::Result<()> {
+    let inputs: Vec<INPUT> = strokes.iter().copied().map(input).collect();
     // SAFETY: `inputs` is a live slice of keyboard INPUTs, each of the size passed.
     let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
     anyhow::ensure!(
         sent as usize == inputs.len(),
-        "Windows took {sent} of the {} key events of Ctrl+V",
+        "Windows took {sent} of the {} key events of {what}",
         inputs.len()
     );
     Ok(())

@@ -122,14 +122,7 @@ fn app_words(app_id: Option<&AppId>, name: &str) -> Vec<String> {
     let mut found = words(name);
     if let Some(app_id) = app_id {
         match app_id.kind {
-            AppIdKind::Exe => found.extend(
-                app_id
-                    .value
-                    .rsplit('/')
-                    .next()
-                    .map(words)
-                    .unwrap_or_default(),
-            ),
+            AppIdKind::Exe => found.extend(app_id.exe_name().map(words).unwrap_or_default()),
             _ => found.extend(words(&app_id.value)),
         }
     }
@@ -137,11 +130,11 @@ fn app_words(app_id: Option<&AppId>, name: &str) -> Vec<String> {
 }
 
 fn player_words(player: &MediaPlayer) -> Vec<String> {
-    let bus = toolcrab_platform::linux::media::short_name(&player.id);
+    let own = toolcrab_platform::media::short_name(&player.id);
     [
         player.desktop_entry.as_deref(),
         player.identity.as_deref(),
-        Some(bus),
+        Some(own),
     ]
     .into_iter()
     .flatten()
@@ -462,5 +455,63 @@ mod tests {
         assert_eq!(words("trailing."), ["trailing."]);
         let exe = AppId::new(AppIdKind::Exe, "/usr/bin/mpv");
         assert!(app_words(Some(&exe), "Media").contains(&"mpv".to_string()));
+        let windows = AppId::new(AppIdKind::Exe, r"c:\program files\app\msedge.exe");
+        assert_eq!(
+            app_words(Some(&windows), "Microsoft Edge"),
+            ["microsoft edge", "msedge"],
+            "the exe's own name, never a bare `exe` that every exe row would share"
+        );
+    }
+
+    #[test]
+    fn a_windows_session_finds_its_row_by_the_exe_or_the_display_name() {
+        let exe_row = |path: &str, name: &str| AppRow {
+            app_id: Some(AppId::new(AppIdKind::Exe, path)),
+            ..row(1, &[1], None, name)
+        };
+        let rows = [
+            exe_row(
+                r"c:\program files\google\chrome\application\chrome.exe",
+                "Google Chrome",
+            ),
+            exe_row(
+                r"c:\program files\windowsapps\x\media player.exe",
+                "Media Player",
+            ),
+            exe_row(r"c:\program files\mozilla firefox\firefox.exe", "Firefox"),
+        ];
+        let session = |aumid: &str, entry: Option<&str>, identity: Option<&str>| PlayerFacts {
+            player: MediaPlayer {
+                id: aumid.into(),
+                pid: None,
+                desktop_entry: entry.map(Into::into),
+                identity: identity.map(Into::into),
+                status: Playing,
+            },
+            owner: None,
+            group: None,
+        };
+        let players = [
+            session("Chrome", Some("Chrome"), None),
+            session(
+                "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic",
+                Some("Microsoft.ZuneMusic"),
+                Some("Media Player"),
+            ),
+            session("308046B0AF4A39CB", None, None),
+        ];
+        let found: Vec<Option<&str>> = assign(&rows, &players)
+            .into_iter()
+            .map(|index| index.map(|index| players[index].player.id.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                Some("Chrome"),
+                Some("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"),
+                None
+            ],
+            "Firefox's hashed id names no app"
+        );
     }
 }

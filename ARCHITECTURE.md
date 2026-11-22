@@ -647,6 +647,18 @@ the callback on every way out, and a test build never installs them. `open_syste
 opens `ms-settings:privacy-microphone` and, for audio capture, `ms-settings:apps-volume`
 (`windows/settings.rs`).
 
+**Media controls.** `send_media_key` is a system-defined HID event on macOS (needs
+Accessibility), an MPRIS call on Linux (`linux/media.rs` picks the player) and, on Windows,
+the current media session's `Try…Async` call (`GlobalSystemMediaTransportControlsSessionManager`,
+`windows/media.rs`), else the media key itself through `SendInput` when no session holds it or
+it refuses. `media_players` / `command_player` (per-app play / pause, `per_app_playback`) are
+the MPRIS players on Linux and the media sessions on Windows, which give no pid: a session is
+named by its AppUserModelID's app part and the app's display name (`windows/media_names.rs`),
+and the mixer matches it to a row by those words (`toolcrab_audio` `players.rs`, with the
+OS-neutral `media::short_name`); a hashed id (Firefox's) names no app. The Windows WinRT calls
+run on the thread `toolcrab-media` (MTA); callers wait within `media::BUDGET` /
+`LIST_BUDGET`, as on Linux. A test build offers neither function on Windows.
+
 **OS words.** A UI text that names a thing of the OS (the file manager, the settings app, the
 terminal, the menu bar, the computer, the modifier glyphs) takes `toolcrab_platform::os_words()`:
 a placeholder (`%{os}`, `%{cmd}`, `%{alt}`, `%{shift}` …) where the word keeps its form in every
