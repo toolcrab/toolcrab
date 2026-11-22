@@ -1021,7 +1021,7 @@ impl MixerSection {
             .flex_none()
             .min_w_0()
             .gap_1()
-            .child(div().flex_1().min_w_0().child(output_picker(
+            .child(h_flex().flex_1().min_w_0().child(output_picker(
                 &self.model,
                 "mixer-output",
                 true,
