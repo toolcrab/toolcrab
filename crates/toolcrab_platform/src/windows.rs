@@ -1,10 +1,13 @@
 //! Windows backend. The tray icon is a notification-area icon (`Shell_NotifyIconW`) owned by a
 //! hidden window on its own thread; the displays come from the monitors' work areas; the
 //! hotkeys live on their own thread and a paste is a synthetic Ctrl+V. The screen arithmetic,
-//! the tray glyph, the tray menu's model, the keys' numbers and the clipboard's formats are plain
-//! Rust, so they build and are tested on every OS; `shell`, `monitors`, `hotkeys`, `paste`,
-//! `clipboard` and `imaging` talk to Win32.
+//! the tray glyph, the tray menu's model, the keys' numbers, the clipboard's formats and the
+//! naming of apps are plain Rust, so they build and are tested on every OS; `shell`,
+//! `monitors`, `hotkeys`, `paste`, `clipboard`, `apps` and `imaging` talk to Win32.
 
+pub mod app_names;
+#[cfg(target_os = "windows")]
+pub(crate) mod apps;
 #[cfg(target_os = "windows")]
 pub(crate) mod clipboard;
 pub mod formats;
@@ -28,8 +31,9 @@ pub(crate) mod shell;
 /// open to close it rather than open it again.
 pub const FOCUS_LOSS_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// The clipboard watch: always there, but never in a test build (this crate's tests or feature
-/// `test-support`), so no test reads or replaces the user's clipboard.
+/// The clipboard watch and the app a copy came from: always there, but never in a test build
+/// (this crate's tests or feature `test-support`), so no test reads or replaces the user's
+/// clipboard or asks about its windows and processes.
 #[cfg(target_os = "windows")]
 pub(crate) fn clipboard_support() -> crate::Support {
     if cfg!(any(test, feature = "test-support")) {

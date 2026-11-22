@@ -228,6 +228,7 @@ fn probe() -> Capabilities {
         global_hotkeys: Support::Available,
         synthetic_paste: Support::Available,
         pasteboard_watch: crate::windows::clipboard_support(),
+        source_app: crate::windows::clipboard_support(),
         ..Capabilities::NONE
     };
 
@@ -564,7 +565,8 @@ mod tests {
         if !cfg!(target_os = "windows") {
             return;
         }
-        // A test build never watches the clipboard, so `PasteboardWatch` stays absent here.
+        // A test build never watches the clipboard nor names its app, so `PasteboardWatch` and
+        // `SourceApp` stay absent here.
         let offered = [
             Capability::Tray,
             Capability::GlobalHotkeys,
@@ -591,6 +593,17 @@ mod tests {
             assert_eq!(capabilities().pasteboard_watch, Support::Absent);
             assert!(crate::system_pasteboard().is_err());
         }
+    }
+
+    #[test]
+    fn a_test_build_never_asks_windows_about_its_windows_and_processes() {
+        if !cfg!(target_os = "windows") {
+            return;
+        }
+        assert_eq!(capabilities().source_app, Support::Absent);
+        assert!(crate::running_apps().is_empty());
+        let app = crate::AppId::new(crate::AppIdKind::Exe, r"c:\windows\explorer.exe");
+        assert_eq!(crate::installed_app(&app, 32), None);
     }
 
     #[test]

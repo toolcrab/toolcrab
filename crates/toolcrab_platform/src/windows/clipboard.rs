@@ -58,7 +58,7 @@ impl Pasteboard for WindowsClipboard {
     }
 
     fn frontmost_app(&self) -> Option<AppId> {
-        None
+        super::apps::frontmost_app()
     }
 
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
@@ -205,7 +205,7 @@ impl RawPasteboard for Raw {
     }
 
     fn source_app(&self) -> Option<AppId> {
-        None
+        super::apps::clipboard_owner()
     }
 
     fn rtf(&self) -> Option<Vec<u8>> {

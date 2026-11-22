@@ -1,12 +1,13 @@
-//! Image conversion for the clipboard through WIC (Windows Imaging Component), which ships with
-//! Windows: any image it reads (a BMP of a clipboard DIB) to PNG, and PNG to pixels for the DIBs
-//! a write adds. COM is initialised for each call and released after it.
+//! Image conversion through WIC (Windows Imaging Component), which ships with Windows: any image
+//! it reads (a BMP of a clipboard DIB) to PNG, PNG to pixels for the DIBs a clipboard write adds,
+//! and pixels (an app's icon) to PNG. COM is initialised for each call and released after it.
 
 use ::windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use ::windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
-    IWICBitmapFrameEncode, IWICFormatConverter, IWICImagingFactory, WICBitmapDitherTypeNone,
-    WICBitmapEncoderNoCache, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    IWICBitmapFrameEncode, IWICBitmapSource, IWICFormatConverter, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapEncoderNoCache, WICBitmapPaletteTypeCustom,
+    WICDecodeMetadataCacheOnDemand,
 };
 use ::windows::Win32::System::Com::StructuredStorage::IPropertyBag2;
 use ::windows::Win32::System::Com::{
@@ -24,9 +25,48 @@ pub(crate) fn png(image: &[u8]) -> Result<Vec<u8>> {
     let factory = factory()?;
     let source = decode(&factory, image)?;
     let (width, height) = size(&source)?;
+    // `image` outlives `source`, which reads from it.
+    encode(&factory, &source, width, height)
+}
+
+/// `image` as PNG bytes.
+pub(crate) fn png_of_pixels(image: &Bgra) -> Result<Vec<u8>> {
+    let stride = image
+        .width
+        .checked_mul(4)
+        .context("the image is too wide")?;
+    ensure!(
+        image.width > 0
+            && image.height > 0
+            && (stride as usize).checked_mul(image.height as usize) == Some(image.pixels.len()),
+        "the pixels do not fill the image"
+    );
+    let _com = Com::init()?;
+    let factory = factory()?;
+    // SAFETY: the buffer holds `height` rows of `stride` bytes; WIC copies it.
+    let bitmap = unsafe {
+        factory.CreateBitmapFromMemory(
+            image.width,
+            image.height,
+            &GUID_WICPixelFormat32bppBGRA,
+            stride,
+            &image.pixels,
+        )
+    }
+    .context("copying the pixels")?;
+    encode(&factory, &bitmap, image.width, image.height)
+}
+
+/// `source` (32-bit BGRA, `width` by `height`) as PNG bytes.
+fn encode(
+    factory: &IWICImagingFactory,
+    source: &IWICBitmapSource,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>> {
     // SAFETY: no initial content; the stream is released when dropped.
     let stream = unsafe { SHCreateMemStream(None) }.context("creating a memory stream")?;
-    // SAFETY: COM calls on live interfaces; `image` outlives `source`, which reads from it.
+    // SAFETY: COM calls on live interfaces.
     unsafe {
         let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
         encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
@@ -38,7 +78,7 @@ pub(crate) fn png(image: &[u8]) -> Result<Vec<u8>> {
         frame.SetSize(width, height)?;
         let mut format = GUID_WICPixelFormat32bppBGRA;
         frame.SetPixelFormat(&mut format)?;
-        frame.WriteSource(&source, std::ptr::null())?;
+        frame.WriteSource(source, std::ptr::null())?;
         frame.Commit()?;
         encoder.Commit()?;
     }

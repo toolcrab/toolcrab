@@ -39,7 +39,7 @@ pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch,
     ChannelGains, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice,
     SampleFormat, TapError, TapLevels, TapMeter, Transport, VolumeTap, audible_within,
-    checked_balance, clamp_volume, is_listed_output, merge_burst, peak_of_bytes,
+    checked_balance, clamp_volume, is_listed_output, merge_burst, peak_of_bytes, unique_apps,
 };
 
 pub use capabilities::{
@@ -464,14 +464,18 @@ pub fn installed_app(app: &AppId, pixels: u32) -> Option<InstalledApp> {
     #[cfg(target_os = "linux")]
     return linux::app_system::installed_app(app, pixels);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::apps::installed_app(app, pixels);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (app, pixels);
         None
     }
 }
 
-/// The running apps with a Dock icon and an `AppId`, in no particular order.
+/// The running apps with a Dock icon (a taskbar window on Windows) and an `AppId`, in no
+/// particular order.
 pub fn running_apps() -> Vec<AppInfo> {
     #[cfg(target_os = "macos")]
     return macos::running_apps();
@@ -479,7 +483,10 @@ pub fn running_apps() -> Vec<AppInfo> {
     #[cfg(target_os = "linux")]
     return linux::app_system::running_apps();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::apps::running_apps();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Vec::new()
 }
 

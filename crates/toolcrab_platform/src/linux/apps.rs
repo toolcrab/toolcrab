@@ -683,7 +683,7 @@ pub fn owning_app(fs: &impl ProcFs, index: &Index, pid: Pid) -> Option<AppInfo> 
 
 /// Every app a process of user `me` names, once (with its lowest pid), by name then id.
 pub fn running_apps(fs: &impl ProcFs, index: &Index, me: u32) -> Vec<AppInfo> {
-    let mut apps: HashMap<AppId, AppInfo> = HashMap::new();
+    let mut apps = Vec::new();
     for pid in procfs::pids(fs) {
         let ours = fs
             .read(&format!("{pid}/status"))
@@ -696,19 +696,9 @@ pub fn running_apps(fs: &impl ProcFs, index: &Index, me: u32) -> Vec<AppInfo> {
         if !(ours && user_space) {
             continue;
         }
-        let Some(app) = app_at(fs, index, pid) else {
-            continue;
-        };
-        let Some(id) = app.app_id.clone() else {
-            continue;
-        };
-        apps.entry(id)
-            .and_modify(|known| known.pid = known.pid.min(app.pid))
-            .or_insert(app);
+        apps.extend(app_at(fs, index, pid));
     }
-    let mut apps: Vec<AppInfo> = apps.into_values().collect();
-    apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.app_id.clone()));
-    apps
+    crate::unique_apps(apps)
 }
 
 #[cfg(test)]

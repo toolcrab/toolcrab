@@ -96,6 +96,25 @@ pub struct AppInfo {
     pub name: String,
 }
 
+/// Each app of `apps` that has an `AppId` once (with its lowest pid), by name (ignoring case)
+/// then id.
+pub fn unique_apps(apps: impl IntoIterator<Item = AppInfo>) -> Vec<AppInfo> {
+    let mut unique: std::collections::HashMap<crate::AppId, AppInfo> =
+        std::collections::HashMap::new();
+    for app in apps {
+        let Some(id) = app.app_id.clone() else {
+            continue;
+        };
+        unique
+            .entry(id)
+            .and_modify(|known| known.pid = known.pid.min(app.pid))
+            .or_insert(app);
+    }
+    let mut apps: Vec<AppInfo> = unique.into_values().collect();
+    apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.app_id.clone()));
+    apps
+}
+
 /// Called with a full snapshot, now and after every change.
 pub type OnAudioUpdate = Box<dyn Fn(Result<AudioSnapshot>) + Send>;
 
@@ -617,6 +636,33 @@ mod tests {
     use super::*;
 
     const FRESH: Duration = Duration::from_millis(200);
+
+    #[test]
+    fn unique_apps_keep_each_id_once_with_its_lowest_pid_sorted_by_name_then_id() {
+        let app = |pid: u32, id: Option<&str>, name: &str| AppInfo {
+            pid: crate::Pid(pid),
+            app_id: id.map(crate::AppId::parse),
+            name: name.into(),
+        };
+        let apps = unique_apps([
+            app(30, Some("exe:/b"), "beta"),
+            app(10, None, "no id"),
+            app(20, Some("exe:/b"), "beta"),
+            app(40, Some("exe:/b"), "beta"),
+            app(5, Some("exe:/a2"), "Alpha"),
+            app(6, Some("exe:/a1"), "alpha"),
+        ]);
+        assert_eq!(
+            apps,
+            [
+                app(6, Some("exe:/a1"), "alpha"),
+                app(5, Some("exe:/a2"), "Alpha"),
+                app(20, Some("exe:/b"), "beta"),
+            ]
+        );
+        assert!(unique_apps([]).is_empty());
+        assert!(unique_apps([app(1, None, "x")]).is_empty());
+    }
 
     #[test]
     fn samples_are_kept_only_while_asked_for() {
