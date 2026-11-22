@@ -69,11 +69,38 @@ pub(crate) fn clipboard_support() -> crate::Support {
 }
 
 /// Opens `url` (a web page or a `ms-settings:` page) with the program the user set for it.
+/// Waits up to about 2 s for the shell's answer; past that the shell is still opening it and
+/// this returns `Ok`.
 #[cfg(target_os = "windows")]
 pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let (sender, receiver) = mpsc::channel();
+    let target = url.to_owned();
+    // `ShellExecuteW` pumps window messages, which on the UI thread re-enters GPUI's window
+    // procedure while it is borrowed (a panic there aborts the app), so it runs on its own thread.
+    std::thread::Builder::new()
+        .name("toolcrab-open".into())
+        .spawn(move || {
+            let _ = sender.send(shell_open(&target));
+        })
+        .map_err(|error| anyhow::anyhow!("could not start opening {url}: {error}"))?;
+    match receiver.recv_timeout(Duration::from_secs(2)) {
+        Ok(result) => result,
+        Err(_) => Ok(()),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn shell_open(url: &str) -> anyhow::Result<()> {
+    use ::windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
     use ::windows::Win32::UI::Shell::ShellExecuteW;
     use ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use ::windows::core::{HSTRING, PCWSTR, w};
+    // SAFETY: no reserved pointer; a success is balanced by `CoUninitialize` below.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
     let target = HSTRING::from(url);
     // SAFETY: every string is NUL-terminated and outlives the call, which keeps no pointer.
     let result = unsafe {
@@ -86,6 +113,10 @@ pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
             SW_SHOWNORMAL,
         )
     };
+    if com.is_ok() {
+        // SAFETY: balances the successful `CoInitializeEx` above on this thread.
+        unsafe { CoUninitialize() };
+    }
     // A value above 32 is success; the rest are error codes.
     let code = result.0 as isize;
     anyhow::ensure!(
