@@ -16,12 +16,12 @@ use toolcrab_ipc::{Endpoint, Handler, Request, Server};
 /// How long a socket thread waits for the main thread to run a command.
 const MAIN_THREAD_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Where the app listens: the socket `<runtime dir>/toolcrab.sock`, or the named pipe
-/// `\\.\pipe\toolcrab` where there is no runtime dir.
+/// Where the app listens: the socket `<runtime dir>/toolcrab.sock`, or the current user's
+/// named pipe `\\.\pipe\toolcrab-<user SID>` where there is no runtime dir.
 pub fn endpoint() -> anyhow::Result<Endpoint> {
     Ok(match toolcrab_platform::app_dirs()?.runtime {
         Some(dir) => Endpoint::UnixPath(dir.join("toolcrab.sock")),
-        None => Endpoint::Pipe(r"\\.\pipe\toolcrab".into()),
+        None => Endpoint::user_pipe("toolcrab")?,
     })
 }
 

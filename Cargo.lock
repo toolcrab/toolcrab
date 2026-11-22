@@ -6734,6 +6734,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toolcrab_core",
+ "windows 0.62.2",
 ]
 
 [[package]]

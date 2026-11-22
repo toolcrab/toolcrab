@@ -22,6 +22,15 @@ impl fmt::Display for Endpoint {
     }
 }
 
+impl Endpoint {
+    /// The named pipe `\\.\pipe\<name>-<user SID>`: one per user, as a socket in the user's
+    /// own folder is. Fails where there are no named pipes.
+    pub fn user_pipe(name: &str) -> io::Result<Endpoint> {
+        Ok(Endpoint::Pipe(format!(r"\\.\pipe\{name}-{}", user_id()?)))
+    }
+}
+
+#[cfg(not(windows))]
 fn unsupported() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
@@ -32,7 +41,12 @@ fn unsupported() -> io::Error {
 #[cfg(unix)]
 pub(crate) use unix::*;
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+pub(crate) use pipe::*;
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) use none::*;
 
 #[cfg(unix)]
@@ -94,10 +108,14 @@ mod unix {
             let _ = fs::remove_file(path);
         }
     }
+
+    pub(super) fn user_id() -> io::Result<String> {
+        Err(unsupported())
+    }
 }
 
 /// Stand-ins where no transport exists yet: every call fails, so no value is ever made.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 mod none {
     use std::io;
     use std::time::Duration;
@@ -155,4 +173,8 @@ mod none {
     }
 
     pub(crate) fn remove(_: &Endpoint) {}
+
+    pub(super) fn user_id() -> io::Result<String> {
+        Err(unsupported())
+    }
 }

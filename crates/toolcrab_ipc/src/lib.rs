@@ -1,5 +1,6 @@
 //! Local IPC between the running app and its CLI and MCP wrapper: JSON lines
-//! over a local byte stream (a Unix socket for now). See `protocol` for the format.
+//! over a local byte stream (a Unix socket; a named pipe on Windows). See `protocol` for
+//! the format.
 
 mod client;
 pub mod lines;

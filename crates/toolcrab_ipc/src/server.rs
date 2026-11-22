@@ -33,7 +33,7 @@ impl std::fmt::Display for AlreadyRunning {
 
 impl std::error::Error for AlreadyRunning {}
 
-/// Listens while it exists. Dropping it stops listening and removes the socket file.
+/// Listens while it exists. Dropping it stops listening and removes the socket file, if any.
 pub struct Server {
     endpoint: Endpoint,
     stopping: Arc<AtomicBool>,
@@ -42,8 +42,8 @@ pub struct Server {
 
 impl Server {
     /// Listens on `endpoint`. A Unix socket file gets mode 0600 and its directory is created;
-    /// a file left by a crashed run is replaced. If a live instance answers there, the error is
-    /// an `AlreadyRunning`. Named pipes are not supported yet.
+    /// a file left by a crashed run is replaced. A named pipe is open only to the current user.
+    /// If a live instance answers there, the error is an `AlreadyRunning`.
     pub fn start(endpoint: &Endpoint, handler: Handler) -> Result<Server> {
         let listener = transport::listen(endpoint)?;
 
@@ -119,17 +119,13 @@ fn serve(stream: Stream, handler: &Handler) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::protocol::Request;
-    use crate::{NotRunning, send, test_dir};
+    use crate::{NotRunning, send};
     use serde_json::json;
-    use std::fs;
     use std::io::{BufRead, Read};
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::{UnixListener, UnixStream};
-    use std::path::{Path, PathBuf};
     use std::time::Instant;
     use toolcrab_core::ErrorCode;
 
@@ -145,30 +141,46 @@ mod tests {
         })
     }
 
-    /// A socket path in a fresh directory and its endpoint; keep the guard alive while the
-    /// socket is used.
-    fn socket(name: &str) -> (toolcrab_core::testing::TempDir, PathBuf, Endpoint) {
-        let dir = test_dir(name);
-        let path = dir.join("t.sock");
-        let endpoint = Endpoint::UnixPath(path.clone());
-        (dir, path, endpoint)
+    /// A fresh endpoint and the guard that keeps it valid while it is used.
+    #[cfg(unix)]
+    fn endpoint(name: &str) -> (toolcrab_core::testing::TempDir, Endpoint) {
+        let dir = crate::test_dir(name);
+        let endpoint = Endpoint::UnixPath(dir.join("t.sock"));
+        (dir, endpoint)
     }
 
-    /// Sends raw bytes on a fresh connection and returns the first answer line, if any.
-    fn raw(path: &Path, bytes: &[u8]) -> Option<Response> {
-        let mut stream = UnixStream::connect(path).unwrap();
-        stream.write_all(bytes).unwrap();
-        stream.shutdown(std::net::Shutdown::Write).unwrap();
-        let mut reply = Vec::new();
+    #[cfg(windows)]
+    fn endpoint(name: &str) -> ((), Endpoint) {
+        let id = std::process::id();
+        (
+            (),
+            Endpoint::Pipe(format!(r"\\.\pipe\toolcrab-test-{id}-{name}")),
+        )
+    }
+
+    fn open(endpoint: &Endpoint) -> Stream {
+        transport::connect(endpoint).unwrap()
+    }
+
+    /// The next `count` answer lines on `stream`.
+    fn answers(stream: Stream, count: usize) -> Vec<Response> {
         BufReader::new(stream)
-            .read_until(b'\n', &mut reply)
-            .unwrap();
-        (!reply.is_empty()).then(|| serde_json::from_slice(&reply).unwrap())
+            .lines()
+            .take(count)
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect()
+    }
+
+    /// Sends `bytes`, which end with a newline, on a fresh connection and returns the answer.
+    fn first_answer(endpoint: &Endpoint, bytes: &[u8]) -> Response {
+        let mut stream = open(endpoint);
+        stream.write_all(bytes).unwrap();
+        answers(stream, 1).remove(0)
     }
 
     #[test]
     fn round_trip() {
-        let (_dir, _, endpoint) = socket("round");
+        let (_guard, endpoint) = endpoint("round");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
         let response = send(&endpoint, &Request::new("a.b", json!({ "x": "日本" }))).unwrap();
         assert_eq!(
@@ -179,7 +191,7 @@ mod tests {
 
     #[test]
     fn handler_error_reaches_the_client() {
-        let (_dir, _, endpoint) = socket("fail");
+        let (_guard, endpoint) = endpoint("fail");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
         let response = send(&endpoint, &Request::new("fail", json!({}))).unwrap();
         assert_eq!(response, Response::failure("failed", "it failed"));
@@ -187,7 +199,7 @@ mod tests {
 
     #[test]
     fn wrong_version_gets_a_clear_error() {
-        let (_dir, _, endpoint) = socket("version");
+        let (_guard, endpoint) = endpoint("version");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
         let mut request = Request::new("a.b", json!({}));
         request.version = 2;
@@ -197,79 +209,50 @@ mod tests {
 
     #[test]
     fn malformed_json_gets_bad_request_and_connection_stays_usable() {
-        let (_dir, path, endpoint) = socket("malformed");
+        let (_guard, endpoint) = endpoint("malformed");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
-        let mut stream = UnixStream::connect(&path).unwrap();
+        let mut stream = open(&endpoint);
         stream
             .write_all(b"{oops\n{\"version\":1,\"command\":\"a\"}\n")
             .unwrap();
-        stream.shutdown(std::net::Shutdown::Write).unwrap();
-        let lines: Vec<Response> = BufReader::new(stream)
-            .lines()
-            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
-            .collect();
+        let lines = answers(stream, 2);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].error.as_ref().unwrap().code, codes::BAD_REQUEST);
         assert!(lines[1].ok);
     }
 
     #[test]
-    fn last_line_without_newline_is_answered() {
-        let (_dir, path, endpoint) = socket("no-newline");
-        let _server = Server::start(&endpoint, echo_handler()).unwrap();
-        let response = raw(&path, br#"{"version":1,"command":"x"}"#)
-            .expect("the server closed the connection without an answer");
-        assert!(response.ok, "{:?}", response.error);
-    }
-
-    #[test]
     fn line_at_the_size_limit_is_accepted() {
-        let (_dir, path, endpoint) = socket("at-limit");
+        let (_guard, endpoint) = endpoint("at-limit");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
         let prefix = r#"{"version":1,"command":"x","args":{"p":""#;
         let suffix = r#""}}"#;
         let padding = "a".repeat(MAX_REQUEST_BYTES - prefix.len() - suffix.len());
         let line = format!("{prefix}{padding}{suffix}");
         assert_eq!(line.len(), MAX_REQUEST_BYTES);
-        let response = raw(&path, format!("{line}\n").as_bytes()).unwrap();
+        let response = first_answer(&endpoint, format!("{line}\n").as_bytes());
         assert!(response.ok, "{:?}", response.error);
+        assert_eq!(response.result.unwrap()["args"]["p"], padding);
     }
 
     #[test]
     fn line_one_byte_over_the_limit_is_refused() {
-        let (_dir, path, endpoint) = socket("over-limit");
+        let (_guard, endpoint) = endpoint("over-limit");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
         let line = "a".repeat(MAX_REQUEST_BYTES + 1);
-        let response = raw(&path, format!("{line}\n").as_bytes()).unwrap();
+        let response = first_answer(&endpoint, format!("{line}\n").as_bytes());
         assert_eq!(response.error.unwrap().code, codes::REQUEST_TOO_LARGE);
     }
 
     #[test]
-    fn huge_line_without_newline_is_refused() {
-        let (_dir, path, endpoint) = socket("huge");
-        let _server = Server::start(&endpoint, echo_handler()).unwrap();
-        let response = raw(&path, &vec![b'x'; 3 * MAX_REQUEST_BYTES]);
-        assert_eq!(
-            response.unwrap().error.unwrap().code,
-            codes::REQUEST_TOO_LARGE
-        );
-        // The server still serves others.
-        assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
-    }
-
-    #[test]
     fn connection_stays_usable_after_an_oversized_line() {
-        let (_dir, path, endpoint) = socket("after-big");
+        let (_guard, endpoint) = endpoint("after-big");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
-        let mut stream = UnixStream::connect(&path).unwrap();
+        let mut stream = open(&endpoint);
         let mut bytes = vec![b'x'; 2 * MAX_REQUEST_BYTES];
         bytes.extend(b"\n{\"version\":1,\"command\":\"next\"}\n");
         stream.write_all(&bytes).unwrap();
-        stream.shutdown(std::net::Shutdown::Write).unwrap();
-        let lines: Vec<Response> = BufReader::new(stream)
-            .lines()
-            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
-            .collect();
+        let lines = answers(stream, 2);
         assert_eq!(lines.len(), 2);
         assert_eq!(
             lines[0].error.as_ref().unwrap().code,
@@ -280,7 +263,7 @@ mod tests {
 
     #[test]
     fn oversized_request_through_send_gets_the_error_answer() {
-        let (_dir, _, endpoint) = socket("send-big");
+        let (_guard, endpoint) = endpoint("send-big");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
         let request = Request::new("x", json!({ "p": "a".repeat(MAX_REQUEST_BYTES) }));
         let response = send(&endpoint, &request).unwrap();
@@ -289,9 +272,9 @@ mod tests {
 
     #[test]
     fn silent_client_does_not_block_others() {
-        let (_dir, path, endpoint) = socket("silent");
+        let (_guard, endpoint) = endpoint("silent");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
-        let _silent = UnixStream::connect(&path).unwrap();
+        let _silent = open(&endpoint);
         let started = Instant::now();
         assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
         assert!(started.elapsed() < Duration::from_secs(1));
@@ -299,9 +282,9 @@ mod tests {
 
     #[test]
     fn silent_client_is_disconnected_after_the_timeout() {
-        let (_dir, path, endpoint) = socket("timeout");
+        let (_guard, endpoint) = endpoint("timeout");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
-        let stream = UnixStream::connect(&path).unwrap();
+        let stream = open(&endpoint);
         let started = Instant::now();
         let mut rest = Vec::new();
         BufReader::new(stream).read_to_end(&mut rest).unwrap();
@@ -316,7 +299,7 @@ mod tests {
 
     #[test]
     fn panicking_handler_closes_only_that_connection() {
-        let (_dir, _, endpoint) = socket("panic");
+        let (_guard, endpoint) = endpoint("panic");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
         let error = send(&endpoint, &Request::new("panic", json!({}))).unwrap_err();
         assert!(error.to_string().contains("without an answer"), "{error:#}");
@@ -325,7 +308,7 @@ mod tests {
 
     #[test]
     fn concurrent_clients_each_get_their_own_answer() {
-        let (_dir, _, endpoint) = socket("concurrent");
+        let (_guard, endpoint) = endpoint("concurrent");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
         let started = Instant::now();
         let clients: Vec<_> = (0..20)
@@ -350,43 +333,32 @@ mod tests {
     }
 
     #[test]
-    fn socket_file_is_private_and_removed_on_drop() {
-        let (_dir, path, endpoint) = socket("mode");
+    fn stopped_server_is_not_running_and_its_endpoint_can_be_used_again() {
+        let (_guard, endpoint) = endpoint("stop");
         let server = Server::start(&endpoint, echo_handler()).unwrap();
-        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
+        let started = Instant::now();
         drop(server);
-        assert!(!path.exists());
+        assert!(started.elapsed() < Duration::from_secs(1));
         let error = send(&endpoint, &Request::new("x", json!({}))).unwrap_err();
-        assert!(error.is::<NotRunning>());
-    }
-
-    #[test]
-    fn stale_socket_file_is_replaced() {
-        let (_dir, path, endpoint) = socket("stale");
-        // A bound socket whose listener is gone: what a crashed run leaves behind.
-        drop(UnixListener::bind(&path).unwrap());
-        assert!(path.exists());
-        assert!(
-            send(&endpoint, &Request::new("x", json!({})))
-                .unwrap_err()
-                .is::<NotRunning>()
-        );
-        let _server = Server::start(&endpoint, echo_handler()).unwrap();
+        assert!(error.is::<NotRunning>(), "{error:#}");
+        let _again = Server::start(&endpoint, echo_handler()).unwrap();
         assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
     }
 
     #[test]
-    fn plain_file_at_the_socket_path_is_replaced() {
-        let (_dir, path, endpoint) = socket("plain-file");
-        fs::write(&path, b"junk").unwrap();
-        let _server = Server::start(&endpoint, echo_handler()).unwrap();
-        assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
+    fn server_stops_at_once_while_a_client_stays_connected() {
+        let (_guard, endpoint) = endpoint("stop-busy");
+        let server = Server::start(&endpoint, echo_handler()).unwrap();
+        let _silent = open(&endpoint);
+        let started = Instant::now();
+        drop(server);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
-    fn second_server_on_a_live_socket_fails_and_first_keeps_working() {
-        let (_dir, _, endpoint) = socket("second");
+    fn second_server_on_a_live_endpoint_fails_and_first_keeps_working() {
+        let (_guard, endpoint) = endpoint("second");
         let _first = Server::start(&endpoint, echo_handler()).unwrap();
         let error = Server::start(&endpoint, echo_handler()).err().unwrap();
         assert!(error.is::<AlreadyRunning>());
@@ -395,93 +367,177 @@ mod tests {
     }
 
     #[test]
-    fn missing_directory_is_created() {
-        let tmp = test_dir("mkdir");
-        let endpoint = Endpoint::UnixPath(tmp.join("a").join("t.sock"));
-        let _server = Server::start(&endpoint, echo_handler()).unwrap();
-        assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
-    }
-
-    #[test]
-    fn too_long_socket_path_is_an_error_not_a_panic() {
-        let tmp = test_dir("long");
-        let endpoint = Endpoint::UnixPath(tmp.join("x".repeat(120)));
-        let error = Server::start(&endpoint, echo_handler()).err().unwrap();
-        assert!(
-            error.to_string().starts_with("cannot listen on"),
-            "{error:#}"
-        );
-    }
-
-    #[test]
     fn client_without_server_reports_not_running() {
-        let tmp = test_dir("no-server");
-        let endpoint = Endpoint::UnixPath(tmp.join("t.sock"));
+        let (_guard, endpoint) = endpoint("no-server");
         let error = send(&endpoint, &Request::new("x", json!({}))).unwrap_err();
         assert!(error.is::<NotRunning>());
     }
 
     #[test]
     fn several_requests_on_one_connection() {
-        let (_dir, path, endpoint) = socket("many");
+        let (_guard, endpoint) = endpoint("many");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
-        let mut stream = UnixStream::connect(&path).unwrap();
+        let mut stream = open(&endpoint);
         for i in 0..3 {
             stream
                 .write_all(format!("{{\"version\":1,\"command\":\"c{i}\"}}\n").as_bytes())
                 .unwrap();
         }
-        stream.shutdown(std::net::Shutdown::Write).unwrap();
-        let names: Vec<String> = BufReader::new(stream)
-            .lines()
-            .map(|line| {
-                let response: Response = serde_json::from_str(&line.unwrap()).unwrap();
-                response.result.unwrap()["name"]
-                    .as_str()
-                    .unwrap()
-                    .to_string()
-            })
+        let names: Vec<String> = answers(stream, 3)
+            .into_iter()
+            .map(|response| response.result.unwrap()["name"].as_str().unwrap().into())
             .collect();
         assert_eq!(names, ["c0", "c1", "c2"]);
     }
 
     #[test]
     fn crlf_requests_are_answered_with_plain_newlines() {
-        let (_dir, path, endpoint) = socket("crlf");
+        let (_guard, endpoint) = endpoint("crlf");
         let _server = Server::start(&endpoint, echo_handler()).unwrap();
-        let mut stream = UnixStream::connect(&path).unwrap();
+        let mut stream = open(&endpoint);
         stream
             .write_all(
                 b"{\"version\":1,\"command\":\"a\"}\r\n{\"version\":1,\"command\":\"b\"}\r\n",
             )
             .unwrap();
-        stream.shutdown(std::net::Shutdown::Write).unwrap();
-        let mut reply = String::new();
-        BufReader::new(stream).read_to_string(&mut reply).unwrap();
-        assert!(!reply.contains('\r'), "{reply:?}");
-        let names: Vec<String> = reply
-            .lines()
-            .map(|line| {
-                let response: Response = serde_json::from_str(line).unwrap();
-                response.result.unwrap()["name"].as_str().unwrap().into()
-            })
-            .collect();
+        let mut reader = BufReader::new(stream);
+        let mut names = Vec::new();
+        for _ in 0..2 {
+            let mut line = Vec::new();
+            reader.read_until(b'\n', &mut line).unwrap();
+            assert!(!line.contains(&b'\r'), "{line:?}");
+            let response: Response = serde_json::from_slice(&line).unwrap();
+            names.push(
+                response.result.unwrap()["name"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            );
+        }
         assert_eq!(names, ["a", "b"]);
     }
 
-    #[test]
-    fn named_pipe_is_unsupported_here() {
-        let pipe = Endpoint::Pipe(r"\\.\pipe\toolcrab".into());
-        let error = Server::start(&pipe, echo_handler()).err().unwrap();
-        assert_eq!(
-            error.to_string(),
-            "named pipes are not available on this system"
-        );
-        let error = send(&pipe, &Request::new("x", json!({}))).unwrap_err();
-        assert!(!error.is::<NotRunning>());
-        assert_eq!(
-            format!("{error:#}"),
-            r"cannot connect to \\.\pipe\toolcrab: named pipes are not available on this system"
-        );
+    /// What only a socket has: a file, its mode, half-closed connections.
+    #[cfg(unix)]
+    mod sockets {
+        use super::*;
+        use crate::test_dir;
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::path::Path;
+
+        /// Sends raw bytes, closes the sending side and returns the first answer line, if any.
+        fn raw(path: &Path, bytes: &[u8]) -> Option<Response> {
+            let mut stream = UnixStream::connect(path).unwrap();
+            stream.write_all(bytes).unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut reply = Vec::new();
+            BufReader::new(stream)
+                .read_until(b'\n', &mut reply)
+                .unwrap();
+            (!reply.is_empty()).then(|| serde_json::from_slice(&reply).unwrap())
+        }
+
+        fn socket_path(endpoint: &Endpoint) -> &Path {
+            match endpoint {
+                Endpoint::UnixPath(path) => path,
+                Endpoint::Pipe(_) => unreachable!("tests here use sockets"),
+            }
+        }
+
+        #[test]
+        fn last_line_without_newline_is_answered() {
+            let (_dir, endpoint) = endpoint("no-newline");
+            let _server = Server::start(&endpoint, echo_handler()).unwrap();
+            let response = raw(socket_path(&endpoint), br#"{"version":1,"command":"x"}"#)
+                .expect("the server closed the connection without an answer");
+            assert!(response.ok, "{:?}", response.error);
+        }
+
+        #[test]
+        fn huge_line_without_newline_is_refused() {
+            let (_dir, endpoint) = endpoint("huge");
+            let _server = Server::start(&endpoint, echo_handler()).unwrap();
+            let response = raw(socket_path(&endpoint), &vec![b'x'; 3 * MAX_REQUEST_BYTES]);
+            assert_eq!(
+                response.unwrap().error.unwrap().code,
+                codes::REQUEST_TOO_LARGE
+            );
+            // The server still serves others.
+            assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
+        }
+
+        #[test]
+        fn socket_file_is_private_and_removed_on_drop() {
+            let (_dir, endpoint) = endpoint("mode");
+            let path = socket_path(&endpoint).to_path_buf();
+            let server = Server::start(&endpoint, echo_handler()).unwrap();
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            drop(server);
+            assert!(!path.exists());
+        }
+
+        #[test]
+        fn stale_socket_file_is_replaced() {
+            let (_dir, endpoint) = endpoint("stale");
+            let path = socket_path(&endpoint);
+            // A bound socket whose listener is gone: what a crashed run leaves behind.
+            drop(UnixListener::bind(path).unwrap());
+            assert!(path.exists());
+            assert!(
+                send(&endpoint, &Request::new("x", json!({})))
+                    .unwrap_err()
+                    .is::<NotRunning>()
+            );
+            let _server = Server::start(&endpoint, echo_handler()).unwrap();
+            assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
+        }
+
+        #[test]
+        fn plain_file_at_the_socket_path_is_replaced() {
+            let (_dir, endpoint) = endpoint("plain-file");
+            fs::write(socket_path(&endpoint), b"junk").unwrap();
+            let _server = Server::start(&endpoint, echo_handler()).unwrap();
+            assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
+        }
+
+        #[test]
+        fn missing_directory_is_created() {
+            let tmp = test_dir("mkdir");
+            let endpoint = Endpoint::UnixPath(tmp.join("a").join("t.sock"));
+            let _server = Server::start(&endpoint, echo_handler()).unwrap();
+            assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
+        }
+
+        #[test]
+        fn too_long_socket_path_is_an_error_not_a_panic() {
+            let tmp = test_dir("long");
+            let endpoint = Endpoint::UnixPath(tmp.join("x".repeat(120)));
+            let error = Server::start(&endpoint, echo_handler()).err().unwrap();
+            assert!(
+                error.to_string().starts_with("cannot listen on"),
+                "{error:#}"
+            );
+        }
+
+        #[test]
+        fn named_pipe_is_unsupported_here() {
+            let pipe = Endpoint::Pipe(r"\\.\pipe\toolcrab".into());
+            let error = Server::start(&pipe, echo_handler()).err().unwrap();
+            assert_eq!(
+                error.to_string(),
+                "named pipes are not available on this system"
+            );
+            let error = send(&pipe, &Request::new("x", json!({}))).unwrap_err();
+            assert!(!error.is::<NotRunning>());
+            assert_eq!(
+                format!("{error:#}"),
+                r"cannot connect to \\.\pipe\toolcrab: named pipes are not available on this system"
+            );
+            let error = Endpoint::user_pipe("toolcrab").unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        }
     }
 }
