@@ -1,8 +1,8 @@
 #!/bin/bash
 # Regenerates the app icon bundle/icon/Toolcrab.icns, the sidebar image
-# crates/toolcrab_ui/assets/app-icon.png and the Linux app icon bundle/linux/toolcrab-256.png
-# from bundle/icon/toolcrab.png, and draws the Linux tray glyph
-# crates/toolcrab_platform/src/linux/tray-*.argb.
+# crates/toolcrab_ui/assets/app-icon.png, the Linux app icon bundle/linux/toolcrab-256.png and
+# the Windows app icon bundle/icon/toolcrab.ico from bundle/icon/toolcrab.png, and draws the
+# Linux tray glyph crates/toolcrab_platform/src/linux/tray-*.argb.
 #
 #   scripts/make-icon.sh              writes bundle/icon/Toolcrab.icns
 #   scripts/make-icon.sh <out.icns>   writes the icon there instead
@@ -44,6 +44,8 @@ echo "Wrote crates/toolcrab_ui/assets/app-icon.png"
 sips -c 824 824 "$src" --out "$work/tile.png" >/dev/null
 sips -z 256 256 "$work/tile.png" --out bundle/linux/toolcrab-256.png >/dev/null
 echo "Wrote bundle/linux/toolcrab-256.png"
+
+python3 -I scripts/make-ico.py
 
 # The Linux tray icon: a white crossed wrench and screwdriver on transparent, like the other
 # status icons of a dark top bar, drawn here with 8x8 supersampled coverage and written as raw

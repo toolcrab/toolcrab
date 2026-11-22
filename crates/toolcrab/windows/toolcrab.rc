@@ -1,0 +1,23 @@
+// The Windows exe resources: gpui loads icon 1 for its windows, Explorer and the taskbar take
+// the first icon. build.rs puts bundle/icon on the include path.
+1 ICON "toolcrab.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Toolcrab"
+            VALUE "FileVersion", "0.1.0.0"
+            VALUE "ProductName", "Toolcrab"
+            VALUE "ProductVersion", "0.1.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
