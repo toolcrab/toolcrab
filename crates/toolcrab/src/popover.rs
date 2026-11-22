@@ -625,6 +625,7 @@ impl Render for Popover {
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::next_section))
             .on_action(cx.listener(Self::previous_section))
+            .relative()
             .size_full()
             .p(px(tokens::PANEL_PADDING))
             .gap(px(tokens::GAP))
@@ -683,5 +684,15 @@ impl Render for Popover {
                     )
                     .children(open_in_window),
             )
+            // An overlay, so the content keeps its size.
+            .when(!toolcrab_platform::SYSTEM_FRAMES_PANELS, |popover| {
+                popover.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(cx.theme().border),
+                )
+            })
     }
 }

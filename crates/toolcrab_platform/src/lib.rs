@@ -634,6 +634,10 @@ pub fn panel_window() -> PanelWindow {
     PanelWindow::PopUp
 }
 
+/// Whether the system draws a shadow and hairline around a panel window; where it does not, the
+/// panel draws its own edge so it stays apart from a same-coloured window behind it.
+pub const SYSTEM_FRAMES_PANELS: bool = cfg!(target_os = "macos");
+
 /// How long a panel may be without keyboard focus before it counts as lost: X11 reports a
 /// focus-out for a passing keyboard grab, and focus comes back right after. Zero: at once.
 pub fn focus_loss_grace() -> std::time::Duration {
@@ -1405,6 +1409,12 @@ mod tests {
                 title: "Quit Toolcrab".into(),
             },
         ]
+    }
+
+    #[test]
+    fn only_macos_frames_panels() {
+        let os = std::env::consts::OS;
+        assert_eq!(SYSTEM_FRAMES_PANELS, os == "macos", "{os}");
     }
 
     #[test]
