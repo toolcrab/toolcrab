@@ -123,6 +123,8 @@ pub struct AudioModel {
     on_order_change: Option<OnOrderChange>,
     /// Saves the listening choice made with the microphone row's button (set by the app).
     on_listen_change: Option<OnListenChange>,
+    /// Saves the device controls opened or closed with the header's button (set by the app).
+    on_controls_change: Option<OnControlsChange>,
     /// The last update at which an app played or had just stopped (`None`: none yet).
     played_at: Option<Instant>,
 }
@@ -132,6 +134,9 @@ pub type OnOrderChange = Rc<dyn Fn(Vec<String>, &mut App)>;
 
 /// Called with the new choice after the microphone row's listening button was clicked.
 pub type OnListenChange = Rc<dyn Fn(bool, &mut App)>;
+
+/// Called with the new state after the header's device controls button was clicked.
+pub type OnControlsChange = Rc<dyn Fn(bool, &mut App)>;
 
 /// Called with the new mode after the mixer's sort button was clicked.
 pub type OnSortChange = Rc<dyn Fn(SortMode, &mut App)>;
@@ -162,6 +167,7 @@ impl AudioModel {
                 manual_order: Vec::new(),
                 on_order_change: None,
                 on_listen_change: None,
+                on_controls_change: None,
             };
             // Icons load in the background from the start, not when the mixer is first shown.
             model.load_icons(cx);
@@ -220,6 +226,11 @@ impl AudioModel {
     /// `save` is called when the user turns listening on or off with the microphone row.
     pub fn set_on_listen_change(&mut self, save: OnListenChange) {
         self.on_listen_change = Some(save);
+    }
+
+    /// `save` is called when the user opens or closes the device controls.
+    pub fn set_on_controls_change(&mut self, save: OnControlsChange) {
+        self.on_controls_change = Some(save);
     }
 
     /// `save` is called when the user picks a mode with the mixer's button.
@@ -978,8 +989,21 @@ impl Render for MixerSection {
 }
 
 impl MixerSection {
-    /// The header row: the output picker and the device's balance button.
+    /// The header row: the output picker, the device's balance button and, at the edge, the
+    /// button that opens the device rows (none when there are none).
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let controls_model = self.model.clone();
+        let controls = self.model.read(cx).device_rows().any().then(|| {
+            let open = self.model.read(cx).handle.device_controls_open();
+            let (icon, tooltip) = logic::device_controls_toggle(open);
+            icon_button("mixer-device-controls", icon, tooltip)
+                .flex_none()
+                .on_click(move |_, _, cx| {
+                    controls_model.update(cx, |model, cx| {
+                        model.set_device_controls_open(!open, cx);
+                    });
+                })
+        });
         let balance_model = self.model.clone();
         let balance = logic::balance_button(self.model.read(cx).output_balance).map(|active| {
             icon_button("mixer-balance", balance_icon(), t!("audio.balance.tooltip"))
@@ -997,12 +1021,14 @@ impl MixerSection {
             .flex_none()
             .min_w_0()
             .gap_1()
-            .child(
-                div()
-                    .min_w_0()
-                    .child(output_picker(&self.model, "mixer-output", true, cx)),
-            )
+            .child(div().flex_1().min_w_0().child(output_picker(
+                &self.model,
+                "mixer-output",
+                true,
+                cx,
+            )))
             .children(balance)
+            .children(controls)
     }
 
     /// The line between the device rows and the apps, ending in the sort toggle at the rows'

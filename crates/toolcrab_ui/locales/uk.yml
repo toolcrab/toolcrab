@@ -578,6 +578,9 @@ audio:
     none_tooltip: "Вивід: немає — клацніть, щоб змінити"
     widget_tooltip: "Вивід: %{name} — відкрийте мікшер, щоб змінити"
     widget_none_tooltip: "Вивід: немає — відкрийте мікшер, щоб змінити"
+  device_controls:
+    show: "Показати керування пристроями"
+    hide: "Сховати керування пристроями"
   master:
     speakers: "Динаміки"
     microphone: "Мікрофон"

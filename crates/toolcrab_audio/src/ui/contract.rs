@@ -59,6 +59,20 @@ fn apply_listen_mic(cx: &mut App) {
     model(cx).update(cx, |_, cx| cx.notify());
 }
 
+/// Saves `[audio] device_controls_open`, chosen with the sound panel's header button.
+fn save_device_controls(open: bool, cx: &mut App) {
+    host::update(cx, |settings| {
+        settings.set_key(ID, "device_controls_open", open)
+    });
+}
+
+/// Gives the service the saved `[audio] device_controls_open`.
+fn apply_device_controls(cx: &mut App) {
+    let open = audio_settings(cx).device_controls_open;
+    model(cx).read(cx).handle().set_device_controls_open(open);
+    model(cx).update(cx, |_, cx| cx.notify());
+}
+
 /// Gives the service the saved `[audio] allow_call_apps`.
 fn apply_allow_call_apps(cx: &mut App) {
     let on = audio_settings(cx).allow_call_apps;
@@ -169,6 +183,10 @@ impl FeatureUi for AudioFeatureUi {
             model.set_on_order_change(Rc::new(save_mixer_order));
             model.handle().set_mic_listening(audio_config.listen_mic);
             model.set_on_listen_change(Rc::new(save_listen_mic));
+            model
+                .handle()
+                .set_device_controls_open(audio_config.device_controls_open);
+            model.set_on_controls_change(Rc::new(save_device_controls));
             model
                 .handle()
                 .set_call_apps_allowed(audio_config.allow_call_apps);
@@ -295,6 +313,7 @@ fn live(key: &str) -> Option<fn(&mut App)> {
         "sort" => Some(apply_sort_mode),
         "order" => Some(apply_mixer_order),
         "listen_mic" => Some(apply_listen_mic),
+        "device_controls_open" => Some(apply_device_controls),
         "allow_call_apps" => Some(apply_allow_call_apps),
         _ => None,
     }
@@ -449,10 +468,11 @@ mod tests {
     }
 
     #[test]
-    fn only_sort_order_listening_and_call_apps_apply_live() {
+    fn only_sort_order_listening_controls_and_call_apps_apply_live() {
         assert!(live("sort").is_some());
         assert!(live("order").is_some());
         assert!(live("listen_mic").is_some());
+        assert!(live("device_controls_open").is_some());
         assert!(live("allow_call_apps").is_some());
         for key in [
             "volumes",
@@ -461,6 +481,7 @@ mod tests {
             "sort ",
             "order.x",
             "allow_call_apps ",
+            "device_controls",
         ] {
             assert!(live(key).is_none(), "{key:?}");
         }

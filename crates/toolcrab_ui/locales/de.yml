@@ -538,6 +538,9 @@ audio:
     none_tooltip: "Ausgabe: Keine Ausgabe – zum Wechseln klicken"
     widget_tooltip: "Ausgabe: %{name} – zum Wechseln den Mixer öffnen"
     widget_none_tooltip: "Ausgabe: Keine Ausgabe – zum Wechseln den Mixer öffnen"
+  device_controls:
+    show: "Gerätesteuerung anzeigen"
+    hide: "Gerätesteuerung ausblenden"
   master:
     speakers: "Lautsprecher"
     microphone: "Mikrofon"

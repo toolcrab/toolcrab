@@ -56,8 +56,14 @@ impl MasterSliders {
 }
 
 impl AudioModel {
-    /// The master rows for this OS, the devices now and the listening choice.
+    /// The master rows that show: none while the device controls are closed.
     pub(super) fn master_rows(&self) -> MasterRows {
+        self.device_rows()
+            .when_open(self.handle.device_controls_open())
+    }
+
+    /// The master rows for this OS, the devices now and the listening choice, open or not.
+    pub(super) fn device_rows(&self) -> MasterRows {
         let (_, output) = self.handle.outputs();
         let (inputs, input) = self.handle.inputs();
         logic::master_rows(
@@ -67,6 +73,15 @@ impl AudioModel {
             !inputs.is_empty(),
             self.handle.mic_listening(),
         )
+    }
+
+    /// Opens or closes the device controls and saves the choice.
+    pub(super) fn set_device_controls_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.handle.set_device_controls_open(open);
+        if let Some(save) = self.on_controls_change.clone() {
+            save(open, cx);
+        }
+        cx.notify();
     }
 
     /// Whether the microphone notice shows under the mic row (`logic::mic_access_notice`).

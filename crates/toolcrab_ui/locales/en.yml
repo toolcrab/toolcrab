@@ -555,6 +555,9 @@ audio:
     none_tooltip: "Output: No output — click to switch"
     widget_tooltip: "Output: %{name} — open the mixer to switch"
     widget_none_tooltip: "Output: No output — open the mixer to switch"
+  device_controls:
+    show: "Show device controls"
+    hide: "Hide device controls"
   master:
     speakers: "Speakers"
     microphone: "Microphone"

@@ -558,6 +558,9 @@ audio:
     none_tooltip: "Sortie : aucune — cliquez pour changer"
     widget_tooltip: "Sortie : %{name} — ouvrez le mélangeur pour changer"
     widget_none_tooltip: "Sortie : aucune — ouvrez le mélangeur pour changer"
+  device_controls:
+    show: "Afficher les commandes du périphérique"
+    hide: "Masquer les commandes du périphérique"
   master:
     speakers: "Haut-parleurs"
     microphone: "Micro"

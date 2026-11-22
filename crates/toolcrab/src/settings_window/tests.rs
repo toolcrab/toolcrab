@@ -1134,6 +1134,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         hidden(Capability::PerAppVolume),
         [
             "audio.allow_call_apps",
+            "audio.device_controls_open",
             "audio.listen_mic",
             "audio.order",
             "audio.sort",

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use toolcrab_platform::TapError;
 use toolcrab_ui::settings_page::setting_label;
-use toolcrab_ui::{i18n, t, tokens};
+use toolcrab_ui::{Lucide, i18n, t, tokens};
 
 use crate::SortMode;
 use crate::service::{AudioApp, Denial, MAX_BALANCE, MAX_VOLUME, snap_balance};
@@ -38,7 +38,7 @@ pub fn row_key(app: &AudioApp) -> String {
 /// The icon of a device's transport.
 pub fn transport_icon(transport: toolcrab_platform::Transport) -> toolcrab_ui::Lucide {
     use toolcrab_platform::Transport::*;
-    use toolcrab_ui::Lucide;
+
     match transport {
         BuiltInSpeakers | Other => Lucide::Speaker,
         Headphones => Lucide::Headphones,
@@ -722,6 +722,27 @@ pub struct MasterRows {
     /// The button that turns the microphone's level on or off.
     pub listen_button: bool,
     pub mic_meter: bool,
+}
+
+impl MasterRows {
+    /// Any device row shows, so the header offers to open and close them.
+    pub fn any(self) -> bool {
+        self.speakers || self.input_picker || self.mic
+    }
+
+    /// These rows while the device controls are `open`; closed, none (nothing is measured).
+    pub fn when_open(self, open: bool) -> MasterRows {
+        if open { self } else { MasterRows::default() }
+    }
+}
+
+/// The icon and tooltip of the header's button that opens (`open`: closes) the device rows.
+pub fn device_controls_toggle(open: bool) -> (Lucide, String) {
+    if open {
+        (Lucide::ChevronUp, t!("audio.device_controls.hide"))
+    } else {
+        (Lucide::ChevronDown, t!("audio.device_controls.show"))
+    }
 }
 
 /// The master rows for this OS (`capabilities`), the devices present (a default output, a
@@ -2072,6 +2093,61 @@ mod tests {
         assert_eq!(
             master_rows(&all, false, false, false, true),
             MasterRows::default()
+        );
+    }
+
+    #[test]
+    fn closed_device_controls_show_no_device_rows_and_add_no_height() {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let all = Capabilities::ALL;
+        let listening = master_rows(&all, true, true, true, true);
+        assert_eq!(listening.when_open(true), listening, "open: as before");
+        let closed = listening.when_open(false);
+        assert_eq!(closed, MasterRows::default());
+        assert!(!closed.any() && !closed.mic_meter && !closed.speakers_meter);
+        assert_eq!(master_rows_space(closed), 0.0);
+        assert!(
+            !mic_access_notice(closed, Some(&TapError::NoMicrophoneAccess)),
+            "closed: no notice even when access is off"
+        );
+        assert_eq!(
+            master_rows_space(listening),
+            3.0 * (MASTER_ROW_HEIGHT + tokens::GAP)
+        );
+        assert!(listening.any());
+        assert!(
+            master_rows(&all, true, false, false, false).any(),
+            "speakers only"
+        );
+        assert!(
+            master_rows(&all, false, true, false, false).any(),
+            "mic only"
+        );
+        let picker_only = MasterRows {
+            input_picker: true,
+            ..MasterRows::default()
+        };
+        assert!(picker_only.any());
+        assert!(
+            !master_rows(&all, false, false, false, true).any(),
+            "no devices: nothing to open, so no button"
+        );
+        let no_levels = all
+            .with(Capability::OutputLevel, Support::Absent)
+            .with(Capability::InputLevel, Support::Absent);
+        assert!(master_rows(&no_levels, true, true, true, true).any());
+        assert!(!MasterRows::default().when_open(true).any());
+    }
+
+    #[test]
+    fn the_device_controls_button_points_where_the_rows_go() {
+        assert_eq!(
+            device_controls_toggle(false),
+            (Lucide::ChevronDown, "Show device controls".to_string())
+        );
+        assert_eq!(
+            device_controls_toggle(true),
+            (Lucide::ChevronUp, "Hide device controls".to_string())
         );
     }
 

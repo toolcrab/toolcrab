@@ -156,6 +156,8 @@ pub fn smooth(previous: f32, peak: f32, elapsed: Duration) -> f32 {
 pub struct LevelWants {
     /// A surface showing the sound panel renewed its lease (`lease_active`).
     pub shown: bool,
+    /// The panel's device controls (the master rows) are open; closed, no device level runs.
+    pub controls_open: bool,
     /// The user turned the microphone part on (off by default).
     pub mic_on: bool,
     /// This OS measures the default output / input (`OutputLevel`, `InputLevel`).
@@ -173,21 +175,23 @@ pub enum LevelAction {
 
 /// The changes that make the running levels (`running`: side → device it measures) match
 /// `wants` and the default devices. A changed default is stopped, then started on the new one.
-/// The microphone is never recorded unless the panel shows and the user turned it on.
+/// The microphone is never recorded unless the panel shows with its device controls open and
+/// the user turned it on.
 pub fn plan_levels(
     wants: LevelWants,
     default_output: Option<&str>,
     default_input: Option<&str>,
     running: &BTreeMap<AudioSide, String>,
 ) -> Vec<LevelAction> {
+    let shown = wants.shown && wants.controls_open;
     let wanted = [
         (
             AudioSide::Output,
-            default_output.filter(|_| wants.shown && wants.output_level),
+            default_output.filter(|_| shown && wants.output_level),
         ),
         (
             AudioSide::Input,
-            default_input.filter(|_| wants.shown && wants.mic_on && wants.input_level),
+            default_input.filter(|_| shown && wants.mic_on && wants.input_level),
         ),
     ];
     let mut actions = Vec::new();
@@ -251,6 +255,7 @@ mod tests {
 
     const ALL: LevelWants = LevelWants {
         shown: true,
+        controls_open: true,
         mic_on: true,
         output_level: true,
         input_level: true,
@@ -289,6 +294,40 @@ mod tests {
             [LevelAction::Stop(Output), LevelAction::Stop(Input)]
         );
         assert!(plan_levels(hidden, Some("spk"), Some("mic"), &none).is_empty());
+    }
+
+    #[test]
+    fn closed_device_controls_measure_nothing_even_with_listening_on() {
+        use AudioSide::*;
+        let closed = LevelWants {
+            controls_open: false,
+            ..ALL
+        };
+        let none = running(&[]);
+        assert!(
+            plan_levels(closed, Some("spk"), Some("mic"), &none).is_empty(),
+            "shown and listening, but closed: no level starts"
+        );
+        let both = running(&[(Output, "spk"), (Input, "mic")]);
+        assert_eq!(
+            plan_levels(closed, Some("spk"), Some("mic"), &both),
+            [LevelAction::Stop(Output), LevelAction::Stop(Input)],
+            "closing stops both at once"
+        );
+        assert_eq!(
+            plan_levels(ALL, Some("spk"), Some("mic"), &none),
+            [start(Output, "spk"), start(Input, "mic")],
+            "opening again starts both"
+        );
+        let closed_hidden = LevelWants {
+            shown: false,
+            ..closed
+        };
+        assert!(plan_levels(closed_hidden, Some("spk"), Some("mic"), &none).is_empty());
+        assert!(
+            plan_levels(LevelWants::default(), Some("spk"), Some("mic"), &none).is_empty(),
+            "the default wants nothing"
+        );
     }
 
     #[test]
@@ -424,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_panel_or_listening_off_while_waiting_starts_nothing() {
+    fn a_hidden_panel_closed_controls_or_listening_off_while_waiting_starts_nothing() {
         let hidden = LevelWants {
             shown: false,
             ..MIC_ONLY
@@ -433,7 +472,11 @@ mod tests {
             mic_on: false,
             ..MIC_ONLY
         };
-        for wants in [hidden, off] {
+        let closed = LevelWants {
+            controls_open: false,
+            ..MIC_ONLY
+        };
+        for wants in [hidden, off, closed] {
             let mut levels = BTreeMap::new();
             step(&mut levels, &PENDING);
             let actions = plan_device_levels(wants, None, Some("mic"), &levels);

@@ -55,6 +55,8 @@ pub struct AudioSettings {
     pub order: Vec<String>,
     /// The sound panel shows the microphone's level (recording it while the panel shows).
     pub listen_mic: bool,
+    /// The sound panel's device controls (speakers, input and microphone rows) are open.
+    pub device_controls_open: bool,
     /// Call apps (see `service::Denial::CallApp`) are controlled like any other app.
     pub allow_call_apps: bool,
 }
@@ -100,6 +102,16 @@ pub fn settings() -> Vec<SettingSpec> {
             "The sound panel measures the microphone while it is on screen; off: it is never recorded.",
         )
         .page("Audio"),
+        SettingSpec::new(
+            "audio",
+            "device_controls_open",
+            "Device controls open",
+            Kind::Bool,
+            json!(false),
+            "The sound panel shows the speakers, input and microphone rows; closed: no device \
+             level is measured.",
+        )
+        .elsewhere("the arrow next to the output device in the sound panel"),
         SettingSpec::new(
             "audio",
             "allow_call_apps",
@@ -279,6 +291,16 @@ impl AudioHandle {
     /// Turns the microphone's level on or off.
     pub fn set_mic_listening(&self, on: bool) {
         self.shared.set_mic_listening(on);
+    }
+
+    /// The sound panel's device controls are open (closed by default).
+    pub fn device_controls_open(&self) -> bool {
+        self.shared.device_controls_open()
+    }
+
+    /// Opens or closes the device controls; closed, no device level runs (not even the mic).
+    pub fn set_device_controls_open(&self, open: bool) {
+        self.shared.set_device_controls_open(open);
     }
 
     /// Call apps may be controlled (off by default).
@@ -3066,6 +3088,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn device_controls_are_closed_by_default_and_survive_a_save_and_load() {
+        let dir = TempDir::new("au-controls-setting");
+        let path = dir.path().join("config.toml");
+        let read = |settings: &toolcrab_core::Settings| {
+            settings
+                .section::<AudioSettings>("audio")
+                .map(|section| section.device_controls_open)
+        };
+        let mut settings = toolcrab_core::Settings::default();
+        assert!(!read(&settings).unwrap(), "closed without a section");
+        settings.set_key("audio", "listen_mic", true);
+        assert!(!read(&settings).unwrap(), "closed when the key is missing");
+        settings.set_key("audio", "device_controls_open", true);
+        settings.save(&path).unwrap();
+        let loaded = toolcrab_core::Settings::load(&path).unwrap();
+        assert!(read(&loaded).unwrap());
+        assert!(
+            loaded.section::<AudioSettings>("audio").unwrap().listen_mic,
+            "the other keys kept"
+        );
+        settings.set_key("audio", "device_controls_open", false);
+        settings.save(&path).unwrap();
+        let loaded = toolcrab_core::Settings::load(&path).unwrap();
+        assert!(!read(&loaded).unwrap());
+        assert!(
+            loaded.section::<AudioSettings>("audio").unwrap().listen_mic,
+            "closing keeps the listening choice"
+        );
+        settings.set_key("audio", "device_controls_open", "open");
+        assert!(
+            read(&settings).is_err(),
+            "not a bool: the caller uses the default"
+        );
+        let spec = crate::settings()
+            .into_iter()
+            .find(|spec| spec.key == "device_controls_open")
+            .unwrap();
+        assert_eq!(spec.default, json!(false));
+        assert!(matches!(spec.kind, Kind::Bool));
+    }
+
+    #[test]
     fn pending_save_is_written_when_the_feature_stops() {
         let mut setup = setup("au-ui-stop-save");
         started(&mut setup);
@@ -3453,6 +3517,7 @@ pub(crate) mod tests {
             .source
             .emit(vec![process(200, None, true)], Some("speakers"));
         wait_until("input", || setup.handle.inputs().1.is_some());
+        setup.handle.set_device_controls_open(true);
         setup
     }
 
@@ -3498,6 +3563,58 @@ pub(crate) mod tests {
         keep_panel_until(&setup, "mic level", || setup.source.levels().len() == 2);
         setup.handle.set_mic_listening(false);
         wait_until("mic stops at once", || setup.source.levels() == [Output]);
+    }
+
+    #[test]
+    fn closed_device_controls_never_start_a_level_even_with_listening_on() {
+        use AudioSide::*;
+        let setup = with_mic("au-level-closed");
+        setup.handle.set_device_controls_open(false);
+        setup.handle.set_mic_listening(true);
+        keep_panel_for(
+            &setup,
+            Duration::from_millis(400),
+            || setup.source.levels().is_empty() && mic_tries(&setup) == 0,
+            "closed: no speakers level, no mic level, no mic prompt",
+        );
+        assert!(setup.handle.device_levels().is_empty());
+        setup.handle.set_device_controls_open(true);
+        keep_panel_until(&setup, "both levels on opening", || {
+            setup.source.levels().len() == 2
+        });
+        assert_eq!(mic_tries(&setup), 1);
+        setup.handle.set_device_controls_open(false);
+        wait_until_within(
+            "closing stops both at once",
+            Duration::from_millis(500),
+            || setup.source.levels().is_empty(),
+        );
+        assert!(
+            setup.handle.mic_listening(),
+            "closing keeps the listening choice"
+        );
+        keep_panel_for(
+            &setup,
+            Duration::from_millis(300),
+            || setup.source.levels().is_empty() && mic_tries(&setup) == 1,
+            "still closed: nothing starts again",
+        );
+        setup.handle.set_device_controls_open(true);
+        keep_panel_until(&setup, "the mic again on reopening", || {
+            setup.source.levels() == [Output, Input]
+        });
+        assert_eq!(mic_tries(&setup), 2);
+        assert!(setup.handle.mic_listening());
+    }
+
+    #[test]
+    fn device_controls_are_closed_until_opened() {
+        let setup = setup("au-controls-default");
+        assert!(!setup.handle.device_controls_open());
+        setup.handle.set_device_controls_open(true);
+        assert!(setup.handle.device_controls_open());
+        setup.handle.set_device_controls_open(false);
+        assert!(!setup.handle.device_controls_open());
     }
 
     #[test]

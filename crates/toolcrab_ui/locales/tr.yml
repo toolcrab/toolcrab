@@ -538,6 +538,9 @@ audio:
     none_tooltip: "Çıkış: Çıkış yok — değiştirmek için tıklayın"
     widget_tooltip: "Çıkış: %{name} — değiştirmek için mikseri açın"
     widget_none_tooltip: "Çıkış: Çıkış yok — değiştirmek için mikseri açın"
+  device_controls:
+    show: "Aygıt denetimlerini göster"
+    hide: "Aygıt denetimlerini gizle"
   master:
     speakers: "Hoparlörler"
     microphone: "Mikrofon"

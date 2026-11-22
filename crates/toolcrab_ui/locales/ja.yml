@@ -518,6 +518,9 @@ audio:
     none_tooltip: "出力：出力なし — クリックして切り替え"
     widget_tooltip: "出力：%{name} — ミキサーを開いて切り替え"
     widget_none_tooltip: "出力：出力なし — ミキサーを開いて切り替え"
+  device_controls:
+    show: "装置のコントロールを表示"
+    hide: "装置のコントロールを隠す"
   master:
     speakers: "スピーカー"
     microphone: "マイク"

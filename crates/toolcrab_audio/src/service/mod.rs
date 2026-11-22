@@ -188,6 +188,8 @@ pub struct Shared {
     panel_until: Mutex<Option<Instant>>,
     /// The user wants the microphone's level while the panel shows (off: never recorded).
     mic_listening: Mutex<bool>,
+    /// The sound panel's device controls are open (closed: no device level runs).
+    device_controls_open: Mutex<bool>,
     /// Call apps are controlled like any other (off: they are never tapped).
     call_apps_allowed: Mutex<bool>,
     /// Meters of the running device levels, and the last shown level of each.
@@ -632,6 +634,20 @@ impl Shared {
     /// Turns the microphone's level on or off; while the panel shows it starts or stops at once.
     pub fn set_mic_listening(&self, on: bool) {
         let changed = std::mem::replace(&mut *lock(&self.mic_listening), on) != on;
+        if changed {
+            self.ask_reconcile();
+            self.notify();
+        }
+    }
+
+    pub fn device_controls_open(&self) -> bool {
+        *lock(&self.device_controls_open)
+    }
+
+    /// Opens or closes the panel's device controls; closing stops the device levels at once
+    /// (the listening choice is kept), opening starts them again while the panel shows.
+    pub fn set_device_controls_open(&self, open: bool) {
+        let changed = std::mem::replace(&mut *lock(&self.device_controls_open), open) != open;
         if changed {
             self.ask_reconcile();
             self.notify();
@@ -1418,6 +1434,7 @@ impl Controller {
     fn reconcile_levels(&mut self) {
         let wants = LevelWants {
             shown: self.shared.panel_shown(Instant::now()),
+            controls_open: self.shared.device_controls_open(),
             mic_on: self.shared.mic_listening(),
             output_level: self.level_support.0,
             input_level: self.level_support.1,

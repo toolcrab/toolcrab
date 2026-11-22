@@ -813,7 +813,7 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 10] = [
+    const NO_SETTINGS_CONTROL: [&str; 11] = [
         "general.tab_order",
         "popover.section",
         "island.widgets",
@@ -824,6 +824,7 @@ pub(crate) mod tests {
         "monitor.wide",
         "processes.view",
         "processes.sort",
+        "audio.device_controls_open",
     ];
 
     /// Every key a settings struct of a section reads.
@@ -1680,7 +1681,7 @@ pub(crate) mod tests {
                 .collect()
         };
         let everything = names(list(&specs, None, &settings, &lacks, &session).unwrap());
-        assert_eq!(everything.len(), specs.len() - 8, "{everything:?}");
+        assert_eq!(everything.len(), specs.len() - 9, "{everything:?}");
         assert!(!everything.iter().any(|name| name.starts_with("audio.")));
         assert!(!everything.contains(&"clipboard.paste_on_select".to_string()));
         assert!(everything.contains(&"clipboard.privacy".to_string()));

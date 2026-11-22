@@ -558,6 +558,9 @@ audio:
     none_tooltip: "Uscita: Nessuna uscita — fai clic per cambiare"
     widget_tooltip: "Uscita: %{name} — apri il mixer per cambiare"
     widget_none_tooltip: "Uscita: Nessuna uscita — apri il mixer per cambiare"
+  device_controls:
+    show: "Mostra i controlli del dispositivo"
+    hide: "Nascondi i controlli del dispositivo"
   master:
     speakers: "Altoparlanti"
     microphone: "Microfono"

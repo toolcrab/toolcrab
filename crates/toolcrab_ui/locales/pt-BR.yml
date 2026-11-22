@@ -558,6 +558,9 @@ audio:
     none_tooltip: "Saída: Sem saída — clique para alternar"
     widget_tooltip: "Saída: %{name} — abra o mixer para alternar"
     widget_none_tooltip: "Saída: Sem saída — abra o mixer para alternar"
+  device_controls:
+    show: "Mostrar controles do dispositivo"
+    hide: "Ocultar controles do dispositivo"
   master:
     speakers: "Alto-falantes"
     microphone: "Microfone"
