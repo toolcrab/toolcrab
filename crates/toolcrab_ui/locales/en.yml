@@ -118,6 +118,12 @@ settings:
         label: "Hide from screen capture"
       language:
         label: "Language"
+      theme_light:
+        label: "Light theme"
+        description: "The colour theme in light mode, by its name; empty for the default theme. An unknown name shows the default theme."
+      theme_dark:
+        label: "Dark theme"
+        description: "The colour theme in dark mode, by its name; empty for the default theme. An unknown name shows the default theme."
       hotkey:
         label: "Hotkey"
     popover:
@@ -238,6 +244,12 @@ settings:
       system: System
       light: Light
       dark: Dark
+      default: "Default"
+    themes_folder:
+      label: "Themes folder"
+      description: "Theme files (.json, in the gpui-component theme format) put here appear in the lists above at once."
+      show: "Show themes folder"
+      unknown: "Unknown"
     language:
       description: "The language of Toolcrab's windows. System takes the first language in the %{os} list that Toolcrab has."
       system: System

@@ -276,7 +276,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
     assert_eq!(
         counts,
         [
-            ("general", 13),
+            ("general", 16),
             ("modules", 10),
             ("agents", 3),
             ("clipboard", 9),
@@ -1153,6 +1153,8 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
     let none = offered(&Capabilities::NONE);
     for kept in [
         "theme",
+        "general.theme_light",
+        "general.theme_dark",
         "general.language",
         "features.timer",
         "features.homebrew",
@@ -1177,6 +1179,8 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "features.timer",
             "general.language",
             "general.tab_order",
+            "general.theme_dark",
+            "general.theme_light",
             "homebrew.attention",
             "homebrew.check_every_hours",
             "popover.quick",
@@ -1290,4 +1294,46 @@ fn a_limited_row_says_its_limit_after_its_description() {
             .all(|row| !row.contains(limit)),
         "no limit, no text"
     );
+}
+
+#[test]
+fn the_theme_lists_sit_under_the_theme_row_and_open_on_default() {
+    let groups = (super::app_pages::general_page().groups)(&Config::default(), &Capabilities::ALL);
+    let rows: Vec<String> = groups[1]
+        .rows
+        .iter()
+        .map(|row| match row.setting() {
+            Some(setting) => setting.to_string(),
+            None => row.label.text(),
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "theme",
+            "general.theme_light",
+            "general.theme_dark",
+            "Themes folder",
+            "general.language",
+        ]
+    );
+    for (row, mode) in [
+        (&groups[1].rows[1], gpui_component::ThemeMode::Light),
+        (&groups[1].rows[2], gpui_component::ThemeMode::Dark),
+    ] {
+        let toolcrab_ui::settings_page::Control::Dropdown { options, .. } = &row.control else {
+            panic!("{mode:?}: a dropdown");
+        };
+        assert_eq!(
+            (options[0].0.as_ref(), options[0].1.as_ref()),
+            ("", "Default"),
+            "{mode:?}: the default first"
+        );
+        let names: Vec<_> = options[1..]
+            .iter()
+            .map(|(value, _)| value.clone())
+            .collect();
+        assert_eq!(names, crate::theme::offered(mode), "{mode:?}");
+        assert!(options[1..].iter().all(|(value, label)| value == label));
+    }
 }

@@ -52,6 +52,7 @@ pub fn all(features: &[FeatureInfo], unobtrusive: bool) -> Vec<SettingSpec> {
     specs.push(crate::capture::setting());
     specs.push(crate::tabs::setting());
     specs.push(crate::language::setting());
+    specs.extend(crate::theme::name_settings());
     specs.push(crate::tray::setting());
     specs.push(crate::quick::setting(crate::quick::Place::Popover));
     specs.push(crate::popover::setting());
@@ -734,6 +735,7 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         | ("island", "notify_copy" | "notify_volume" | "hotkey")
         | ("agents", _) => nothing,
         ("general", "language") => crate::language::apply,
+        ("general", "theme_light" | "theme_dark") => crate::theme::apply,
         ("island", "open_on_hover" | "open_delay_ms") => island::apply_open_on_hover,
         ("island", "close_on_leave" | "close_delay_ms") => island::apply_close_on_leave,
         ("island", "hover_modifier") => island::apply_hover_modifier,
@@ -785,10 +787,12 @@ pub(crate) mod tests {
     }
 
     /// Keys the code reads by hand from `Settings::other`, not through a settings struct.
-    const HAND_READ: [&str; 10] = [
+    const HAND_READ: [&str; 12] = [
         "general.hide_from_capture",
         "general.tab_order",
         "general.language",
+        "general.theme_light",
+        "general.theme_dark",
         "general.hotkey",
         "popover.quick",
         "island.quick",
@@ -862,6 +866,8 @@ pub(crate) mod tests {
             key_name(crate::capture::SECTION, crate::capture::KEY),
             key_name(crate::tabs::SECTION, crate::tabs::KEY),
             key_name(crate::language::SECTION, crate::language::KEY),
+            key_name(crate::theme::SECTION, crate::theme::LIGHT_KEY),
+            key_name(crate::theme::SECTION, crate::theme::DARK_KEY),
             key_name(crate::tray::SECTION, crate::tray::KEY),
         ];
         for place in [Strip::Popover, Strip::Island] {
@@ -1068,6 +1074,13 @@ pub(crate) mod tests {
             registry_defaults("").theme,
             toolcrab_core::ThemeMode::default()
         );
+        for mode in [
+            gpui_component::ThemeMode::Light,
+            gpui_component::ThemeMode::Dark,
+        ] {
+            assert_eq!(crate::theme::chosen_of(&capture, mode), "", "{mode:?}");
+            assert_eq!(crate::theme::chosen_of(&Settings::default(), mode), "");
+        }
         assert_eq!(
             named("popover.section").default,
             crate::popover::section_ids()[0],

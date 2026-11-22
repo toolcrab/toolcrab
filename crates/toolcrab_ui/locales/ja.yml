@@ -104,6 +104,12 @@ settings:
         label: "画面のキャプチャから隠す"
       language:
         label: "言語"
+      theme_light:
+        label: "ライトテーマ"
+        description: "ライトモードで使うカラーテーマの名前。空欄ならデフォルトのテーマです。不明な名前のときもデフォルトのテーマになります。"
+      theme_dark:
+        label: "ダークテーマ"
+        description: "ダークモードで使うカラーテーマの名前。空欄ならデフォルトのテーマです。不明な名前のときもデフォルトのテーマになります。"
       hotkey:
         label: "ホットキー"
     popover:
@@ -224,6 +230,12 @@ settings:
       system: "システム"
       light: "ライト"
       dark: "ダーク"
+      default: "デフォルト"
+    themes_folder:
+      label: "テーマフォルダ"
+      description: "ここに置いたテーマファイル（gpui-component 形式の .json）は、すぐに上のリストに表示されます。"
+      show: "テーマフォルダを表示"
+      unknown: "不明"
     language:
       description: "Toolcrabのウインドウの言語です。「システム」を選ぶと、%{os}の言語リストのうちToolcrabが対応している最初の言語を使います。"
       system: "システム"

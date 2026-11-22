@@ -116,6 +116,12 @@ settings:
         label: "Masquer des captures d’écran"
       language:
         label: "Langue"
+      theme_light:
+        label: "Thème clair"
+        description: "Le thème de couleurs en mode clair, par son nom; vide pour le thème par défaut. Un nom inconnu affiche le thème par défaut."
+      theme_dark:
+        label: "Thème sombre"
+        description: "Le thème de couleurs en mode sombre, par son nom; vide pour le thème par défaut. Un nom inconnu affiche le thème par défaut."
       hotkey:
         label: "Raccourci clavier"
     popover:
@@ -236,6 +242,12 @@ settings:
       system: "Système"
       light: "Clair"
       dark: "Sombre"
+      default: "Par défaut"
+    themes_folder:
+      label: "Dossier des thèmes"
+      description: "Les fichiers de thème (.json, au format gpui-component) placés ici apparaissent aussitôt dans les listes ci-dessus."
+      show: "Afficher le dossier des thèmes"
+      unknown: "Inconnu"
     language:
       description: "La langue des fenêtres de Toolcrab. Système prend la première langue de la liste de %{os} que Toolcrab propose."
       system: "Système"

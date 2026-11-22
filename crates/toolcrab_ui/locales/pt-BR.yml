@@ -116,6 +116,12 @@ settings:
         label: "Ocultar da captura de tela"
       language:
         label: "Idioma"
+      theme_light:
+        label: "Tema claro"
+        description: "O tema de cores no modo claro, pelo nome; vazio para o tema padrão. Um nome desconhecido mostra o tema padrão."
+      theme_dark:
+        label: "Tema escuro"
+        description: "O tema de cores no modo escuro, pelo nome; vazio para o tema padrão. Um nome desconhecido mostra o tema padrão."
       hotkey:
         label: "Atalho"
     popover:
@@ -236,6 +242,12 @@ settings:
       system: "Sistema"
       light: "Claro"
       dark: "Escuro"
+      default: "Padrão"
+    themes_folder:
+      label: "Pasta de temas"
+      description: "Arquivos de tema (.json, no formato do gpui-component) colocados aqui aparecem na hora nas listas acima."
+      show: "Mostrar pasta de temas"
+      unknown: "Desconhecida"
     language:
       description: "O idioma das janelas do Toolcrab. Sistema usa o primeiro idioma da lista do %{os} que o Toolcrab tiver."
       system: "Sistema"

@@ -101,7 +101,6 @@ pub fn init(cx: &mut App) {
             broken_copy: None,
         },
     };
-    theme::apply(settings.theme, cx);
     language::init(&settings);
     cx.set_global(AppSettings {
         settings,
@@ -109,6 +108,7 @@ pub fn init(cx: &mut App) {
         broken_copy,
         logged: RefCell::default(),
     });
+    theme::init(cx);
 }
 
 /// The copy kept of a config file that failed to load at start, until `forget_broken_copy`.
@@ -176,7 +176,7 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
 
     // Re-theming redraws every window, so only a theme change does it.
     if settings.theme != theme_before {
-        theme::apply(settings.theme, cx);
+        theme::apply(cx);
     }
     if let Some(path) = path
         && let Err(error) = settings.save(&path)

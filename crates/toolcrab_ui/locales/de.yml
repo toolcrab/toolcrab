@@ -110,6 +110,12 @@ settings:
         label: "Bei Bildschirmaufnahmen ausblenden"
       language:
         label: "Sprache"
+      theme_light:
+        label: "Helles Farbschema"
+        description: "Das Farbschema im hellen Modus, nach Namen; leer für das Standardschema. Ein unbekannter Name zeigt das Standardschema."
+      theme_dark:
+        label: "Dunkles Farbschema"
+        description: "Das Farbschema im dunklen Modus, nach Namen; leer für das Standardschema. Ein unbekannter Name zeigt das Standardschema."
       hotkey:
         label: "Tastaturkurzbefehl"
     popover:
@@ -230,6 +236,12 @@ settings:
       system: "System"
       light: "Hell"
       dark: "Dunkel"
+      default: "Standard"
+    themes_folder:
+      label: "Ordner für Farbschemata"
+      description: "Farbschema-Dateien (.json im Format von gpui-component) in diesem Ordner erscheinen sofort in den Listen oben."
+      show: "Ordner für Farbschemata zeigen"
+      unknown: "Unbekannt"
     language:
       description: "Die Sprache der Fenster von Toolcrab. „System“ nimmt die erste Sprache der %{os}-Liste, die Toolcrab hat."
       system: "System"

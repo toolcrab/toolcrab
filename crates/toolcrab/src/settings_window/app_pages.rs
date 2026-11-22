@@ -3,13 +3,16 @@
 
 use std::rc::Rc;
 
-use gpui::SharedString;
+use gpui::prelude::*;
+use gpui::{SharedString, div};
+use gpui_component::button::Button;
+use gpui_component::{Disableable, Sizable, ThemeMode as Mode, v_flex};
 use serde_json::json;
 use toolcrab_core::{Settings, ThemeMode};
 use toolcrab_island::IslandSettings;
 use toolcrab_platform::Capability;
 use toolcrab_ui::host::read_section;
-use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
+use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, hotkeys, key, t};
 
 use super::known_words;
@@ -54,6 +57,67 @@ fn quick_group(place: Place, title: Text) -> Group {
         }))
 }
 
+/// The list of themes for `mode` (`general.theme_light` or `general.theme_dark`): "Default",
+/// then each theme of that mode by its own name. A saved name no longer offered shows as
+/// "Default", which is what is shown then.
+fn theme_name_row(setting: &'static str, mode: Mode) -> Row {
+    let offered = crate::theme::offered(mode);
+    let options = std::iter::once((
+        SharedString::default(),
+        SharedString::from(t!("settings.general.theme.default")),
+    ))
+    .chain(offered.iter().map(|name| (name.clone(), name.clone())))
+    .collect();
+    Row::new(
+        Text::SettingLabel(setting),
+        Control::words(setting, options, move |cx| {
+            let chosen = crate::theme::chosen_of(settings::get(cx), mode).trim();
+            offered
+                .iter()
+                .find(|name| name.as_ref() == chosen)
+                .cloned()
+                .unwrap_or_default()
+        }),
+    )
+    .description(Text::SettingDescription(setting))
+}
+
+/// Where the user's themes folder is, with a button that shows it in the file manager.
+fn themes_folder_row() -> Row {
+    let field = Control::custom("themes-folder", |options, _, cx| {
+        let dir = crate::theme::themes_dir(cx);
+        let dir_text = dir.as_ref().map_or_else(
+            || t!("settings.general.themes_folder.unknown"),
+            |dir| dir.display().to_string(),
+        );
+        capped(v_flex(), options.layout())
+            .gap_1()
+            .items_end()
+            .child(div().text_xs().child(dir_text))
+            .child(
+                capped(Button::new("reveal-themes"), options.layout())
+                    .label(t!("settings.general.themes_folder.show"))
+                    .small()
+                    .disabled(dir.is_none())
+                    .on_click(move |_, _, _| {
+                        if let Some(dir) = &dir
+                            && let Err(error) = toolcrab_platform::reveal_in_file_manager(dir)
+                        {
+                            eprintln!("toolcrab: {error:#}");
+                        }
+                    }),
+            )
+            .into_any_element()
+    });
+    Row::new(
+        Text::Key(key!("settings.general.themes_folder.label")),
+        field,
+    )
+    .description(Text::Key(key!(
+        "settings.general.themes_folder.description"
+    )))
+}
+
 pub fn general_page() -> PageSpec {
     PageSpec {
         id: "general",
@@ -91,6 +155,9 @@ pub fn general_page() -> PageSpec {
                         )
                         .description(Text::SettingDescription("theme")),
                     )
+                    .row(theme_name_row("general.theme_light", Mode::Light))
+                    .row(theme_name_row("general.theme_dark", Mode::Dark))
+                    .row(themes_folder_row())
                     .row(
                         Row::new(
                             Text::SettingLabel("general.language"),

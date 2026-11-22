@@ -110,6 +110,12 @@ settings:
         label: "Ekran yakalamada gizle"
       language:
         label: "Dil"
+      theme_light:
+        label: "Açık tema"
+        description: "Açık modda kullanılan renk teması, adıyla; varsayılan tema için boş bırakın. Bilinmeyen bir ad varsayılan temayı gösterir."
+      theme_dark:
+        label: "Koyu tema"
+        description: "Koyu modda kullanılan renk teması, adıyla; varsayılan tema için boş bırakın. Bilinmeyen bir ad varsayılan temayı gösterir."
       hotkey:
         label: "Kısayol tuşu"
     popover:
@@ -230,6 +236,12 @@ settings:
       system: "Sistem"
       light: "Açık"
       dark: "Koyu"
+      default: "Varsayılan"
+    themes_folder:
+      label: "Tema klasörü"
+      description: "Buraya koyulan tema dosyaları (.json, gpui-component biçiminde) yukarıdaki listelerde hemen görünür."
+      show: "Tema klasörünü göster"
+      unknown: "Bilinmiyor"
     language:
       description: "Toolcrab pencerelerinin dili. Sistem, %{os} listesinde Toolcrab'ın sunduğu ilk dili kullanır."
       system: "Sistem"
