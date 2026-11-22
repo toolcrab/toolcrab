@@ -57,6 +57,9 @@ pub struct Capabilities {
     /// The list of input devices and choosing the default one (`AudioSnapshot::inputs`,
     /// `AudioSource::set_default_input`); offered only with `per_app_volume`.
     pub input_choice: Support,
+    /// The Homebrew package manager can be installed on this OS: a fact of the OS, never probed
+    /// (whether it is installed is the Homebrew feature's own state).
+    pub homebrew: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -83,11 +86,12 @@ pub enum Capability {
     OutputLevel,
     InputLevel,
     InputChoice,
+    Homebrew,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 20] = [
+    pub const ALL: [Capability; 21] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -108,6 +112,7 @@ impl Capability {
         Capability::OutputLevel,
         Capability::InputLevel,
         Capability::InputChoice,
+        Capability::Homebrew,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -133,6 +138,7 @@ impl Capability {
             Capability::OutputLevel => "output_level",
             Capability::InputLevel => "input_level",
             Capability::InputChoice => "input_choice",
+            Capability::Homebrew => "homebrew",
         }
     }
 
@@ -211,6 +217,7 @@ fn probe() -> Capabilities {
             input_level: audio,
             input_choice: audio,
             per_app_playback: bus.media,
+            homebrew: Support::Available,
             ..Capabilities::NONE
         }
     };
@@ -253,6 +260,7 @@ impl Capabilities {
             output_level: support,
             input_level: support,
             input_choice: support,
+            homebrew: support,
         }
     }
 
@@ -279,6 +287,7 @@ impl Capabilities {
             Capability::OutputLevel => self.output_level,
             Capability::InputLevel => self.input_level,
             Capability::InputChoice => self.input_choice,
+            Capability::Homebrew => self.homebrew,
         }
     }
 
@@ -314,13 +323,14 @@ impl Capabilities {
             Capability::OutputLevel => &mut self.output_level,
             Capability::InputLevel => &mut self.input_level,
             Capability::InputChoice => &mut self.input_choice,
+            Capability::Homebrew => &mut self.homebrew,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 20] {
+    pub fn entries(&self) -> [(&'static str, Support); 21] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -343,6 +353,7 @@ impl Capabilities {
             output_level,
             input_level,
             input_choice,
+            homebrew,
         } = *self;
         [
             ("tray", tray),
@@ -365,6 +376,7 @@ impl Capabilities {
             ("output_level", output_level),
             ("input_level", input_level),
             ("input_choice", input_choice),
+            ("homebrew", homebrew),
         ]
     }
 }
@@ -534,6 +546,17 @@ mod tests {
     }
 
     #[test]
+    fn homebrew_can_exist_on_macos_and_linux_and_not_on_windows() {
+        let expected = if cfg!(any(target_os = "macos", target_os = "linux")) {
+            Support::Available
+        } else {
+            Support::Absent
+        };
+        assert_eq!(capabilities().homebrew, expected);
+        assert_eq!(Capability::Homebrew.requires(), None);
+    }
+
+    #[test]
     fn the_capabilities_are_probed_once_and_stay() {
         assert_eq!(capabilities(), capabilities());
         if cfg!(target_os = "macos") {
@@ -568,6 +591,7 @@ mod tests {
                 color_pick: Support::Absent,
                 pasteboard_watch: Support::Absent,
                 overlay_windows: Support::Absent,
+                homebrew: Support::Absent,
                 ..capabilities()
             };
             assert_eq!(rest, Capabilities::NONE, "no other function yet");

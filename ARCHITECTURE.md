@@ -551,7 +551,7 @@ The code is ready for more OS backends; only macOS has one. What the portable AP
 **Capabilities per session.** `toolcrab_platform::capabilities() -> Capabilities` says, for
 each function (tray, background clipboard watch, the app a copy came from, capture hiding,
 synthetic paste, global hotkeys, media keys, per-app volume, colour pick, keep awake, machine
-load, processes, overlay windows), `Support::Available`, `Limited(key)` (works, the key of
+load, processes, overlay windows, whether Homebrew can exist on the OS), `Support::Available`, `Limited(key)` (works, the key of
 the text that says the limit) or `Absent`. The backend probes them once, at the first call:
 on Linux the same OS offers different functions per session (GNOME on Wayland has no layer
 shell and no clipboard data control, KDE and wlroots have both; the portals differ per

@@ -241,6 +241,15 @@ impl Feature for HomebrewFeature {
         ID
     }
 
+    fn needs(&self) -> Option<toolcrab_platform::Capability> {
+        Some(toolcrab_platform::Capability::Homebrew)
+    }
+
+    /// Its own tests run it on any OS, with fakes.
+    fn available(&self) -> bool {
+        cfg!(test) || toolcrab_platform::capabilities().offers(self.needs())
+    }
+
     fn name(&self) -> &'static str {
         "Homebrew"
     }

@@ -265,6 +265,28 @@ fn with_every_capability_the_surfaces_are_as_before() {
 }
 
 #[test]
+fn a_session_where_homebrew_cannot_exist_shows_it_nowhere() {
+    let windows = Capabilities::ALL.with(Capability::Homebrew, Support::Absent);
+    for settings in [Settings::default(), everything_stored()] {
+        let with = shown(&settings, &Capabilities::ALL, true);
+        let without = shown(&settings, &windows, true);
+        for (full, part) in [
+            (&with.tabs, &without.tabs),
+            (&with.tools, &without.tools),
+            (&with.island_sections, &without.island_sections),
+        ] {
+            let expected: Vec<&str> = full
+                .iter()
+                .copied()
+                .filter(|id| *id != toolcrab_homebrew::ID)
+                .collect();
+            assert_eq!(part, &expected);
+        }
+        assert!(with.tabs.contains(&toolcrab_homebrew::ID));
+    }
+}
+
+#[test]
 fn a_linux_x11_session_shows_processes_only_where_procfs_reads() {
     let x11 = [
         Capability::Tray,

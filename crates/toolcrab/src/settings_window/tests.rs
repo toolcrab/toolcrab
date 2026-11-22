@@ -176,8 +176,13 @@ fn every_page_has_its_own_sidebar_position_in_order() {
         0,
         "a page not listed opens the first"
     );
-    let homebrew = none.iter().position(|page| page.id == "homebrew");
-    assert_eq!(SettingsPage("homebrew").index(&none), homebrew.unwrap());
+    let timer = none.iter().position(|page| page.id == "timer");
+    assert_eq!(SettingsPage("timer").index(&none), timer.unwrap());
+    assert_eq!(
+        SettingsPage("homebrew").index(&none),
+        0,
+        "no Homebrew page where Homebrew cannot exist"
+    );
 }
 
 /// The settings the golden file describes: the defaults and every conditional row flipped.
@@ -304,7 +309,7 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
     let none = outline(&settings, &Capabilities::NONE);
     assert_eq!(
         none.iter().map(|page| page.id).collect::<Vec<_>>(),
-        ["general", "modules", "agents", "timer", "homebrew"],
+        ["general", "modules", "agents", "timer"],
         "only what works without any capability"
     );
     let modules = &none[1].items;
@@ -313,7 +318,7 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
             .iter()
             .map(|(item, _)| item.as_str())
             .collect::<Vec<_>>(),
-        ["module homebrew", "module timer"]
+        ["module timer"]
     );
     let agents = &none[2].items;
     assert_eq!(
@@ -1160,7 +1165,6 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         "general.theme_dark",
         "general.language",
         "features.timer",
-        "features.homebrew",
     ] {
         assert!(none.contains(kept), "{kept}: {none:?}");
     }
@@ -1170,10 +1174,25 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         "general.hide_from_capture",
         "island.hotkey",
         "general.hotkey",
+        "features.homebrew",
+        "homebrew.attention",
     ] {
         assert!(!none.contains(gone), "{gone}");
     }
-    let linux_like = Capabilities::NONE.with(Capability::Tray, Support::Available);
+    assert_eq!(
+        hidden(Capability::Homebrew),
+        [
+            "features.homebrew",
+            "homebrew.attention",
+            "homebrew.check_every_hours",
+        ]
+        .map(String::from)
+        .into(),
+        "no Homebrew: neither its switch nor its settings"
+    );
+    let linux_like = Capabilities::NONE
+        .with(Capability::Tray, Support::Available)
+        .with(Capability::Homebrew, Support::Available);
     assert_eq!(
         offered(&linux_like),
         [

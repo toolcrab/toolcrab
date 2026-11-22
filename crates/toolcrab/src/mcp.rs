@@ -582,6 +582,10 @@ mod tests {
         assert!(no_island.contains(&"widgets.add".to_string()));
         let no_tray = without(Capability::Tray);
         assert!(!no_tray.iter().any(|name| name.starts_with("popover.")));
+        let no_homebrew = without(Capability::Homebrew);
+        assert!(!no_homebrew.iter().any(|name| name.starts_with("homebrew.")));
+        assert!(all.iter().any(|name| name.starts_with("homebrew.")));
+        assert!(no_homebrew.contains(&"timer.list".to_string()));
         assert_eq!(
             modules_offered(&settings, &Capabilities::NONE)
                 .iter()
@@ -590,10 +594,12 @@ mod tests {
             modules(&settings)
                 .iter()
                 .map(|(name, _)| *name)
-                .filter(|name| ["Homebrew", "Timer"].contains(name))
+                .filter(|name| *name == "Timer")
                 .collect::<Vec<_>>()
         );
-        let linux_like = Capabilities::NONE.with(Capability::Tray, Support::Available);
+        let linux_like = Capabilities::NONE
+            .with(Capability::Tray, Support::Available)
+            .with(Capability::Homebrew, Support::Available);
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),

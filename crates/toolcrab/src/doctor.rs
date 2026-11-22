@@ -314,6 +314,7 @@ Capabilities:
   output_level      available
   input_level       available
   input_choice      available
+  homebrew          available
 
 Permissions (of this process):
   accessibility     missing
@@ -363,6 +364,7 @@ Directories:
                     "output_level": "available",
                     "input_level": "available",
                     "input_choice": "available",
+                    "homebrew": "available",
                 },
                 "permissions": { "accessibility": "missing" },
                 "directories": {
