@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use toolcrab_core::COMMANDS_COMMAND;
 use toolcrab_ipc::{NotRunning, Request};
 use toolcrab_platform::linux::session::{self, Desktop, Protocol, Session};
-use toolcrab_platform::{AppDirs, Capabilities, Permission, Support};
+use toolcrab_platform::{AppDirs, Capabilities, LoginCommand, LoginItem, Permission, Support};
 
 /// Everything the report says, read once from this machine.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +21,8 @@ pub struct Facts {
     /// Only on Linux.
     pub session: Option<Session>,
     pub app: AppState,
+    /// The entry that starts the app at login; `None` where it cannot be read.
+    pub login_item: Option<LoginItem>,
     pub capabilities: Capabilities,
     pub accessibility: Permission,
     pub dirs: [(&'static str, DirState); 5],
@@ -86,6 +88,9 @@ pub fn facts(app: AppState) -> Facts {
         arch: std::env::consts::ARCH,
         session: session::current(),
         app,
+        login_item: LoginCommand::this_program(&[crate::cli::BACKGROUND])
+            .and_then(|command| toolcrab_platform::launch_at_login(&command))
+            .ok(),
         capabilities: toolcrab_platform::capabilities(),
         accessibility: toolcrab_platform::accessibility(),
         dirs,
@@ -129,7 +134,11 @@ pub fn text(facts: &Facts) -> String {
             xwayland_word(session.xwayland)
         );
     }
-    text += &format!("App: {}\n", app_word(facts.app));
+    text += &format!(
+        "App: {}\nLaunch at login: {}\n",
+        app_word(facts.app),
+        login_word(facts.login_item)
+    );
     let mut section = |title: &str, rows: Vec<(&str, String)>| {
         text += &format!("\n{title}:\n");
         for (name, value) in rows {
@@ -158,6 +167,7 @@ pub fn json(facts: &Facts) -> Value {
         "os_version": os_version(facts),
         "arch": facts.arch,
         "app": app_word(facts.app),
+        "launch_at_login": login_word(facts.login_item),
         "capabilities": object(capability_rows(facts)),
         "permissions": object(permission_rows(facts)),
         "directories": object(dir_rows(facts)),
@@ -237,6 +247,16 @@ fn app_word(app: AppState) -> &'static str {
     }
 }
 
+fn login_word(item: Option<LoginItem>) -> &'static str {
+    match item {
+        Some(LoginItem::On { stale: false }) => "on",
+        Some(LoginItem::On { stale: true }) => "on, for another path",
+        Some(LoginItem::Off) => "off",
+        Some(LoginItem::OffBySystem) => "off in the system's settings",
+        None => "unknown",
+    }
+}
+
 fn protocol_word(protocol: Protocol) -> &'static str {
     match protocol {
         Protocol::Wayland => "Wayland",
@@ -276,6 +296,7 @@ mod tests {
             arch: "aarch64",
             session: None,
             app: AppState::NotRunning,
+            login_item: Some(LoginItem::On { stale: false }),
             capabilities,
             accessibility: Permission::Missing { can_request: true },
             dirs: [
@@ -292,6 +313,7 @@ mod tests {
 Toolcrab 1.2.3 (release)
 OS: macOS 15.1 (aarch64)
 App: not running
+Launch at login: on
 
 Capabilities:
   tray              available
@@ -315,6 +337,7 @@ Capabilities:
   input_level       available
   input_choice      available
   homebrew          available
+  launch_at_login   available
 
 Permissions (of this process):
   accessibility     missing
@@ -343,6 +366,7 @@ Directories:
                 "os_version": "15.1",
                 "arch": "aarch64",
                 "app": "not running",
+                "launch_at_login": "on",
                 "capabilities": {
                     "tray": "available",
                     "pasteboard_watch": "available",
@@ -365,6 +389,7 @@ Directories:
                     "input_level": "available",
                     "input_choice": "available",
                     "homebrew": "available",
+                    "launch_at_login": "available",
                 },
                 "permissions": { "accessibility": "missing" },
                 "directories": {
@@ -419,6 +444,31 @@ Directories:
             "{text}"
         );
         assert_eq!(json(&facts)["profile"], "debug");
+    }
+
+    #[test]
+    fn every_login_item_state_has_its_word_in_the_text_and_the_json() {
+        let cases = [
+            (Some(LoginItem::On { stale: false }), "on"),
+            (Some(LoginItem::On { stale: true }), "on, for another path"),
+            (Some(LoginItem::Off), "off"),
+            (Some(LoginItem::OffBySystem), "off in the system's settings"),
+            (None, "unknown"),
+        ];
+        for (item, word) in cases {
+            let mut facts = fixed();
+            facts.login_item = item;
+            assert!(
+                text(&facts).contains(&format!("\nLaunch at login: {word}\n")),
+                "{item:?}"
+            );
+            assert_eq!(json(&facts)["launch_at_login"], word);
+        }
+        assert_eq!(
+            facts(AppState::NotRunning).login_item,
+            None,
+            "never in a test build"
+        );
     }
 
     #[test]

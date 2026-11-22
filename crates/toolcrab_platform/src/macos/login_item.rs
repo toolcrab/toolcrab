@@ -1,0 +1,277 @@
+//! Launch at login on macOS: a LaunchAgent, `~/Library/LaunchAgents/<ENTRY_ID>.plist`, that runs
+//! the executable inside the bundle at the next login. It is never loaded with `launchctl` now,
+//! which would start a second instance. The plist is written as XML and read back tolerantly
+//! (only `ProgramArguments`); System Settings → Login Items names it after
+//! `AssociatedBundleIdentifiers`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+
+use crate::APP_ID;
+use crate::login_item::{
+    ENTRY_ID, LoginCommand, LoginEntry, read_entry, remove_entry, write_entry,
+};
+
+fn path() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    Ok(Path::new(&home)
+        .join("Library/LaunchAgents")
+        .join(format!("{ENTRY_ID}.plist")))
+}
+
+pub(crate) fn read() -> Result<Option<LoginEntry>> {
+    read_entry(&path()?, parse)
+}
+
+pub(crate) fn write(command: &LoginCommand) -> Result<()> {
+    write_entry(&path()?, &render(command, ENTRY_ID, APP_ID)?)
+}
+
+pub(crate) fn remove() -> Result<()> {
+    remove_entry(&path()?)
+}
+
+/// The LaunchAgent for `command`, labelled `label` and associated with the bundle id `bundle`
+/// (the build that wrote it, which Login Items names). The program
+/// is the executable itself, not `open -a`: a start while Toolcrab runs then meets its
+/// single-instance check, which exits quietly, instead of a reopen that opens the window.
+fn render(command: &LoginCommand, label: &str, bundle: &str) -> Result<String> {
+    let program = command.program_text()?;
+    // Gatekeeper runs an app from Downloads in a temporary copy that is gone after a restart.
+    if program.contains("/AppTranslocation/") {
+        bail!("Toolcrab runs from a temporary copy; move it to the Applications folder first");
+    }
+    let string = |text: &str| format!("\t\t<string>{}</string>\n", escape(text));
+    let arguments: String = std::iter::once(program)
+        .chain(command.args.iter().map(String::as_str))
+        .map(string)
+        .collect();
+    let (label, bundle) = (escape(label), escape(bundle));
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n\
+         \t<key>Label</key>\n\
+         \t<string>{label}</string>\n\
+         \t<key>ProgramArguments</key>\n\
+         \t<array>\n\
+         {arguments}\
+         \t</array>\n\
+         \t<key>AssociatedBundleIdentifiers</key>\n\
+         \t<array>\n\
+         \t\t<string>{bundle}</string>\n\
+         \t</array>\n\
+         \t<key>RunAtLoad</key>\n\
+         \t<true/>\n\
+         \t<key>ProcessType</key>\n\
+         \t<string>Interactive</string>\n\
+         </dict>\n\
+         </plist>\n"
+    ))
+}
+
+/// The command in a LaunchAgent's `ProgramArguments`; an empty one when there is none (a
+/// binary plist, another layout), which shows as stale.
+fn parse(text: &str) -> LoginEntry {
+    let mut words = text
+        .split_once("<key>ProgramArguments</key>")
+        .and_then(|(_, rest)| rest.trim_start().strip_prefix("<array>"))
+        .and_then(|rest| rest.split_once("</array>"))
+        .map(|(array, _)| strings(array))
+        .unwrap_or_default()
+        .into_iter();
+    LoginEntry {
+        command: LoginCommand {
+            program: words.next().unwrap_or_default().into(),
+            args: words.collect(),
+        },
+        enabled: true,
+    }
+}
+
+/// The text of each `<string>` in `array`, unescaped.
+fn strings(array: &str) -> Vec<String> {
+    array
+        .split("<string>")
+        .skip(1)
+        .filter_map(|part| part.split_once("</string>"))
+        .map(|(text, _)| unescape(text))
+        .collect()
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Undoes the five named entities and numeric ones (`&#38;`, `&#x26;`); anything else stays.
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let decoded = rest.find(';').and_then(|end| {
+            let name = &rest[1..end];
+            let char = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => name
+                    .strip_prefix("#x")
+                    .map(|hex| u32::from_str_radix(hex, 16))
+                    .or_else(|| name.strip_prefix('#').map(str::parse))
+                    .and_then(Result::ok)
+                    .and_then(char::from_u32),
+            }?;
+            Some((char, end + 1))
+        });
+        match decoded {
+            Some((char, length)) => {
+                out.push(char);
+                rest = &rest[length..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out + rest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "org.toolcrab.Toolcrab";
+    const DEV: &str = "org.toolcrab.Toolcrab.dev";
+
+    fn command(program: &str, args: &[&str]) -> LoginCommand {
+        LoginCommand {
+            program: program.into(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_agent_runs_the_bundled_program_at_load_with_the_bundle_named() {
+        let text = render(
+            &command(
+                "/Applications/Toolcrab.app/Contents/MacOS/toolcrab",
+                &["--background"],
+            ),
+            ID,
+            DEV,
+        )
+        .unwrap();
+        assert_eq!(
+            text,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\">
+<dict>
+\t<key>Label</key>
+\t<string>org.toolcrab.Toolcrab</string>
+\t<key>ProgramArguments</key>
+\t<array>
+\t\t<string>/Applications/Toolcrab.app/Contents/MacOS/toolcrab</string>
+\t\t<string>--background</string>
+\t</array>
+\t<key>AssociatedBundleIdentifiers</key>
+\t<array>
+\t\t<string>org.toolcrab.Toolcrab.dev</string>
+\t</array>
+\t<key>RunAtLoad</key>
+\t<true/>
+\t<key>ProcessType</key>
+\t<string>Interactive</string>
+</dict>
+</plist>
+"
+        );
+        assert!(!text.contains("KeepAlive"), "a quit stays quit");
+    }
+
+    #[test]
+    fn every_path_round_trips_through_the_xml() {
+        let long = format!("/Applications/{}/Toolcrab.app", "a".repeat(900));
+        let programs = [
+            "/Applications/Toolcrab.app/Contents/MacOS/toolcrab",
+            "/Applications/My Tools/Toolcrab.app/Contents/MacOS/toolcrab",
+            "/Applications/Tom & Jerry's \"tools\"/<new>/100%/toolcrab",
+            "/Applications/Інструменти/ツール/toolcrab",
+            "/Applications/&amp;literal/toolcrab",
+            "/Applications/a;b&#38;c/toolcrab",
+            long.as_str(),
+        ];
+        for program in programs {
+            for args in [&["--background"][..], &[], &["a b", "<&>"]] {
+                let wanted = command(program, args);
+                let text = render(&wanted, ID, ID).unwrap();
+                assert_eq!(parse(&text).command, wanted, "{program} {args:?}");
+                assert!(parse(&text).enabled);
+            }
+        }
+    }
+
+    #[test]
+    fn markup_in_a_path_is_escaped_and_never_ends_the_string() {
+        let text = render(&command("/A</string><true/>&B", &[]), ID, ID).unwrap();
+        assert!(text.contains("<string>/A&lt;/string&gt;&lt;true/&gt;&amp;B</string>"));
+    }
+
+    #[test]
+    fn a_temporary_copy_is_never_registered() {
+        let translocated =
+            "/private/var/folders/xy/AppTranslocation/1234/d/Toolcrab.app/Contents/MacOS/toolcrab";
+        assert!(render(&command(translocated, &[]), ID, ID).is_err());
+    }
+
+    #[test]
+    fn the_reader_takes_another_layout_and_gives_an_empty_command_without_arguments() {
+        let other = "<plist><dict><key>RunAtLoad</key><true/>\n\
+                     <key>ProgramArguments</key>\n  <array>\n    \
+                     <string>/opt/toolcrab</string>\n    <string>--background</string>\n  \
+                     </array><key>Label</key><string>x</string></dict></plist>";
+        assert_eq!(
+            parse(other).command,
+            command("/opt/toolcrab", &["--background"])
+        );
+        for broken in [
+            "",
+            "bplist00\u{1}\u{2}",
+            "<key>ProgramArguments</key><string>/opt/x</string>",
+            "<key>ProgramArguments</key><array><string>/opt/x",
+            "<key>Program</key><string>/opt/x</string>",
+        ] {
+            let entry = parse(broken);
+            assert_eq!(entry.command, command("", &[]), "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn entities_are_decoded_and_unknown_ones_kept() {
+        assert_eq!(unescape("a&amp;b&lt;&gt;&quot;&apos;"), "a&b<>\"'");
+        assert_eq!(unescape("&#38;&#x26;&#X26;"), "&&&#X26;");
+        assert_eq!(
+            unescape("&nbsp; & &; &#xZZ; 100%"),
+            "&nbsp; & &; &#xZZ; 100%"
+        );
+        assert_eq!(unescape("tail&"), "tail&");
+        assert_eq!(
+            unescape("&#1114112;"),
+            "&#1114112;",
+            "past the last code point"
+        );
+        assert_eq!(unescape("Інструменти"), "Інструменти");
+    }
+}

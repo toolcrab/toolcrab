@@ -124,6 +124,9 @@ settings:
         description: "El tema de colores en modo oscuro, por su nombre; vacío para el tema predeterminado. Un nombre desconocido muestra el tema predeterminado."
       hotkey:
         label: "Función rápida"
+      launch_at_login:
+        label: "Abrir al iniciar sesión"
+        description: "Abre Toolcrab en segundo plano al iniciar sesión, sin abrir su ventana."
     popover:
       quick:
         label:
@@ -252,6 +255,10 @@ settings:
       label: "Icono de la bandeja"
       description: "Windows oculta los iconos nuevos bajo la flecha. Para que el icono de Toolcrab siempre esté visible, activa Toolcrab en la configuración de la barra de tareas."
       open: "Abrir configuración de la barra de tareas"
+    launch_at_login:
+      off_in_startup_apps: "Desactivado en el Administrador de tareas → Aplicaciones de arranque. Activa Toolcrab ahí para que vuelva a abrirse al iniciar sesión."
+      off_in_desktop_tool: "Desactivado en los ajustes de aplicaciones de inicio del escritorio. Activa Toolcrab ahí para que vuelva a abrirse al iniciar sesión."
+      failed: "Abre Toolcrab en segundo plano al iniciar sesión. No se ha podido hacer el cambio: %{error}"
     language:
       description: "El idioma de las ventanas de Toolcrab. Sistema toma el primer idioma de la lista de %{os} que Toolcrab tenga."
       system: "Sistema"

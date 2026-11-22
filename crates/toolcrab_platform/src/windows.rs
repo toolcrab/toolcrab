@@ -4,16 +4,19 @@
 //! request. The screen arithmetic, the tray glyph, the tray menu's model, the keys' numbers,
 //! the clipboard's formats, the naming of apps, the machine load's arithmetic and the process
 //! table's rules are plain Rust, so they build and are tested on every OS; `shell`, `monitors`,
-//! `hotkeys`, `paste`, `clipboard`, `apps`, `imaging`, `awake`, `sampler` and `processes` talk
-//! to Win32.
+//! `hotkeys`, `paste`, `clipboard`, `apps`, `imaging`, `awake`, `sampler`, `processes`,
+//! `autostart` and `console` (its Win32 half) talk to Win32.
 
 pub mod app_names;
 #[cfg(target_os = "windows")]
 pub(crate) mod apps;
 #[cfg(target_os = "windows")]
+pub(crate) mod autostart;
+#[cfg(target_os = "windows")]
 pub(crate) mod awake;
 #[cfg(target_os = "windows")]
 pub(crate) mod clipboard;
+pub mod console;
 pub mod formats;
 pub mod glyph;
 #[cfg(target_os = "windows")]
@@ -30,6 +33,7 @@ pub(crate) mod paste;
 pub mod process_table;
 #[cfg(target_os = "windows")]
 pub(crate) mod processes;
+pub mod run_key;
 #[cfg(target_os = "windows")]
 pub(crate) mod sampler;
 pub mod screens;

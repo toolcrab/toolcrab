@@ -124,6 +124,9 @@ settings:
         description: "Il tema di colori in modalità scura, per nome; vuoto per il tema predefinito. Un nome sconosciuto mostra il tema predefinito."
       hotkey:
         label: "Abbreviazione"
+      launch_at_login:
+        label: "Apri all’accesso"
+        description: "Apre Toolcrab in background quando accedi, senza aprirne la finestra."
     popover:
       quick:
         label:
@@ -252,6 +255,10 @@ settings:
       label: "Icona nell'area di notifica"
       description: "Windows nasconde le nuove icone sotto la freccia. Per tenere sempre visibile l'icona di Toolcrab, attiva Toolcrab nelle impostazioni della barra delle applicazioni."
       open: "Apri impostazioni della barra delle applicazioni"
+    launch_at_login:
+      off_in_startup_apps: "Disattivato in Gestione attività → App di avvio. Attiva lì Toolcrab perché si apra di nuovo all’accesso."
+      off_in_desktop_tool: "Disattivato nelle impostazioni delle app di avvio dell’ambiente desktop. Attiva lì Toolcrab perché si apra di nuovo all’accesso."
+      failed: "Apre Toolcrab in background quando accedi. Non è stato possibile applicare la modifica: %{error}"
     language:
       description: "La lingua delle finestre di Toolcrab. Sistema usa la prima lingua dell'elenco di %{os} disponibile in Toolcrab."
       system: Sistema

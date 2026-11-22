@@ -29,6 +29,7 @@ mod hotkey;
 mod icon;
 mod keyboard_layout;
 mod level;
+pub(crate) mod login_item;
 mod media;
 mod monitor;
 mod mute;

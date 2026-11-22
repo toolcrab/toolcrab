@@ -54,6 +54,7 @@ pub fn all(features: &[FeatureInfo], unobtrusive: bool) -> Vec<SettingSpec> {
     specs.push(crate::language::setting());
     specs.extend(crate::theme::name_settings());
     specs.push(crate::tray::setting());
+    specs.push(crate::login_item::setting());
     specs.push(crate::quick::setting(crate::quick::Place::Popover));
     specs.push(crate::popover::setting());
     specs.extend(toolcrab_island::settings(&crate::popover::section_ids()));
@@ -735,6 +736,7 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         | ("island", "notify_copy" | "notify_volume" | "hotkey")
         | ("agents", _) => nothing,
         ("general", "language") => crate::language::apply,
+        ("general", "launch_at_login") => crate::login_item::apply,
         ("general", "theme_light" | "theme_dark") => crate::theme::apply,
         ("island", "open_on_hover" | "open_delay_ms") => island::apply_open_on_hover,
         ("island", "close_on_leave" | "close_delay_ms") => island::apply_close_on_leave,
@@ -787,13 +789,14 @@ pub(crate) mod tests {
     }
 
     /// Keys the code reads by hand from `Settings::other`, not through a settings struct.
-    const HAND_READ: [&str; 12] = [
+    const HAND_READ: [&str; 13] = [
         "general.hide_from_capture",
         "general.tab_order",
         "general.language",
         "general.theme_light",
         "general.theme_dark",
         "general.hotkey",
+        "general.launch_at_login",
         "popover.quick",
         "island.quick",
         "island.widgets",
@@ -870,6 +873,7 @@ pub(crate) mod tests {
             key_name(crate::theme::SECTION, crate::theme::LIGHT_KEY),
             key_name(crate::theme::SECTION, crate::theme::DARK_KEY),
             key_name(crate::tray::SECTION, crate::tray::KEY),
+            key_name(crate::login_item::SECTION, crate::login_item::KEY),
         ];
         for place in [Strip::Popover, Strip::Island] {
             used.push(key_name(place.section(), crate::quick::KEY));

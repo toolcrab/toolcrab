@@ -118,6 +118,9 @@ settings:
         description: "Koyu modda kullanılan renk teması, adıyla; varsayılan tema için boş bırakın. Bilinmeyen bir ad varsayılan temayı gösterir."
       hotkey:
         label: "Kısayol tuşu"
+      launch_at_login:
+        label: "Oturum açılınca başlat"
+        description: "Oturum açtığınızda Toolcrab'i penceresini açmadan arka planda başlatır."
     popover:
       quick:
         label:
@@ -246,6 +249,10 @@ settings:
       label: "Tepsi simgesi"
       description: "Windows yeni simgeleri okun altına gizler. Toolcrab simgesinin her zaman görünmesi için görev çubuğu ayarlarında Toolcrab'ı açın."
       open: "Görev çubuğu ayarlarını aç"
+    launch_at_login:
+      off_in_startup_apps: "Görev Yöneticisi → Başlangıç uygulamaları'nda kapatılmış. Oturum açılınca yeniden başlaması için Toolcrab'i orada açın."
+      off_in_desktop_tool: "Masaüstü ortamının başlangıç uygulamaları ayarlarında kapatılmış. Oturum açılınca yeniden başlaması için Toolcrab'i orada açın."
+      failed: "Oturum açtığınızda Toolcrab'i arka planda başlatır. Değişiklik yapılamadı: %{error}"
     language:
       description: "Toolcrab pencerelerinin dili. Sistem, %{os} listesinde Toolcrab'ın sunduğu ilk dili kullanır."
       system: "Sistem"

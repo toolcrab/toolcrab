@@ -126,6 +126,9 @@ settings:
         description: "The colour theme in dark mode, by its name; empty for the default theme. An unknown name shows the default theme."
       hotkey:
         label: "Hotkey"
+      launch_at_login:
+        label: "Launch at login"
+        description: "Starts Toolcrab in the background when you log in, without opening its window."
     popover:
       quick:
         label:
@@ -254,6 +257,10 @@ settings:
       label: "Tray icon"
       description: "Windows hides new icons under the arrow. To keep the Toolcrab icon always visible, turn on Toolcrab in the taskbar settings."
       open: "Open taskbar settings"
+    launch_at_login:
+      off_in_startup_apps: "Turned off in Task Manager → Startup apps. Turn Toolcrab on there to start it at login again."
+      off_in_desktop_tool: "Turned off in the desktop's startup apps settings. Turn Toolcrab on there to start it at login again."
+      failed: "Starts Toolcrab in the background when you log in. The change did not work: %{error}"
     language:
       description: "The language of Toolcrab's windows. System takes the first language in the %{os} list that Toolcrab has."
       system: System

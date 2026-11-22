@@ -26,6 +26,28 @@ pub const EXIT_COMMAND_ERROR: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_NOT_RUNNING: i32 = 3;
 
+/// The flag of a start at login: the app starts with its tray icon only, and a start while it
+/// runs already ends quietly instead of opening its window.
+pub const BACKGROUND: &str = "--background";
+
+/// How `args` start the app, when they start it rather than run a CLI command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// Opens the main window, or asks the running app to.
+    Window,
+    /// `BACKGROUND`: opens no window.
+    Background,
+}
+
+/// `Some` for no arguments or only `BACKGROUND`; anything else is a CLI call.
+pub fn app_start(args: &[String]) -> Option<Start> {
+    match args {
+        [] => Some(Start::Window),
+        [flag] if flag == BACKGROUND => Some(Start::Background),
+        _ => None,
+    }
+}
+
 /// One parsed CLI call.
 #[derive(Debug, PartialEq)]
 pub struct Invocation {
@@ -518,6 +540,7 @@ Toolcrab: menu-bar utilities with a command interface for scripts and agents.
 
 Usage:
   toolcrab                                  start the app (menu-bar icon)
+  toolcrab --background                     start it without opening its window (at login)
   toolcrab <feature> <command> [args...]    run a command in the running app
   toolcrab commands [--json]                list every command (--json: with parameter schemas)
   toolcrab capabilities [--json]            modules, commands with what they change, settings
@@ -1362,6 +1385,26 @@ mod tests {
             None,
             "prefix of a feature id"
         );
+    }
+
+    #[test]
+    fn only_no_arguments_or_the_lone_background_flag_start_the_app() {
+        let start = |words: &[&str]| app_start(&args(words));
+        assert_eq!(start(&[]), Some(Start::Window));
+        assert_eq!(start(&["--background"]), Some(Start::Background));
+        for call in [
+            &["--background", "--background"][..],
+            &["--background", "doctor"],
+            &["doctor", "--background"],
+            &["--Background"],
+            &["--background="],
+            &["-b"],
+            &["--help"],
+            &["clipboard", "list"],
+        ] {
+            assert_eq!(start(call), None, "{call:?} is a CLI call");
+        }
+        assert!(USAGE.contains("toolcrab --background "), "in the usage");
     }
 
     #[test]

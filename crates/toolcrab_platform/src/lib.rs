@@ -22,6 +22,7 @@ mod geometry;
 mod hotkey;
 mod launch;
 pub mod linux;
+pub mod login_item;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod os_words;
@@ -52,6 +53,7 @@ pub use hotkey::{
     HotkeysStatus, Key, ModifierKey, Modifiers, bind_each, hotkeys_one_by_one, pick_key_code,
 };
 pub use launch::{ChildGuard, RevealTarget, reveal_target, spawn_and_reap};
+pub use login_item::{LoginAction, LoginCommand, LoginEntry, LoginItem, login_action};
 pub use os_words::{OsWords, os_words};
 pub use process::{ForceNeeded, Pid, StopMode, app_label, listen_address, walk_to_app};
 
@@ -1312,6 +1314,61 @@ pub fn open_terminal() -> Result<()> {
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     Err(Unsupported("opening a terminal").into())
+}
+
+/// For a GUI start (`gui_start`), lets go of a console window the OS opened for this process
+/// alone (Windows: a start from Explorer or at login); a terminal's console stays, and other
+/// OSes have none to let go of. Call it before the first window opens.
+pub fn leave_own_console(gui_start: bool) {
+    #[cfg(target_os = "windows")]
+    windows::console::leave_own(gui_start);
+    #[cfg(not(target_os = "windows"))]
+    let _ = gui_start;
+}
+
+/// The OS's entry that starts the app at login, against the command `wanted`: a LaunchAgent on
+/// macOS, an XDG autostart entry on Linux, a `Run` value on Windows. `Unsupported` where
+/// `Capabilities::launch_at_login` is absent, as in every test build.
+pub fn launch_at_login(wanted: &LoginCommand) -> Result<LoginItem> {
+    if !capabilities().launch_at_login.usable() {
+        return Err(Unsupported("launching at login").into());
+    }
+    #[cfg(target_os = "macos")]
+    let entry = macos::login_item::read()?;
+    #[cfg(target_os = "linux")]
+    let entry = linux::login_item::read()?;
+    #[cfg(target_os = "windows")]
+    let entry = windows::autostart::read()?;
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    let entry = None;
+    Ok(LoginItem::of(entry.as_ref(), wanted))
+}
+
+/// Writes the entry that starts `command` at login (`enabled`), or removes it. It takes effect
+/// at the next login; nothing is started now. A program that is not a file now is an error and
+/// leaves the entry as it was.
+pub fn set_launch_at_login(enabled: bool, command: &LoginCommand) -> Result<()> {
+    if !capabilities().launch_at_login.usable() {
+        return Err(Unsupported("launching at login").into());
+    }
+    #[cfg(target_os = "linux")]
+    use linux::login_item as os;
+    #[cfg(target_os = "macos")]
+    use macos::login_item as os;
+    #[cfg(target_os = "windows")]
+    use windows::autostart as os;
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    return if enabled {
+        command.check_program(std::path::Path::is_file)?;
+        os::write(command)
+    } else {
+        os::remove()
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (enabled, command);
+        Err(Unsupported("launching at login").into())
+    }
 }
 
 /// The system's audio processes (Core Audio on macOS, the PulseAudio protocol on Linux).

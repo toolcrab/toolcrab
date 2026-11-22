@@ -118,6 +118,9 @@ settings:
         description: "Das Farbschema im dunklen Modus, nach Namen; leer für das Standardschema. Ein unbekannter Name zeigt das Standardschema."
       hotkey:
         label: "Tastaturkurzbefehl"
+      launch_at_login:
+        label: "Bei der Anmeldung starten"
+        description: "Startet Toolcrab bei der Anmeldung im Hintergrund, ohne sein Fenster zu öffnen."
     popover:
       quick:
         label:
@@ -246,6 +249,10 @@ settings:
       label: "Infobereichssymbol"
       description: "Windows blendet neue Symbole unter dem Pfeil aus. Damit das Toolcrab-Symbol immer sichtbar bleibt, Toolcrab in den Taskleisteneinstellungen einschalten."
       open: "Taskleisteneinstellungen öffnen"
+    launch_at_login:
+      off_in_startup_apps: "Im Task-Manager unter „Autostart-Apps“ ausgeschaltet. Toolcrab dort einschalten, damit es wieder bei der Anmeldung startet."
+      off_in_desktop_tool: "In den Autostart-Einstellungen der Arbeitsumgebung ausgeschaltet. Toolcrab dort einschalten, damit es wieder bei der Anmeldung startet."
+      failed: "Startet Toolcrab bei der Anmeldung im Hintergrund. Die Änderung hat nicht geklappt: %{error}"
     language:
       description: "Die Sprache der Fenster von Toolcrab. „System“ nimmt die erste Sprache der %{os}-Liste, die Toolcrab hat."
       system: "System"

@@ -1,6 +1,6 @@
 //! The app's own declared pages: General (the menu-bar panel's quick strip, theme, language,
-//! the hotkey that opens it and, where the tray hides new icons, a way to keep Toolcrab's
-//! visible) and Island (its quick strip, the sections it shows, its notices and its behaviour).
+//! launch at login, the hotkey that opens it and, where the tray hides new icons, a way to keep
+//! Toolcrab's visible) and Island (its quick strip, the sections it shows, its notices and its behaviour).
 
 use std::rc::Rc;
 
@@ -138,6 +138,19 @@ fn tray_icon_row(url: &'static str) -> Row {
         .needs(Some(Capability::Tray))
 }
 
+/// Starting Toolcrab at login; the description says when the system switched it off or a
+/// change failed.
+fn launch_at_login_row() -> Row {
+    Row::new(
+        Text::SettingLabel("general.launch_at_login"),
+        Control::switch("general.launch_at_login", |cx| {
+            crate::login_item::wanted(settings::get(cx))
+        }),
+    )
+    .description(crate::login_item::description())
+    .needs(Some(Capability::LaunchAtLogin))
+}
+
 /// The General page; `tray_icon_settings` is the OS's page for keeping the tray icon visible
 /// (`OsWords::tray_icon_settings`), which adds a row that opens it.
 pub fn general_page(tray_icon_settings: Option<&'static str>) -> PageSpec {
@@ -190,6 +203,7 @@ pub fn general_page(tray_icon_settings: Option<&'static str>) -> PageSpec {
                         .description(Text::Key(key!("settings.general.language.description"))),
                     ),
                 Group::new()
+                    .row(launch_at_login_row())
                     .row(
                         Row::new(
                             Text::SettingLabel("general.hotkey"),

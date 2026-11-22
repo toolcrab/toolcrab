@@ -1,0 +1,364 @@
+//! Launch at login on Linux: an XDG autostart entry,
+//! `$XDG_CONFIG_HOME/autostart/<ENTRY_ID>.desktop` (`~/.config` without it). A desktop's startup-apps tool switches it off with `Hidden=true`
+//! or `X-GNOME-Autostart-enabled=false`, which reads as switched off by the system. The writer
+//! and the reader are plain Rust; only `read`, `write` and `remove` touch the file.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, bail};
+
+use crate::login_item::{LoginCommand, LoginEntry};
+
+/// The autostart entry in the config home `config_home` (`$XDG_CONFIG_HOME`).
+pub fn autostart_file(config_home: &Path, app_id: &str) -> PathBuf {
+    config_home
+        .join("autostart")
+        .join(format!("{app_id}.desktop"))
+}
+
+#[cfg(target_os = "linux")]
+fn path() -> Result<PathBuf> {
+    use anyhow::Context;
+    let dirs = crate::app_dirs()?;
+    let config_home = dirs
+        .config
+        .parent()
+        .context("the config folder has no parent")?;
+    Ok(autostart_file(config_home, crate::login_item::ENTRY_ID))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn read() -> Result<Option<LoginEntry>> {
+    crate::login_item::read_entry(&path()?, parse)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn write(command: &LoginCommand) -> Result<()> {
+    let text = render(command, crate::login_item::ENTRY_NAME, crate::APP_ID)?;
+    crate::login_item::write_entry(&path()?, &text)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn remove() -> Result<()> {
+    crate::login_item::remove_entry(&path()?)
+}
+
+/// The autostart entry for `command`, shown as `name` with the icon `icon`.
+pub fn render(command: &LoginCommand, name: &str, icon: &str) -> Result<String> {
+    Ok(format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name={}\n\
+         Exec={}\n\
+         Icon={}\n\
+         Terminal=false\n\
+         X-GNOME-Autostart-enabled=true\n",
+        string_value(name),
+        exec_line(command)?,
+        string_value(icon),
+    ))
+}
+
+/// The command and the switch in an autostart entry: the `[Desktop Entry]` group's `Exec`,
+/// `Hidden` and `X-GNOME-Autostart-enabled`; no `Exec` gives an empty command (stale).
+pub fn parse(text: &str) -> LoginEntry {
+    let mut exec = None;
+    let mut enabled = true;
+    let mut in_entry = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| in_entry) else {
+            continue;
+        };
+        match (key.trim_end(), value.trim_start()) {
+            ("Exec", value) => exec = Some(parse_exec(value)),
+            ("Hidden", "true") | ("X-GNOME-Autostart-enabled", "false") => enabled = false,
+            _ => {}
+        }
+    }
+    LoginEntry {
+        command: exec.unwrap_or_else(|| LoginCommand {
+            program: PathBuf::new(),
+            args: Vec::new(),
+        }),
+        enabled,
+    }
+}
+
+/// `command` as an `Exec` value: each word quoted where the desktop-entry rules ask, `%`
+/// doubled, then escaped as a string value.
+pub fn exec_line(command: &LoginCommand) -> Result<String> {
+    let mut words = vec![command.program_text()?];
+    words.extend(command.args.iter().map(String::as_str));
+    if let Some(word) = words.iter().find(|word| word.contains('\0')) {
+        bail!("a NUL cannot be written into an autostart entry: {word:?}");
+    }
+    let line = words
+        .iter()
+        .map(|word| quote(word).replace('%', "%%"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(string_value(&line))
+}
+
+/// A word, in double quotes when it has a reserved character or is empty.
+fn quote(word: &str) -> String {
+    const RESERVED: &str = " \t\n\"'\\><~|&;$*?#()`";
+    if !word.is_empty() && !word.contains(|c| RESERVED.contains(c)) {
+        return word.to_string();
+    }
+    let mut quoted = String::from("\"");
+    for c in word.chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted + "\""
+}
+
+/// The escapes of a string value; a newline or a tab in a value would end or break the line.
+fn string_value(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The command in an `Exec` value: string escapes undone first, then the quoting; `%%` is `%`
+/// and a field code (`%U`) is dropped.
+pub fn parse_exec(value: &str) -> LoginCommand {
+    let text = unescape_string(value);
+    let mut words: Vec<String> = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = text.chars().peekable();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            '\\' if quoted => {
+                if let Some(next) = chars.next() {
+                    word.get_or_insert_default().push(next);
+                }
+            }
+            '%' => {
+                if chars.next() == Some('%') {
+                    word.get_or_insert_default().push('%');
+                }
+            }
+            ' ' | '\t' | '\n' if !quoted => words.extend(word.take()),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    let mut words = words.into_iter();
+    LoginCommand {
+        program: words.next().unwrap_or_default().into(),
+        args: words.collect(),
+    }
+}
+
+fn unescape_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(program: &str, args: &[&str]) -> LoginCommand {
+        LoginCommand {
+            program: program.into(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_entry_starts_the_program_in_the_background_and_is_enabled() {
+        let text = render(
+            &command("/usr/bin/toolcrab", &["--background"]),
+            "Toolcrab",
+            "org.toolcrab.Toolcrab",
+        )
+        .unwrap();
+        assert_eq!(
+            text,
+            "[Desktop Entry]
+Type=Application
+Name=Toolcrab
+Exec=/usr/bin/toolcrab --background
+Icon=org.toolcrab.Toolcrab
+Terminal=false
+X-GNOME-Autostart-enabled=true
+"
+        );
+        let entry = parse(&text);
+        assert!(entry.enabled);
+        assert_eq!(
+            entry.command,
+            command("/usr/bin/toolcrab", &["--background"])
+        );
+    }
+
+    #[test]
+    fn reserved_characters_are_quoted_and_escaped_as_the_spec_says() {
+        let exec = |program: &str| exec_line(&command(program, &[])).unwrap();
+        assert_eq!(exec("/usr/bin/toolcrab"), "/usr/bin/toolcrab");
+        assert_eq!(exec("/opt/My Tools/toolcrab"), "\"/opt/My Tools/toolcrab\"");
+        assert_eq!(exec("/opt/100%/toolcrab"), "/opt/100%%/toolcrab");
+        assert_eq!(exec("/opt/a&b/x"), "\"/opt/a&b/x\"");
+        assert_eq!(exec("/opt/\"q\"/x"), "\"/opt/\\\\\"q\\\\\"/x\"");
+        assert_eq!(exec("/opt/$HOME/x"), "\"/opt/\\\\$HOME/x\"");
+        assert_eq!(
+            exec("/opt/back\\slash"),
+            "\"/opt/back\\\\\\\\slash\"",
+            "four backslashes for one"
+        );
+        assert_eq!(exec("/opt/new\nline"), "\"/opt/new\\nline\"");
+        assert_eq!(
+            exec_line(&command("/x", &[""])).unwrap(),
+            "/x \"\"",
+            "an empty argument stays one"
+        );
+        assert!(exec_line(&command("/x\0y", &[])).is_err());
+    }
+
+    #[test]
+    fn every_path_round_trips_through_the_exec_line() {
+        let long = format!("/opt/{}/toolcrab", "deep/".repeat(300));
+        let programs = [
+            "/usr/bin/toolcrab",
+            "/home/someone/My Apps/toolcrab",
+            "/opt/Tom & Jerry's \"tools\"/<new>/100%/toolcrab",
+            "/opt/Інструменти/ツール/toolcrab",
+            "/opt/$HOME/`cmd`/a\\b/~/|;*?#()/x",
+            "/opt/tab\there/new\nline/cr\rx",
+            "/opt/%U/%%/x",
+            long.as_str(),
+        ];
+        for program in programs {
+            for args in [&["--background"][..], &[], &["a b", "", "%f"]] {
+                let wanted = command(program, args);
+                let text = render(&wanted, "Toolcrab", "org.toolcrab.Toolcrab").unwrap();
+                assert_eq!(text.lines().count(), 7, "one line per key: {program:?}");
+                assert_eq!(parse(&text).command, wanted, "{program:?} {args:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_desktop_tool_switching_it_off_reads_as_off_by_the_system() {
+        let base = "[Desktop Entry]\nType=Application\nExec=/usr/bin/toolcrab --background\n";
+        let cases = [
+            ("", true),
+            ("Hidden=true\n", false),
+            ("Hidden=false\n", true),
+            ("Hidden = true\n", false),
+            ("X-GNOME-Autostart-enabled=false\n", false),
+            ("X-GNOME-Autostart-enabled=true\n", true),
+            ("X-GNOME-Autostart-enabled=true\nHidden=true\n", false),
+            ("Hidden=True\n", true),
+            ("# Hidden=true\n", true),
+            ("[Desktop Action x]\nHidden=true\n", true),
+        ];
+        for (extra, enabled) in cases {
+            let text = format!("{base}{extra}");
+            assert_eq!(parse(&text).enabled, enabled, "{extra:?}");
+        }
+    }
+
+    #[test]
+    fn the_reader_takes_only_the_main_group_and_tolerates_other_layouts() {
+        let text = "# made by a desktop tool\n\
+                    [Desktop Action new]\nExec=/wrong\n\
+                    [Desktop Entry]\r\nName[de]=Toolcrab\r\nExec = \"/opt/My Tools/toolcrab\" --background %U\r\n";
+        assert_eq!(
+            parse(text).command,
+            command("/opt/My Tools/toolcrab", &["--background"])
+        );
+        let none = parse("[Desktop Entry]\nType=Application\n");
+        assert_eq!(none.command, command("", &[]));
+        assert!(none.enabled);
+        assert_eq!(parse("").command, command("", &[]));
+        assert_eq!(
+            parse("Exec=/outside/a/group").command,
+            command("", &[]),
+            "a key before any group"
+        );
+    }
+
+    #[test]
+    fn the_exec_parser_handles_spacing_unquoted_escapes_and_a_dangling_quote() {
+        assert_eq!(
+            parse_exec("  /usr/bin/toolcrab   --background  "),
+            command("/usr/bin/toolcrab", &["--background"])
+        );
+        assert_eq!(
+            parse_exec("a\\sb"),
+            command("a", &["b"]),
+            "\\s is a space before the quoting rules"
+        );
+        assert_eq!(parse_exec("\"a\\sb\""), command("a b", &[]));
+        assert_eq!(parse_exec("\"open"), command("open", &[]));
+        assert_eq!(parse_exec("x %"), command("x", &[]));
+        assert_eq!(parse_exec("tail\\"), command("tail\\", &[]));
+        assert_eq!(parse_exec(""), command("", &[]));
+    }
+
+    #[test]
+    fn the_file_lives_in_the_autostart_folder_of_the_config_home() {
+        assert_eq!(
+            autostart_file(Path::new("/home/someone/.config"), "org.toolcrab.Toolcrab"),
+            Path::new("/home/someone/.config/autostart/org.toolcrab.Toolcrab.desktop")
+        );
+        let dirs = crate::xdg_dirs(|name| match name {
+            "HOME" => Some("/home/someone".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(
+            autostart_file(dirs.config.parent().unwrap(), "x"),
+            Path::new("/home/someone/.config/autostart/x.desktop"),
+            "the ~/.config default"
+        );
+    }
+
+    #[test]
+    fn a_name_with_a_newline_stays_on_its_line() {
+        let text = render(&command("/x", &[]), "Tool\ncrab", "icon").unwrap();
+        assert!(text.contains("Name=Tool\\ncrab\n"), "{text}");
+    }
+}

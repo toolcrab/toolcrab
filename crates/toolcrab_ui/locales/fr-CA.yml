@@ -124,6 +124,9 @@ settings:
         description: "Le thème de couleurs en mode sombre, par son nom; vide pour le thème par défaut. Un nom inconnu affiche le thème par défaut."
       hotkey:
         label: "Raccourci clavier"
+      launch_at_login:
+        label: "Ouvrir à la connexion"
+        description: "Ouvre Toolcrab en arrière-plan à la connexion, sans ouvrir sa fenêtre."
     popover:
       quick:
         label:
@@ -252,6 +255,10 @@ settings:
       label: "Icône de la zone de notification"
       description: "Windows masque les nouvelles icônes sous la flèche. Pour que l'icône de Toolcrab reste toujours visible, activez Toolcrab dans les paramètres de la barre des tâches."
       open: "Ouvrir les paramètres de la barre des tâches"
+    launch_at_login:
+      off_in_startup_apps: "Désactivé dans le Gestionnaire des tâches → Applications de démarrage. Activez-y Toolcrab pour qu’il s’ouvre de nouveau à la connexion."
+      off_in_desktop_tool: "Désactivé dans les paramètres des applications au démarrage de l’environnement de bureau. Activez-y Toolcrab pour qu’il s’ouvre de nouveau à la connexion."
+      failed: "Ouvre Toolcrab en arrière-plan à la connexion. La modification n’a pas fonctionné : %{error}"
     language:
       description: "La langue des fenêtres de Toolcrab. Système prend la première langue de la liste de %{os} que Toolcrab propose."
       system: "Système"

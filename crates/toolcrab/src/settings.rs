@@ -20,6 +20,8 @@ struct AppSettings {
     path: Option<PathBuf>,
     /// The copy of a config file that failed to load, until the user has looked at it.
     broken_copy: Option<PathBuf>,
+    /// Whether the settings at start came from the config file (or from none yet).
+    loaded: bool,
     /// The problems last logged per broken section (see `unlogged`).
     logged: RefCell<Logged>,
 }
@@ -34,6 +36,8 @@ struct Startup {
     /// Whether changes may be saved over `path`.
     save: bool,
     broken_copy: Option<PathBuf>,
+    /// False when the file failed to load, so the settings are defaults the user never chose.
+    loaded: bool,
 }
 
 /// Loads `path`; a file that fails to load gives the defaults and is first copied aside
@@ -46,6 +50,7 @@ fn start(path: &Path) -> Startup {
                 settings,
                 save: true,
                 broken_copy: None,
+                loaded: true,
             };
         }
         Err(error) => error,
@@ -65,6 +70,7 @@ fn start(path: &Path) -> Startup {
         settings: Settings::default(),
         save: broken_copy.is_some(),
         broken_copy,
+        loaded: false,
     }
 }
 
@@ -93,12 +99,14 @@ pub fn init(cx: &mut App) {
         settings,
         save,
         broken_copy,
+        loaded,
     } = match &path {
         Some(path) => start(path),
         None => Startup {
             settings: Settings::default(),
             save: false,
             broken_copy: None,
+            loaded: false,
         },
     };
     language::init(&settings);
@@ -106,6 +114,7 @@ pub fn init(cx: &mut App) {
         settings,
         path: path.filter(|_| save),
         broken_copy,
+        loaded,
         logged: RefCell::default(),
     });
     theme::init(cx);
@@ -114,6 +123,12 @@ pub fn init(cx: &mut App) {
 /// The copy kept of a config file that failed to load at start, until `forget_broken_copy`.
 pub fn broken_copy(cx: &App) -> Option<PathBuf> {
     cx.global::<AppSettings>().broken_copy.clone()
+}
+
+/// Whether the settings at start were read from the config file, or there was none yet (a
+/// fresh install); false when it failed to load or its location is unknown.
+pub fn loaded_at_start(cx: &App) -> bool {
+    cx.global::<AppSettings>().loaded
 }
 
 /// The user has seen the copy: its attention item goes away (the copy stays on disk).
@@ -205,17 +220,37 @@ mod tests {
             Startup {
                 settings: Settings::default(),
                 save: true,
-                broken_copy: None
-            }
+                broken_copy: None,
+                loaded: true,
+            },
+            "a fresh install"
         );
         fs::write(&path, "theme = \"dark\"\n").unwrap();
         let startup = start(&path);
         assert_eq!(startup.settings.theme, ThemeMode::Dark);
-        assert!(startup.save && startup.broken_copy.is_none());
+        assert!(startup.save && startup.broken_copy.is_none() && startup.loaded);
         let empty = TempDir::new("app-settings-empty");
         fs::write(empty.join("config.toml"), "").unwrap();
         assert_eq!(start(&empty.join("config.toml")).broken_copy, None);
         assert_eq!(fs::read_dir(&*dir).unwrap().count(), 1, "only config.toml");
+    }
+
+    #[test]
+    fn the_start_tells_a_loaded_a_fresh_and_a_failed_config_apart() {
+        let dir = TempDir::new("app-settings-loaded");
+        let path = dir.join("config.toml");
+        assert!(start(&path).loaded, "fresh: no file yet");
+        fs::write(&path, "[general]\nlaunch_at_login = false\n").unwrap();
+        let loaded = start(&path);
+        assert!(loaded.loaded);
+        assert!(!crate::login_item::wanted(&loaded.settings));
+        fs::write(&path, "[general]\nlaunch_at_login = flase\n").unwrap();
+        let failed = start(&path);
+        assert!(!failed.loaded, "a typo");
+        assert!(
+            crate::login_item::wanted(&failed.settings),
+            "which is why a failed load must not reconcile"
+        );
     }
 
     #[test]
@@ -227,6 +262,7 @@ mod tests {
         let startup = start(&path);
         assert_eq!(startup.settings, Settings::default());
         assert!(startup.save);
+        assert!(!startup.loaded, "defaults the user never chose");
         let copy = startup.broken_copy.expect("a copy");
         assert_eq!(copy, dir.join("config.toml.broken"));
         // What the first automatic save (a popover tab switch) does next.
@@ -419,5 +455,6 @@ count = \"x\"
         assert_eq!(startup.settings, Settings::default());
         assert!(!startup.save);
         assert_eq!(startup.broken_copy, None);
+        assert!(!startup.loaded);
     }
 }

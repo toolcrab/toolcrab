@@ -281,7 +281,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
     assert_eq!(
         counts,
         [
-            ("general", 16),
+            ("general", 17),
             ("modules", 10),
             ("agents", 3),
             ("clipboard", 9),
@@ -1336,25 +1336,44 @@ fn the_tray_icon_row_follows_the_hotkey_only_where_the_os_has_a_page_for_it() {
     };
     assert_eq!(
         rows(url, &Capabilities::ALL),
-        ["general.language", "general.hotkey", "Tray icon"],
+        [
+            "general.language",
+            "general.launch_at_login",
+            "general.hotkey",
+            "Tray icon"
+        ],
         "last, after the hotkey"
     );
     assert_eq!(
         rows(None, &Capabilities::ALL),
-        ["general.language", "general.hotkey"],
+        [
+            "general.language",
+            "general.launch_at_login",
+            "general.hotkey"
+        ],
         "no page for it, no row"
     );
     let no_hotkeys = Capabilities::ALL.with(Capability::GlobalHotkeys, Support::Absent);
     assert_eq!(
         rows(url, &no_hotkeys),
-        ["general.language", "Tray icon"],
+        ["general.language", "general.launch_at_login", "Tray icon"],
         "alone in its group without hotkeys"
     );
     let no_tray = Capabilities::ALL.with(Capability::Tray, Support::Absent);
     assert_eq!(
         rows(url, &no_tray),
-        ["general.language", "general.hotkey"],
+        [
+            "general.language",
+            "general.launch_at_login",
+            "general.hotkey"
+        ],
         "no tray, no row"
+    );
+    let no_login = Capabilities::ALL.with(Capability::LaunchAtLogin, Support::Absent);
+    assert_eq!(
+        rows(url, &no_login),
+        ["general.language", "general.hotkey", "Tray icon"],
+        "no login items, no switch"
     );
     let groups =
         (super::app_pages::general_page(url).groups)(&Config::default(), &Capabilities::ALL);

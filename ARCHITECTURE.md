@@ -650,6 +650,31 @@ old configs read as before. A combination another app holds is the typed `Hotkey
 (on macOS only `eventHotKeyExistsErr`; any other refusal is a plain error), and the Settings
 row of that hotkey says so while its text is the one that was tried.
 
+**Launch at login.** `[general] launch_at_login` (on by default) is kept in step with the OS's
+entry at each GUI start and each change (`crates/toolcrab/src/login_item.rs`, never from a CLI
+command and never in a test build: capability `launch_at_login` is absent there). The entry
+runs the current executable with `--background`, which opens no window; a second start with it
+exits quietly. A stale path is rewritten; an entry the system switched off is left so while the
+setting is on, and removed when it is turned off. Every build (dev or release) shares one
+entry, named after the release app (`ENTRY_ID` `org.toolcrab.Toolcrab`, `ENTRY_NAME`
+`Toolcrab`), as it shares the config: it starts the build last started with the setting on.
+Nothing is written for a program that is not a file now (replaced or moved while running: the
+row shows the error, the old entry stays), and the start's reconcile is skipped when the config
+failed to load (its defaults would re-register an entry the user switched off). The shared part (`login_item.rs`: the state,
+the action table, the file helpers) is plain Rust; the formats are per OS. macOS: a
+LaunchAgent `~/Library/LaunchAgents/<ENTRY_ID>.plist` (`ProgramArguments` = the bundle's
+executable, `RunAtLoad`, `AssociatedBundleIdentifiers`), never loaded with `launchctl`, so it
+takes effect at the next login; macOS's own switch in Login Items cannot be read without
+`launchctl`. Linux: an XDG autostart entry `$XDG_CONFIG_HOME/autostart/<ENTRY_ID>.desktop`;
+`Hidden=true` or `X-GNOME-Autostart-enabled=false` (a desktop's startup-apps tool) reads as
+switched off by the system. Windows: the value `Toolcrab` under `HKCU\...\CurrentVersion\Run`;
+Task Manager's switch is read from `...\Explorer\StartupApproved\Run` (an odd first byte is off)
+and never written; Toolcrab's own record there is deleted with the `Run` value, so a stale
+"off" never shadows a later switch-on. `toolcrab.exe` is a console program (it is the CLI too):
+a GUI start alone in its console (`GetConsoleProcessList` = 1: Explorer, the `Run` value)
+calls `FreeConsole` and clears the std handles before any window (`windows::console`), so
+closing that console cannot end the app; a start from a terminal keeps it for the logs.
+
 **Linux skeleton.** `toolcrab_platform::linux` holds the module plan (`x11`, `wayland`,
 `portal`, built only on Linux) and `session::detect`, a pure function of the environment
 (`XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_CURRENT_DESKTOP` → `Session {

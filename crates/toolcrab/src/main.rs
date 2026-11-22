@@ -1,7 +1,8 @@
 //! Toolcrab entry. Without arguments: starts GPUI as a normal Dock app with a menu bar, loads
-//! settings, starts features and the IPC socket, opens the main window, and toggles a popover
-//! under the tray icon on left click. With arguments: a CLI client of the running app (no
-//! GPUI, no tray icon).
+//! settings, starts features and the IPC socket, keeps the login entry in step, opens the main
+//! window (not with `--background`, the start at login), and toggles a popover under the tray
+//! icon on left click. With other arguments: a CLI client of the running app (no GPUI, no tray
+//! icon).
 
 mod agent_log;
 mod attention;
@@ -13,6 +14,7 @@ mod home;
 mod ipc;
 mod island;
 mod language;
+mod login_item;
 mod main_window;
 mod mcp;
 mod poll;
@@ -47,15 +49,18 @@ fn main() {
     if args.first().is_some_and(|arg| arg == "mcp") {
         std::process::exit(mcp::run(&args[1..]));
     }
-    if !args.is_empty() {
+    let start = cli::app_start(&args);
+    // Closing a console opened for this GUI start alone would end the app.
+    toolcrab_platform::leave_own_console(start.is_some());
+    let Some(start) = start else {
         std::process::exit(cli::run(&args));
-    }
+    };
     toolcrab_platform::choose_display_backend();
     gpui_platform::application()
         .with_assets(toolcrab_ui::Assets)
         // Closing the main window leaves the app running with its tray icon and island.
         .with_quit_mode(QuitMode::Explicit)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             toolcrab_ui::i18n::init();
             gpui_component::init(cx);
             // After gpui-component, so the features' key bindings win over the search field's.
@@ -71,7 +76,11 @@ fn main() {
             // it starts a second clipboard watcher. Commands are only handled once this
             // callback returns, when the features below exist.
             if let Err(error) = ipc::start(cx) {
-                let (code, message) = ipc::second_start_exit(&error, ipc::raise_running);
+                let (code, message) = match start {
+                    cli::Start::Window => ipc::second_start_exit(&error, ipc::raise_running),
+                    // A login start while Toolcrab runs (started by hand first) changes nothing.
+                    cli::Start::Background => ipc::second_start_exit(&error, || Ok(())),
+                };
                 if let Some(message) = message {
                     eprintln!("toolcrab: {message}");
                 }
@@ -83,7 +92,10 @@ fn main() {
             attention::watch_permission(cx);
             start_menus(cx);
             start_reopen(cx);
-            main_window::raise_or_open(cx);
+            login_item::apply_at_start(cx);
+            if start == cli::Start::Window {
+                main_window::raise_or_open(cx);
+            }
         });
 }
 

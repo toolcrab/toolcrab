@@ -60,6 +60,8 @@ pub struct Capabilities {
     /// The Homebrew package manager can be installed on this OS: a fact of the OS, never probed
     /// (whether it is installed is the Homebrew feature's own state).
     pub homebrew: Support,
+    /// Starting the app at login (`launch_at_login`, `set_launch_at_login`); never in a test build.
+    pub launch_at_login: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -87,11 +89,12 @@ pub enum Capability {
     InputLevel,
     InputChoice,
     Homebrew,
+    LaunchAtLogin,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 21] = [
+    pub const ALL: [Capability; 22] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -113,6 +116,7 @@ impl Capability {
         Capability::InputLevel,
         Capability::InputChoice,
         Capability::Homebrew,
+        Capability::LaunchAtLogin,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -139,6 +143,7 @@ impl Capability {
             Capability::InputLevel => "input_level",
             Capability::InputChoice => "input_choice",
             Capability::Homebrew => "homebrew",
+            Capability::LaunchAtLogin => "launch_at_login",
         }
     }
 
@@ -191,7 +196,8 @@ fn probe() -> Capabilities {
     #[cfg(target_os = "macos")]
     return Capabilities::ALL
         .with(Capability::PerAppPlayback, Support::Absent)
-        .with(Capability::OutputLevel, Support::Absent);
+        .with(Capability::OutputLevel, Support::Absent)
+        .with(Capability::LaunchAtLogin, crate::login_item::support());
 
     #[cfg(target_os = "linux")]
     return {
@@ -218,6 +224,7 @@ fn probe() -> Capabilities {
             input_choice: audio,
             per_app_playback: bus.media,
             homebrew: Support::Available,
+            launch_at_login: crate::login_item::support(),
             ..Capabilities::NONE
         }
     };
@@ -233,6 +240,7 @@ fn probe() -> Capabilities {
         system_sample: Support::Available,
         gpu_sample: crate::windows::sampler::gpu_support(),
         processes: Support::Available,
+        launch_at_login: crate::login_item::support(),
         ..Capabilities::NONE
     };
 
@@ -269,6 +277,7 @@ impl Capabilities {
             input_level: support,
             input_choice: support,
             homebrew: support,
+            launch_at_login: support,
         }
     }
 
@@ -296,6 +305,7 @@ impl Capabilities {
             Capability::InputLevel => self.input_level,
             Capability::InputChoice => self.input_choice,
             Capability::Homebrew => self.homebrew,
+            Capability::LaunchAtLogin => self.launch_at_login,
         }
     }
 
@@ -332,13 +342,14 @@ impl Capabilities {
             Capability::InputLevel => &mut self.input_level,
             Capability::InputChoice => &mut self.input_choice,
             Capability::Homebrew => &mut self.homebrew,
+            Capability::LaunchAtLogin => &mut self.launch_at_login,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 21] {
+    pub fn entries(&self) -> [(&'static str, Support); 22] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -362,6 +373,7 @@ impl Capabilities {
             input_level,
             input_choice,
             homebrew,
+            launch_at_login,
         } = *self;
         [
             ("tray", tray),
@@ -385,6 +397,7 @@ impl Capabilities {
             ("input_level", input_level),
             ("input_choice", input_choice),
             ("homebrew", homebrew),
+            ("launch_at_login", launch_at_login),
         ]
     }
 }
@@ -565,14 +578,14 @@ mod tests {
     }
 
     #[test]
-    fn windows_offers_its_functions_and_processes_but_no_clipboard_awake_or_gpu_in_a_test_build() {
+    fn windows_test_build_offers_its_functions_but_no_watch_awake_gpu_or_login() {
         if !cfg!(target_os = "windows") {
             return;
         }
-        // A test build never watches the clipboard, names its app, keeps the computer awake nor
-        // opens the GPU's PDH query, so `PasteboardWatch`, `SourceApp`, `KeepAwake` and
-        // `GpuSample` stay absent here; the processes are only read, and the only test that
-        // stops one stops a child it started.
+        // A test build never watches the clipboard, names its app, keeps the computer awake,
+        // opens the GPU's PDH query nor writes the login items, so `PasteboardWatch`,
+        // `SourceApp`, `KeepAwake`, `GpuSample` and `LaunchAtLogin` stay absent here; the
+        // processes are only read, and the only test that stops one stops a child it started.
         let offered = [
             Capability::Tray,
             Capability::GlobalHotkeys,
@@ -635,6 +648,22 @@ mod tests {
     }
 
     #[test]
+    fn a_test_build_never_reads_or_writes_the_login_items() {
+        assert_eq!(capabilities().launch_at_login, Support::Absent);
+        let command = crate::LoginCommand {
+            program: "/usr/bin/toolcrab".into(),
+            args: vec!["--background".into()],
+        };
+        assert!(is_unsupported(
+            &crate::launch_at_login(&command).unwrap_err()
+        ));
+        for enabled in [true, false] {
+            let error = crate::set_launch_at_login(enabled, &command).unwrap_err();
+            assert!(is_unsupported(&error), "{error:#}");
+        }
+    }
+
+    #[test]
     fn the_capabilities_are_probed_once_and_stay() {
         assert_eq!(capabilities(), capabilities());
         if cfg!(target_os = "macos") {
@@ -642,9 +671,10 @@ mod tests {
                 capabilities(),
                 Capabilities::ALL
                     .with(Capability::PerAppPlayback, Support::Absent)
-                    .with(Capability::OutputLevel, Support::Absent),
-                "macOS offers every function but commanding one app's player and the output \
-                 level"
+                    .with(Capability::OutputLevel, Support::Absent)
+                    .with(Capability::LaunchAtLogin, Support::Absent),
+                "macOS offers every function but commanding one app's player, the output level \
+                 and, in a test build, launch at login"
             );
         } else {
             // The tray, the hotkeys, pasting, the media keys, per-app playback, keep awake and the colour picker

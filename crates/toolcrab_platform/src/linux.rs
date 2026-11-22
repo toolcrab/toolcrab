@@ -28,6 +28,7 @@ pub mod color;
 pub mod files;
 pub mod gpu;
 pub mod icon_theme;
+pub mod login_item;
 pub mod machine;
 pub mod media;
 pub mod monitor;

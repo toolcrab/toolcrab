@@ -68,6 +68,9 @@ build, and the app is not notarised.
   the island, any number of rows). While nobody can see the window (closed, minimised,
   hidden, fully covered or on another Space) it pauses: nothing in it reads the system until
   it shows again.
+- **Launch at login** (on by default, Settings → General): Toolcrab starts with only its
+  tray icon when you log in (a LaunchAgent on macOS, an autostart entry on Linux, a `Run`
+  value on Windows); `toolcrab --background` starts it the same way by hand.
 - **CLI**: `toolcrab <feature> <command> …` talks to the running app.
 - **MCP server**: `toolcrab mcp` offers every command as a tool to desktop AI agents.
 
@@ -146,6 +149,7 @@ hide_from_capture = "clipboard"  # keep windows out of screenshots, recordings a
 language = "system"              # "system" (the first macOS language Toolcrab has) or a
                                  # language code: en, uk, ru, de, es-419, es-ES, fr-CA,
                                  # fr-FR, it, ja, pt-BR, tr
+launch_at_login = true           # start at login with only the menu-bar icon
 
 [clipboard]
 hotkey = "ctrl+opt+cmd+v"      # opens the popover on the clipboard tab; "" for none
