@@ -166,6 +166,8 @@ settings:
         label: "Ordre des lignes"
       listen_mic:
         label: "Afficher le niveau du micro"
+      allow_call_apps:
+        label: "Autoriser le réglage du volume des apps d’appels"
       volumes:
         label: "Volumes enregistrés"
     color:
@@ -273,6 +275,7 @@ settings:
     order_description: "Faites glisser une app par son icône ou son nom (ou appuyez sur %{alt}%{shift}↑ / %{alt}%{shift}↓) pour définir votre propre ordre ; les apps que vous n’avez pas placées suivent dans l’ordre automatique."
     reset_order: "Rétablir l’ordre automatique"
     listen_mic_description: "Le panneau du son mesure le micro tant qu'il est à l'écran. Désactivé : le micro n'est jamais enregistré."
+    allow_call_apps_description: "Zoom, Teams, FaceTime et les autres apps d’appels se règlent comme n’importe quelle app. Cela peut perturber l’annulation d’écho pendant les appels. Désactivé : elles ne sont jamais modifiées."
     volumes_description: "Les volumes que vous avez modifiés sont mémorisés par app. Activez Audio par app dans Modules pour les réinitialiser."
     reset_volumes:
       one: "Réinitialiser tous les volumes (%{count} enregistré)"

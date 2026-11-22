@@ -55,6 +55,8 @@ pub struct AudioSettings {
     pub order: Vec<String>,
     /// The sound panel shows the microphone's level (recording it while the panel shows).
     pub listen_mic: bool,
+    /// Call apps (see `service::Denial::CallApp`) are controlled like any other app.
+    pub allow_call_apps: bool,
 }
 
 impl AudioSettings {
@@ -96,6 +98,16 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::Bool,
             json!(false),
             "The sound panel measures the microphone while it is on screen; off: it is never recorded.",
+        )
+        .page("Audio"),
+        SettingSpec::new(
+            "audio",
+            "allow_call_apps",
+            "Allow volume control for call apps",
+            Kind::Bool,
+            json!(false),
+            "Zoom, Teams, FaceTime and other call apps can be controlled like any app; this can \
+             break echo cancellation in calls. Off: they are never touched.",
         )
         .page("Audio"),
         SettingSpec::new(
@@ -267,6 +279,16 @@ impl AudioHandle {
     /// Turns the microphone's level on or off.
     pub fn set_mic_listening(&self, on: bool) {
         self.shared.set_mic_listening(on);
+    }
+
+    /// Call apps may be controlled (off by default).
+    pub fn call_apps_allowed(&self) -> bool {
+        self.shared.call_apps_allowed()
+    }
+
+    /// Lets call apps be controlled, or not; off, their taps go at once.
+    pub fn set_call_apps_allowed(&self, on: bool) {
+        self.shared.set_call_apps_allowed(on);
     }
 
     /// The smoothed level (0–1) of the running device levels. One reader only: the panel.
@@ -2903,6 +2925,144 @@ pub(crate) mod tests {
         assert_eq!(setup.handle.saved_count(), 0);
         wait_until("no taps", || setup.source.taps().is_empty());
         assert!(!setup.handle.has_taps());
+    }
+
+    fn app_named(setup: &Setup, key: &str) -> AudioApp {
+        setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|app| app.key().as_deref() == Some(key))
+            .unwrap()
+    }
+
+    #[test]
+    fn call_apps_are_controlled_only_while_allowed_and_go_back_untouched() {
+        let mut setup = setup("au-call-apps");
+        started(&mut setup);
+        assert!(!setup.handle.call_apps_allowed(), "off by default");
+        let zoom = app_named(&setup, "us.zoom.xos");
+        assert!(!zoom.controllable);
+        assert_eq!(zoom.denial, Some(service::Denial::CallApp));
+        assert!(zoom.reason.unwrap().contains("call app"));
+        assert!(
+            run(
+                &mut setup.registry,
+                SET,
+                json!({ "app": "zoom.us", "volume": 30 })
+            )
+            .unwrap_err()
+            .message
+            .contains("call app")
+        );
+
+        setup.handle.set_call_apps_allowed(true);
+        let zoom = app_named(&setup, "us.zoom.xos");
+        assert!(zoom.controllable);
+        assert_eq!((zoom.denial, zoom.reason), (None, None));
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "zoom.us", "volume": 30 }),
+        )
+        .unwrap();
+        run(&mut setup.registry, MUTE, json!({ "app": "us.zoom.xos" })).unwrap();
+        setup.handle.set_volume("com.apple.Music", 50).unwrap();
+        wait_until("zoom and music tapped", || {
+            setup.source.taps().contains(&(vec![520], 0.0)) && setup.source.taps().len() == 2
+        });
+        let zoom = app_named(&setup, "us.zoom.xos");
+        assert_eq!((zoom.volume, zoom.muted), (30, true));
+
+        setup.handle.set_call_apps_allowed(false);
+        wait_until("only the zoom tap removed", || {
+            setup.source.taps() == [(vec![200], 0.25)]
+        });
+        let zoom = app_named(&setup, "us.zoom.xos");
+        assert!(!zoom.controllable);
+        assert_eq!(
+            (zoom.volume, zoom.muted, zoom.balance, zoom.output),
+            (100, false, 0, None),
+            "shown as the system plays it"
+        );
+        assert_eq!(setup.handle.saved_count(), 2, "the saved value is kept");
+        assert!(
+            run(&mut setup.registry, MUTE, json!({ "app": "us.zoom.xos" }))
+                .unwrap_err()
+                .message
+                .contains("call app")
+        );
+
+        setup.handle.set_call_apps_allowed(true);
+        wait_until("zoom tapped again with its saved value", || {
+            setup.source.taps().contains(&(vec![520], 0.0))
+        });
+        let zoom = app_named(&setup, "us.zoom.xos");
+        assert_eq!((zoom.volume, zoom.muted), (30, true));
+    }
+
+    #[test]
+    fn allowing_call_apps_leaves_other_denials_in_place() {
+        let mut setup = setup("au-call-apps-others");
+        start(&mut setup);
+        let mut processes = scene();
+        processes.push(process(700, None, true));
+        processes.push(process(800, Some("com.apple.logic10"), true));
+        setup.source.emit(processes, Some("speakers"));
+        wait_until("rows", || setup.handle.apps().len() == 6);
+        setup.handle.set_call_apps_allowed(true);
+        let apps = setup.handle.apps();
+        let no_bundle = apps.iter().find(|app| app.app_id.is_none()).unwrap();
+        assert_eq!(no_bundle.denial, Some(service::Denial::NoBundle));
+        assert!(!no_bundle.controllable);
+        let logic = app_named(&setup, "com.apple.logic10");
+        assert_eq!(logic.denial, Some(service::Denial::ProAudio));
+        assert!(
+            run(
+                &mut setup.registry,
+                SET,
+                json!({ "app": "com.apple.logic10", "volume": 30 })
+            )
+            .unwrap_err()
+            .message
+            .contains("music production")
+        );
+        assert!(app_named(&setup, "us.zoom.xos").controllable);
+        assert!(
+            setup.source.taps().is_empty(),
+            "nothing tapped by the switch alone"
+        );
+    }
+
+    #[test]
+    fn allow_call_apps_is_off_by_default_and_survives_a_save_and_load() {
+        let dir = TempDir::new("au-call-apps-setting");
+        let path = dir.path().join("config.toml");
+        let read = |settings: &toolcrab_core::Settings| {
+            settings
+                .section::<AudioSettings>("audio")
+                .map(|section| section.allow_call_apps)
+        };
+        let mut settings = toolcrab_core::Settings::default();
+        assert!(!read(&settings).unwrap(), "off without a section");
+        settings.set_key("audio", "listen_mic", true);
+        assert!(!read(&settings).unwrap(), "off when the key is missing");
+        settings.set_key("audio", "allow_call_apps", true);
+        settings.save(&path).unwrap();
+        let loaded = toolcrab_core::Settings::load(&path).unwrap();
+        assert!(read(&loaded).unwrap());
+        assert!(
+            loaded.section::<AudioSettings>("audio").unwrap().listen_mic,
+            "the other keys kept"
+        );
+        settings.set_key("audio", "allow_call_apps", false);
+        settings.save(&path).unwrap();
+        assert!(!read(&toolcrab_core::Settings::load(&path).unwrap()).unwrap());
+        settings.set_key("audio", "allow_call_apps", 1);
+        assert!(
+            read(&settings).is_err(),
+            "not a bool: the caller uses the default"
+        );
     }
 
     #[test]

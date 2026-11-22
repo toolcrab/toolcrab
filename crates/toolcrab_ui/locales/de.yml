@@ -160,6 +160,8 @@ settings:
         label: "Reihenfolge"
       listen_mic:
         label: "Mikrofonpegel anzeigen"
+      allow_call_apps:
+        label: "Lautstärkeregelung für Anruf-Apps erlauben"
       volumes:
         label: "Gespeicherte Lautstärken"
     color:
@@ -267,6 +269,7 @@ settings:
     order_description: "Eine App an Symbol oder Namen ziehen (oder %{alt}%{shift}↑ / %{alt}%{shift}↓ drücken), um eine eigene Reihenfolge festzulegen; nicht platzierte Apps folgen in automatischer Reihenfolge."
     reset_order: "Auf automatische Reihenfolge zurücksetzen"
     listen_mic_description: "Das Klangfeld misst das Mikrofon, solange es zu sehen ist. Aus: Das Mikrofon wird nie aufgenommen."
+    allow_call_apps_description: "Zoom, Teams, FaceTime und andere Anruf-Apps lassen sich wie jede App regeln. Das kann die Echounterdrückung in Anrufen stören. Aus: Sie werden nie angetastet."
     volumes_description: "Geänderte Lautstärken werden pro App gemerkt. Zum Zurücksetzen „Audio pro App“ in „Module“ einschalten."
     reset_volumes:
       one: "Alle Lautstärken zurücksetzen (%{count} gespeichert)"

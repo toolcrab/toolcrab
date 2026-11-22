@@ -166,6 +166,8 @@ settings:
         label: "Ordine delle righe"
       listen_mic:
         label: "Mostra il livello del microfono"
+      allow_call_apps:
+        label: "Consenti il controllo del volume delle app per chiamate"
       volumes:
         label: "Volumi salvati"
     color:
@@ -273,6 +275,7 @@ settings:
     order_description: "Trascina un'app per l'icona o il nome (o premi %{alt}%{shift}↑ / %{alt}%{shift}↓) per impostare il tuo ordine; le app che non hai posizionato seguono in ordine automatico."
     reset_order: Ripristina ordine automatico
     listen_mic_description: "Il pannello audio misura il microfono finché è sullo schermo. Disattivato: il microfono non viene mai registrato."
+    allow_call_apps_description: "Zoom, Teams, FaceTime e le altre app per chiamate si possono regolare come qualsiasi app. Può compromettere la cancellazione dell'eco durante le chiamate. Disattivato: non vengono mai toccate."
     volumes_description: I volumi che hai modificato vengono ricordati per ogni app. Attiva Audio per app in Moduli per ripristinarli.
     reset_volumes:
       one: Ripristina tutti i volumi (%{count} salvato)

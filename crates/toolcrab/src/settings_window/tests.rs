@@ -280,7 +280,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("modules", 10),
             ("agents", 3),
             ("clipboard", 9),
-            ("audio", 5),
+            ("audio", 6),
             ("island", 26),
             ("color", 12),
             ("monitor", 1),
@@ -1133,6 +1133,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
     assert_eq!(
         hidden(Capability::PerAppVolume),
         [
+            "audio.allow_call_apps",
             "audio.listen_mic",
             "audio.order",
             "audio.sort",

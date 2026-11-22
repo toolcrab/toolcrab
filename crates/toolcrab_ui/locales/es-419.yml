@@ -166,6 +166,8 @@ settings:
         label: "Orden de las filas"
       listen_mic:
         label: "Mostrar el nivel del micrófono"
+      allow_call_apps:
+        label: "Permitir el control de volumen de las apps de llamadas"
       volumes:
         label: "Volúmenes guardados"
     color:
@@ -273,6 +275,7 @@ settings:
     order_description: "Arrastrar una app por su ícono o su nombre (o presionar %{alt}%{shift}↑ / %{alt}%{shift}↓) para definir un orden propio; las apps sin ubicar siguen en orden automático."
     reset_order: "Restablecer el orden automático"
     listen_mic_description: "El panel de sonido mide el micrófono mientras está en pantalla. Desactivado: el micrófono nunca se graba."
+    allow_call_apps_description: "Zoom, Teams, FaceTime y otras apps de llamadas se pueden controlar como cualquier app. Esto puede afectar la cancelación de eco en las llamadas. Desactivado: nunca se tocan."
     volumes_description: "Los volúmenes cambiados se recuerdan por app. Para restablecerlos, activa Audio por app en Módulos."
     reset_volumes:
       one: "Restablecer todos los volúmenes (%{count} guardado)"

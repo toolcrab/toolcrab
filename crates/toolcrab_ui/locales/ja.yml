@@ -154,6 +154,8 @@ settings:
         label: "行の順序"
       listen_mic:
         label: "マイクのレベルを表示"
+      allow_call_apps:
+        label: "通話アプリの音量調整を許可"
       volumes:
         label: "保存された音量"
     color:
@@ -261,6 +263,7 @@ settings:
     order_description: "アプリのアイコンまたは名前をドラッグして（または%{alt}%{shift}↑ / %{alt}%{shift}↓を押して）独自の順序を設定します。配置していないアプリは、その後に自動の順序で並びます。"
     reset_order: "自動の順序に戻す"
     listen_mic_description: "サウンドパネルが画面に表示されている間だけマイクを測定します。オフ：マイクは一切録音されません。"
+    allow_call_apps_description: "Zoom、Teams、FaceTime などの通話アプリをほかのアプリと同じように調整できます。通話のエコーキャンセルが正しく働かなくなるおそれがあります。オフ：一切変更しません。"
     volumes_description: "変更した音量はアプリごとに記憶されます。リセットするには、「モジュール」で「アプリ別の音量」をオンにしてください。"
     reset_volumes:
       other: "すべての音量をリセット（%{count}件保存済み）"

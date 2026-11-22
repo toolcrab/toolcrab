@@ -8,7 +8,7 @@ use toolcrab_platform::TapError;
 use toolcrab_ui::{i18n, t, tokens};
 
 use crate::SortMode;
-use crate::service::{AudioApp, Denial, MAX_BALANCE, MAX_VOLUME, denial, snap_balance};
+use crate::service::{AudioApp, Denial, MAX_BALANCE, MAX_VOLUME, snap_balance};
 
 /// A dragged value this close to 100 % lands on 100 %.
 pub const SNAP_ZONE: u16 = 3;
@@ -117,9 +117,7 @@ pub fn app_device_tooltip(chosen: Option<&crate::service::AppOutput>) -> String 
 /// Why `app` cannot be controlled, or why its tap failed, in the user's language (the
 /// commands return the English `AudioApp::reason`).
 pub fn reason_label(app: &AudioApp) -> Option<String> {
-    if !app.controllable
-        && let Some(denial) = denial(app.app_id.as_ref())
-    {
+    if let Some(denial) = app.denial {
         return Some(match denial {
             Denial::NoBundle => t!("audio.reason.no_bundle"),
             Denial::Toolcrab => t!("audio.reason.toolcrab"),
@@ -900,6 +898,7 @@ mod tests {
             muted: false,
             balance: 0,
             controllable: true,
+            denial: None,
             reason: None,
             tap_error: None,
             has_owner: true,
@@ -1902,11 +1901,15 @@ mod tests {
 
     #[test]
     fn the_ui_reason_is_a_sentence_and_the_command_reason_stays_english() {
-        let denied = |bundle: Option<&str>| AudioApp {
-            controllable: false,
-            reason: crate::service::denial(bundle.map(toolcrab_platform::AppId::parse).as_ref())
-                .map(|denial| denial.to_string()),
-            ..app("App", bundle)
+        let denied = |bundle: Option<&str>| {
+            let denial =
+                crate::service::denial(bundle.map(toolcrab_platform::AppId::parse).as_ref(), false);
+            AudioApp {
+                controllable: false,
+                denial,
+                reason: denial.map(|denial| denial.to_string()),
+                ..app("App", bundle)
+            }
         };
         let zoom = denied(Some("us.zoom.xos"));
         assert_eq!(
@@ -1931,6 +1934,11 @@ mod tests {
             "It has no bundle id, so its volume could not be remembered."
         );
         assert_eq!(reason_label(&app("Music", Some("com.apple.Music"))), None);
+        assert_eq!(
+            reason_label(&app("zoom.us", Some("us.zoom.xos"))),
+            None,
+            "a call app allowed in Settings is controllable"
+        );
     }
 
     #[test]

@@ -160,6 +160,8 @@ settings:
         label: "Satır sırası"
       listen_mic:
         label: "Mikrofon seviyesini göster"
+      allow_call_apps:
+        label: "Arama uygulamalarında ses denetimine izin ver"
       volumes:
         label: "Kaydedilen ses düzeyleri"
     color:
@@ -267,6 +269,7 @@ settings:
     order_description: "Kendi sıranızı belirlemek için bir uygulamayı simgesinden veya adından sürükleyin (ya da %{alt}%{shift}↑ / %{alt}%{shift}↓ tuşlarına basın); yerleştirmediğiniz uygulamalar ardından otomatik sırayla gelir."
     reset_order: "Otomatik sıraya sıfırla"
     listen_mic_description: "Ses paneli ekrandayken mikrofonu ölçer. Kapalı: mikrofon hiçbir zaman kaydedilmez."
+    allow_call_apps_description: "Zoom, Teams, FaceTime ve diğer arama uygulamaları her uygulama gibi denetlenebilir. Bu, aramalarda yankı engellemeyi bozabilir. Kapalı: bunlara hiç dokunulmaz."
     volumes_description: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır. Bunları sıfırlamak için Modüller'de “Uygulama başına ses” modülünü açın."
     reset_volumes:
       one: "Tüm ses düzeylerini sıfırla (%{count} kayıtlı)"

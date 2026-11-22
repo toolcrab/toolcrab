@@ -168,6 +168,8 @@ settings:
         label: "Row order"
       listen_mic:
         label: "Show the microphone level"
+      allow_call_apps:
+        label: "Allow volume control for call apps"
       volumes:
         label: "Saved volumes"
     color:
@@ -275,6 +277,7 @@ settings:
     order_description: "Drag an app by its icon or name (or press %{alt}%{shift}↑ / %{alt}%{shift}↓) to set your own order; apps you have not placed follow it in the automatic order."
     reset_order: Reset to automatic order
     listen_mic_description: "The sound panel measures the microphone while it is on screen. Off: the microphone is never recorded."
+    allow_call_apps_description: "Zoom, Teams, FaceTime and other call apps can be controlled like any app. This can break echo cancellation in calls. Off: they are never touched."
     volumes_description: Volumes you changed are remembered per app. Turn on Per-app audio in Modules to reset them.
     reset_volumes:
       one: Reset all volumes (%{count} saved)

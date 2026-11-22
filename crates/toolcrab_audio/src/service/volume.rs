@@ -149,27 +149,20 @@ pub const NEVER_CONTROLLED: &[(&str, Denial)] = &[
     ("com.steinberg.cubase", Denial::ProAudio),
 ];
 
-/// Why an app cannot be controlled, or `None` when it can.
-pub fn not_controllable_reason(row: &AppRow) -> Option<String> {
-    denial(row.app_id.as_ref()).map(|denial| denial.to_string())
-}
-
-/// Why the app `bundle_id` cannot be controlled (Toolcrab itself, the deny-list), if so.
-pub fn bundle_reason(bundle_id: &str) -> Option<String> {
-    bundle_denial(bundle_id).map(|denial| denial.to_string())
-}
-
-/// Why an app with `app` (`None`: it has no id) is never controlled, if so. The lists are of
-/// macOS bundle ids; an app of another kind is controlled.
-pub fn denial(app: Option<&AppId>) -> Option<Denial> {
+/// Why an app with `app` (`None`: it has no id) is never controlled, if so; with
+/// `allow_calls`, call apps are controlled like any other. The lists are of macOS bundle ids;
+/// an app of another kind is controlled.
+pub fn denial(app: Option<&AppId>, allow_calls: bool) -> Option<Denial> {
     let Some(app) = app else {
         return Some(Denial::NoBundle);
     };
-    app.as_bundle().and_then(bundle_denial)
+    app.as_bundle()
+        .and_then(|bundle_id| bundle_denial(bundle_id, allow_calls))
 }
 
-/// Why the app `bundle_id` is never controlled (Toolcrab itself, the deny-list), if so.
-pub fn bundle_denial(bundle_id: &str) -> Option<Denial> {
+/// Why the app `bundle_id` is never controlled (Toolcrab itself, the deny-list), if so; with
+/// `allow_calls`, call apps are controlled like any other.
+pub fn bundle_denial(bundle_id: &str, allow_calls: bool) -> Option<Denial> {
     if bundle_id.starts_with("org.toolcrab.Toolcrab") {
         return Some(Denial::Toolcrab);
     }
@@ -177,6 +170,7 @@ pub fn bundle_denial(bundle_id: &str) -> Option<Denial> {
         .iter()
         .find(|(prefix, _)| bundle_id.starts_with(prefix))
         .map(|(_, denial)| *denial)
+        .filter(|denial| !(allow_calls && *denial == Denial::CallApp))
 }
 
 /// True for failures that can go away by themselves (the app's processes come back, an output
@@ -546,7 +540,10 @@ mod tests {
 
     #[test]
     fn deny_list_names_the_reason_and_lets_others_pass() {
-        let reason = |bundle: Option<&str>| not_controllable_reason(&row("x", bundle, true));
+        let reason = |bundle: Option<&str>| {
+            let row = row("x", bundle, true);
+            denial(row.app_id.as_ref(), false).map(|denial| denial.to_string())
+        };
         assert_eq!(reason(Some("com.google.Chrome")), None);
         assert_eq!(reason(Some("com.apple.Music")), None);
         assert!(reason(Some("us.zoom.xos")).unwrap().contains("call app"));
@@ -589,6 +586,40 @@ mod tests {
             "the lists are of bundle ids"
         );
         assert_eq!(reason(Some("exe:/usr/bin/zoom")), None);
+    }
+
+    #[test]
+    fn allowing_calls_frees_every_call_app_and_nothing_else() {
+        for (bundle_id, listed) in NEVER_CONTROLLED {
+            assert_eq!(
+                bundle_denial(bundle_id, false),
+                Some(*listed),
+                "{bundle_id}"
+            );
+            let allowed = bundle_denial(bundle_id, true);
+            if *listed == Denial::CallApp {
+                assert_eq!(allowed, None, "{bundle_id}");
+            } else {
+                assert_eq!(allowed, Some(*listed), "{bundle_id}");
+            }
+        }
+        assert_eq!(bundle_denial("com.microsoft.teams2", true), None, "prefix");
+        assert_eq!(
+            bundle_denial("org.toolcrab.Toolcrab", true),
+            Some(Denial::Toolcrab)
+        );
+        assert_eq!(
+            bundle_denial("com.apple.logic10", true),
+            Some(Denial::ProAudio)
+        );
+        assert_eq!(denial(None, true), Some(Denial::NoBundle));
+        assert_eq!(denial(Some(&AppId::bundle("us.zoom.xos")), true), None);
+        assert_eq!(
+            denial(Some(&AppId::bundle("us.zoom.xos")), false),
+            Some(Denial::CallApp)
+        );
+        assert_eq!(bundle_denial("com.google.Chrome", true), None);
+        assert_eq!(bundle_denial("com.google.Chrome", false), None);
     }
 
     fn rows() -> Vec<AppRow> {

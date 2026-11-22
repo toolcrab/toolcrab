@@ -34,8 +34,7 @@ pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 pub use volume::{
     Action, Denial, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget, active_routes,
-    bundle_denial, bundle_reason, can_heal, denial, not_controllable_reason, plan, resolve,
-    resolve_device,
+    bundle_denial, can_heal, denial, plan, resolve, resolve_device,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,6 +94,8 @@ pub struct AudioApp {
     /// -100 (full left) to 100 (full right); 0 is the centre.
     pub balance: i32,
     pub controllable: bool,
+    /// Why the app is never controlled (`None`: it is controllable).
+    pub denial: Option<Denial>,
     /// Why the app cannot be controlled, or why its tap failed.
     pub reason: Option<String>,
     /// The last tap failure of this app, if any.
@@ -187,6 +188,8 @@ pub struct Shared {
     panel_until: Mutex<Option<Instant>>,
     /// The user wants the microphone's level while the panel shows (off: never recorded).
     mic_listening: Mutex<bool>,
+    /// Call apps are controlled like any other (off: they are never tapped).
+    call_apps_allowed: Mutex<bool>,
     /// Meters of the running device levels, and the last shown level of each.
     device_meters: Mutex<BTreeMap<AudioSide, Arc<TapMeter>>>,
     device_levels: Mutex<BTreeMap<AudioSide, (f32, Instant)>>,
@@ -280,13 +283,21 @@ impl Shared {
             .zip(playback)
             .map(|(row, player)| {
                 let key = row.key().unwrap_or_default();
-                let setting = settings.get(&key).copied().unwrap_or_default();
-                let denied = not_controllable_reason(&row);
-                let output = routes.get(&key).map(|route| AppOutput {
-                    uid: route.uid.clone(),
-                    name: route.name.clone(),
-                    connected: devices.iter().any(|device| device.uid == route.uid),
-                });
+                let denial = self.denial(&row);
+                // A denied app plays untouched, whatever is stored for it.
+                let setting = match denial {
+                    None => settings.get(&key).copied().unwrap_or_default(),
+                    Some(_) => Setting::default(),
+                };
+                let denied = denial.map(|denial| denial.to_string());
+                let output = routes
+                    .get(&key)
+                    .filter(|_| denial.is_none())
+                    .map(|route| AppOutput {
+                        uid: route.uid.clone(),
+                        name: route.name.clone(),
+                        connected: devices.iter().any(|device| device.uid == route.uid),
+                    });
                 AudioApp {
                     output,
                     playback: player
@@ -298,6 +309,7 @@ impl Shared {
                     muted: setting.muted,
                     balance: setting.balance,
                     controllable: denied.is_none(),
+                    denial,
                     reason: denied.or_else(|| errors.get(&key).map(|error| error.to_string())),
                     tap_error: errors.get(&key).cloned(),
                     name: row.name,
@@ -391,7 +403,7 @@ impl Shared {
         let rows = self.rows();
         let bundle = match resolve(&rows, app) {
             Ok(row) => {
-                if let Some(reason) = not_controllable_reason(row) {
+                if let Some(reason) = self.denial(row) {
                     return Err(format!("{} cannot be routed: {reason}", row.name));
                 }
                 row.key().expect("controllable rows have an app id")
@@ -399,7 +411,7 @@ impl Shared {
             Err(error) if !app.contains('.') => return Err(error),
             Err(_) => app.trim().to_string(),
         };
-        if let Some(reason) = bundle_reason(&bundle) {
+        if let Some(reason) = bundle_denial(&bundle, self.call_apps_allowed()) {
             return Err(format!("{bundle} cannot be routed: {reason}"));
         }
         let route = match device {
@@ -598,6 +610,25 @@ impl Shared {
         *lock(&self.mic_listening)
     }
 
+    pub fn call_apps_allowed(&self) -> bool {
+        *lock(&self.call_apps_allowed)
+    }
+
+    /// Lets call apps be controlled, or not; off, their taps go at once and they play untouched
+    /// (their saved volumes are kept for when it is turned on again).
+    pub fn set_call_apps_allowed(&self, on: bool) {
+        let changed = std::mem::replace(&mut *lock(&self.call_apps_allowed), on) != on;
+        if changed {
+            self.ask_reconcile();
+            self.notify();
+        }
+    }
+
+    /// Why `row` is never controlled now (see `denial`), if so.
+    fn denial(&self, row: &AppRow) -> Option<Denial> {
+        denial(row.app_id.as_ref(), self.call_apps_allowed())
+    }
+
     /// Turns the microphone's level on or off; while the panel shows it starts or stops at once.
     pub fn set_mic_listening(&self, on: bool) {
         let changed = std::mem::replace(&mut *lock(&self.mic_listening), on) != on;
@@ -745,7 +776,7 @@ impl Shared {
     ) -> Result<AudioApp, String> {
         let rows = self.rows();
         let row = resolve(&rows, app)?;
-        if let Some(reason) = not_controllable_reason(row) {
+        if let Some(reason) = self.denial(row) {
             return Err(format!("{} cannot be controlled: {reason}", row.name));
         }
         let key = row.key().expect("controllable rows have an app id");
@@ -1306,7 +1337,7 @@ impl Controller {
     fn reconcile(&mut self) {
         let apps: BTreeMap<String, Vec<Pid>> = lock(&self.shared.rows)
             .iter()
-            .filter(|row| not_controllable_reason(row).is_none())
+            .filter(|row| self.shared.denial(row).is_none())
             .filter_map(|row| Some((row.key()?, row.pids.clone())))
             .collect();
         let settings = lock(&self.shared.settings).clone();
@@ -1439,7 +1470,7 @@ impl Controller {
         }
         let playing: BTreeMap<String, Vec<Pid>> = lock(&self.shared.rows)
             .iter()
-            .filter(|row| row.playing && not_controllable_reason(row).is_none())
+            .filter(|row| row.playing && self.shared.denial(row).is_none())
             .filter_map(|row| Some((row.key()?, row.pids.clone())))
             .collect();
         let current: BTreeMap<String, TapTarget> = self
