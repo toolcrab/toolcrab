@@ -1,13 +1,13 @@
 //! Files and folders that only their owner may read: the app's data holds clipboard history,
-//! which can include passwords. On Unix a folder is 0700 and a file 0600; another OS returns
-//! `Unsupported` until its backend sets its own access rules.
+//! which can include passwords. On Unix a folder is 0700 and a file 0600. On Windows they are
+//! created plainly: the app's folders live under the user profile, private by its inherited ACL.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
 #[cfg(unix)]
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{DirBuilder, OpenOptions};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
@@ -15,24 +15,16 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 #[cfg(unix)]
 const NOT_OWNER: u32 = 0o077;
 
-#[cfg(not(unix))]
-fn unsupported() -> io::Error {
-    io::Error::other(crate::Unsupported("files only their owner may read"))
-}
-
-/// Creates  and its missing parents, each the owner's only.
+/// Creates `dir` and its missing parents, each the owner's only.
 pub fn create_dirs(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     return DirBuilder::new().recursive(true).mode(0o700).create(dir);
 
     #[cfg(not(unix))]
-    {
-        let _ = dir;
-        Err(unsupported())
-    }
+    return fs::create_dir_all(dir);
 }
 
-/// Creates the new file  (it must not exist), the owner's only, for writing.
+/// Creates the new file `path` (it must not exist), the owner's only, for writing.
 pub fn create_file(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     return OpenOptions::new()
@@ -41,11 +33,15 @@ pub fn create_file(path: &Path) -> io::Result<File> {
         .mode(0o600)
         .open(path);
 
+    // Windows refuses a new file where a folder is as access denied.
     #[cfg(not(unix))]
-    {
-        let _ = path;
-        Err(unsupported())
-    }
+    return File::create_new(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::PermissionDenied && fs::symlink_metadata(path).is_ok() {
+            io::Error::new(io::ErrorKind::AlreadyExists, error)
+        } else {
+            error
+        }
+    });
 }
 
 /// Writes `bytes` to `path`, creating the parent directory. The data goes to `<path>.tmp` first,
@@ -62,8 +58,8 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     temp.push(".tmp");
     let temp = Path::new(&temp);
     // A stale temp may be looser or a link; a new file never writes through one.
-    if std::fs::symlink_metadata(temp).is_ok_and(|meta| !meta.is_dir()) {
-        let _ = std::fs::remove_file(temp);
+    if fs::symlink_metadata(temp).is_ok_and(|meta| !meta.is_dir()) {
+        let _ = fs::remove_file(temp);
     }
     // On macOS `sync_all` is F_FULLFSYNC, which also flushes the drive's cache.
     let written = create_file(temp).and_then(|mut file| {
@@ -71,11 +67,11 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         file.sync_all()
     });
     if let Err(error) = written {
-        let _ = std::fs::remove_file(temp);
+        let _ = fs::remove_file(temp);
         return Err(error).with_context(|| format!("cannot write {}", temp.display()));
     }
-    if let Err(error) = std::fs::rename(temp, path) {
-        let _ = std::fs::remove_file(temp);
+    if let Err(error) = fs::rename(temp, path) {
+        let _ = fs::remove_file(temp);
         return Err(error).with_context(|| format!("cannot replace {}", path.display()));
     }
     // Makes the rename itself durable; the new content is already in place, so a file system
@@ -115,20 +111,20 @@ pub fn make_owner_only(dir: &Path) -> io::Result<usize> {
     Ok(tightened)
 }
 
+/// Creates `dir` when missing; the inherited ACL already keeps it the owner's. Returns 0.
 #[cfg(not(unix))]
 pub fn make_owner_only(dir: &Path) -> io::Result<usize> {
-    let _ = dir;
-    Err(unsupported())
+    create_dirs(dir).map(|()| 0)
 }
 
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::symlink;
-    use std::path::PathBuf;
+/// Helpers for the tests of the crate's files.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::fs;
+    use std::path::{Path, PathBuf};
 
     /// A fresh temporary folder, removed with everything in it when dropped.
-    struct TestDir(PathBuf);
+    pub(crate) struct TestDir(PathBuf);
 
     impl std::ops::Deref for TestDir {
         type Target = Path;
@@ -144,13 +140,34 @@ mod tests {
         }
     }
 
-    fn test_dir(name: &str) -> TestDir {
+    pub(crate) fn test_dir(name: &str) -> TestDir {
         let dir =
             std::env::temp_dir().join(format!("toolcrab-platform-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         TestDir(dir)
     }
+
+    /// Asserts that `path` has the permission bits `mode`, such as `0o600`. Unix only:
+    /// elsewhere a no-op, so the rest of a test still runs.
+    #[track_caller]
+    pub(crate) fn assert_mode(path: &Path, mode: u32) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let actual = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(actual, mode, "{}", path.display());
+        }
+        #[cfg(not(unix))]
+        let _ = (path, mode);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::testing::test_dir;
+    use super::*;
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn a_test_dir_is_removed_with_its_content() {

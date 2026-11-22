@@ -147,7 +147,7 @@ mod tests {
         move |name| {
             installed
                 .contains(&name)
-                .then(|| Path::new("/usr/bin").join(name))
+                .then(|| PathBuf::from(format!("/usr/bin/{name}")))
         }
     }
 

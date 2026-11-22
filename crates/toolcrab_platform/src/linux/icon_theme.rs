@@ -561,6 +561,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    #[cfg(unix)]
     #[test]
     fn data_dirs_with_trailing_slashes_give_each_icon_folder_once() {
         let env = |name: &str| match name {
@@ -590,6 +592,8 @@ mod tests {
         assert_eq!(bases, expected);
     }
 
+    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    #[cfg(unix)]
     #[test]
     fn an_icon_value_is_a_path_or_a_name_with_its_ending_dropped() {
         let base = temp_dir("value");

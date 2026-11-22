@@ -291,6 +291,7 @@ impl TokenStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::owner_only::testing::{assert_mode, test_dir};
 
     #[test]
     fn pasting_needs_a_restoring_portal_with_a_keyboard_and_an_x_server() {
@@ -615,24 +616,6 @@ mod tests {
         assert_eq!(parse_token(&"a".repeat(TOKEN_MAX + 1)), None);
     }
 
-    /// A fresh temporary folder, removed with everything in it when dropped.
-    struct TestDir(PathBuf);
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn test_dir(name: &str) -> TestDir {
-        let dir = std::env::temp_dir().join(format!(
-            "toolcrab-platform-paste-{}-{name}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        TestDir(dir)
-    }
-
     #[test]
     fn the_token_lives_in_the_state_folder() {
         assert_eq!(
@@ -641,20 +624,17 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_stored_token_is_read_back_replaced_and_forgotten() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = test_dir("store");
-        let path = token_path(&dir.0);
+        let dir = test_dir("paste-store");
+        let path = token_path(&dir);
         let mut store = TokenStore::new(path.clone());
         assert_eq!(store.token(), None, "none yet");
         assert!(!store.apply(TokenChange::Keep));
         assert!(store.apply(TokenChange::Store("first".into())));
         assert_eq!(read_token(&path).as_deref(), Some("first"));
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&path), 0o600);
-        assert_eq!(mode(path.parent().unwrap()), 0o700);
+        assert_mode(&path, 0o600);
+        assert_mode(path.parent().unwrap(), 0o700);
         assert!(store.apply(TokenChange::Store("second".into())));
         assert_eq!(store.token().as_deref(), Some("second"), "replaced");
         assert!(store.apply(TokenChange::Keep));
@@ -669,11 +649,10 @@ mod tests {
         assert!(!store.apply(TokenChange::Keep));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_token_that_cannot_be_written_is_kept_in_memory_and_written_later() {
-        let dir = test_dir("unwritable");
-        let path = token_path(&dir.0);
+        let dir = test_dir("paste-unwritable");
+        let path = token_path(&dir);
         let mut store = TokenStore::new(path.clone());
         assert!(store.apply(TokenChange::Store("spent".into())));
         // A folder in the temporary file's place makes the next write fail.
@@ -702,8 +681,8 @@ mod tests {
     #[test]
     fn a_spent_token_that_cannot_be_removed_is_never_sent() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = test_dir("locked");
-        let path = token_path(&dir.0);
+        let dir = test_dir("paste-locked");
+        let path = token_path(&dir);
         let folder = path.parent().unwrap().to_path_buf();
         let mut store = TokenStore::new(path.clone());
         assert!(store.apply(TokenChange::Store("spent".into())));

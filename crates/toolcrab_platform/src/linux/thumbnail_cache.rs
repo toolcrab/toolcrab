@@ -259,6 +259,8 @@ mod tests {
         assert_eq!(cache_name(""), "d41d8cd98f00b204e9800998ecf8427e.png");
     }
 
+    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    #[cfg(unix)]
     #[test]
     fn the_uri_is_escaped_as_glib_escapes_a_path() {
         let uri = |path: &str| thumbnail_uri(Path::new(path));
@@ -290,6 +292,8 @@ mod tests {
         assert_eq!(thumbnail_uri(path).unwrap(), "file:///data/caf%E9%7F");
     }
 
+    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    #[cfg(unix)]
     #[test]
     fn the_cache_root_follows_xdg_and_ignores_relative_values() {
         let root = |vars: &[(&str, &str)]| {
@@ -553,8 +557,9 @@ mod tests {
         assert_eq!(mtime_secs(at(1_700_000_000, 999_999_999)), 1_700_000_000);
         assert_eq!(mtime_secs(at(1, 0)), 1);
         assert_eq!(mtime_secs(UNIX_EPOCH - Duration::new(1, 0)), -1);
-        assert_eq!(mtime_secs(UNIX_EPOCH - Duration::new(1, 1)), -2);
-        assert_eq!(mtime_secs(UNIX_EPOCH - Duration::new(0, 1)), -1);
+        // 100 ns: the finest step of a Windows `SystemTime`.
+        assert_eq!(mtime_secs(UNIX_EPOCH - Duration::new(1, 100)), -2);
+        assert_eq!(mtime_secs(UNIX_EPOCH - Duration::new(0, 100)), -1);
     }
 
     fn temp_dir(name: &str) -> PathBuf {

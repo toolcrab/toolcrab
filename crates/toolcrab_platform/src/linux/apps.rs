@@ -859,6 +859,8 @@ mod tests {
         assert_eq!(program(""), None);
     }
 
+    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    #[cfg(unix)]
     #[test]
     fn data_dirs_put_the_home_first_and_skip_relative_and_repeated_ones() {
         let env = |vars: Vec<(&'static str, &'static str)>| {

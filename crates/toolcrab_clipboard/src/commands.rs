@@ -564,7 +564,7 @@ mod tests {
     fn run(entries: &[Entry], name: &str, args: Value) -> Result<Value> {
         read(
             entries,
-            &|file| Some(PathBuf::from("/data/images").join(file)),
+            &|file| Some(PathBuf::from(format!("/data/images/{file}"))),
             &Command::new(name, args),
         )
     }

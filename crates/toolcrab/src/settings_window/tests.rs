@@ -449,6 +449,8 @@ fn a_plain_path_stays_bare_and_anything_else_is_single_quoted() {
     }
 }
 
+// Runs `/bin/sh`, a Unix shell.
+#[cfg(unix)]
 #[test]
 fn a_quoted_path_reaches_the_program_unchanged_through_a_shell() {
     let paths = [

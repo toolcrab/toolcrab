@@ -448,6 +448,7 @@ mod tests {
 
     /// Runs `/bin/sh` (not brew) through the real runner: the streaming, the exit code, the
     /// timeout and the cancel, with processes this test starts itself.
+    #[cfg(unix)]
     #[test]
     fn the_system_runner_streams_times_out_and_cancels_its_own_child() {
         let sh = Path::new("/bin/sh");
