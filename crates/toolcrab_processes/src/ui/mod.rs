@@ -309,7 +309,7 @@ impl ProcessesSection {
                     theme.muted_foreground,
                 ))
                 .into_any_element(),
-            Phase::StillRunning => {
+            Phase::StillRunning(why) => {
                 let force = Button::new(id("force"))
                     .label(t!("processes.stop.force"))
                     .danger()
@@ -321,7 +321,7 @@ impl ProcessesSection {
                         })
                     });
                 row.child(text(
-                    t!("processes.stop.still_running", name = flow.name),
+                    force_offer_text(&flow.name, why.as_ref()),
                     theme.warning,
                 ))
                 .child(force)

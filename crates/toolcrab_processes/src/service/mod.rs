@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use toolcrab_core::lease::{Lease, SamplerThread};
-use toolcrab_platform::{AppGroup, ListeningPort, Pid, ProcessSample, StopMode};
+use toolcrab_platform::{AppGroup, ForceNeeded, ListeningPort, Pid, ProcessSample, StopMode};
 
 use list::{Port, Process, cpu_percent, merge_ports};
 use stop::{Me, Reason, Stopper, Target, may_stop};
@@ -360,9 +360,12 @@ impl Stopper for Shared {
         } else {
             StopMode::AskToClose
         };
-        self.source
-            .stop(process.pid, mode)
-            .map_err(|error| Reason::Failed(format!("{error:#}")))?;
+        self.source.stop(process.pid, mode).map_err(|error| {
+            match error.downcast_ref::<ForceNeeded>() {
+                Some(_) => Reason::ForceNeeded,
+                None => Reason::Failed(format!("{error:#}")),
+            }
+        })?;
         Ok(process.name)
     }
 
@@ -412,6 +415,8 @@ pub(crate) mod tests {
         pub processes: Mutex<Vec<ProcessSample>>,
         pub sockets: Mutex<Vec<ListeningPort>>,
         pub signals: Mutex<Vec<(Pid, StopMode)>>,
+        /// The error a polite stop gets instead of being sent.
+        pub polite_error: Mutex<Option<fn() -> anyhow::Error>>,
         pub reads: AtomicUsize,
         pub app_lookups: AtomicUsize,
         pub step: u64,
@@ -461,6 +466,7 @@ pub(crate) mod tests {
                     },
                 ]),
                 signals: Mutex::new(Vec::new()),
+                polite_error: Mutex::new(None),
                 reads: AtomicUsize::new(0),
                 app_lookups: AtomicUsize::new(0),
                 step: 50_000_000,
@@ -511,6 +517,9 @@ pub(crate) mod tests {
         }
 
         fn stop(&self, pid: Pid, mode: StopMode) -> Result<()> {
+            if let (StopMode::AskToClose, Some(error)) = (mode, *lock(&self.polite_error)) {
+                return Err(error());
+            }
             lock(&self.signals).push((pid, mode));
             Ok(())
         }
@@ -742,6 +751,35 @@ pub(crate) mod tests {
         assert!(shared.alive(11, 1_011));
         assert!(!shared.alive(11, 1_012));
         assert!(!shared.alive(77, 0));
+    }
+
+    #[test]
+    fn a_polite_stop_that_cannot_be_sent_asks_for_force_and_other_errors_fail() {
+        let (shared, source) = shared();
+        *lock(&source.polite_error) = Some(|| anyhow::Error::new(ForceNeeded));
+        assert_eq!(
+            shared.stop(11, Some(1_011), false),
+            Err(Reason::ForceNeeded)
+        );
+        *lock(&source.polite_error) =
+            Some(|| anyhow::Error::new(ForceNeeded).context("posting WM_CLOSE"));
+        assert_eq!(
+            shared.stop(11, Some(1_011), false),
+            Err(Reason::ForceNeeded),
+            "behind a context too"
+        );
+        *lock(&source.polite_error) = Some(|| anyhow::anyhow!("Access is denied."));
+        assert_eq!(
+            shared.stop(11, Some(1_011), false),
+            Err(Reason::Failed("Access is denied.".into()))
+        );
+        assert!(lock(&source.signals).is_empty());
+        assert_eq!(shared.stop(11, Some(1_011), true), Ok("node".into()));
+        assert_eq!(*lock(&source.signals), [(Pid(11), StopMode::Force)]);
+        assert_eq!(
+            Reason::ForceNeeded.to_string(),
+            "the process was not stopped: it has no window to close; stop it with force"
+        );
     }
 
     #[test]

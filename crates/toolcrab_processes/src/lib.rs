@@ -273,7 +273,11 @@ fn stop_value(shared: &Shared, args: &Value) -> Result<Value> {
             ),
             (reason, _) => anyhow!(reason),
         })?;
-    let signal = if force { "SIGKILL" } else { "SIGTERM" };
+    let words = toolcrab_ui::i18n::words();
+    let (signal, sent) = (
+        words.stop_signals[force as usize],
+        words.stop_sent[force as usize],
+    );
     let hint = if force {
         String::new()
     } else {
@@ -283,7 +287,7 @@ fn stop_value(shared: &Shared, args: &Value) -> Result<Value> {
         "pid": pid,
         "name": name,
         "signal": signal,
-        "text": format!("Sent {signal} to {name} (pid {pid}).{hint}"),
+        "text": format!("{sent} {name} (pid {pid}).{hint}"),
     }))
 }
 
@@ -467,7 +471,12 @@ mod tests {
             (stopped["pid"].as_i64(), stopped["signal"].as_str()),
             (Some(11), Some("SIGTERM"))
         );
-        assert!(stopped["text"].as_str().unwrap().contains("--force"));
+        let text = stopped["text"].as_str().unwrap();
+        assert!(text.starts_with("Sent SIGTERM to "), "{text}");
+        assert!(
+            text.contains(" (pid 11). ") && text.contains("--force"),
+            "{text}"
+        );
         assert_eq!(signals(&source), [(Pid(11), StopMode::AskToClose)]);
     }
 
@@ -587,6 +596,9 @@ mod tests {
         assert!(signals(&source).is_empty());
         let stopped = run(&mut registry, STOP, json!({ "pid": 12, "force": true })).unwrap();
         assert_eq!(stopped["signal"], "SIGKILL");
+        let text = stopped["text"].as_str().unwrap();
+        assert!(text.starts_with("Sent SIGKILL to "), "{text}");
+        assert!(text.ends_with(" (pid 12)."), "no force hint: {text}");
         assert_eq!(signals(&source), [(Pid(12), StopMode::Force)]);
     }
 

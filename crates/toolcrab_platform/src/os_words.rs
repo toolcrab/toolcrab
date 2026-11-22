@@ -39,6 +39,11 @@ pub struct OsWords {
     pub audio_capture_hint: &'static str,
     /// What the CLI and MCP say when the media keys need a permission, never translated.
     pub media_keys_hint: &'static str,
+    /// The `signal` the CLI and MCP name for a polite stop, then a forced one; never translated.
+    pub stop_signals: [&'static str; 2],
+    /// What the CLI and MCP say before "<name> (pid <pid>)." for a polite stop, then a forced
+    /// one; never translated.
+    pub stop_sent: [&'static str; 2],
     /// The default of `[general] hotkey`, which opens the app (`Hotkey::parse` text; empty for
     /// none): where the desktop assigns keys it is only proposed once, so a default costs
     /// nothing; on macOS any combination may clash with another app's.
@@ -88,6 +93,25 @@ const LINUX_SESSION_CRITICAL: &[&str] = &[
     "sddm",
 ];
 
+/// The processes a Windows session needs: the shell, its host and text input, the desktop
+/// compositor, the font driver host, the service hosts, and the logon and security processes
+/// (another user's, listed in case they show as ours). Names as Toolhelp gives them; the
+/// backend spells a name that matches one in any case as it is here.
+const WINDOWS_SESSION_CRITICAL: &[&str] = &[
+    "explorer.exe",
+    "sihost.exe",
+    "ctfmon.exe",
+    "dwm.exe",
+    "fontdrvhost.exe",
+    "svchost.exe",
+    "winlogon.exe",
+    "csrss.exe",
+    "lsass.exe",
+    "services.exe",
+    "smss.exe",
+    "wininit.exe",
+];
+
 pub const MACOS: OsWords = OsWords {
     name: "macOS",
     texts: "macos",
@@ -110,6 +134,8 @@ pub const MACOS: OsWords = OsWords {
     clipboard_hotkey: "ctrl+opt+cmd+v",
     desktop_assigns_hotkeys: false,
     tray_icon_settings: None,
+    stop_signals: ["SIGTERM", "SIGKILL"],
+    stop_sent: ["Sent SIGTERM to", "Sent SIGKILL to"],
 };
 
 pub const LINUX: OsWords = OsWords {
@@ -132,6 +158,8 @@ pub const LINUX: OsWords = OsWords {
     clipboard_hotkey: "ctrl+opt+cmd+v",
     desktop_assigns_hotkeys: true,
     tray_icon_settings: None,
+    stop_signals: ["SIGTERM", "SIGKILL"],
+    stop_sent: ["Sent SIGTERM to", "Sent SIGKILL to"],
 };
 
 pub const WINDOWS: OsWords = OsWords {
@@ -139,11 +167,13 @@ pub const WINDOWS: OsWords = OsWords {
     computer: "os.computer.pc",
     tray: "os.tray.system_tray",
     file_manager: "os.file_manager.explorer",
-    session_critical: &[],
+    session_critical: WINDOWS_SESSION_CRITICAL,
     open_hotkey: "",
     clipboard_hotkey: "ctrl+alt+shift+v",
     desktop_assigns_hotkeys: false,
     tray_icon_settings: Some("ms-settings:taskbar"),
+    stop_signals: ["WM_CLOSE", "TerminateProcess"],
+    stop_sent: ["Asked to close", "Force stopped"],
     ..LINUX
 };
 
@@ -216,6 +246,17 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_names_signals_only_where_signals_exist() {
+        for unix in [MACOS, LINUX] {
+            assert_eq!(unix.stop_signals, ["SIGTERM", "SIGKILL"]);
+            assert_eq!(unix.stop_sent, ["Sent SIGTERM to", "Sent SIGKILL to"]);
+        }
+        assert_eq!(WINDOWS.stop_signals, ["WM_CLOSE", "TerminateProcess"]);
+        assert_eq!(WINDOWS.stop_sent, ["Asked to close", "Force stopped"]);
+        assert!(WINDOWS.stop_sent.iter().all(|sent| !sent.contains("SIG")));
+    }
+
+    #[test]
     fn each_os_has_its_own_words_and_only_macos_writes_glyphs_without_a_join() {
         assert_eq!(MACOS.key_join, "");
         for other in [LINUX, WINDOWS] {
@@ -229,8 +270,9 @@ mod tests {
         assert_ne!(MACOS.command, MACOS.control);
         assert!(MACOS.session_critical.contains(&"WindowServer"));
         assert!(LINUX.session_critical.contains(&"gnome-shell"));
+        assert!(WINDOWS.session_critical.contains(&"explorer.exe"));
         assert!(
-            WINDOWS.session_critical.is_empty(),
+            !WINDOWS.session_critical.contains(&"systemd"),
             "not inherited from Linux"
         );
         assert_eq!(
@@ -300,6 +342,26 @@ mod tests {
                 "sddm",
             ]
         );
-        assert!(WINDOWS.session_critical.is_empty());
+        assert_eq!(
+            WINDOWS.session_critical,
+            [
+                "explorer.exe",
+                "sihost.exe",
+                "ctfmon.exe",
+                "dwm.exe",
+                "fontdrvhost.exe",
+                "svchost.exe",
+                "winlogon.exe",
+                "csrss.exe",
+                "lsass.exe",
+                "services.exe",
+                "smss.exe",
+                "wininit.exe",
+            ]
+        );
+        for name in WINDOWS.session_critical {
+            assert_eq!(*name, name.to_lowercase(), "lower case");
+            assert!(name.ends_with(".exe"), "with the extension Toolhelp gives");
+        }
     }
 }

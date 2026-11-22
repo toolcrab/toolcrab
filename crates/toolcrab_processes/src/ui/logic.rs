@@ -88,7 +88,16 @@ pub fn reason_label(reason: &Reason) -> String {
         Reason::Protected(name) => t!("processes.reason.protected", name = name),
         Reason::Ended => t!("processes.reason.ended"),
         Reason::Failed(error) => t!("processes.reason.failed", error = error),
+        Reason::ForceNeeded => t!("processes.reason.force_needed"),
         Reason::SurvivedForce => t!("processes.reason.survived_force"),
+    }
+}
+
+/// The text beside Force stop: why the polite stop could not be sent, or that it did not end it.
+pub fn force_offer_text(name: &str, unsent: Option<&Reason>) -> String {
+    match unsent {
+        Some(reason) => reason_label(reason),
+        None => t!("processes.stop.still_running", name = name),
     }
 }
 
@@ -300,6 +309,15 @@ mod tests {
     }
 
     #[test]
+    fn force_is_offered_with_why_the_polite_stop_did_not_go_or_did_not_work() {
+        assert_eq!(force_offer_text("node", None), "node is still running.");
+        assert_eq!(
+            force_offer_text("node", Some(&Reason::ForceNeeded)),
+            "It cannot be asked to close; only a force stop ends it."
+        );
+    }
+
+    #[test]
     fn every_reason_reads_as_a_sentence_and_names_its_details() {
         let cases = [
             (
@@ -323,6 +341,10 @@ mod tests {
             (
                 Reason::Failed("no permission".into()),
                 "The process was not stopped: no permission",
+            ),
+            (
+                Reason::ForceNeeded,
+                "It cannot be asked to close; only a force stop ends it.",
             ),
             (
                 Reason::SurvivedForce,

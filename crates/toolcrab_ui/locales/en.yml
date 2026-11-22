@@ -921,6 +921,7 @@ processes:
     protected: "%{os} needs %{name}; it is never stopped from here."
     ended: This process has ended.
     failed: "The process was not stopped: %{error}"
+    force_needed: "It cannot be asked to close; only a force stop ends it."
     survived_force: It is still running after a force stop.
 
 timer:

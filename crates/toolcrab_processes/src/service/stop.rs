@@ -41,6 +41,8 @@ pub enum Reason {
     /// No process has the pid any more, or another one has it now.
     Ended,
     Failed(String),
+    /// The polite stop could not be sent (`toolcrab_platform::ForceNeeded`); only Force ends it.
+    ForceNeeded,
     /// Still running after a SIGKILL.
     SurvivedForce,
 }
@@ -65,6 +67,11 @@ impl std::fmt::Display for Reason {
             }
             Reason::Ended => f.write_str("this process has ended"),
             Reason::Failed(error) => write!(f, "the process was not stopped: {error}"),
+            Reason::ForceNeeded => write!(
+                f,
+                "the process was not stopped: {}",
+                toolcrab_platform::ForceNeeded
+            ),
             Reason::SurvivedForce => f.write_str("it is still running after a force stop"),
         }
     }
@@ -141,8 +148,9 @@ pub enum Phase {
         force: bool,
         since: Instant,
     },
-    /// SIGTERM did not end it within `FORCE_AFTER`: Force stop is offered.
-    StillRunning,
+    /// SIGTERM did not end it within `FORCE_AFTER` (`None`), or could not be sent (`Some`, the
+    /// reason): Force stop is offered.
+    StillRunning(Option<Reason>),
     /// Ended at `at`; the row goes after `STOPPED_SHOWN`.
     Stopped {
         at: Instant,
@@ -177,13 +185,14 @@ impl StopFlow {
         };
         self.phase = match stopper.stop(self.pid, Some(self.started_us), force) {
             Ok(_) => Phase::Waiting { force, since: now },
+            Err(Reason::ForceNeeded) if !force => Phase::StillRunning(Some(Reason::ForceNeeded)),
             Err(reason) => Phase::Failed(reason),
         };
     }
 
     /// Force stop was clicked on a process SIGTERM did not end: asks again.
     pub fn offer_force(&mut self) {
-        if self.phase == Phase::StillRunning {
+        if matches!(self.phase, Phase::StillRunning(_)) {
             self.phase = Phase::Confirm { force: true };
         }
     }
@@ -192,7 +201,7 @@ impl StopFlow {
     pub fn tick(&mut self, now: Instant, stopper: &dyn Stopper) {
         let waiting = match self.phase {
             Phase::Waiting { force, since } => Some((force, since)),
-            Phase::StillRunning => None,
+            Phase::StillRunning(_) => None,
             _ => return,
         };
         if !stopper.alive(self.pid, self.started_us) {
@@ -205,7 +214,7 @@ impl StopFlow {
             self.phase = if force {
                 Phase::Failed(Reason::SurvivedForce)
             } else {
-                Phase::StillRunning
+                Phase::StillRunning(None)
             };
         }
     }
@@ -219,7 +228,7 @@ impl StopFlow {
     pub fn watching(&self) -> bool {
         matches!(
             self.phase,
-            Phase::Waiting { .. } | Phase::StillRunning | Phase::Stopped { .. }
+            Phase::Waiting { .. } | Phase::StillRunning(_) | Phase::Stopped { .. }
         )
     }
 }
@@ -407,12 +416,17 @@ mod tests {
         alive: Cell<bool>,
         ends_on_term: bool,
         refuse: Option<Reason>,
+        /// SIGTERM cannot be sent: `Reason::ForceNeeded`, nothing recorded.
+        polite_impossible: bool,
     }
 
     impl Stopper for FakeStopper {
         fn stop(&self, pid: i32, _: Option<i64>, force: bool) -> Result<String, Reason> {
             if let Some(reason) = &self.refuse {
                 return Err(reason.clone());
+            }
+            if self.polite_impossible && !force {
+                return Err(Reason::ForceNeeded);
             }
             self.signals.borrow_mut().push((pid, force));
             if force || self.ends_on_term {
@@ -460,7 +474,7 @@ mod tests {
         flow.tick(start + FORCE_AFTER - Duration::from_millis(1), &fake);
         assert!(matches!(flow.phase, Phase::Waiting { force: false, .. }));
         flow.tick(start + FORCE_AFTER, &fake);
-        assert_eq!(flow.phase, Phase::StillRunning);
+        assert_eq!(flow.phase, Phase::StillRunning(None));
         flow.offer_force();
         assert_eq!(flow.phase, Phase::Confirm { force: true });
         let later = start + Duration::from_secs(5);
@@ -508,6 +522,103 @@ mod tests {
         stubborn.alive.set(true);
         flow.tick(start + FORCE_AFTER, &stubborn);
         assert_eq!(flow.phase, Phase::Failed(Reason::SurvivedForce));
+    }
+
+    #[test]
+    fn a_polite_stop_that_cannot_be_sent_offers_force_at_once_and_waits_for_the_click() {
+        let start = Instant::now();
+        let fake = FakeStopper {
+            polite_impossible: true,
+            ..stopper(false)
+        };
+        let mut flow = StopFlow::ask(123, 9, "node");
+        flow.confirm(start, &fake);
+        assert_eq!(flow.phase, Phase::StillRunning(Some(Reason::ForceNeeded)));
+        assert!(fake.signals.borrow().is_empty());
+        flow.tick(start + Duration::from_secs(60), &fake);
+        assert_eq!(
+            flow.phase,
+            Phase::StillRunning(Some(Reason::ForceNeeded)),
+            "never forced by itself"
+        );
+        assert!(fake.signals.borrow().is_empty());
+        flow.offer_force();
+        assert_eq!(flow.phase, Phase::Confirm { force: true });
+        assert!(
+            fake.signals.borrow().is_empty(),
+            "the force has its own confirm"
+        );
+        flow.confirm(start, &fake);
+        assert_eq!(*fake.signals.borrow(), [(123, true)]);
+        flow.tick(start, &fake);
+        assert_eq!(flow.phase, Phase::Stopped { at: start });
+    }
+
+    #[test]
+    fn a_process_that_ends_while_force_is_offered_for_lack_of_a_polite_stop_shows_stopped() {
+        let start = Instant::now();
+        let fake = FakeStopper {
+            polite_impossible: true,
+            ..stopper(false)
+        };
+        let mut flow = StopFlow::ask(123, 9, "node");
+        flow.confirm(start, &fake);
+        assert!(flow.watching());
+        fake.alive.set(false);
+        flow.tick(start + Duration::from_millis(1), &fake);
+        assert!(matches!(flow.phase, Phase::Stopped { .. }));
+        assert!(fake.signals.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_polite_stop_that_was_sent_and_ended_it_never_offers_force() {
+        let start = Instant::now();
+        let fake = stopper(true);
+        let mut flow = StopFlow::ask(123, 9, "node");
+        flow.confirm(start, &fake);
+        flow.tick(start + FORCE_AFTER, &fake);
+        assert_eq!(
+            flow.phase,
+            Phase::Stopped {
+                at: start + FORCE_AFTER
+            }
+        );
+        flow.offer_force();
+        assert_eq!(
+            flow.phase,
+            Phase::Stopped {
+                at: start + FORCE_AFTER
+            }
+        );
+    }
+
+    #[test]
+    fn a_polite_stop_that_failed_for_another_reason_ends_in_an_error_without_force() {
+        let failed = Reason::Failed("Access is denied.".into());
+        let fake = FakeStopper {
+            refuse: Some(failed.clone()),
+            ..stopper(false)
+        };
+        let mut flow = StopFlow::ask(123, 9, "node");
+        flow.confirm(Instant::now(), &fake);
+        assert_eq!(flow.phase, Phase::Failed(failed.clone()));
+        flow.offer_force();
+        assert_eq!(flow.phase, Phase::Failed(failed));
+        assert!(fake.signals.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_force_stop_that_reports_force_needed_fails_instead_of_asking_again() {
+        let fake = FakeStopper {
+            refuse: Some(Reason::ForceNeeded),
+            ..stopper(false)
+        };
+        let mut flow = StopFlow {
+            phase: Phase::Confirm { force: true },
+            ..StopFlow::ask(123, 9, "node")
+        };
+        flow.confirm(Instant::now(), &fake);
+        assert_eq!(flow.phase, Phase::Failed(Reason::ForceNeeded));
     }
 
     #[test]

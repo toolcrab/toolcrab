@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use ::windows::Win32::Foundation::{HWND, LPARAM, MAX_PATH, S_OK};
+use ::windows::Win32::Foundation::{HANDLE, HWND, LPARAM, MAX_PATH, S_OK};
 use ::windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use ::windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, GetObjectW,
@@ -71,11 +71,8 @@ pub(crate) fn running_apps() -> Vec<AppInfo> {
     if !usable() {
         return Vec::new();
     }
-    let mut windows: Vec<HWND> = Vec::new();
-    // SAFETY: `collect` only pushes onto `windows`, which outlives the call.
-    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&raw mut windows as isize)) };
     let mut names: HashMap<String, Option<String>> = HashMap::new();
-    let apps = windows
+    let apps = top_level_windows()
         .into_iter()
         .filter(|window| is_app_window(*window))
         .filter_map(window_app)
@@ -107,9 +104,18 @@ pub(crate) fn installed_app(app: &AppId, pixels: u32) -> Option<InstalledApp> {
     })
 }
 
+/// Every top-level window, in z-order.
+pub(super) fn top_level_windows() -> Vec<HWND> {
+    let mut windows: Vec<HWND> = Vec::new();
+    // SAFETY: `collect` only pushes onto `windows`, which outlives the call.
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&raw mut windows as isize)) };
+    windows
+}
+
 /// Called by `EnumWindows` for each top-level window; `windows` is the `Vec<HWND>` to fill.
 unsafe extern "system" fn collect(window: HWND, windows: LPARAM) -> BOOL {
-    // SAFETY: `running_apps` passes a pointer to its live `Vec<HWND>` and holds no other borrow.
+    // SAFETY: `top_level_windows` passes a pointer to its live `Vec<HWND>` and holds no other
+    // borrow.
     let windows = unsafe { &mut *(windows.0 as *mut Vec<HWND>) };
     windows.push(window);
     BOOL(1)
@@ -162,7 +168,7 @@ fn window_app(window: HWND) -> Option<(u32, String)> {
 }
 
 /// The process of `window`; 0 once it is gone.
-fn window_pid(window: HWND) -> u32 {
+pub(super) fn window_pid(window: HWND) -> u32 {
     let mut pid = 0u32;
     // SAFETY: the pid pointer is to a live local.
     unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
@@ -197,21 +203,24 @@ fn exe_path(pid: u32) -> Option<String> {
     // SAFETY: plain values; the handle is closed by `Owned` when dropped.
     let process =
         unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?) };
+    image_path(*process).map(long_path)
+}
+
+/// The full path of the exe an open process runs (as the system gives it, short parts kept).
+pub(super) fn image_path(process: HANDLE) -> Option<String> {
     let mut buffer = vec![0u16; MAX_PATH_UNITS];
     let mut len = MAX_PATH_UNITS as u32;
     // SAFETY: `len` is the buffer's length in UTF-16 units; the call writes at most that.
     unsafe {
         QueryFullProcessImageNameW(
-            *process,
+            process,
             PROCESS_NAME_WIN32,
             PWSTR(buffer.as_mut_ptr()),
             &raw mut len,
         )
     }
     .ok()?;
-    Some(long_path(String::from_utf16_lossy(
-        buffer.get(..len as usize)?,
-    )))
+    Some(String::from_utf16_lossy(buffer.get(..len as usize)?))
 }
 
 /// `path` with its 8.3 short parts spelled out, so one exe gives one `AppId`; `path` itself

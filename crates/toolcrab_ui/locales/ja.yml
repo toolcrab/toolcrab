@@ -873,6 +873,7 @@ processes:
     protected: "%{name}は%{os}に必要なため、ここから停止することはありません。"
     ended: "このプロセスは終了しました。"
     failed: "プロセスを停止できませんでした：%{error}"
+    force_needed: "終了を依頼できません。強制停止でのみ停止できます。"
     survived_force: "強制停止後もまだ実行中です。"
 
 timer:

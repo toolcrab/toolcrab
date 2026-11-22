@@ -899,6 +899,7 @@ processes:
     protected: "%{os} braucht %{name}; es wird nie von hier beendet."
     ended: "Dieser Prozess ist beendet."
     failed: "Der Prozess wurde nicht beendet: %{error}"
+    force_needed: "Er kann nicht zum Schließen aufgefordert werden; nur sofortiges Beenden beendet ihn."
     survived_force: "Er läuft nach dem sofortigen Beenden noch."
 
 timer:

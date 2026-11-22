@@ -925,6 +925,7 @@ processes:
     protected: "O %{os} precisa de %{name}; ele nunca é encerrado daqui."
     ended: "Este processo terminou."
     failed: "O processo não foi encerrado: %{error}"
+    force_needed: "Não é possível pedir que ele feche; só forçar o encerramento o encerra."
     survived_force: "Ele continua em execução após forçar o encerramento."
 
 timer:

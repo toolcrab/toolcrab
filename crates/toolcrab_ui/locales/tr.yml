@@ -899,6 +899,7 @@ processes:
     protected: "%{os} için %{name} gerekli; buradan asla durdurulmaz."
     ended: "Bu işlem sona erdi."
     failed: "İşlem durdurulmadı: %{error}"
+    force_needed: "Kapanması istenemiyor; yalnızca zorla durdurma onu durdurur."
     survived_force: "Zorla durdurulduktan sonra hâlâ çalışıyor."
 
 timer:

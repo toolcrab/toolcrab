@@ -232,6 +232,7 @@ fn probe() -> Capabilities {
         keep_awake: crate::windows::awake::support(),
         system_sample: Support::Available,
         gpu_sample: crate::windows::sampler::gpu_support(),
+        processes: Support::Available,
         ..Capabilities::NONE
     };
 
@@ -564,18 +565,20 @@ mod tests {
     }
 
     #[test]
-    fn windows_offers_its_functions_but_no_clipboard_or_gpu_in_a_test_build() {
+    fn windows_offers_its_functions_and_processes_but_no_clipboard_awake_or_gpu_in_a_test_build() {
         if !cfg!(target_os = "windows") {
             return;
         }
         // A test build never watches the clipboard, names its app, keeps the computer awake nor
         // opens the GPU's PDH query, so `PasteboardWatch`, `SourceApp`, `KeepAwake` and
-        // `GpuSample` stay absent here.
+        // `GpuSample` stay absent here; the processes are only read, and the only test that
+        // stops one stops a child it started.
         let offered = [
             Capability::Tray,
             Capability::GlobalHotkeys,
             Capability::SyntheticPaste,
             Capability::SystemSample,
+            Capability::Processes,
         ];
         for capability in Capability::ALL {
             let want = if offered.contains(&capability) {

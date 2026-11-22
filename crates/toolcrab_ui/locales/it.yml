@@ -928,6 +928,7 @@ processes:
     protected: "%{os} ha bisogno di %{name}; non viene mai arrestato da qui."
     ended: Questo processo è terminato.
     failed: "Il processo non è stato arrestato: %{error}"
+    force_needed: "Non gli si può chiedere di chiudersi; solo un arresto forzato lo ferma."
     survived_force: È ancora in esecuzione dopo un arresto forzato.
 
 timer:

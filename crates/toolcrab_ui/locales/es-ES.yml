@@ -925,6 +925,7 @@ processes:
     protected: "%{os} necesita %{name}; nunca se detiene desde aquí."
     ended: "Este proceso ha terminado."
     failed: "No se ha detenido el proceso: %{error}"
+    force_needed: "No se le puede pedir que se cierre; solo forzar la detención lo detiene."
     survived_force: "Sigue en ejecución después de forzar la detención."
 
 timer:

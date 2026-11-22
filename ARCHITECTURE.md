@@ -618,8 +618,11 @@ build reads them.
 
 **Processes.** A process id is a `Pid(u32)` (Windows ids are u32; every Unix pid fits);
 `stop_process(pid, StopMode)` asks it to close (`AskToClose`: SIGTERM on macOS, WM_CLOSE on
-Windows) or ends it (`Force`: SIGKILL, TerminateProcess). The processes feature keeps its own
-model and its JSON in i32 and converts at its source.
+Windows) or ends it (`Force`: SIGKILL, TerminateProcess). On Windows a process with no
+visible, unowned top-level window cannot be asked to close (the stop fails and says to force
+it); its user is a fixed id (`process_table::OUR_UID` for the current user's processes, which
+`current_uid` returns), and its working directory is not read. The processes feature keeps its
+own model and its JSON in i32 and converts at its source.
 
 **Machine load.** `system_sample()` reads CPU ticks (only their deltas count, so the unit is
 the OS's), memory, pressure, swap and the GPU: macOS from mach, sysctl and IOKit; Linux from

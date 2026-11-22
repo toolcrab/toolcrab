@@ -53,7 +53,7 @@ pub use hotkey::{
 };
 pub use launch::{ChildGuard, RevealTarget, reveal_target, spawn_and_reap};
 pub use os_words::{OsWords, os_words};
-pub use process::{Pid, StopMode, app_label, listen_address, walk_to_app};
+pub use process::{ForceNeeded, Pid, StopMode, app_label, listen_address, walk_to_app};
 
 /// Mouse button that clicked the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1368,12 +1368,15 @@ pub struct ListeningPort {
     pub pid: Pid,
 }
 
-/// The real user id of this process.
+/// The real user id of this process (Windows: the fixed id its user's processes carry).
 pub fn current_uid() -> u32 {
     #[cfg(unix)]
     return unix::current_uid();
 
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
+    return windows::process_table::OUR_UID;
+
+    #[cfg(not(any(unix, target_os = "windows")))]
     u32::MAX
 }
 
@@ -1385,7 +1388,10 @@ pub fn user_processes() -> Vec<ProcessSample> {
     #[cfg(target_os = "linux")]
     return linux::processes::user_processes();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::processes::user_processes();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Vec::new()
 }
 
@@ -1397,7 +1403,10 @@ pub fn process_info(pid: Pid) -> Option<ProcessSample> {
     #[cfg(target_os = "linux")]
     return linux::processes::process(pid);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::processes::process(pid);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = pid;
         None
@@ -1413,14 +1422,18 @@ pub fn listening_ports(pid: Pid) -> Vec<ListeningPort> {
     #[cfg(target_os = "linux")]
     return linux::processes::listening_ports(pid);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::processes::listening_ports(pid);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = pid;
         Vec::new()
     }
 }
 
-/// The current working directory of `pid`.
+/// The current working directory of `pid`; `None` on Windows (only another process's memory
+/// holds it).
 pub fn working_dir(pid: Pid) -> Option<String> {
     #[cfg(target_os = "macos")]
     return macos::working_dir(pid);
@@ -1435,12 +1448,17 @@ pub fn working_dir(pid: Pid) -> Option<String> {
     }
 }
 
-/// Ends `pid` the way `mode` says (on Unix SIGTERM or SIGKILL). Refuses pid 0 and 1; every
-/// other check (owner, protected names, pid reuse) is the caller's.
+/// Ends `pid` the way `mode` says: on Unix SIGTERM or SIGKILL; on Windows `WM_CLOSE` to its
+/// windows (`ForceNeeded` when it has none) or TerminateProcess. Refuses pid 0 and 1 (Windows: 0
+/// and 4); every other check (owner, protected names, pid reuse) is the caller's.
 pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
     #[cfg(unix)]
     if capabilities().processes.usable() {
         return unix::stop(pid, mode);
+    }
+    #[cfg(target_os = "windows")]
+    if capabilities().processes.usable() {
+        return windows::processes::stop(pid, mode);
     }
     let _ = (pid, mode);
     Err(Unsupported("stopping processes").into())

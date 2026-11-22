@@ -41,6 +41,19 @@ pub enum StopMode {
     Force,
 }
 
+/// A polite stop that cannot reach the process (on Windows: it has no window to close); only
+/// `StopMode::Force` can end it. Never returned on Unix, where SIGTERM always goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForceNeeded;
+
+impl std::fmt::Display for ForceNeeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("it has no window to close; stop it with force")
+    }
+}
+
+impl std::error::Error for ForceNeeded {}
+
 /// Walks from `start` up the parents until `app_of` finds an app: at most `max_depth` processes
 /// are asked, and the walk ends at a parent of pid 0 or 1 (`start` itself is always asked).
 pub fn walk_to_app<T>(
