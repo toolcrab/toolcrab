@@ -103,7 +103,7 @@ pub type ToggleWide = Rc<dyn Fn(CardId, bool, &mut App)>;
 pub type ReorderCards = Rc<dyn Fn(Vec<CardId>, &mut App)>;
 
 /// The island's width for the monitor: wide enough for two columns.
-pub const ISLAND_WIDTH: f32 = 600.0;
+pub const ISLAND_WIDTH: f32 = 572.0;
 
 /// `expected_width` is the section's width before it is first drawn (it is measured after).
 pub fn section(

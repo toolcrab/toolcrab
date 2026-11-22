@@ -44,18 +44,16 @@ pub const PEEK_EXTRA_WIDTH: f32 = 16.0;
 pub const PEEK_EXTRA_HEIGHT: f32 = 6.0;
 
 // Expanded shape.
-pub const EXPANDED_WIDTH: f32 = 480.0;
+pub const EXPANDED_WIDTH: f32 = 452.0;
 /// Bounds for the width a section may ask for.
-pub const MIN_EXPANDED_WIDTH: f32 = 320.0;
-pub const MAX_EXPANDED_WIDTH: f32 = 640.0;
+pub const MIN_EXPANDED_WIDTH: f32 = 292.0;
+pub const MAX_EXPANDED_WIDTH: f32 = 612.0;
 /// The open island keeps this far from the screen's sides and bottom.
 pub const SCREEN_EDGE_MARGIN: f32 = 16.0;
 pub const EXPANDED_RADIUS: f32 = 24.0;
 pub const EXPANDED_EAR: f32 = 12.0;
-pub const MIN_EXPANDED_HEIGHT: f32 = 96.0;
-pub const MAX_EXPANDED_HEIGHT: f32 = 600.0;
-/// Space between the shape's edge and the content.
-pub const CONTENT_PADDING: f32 = 14.0;
+pub const MIN_EXPANDED_HEIGHT: f32 = 82.0;
+pub const MAX_EXPANDED_HEIGHT: f32 = 586.0;
 
 /// Room around the expanded size inside the fixed window, so a spring overshoot is not cut.
 pub const OVERSHOOT_ROOM: f32 = 24.0;

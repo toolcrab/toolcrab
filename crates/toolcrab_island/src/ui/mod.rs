@@ -33,9 +33,9 @@ use toolcrab_ui::{
 
 use crate::service::board::{Board, Item};
 use crate::service::geometry::{
-    EarContent, EarLayout, FrameState, PathStep, Place, Rect, Screen, Shape, closed_zone, ear_side,
-    ears_target, expanded_width, outline, paint, painted_bounds, pointer_zone, press_place,
-    strip_marks, window_frame,
+    EarContent, EarLayout, FrameState, PathStep, Place, Rect, Screen, Shape, card_outline,
+    closed_zone, ear_side, ears_target, expanded_width, outline, paint, painted_bounds,
+    pointer_zone, press_place, strip_marks, window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
 use crate::service::spring::{Animated, Motion, Spring};
@@ -1398,7 +1398,7 @@ const CARD_PADDING: f32 = 8.0;
 
 /// The width inside the content card of an island `width` wide, where the quick strip wraps.
 pub fn island_inner_width(width: f32) -> f32 {
-    width - 2.0 * (CONTENT_PADDING + CARD_PADDING)
+    width - 2.0 * CARD_PADDING
 }
 
 impl Render for IslandView {
@@ -1497,6 +1497,14 @@ impl Render for IslandView {
                 .map(|(rect, colour)| (rect, colour.opacity(alpha)))
                 .collect::<Vec<(Rect, gpui::Hsla)>>()
         });
+        // gpui-component has one app-wide theme, so the island cannot force a dark look; the
+        // content sits on a card in the app's colours to stay readable.
+        let card = frame.content.map(|(rect, opacity)| {
+            (
+                card_outline(rect, &frame.shape, tokens::RADIUS_CONTROL * 1.5),
+                cx.theme().background.opacity(opacity),
+            )
+        });
         let feeds_pointer = !self.global_pointer;
         let feed = cx.entity().downgrade();
         let painter = canvas(
@@ -1513,22 +1521,27 @@ impl Render for IslandView {
                     );
                     window.paint_quad(gpui::fill(at, *colour).corner_radii(px(rect.height / 2.0)));
                 }
-                let fill = |shape: &Shape, alpha: f32, window: &mut Window| {
-                    if alpha <= 0.0 || shape.height <= 0.0 {
-                        return;
-                    }
+                let draw = |steps: &[PathStep], colour: gpui::Hsla, window: &mut Window| {
                     let mut path = gpui::PathBuilder::fill();
                     let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
-                    for step in outline(shape, width) {
-                        match step {
+                    for step in steps {
+                        match *step {
                             PathStep::Move(x, y) => path.move_to(at(x, y)),
                             PathStep::Line(x, y) => path.line_to(at(x, y)),
                             PathStep::Quad((x, y), (cx, cy)) => path.curve_to(at(x, y), at(cx, cy)),
+                            PathStep::Arc((x, y), r) => {
+                                path.arc_to(point(px(r), px(r)), px(0.0), false, true, at(x, y))
+                            }
                         }
                     }
                     path.close();
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, gpui::black().opacity(alpha));
+                        window.paint_path(path, colour);
+                    }
+                };
+                let fill = |shape: &Shape, alpha: f32, window: &mut Window| {
+                    if alpha > 0.0 && shape.height > 0.0 {
+                        draw(&outline(shape, width), gpui::black().opacity(alpha), window);
                     }
                 };
                 if let Some((ears, alpha)) = &frame.ears {
@@ -1538,6 +1551,9 @@ impl Render for IslandView {
                     fill(base, *alpha, window);
                 }
                 fill(&frame.shape, frame.shape_alpha, window);
+                if let Some((steps, colour)) = &card {
+                    draw(steps, *colour, window);
+                }
             },
         )
         .absolute()
@@ -1554,14 +1570,10 @@ impl Render for IslandView {
                 .overflow_hidden()
                 .opacity(opacity)
                 .child(
-                    // gpui-component has one app-wide theme, so the island cannot force a dark
-                    // look; the content sits on a card in the app's colours to stay readable.
                     v_flex()
                         .size_full()
                         .p(px(CARD_PADDING))
                         .gap(px(tokens::GAP))
-                        .rounded(px(tokens::RADIUS_CONTROL * 1.5))
-                        .bg(cx.theme().background)
                         .text_color(cx.theme().foreground)
                         .child(inner),
                 )
@@ -1863,9 +1875,10 @@ mod tests {
     #[test]
     fn the_quick_strip_wraps_inside_the_card_and_is_gone_without_items() {
         let inner = island_inner_width(EXPANDED_WIDTH);
+        assert_eq!(inner, EXPANDED_WIDTH - 2.0 * CARD_PADDING);
         assert_eq!(
-            inner,
-            EXPANDED_WIDTH - 2.0 * (CONTENT_PADDING + CARD_PADDING)
+            inner, 436.0,
+            "the content keeps its width; the shape lost the side padding"
         );
         assert_eq!(quick_strip_height(&[], inner), 0.0, "no divider either");
         let below = tokens::QUICK_DIVIDER_SPACE + tokens::DIVIDER + tokens::GAP;

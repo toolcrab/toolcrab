@@ -13,7 +13,7 @@ use super::secret_logic::shown_text;
 /// Resting on an image card this long shows the large preview.
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 /// The clipboard island's width: three full cards and a hint of the fourth.
-pub const ISLAND_WIDTH: f32 = 560.0;
+pub const ISLAND_WIDTH: f32 = 532.0;
 /// Small images are shown at most this many times their size.
 pub const MAX_UPSCALE: f32 = 4.0;
 /// A tab is shown as this many spaces, so indented code keeps its shape.

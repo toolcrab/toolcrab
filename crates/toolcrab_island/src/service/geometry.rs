@@ -160,6 +160,13 @@ impl Shape {
         }
     }
 
+    /// The radius of the outline's bottom corners: `bottom_radius`, at most half the body.
+    pub fn corner_radius(&self) -> f32 {
+        self.bottom_radius
+            .min(self.width / 2.0)
+            .min(self.height / 2.0)
+    }
+
     /// The body's rectangle in a window `window_width` wide, centred (ears not included).
     pub fn body(&self, window_width: f32) -> Rect {
         Rect {
@@ -178,10 +185,10 @@ pub fn top_clearance(screen: &Screen) -> f32 {
         .map_or(screen.menu_bar_height, |(_, height)| height)
 }
 
-/// The open island's height for content `content_height` tall: clearance, content and
-/// padding, between `MIN_EXPANDED_HEIGHT` and `MAX_EXPANDED_HEIGHT`.
+/// The open island's height for content `content_height` tall: clearance and content,
+/// between `MIN_EXPANDED_HEIGHT` and `MAX_EXPANDED_HEIGHT`.
 pub fn expanded_height(screen: &Screen, content_height: f32) -> f32 {
-    let wanted = top_clearance(screen) + content_height.max(0.0) + CONTENT_PADDING;
+    let wanted = top_clearance(screen) + content_height.max(0.0);
     let most = MAX_EXPANDED_HEIGHT
         .min(screen.frame.height - SCREEN_EDGE_MARGIN)
         .max(MIN_EXPANDED_HEIGHT);
@@ -199,16 +206,36 @@ pub fn expanded_width(screen: &Screen, preferred: Option<f32>) -> f32 {
         .clamp(MIN_EXPANDED_WIDTH, most)
 }
 
-/// The content's rectangle inside the open shape (window-local).
+/// The content card's rectangle in the open shape (window-local): the body below the top
+/// clearance, edge to edge.
 pub fn content_rect(screen: &Screen, shape: &Shape, window_width: f32) -> Rect {
     let body = shape.body(window_width);
     let top = top_clearance(screen);
     Rect {
-        x: body.x + CONTENT_PADDING,
         y: body.y + top,
-        width: (body.width - 2.0 * CONTENT_PADDING).max(0.0),
-        height: (body.height - top - CONTENT_PADDING).max(0.0),
+        height: (body.height - top).max(0.0),
+        ..body
     }
+}
+
+/// The content card's outline: circular top corners `top_radius`, and bottom corners that
+/// follow `shape`'s outline (it ends at the shape's bottom edge).
+pub fn card_outline(card: Rect, shape: &Shape, top_radius: f32) -> Vec<PathStep> {
+    let (left, right) = (card.x, card.x + card.width);
+    let (top, bottom) = (card.y, card.y + card.height);
+    let half = (card.width / 2.0).min(card.height / 2.0);
+    let radius = shape.corner_radius().min(half);
+    let round = top_radius.min(half);
+    vec![
+        PathStep::Move(left, top + round),
+        PathStep::Arc((left + round, top), round),
+        PathStep::Line(right - round, top),
+        PathStep::Arc((right, top + round), round),
+        PathStep::Line(right, bottom - radius),
+        PathStep::Quad((right - radius, bottom), (right, bottom)),
+        PathStep::Line(left + radius, bottom),
+        PathStep::Quad((left, bottom - radius), (left, bottom)),
+    ]
 }
 
 /// The fixed window: wide and tall enough for the open shape, its ears and an overshoot,
@@ -289,10 +316,7 @@ pub fn outline(shape: &Shape, window_width: f32) -> Vec<PathStep> {
     let body = shape.body(window_width);
     let (left, right) = (body.x, body.x + body.width);
     let (top, bottom) = (body.y, body.y + body.height);
-    let radius = shape
-        .bottom_radius
-        .min(body.width / 2.0)
-        .min(body.height / 2.0);
+    let radius = shape.corner_radius();
     let ear = shape.ear.min(body.height / 2.0);
     vec![
         PathStep::Move(left - ear, top),
@@ -615,6 +639,8 @@ pub enum PathStep {
     Line(f32, f32),
     /// A quadratic curve to the first point with the second as control point.
     Quad((f32, f32), (f32, f32)),
+    /// A clockwise quarter circle of the radius to the point.
+    Arc((f32, f32), f32),
 }
 
 #[cfg(test)]
@@ -1112,7 +1138,13 @@ mod tests {
         let middle = 200.0;
         assert_eq!(
             expanded_height(&screen, middle),
-            32.0 + middle + CONTENT_PADDING
+            32.0 + middle,
+            "the notch's band and exactly the content"
+        );
+        assert_eq!(
+            expanded_height(&plain(), middle),
+            24.0 + middle,
+            "the menu bar's band"
         );
         assert_eq!(expanded_height(&screen, -5.0), MIN_EXPANDED_HEIGHT);
     }
@@ -1219,18 +1251,54 @@ mod tests {
     }
 
     #[test]
-    fn content_sits_below_the_notch_inside_the_padding() {
+    fn the_card_fills_the_open_shape_below_the_top_band() {
+        for (screen, band) in [(notched(), 32.0), (plain(), 24.0)] {
+            let window = window_frame(&screen);
+            for (width, height) in [
+                (MIN_EXPANDED_WIDTH, 100.0),
+                (EXPANDED_WIDTH, 300.0),
+                (MAX_EXPANDED_WIDTH, 500.0),
+            ] {
+                let shape = Shape::expanded(&screen, width, height);
+                let content = content_rect(&screen, &shape, window.width);
+                let body = shape.body(window.width);
+                assert_eq!(content.y, body.y + band, "the top band is the clearance");
+                assert_eq!(content.x, body.x, "left edge");
+                assert_eq!(content.x + content.width, body.x + body.width, "right edge");
+                assert_eq!(content.y + content.height, body.y + body.height, "bottom");
+                assert_eq!(content.width, width, "the shape is as wide as the card");
+                assert_eq!(content.height, height, "exactly the content");
+            }
+            let closed = content_rect(&screen, &Shape::closed(&screen), window.width);
+            assert_eq!(closed.height, 0.0, "nothing fits when closed");
+        }
+    }
+
+    #[test]
+    fn the_card_follows_the_shape_s_bottom_corners_and_rounds_its_top() {
         let screen = notched();
         let window = window_frame(&screen);
         let shape = Shape::expanded(&screen, EXPANDED_WIDTH, 300.0);
         let content = content_rect(&screen, &shape, window.width);
-        let body = shape.body(window.width);
-        assert_eq!(content.y, 32.0);
-        assert_eq!(content.x, body.x + CONTENT_PADDING);
-        assert_eq!(content.width, EXPANDED_WIDTH - 2.0 * CONTENT_PADDING);
-        assert_eq!(content.height, 300.0, "exactly the content");
-        let closed = content_rect(&screen, &Shape::closed(&screen), window.width);
-        assert_eq!(closed.height, 0.0, "nothing fits when closed");
+        let card = card_outline(content, &shape, 9.0);
+        let edge = outline(&shape, window.width);
+        assert_eq!(
+            &card[4..],
+            &edge[3..7],
+            "the same bottom corners as the shape"
+        );
+        let (left, right) = (content.x, content.x + content.width);
+        assert_eq!(card[0], PathStep::Move(left, content.y + 9.0));
+        assert_eq!(card[1], PathStep::Arc((left + 9.0, content.y), 9.0));
+        assert_eq!(card[3], PathStep::Arc((right, content.y + 9.0), 9.0));
+        // Early in an opening the card is short: no corner passes its middle.
+        let short = Rect {
+            height: 10.0,
+            ..content
+        };
+        let card = card_outline(short, &shape, 9.0);
+        assert_eq!(card[0], PathStep::Move(left, short.y + 5.0));
+        assert_eq!(card[4], PathStep::Line(right, short.y + 5.0));
     }
 
     #[test]
