@@ -1033,4 +1033,5 @@ os:
 
 platform:
   limited:
+    app_volume: "Ainda não é possível mudar o volume de cada app. O volume do sistema, os dispositivos e o microfone funcionam."
     xwayland: "Só são reconhecidos os apps executados pelo XWayland. Uma cópia de qualquer outro app recebe a regra mais rígida da lista."

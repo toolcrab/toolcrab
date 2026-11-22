@@ -41,7 +41,8 @@ pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch,
     ChannelGains, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice,
     SampleFormat, TapError, TapLevels, TapMeter, Transport, VolumeTap, audible_within,
-    checked_balance, clamp_volume, is_listed_output, merge_burst, peak_of_bytes, unique_apps,
+    balance_of_sides, checked_balance, clamp_volume, is_listed_output, merge_burst, peak_of_bytes,
+    sides_with_balance, unique_apps,
 };
 
 pub use capabilities::{
@@ -612,7 +613,10 @@ pub fn output_mute() -> Option<bool> {
     #[cfg(target_os = "linux")]
     return linux::audio::system::output_mute();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::audio::current_mute(AudioSide::Output);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     None
 }
 
@@ -1258,7 +1262,10 @@ pub fn input_mute() -> Option<bool> {
     #[cfg(target_os = "linux")]
     return linux::audio::system::input_mute();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::audio::current_mute(AudioSide::Input);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     None
 }
 
@@ -1395,7 +1402,8 @@ pub fn set_launch_at_login(enabled: bool, command: &LoginCommand) -> Result<()> 
     }
 }
 
-/// The system's audio processes (Core Audio on macOS, the PulseAudio protocol on Linux).
+/// The system's audio processes (Core Audio on macOS, the PulseAudio protocol on Linux, the
+/// Core Audio APIs on Windows, never in a test build there).
 pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
     #[cfg(target_os = "macos")]
     return Ok(Box::new(macos::MacAudioSource));
@@ -1403,7 +1411,10 @@ pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
     #[cfg(target_os = "linux")]
     return Ok(linux::audio::system::source());
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::audio::source();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Err(Unsupported("audio").into())
 }
 
@@ -1416,7 +1427,10 @@ pub fn owning_app(pid: Pid) -> Option<AppInfo> {
     #[cfg(target_os = "linux")]
     return linux::app_system::owning_app(pid);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::apps::owning_app(pid);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = pid;
         None

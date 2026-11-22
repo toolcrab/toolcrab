@@ -1005,4 +1005,5 @@ os:
 
 platform:
   limited:
+    app_volume: "Uygulamaların ses düzeyi henüz ayrı ayrı değiştirilemiyor. Sistem ses düzeyi, aygıtlar ve mikrofon çalışıyor."
     xwayland: "Yalnızca XWayland üzerinden çalışan uygulamalar tanınır. Başka bir uygulamadan yapılan kopyaya listedeki en katı kural uygulanır."

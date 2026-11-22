@@ -49,27 +49,14 @@ fn sides(channels: &[Channel]) -> Option<(f64, f64)> {
 /// on both sides are the centre.
 pub fn balance(channels: &[Channel]) -> Option<f32> {
     let (left, right) = sides(channels)?;
-    let pulse = if left == right {
-        0.0
-    } else if left > right {
-        right / left - 1.0
-    } else {
-        1.0 - left / right
-    };
-    Some(((pulse + 1.0) / 2.0) as f32)
+    Some(crate::balance_of_sides(left, right))
 }
 
 /// The raw volumes, in the order of `channels`, that give `balance` (clamped to 0..=1);
 /// channels on neither side keep theirs. `None` when they cannot be balanced.
 pub fn with_balance(channels: &[Channel], balance: f32) -> Option<Vec<u32>> {
     let (left, right) = sides(channels)?;
-    let pulse = f64::from(balance.clamp(0.0, 1.0)) * 2.0 - 1.0;
-    let loudest = left.max(right);
-    let (new_left, new_right) = if pulse <= 0.0 {
-        (loudest, (pulse + 1.0) * loudest)
-    } else {
-        ((1.0 - pulse) * loudest, loudest)
-    };
+    let (new_left, new_right) = crate::sides_with_balance(left, right, balance);
     let scale = |volume: u32, mean: f64, target: f64| {
         let scaled = if mean == 0.0 {
             target

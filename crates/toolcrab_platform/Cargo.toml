@@ -33,14 +33,19 @@ x11rb.workspace = true
 zbus.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# The `implement` macro's expansion names `::windows_core`; the version `windows` already uses.
+windows-core = { version = "=0.62.2", default-features = false }
 windows = { workspace = true, features = [
     "std",
     "ApplicationModel",
     "Media_Control",
+    "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
     "Win32_Security",
@@ -60,9 +65,11 @@ windows = { workspace = true, features = [
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

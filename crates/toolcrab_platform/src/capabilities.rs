@@ -231,6 +231,8 @@ fn probe() -> Capabilities {
 
     #[cfg(target_os = "windows")]
     return Capabilities {
+        per_app_volume: crate::windows::audio::support(),
+        input_choice: crate::windows::audio::choice_support(),
         tray: Support::Available,
         global_hotkeys: Support::Available,
         synthetic_paste: Support::Available,
@@ -586,11 +588,11 @@ mod tests {
             return;
         }
         // A test build never watches the clipboard, names its app, keeps the computer awake,
-        // hooks the input for a colour pick, opens the GPU's PDH query, writes the login items
-        // nor talks to the media sessions or presses a media key, so `PasteboardWatch`,
-        // `SourceApp`, `KeepAwake`, `ColorPick`, `GpuSample`, `LaunchAtLogin`, `MediaKeys` and
-        // `PerAppPlayback` stay absent here; the processes are only read, and the only test that
-        // stops one stops a child it started.
+        // hooks the input for a colour pick, opens the GPU's PDH query, writes the login items,
+        // talks to the media sessions, presses a media key nor reaches the sound system, so
+        // `PasteboardWatch`, `SourceApp`, `KeepAwake`, `ColorPick`, `GpuSample`, `LaunchAtLogin`,
+        // `MediaKeys`, `PerAppPlayback`, `PerAppVolume` and `InputChoice` stay absent here; the
+        // processes are only read, and the only test that stops one stops a child it started.
         let offered = [
             Capability::Tray,
             Capability::GlobalHotkeys,
@@ -677,6 +679,20 @@ mod tests {
             let error = crate::pick_color(Box::new(|_| panic!("no pick runs"))).unwrap_err();
             assert!(is_unsupported(&error));
         }
+    }
+
+    #[test]
+    fn a_test_build_never_reaches_the_windows_sound_system() {
+        if !cfg!(target_os = "windows") {
+            return;
+        }
+        assert_eq!(capabilities().per_app_volume, Support::Absent);
+        assert_eq!(capabilities().input_choice, Support::Absent);
+        let error = crate::system_audio_source().err().unwrap();
+        assert!(is_unsupported(&error), "{error:#}");
+        assert_eq!(crate::output_mute(), None);
+        assert_eq!(crate::input_mute(), None);
+        assert_eq!(crate::owning_app(crate::Pid(std::process::id())), None);
     }
 
     #[test]

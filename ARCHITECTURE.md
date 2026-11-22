@@ -659,6 +659,23 @@ OS-neutral `media::short_name`); a hashed id (Firefox's) names no app. The Windo
 run on the thread `toolcrab-media` (MTA); callers wait within `media::BUDGET` /
 `LIST_BUDGET`, as on Linux. A test build offers neither function on Windows.
 
+**Sound on Windows.** `windows/audio.rs` is one worker thread (`toolcrab-audio-com`, COM in
+the multithreaded apartment) that owns every COM object; the `AudioSource` methods,
+`output_mute` and `input_mute` send it jobs and wait at most 5 s for the answer. Devices come
+from `IMMDeviceEnumerator` (active render / capture endpoints, the `eConsole` default, the
+friendly name, the form factor as the icon), volume, mute and balance from
+`IAudioEndpointVolume` (the balance is the left / right channel scalars, computed as on Linux
+by `balance_of_sides` / `sides_with_balance`), the processes from the sessions of every active
+render endpoint (pid 0, the system sounds, is left out; an active session is playing), and a
+process's app from its exe (`apps::owning_app`). The default device is set through the
+undocumented `IPolicyConfig` (`CPolicyConfigClient`, every role). `IMMNotificationClient` and
+the volume callbacks of the default output and input only send the worker a token; it merges a
+burst as `merge_burst` does and also reads every 3 s (session changes send nothing yet), and
+pushes a snapshot only when it changed. The rules are plain Rust in `windows/audio_model.rs`.
+Per-app volume, meters and the device levels are not built yet: `per_app_volume` is
+`Limited` (`platform.limited.app_volume`), `output_level` and `input_level` are absent, and
+`start_tap`, `start_meter` and `start_level` refuse. A test build reaches none of it.
+
 **OS words.** A UI text that names a thing of the OS (the file manager, the settings app, the
 terminal, the menu bar, the computer, the modifier glyphs) takes `toolcrab_platform::os_words()`:
 a placeholder (`%{os}`, `%{cmd}`, `%{alt}`, `%{shift}` …) where the word keeps its form in every

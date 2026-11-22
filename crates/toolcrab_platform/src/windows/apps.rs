@@ -91,6 +91,23 @@ pub(crate) fn running_apps() -> Vec<AppInfo> {
     crate::unique_apps(apps)
 }
 
+/// The app process `pid` runs, by its exe; `None` for Toolcrab, a broker or a process this user
+/// cannot open.
+pub(crate) fn owning_app(pid: Pid) -> Option<AppInfo> {
+    if !usable() {
+        return None;
+    }
+    let exe = exe_path(pid.0)?;
+    if app_names::role(pid.0, &exe, std::process::id()) != Role::App {
+        return None;
+    }
+    Some(AppInfo {
+        pid,
+        app_id: Some(app_names::app_id(&exe)?),
+        name: app_names::display_name(description(&exe).as_deref(), &exe)?,
+    })
+}
+
 /// The exe `app` names: its name and its icon about `pixels` wide; `None` for another kind of
 /// id or a missing file.
 pub(crate) fn installed_app(app: &AppId, pixels: u32) -> Option<InstalledApp> {
@@ -196,7 +213,7 @@ unsafe extern "system" fn child_pid(child: HWND, pids: LPARAM) -> BOOL {
 }
 
 /// The full path of the exe process `pid` runs; `None` for a process this user cannot open.
-fn exe_path(pid: u32) -> Option<String> {
+pub(super) fn exe_path(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }

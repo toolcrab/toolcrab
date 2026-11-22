@@ -631,6 +631,32 @@ pub fn clamp_volume(value: f32) -> f32 {
     }
 }
 
+/// The balance (0 full left, 0.5 the centre, 1 full right) of a device whose left channels
+/// are at `left` and right ones at `right` on average, as PulseAudio's `pa_cvolume_get_balance`
+/// on Toolcrab's scale. Equal sides, silent ones too, are the centre.
+pub fn balance_of_sides(left: f64, right: f64) -> f32 {
+    let pulse = if left == right {
+        0.0
+    } else if left > right {
+        right / left - 1.0
+    } else {
+        1.0 - left / right
+    };
+    ((pulse + 1.0) / 2.0) as f32
+}
+
+/// The left and right levels that give `balance` (clamped to 0..=1) while the louder of
+/// `left` and `right` stays where it is, so the overall volume does not change.
+pub fn sides_with_balance(left: f64, right: f64, balance: f32) -> (f64, f64) {
+    let pulse = f64::from(balance.clamp(0.0, 1.0)) * 2.0 - 1.0;
+    let loudest = left.max(right);
+    if pulse <= 0.0 {
+        (loudest, (pulse + 1.0) * loudest)
+    } else {
+        ((1.0 - pulse) * loudest, loudest)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1381,5 +1407,33 @@ mod tests {
         assert!(clamp_volume(f32::NAN).is_sign_positive());
         let zero = clamp_volume(-0.0);
         assert!(zero == 0.0 && zero.is_sign_negative(), "-0.0 is kept as is");
+    }
+
+    #[test]
+    fn the_balance_of_two_sides_is_the_quieter_ones_share_of_the_louder() {
+        assert_eq!(balance_of_sides(0.6, 0.6), 0.5);
+        assert_eq!(balance_of_sides(0.0, 0.0), 0.5);
+        assert_eq!(balance_of_sides(0.6, 0.0), 0.0);
+        assert_eq!(balance_of_sides(0.0, 0.6), 1.0);
+        assert_eq!(balance_of_sides(1.0, 0.5), 0.25);
+        assert_eq!(balance_of_sides(0.5, 1.0), 0.75);
+    }
+
+    #[test]
+    fn setting_a_balance_keeps_the_louder_side_and_round_trips() {
+        assert_eq!(sides_with_balance(0.8, 0.4, 0.5), (0.8, 0.8));
+        assert_eq!(sides_with_balance(0.8, 0.4, 0.0), (0.8, 0.0));
+        assert_eq!(sides_with_balance(0.4, 0.8, 1.0), (0.0, 0.8));
+        assert_eq!(sides_with_balance(0.0, 0.0, 0.2), (0.0, 0.0));
+        assert_eq!(sides_with_balance(1.0, 1.0, -4.0), (1.0, 0.0));
+        assert_eq!(sides_with_balance(1.0, 1.0, 9.0), (0.0, 1.0));
+        for wanted in [0.1f32, 0.25, 0.5, 0.6, 0.9] {
+            let (left, right) = sides_with_balance(0.7, 0.3, wanted);
+            assert!(
+                (balance_of_sides(left, right) - wanted).abs() < 1e-6,
+                "{wanted}"
+            );
+            assert!((left.max(right) - 0.7).abs() < 1e-12);
+        }
     }
 }

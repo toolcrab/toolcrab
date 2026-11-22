@@ -107,10 +107,10 @@ pub(crate) fn bgra(png: &[u8]) -> Result<Bgra> {
 }
 
 /// COM on this thread for one call: released when dropped if this call initialised it.
-struct Com(bool);
+pub(super) struct Com(bool);
 
 impl Com {
-    fn init() -> Result<Self> {
+    pub(super) fn init() -> Result<Self> {
         // SAFETY: no reserved pointer; a success is balanced by `CoUninitialize` in `drop`.
         let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         // The thread is already in a single-threaded apartment (a UI thread), which WIC serves too.

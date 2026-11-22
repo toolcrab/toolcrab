@@ -1005,4 +1005,5 @@ os:
 
 platform:
   limited:
+    app_volume: "Die Lautstärke einzelner Apps lässt sich noch nicht ändern. Systemlautstärke, Geräte und Mikrofon funktionieren."
     xwayland: "Nur Apps, die über XWayland laufen, werden erkannt. Eine Kopie aus einer anderen App erhält die strengste Regel der Liste."
