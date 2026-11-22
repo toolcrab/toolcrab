@@ -663,8 +663,9 @@ pub fn focus_loss_grace() -> std::time::Duration {
 }
 
 /// Finishes a panel window just created as `panel_window()` says: at `frame` (global points),
-/// without decorations, above other windows, out of the taskbar, with keyboard focus. Does
-/// nothing where the pop-up window is all that is needed. Main thread only.
+/// without decorations, above other windows, out of the taskbar, with keyboard focus. On
+/// Windows it only makes the pop-up the foreground window. Does nothing where the pop-up
+/// window is all that is needed. Main thread only.
 pub fn finish_panel(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,
@@ -672,7 +673,13 @@ pub fn finish_panel(
     #[cfg(target_os = "linux")]
     return linux::finish_panel(window, frame);
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = frame;
+        windows::shell::finish_panel(window)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = (window, frame);
         Ok(())

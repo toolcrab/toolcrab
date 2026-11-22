@@ -105,11 +105,14 @@ pub(super) fn place(
 }
 
 /// `place` next to `anchor`, in the coordinates of `display`. An icon above the visible area
-/// (a menu bar, a top panel or taskbar) or inside it (an overflow flyout) gets the popover
-/// under it (`origin`), no higher than the visible area's top nor lower than its bottom; one
-/// below the visible area (a
-/// bottom taskbar) gets it right above, centred the same way; one left or right of it (a side
+/// (a menu bar, a top panel or taskbar) gets the popover under it (`origin`), no higher than
+/// the visible area's top nor lower than its bottom; one below the visible area (a bottom
+/// taskbar) gets it right above, centred the same way; one left or right of it (a side
 /// taskbar) gets it beside, level with the icon's middle and kept within the visible height.
+/// One inside the visible area (an overflow flyout) gets it against the visible area's edge
+/// at the widest strip the display keeps off it (the taskbar's side), centred or levelled on
+/// the icon the same way, so it does not cover the icon; with that strip at the top (also a
+/// menu bar) or none, under it.
 fn beside(anchor: ScreenRect, display: &Display, height: f32) -> (f32, f32) {
     let local = display.to_local(anchor);
     let visible = display.visible_local();
@@ -138,8 +141,39 @@ fn beside(anchor: ScreenRect, display: &Display, height: f32) -> (f32, f32) {
     } else if centre_x as f32 >= right {
         ((local.x as f32).min(right) - WIDTH, level())
     } else {
-        under
+        let across = x.min(right - WIDTH).max(left);
+        match taskbar_side(display) {
+            Some(Side::Bottom) => (across, (bottom - height).max(top)),
+            Some(Side::Left) => (left, level()),
+            Some(Side::Right) => ((right - WIDTH).max(left), level()),
+            Some(Side::Top) | None => under,
+        }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// The side of `display` with the widest strip outside its visible area (the taskbar's);
+/// `None` when the visible area fills the display.
+fn taskbar_side(display: &Display) -> Option<Side> {
+    let visible = display.visible_local();
+    let (width, height) = display.size();
+    [
+        (Side::Bottom, height - (visible.y + visible.height)),
+        (Side::Top, visible.y),
+        (Side::Left, visible.x),
+        (Side::Right, width - (visible.x + visible.width)),
+    ]
+    .into_iter()
+    .filter(|(_, strip)| *strip > 0.0)
+    .max_by(|a, b| a.1.total_cmp(&b.1))
+    .map(|(side, _)| side)
 }
 
 /// `place` without an anchor, in the coordinates of `display`.

@@ -118,6 +118,24 @@ impl Drop for WindowsTray {
     }
 }
 
+/// Makes the just shown panel `window` the foreground window, with the right the shell grants
+/// on an icon click; showing it only activates it inside the app, which leaves the overflow
+/// flyout open and the keys going there.
+pub(crate) fn finish_panel(window: &dyn raw_window_handle::HasWindowHandle) -> Result<()> {
+    let handle = window
+        .window_handle()
+        .map_err(|error| anyhow!("the window has no handle: {error}"))?;
+    let raw_window_handle::RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        bail!("the panel is not a Win32 window");
+    };
+    let hwnd = HWND(handle.hwnd.get() as *mut _);
+    // SAFETY: `hwnd` is the live window GPUI just created on this thread.
+    if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
+        bail!("Windows kept another window in the foreground");
+    }
+    Ok(())
+}
+
 /// The icon's frame in global points; `None` while the shell does not show it.
 fn icon_frame(window: HWND) -> Option<ScreenRect> {
     let identifier = NOTIFYICONIDENTIFIER {

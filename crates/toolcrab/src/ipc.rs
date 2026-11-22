@@ -119,8 +119,8 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
 }
 
 /// How a GUI start ends whose `ipc::start` failed with `error`: the exit status and the
-/// message for stderr. When the app already runs, `raise` asks it to bring its main window
-/// forward, so a second launch (app grid, dock, terminal) shows the running app.
+/// message for stderr. When the app already runs, `raise` asks it to show its main window
+/// (on Home), so a second launch (app grid, dock, terminal) shows the running app.
 pub fn second_start_exit(
     error: &anyhow::Error,
     raise: impl FnOnce() -> anyhow::Result<()>,
@@ -139,10 +139,9 @@ pub fn second_start_exit(
     }
 }
 
-/// Asks the running app to raise or open its main window (`window.open` without arguments).
+/// Asks the running app to show its main window on Home, as every start opens it.
 pub fn raise_running() -> anyhow::Result<()> {
-    let request = Request::new(crate::ui_commands::WINDOW_OPEN, Value::Object(Map::new()));
-    let response = toolcrab_ipc::send(&endpoint()?, &request)?;
+    let response = toolcrab_ipc::send(&endpoint()?, &start_request())?;
     if response.ok {
         return Ok(());
     }
@@ -151,6 +150,13 @@ pub fn raise_running() -> anyhow::Result<()> {
         |error| error.message,
     );
     anyhow::bail!(message)
+}
+
+/// The `window.open` a second start sends to the running app.
+fn start_request() -> Request {
+    let mut args = Map::new();
+    args.insert("tool".into(), crate::home::ID.into());
+    Request::new(crate::ui_commands::WINDOW_OPEN, Value::Object(args))
 }
 
 /// How long after closing the app's panels a call of `name` runs, when its spec declares it
@@ -172,6 +178,13 @@ mod tests {
         });
         assert_eq!(exit, (crate::cli::EXIT_OK, None));
         assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn a_second_start_opens_the_running_app_on_home() {
+        let request = start_request();
+        assert_eq!(request.command, crate::ui_commands::WINDOW_OPEN);
+        assert_eq!(request.args, serde_json::json!({ "tool": crate::home::ID }));
     }
 
     #[test]

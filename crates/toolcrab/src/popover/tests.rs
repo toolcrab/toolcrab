@@ -737,6 +737,11 @@ fn section_keys_reach_the_popover_from_inside_any_section() {
         "",
         "only inside the popover"
     );
+    assert_eq!(
+        winner("escape", &[CONTEXT, "TimerSection", "Input"]),
+        ClosePopover.name(),
+        "an input passes on an Escape it has no use for"
+    );
     let monitor = [CONTEXT];
     assert_eq!(winner("escape", &monitor), ClosePopover.name());
     assert_eq!(winner("ctrl-tab", &monitor), NextSection.name());
@@ -1086,14 +1091,80 @@ fn the_bottom_edge_of_the_visible_area_belongs_to_the_taskbar() {
         1020.0 - 400.0
     );
     // Its centre a hair above the edge: an icon in the visible area (an overflow flyout) gets
-    // the popover under it, pushed up to end at the edge.
+    // the popover at the taskbar's edge.
     let above = rect(1500.0, 1019.5, 24.0, 24.0);
     assert_eq!(place(Some(above), Some(&display), 400.0).1, 1032.0 - 400.0);
-    let mid = rect(1500.0, 300.0, 24.0, 24.0);
+}
+
+#[test]
+fn an_overflow_icon_over_a_bottom_taskbar_puts_the_popover_at_that_edge_not_under_the_icon() {
+    let display = taskbar_display(FULL_HD, rect(0.0, 0.0, 1920.0, 1032.0));
+    for y in [600.0, 980.0, 1007.0] {
+        let icon = rect(1500.0, y, 24.0, 24.0);
+        assert_eq!(
+            place(Some(icon), Some(&display), 400.0),
+            (1512.0 - WIDTH / 2.0, 632.0),
+            "{y}"
+        );
+    }
+    let far_right = rect(1890.0, 990.0, 24.0, 24.0);
     assert_eq!(
-        place(Some(mid), Some(&display), 400.0).1,
-        324.0,
-        "room below: under it"
+        place(Some(far_right), Some(&display), 400.0),
+        (1920.0 - WIDTH, 632.0)
+    );
+    let far_left = rect(2.0, 990.0, 24.0, 24.0);
+    assert_eq!(place(Some(far_left), Some(&display), 400.0), (0.0, 632.0));
+    assert_eq!(
+        place(Some(far_left), Some(&display), 2000.0).1,
+        0.0,
+        "taller than the visible area: the top wins"
+    );
+}
+
+#[test]
+fn an_overflow_icon_under_a_top_taskbar_gets_the_popover_under_it_clear_of_the_icon() {
+    let display = taskbar_display(FULL_HD, rect(0.0, 48.0, 1920.0, 1032.0));
+    for y in [48.0, 52.0, 80.0] {
+        let icon = rect(1500.0, y, 24.0, 24.0);
+        let (x, top) = place(Some(icon), Some(&display), 400.0);
+        assert_eq!((x, top), (1512.0 - WIDTH / 2.0, y as f32 + 24.0), "{y}");
+    }
+    let low = rect(1500.0, 900.0, 24.0, 24.0);
+    assert_eq!(
+        place(Some(low), Some(&display), 400.0).1,
+        680.0,
+        "kept inside the visible area"
+    );
+}
+
+#[test]
+fn an_overflow_icon_beside_a_side_taskbar_puts_the_popover_at_that_edge_level_with_it() {
+    let left = taskbar_display(FULL_HD, rect(62.0, 0.0, 1858.0, 1080.0));
+    let icon = rect(70.0, 600.0, 24.0, 24.0);
+    assert_eq!(place(Some(icon), Some(&left), 400.0), (62.0, 412.0));
+    let low = rect(300.0, 1040.0, 24.0, 24.0);
+    assert_eq!(place(Some(low), Some(&left), 400.0), (62.0, 680.0));
+
+    let right = taskbar_display(FULL_HD, rect(0.0, 0.0, 1858.0, 1080.0));
+    let icon = rect(1820.0, 600.0, 24.0, 24.0);
+    assert_eq!(
+        place(Some(icon), Some(&right), 400.0),
+        (1858.0 - WIDTH, 412.0)
+    );
+    let high = rect(1000.0, 2.0, 24.0, 24.0);
+    assert_eq!(
+        place(Some(high), Some(&right), 400.0),
+        (1858.0 - WIDTH, 0.0)
+    );
+}
+
+#[test]
+fn an_icon_inside_a_display_with_no_taskbar_strip_keeps_the_popover_under_it() {
+    let display = taskbar_display(FULL_HD, FULL_HD);
+    let icon = rect(1500.0, 300.0, 24.0, 24.0);
+    assert_eq!(
+        place(Some(icon), Some(&display), 400.0),
+        (1512.0 - WIDTH / 2.0, 324.0)
     );
 }
 

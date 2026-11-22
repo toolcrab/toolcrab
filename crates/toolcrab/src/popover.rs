@@ -288,7 +288,7 @@ fn open(
         toolcrab_platform::finish_panel(window, frame)
     })?;
     if let Err(error) = finished {
-        eprintln!("toolcrab: the popover is an ordinary window: {error:#}");
+        eprintln!("toolcrab: the popover is not finished as a panel: {error:#}");
     }
     Ok(OpenPopover {
         window,
