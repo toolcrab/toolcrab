@@ -280,7 +280,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("modules", 10),
             ("agents", 3),
             ("clipboard", 9),
-            ("audio", 6),
+            ("audio", 5),
             ("island", 26),
             ("color", 12),
             ("monitor", 1),

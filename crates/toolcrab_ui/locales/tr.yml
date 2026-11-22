@@ -270,14 +270,12 @@ settings:
     reset_order: "Otomatik sıraya sıfırla"
     listen_mic_description: "Ses paneli ekrandayken mikrofonu ölçer. Kapalı: mikrofon hiçbir zaman kaydedilmez."
     allow_call_apps_description: "Zoom, Teams, FaceTime ve diğer arama uygulamaları her uygulama gibi denetlenebilir. Bu, aramalarda yankı engellemeyi bozabilir. Kapalı: bunlara hiç dokunulmaz."
-    volumes_description: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır. Bunları sıfırlamak için Modüller'de “Uygulama başına ses” modülünü açın."
+    volumes_description: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır."
+    volumes_description_off: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır. Bunları sıfırlamak için Modüller'de “Uygulama başına ses” modülünü açın."
     reset_volumes:
-      one: "Tüm ses düzeylerini sıfırla (%{count} kayıtlı)"
-      other: "Tüm ses düzeylerini sıfırla (%{count} kayıtlı)"
+      one: "Sıfırla (%{count})"
+      other: "Sıfırla (%{count})"
     reset_volumes_tooltip: "Her uygulamayı %100'e ve sesi açık duruma getir, kaydedilen ses düzeylerini unut"
-    never: "Hiç denetlenmeyenler"
-    never_description: "Bundle kimliği bunlarla başlayan uygulamalara dokunulmaz; nedeni yanında yazılıdır."
-    never_line: "%{bundle_id}: %{reason}"
   island:
     open_on_hover_description: "Kapalı: ada yalnızca tıklamayla veya kısayol tuşuyla açılır. Adanın kendisini Modüller'de açın veya kapatın."
     open_delay_description: "Ada açılmadan önce imlecin adanın üzerinde ne kadar duracağı."
@@ -540,7 +538,7 @@ audio:
   reason:
     no_bundle: "Bundle kimliği yok, bu yüzden ses düzeyi hatırlanamadı."
     toolcrab: "Bu, Toolcrab'ın kendisi."
-    call_app: "Bir arama uygulaması; sesini değiştirmek aramaları bozabilir."
+    call_app: "Bir arama uygulaması; sesini değiştirmek aramaları bozabilir. Yine de denetlemek için Ayarlar → %{page} bölümünde “%{setting}” seçeneğini açın."
     pro_audio: "Kendi sesini yöneten bir müzik prodüksiyon uygulaması."
     processes_gone: "Uygulamanın ses işlemleri sona erdi."
     no_output_device: "Ses çıkış aygıtı yok."

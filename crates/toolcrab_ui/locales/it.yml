@@ -276,15 +276,13 @@ settings:
     reset_order: Ripristina ordine automatico
     listen_mic_description: "Il pannello audio misura il microfono finché è sullo schermo. Disattivato: il microfono non viene mai registrato."
     allow_call_apps_description: "Zoom, Teams, FaceTime e le altre app per chiamate si possono regolare come qualsiasi app. Può compromettere la cancellazione dell'eco durante le chiamate. Disattivato: non vengono mai toccate."
-    volumes_description: I volumi che hai modificato vengono ricordati per ogni app. Attiva Audio per app in Moduli per ripristinarli.
+    volumes_description: I volumi che hai modificato vengono ricordati per ogni app.
+    volumes_description_off: I volumi che hai modificato vengono ricordati per ogni app. Attiva Audio per app in Moduli per ripristinarli.
     reset_volumes:
-      one: Ripristina tutti i volumi (%{count} salvato)
-      many: Ripristina tutti i volumi (%{count} salvati)
-      other: Ripristina tutti i volumi (%{count} salvati)
+      one: "Ripristina (%{count})"
+      many: "Ripristina (%{count})"
+      other: "Ripristina (%{count})"
     reset_volumes_tooltip: Riporta ogni app al 100% senza muto e dimentica i volumi salvati
-    never: Mai controllate
-    never_description: I bundle id che iniziano così vengono lasciati stare, con il motivo.
-    never_line: "%{bundle_id}: %{reason}"
   island:
     open_on_hover_description: "No: l'isola si apre solo con un clic o con l'abbreviazione. Attiva o disattiva l'isola stessa in Moduli."
     open_delay_description: Quanto il puntatore resta sull'isola prima che si apra.
@@ -560,7 +558,7 @@ audio:
   reason:
     no_bundle: Non ha un bundle id, quindi il suo volume non può essere ricordato.
     toolcrab: È Toolcrab stesso.
-    call_app: È un'app per chiamate; modificarne l'audio può interrompere le chiamate.
+    call_app: "È un'app per chiamate; modificarne l'audio può interrompere le chiamate. Per controllarla comunque, attiva «%{setting}» in Impostazioni → %{page}."
     pro_audio: È un'app di produzione musicale che gestisce il proprio audio.
     processes_gone: I processi audio dell'app non ci sono più.
     no_output_device: Non c'è nessun dispositivo di uscita audio.

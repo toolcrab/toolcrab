@@ -264,13 +264,11 @@ settings:
     reset_order: "自動の順序に戻す"
     listen_mic_description: "サウンドパネルが画面に表示されている間だけマイクを測定します。オフ：マイクは一切録音されません。"
     allow_call_apps_description: "Zoom、Teams、FaceTime などの通話アプリをほかのアプリと同じように調整できます。通話のエコーキャンセルが正しく働かなくなるおそれがあります。オフ：一切変更しません。"
-    volumes_description: "変更した音量はアプリごとに記憶されます。リセットするには、「モジュール」で「アプリ別の音量」をオンにしてください。"
+    volumes_description: "変更した音量はアプリごとに記憶されます。"
+    volumes_description_off: "変更した音量はアプリごとに記憶されます。リセットするには、「モジュール」で「アプリ別の音量」をオンにしてください。"
     reset_volumes:
-      other: "すべての音量をリセット（%{count}件保存済み）"
+      other: "リセット（%{count}）"
     reset_volumes_tooltip: "すべてのアプリを100 %、消音なしに戻し、保存された音量を消去します"
-    never: "制御しないアプリ"
-    never_description: "これらで始まるバンドルIDは、理由とともに対象外になります。"
-    never_line: "%{bundle_id}：%{reason}"
   island:
     open_on_hover_description: "オフ：アイランドはクリックかホットキーでのみ開きます。アイランド自体のオン／オフは「モジュール」で切り替えます。"
     open_delay_description: "ポインタがアイランド上に留まってから開くまでの時間です。"
@@ -520,7 +518,7 @@ audio:
   reason:
     no_bundle: "バンドルIDがないため、音量を記憶できませんでした。"
     toolcrab: "Toolcrab自体です。"
-    call_app: "通話アプリです。オーディオを変更すると通話に支障が出るおそれがあります。"
+    call_app: "通話アプリです。オーディオを変更すると通話に支障が出るおそれがあります。それでも調整するには、「設定」→「%{page}」で「%{setting}」をオンにしてください。"
     pro_audio: "独自にオーディオを管理する音楽制作アプリです。"
     processes_gone: "アプリのオーディオプロセスが終了しました。"
     no_output_device: "オーディオ出力装置がありません。"

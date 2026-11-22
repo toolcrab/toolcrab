@@ -6,17 +6,17 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{AnyView, App, Entity, Global, Subscription, Window, div};
+use gpui::{AnyView, App, Entity, Global, Subscription, Window};
 use gpui_component::button::Button;
-use gpui_component::{Disableable, Sizable, v_flex};
+use gpui_component::{Disableable, Sizable};
 use serde_json::json;
+use toolcrab_core::Settings;
 use toolcrab_ui::feature::{FeatureUi, HasUi, QuickSpec, SectionContext, SectionSpec, WidgetSpec};
 use toolcrab_ui::playback::{PlaybackSource, PlayingApp};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, Presentation, QuickItem, Section, ShowSection, host, key, t};
 
 use super::{AudioModel, MIC_MUTE_ID, OUTPUT_ID, OUTPUT_MUTE_ID, logic};
-use crate::service::{Denial, NEVER_CONTROLLED};
 use crate::{AudioFeature, AudioHandle, AudioSettings, SortMode};
 
 const ID: &str = "audio";
@@ -81,21 +81,6 @@ fn apply_sort_mode(cx: &mut App) {
 /// The reset button's label with the number of saved entries.
 fn reset_label(saved: usize) -> String {
     toolcrab_ui::tn!("settings.audio.reset_volumes", saved as u64)
-}
-
-/// A line of the "Never controlled" row: the bundle id prefix and why it is left alone.
-fn never_line(bundle_id: &str, denial: Denial) -> String {
-    let reason = match denial {
-        Denial::NoBundle => t!("audio.reason.no_bundle"),
-        Denial::Toolcrab => t!("audio.reason.toolcrab"),
-        Denial::CallApp => t!("audio.reason.call_app"),
-        Denial::ProAudio => t!("audio.reason.pro_audio"),
-    };
-    t!(
-        "settings.audio.never_line",
-        bundle_id = bundle_id,
-        reason = reason
-    )
 }
 
 /// The mixer's apps for the media controls.
@@ -290,7 +275,7 @@ impl FeatureUi for AudioFeatureUi {
             label_key: key!("settings.pages.audio"),
             icon: Lucide::Volume2,
             rank: 40,
-            groups: Rc::new(|_, _| vec![audio_group()]),
+            groups: Rc::new(|settings, _| vec![audio_group(settings)]),
         })
     }
 
@@ -324,19 +309,18 @@ fn sort_for(on: bool) -> SortMode {
     }
 }
 
-/// The apps whose volume Toolcrab never changes, and a reset of every remembered volume.
-fn audio_group() -> Group {
-    let never: Vec<String> = NEVER_CONTROLLED
-        .iter()
-        .map(|(bundle_id, denial)| never_line(bundle_id, *denial))
-        .collect();
-    let never_field = Control::custom("never-controlled", move |options, _, _| {
-        capped(v_flex(), options.layout())
-            .gap_1()
-            .text_xs()
-            .children(never.iter().map(|line| div().child(line.clone())))
-            .into_any_element()
-    });
+/// The volumes description: it asks to turn the module on only while it is off, as the reset
+/// needs it running.
+fn volumes_description(settings: &Settings) -> &'static str {
+    if settings.feature_enabled(ID) {
+        key!("settings.audio.volumes_description")
+    } else {
+        key!("settings.audio.volumes_description_off")
+    }
+}
+
+/// The mixer order, listening and call-app switches, and a reset of every remembered volume.
+fn audio_group(settings: &Settings) -> Group {
     let reset_field = Control::custom("reset-volumes", |options, _, cx| {
         let running = host::is_running(cx, ID);
         let saved = cx.global::<AudioUi>().0.read(cx).handle().saved_count();
@@ -404,11 +388,7 @@ fn audio_group() -> Group {
         )
         .row(
             Row::new(Text::SettingLabel("audio.volumes"), reset_field)
-                .description(Text::Key(key!("settings.audio.volumes_description"))),
-        )
-        .row(
-            Row::new(Text::Key(key!("settings.audio.never")), never_field)
-                .description(Text::Key(key!("settings.audio.never_description"))),
+                .description(Text::Key(volumes_description(settings))),
         )
 }
 
@@ -423,31 +403,38 @@ mod tests {
 
     #[test]
     fn reset_label_counts_the_saved_entries() {
-        assert_eq!(reset_label(0), "Reset all volumes (0 saved)");
-        assert_eq!(reset_label(1), "Reset all volumes (1 saved)");
-        assert_eq!(reset_label(2), "Reset all volumes (2 saved)");
-        assert_eq!(reset_label(5), "Reset all volumes (5 saved)");
-        assert_eq!(reset_label(12), "Reset all volumes (12 saved)");
-        assert_eq!(reset_label(21), "Reset all volumes (21 saved)");
+        assert_eq!(reset_label(0), "Reset all (0)");
+        assert_eq!(reset_label(1), "Reset all (1)");
+        assert_eq!(reset_label(2), "Reset all (2)");
+        assert_eq!(reset_label(5), "Reset all (5)");
+        assert_eq!(reset_label(12), "Reset all (12)");
+        assert_eq!(reset_label(21), "Reset all (21)");
+        assert_eq!(reset_label(1000), "Reset all (1000)");
     }
 
     #[test]
-    fn every_never_controlled_app_reads_with_its_reason() {
-        assert!(!NEVER_CONTROLLED.is_empty());
-        for (bundle_id, denial) in NEVER_CONTROLLED {
-            let line = never_line(bundle_id, *denial);
-            let (id, reason) = line.split_once(": ").unwrap();
-            assert_eq!(id, *bundle_id);
-            assert!(
-                reason.ends_with('.') && !reason.contains("audio.reason."),
-                "{line}"
+    fn the_volumes_row_asks_to_turn_the_module_on_only_while_it_is_off() {
+        let description = |enabled: Option<bool>| {
+            let mut settings = Settings::default();
+            if let Some(enabled) = enabled {
+                settings.features.insert(ID.into(), enabled);
+            }
+            let groups = audio_group(&settings);
+            let row = groups.rows.last().unwrap();
+            assert_eq!(row.label, Text::SettingLabel("audio.volumes"));
+            row.description.as_ref().unwrap().text()
+        };
+        let hint = "Turn on Per-app audio in Modules";
+        for on in [None, Some(true)] {
+            let text = description(on);
+            assert_eq!(
+                text, "Volumes you changed are remembered per app.",
+                "{on:?}"
             );
         }
-        assert_eq!(
-            never_line("us.zoom.xos", Denial::CallApp),
-            "us.zoom.xos: It is a call app; changing its audio can break calls."
-        );
-        assert_eq!(never_line("", Denial::Toolcrab), ": It is Toolcrab itself.");
+        let off = description(Some(false));
+        assert!(off.starts_with("Volumes you changed are remembered per app. "));
+        assert!(off.contains(hint), "{off}");
     }
 
     #[test]
@@ -508,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_lists_sort_order_volumes_then_the_never_controlled_apps() {
+    fn the_page_lists_sort_order_listening_call_apps_then_volumes() {
         let page = ui().settings_page().unwrap();
         assert_eq!(
             (page.id, page.rank, page.icon),
@@ -525,7 +512,6 @@ mod tests {
                 Text::SettingLabel("audio.listen_mic"),
                 Text::SettingLabel("audio.allow_call_apps"),
                 Text::SettingLabel("audio.volumes"),
-                Text::Key("settings.audio.never"),
             ]
         );
         assert!(

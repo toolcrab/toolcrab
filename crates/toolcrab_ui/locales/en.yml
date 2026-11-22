@@ -278,14 +278,12 @@ settings:
     reset_order: Reset to automatic order
     listen_mic_description: "The sound panel measures the microphone while it is on screen. Off: the microphone is never recorded."
     allow_call_apps_description: "Zoom, Teams, FaceTime and other call apps can be controlled like any app. This can break echo cancellation in calls. Off: they are never touched."
-    volumes_description: Volumes you changed are remembered per app. Turn on Per-app audio in Modules to reset them.
+    volumes_description: Volumes you changed are remembered per app.
+    volumes_description_off: Volumes you changed are remembered per app. Turn on Per-app audio in Modules to reset them.
     reset_volumes:
-      one: Reset all volumes (%{count} saved)
-      other: Reset all volumes (%{count} saved)
+      one: "Reset all (%{count})"
+      other: "Reset all (%{count})"
     reset_volumes_tooltip: Set every app back to 100 % and unmuted, and forget the saved volumes
-    never: Never controlled
-    never_description: Bundle ids starting with these are left alone, with the reason.
-    never_line: "%{bundle_id}: %{reason}"
   island:
     open_on_hover_description: "Off: the island opens only on a click or the hotkey. Turn the island itself on or off in Modules."
     open_delay_description: How long the pointer rests on the island before it opens.
@@ -557,7 +555,7 @@ audio:
   reason:
     no_bundle: It has no bundle id, so its volume could not be remembered.
     toolcrab: It is Toolcrab itself.
-    call_app: It is a call app; changing its audio can break calls.
+    call_app: "It is a call app; changing its audio can break calls. To control it anyway, turn on “%{setting}” in Settings → %{page}."
     pro_audio: It is a music production app that manages its own audio.
     processes_gone: The app's audio processes are gone.
     no_output_device: There is no audio output device.

@@ -270,14 +270,12 @@ settings:
     reset_order: "Auf automatische Reihenfolge zurücksetzen"
     listen_mic_description: "Das Klangfeld misst das Mikrofon, solange es zu sehen ist. Aus: Das Mikrofon wird nie aufgenommen."
     allow_call_apps_description: "Zoom, Teams, FaceTime und andere Anruf-Apps lassen sich wie jede App regeln. Das kann die Echounterdrückung in Anrufen stören. Aus: Sie werden nie angetastet."
-    volumes_description: "Geänderte Lautstärken werden pro App gemerkt. Zum Zurücksetzen „Audio pro App“ in „Module“ einschalten."
+    volumes_description: "Geänderte Lautstärken werden pro App gemerkt."
+    volumes_description_off: "Geänderte Lautstärken werden pro App gemerkt. Zum Zurücksetzen „Audio pro App“ in „Module“ einschalten."
     reset_volumes:
-      one: "Alle Lautstärken zurücksetzen (%{count} gespeichert)"
-      other: "Alle Lautstärken zurücksetzen (%{count} gespeichert)"
+      one: "Zurücksetzen (%{count})"
+      other: "Zurücksetzen (%{count})"
     reset_volumes_tooltip: "Jede App auf 100 % und nicht stumm zurücksetzen und die gespeicherten Lautstärken vergessen"
-    never: "Nie gesteuert"
-    never_description: "Bundle-IDs mit diesem Anfang bleiben unberührt, mit Begründung."
-    never_line: "%{bundle_id}: %{reason}"
   island:
     open_on_hover_description: "Aus: Die Island öffnet sich nur per Klick oder Tastaturkurzbefehl. Die Island selbst in „Module“ ein- oder ausschalten."
     open_delay_description: "Wie lange der Zeiger auf der Island ruht, bevor sie sich öffnet."
@@ -540,7 +538,7 @@ audio:
   reason:
     no_bundle: "Sie hat keine Bundle-ID, daher konnte ihre Lautstärke nicht gemerkt werden."
     toolcrab: "Es ist Toolcrab selbst."
-    call_app: "Es ist eine Anruf-App; Änderungen an ihrem Audio können Anrufe stören."
+    call_app: "Es ist eine Anruf-App; Änderungen an ihrem Audio können Anrufe stören. Um sie trotzdem zu regeln, „%{setting}“ in Einstellungen → %{page} einschalten."
     pro_audio: "Es ist eine Musikproduktions-App, die ihr Audio selbst verwaltet."
     processes_gone: "Die Audioprozesse der App sind beendet."
     no_output_device: "Es gibt kein Audioausgabegerät."

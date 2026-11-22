@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use toolcrab_platform::TapError;
+use toolcrab_ui::settings_page::setting_label;
 use toolcrab_ui::{i18n, t, tokens};
 
 use crate::SortMode;
@@ -121,7 +122,11 @@ pub fn reason_label(app: &AudioApp) -> Option<String> {
         return Some(match denial {
             Denial::NoBundle => t!("audio.reason.no_bundle"),
             Denial::Toolcrab => t!("audio.reason.toolcrab"),
-            Denial::CallApp => t!("audio.reason.call_app"),
+            Denial::CallApp => t!(
+                "audio.reason.call_app",
+                setting = setting_label("audio.allow_call_apps"),
+                page = t!("settings.pages.audio")
+            ),
             Denial::ProAudio => t!("audio.reason.pro_audio"),
         });
     }
@@ -1914,7 +1919,7 @@ mod tests {
         let zoom = denied(Some("us.zoom.xos"));
         assert_eq!(
             reason_label(&zoom).unwrap(),
-            "It is a call app; changing its audio can break calls."
+            "It is a call app; changing its audio can break calls. To control it anyway, turn on “Allow volume control for call apps” in Settings → Audio."
         );
         assert_eq!(
             zoom.reason.as_deref(),
@@ -1939,6 +1944,26 @@ mod tests {
             None,
             "a call app allowed in Settings is controllable"
         );
+    }
+
+    #[test]
+    fn the_call_app_reason_names_the_switch_and_page_in_every_language() {
+        let locales = i18n::available();
+        assert_eq!(locales.len(), 12);
+        for locale in locales {
+            let setting = i18n::text_in(locale, "settings.specs.audio.allow_call_apps.label", &[]);
+            let page = i18n::text_in(locale, "settings.pages.audio", &[]);
+            let reason = i18n::text_in(
+                locale,
+                "audio.reason.call_app",
+                &[("setting", &setting), ("page", &page)],
+            );
+            assert!(reason.contains(&setting), "{locale}: {reason}");
+            assert!(reason.contains(&page), "{locale}: {reason}");
+            assert!(!reason.contains("%{"), "{locale}: {reason}");
+            let other = i18n::text_in(locale, "audio.reason.pro_audio", &[]);
+            assert!(!other.contains(&setting), "{locale}: {other}");
+        }
     }
 
     #[test]
