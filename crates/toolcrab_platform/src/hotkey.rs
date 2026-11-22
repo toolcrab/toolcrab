@@ -199,6 +199,23 @@ where
     R: 'static,
 {
     let on_event: std::rc::Rc<dyn Fn(HotkeyEvent)> = on_event.into();
+    let (registrations, status) = bind_each(requests, |id, hotkey| {
+        let on_event = on_event.clone();
+        register(hotkey, Box::new(move || on_event(HotkeyEvent::Pressed(id))))
+    });
+    Box::new(OneByOne {
+        _registrations: registrations,
+        status,
+    })
+}
+
+/// Registers each request that has a key through `register` (its id, its key), in order, and
+/// returns the registrations that worked with the `Ready` status of them all: a request without
+/// a key is `Unassigned`, a failed one `Failed` with the error's full text.
+pub fn bind_each<R>(
+    requests: Vec<HotkeyRequest>,
+    mut register: impl FnMut(&'static str, Hotkey) -> anyhow::Result<R>,
+) -> (Vec<R>, HotkeysStatus) {
     let mut registrations = Vec::new();
     let mut bindings = Vec::new();
     for request in requests {
@@ -206,9 +223,7 @@ where
             bindings.push((request.id, HotkeyBinding::Unassigned));
             continue;
         };
-        let id = request.id;
-        let on_event = on_event.clone();
-        let binding = match register(hotkey, Box::new(move || on_event(HotkeyEvent::Pressed(id)))) {
+        let binding = match register(request.id, hotkey) {
             Ok(registration) => {
                 registrations.push(registration);
                 HotkeyBinding::Active { shown: None }
@@ -218,15 +233,13 @@ where
                 taken: error.downcast_ref::<HotkeyTaken>().is_some(),
             },
         };
-        bindings.push((id, binding));
+        bindings.push((request.id, binding));
     }
-    Box::new(OneByOne {
-        _registrations: registrations,
-        status: HotkeysStatus {
-            state: HotkeysState::Ready,
-            bindings,
-        },
-    })
+    let status = HotkeysStatus {
+        state: HotkeysState::Ready,
+        bindings,
+    };
+    (registrations, status)
 }
 
 struct OneByOne<R> {
@@ -627,6 +640,62 @@ mod tests {
                 HotkeyEvent::Pressed("island")
             ]
         );
+    }
+
+    #[test]
+    fn bind_each_passes_the_id_and_key_and_keeps_only_what_registered() {
+        let mut tried = Vec::new();
+        let (kept, status) = bind_each(
+            vec![
+                request("first", "f1"),
+                request("none", "  "),
+                request("taken", "alt+shift+t"),
+                request("last", "ctrl+alt+shift+v"),
+            ],
+            |id, hotkey| {
+                tried.push((id, hotkey));
+                if id == "taken" {
+                    Err(anyhow::Error::new(HotkeyTaken { status: 1409 }))
+                } else {
+                    Ok(id.len())
+                }
+            },
+        );
+        assert_eq!(
+            kept,
+            ["first".len(), "last".len()],
+            "in order, failures left out"
+        );
+        let ids: Vec<_> = tried.iter().map(|(id, _)| *id).collect();
+        assert_eq!(
+            ids,
+            ["first", "taken", "last"],
+            "a request without a key is not tried"
+        );
+        assert_eq!(
+            tried[2].1,
+            Hotkey::parse("ctrl+alt+shift+v").unwrap().unwrap()
+        );
+        assert_eq!(status.state, HotkeysState::Ready);
+        assert_eq!(status.binding("none"), &HotkeyBinding::Unassigned);
+        assert!(matches!(
+            status.binding("taken"),
+            HotkeyBinding::Failed { taken: true, .. }
+        ));
+        assert_eq!(
+            status.binding("last"),
+            &HotkeyBinding::Active { shown: None }
+        );
+    }
+
+    #[test]
+    fn bind_each_without_requests_tries_nothing() {
+        let (kept, status) = bind_each(Vec::new(), |_, _| -> anyhow::Result<()> {
+            panic!("nothing to register")
+        });
+        assert!(kept.is_empty());
+        assert_eq!(status.state, HotkeysState::Ready);
+        assert!(status.bindings.is_empty());
     }
 
     #[test]

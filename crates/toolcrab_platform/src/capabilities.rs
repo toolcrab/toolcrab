@@ -225,6 +225,8 @@ fn probe() -> Capabilities {
     #[cfg(target_os = "windows")]
     return Capabilities {
         tray: Support::Available,
+        global_hotkeys: Support::Available,
+        synthetic_paste: Support::Available,
         ..Capabilities::NONE
     };
 
@@ -554,6 +556,31 @@ mod tests {
         };
         assert_eq!(capabilities().homebrew, expected);
         assert_eq!(Capability::Homebrew.requires(), None);
+    }
+
+    #[test]
+    fn windows_offers_the_tray_the_hotkeys_and_pasting_and_nothing_else_yet() {
+        if !cfg!(target_os = "windows") {
+            return;
+        }
+        let offered = [
+            Capability::Tray,
+            Capability::GlobalHotkeys,
+            Capability::SyntheticPaste,
+        ];
+        for capability in Capability::ALL {
+            let want = if offered.contains(&capability) {
+                Support::Available
+            } else {
+                Support::Absent
+            };
+            assert_eq!(
+                capabilities().get(capability),
+                want,
+                "{}",
+                capability.name()
+            );
+        }
     }
 
     #[test]

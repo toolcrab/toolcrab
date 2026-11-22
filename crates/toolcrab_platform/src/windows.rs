@@ -1,12 +1,18 @@
 //! Windows backend. The tray icon is a notification-area icon (`Shell_NotifyIconW`) owned by a
-//! hidden window on its own thread; the displays come from the monitors' work areas. The
-//! screen arithmetic, the tray glyph and the tray menu's model are plain Rust, so they build
-//! and are tested on every OS; `shell` and `monitors` talk to Win32.
+//! hidden window on its own thread; the displays come from the monitors' work areas; the
+//! hotkeys live on their own thread and a paste is a synthetic Ctrl+V. The screen arithmetic,
+//! the tray glyph, the tray menu's model and the keys' numbers are plain Rust, so they build
+//! and are tested on every OS; `shell`, `monitors`, `hotkeys` and `paste` talk to Win32.
 
 pub mod glyph;
+#[cfg(target_os = "windows")]
+pub(crate) mod hotkeys;
+pub mod keys;
 pub mod menu;
 #[cfg(target_os = "windows")]
 pub(crate) mod monitors;
+#[cfg(target_os = "windows")]
+pub(crate) mod paste;
 pub mod screens;
 #[cfg(target_os = "windows")]
 pub(crate) mod shell;

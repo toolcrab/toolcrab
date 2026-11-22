@@ -3,8 +3,8 @@
 //! its session needs, how its hotkeys are set and where its tray icon is kept visible. A word that
 //! depends on the language is the key of its text in the UI's locale files (`os.*`).
 
-/// The OS's words; every `&str` but `name`, `texts`, `key_join`, `open_hotkey` and the `*_hint`s
-/// is a locale key.
+/// The OS's words; every `&str` but `name`, `texts`, `key_join`, the `*_hotkey`s and the
+/// `*_hint`s is a locale key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OsWords {
     /// The OS's name, never translated: `macOS`.
@@ -43,6 +43,9 @@ pub struct OsWords {
     /// none): where the desktop assigns keys it is only proposed once, so a default costs
     /// nothing; on macOS any combination may clash with another app's.
     pub open_hotkey: &'static str,
+    /// The default of `[clipboard] hotkey` (`Hotkey::parse` text). On Windows Ctrl+Alt is AltGr
+    /// and many Win combinations belong to the shell, so it takes Ctrl+Alt+Shift there.
+    pub clipboard_hotkey: &'static str,
     /// Whether the desktop, not the config file, decides the hotkeys' keys and lets the user
     /// change them in its own settings (the Linux shortcuts portal).
     pub desktop_assigns_hotkeys: bool,
@@ -104,6 +107,7 @@ pub const MACOS: OsWords = OsWords {
     media_keys_hint: "allow Toolcrab in System Settings > Privacy & Security > Accessibility to \
                       use the media buttons",
     open_hotkey: "",
+    clipboard_hotkey: "ctrl+opt+cmd+v",
     desktop_assigns_hotkeys: false,
     tray_icon_settings: None,
 };
@@ -125,6 +129,7 @@ pub const LINUX: OsWords = OsWords {
     audio_capture_hint: "the audio capture permission is probably missing",
     media_keys_hint: "allow Toolcrab to send key events to use the media buttons",
     open_hotkey: "super+shift+t",
+    clipboard_hotkey: "ctrl+opt+cmd+v",
     desktop_assigns_hotkeys: true,
     tray_icon_settings: None,
 };
@@ -136,6 +141,7 @@ pub const WINDOWS: OsWords = OsWords {
     file_manager: "os.file_manager.explorer",
     session_critical: &[],
     open_hotkey: "",
+    clipboard_hotkey: "ctrl+alt+shift+v",
     desktop_assigns_hotkeys: false,
     tray_icon_settings: Some("ms-settings:taskbar"),
     ..LINUX
@@ -174,6 +180,38 @@ mod tests {
             crate::linux::shortcuts::preferred_trigger(&open),
             "SHIFT+LOGO+t",
             "Super is the portal's LOGO"
+        );
+    }
+
+    #[test]
+    fn the_clipboard_hotkey_avoids_altgr_and_the_win_key_only_on_windows() {
+        let parsed = [MACOS, LINUX, WINDOWS]
+            .map(|os| crate::Hotkey::parse(os.clipboard_hotkey).unwrap().unwrap());
+        for hotkey in parsed {
+            assert_eq!(
+                hotkey.key,
+                crate::Key::Letter('v'),
+                "the same letter everywhere"
+            );
+        }
+        let [mac, linux, windows] = parsed.map(|hotkey| hotkey.modifiers);
+        let ctrl_opt_cmd = crate::Modifiers {
+            command: true,
+            shift: false,
+            option: true,
+            control: true,
+        };
+        assert_eq!(mac, ctrl_opt_cmd);
+        assert_eq!(linux, ctrl_opt_cmd, "the portal only proposes it");
+        assert_eq!(
+            windows,
+            crate::Modifiers {
+                command: false,
+                shift: true,
+                option: true,
+                control: true,
+            },
+            "Ctrl+Alt+Shift: no Win key, and Shift keeps it apart from AltGr"
         );
     }
 

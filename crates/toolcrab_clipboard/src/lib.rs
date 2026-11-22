@@ -41,7 +41,8 @@ pub fn images_dir() -> Result<PathBuf> {
 #[serde(default)]
 pub struct ClipboardSettings {
     /// System-wide hotkey that opens the popover, e.g. `"ctrl+opt+cmd+v"`; empty for none.
-    /// The default avoids ⌘⇧V, which many apps use for "Paste and Match Style".
+    /// The default is the OS's (`OsWords::clipboard_hotkey`); on macOS it avoids ⌘⇧V, which many
+    /// apps use for "Paste and Match Style".
     pub hotkey: String,
     /// After an entry is chosen in the popover, paste it into the active app (needs the
     /// Accessibility permission; without it the entry is only copied).
@@ -73,7 +74,7 @@ pub struct ClipboardSettings {
 impl Default for ClipboardSettings {
     fn default() -> Self {
         Self {
-            hotkey: "ctrl+opt+cmd+v".into(),
+            hotkey: toolcrab_ui::i18n::words().clipboard_hotkey.into(),
             paste_on_select: true,
             passwords: None,
             detect_passwords: None,
@@ -1564,7 +1565,7 @@ mod tests {
         assert_eq!(
             settings.section::<ClipboardSettings>("clipboard").unwrap(),
             ClipboardSettings {
-                hotkey: "ctrl+opt+cmd+v".into(),
+                hotkey: toolcrab_ui::i18n::words().clipboard_hotkey.into(),
                 paste_on_select: true,
                 passwords: None,
                 detect_passwords: None,
@@ -1662,7 +1663,7 @@ mod tests {
                 .section::<ClipboardSettings>("clipboard")
                 .unwrap()
                 .hotkey,
-            "ctrl+opt+cmd+v"
+            toolcrab_ui::i18n::words().clipboard_hotkey
         );
     }
 
@@ -1700,7 +1701,7 @@ mod tests {
     #[test]
     fn missing_section_stays_missing_and_reads_the_new_default() {
         let (hotkey, saved) = hotkey_after_round_trip("rt-missing", "theme = \"light\"\n");
-        assert_eq!(hotkey, "ctrl+opt+cmd+v");
+        assert_eq!(hotkey, toolcrab_ui::i18n::words().clipboard_hotkey);
         assert!(
             !saved.contains("[clipboard]"),
             "a default is not written: {saved}"

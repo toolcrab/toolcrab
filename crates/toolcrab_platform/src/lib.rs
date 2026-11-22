@@ -49,7 +49,7 @@ pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
 pub use geometry::{Display, DisplayId, LocalRect, click_anchor, display_under};
 pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,
-    HotkeysStatus, Key, ModifierKey, Modifiers, hotkeys_one_by_one, pick_key_code,
+    HotkeysStatus, Key, ModifierKey, Modifiers, bind_each, hotkeys_one_by_one, pick_key_code,
 };
 pub use launch::{ChildGuard, RevealTarget, reveal_target, spawn_and_reap};
 pub use os_words::{OsWords, os_words};
@@ -381,17 +381,23 @@ pub fn register_hotkeys(
     #[cfg(target_os = "linux")]
     return linux::register_hotkeys(app_id, requests, on_event);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app_id;
+        windows::hotkeys::register_hotkeys(requests, on_event)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (app_id, requests, on_event);
         Box::new(NoHotkeys)
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 struct NoHotkeys;
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 impl Hotkeys for NoHotkeys {
     fn status(&self) -> HotkeysStatus {
         HotkeysStatus {
@@ -559,13 +565,17 @@ pub fn this_app_is_active() -> bool {
     #[cfg(target_os = "linux")]
     return linux::paste::this_app_is_active();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::paste::this_app_is_active();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     false
 }
 
 /// Sends the paste shortcut (⌘V, Ctrl+V) to the app that has keyboard focus. Needs
 /// `accessibility_granted()`; without it the keys are dropped (macOS) or not sent (Linux). On
-/// Linux it only queues the paste for the paste thread and returns.
+/// Linux it only queues the paste for the paste thread and returns; on Windows it first
+/// releases the modifiers still held.
 pub fn paste_into_frontmost() -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::paste_into_frontmost();
@@ -573,7 +583,10 @@ pub fn paste_into_frontmost() -> Result<()> {
     #[cfg(target_os = "linux")]
     return linux::paste::paste();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::paste::paste_into_frontmost();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Err(Unsupported("pasting").into())
 }
 
