@@ -22,6 +22,27 @@ pub fn uid_of(ours: bool) -> u32 {
     if ours { OUR_UID } else { OTHER_UID }
 }
 
+/// The owner a process's token names, as far as we may read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenOwner {
+    Ours,
+    Other,
+    /// The token is closed to us, as an elevated process's is to a non-elevated app.
+    Unreadable,
+}
+
+/// Whether the current user owns a process: by its token, else by its logon session (`None`
+/// when unknown): ours when it runs in our own session, never session 0 (the services').
+pub fn owned_by_us(token: TokenOwner, session: Option<u32>, our_session: Option<u32>) -> bool {
+    match token {
+        TokenOwner::Ours => true,
+        TokenOwner::Other => false,
+        TokenOwner::Unreadable => {
+            our_session.is_some_and(|ours| ours != 0 && session == Some(ours))
+        }
+    }
+}
+
 /// A FILETIME's two halves as one count of 100 ns ticks.
 pub fn filetime_ticks(low: u32, high: u32) -> u64 {
     u64::from(high) << 32 | u64::from(low)
@@ -146,6 +167,36 @@ mod tests {
         assert_eq!(uid_of(false), OTHER_UID);
         assert_ne!(OUR_UID, OTHER_UID);
         assert_ne!(OUR_UID, 0, "never root's id");
+    }
+
+    #[test]
+    fn a_readable_token_decides_whatever_the_session() {
+        for session in [None, Some(0), Some(1), Some(2)] {
+            for our_session in [None, Some(0), Some(1), Some(2)] {
+                assert!(owned_by_us(TokenOwner::Ours, session, our_session));
+                assert!(!owned_by_us(TokenOwner::Other, session, our_session));
+            }
+        }
+    }
+
+    #[test]
+    fn an_unreadable_token_is_ours_only_in_our_own_desktop_session() {
+        let unreadable =
+            |session, our_session| owned_by_us(TokenOwner::Unreadable, session, our_session);
+        assert!(unreadable(Some(1), Some(1)), "elevated, in our session");
+        assert!(unreadable(Some(u32::MAX), Some(u32::MAX)), "the highest id");
+        assert!(!unreadable(Some(0), Some(1)), "a service");
+        assert!(!unreadable(Some(2), Some(1)), "another user's session");
+        assert!(!unreadable(Some(1), Some(2)), "ours is a later one");
+        assert!(
+            !unreadable(Some(0), Some(0)),
+            "we run as a service or over SSH"
+        );
+        assert!(!unreadable(Some(1), Some(0)), "we run in session 0");
+        assert!(!unreadable(None, Some(1)), "its session unknown");
+        assert!(!unreadable(Some(1), None), "ours unknown");
+        assert!(!unreadable(None, None));
+        assert!(!unreadable(None, Some(0)));
     }
 
     #[test]

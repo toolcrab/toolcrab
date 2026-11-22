@@ -1,7 +1,7 @@
 //! The processes from a Toolhelp snapshot, each read through a query-only handle (times,
-//! working set, exe, owner by the token's user SID); the listening ports from the TCP owner
-//! tables; a stop as `WM_CLOSE` to the process's windows or `TerminateProcess`. The rules live
-//! in `process_table`.
+//! working set, exe, owner by the token's user SID, else by the logon session); the listening
+//! ports from the TCP owner tables; a stop as `WM_CLOSE` to the process's windows or
+//! `TerminateProcess`. The rules live in `process_table`.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -22,6 +22,7 @@ use ::windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use ::windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use ::windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use ::windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
@@ -33,7 +34,7 @@ use ::windows::core::Owned;
 use anyhow::Result;
 
 use super::apps;
-use super::process_table::{self as table, TopWindow};
+use super::process_table::{self as table, TokenOwner, TopWindow};
 use crate::{ListeningPort, Pid, ProcessSample, StopMode};
 
 /// How long the listener table read by `user_processes` serves its pass's per-process asks.
@@ -132,7 +133,7 @@ fn sample(entry: Entry, process: Option<Owned<HANDLE>>) -> Option<ProcessSample>
         return None;
     }
     let times = times(*process);
-    let ours = owned_by_us(*process);
+    let ours = owned_by_us(entry.pid, *process);
     Some(ProcessSample {
         uid: table::uid_of(ours),
         path: ours.then(|| apps::image_path(*process)).flatten(),
@@ -219,16 +220,41 @@ fn user_sid(buffer: &[u64]) -> PSID {
     unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid }
 }
 
-/// Whether the current user owns `process`; false when its token cannot be read.
-fn owned_by_us(process: HANDLE) -> bool {
+/// Whether the current user owns `pid`, whose query handle is `process`.
+fn owned_by_us(pid: u32, process: HANDLE) -> bool {
+    static OUR_SESSION: OnceLock<Option<u32>> = OnceLock::new();
+    let token = token_owner(process);
+    if token != TokenOwner::Unreadable {
+        return table::owned_by_us(token, None, None);
+    }
+    let ours = *OUR_SESSION.get_or_init(|| session_of(std::process::id()));
+    table::owned_by_us(token, session_of(pid), ours)
+}
+
+/// The owner `process`'s token names; `Other` when ours cannot be read.
+fn token_owner(process: HANDLE) -> TokenOwner {
     static OURS: OnceLock<Option<Vec<u64>>> = OnceLock::new();
     // SAFETY: the pseudo handle of this process needs no closing.
-    let ours = OURS.get_or_init(|| token_user(unsafe { GetCurrentProcess() }));
-    let (Some(ours), Some(theirs)) = (ours, token_user(process)) else {
-        return false;
+    let Some(ours) = OURS.get_or_init(|| token_user(unsafe { GetCurrentProcess() })) else {
+        return TokenOwner::Other;
+    };
+    let Some(theirs) = token_user(process) else {
+        return TokenOwner::Unreadable;
     };
     // SAFETY: both SIDs point into live buffers.
-    unsafe { EqualSid(user_sid(ours), user_sid(&theirs)) }.is_ok()
+    if unsafe { EqualSid(user_sid(ours), user_sid(&theirs)) }.is_ok() {
+        TokenOwner::Ours
+    } else {
+        TokenOwner::Other
+    }
+}
+
+/// The logon session `pid` runs in.
+fn session_of(pid: u32) -> Option<u32> {
+    let mut session = 0u32;
+    // SAFETY: the session pointer is to a live local.
+    unsafe { ProcessIdToSessionId(pid, &raw mut session) }.ok()?;
+    Some(session)
 }
 
 /// Also reads the listener table once for the listed pids' `listening_ports` asks.
@@ -408,6 +434,18 @@ mod tests {
             "a second ask reads the system"
         );
 
+        // SAFETY: the pseudo handle of this process needs no closing.
+        let token = token_owner(unsafe { GetCurrentProcess() });
+        assert_eq!(token, TokenOwner::Ours);
+        let our_session = session_of(own.0);
+        assert!(our_session.is_some());
+        assert_eq!(
+            session_of(4),
+            Some(0),
+            "System runs in the services' session"
+        );
+        assert_eq!(session_of(u32::MAX - 2), None, "no such pid");
+
         let system = process(Pid(4)).unwrap();
         assert_eq!(system.uid, table::OTHER_UID);
         assert_eq!(system.path, None);
@@ -419,6 +457,7 @@ mod tests {
             .spawn()
             .unwrap();
         let child_pid = Pid(child.id());
+        let child_session = session_of(child_pid.0);
         let listed = user_processes();
         let found = listed
             .iter()
@@ -428,6 +467,7 @@ mod tests {
         let status = child.wait().unwrap();
         stopped.unwrap();
         assert_eq!(status.code(), Some(1), "TerminateProcess's exit code");
+        assert_eq!(child_session, our_session, "a child runs in our session");
         let found = found.expect("the child is listed");
         assert_eq!(found.ppid, own);
         assert!(
