@@ -1,13 +1,16 @@
 //! Windows backend. The tray icon is a notification-area icon (`Shell_NotifyIconW`) owned by a
 //! hidden window on its own thread; the displays come from the monitors' work areas; the
-//! hotkeys live on their own thread and a paste is a synthetic Ctrl+V. The screen arithmetic,
+//! hotkeys live on their own thread, a paste is a synthetic Ctrl+V and keep awake is a power
+//! request. The screen arithmetic,
 //! the tray glyph, the tray menu's model, the keys' numbers, the clipboard's formats and the
 //! naming of apps are plain Rust, so they build and are tested on every OS; `shell`,
-//! `monitors`, `hotkeys`, `paste`, `clipboard`, `apps` and `imaging` talk to Win32.
+//! `monitors`, `hotkeys`, `paste`, `clipboard`, `apps`, `imaging` and `awake` talk to Win32.
 
 pub mod app_names;
 #[cfg(target_os = "windows")]
 pub(crate) mod apps;
+#[cfg(target_os = "windows")]
+pub(crate) mod awake;
 #[cfg(target_os = "windows")]
 pub(crate) mod clipboard;
 pub mod formats;

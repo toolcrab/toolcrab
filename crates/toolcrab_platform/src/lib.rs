@@ -1281,7 +1281,7 @@ pub trait AwakeGuard: Send {
 
 /// Starts keeping the display and the system awake, until the guard ends or this app ends
 /// (also after a crash). On macOS a `caffeinate -di -w <pid>` child; on Linux an inhibition
-/// held on its own session bus connection.
+/// held on its own session bus connection; on Windows a power request (never in a test build).
 pub fn keep_awake() -> Result<Box<dyn AwakeGuard>> {
     #[cfg(target_os = "macos")]
     return macos::keep_awake();
@@ -1289,7 +1289,10 @@ pub fn keep_awake() -> Result<Box<dyn AwakeGuard>> {
     #[cfg(target_os = "linux")]
     return linux::keep_awake();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::awake::keep_awake();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Err(Unsupported("keeping the machine awake").into())
 }
 
