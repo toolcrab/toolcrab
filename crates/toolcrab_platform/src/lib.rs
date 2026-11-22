@@ -31,6 +31,7 @@ mod process;
 pub mod sizes;
 #[cfg(unix)]
 mod unix;
+pub mod windows;
 
 pub use app_group::{AppGroup, app_group_of, macos_app_group};
 pub use app_id::{AppId, AppIdKind};
@@ -91,7 +92,7 @@ pub enum TrayEvent {
     /// The menu item with this id was chosen.
     Menu(String),
     /// The tray's menu is opening, on a host that draws the menu itself and says so (the
-    /// AppIndicator host); the popover would otherwise stay open under it.
+    /// AppIndicator host), or on Windows; the popover would otherwise stay open under it.
     MenuOpened,
 }
 
@@ -148,13 +149,16 @@ pub fn tray_reports_clicks() -> bool {
     #[cfg(target_os = "linux")]
     return linux::tray::tray_reports_clicks();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::shell::tray_reports_clicks();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     false
 }
 
 /// Adds the app's icon to the menu bar. A right click shows `menu` (when it is not empty);
 /// `on_event` gets clicks and chosen menu items, on the main thread on macOS and on the tray's
-/// own thread on Linux, so it only hands them on (to a channel the main thread reads). Must
+/// own thread on Linux and Windows, so it only hands them on (to a channel the main thread reads). Must
 /// be called on the main thread after the app has launched.
 pub fn create_tray(
     menu: Vec<TrayMenuItem>,
@@ -166,7 +170,10 @@ pub fn create_tray(
     #[cfg(target_os = "linux")]
     return linux::tray::create_tray(menu, on_event);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::shell::create_tray(menu, on_event);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (menu, on_event);
         Err(Unsupported("the tray").into())
@@ -604,7 +611,7 @@ pub struct TopOfScreen {
 }
 
 /// Every display, the primary one (with the menu bar) first, in the logical points GPUI places
-/// windows in. Main thread only; empty where the backend cannot tell (Wayland, Windows).
+/// windows in. Main thread only; empty where the backend cannot tell (Wayland).
 pub fn displays() -> Vec<Display> {
     #[cfg(target_os = "macos")]
     return macos::displays();
@@ -612,7 +619,10 @@ pub fn displays() -> Vec<Display> {
     #[cfg(target_os = "linux")]
     return linux::displays();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::screens::displays_from(&windows::monitors::monitors());
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Vec::new()
 }
 
@@ -639,12 +649,16 @@ pub fn panel_window() -> PanelWindow {
 pub const SYSTEM_FRAMES_PANELS: bool = cfg!(target_os = "macos");
 
 /// How long a panel may be without keyboard focus before it counts as lost: X11 reports a
-/// focus-out for a passing keyboard grab, and focus comes back right after. Zero: at once.
+/// focus-out for a passing keyboard grab, and focus comes back right after; on Windows pressing
+/// the tray icon takes focus before its click arrives. Zero: at once.
 pub fn focus_loss_grace() -> std::time::Duration {
     #[cfg(target_os = "linux")]
     return linux::focus_loss_grace_for(linux::panel_window());
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    return windows::FOCUS_LOSS_GRACE;
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     std::time::Duration::ZERO
 }
 

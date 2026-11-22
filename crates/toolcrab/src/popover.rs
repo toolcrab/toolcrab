@@ -239,9 +239,6 @@ fn open(
         Some(icon) => toolcrab_platform::display_under(icon, &displays),
         None => displays.first(),
     };
-    // GPUI places the window in the backend's global coordinates (on macOS relative to the
-    // primary display), so the placement made on the display is handed back in those.
-    let (x, y) = place(icon, display);
     let ids = running_section_ids(cx);
     let saved = saved_section(cx);
     let active = pick_section(&ids, wanted.or(saved.as_deref()));
@@ -256,6 +253,9 @@ fn open(
         strip + attention,
         display.map_or(800.0, |display| display.visible.height as f32),
     );
+    // GPUI places the window in the backend's global coordinates (on macOS relative to the
+    // primary display), so the placement made on the display is handed back in those.
+    let (x, y) = place(icon, display, height);
 
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(

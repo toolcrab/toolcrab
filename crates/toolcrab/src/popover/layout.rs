@@ -77,15 +77,20 @@ pub(super) fn origin(anchor: ScreenRect, screen_left: f32, screen_width: f32) ->
     (x, y)
 }
 
-/// The popover's top-left corner, in global coordinates. Under the tray icon's frame `anchor`:
-/// placed in the coordinates of `display` (the one under the icon) and handed back to the
-/// backend's. Without an anchor (the system gives no frame): at the top-right corner of the
-/// visible area of `display`, right under its menu bar or top panel, pinned to the area's left
-/// edge where it is narrower than the popover. Without a display: an anchor is only kept right
-/// of 0, and no anchor goes to the global origin.
-pub(super) fn place(anchor: Option<ScreenRect>, display: Option<&Display>) -> (f32, f32) {
+/// The popover's top-left corner, in global coordinates, for a popover `height` tall. Next to
+/// the tray icon's frame `anchor`: placed in the coordinates of `display` (the one under the
+/// icon) on the side of the taskbar or menu bar that holds the icon (`beside`), and handed back
+/// to the backend's. Without an anchor (the system gives no frame): at the top-right corner of
+/// the visible area of `display`, right under its menu bar or top panel, pinned to the area's
+/// left edge where it is narrower than the popover. Without a display: an anchor is only kept
+/// right of 0, and no anchor goes to the global origin.
+pub(super) fn place(
+    anchor: Option<ScreenRect>,
+    display: Option<&Display>,
+    height: f32,
+) -> (f32, f32) {
     let (local, display) = match (anchor, display) {
-        (Some(anchor), Some(display)) => (under(anchor, display), display),
+        (Some(anchor), Some(display)) => (beside(anchor, display, height), display),
         (None, Some(display)) => (corner(display), display),
         (Some(anchor), None) => return origin(anchor, 0.0, f32::MAX),
         (None, None) => return (0.0, 0.0),
@@ -99,16 +104,42 @@ pub(super) fn place(anchor: Option<ScreenRect>, display: Option<&Display>) -> (f
     (global.x as f32, global.y as f32)
 }
 
-/// `place` under `anchor`, in the coordinates of `display`.
-fn under(anchor: ScreenRect, display: &Display) -> (f32, f32) {
+/// `place` next to `anchor`, in the coordinates of `display`. An icon above the visible area
+/// (a menu bar, a top panel or taskbar) or inside it (an overflow flyout) gets the popover
+/// under it (`origin`), no higher than the visible area's top nor lower than its bottom; one
+/// below the visible area (a
+/// bottom taskbar) gets it right above, centred the same way; one left or right of it (a side
+/// taskbar) gets it beside, level with the icon's middle and kept within the visible height.
+fn beside(anchor: ScreenRect, display: &Display, height: f32) -> (f32, f32) {
     let local = display.to_local(anchor);
+    let visible = display.visible_local();
     let local_anchor = ScreenRect {
         x: local.x,
         y: local.y,
         width: local.width,
         height: local.height,
     };
-    origin(local_anchor, 0.0, display.frame.width as f32)
+    let (centre_x, centre_y) = (local.x + local.width / 2.0, local.y + local.height / 2.0);
+    let (top, bottom) = (visible.y as f32, (visible.y + visible.height) as f32);
+    let (left, right) = (visible.x as f32, (visible.x + visible.width) as f32);
+    let (x, y) = origin(local_anchor, 0.0, display.frame.width as f32);
+    let level = || {
+        ((centre_y as f32) - height / 2.0)
+            .min(bottom - height)
+            .max(top)
+    };
+    let under = (x, y.max(top).min(bottom - height));
+    if centre_y < visible.y {
+        under
+    } else if centre_y as f32 >= bottom {
+        (x, ((local.y as f32).min(bottom) - height).max(top))
+    } else if (centre_x as f32) < left {
+        (((local.x + local.width) as f32).max(left), level())
+    } else if centre_x as f32 >= right {
+        ((local.x as f32).min(right) - WIDTH, level())
+    } else {
+        under
+    }
 }
 
 /// `place` without an anchor, in the coordinates of `display`.

@@ -6803,6 +6803,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sys-locale",
+ "windows 0.62.2",
  "x11rb",
  "zbus 5.19.0",
 ]

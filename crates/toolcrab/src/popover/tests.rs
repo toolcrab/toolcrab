@@ -331,7 +331,7 @@ fn with_the_icon_hidden_only_the_popover_keeps_it_open_also_in_the_corner() {
         width: 0.0,
         height: 24.0,
     };
-    let (x, y) = place(None, desk.first());
+    let (x, y) = place(None, desk.first(), 200.0);
     let popover = ScreenRect {
         x: f64::from(x),
         y: f64::from(y),
@@ -861,8 +861,31 @@ fn placing_on_the_display_lands_on_the_same_pixel_as_before() {
     for anchor in anchors {
         for displays in [&desk[..], &desk[..1], &[][..]] {
             let display = toolcrab_platform::display_under(anchor, displays);
+            let placed = place(Some(anchor), display, 200.0);
+            let off = display.filter(|display| {
+                let (x, y) = (
+                    anchor.x + anchor.width / 2.0,
+                    anchor.y + anchor.height / 2.0,
+                );
+                let frame = display.frame;
+                !(x >= frame.x
+                    && x < frame.x + frame.width
+                    && y >= frame.y
+                    && y < frame.y + frame.height)
+            });
+            if let Some(display) = off {
+                // An icon off the display no longer drags the popover off its visible area.
+                let (top, bottom) = (
+                    display.visible.y,
+                    display.visible.y + display.visible.height,
+                );
+                assert_eq!(placed.0, old_place(anchor, Some(display)).0, "{anchor:?}");
+                let y = f64::from(placed.1);
+                assert!(y >= top && y + 200.0 <= bottom, "{anchor:?}: {y}");
+                continue;
+            }
             assert_eq!(
-                place(Some(anchor), display),
+                placed,
                 old_place(anchor, display),
                 "{anchor:?} on {display:?}"
             );
@@ -874,7 +897,7 @@ fn placing_on_the_display_lands_on_the_same_pixel_as_before() {
 fn without_an_icon_it_sits_in_the_top_right_corner_of_the_visible_area() {
     let desk = desk();
     assert_eq!(
-        place(None, desk.first()),
+        place(None, desk.first(), 200.0),
         (1728.0 - WIDTH, 24.0),
         "flush with the right edge, right under the menu bar"
     );
@@ -886,13 +909,13 @@ fn without_an_icon_it_sits_in_the_top_right_corner_of_the_visible_area() {
         height: 768.0,
     };
     assert_eq!(
-        place(None, Some(&panel)),
+        place(None, Some(&panel), 200.0),
         (1280.0 - WIDTH, 32.0),
         "a taller top panel"
     );
     panel.visible.width = 1200.0;
     assert_eq!(
-        place(None, Some(&panel)),
+        place(None, Some(&panel), 200.0),
         (1200.0 - WIDTH, 32.0),
         "a panel on the right: left of it"
     );
@@ -901,14 +924,17 @@ fn without_an_icon_it_sits_in_the_top_right_corner_of_the_visible_area() {
 #[test]
 fn without_an_icon_on_a_second_display_it_stays_on_that_display() {
     let desk = desk();
-    assert_eq!(place(None, Some(&desk[1])), (1728.0 + 2560.0 - WIDTH, 24.0));
     assert_eq!(
-        place(None, Some(&desk[2])),
+        place(None, Some(&desk[1]), 200.0),
+        (1728.0 + 2560.0 - WIDTH, 24.0)
+    );
+    assert_eq!(
+        place(None, Some(&desk[2]), 200.0),
         (-WIDTH, 24.0),
         "left of the primary"
     );
     assert_eq!(
-        place(None, Some(&desk[3])),
+        place(None, Some(&desk[3]), 200.0),
         (1920.0 - WIDTH, -1080.0 + 24.0),
         "above the primary"
     );
@@ -918,11 +944,15 @@ fn without_an_icon_on_a_second_display_it_stays_on_that_display() {
 fn without_an_icon_a_display_narrower_than_the_popover_pins_it_to_the_left_edge() {
     for width in [f64::from(WIDTH) - 1.0, 10.0, 0.0] {
         let narrow = display(-500.0, 100.0, width, 800.0);
-        assert_eq!(place(None, Some(&narrow)), (-500.0, 124.0), "{width}");
+        assert_eq!(
+            place(None, Some(&narrow), 200.0),
+            (-500.0, 124.0),
+            "{width}"
+        );
     }
     let exact = display(-500.0, 100.0, f64::from(WIDTH), 800.0);
     assert_eq!(
-        place(None, Some(&exact)),
+        place(None, Some(&exact), 200.0),
         (-500.0, 124.0),
         "exactly as wide"
     );
@@ -932,7 +962,7 @@ fn without_an_icon_a_display_narrower_than_the_popover_pins_it_to_the_left_edge(
 fn without_an_icon_a_short_visible_area_still_starts_at_its_top() {
     let mut short = display(0.0, 0.0, 1280.0, 300.0);
     short.visible.height = 200.0;
-    let (_, y) = place(None, Some(&short));
+    let (_, y) = place(None, Some(&short), 200.0);
     assert_eq!(y, 24.0);
     let height = popover_height(2000.0, short.visible.height as f32);
     assert!(
@@ -943,11 +973,15 @@ fn without_an_icon_a_short_visible_area_still_starts_at_its_top() {
 
 #[test]
 fn without_an_icon_or_a_display_it_goes_to_the_origin() {
-    assert_eq!(place(None, None), (0.0, 0.0));
+    assert_eq!(place(None, None, 200.0), (0.0, 0.0));
     let icon = icon_on(1000.0, 0.0);
-    assert_eq!(place(Some(icon), None), origin(icon, 0.0, f32::MAX));
+    assert_eq!(place(Some(icon), None, 200.0), origin(icon, 0.0, f32::MAX));
     let left_of_zero = icon_on(-500.0, 0.0);
-    assert_eq!(place(Some(left_of_zero), None).0, 0.0, "kept right of 0");
+    assert_eq!(
+        place(Some(left_of_zero), None, 200.0).0,
+        0.0,
+        "kept right of 0"
+    );
 }
 
 #[test]
@@ -999,4 +1033,181 @@ fn a_regain_alone_never_closes() {
     focus.regained();
     focus.regained();
     assert!(!focus.still_lost(token));
+}
+
+/// A display at `frame` whose taskbar leaves `visible`, at scale 1.25.
+fn taskbar_display(frame: ScreenRect, visible: ScreenRect) -> toolcrab_platform::Display {
+    toolcrab_platform::Display {
+        id: toolcrab_platform::DisplayId(frame.x.to_bits()),
+        frame,
+        visible,
+        scale: 1.25,
+    }
+}
+
+fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
+    ScreenRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+const FULL_HD: ScreenRect = ScreenRect {
+    x: 0.0,
+    y: 0.0,
+    width: 1920.0,
+    height: 1080.0,
+};
+
+#[test]
+fn over_a_bottom_taskbar_the_popover_sits_right_above_it_centred_on_the_icon() {
+    let display = taskbar_display(FULL_HD, rect(0.0, 0.0, 1920.0, 1032.0));
+    let icon = rect(1500.0, 1044.0, 24.0, 24.0);
+    let (x, y) = place(Some(icon), Some(&display), 400.0);
+    assert_eq!(x, 1512.0 - WIDTH / 2.0);
+    assert_eq!(y, 632.0, "its bottom on the taskbar's top edge");
+    let far_right = rect(1900.0, 1044.0, 20.0, 24.0);
+    assert_eq!(
+        place(Some(far_right), Some(&display), 400.0),
+        (1920.0 - WIDTH, 632.0)
+    );
+    let far_left = rect(0.0, 1044.0, 20.0, 24.0);
+    assert_eq!(place(Some(far_left), Some(&display), 400.0).0, 0.0);
+}
+
+#[test]
+fn the_bottom_edge_of_the_visible_area_belongs_to_the_taskbar() {
+    let display = taskbar_display(FULL_HD, rect(0.0, 0.0, 1920.0, 1032.0));
+    let on_edge = rect(1500.0, 1020.0, 24.0, 24.0);
+    assert_eq!(
+        place(Some(on_edge), Some(&display), 400.0).1,
+        1020.0 - 400.0
+    );
+    // Its centre a hair above the edge: an icon in the visible area (an overflow flyout) gets
+    // the popover under it, pushed up to end at the edge.
+    let above = rect(1500.0, 1019.5, 24.0, 24.0);
+    assert_eq!(place(Some(above), Some(&display), 400.0).1, 1032.0 - 400.0);
+    let mid = rect(1500.0, 300.0, 24.0, 24.0);
+    assert_eq!(
+        place(Some(mid), Some(&display), 400.0).1,
+        324.0,
+        "room below: under it"
+    );
+}
+
+#[test]
+fn a_taller_popover_than_the_room_above_the_icon_stays_inside_the_visible_area() {
+    let display = taskbar_display(FULL_HD, rect(0.0, 0.0, 1920.0, 1032.0));
+    let icon = rect(1500.0, 1044.0, 24.0, 24.0);
+    assert_eq!(place(Some(icon), Some(&display), 1032.0).1, 0.0);
+    assert_eq!(
+        place(Some(icon), Some(&display), 2000.0).1,
+        0.0,
+        "the top wins"
+    );
+}
+
+#[test]
+fn under_a_top_taskbar_the_popover_starts_at_the_visible_area_not_inside_the_bar() {
+    let display = taskbar_display(FULL_HD, rect(0.0, 48.0, 1920.0, 1032.0));
+    let icon = rect(1500.0, 12.0, 24.0, 24.0);
+    assert_eq!(
+        place(Some(icon), Some(&display), 400.0),
+        (1512.0 - WIDTH / 2.0, 48.0)
+    );
+    let as_tall = rect(1500.0, 0.0, 24.0, 48.0);
+    assert_eq!(place(Some(as_tall), Some(&display), 400.0).1, 48.0);
+}
+
+#[test]
+fn beside_a_left_taskbar_the_popover_is_level_with_the_icon() {
+    let display = taskbar_display(FULL_HD, rect(62.0, 0.0, 1858.0, 1080.0));
+    let icon = rect(19.0, 600.0, 24.0, 24.0);
+    assert_eq!(place(Some(icon), Some(&display), 400.0), (62.0, 412.0));
+    let low = rect(19.0, 1050.0, 24.0, 24.0);
+    assert_eq!(
+        place(Some(low), Some(&display), 400.0),
+        (62.0, 680.0),
+        "kept on screen"
+    );
+    let high = rect(19.0, 2.0, 24.0, 24.0);
+    assert_eq!(place(Some(high), Some(&display), 400.0), (62.0, 0.0));
+}
+
+#[test]
+fn beside_a_right_taskbar_the_popover_ends_at_the_visible_area() {
+    let display = taskbar_display(FULL_HD, rect(0.0, 0.0, 1858.0, 1080.0));
+    let icon = rect(1877.0, 600.0, 24.0, 24.0);
+    assert_eq!(
+        place(Some(icon), Some(&display), 400.0),
+        (1858.0 - WIDTH, 412.0)
+    );
+    // The visible area's right edge is the taskbar's: a centre on it is beside the taskbar.
+    let on_edge = rect(1846.0, 600.0, 24.0, 24.0);
+    assert_eq!(
+        place(Some(on_edge), Some(&display), 400.0).0,
+        1846.0 - WIDTH
+    );
+}
+
+#[test]
+fn on_a_monitor_left_of_the_primary_the_popover_stays_on_that_monitor() {
+    let primary = taskbar_display(FULL_HD, rect(0.0, 0.0, 1920.0, 1032.0));
+    let left = taskbar_display(
+        rect(-1536.0, 0.0, 1536.0, 864.0),
+        rect(-1536.0, 0.0, 1536.0, 826.0),
+    );
+    let desk = [primary, left];
+    let icon = rect(-30.0, 834.0, 24.0, 24.0);
+    let display = toolcrab_platform::display_under(icon, &desk);
+    assert_eq!(display, Some(&desk[1]));
+    assert_eq!(place(Some(icon), display, 300.0), (-WIDTH, 526.0));
+}
+
+#[test]
+fn a_bottom_taskbar_icon_from_device_pixels_lands_above_the_taskbar_at_every_scale() {
+    use toolcrab_platform::windows::screens::{
+        Monitor, PixelRect, displays_from, scale, to_global,
+    };
+    let pixels = |left, top, right, bottom| PixelRect {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    for dpi in [96, 120, 144, 168, 192] {
+        let s = scale(dpi);
+        let size = |points: f64| (points * s).round() as i32;
+        let (width, height, bar) = (size(1920.0), size(1080.0), size(48.0));
+        let monitors = [Monitor {
+            id: 1,
+            frame: pixels(0, 0, width, height),
+            work: pixels(0, 0, width, height - bar),
+            dpi,
+            primary: true,
+        }];
+        let displays = displays_from(&monitors);
+        let icon = to_global(
+            pixels(
+                width - size(200.0),
+                height - size(36.0),
+                width - size(176.0),
+                height - size(12.0),
+            ),
+            s,
+        );
+        let display = toolcrab_platform::display_under(icon, &displays);
+        let (x, y) = place(Some(icon), display, 400.0);
+        let bottom = displays[0].visible.y + displays[0].visible.height;
+        assert!(
+            ((f64::from(y) + 400.0) - bottom).abs() < 1e-3,
+            "{dpi}: ends at the bar"
+        );
+        assert!(
+            f64::from(x) + f64::from(WIDTH) <= displays[0].frame.width + 1e-3,
+            "{dpi}"
+        );
+    }
 }
