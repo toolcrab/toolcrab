@@ -639,7 +639,16 @@ impl Render for Popover {
                 cx,
             ))
             .children(tabs)
-            .child(div().flex_1().min_h_0().child(body))
+            // As the main window's tool page: a section that does not scroll itself scrolls
+            // here, never under the footer.
+            .child(
+                div()
+                    .id("popover-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .child(
                 h_flex()
                     .h(px(FOOTER_HEIGHT))
