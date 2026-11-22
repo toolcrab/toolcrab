@@ -77,11 +77,14 @@ pub fn app_id(path: &str) -> Option<AppId> {
     Some(AppId::new(AppIdKind::Exe, path.to_lowercase()))
 }
 
-/// The name an app is shown with: the version resource's description, else the exe's file
-/// name without its extension (`C:\Program Files\Foo\foo.exe` is `foo`); `None` when both are
-/// empty.
+/// The name an app is shown with: the version resource's description less a trailing `.exe`,
+/// else the exe's file name without its extension (`C:\Program Files\Foo\foo.exe` is `foo`);
+/// `None` when both are empty.
 pub fn display_name(description: Option<&str>, exe: &str) -> Option<String> {
-    let description = description.map(str::trim).filter(|text| !text.is_empty());
+    // Some descriptions are just the file name (the Store Notepad's is "Notepad.exe").
+    let description = description
+        .map(|text| strip_exe(text.trim()).trim_end())
+        .filter(|text| !text.is_empty());
     if let Some(description) = description {
         return Some(description.to_string());
     }
@@ -91,6 +94,15 @@ pub fn display_name(description: Option<&str>, exe: &str) -> Option<String> {
         _ => name,
     };
     Some(stem.to_string())
+}
+
+/// `text` without a trailing `.exe` in any case.
+fn strip_exe(text: &str) -> &str {
+    text.len()
+        .checked_sub(4)
+        .and_then(|at| Some((text.get(..at)?, text.get(at..)?)))
+        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case(".exe"))
+        .map_or(text, |(rest, _)| rest)
 }
 
 /// The text of a version-resource string up to its first NUL: some resource compilers count
@@ -262,6 +274,15 @@ mod tests {
             (None, r"C:\", None),
             (Some(""), "", None),
             (Some("Named"), "", Some("Named")),
+            (Some("Notepad.exe"), exe, Some("Notepad")),
+            (Some("FOO.EXE"), exe, Some("FOO")),
+            (Some(".exe"), exe, Some("foo")),
+            (Some(" .Exe "), exe, Some("foo")),
+            (Some("My.exe Tool"), exe, Some("My.exe Tool")),
+            (Some("Notepad"), exe, Some("Notepad")),
+            (Some("exe"), exe, Some("exe")),
+            (Some("Äpfel.exe"), exe, Some("Äpfel")),
+            (Some("✓.exe"), exe, Some("✓")),
         ] {
             assert_eq!(
                 display_name(description, path).as_deref(),
