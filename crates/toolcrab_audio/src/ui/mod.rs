@@ -1021,12 +1021,13 @@ impl MixerSection {
             .flex_none()
             .min_w_0()
             .gap_1()
-            .child(h_flex().flex_1().min_w_0().child(output_picker(
-                &self.model,
-                "mixer-output",
-                true,
-                cx,
-            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(output_picker(&self.model, "mixer-output", true, cx)),
+            )
             .children(balance)
             .children(controls)
     }

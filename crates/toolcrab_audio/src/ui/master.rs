@@ -161,13 +161,19 @@ impl MixerSection {
                 .h(px(MASTER_ROW_HEIGHT))
                 .flex_none()
                 .min_w_0()
-                .child(device_picker(
-                    &self.model,
-                    "mixer-input",
-                    AudioSide::Input,
-                    true,
-                    cx,
-                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(device_picker(
+                            &self.model,
+                            "mixer-input",
+                            AudioSide::Input,
+                            true,
+                            cx,
+                        )),
+                )
                 .into_any_element()
         });
         let mic = rows
@@ -347,7 +353,8 @@ fn buttons_width() -> f32 {
 }
 
 /// The default device picker of `side`: the current device's icon (and name), a menu of the
-/// devices.
+/// devices. With the name it fills the width of its parent, which must be a block (`div()`) of
+/// definite width, and cuts a long name with an ellipsis.
 pub(super) fn device_picker(
     model: &Entity<AudioModel>,
     id: &'static str,
@@ -381,7 +388,12 @@ pub(super) fn device_picker(
         .small()
         .tab_stop(true)
         .tooltip(toolcrab_ui::tooltip::text(tooltip))
-        .when(with_name, |this| this.label(name));
+        // The menu's trigger container sizes to the whole name and cannot be told to shrink, so the
+        // picker fills a block parent instead; a child (not `label`) keeps the name left-aligned.
+        .when(with_name, |this| {
+            this.accessibility_label(name.clone())
+                .child(div().flex_1().min_w_0().truncate().child(name))
+        });
     button.dropdown_menu(move |menu, _, _| {
         let handle = handle.clone();
         let (devices, default) = list(&handle);
