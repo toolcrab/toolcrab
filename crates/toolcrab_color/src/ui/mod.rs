@@ -261,6 +261,8 @@ impl Render for ColorSection {
             theme.mono_font_family.clone(),
         );
         let (success, danger) = (theme.success, theme.danger);
+        let (success_text, danger_text) = (theme.success_foreground, theme.danger_foreground);
+        let row_hover = theme.list_hover;
         let entity = cx.entity();
 
         let dispatch = self.dispatch.clone();
@@ -317,7 +319,7 @@ impl Render for ColorSection {
                     .items_center()
                     .rounded(px(tokens::RADIUS_CONTROL))
                     .cursor_pointer()
-                    .hover(|style| style.bg(gpui::black().opacity(0.06)))
+                    .hover(move |style| style.bg(row_hover))
                     .tooltip(|window, cx| {
                         Tooltip::new(toolcrab_ui::tooltip::text(t!("color.format.copy_tooltip")))
                             .build(window, cx)
@@ -383,7 +385,7 @@ impl Render for ColorSection {
                                 div()
                                     .px_1()
                                     .rounded(px(4.0))
-                                    .text_color(gpui::white())
+                                    .text_color(if pass { success_text } else { danger_text })
                                     .bg(if pass { success } else { danger.opacity(0.7) })
                                     .child(badge_text(&name, pass))
                             }))
@@ -469,7 +471,7 @@ impl Render for ColorSection {
                                 .size(px(12.0))
                                 .rounded_full()
                                 .bg(danger)
-                                .text_color(gpui::white())
+                                .text_color(danger_text)
                                 .text_size(px(9.0))
                                 .flex()
                                 .items_center()
