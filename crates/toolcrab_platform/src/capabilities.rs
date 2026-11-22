@@ -230,6 +230,8 @@ fn probe() -> Capabilities {
         pasteboard_watch: crate::windows::clipboard_support(),
         source_app: crate::windows::clipboard_support(),
         keep_awake: crate::windows::awake::support(),
+        system_sample: Support::Available,
+        gpu_sample: crate::windows::sampler::gpu_support(),
         ..Capabilities::NONE
     };
 
@@ -562,16 +564,18 @@ mod tests {
     }
 
     #[test]
-    fn windows_offers_the_tray_the_hotkeys_and_pasting_and_no_clipboard_in_a_test_build() {
+    fn windows_offers_its_functions_but_no_clipboard_or_gpu_in_a_test_build() {
         if !cfg!(target_os = "windows") {
             return;
         }
-        // A test build never watches the clipboard, names its app nor keeps the computer awake,
-        // so `PasteboardWatch`, `SourceApp` and `KeepAwake` stay absent here.
+        // A test build never watches the clipboard, names its app, keeps the computer awake nor
+        // opens the GPU's PDH query, so `PasteboardWatch`, `SourceApp`, `KeepAwake` and
+        // `GpuSample` stay absent here.
         let offered = [
             Capability::Tray,
             Capability::GlobalHotkeys,
             Capability::SyntheticPaste,
+            Capability::SystemSample,
         ];
         for capability in Capability::ALL {
             let want = if offered.contains(&capability) {
@@ -594,6 +598,18 @@ mod tests {
             assert_eq!(capabilities().pasteboard_watch, Support::Absent);
             assert!(crate::system_pasteboard().is_err());
         }
+    }
+
+    #[test]
+    fn a_test_build_reads_the_windows_load_without_a_pdh_query() {
+        if !cfg!(target_os = "windows") {
+            return;
+        }
+        assert_eq!(capabilities().gpu_sample, Support::Absent);
+        let sample = crate::system_sample().unwrap();
+        assert_eq!(sample.gpu_percent, None);
+        assert!(sample.cpu.busy <= sample.cpu.total && sample.cpu.total > 0);
+        assert!(sample.memory_used <= sample.memory_total && sample.memory_total > 0);
     }
 
     #[test]

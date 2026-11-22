@@ -621,6 +621,16 @@ build reads them.
 Windows) or ends it (`Force`: SIGKILL, TerminateProcess). The processes feature keeps its own
 model and its JSON in i32 and converts at its source.
 
+**Machine load.** `system_sample()` reads CPU ticks (only their deltas count, so the unit is
+the OS's), memory, pressure, swap and the GPU: macOS from mach, sysctl and IOKit; Linux from
+`/proc/stat`, `/proc/meminfo` and sysfs or `nvidia-smi` (`linux/monitor.rs`, `linux/gpu.rs`);
+Windows from `GetSystemTimes` (100 ns; kernel time includes idle), `GlobalMemoryStatusEx` and
+the PDH counter `\GPU Engine(*)\Utilization Percentage`, whose instances sum per adapter and
+engine type, the busiest counting (`windows/load.rs`, `windows/sampler.rs`). The query stays
+open between samples, so the first gives no GPU value; Windows has no pressure and its swap is
+not read. `gpu_sample` is a one-time probe (sysfs or `nvidia-smi` on Linux, adding the PDH
+counter on Windows) that a test build never runs.
+
 **OS words.** A UI text that names a thing of the OS (the file manager, the settings app, the
 terminal, the menu bar, the computer, the modifier glyphs) takes `toolcrab_platform::os_words()`:
 a placeholder (`%{os}`, `%{cmd}`, `%{alt}`, `%{shift}` …) where the word keeps its form in every

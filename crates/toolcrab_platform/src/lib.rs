@@ -945,7 +945,7 @@ pub enum MemoryPressure {
 pub struct SystemSample {
     pub cpu: CpuTicks,
     /// Bytes in use: on macOS Activity Monitor's "Memory Used" (app + wired + compressed), on
-    /// Linux `MemTotal` − `MemAvailable`.
+    /// Linux `MemTotal` − `MemAvailable`, on Windows the physical memory without the available.
     pub memory_used: u64,
     pub memory_total: u64,
     /// The OS's memory pressure, when it reports one.
@@ -966,7 +966,10 @@ pub fn system_sample() -> Result<SystemSample> {
     #[cfg(target_os = "linux")]
     return linux::monitor::system_sample();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::sampler::system_sample();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Err(Unsupported("the system monitor").into())
 }
 
