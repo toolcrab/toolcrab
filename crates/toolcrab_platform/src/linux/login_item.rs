@@ -344,6 +344,12 @@ X-GNOME-Autostart-enabled=true
             autostart_file(Path::new("/home/someone/.config"), "org.toolcrab.Toolcrab"),
             Path::new("/home/someone/.config/autostart/org.toolcrab.Toolcrab.desktop")
         );
+    }
+
+    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    #[cfg(unix)]
+    #[test]
+    fn the_config_home_defaults_to_dot_config_in_home() {
         let dirs = crate::xdg_dirs(|name| match name {
             "HOME" => Some("/home/someone".into()),
             _ => None,
