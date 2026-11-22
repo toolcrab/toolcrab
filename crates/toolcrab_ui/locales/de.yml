@@ -242,6 +242,10 @@ settings:
       description: "Farbschema-Dateien (.json im Format von gpui-component) in diesem Ordner erscheinen sofort in den Listen oben."
       show: "Ordner für Farbschemata zeigen"
       unknown: "Unbekannt"
+    tray_icon:
+      label: "Infobereichssymbol"
+      description: "Windows blendet neue Symbole unter dem Pfeil aus. Damit das Toolcrab-Symbol immer sichtbar bleibt, Toolcrab in den Taskleisteneinstellungen einschalten."
+      open: "Taskleisteneinstellungen öffnen"
     language:
       description: "Die Sprache der Fenster von Toolcrab. „System“ nimmt die erste Sprache der %{os}-Liste, die Toolcrab hat."
       system: "System"

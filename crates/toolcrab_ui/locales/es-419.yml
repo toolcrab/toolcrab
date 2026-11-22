@@ -248,6 +248,10 @@ settings:
       description: "Los archivos de tema (.json, en el formato de gpui-component) que pongas aquí aparecen al instante en las listas de arriba."
       show: "Mostrar carpeta de temas"
       unknown: "Desconocida"
+    tray_icon:
+      label: "Ícono de la bandeja"
+      description: "Windows oculta los íconos nuevos bajo la flecha. Para que el ícono de Toolcrab siempre esté visible, activa Toolcrab en la configuración de la barra de tareas."
+      open: "Abrir configuración de la barra de tareas"
     language:
       description: "El idioma de las ventanas de Toolcrab. Sistema toma el primer idioma de la lista de %{os} que Toolcrab tenga."
       system: "Sistema"

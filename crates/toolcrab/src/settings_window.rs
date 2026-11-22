@@ -117,7 +117,9 @@ fn pages(uis: &UiRegistry) -> Vec<Page> {
     ranked.push(app_pages::island_page());
     ranked.sort_by_key(|page| page.rank);
     let mut pages = vec![
-        Page::declared(app_pages::general_page()),
+        Page::declared(app_pages::general_page(
+            toolcrab_ui::i18n::words().tray_icon_settings,
+        )),
         Page {
             id: SettingsPage::MODULES.0,
             label_key: key!("settings.pages.modules"),

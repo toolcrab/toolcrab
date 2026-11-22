@@ -236,6 +236,10 @@ settings:
       description: "ここに置いたテーマファイル（gpui-component 形式の .json）は、すぐに上のリストに表示されます。"
       show: "テーマフォルダを表示"
       unknown: "不明"
+    tray_icon:
+      label: "トレイアイコン"
+      description: "Windowsは新しいアイコンを矢印の下に隠します。Toolcrabのアイコンを常に表示するには、タスクバーの設定でToolcrabをオンにしてください。"
+      open: "タスクバーの設定を開く"
     language:
       description: "Toolcrabのウインドウの言語です。「システム」を選ぶと、%{os}の言語リストのうちToolcrabが対応している最初の言語を使います。"
       system: "システム"

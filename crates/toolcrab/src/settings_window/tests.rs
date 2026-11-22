@@ -1319,8 +1319,62 @@ fn a_limited_row_says_its_limit_after_its_description() {
 }
 
 #[test]
+fn the_tray_icon_row_follows_the_hotkey_only_where_the_os_has_a_page_for_it() {
+    use toolcrab_platform::{Capability, Support};
+    let url = Some("ms-settings:taskbar");
+    let rows = |url, capabilities: &Capabilities| -> Vec<String> {
+        super::app_pages::general_page(url)
+            .offered(&Config::default(), capabilities)
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(|row| match row.setting() {
+                Some(setting) => setting.to_string(),
+                None => row.label.text(),
+            })
+            .skip_while(|row| row != "general.language")
+            .collect()
+    };
+    assert_eq!(
+        rows(url, &Capabilities::ALL),
+        ["general.language", "general.hotkey", "Tray icon"],
+        "last, after the hotkey"
+    );
+    assert_eq!(
+        rows(None, &Capabilities::ALL),
+        ["general.language", "general.hotkey"],
+        "no page for it, no row"
+    );
+    let no_hotkeys = Capabilities::ALL.with(Capability::GlobalHotkeys, Support::Absent);
+    assert_eq!(
+        rows(url, &no_hotkeys),
+        ["general.language", "Tray icon"],
+        "alone in its group without hotkeys"
+    );
+    let no_tray = Capabilities::ALL.with(Capability::Tray, Support::Absent);
+    assert_eq!(
+        rows(url, &no_tray),
+        ["general.language", "general.hotkey"],
+        "no tray, no row"
+    );
+    let groups =
+        (super::app_pages::general_page(url).groups)(&Config::default(), &Capabilities::ALL);
+    let tray = groups.last().unwrap().rows.last().unwrap();
+    assert_eq!(tray.needs, Some(Capability::Tray));
+    assert!(
+        tray.description
+            .as_ref()
+            .unwrap()
+            .text()
+            .ends_with("turn on Toolcrab in the taskbar settings."),
+        "{}",
+        tray.describe()
+    );
+}
+
+#[test]
 fn the_theme_lists_sit_under_the_theme_row_and_open_on_default() {
-    let groups = (super::app_pages::general_page().groups)(&Config::default(), &Capabilities::ALL);
+    let groups =
+        (super::app_pages::general_page(None).groups)(&Config::default(), &Capabilities::ALL);
     let rows: Vec<String> = groups[1]
         .rows
         .iter()

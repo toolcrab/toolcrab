@@ -15,3 +15,30 @@ pub(crate) mod shell;
 /// activates the taskbar, and the click that follows on release must find the popover still
 /// open to close it rather than open it again.
 pub const FOCUS_LOSS_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Opens `url` (a web page or a `ms-settings:` page) with the program the user set for it.
+#[cfg(target_os = "windows")]
+pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
+    use ::windows::Win32::UI::Shell::ShellExecuteW;
+    use ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use ::windows::core::{HSTRING, PCWSTR, w};
+    let target = HSTRING::from(url);
+    // SAFETY: every string is NUL-terminated and outlives the call, which keeps no pointer.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &target,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // A value above 32 is success; the rest are error codes.
+    let code = result.0 as isize;
+    anyhow::ensure!(
+        code > 32,
+        "could not open {url} (ShellExecute error {code})"
+    );
+    Ok(())
+}

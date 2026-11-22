@@ -254,6 +254,10 @@ settings:
       description: "Файли тем (.json у форматі gpui-component), покладені сюди, одразу з'являються в списках вище."
       show: "Показати папку тем"
       unknown: "Невідомо"
+    tray_icon:
+      label: "Значок у треї"
+      description: "Windows ховає нові значки під стрілку. Щоб значок Toolcrab було видно завжди, увімкніть Toolcrab у параметрах панелі завдань."
+      open: "Відкрити параметри панелі завдань"
     language:
       description: "Мова вікон Toolcrab. «Системна» — перша мова зі списку %{os}, яка є в Toolcrab."
       system: "Системна"

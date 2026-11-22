@@ -250,6 +250,10 @@ settings:
       description: "Theme files (.json, in the gpui-component theme format) put here appear in the lists above at once."
       show: "Show themes folder"
       unknown: "Unknown"
+    tray_icon:
+      label: "Tray icon"
+      description: "Windows hides new icons under the arrow. To keep the Toolcrab icon always visible, turn on Toolcrab in the taskbar settings."
+      open: "Open taskbar settings"
     language:
       description: "The language of Toolcrab's windows. System takes the first language in the %{os} list that Toolcrab has."
       system: System

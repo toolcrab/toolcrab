@@ -1,5 +1,6 @@
 //! The app's own declared pages: General (the menu-bar panel's quick strip, theme, language,
-//! the hotkey that opens it) and Island (its quick strip, the sections it shows, its notices and its behaviour).
+//! the hotkey that opens it and, where the tray hides new icons, a way to keep Toolcrab's
+//! visible) and Island (its quick strip, the sections it shows, its notices and its behaviour).
 
 use std::rc::Rc;
 
@@ -118,13 +119,34 @@ fn themes_folder_row() -> Row {
     )))
 }
 
-pub fn general_page() -> PageSpec {
+/// Where the tray hides new icons: the button that opens the system settings page `url`, where
+/// the user keeps the icon visible.
+fn tray_icon_row(url: &'static str) -> Row {
+    let button = Control::custom("tray-icon", move |options, _, _| {
+        capped(Button::new("open-tray-icon-settings"), options.layout())
+            .label(t!("settings.general.tray_icon.open"))
+            .small()
+            .on_click(move |_, _, _| {
+                if let Err(error) = toolcrab_platform::open_url(url) {
+                    eprintln!("toolcrab: {error:#}");
+                }
+            })
+            .into_any_element()
+    });
+    Row::new(Text::Key(key!("settings.general.tray_icon.label")), button)
+        .description(Text::Key(key!("settings.general.tray_icon.description")))
+        .needs(Some(Capability::Tray))
+}
+
+/// The General page; `tray_icon_settings` is the OS's page for keeping the tray icon visible
+/// (`OsWords::tray_icon_settings`), which adds a row that opens it.
+pub fn general_page(tray_icon_settings: Option<&'static str>) -> PageSpec {
     PageSpec {
         id: "general",
         label_key: key!("settings.pages.general"),
         icon: Lucide::Settings2,
         rank: 0,
-        groups: Rc::new(|settings, _| {
+        groups: Rc::new(move |settings, _| {
             let open_hotkey = crate::tray::open_hotkey(settings);
             let shown_hotkey = match open_hotkey.trim() {
                 "" => t!("settings.general.hotkey_none"),
@@ -167,16 +189,18 @@ pub fn general_page() -> PageSpec {
                         )
                         .description(Text::Key(key!("settings.general.language.description"))),
                     ),
-                Group::new().row(
-                    Row::new(
-                        Text::SettingLabel("general.hotkey"),
-                        hotkeys::field(crate::tray::OPEN, shown_hotkey, open_hotkey),
+                Group::new()
+                    .row(
+                        Row::new(
+                            Text::SettingLabel("general.hotkey"),
+                            hotkeys::field(crate::tray::OPEN, shown_hotkey, open_hotkey),
+                        )
+                        .description(hotkeys::description(key!(
+                            "settings.general.hotkey_description"
+                        )))
+                        .needs(Some(Capability::GlobalHotkeys)),
                     )
-                    .description(hotkeys::description(key!(
-                        "settings.general.hotkey_description"
-                    )))
-                    .needs(Some(Capability::GlobalHotkeys)),
-                ),
+                    .rows(tray_icon_settings.map(tray_icon_row)),
             ]
         }),
     }

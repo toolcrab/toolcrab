@@ -1,6 +1,6 @@
 //! The words the UI uses for the OS's own things: its name, its file manager, settings app,
 //! terminal, tray area, the computer itself, the modifier keys of a shortcut, the processes
-//! its session needs and how its hotkeys are set. A word that
+//! its session needs, how its hotkeys are set and where its tray icon is kept visible. A word that
 //! depends on the language is the key of its text in the UI's locale files (`os.*`).
 
 /// The OS's words; every `&str` but `name`, `texts`, `key_join`, `open_hotkey` and the `*_hint`s
@@ -46,6 +46,9 @@ pub struct OsWords {
     /// Whether the desktop, not the config file, decides the hotkeys' keys and lets the user
     /// change them in its own settings (the Linux shortcuts portal).
     pub desktop_assigns_hotkeys: bool,
+    /// The system settings page (a URL for `open_url`) where the user keeps the tray icon from
+    /// being hidden; `None` where the tray shows every app's icon.
+    pub tray_icon_settings: Option<&'static str>,
 }
 
 /// The processes macOS needs for the session.
@@ -102,6 +105,7 @@ pub const MACOS: OsWords = OsWords {
                       use the media buttons",
     open_hotkey: "",
     desktop_assigns_hotkeys: false,
+    tray_icon_settings: None,
 };
 
 pub const LINUX: OsWords = OsWords {
@@ -122,6 +126,7 @@ pub const LINUX: OsWords = OsWords {
     media_keys_hint: "allow Toolcrab to send key events to use the media buttons",
     open_hotkey: "super+shift+t",
     desktop_assigns_hotkeys: true,
+    tray_icon_settings: None,
 };
 
 pub const WINDOWS: OsWords = OsWords {
@@ -132,6 +137,7 @@ pub const WINDOWS: OsWords = OsWords {
     session_critical: &[],
     open_hotkey: "",
     desktop_assigns_hotkeys: false,
+    tray_icon_settings: Some("ms-settings:taskbar"),
     ..LINUX
 };
 
@@ -206,6 +212,17 @@ mod tests {
         let current = os_words();
         assert_eq!(current.name == "macOS", cfg!(target_os = "macos"));
         assert_eq!(current.texts == "macos", cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn only_windows_sends_the_user_to_keep_the_tray_icon_visible() {
+        assert_eq!(MACOS.tray_icon_settings, None);
+        assert_eq!(LINUX.tray_icon_settings, None);
+        assert_eq!(WINDOWS.tray_icon_settings, Some("ms-settings:taskbar"));
+        assert_eq!(
+            os_words().tray_icon_settings.is_some(),
+            cfg!(target_os = "windows")
+        );
     }
 
     #[test]

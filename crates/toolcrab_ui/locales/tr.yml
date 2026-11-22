@@ -242,6 +242,10 @@ settings:
       description: "Buraya koyulan tema dosyaları (.json, gpui-component biçiminde) yukarıdaki listelerde hemen görünür."
       show: "Tema klasörünü göster"
       unknown: "Bilinmiyor"
+    tray_icon:
+      label: "Tepsi simgesi"
+      description: "Windows yeni simgeleri okun altına gizler. Toolcrab simgesinin her zaman görünmesi için görev çubuğu ayarlarında Toolcrab'ı açın."
+      open: "Görev çubuğu ayarlarını aç"
     language:
       description: "Toolcrab pencerelerinin dili. Sistem, %{os} listesinde Toolcrab'ın sunduğu ilk dili kullanır."
       system: "Sistem"

@@ -248,6 +248,10 @@ settings:
       description: "I file di tema (.json, nel formato di gpui-component) messi qui compaiono subito negli elenchi sopra."
       show: "Mostra cartella dei temi"
       unknown: "Sconosciuta"
+    tray_icon:
+      label: "Icona nell'area di notifica"
+      description: "Windows nasconde le nuove icone sotto la freccia. Per tenere sempre visibile l'icona di Toolcrab, attiva Toolcrab nelle impostazioni della barra delle applicazioni."
+      open: "Apri impostazioni della barra delle applicazioni"
     language:
       description: "La lingua delle finestre di Toolcrab. Sistema usa la prima lingua dell'elenco di %{os} disponibile in Toolcrab."
       system: Sistema

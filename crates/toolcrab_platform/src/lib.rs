@@ -482,7 +482,10 @@ pub fn open_url(url: &str) -> Result<()> {
     #[cfg(target_os = "linux")]
     return linux::open_url(url);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::open_url(url);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = url;
         Err(Unsupported("opening URLs").into())
