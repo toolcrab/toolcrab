@@ -33,9 +33,9 @@ use toolcrab_ui::{
 
 use crate::service::board::{Board, Item};
 use crate::service::geometry::{
-    EarContent, EarLayout, FrameState, PathStep, Place, Rect, Screen, Shape, card_outline,
-    closed_zone, ear_side, ears_target, expanded_width, outline, paint, painted_bounds,
-    pointer_zone, press_place, strip_marks, window_frame,
+    EarContent, EarLayout, FrameState, PathStep, Place, Rect, Screen, Shape, card_edge,
+    card_outline, closed_zone, ear_side, ears_target, expanded_width, outline, paint,
+    painted_bounds, pointer_zone, press_place, strip_marks, window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
 use crate::service::spring::{Animated, Motion, Spring};
@@ -1396,6 +1396,10 @@ impl IslandView {
 /// Space between the content card and the section inside it.
 const CARD_PADDING: f32 = 8.0;
 
+/// Width of the border-coloured line along the card's sides and bottom, so the self-drawn island
+/// stands apart from a window of the same colour behind it.
+const CARD_EDGE: f32 = 1.0;
+
 /// The width inside the content card of an island `width` wide, where the quick strip wraps.
 pub fn island_inner_width(width: f32) -> f32 {
     width - 2.0 * CARD_PADDING
@@ -1500,9 +1504,12 @@ impl Render for IslandView {
         // gpui-component has one app-wide theme, so the island cannot force a dark look; the
         // content sits on a card in the app's colours to stay readable.
         let card = frame.content.map(|(rect, opacity)| {
+            let top_radius = tokens::RADIUS_CONTROL * 1.5;
             (
-                card_outline(rect, &frame.shape, tokens::RADIUS_CONTROL * 1.5),
+                card_outline(rect, &frame.shape, top_radius),
                 cx.theme().background.opacity(opacity),
+                card_edge(rect, &frame.shape, top_radius, CARD_EDGE),
+                cx.theme().border.opacity(opacity),
             )
         });
         let feeds_pointer = !self.global_pointer;
@@ -1521,8 +1528,15 @@ impl Render for IslandView {
                     );
                     window.paint_quad(gpui::fill(at, *colour).corner_radii(px(rect.height / 2.0)));
                 }
-                let draw = |steps: &[PathStep], colour: gpui::Hsla, window: &mut Window| {
-                    let mut path = gpui::PathBuilder::fill();
+                // `stroke`: the line width of an open path; `None` fills the closed outline.
+                let draw = |steps: &[PathStep],
+                            colour: gpui::Hsla,
+                            stroke: Option<f32>,
+                            window: &mut Window| {
+                    let mut path = match stroke {
+                        Some(line) => gpui::PathBuilder::stroke(px(line)),
+                        None => gpui::PathBuilder::fill(),
+                    };
                     let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
                     for step in steps {
                         match *step {
@@ -1534,14 +1548,21 @@ impl Render for IslandView {
                             }
                         }
                     }
-                    path.close();
+                    if stroke.is_none() {
+                        path.close();
+                    }
                     if let Ok(path) = path.build() {
                         window.paint_path(path, colour);
                     }
                 };
                 let fill = |shape: &Shape, alpha: f32, window: &mut Window| {
                     if alpha > 0.0 && shape.height > 0.0 {
-                        draw(&outline(shape, width), gpui::black().opacity(alpha), window);
+                        draw(
+                            &outline(shape, width),
+                            gpui::black().opacity(alpha),
+                            None,
+                            window,
+                        );
                     }
                 };
                 if let Some((ears, alpha)) = &frame.ears {
@@ -1551,8 +1572,9 @@ impl Render for IslandView {
                     fill(base, *alpha, window);
                 }
                 fill(&frame.shape, frame.shape_alpha, window);
-                if let Some((steps, colour)) = &card {
-                    draw(steps, *colour, window);
+                if let Some((steps, colour, edge, border)) = &card {
+                    draw(steps, *colour, None, window);
+                    draw(edge, *border, Some(CARD_EDGE), window);
                 }
             },
         )

@@ -223,9 +223,7 @@ pub fn content_rect(screen: &Screen, shape: &Shape, window_width: f32) -> Rect {
 pub fn card_outline(card: Rect, shape: &Shape, top_radius: f32) -> Vec<PathStep> {
     let (left, right) = (card.x, card.x + card.width);
     let (top, bottom) = (card.y, card.y + card.height);
-    let half = (card.width / 2.0).min(card.height / 2.0);
-    let radius = shape.corner_radius().min(half);
-    let round = top_radius.min(half);
+    let (radius, round) = card_radii(card, shape, top_radius);
     vec![
         PathStep::Move(left, top + round),
         PathStep::Arc((left + round, top), round),
@@ -235,6 +233,34 @@ pub fn card_outline(card: Rect, shape: &Shape, top_radius: f32) -> Vec<PathStep>
         PathStep::Quad((right - radius, bottom), (right, bottom)),
         PathStep::Line(left + radius, bottom),
         PathStep::Quad((left, bottom - radius), (left, bottom)),
+    ]
+}
+
+/// The card's (bottom corner, top corner) radii, as `card_outline` draws them.
+fn card_radii(card: Rect, shape: &Shape, top_radius: f32) -> (f32, f32) {
+    let half = (card.width / 2.0).min(card.height / 2.0);
+    (shape.corner_radius().min(half), top_radius.min(half))
+}
+
+/// The centre line of a `line`-wide stroke along the card's outer edge, inside the card: an
+/// open path from where the left top corner starts, down, along the bottom and its corners, and
+/// up the right side, `line / 2` in from `card_outline`. Empty when the card is too small.
+pub fn card_edge(card: Rect, shape: &Shape, top_radius: f32, line: f32) -> Vec<PathStep> {
+    if card.width <= 2.0 * line || card.height <= line {
+        return Vec::new();
+    }
+    let inset = line / 2.0;
+    let (left, right) = (card.x + inset, card.x + card.width - inset);
+    let (top, bottom) = (card.y, card.y + card.height - inset);
+    let (radius, round) = card_radii(card, shape, top_radius);
+    let (outer_left, outer_right) = (card.x, card.x + card.width);
+    vec![
+        PathStep::Move(left, top + round),
+        PathStep::Line(left, bottom + inset - radius),
+        PathStep::Quad((outer_left + radius, bottom), (left, bottom)),
+        PathStep::Line(outer_right - radius, bottom),
+        PathStep::Quad((right, bottom + inset - radius), (right, bottom)),
+        PathStep::Line(right, top + round),
     ]
 }
 
@@ -1299,6 +1325,95 @@ mod tests {
         let card = card_outline(short, &shape, 9.0);
         assert_eq!(card[0], PathStep::Move(left, short.y + 5.0));
         assert_eq!(card[4], PathStep::Line(right, short.y + 5.0));
+    }
+
+    #[test]
+    fn the_card_edge_runs_inside_the_card_along_its_sides_and_bottom() {
+        for screen in [notched(), plain()] {
+            let window = window_frame(&screen);
+            for (width, height) in [
+                (MIN_EXPANDED_WIDTH, 100.0),
+                (EXPANDED_WIDTH, 300.0),
+                (MAX_EXPANDED_WIDTH, 500.0),
+            ] {
+                let shape = Shape::expanded(&screen, width, height);
+                let card = content_rect(&screen, &shape, window.width);
+                let body = shape.body(window.width);
+                let (left, right) = (body.x + 0.5, body.x + body.width - 0.5);
+                let bottom = body.y + body.height - 0.5;
+                let r = shape.corner_radius();
+                let edge = card_edge(card, &shape, 9.0, 1.0);
+                // A 1 px line half a pixel in: its outer side lies on the shell's left, bottom
+                // and right edges, its inner side on the card.
+                assert_eq!(
+                    edge,
+                    vec![
+                        PathStep::Move(left, card.y + 9.0),
+                        PathStep::Line(left, body.y + body.height - r),
+                        PathStep::Quad((body.x + r, bottom), (left, bottom)),
+                        PathStep::Line(body.x + body.width - r, bottom),
+                        PathStep::Quad((right, body.y + body.height - r), (right, bottom)),
+                        PathStep::Line(right, card.y + 9.0),
+                    ]
+                );
+                // The bottom corners span the same points as the shell's, moved in by half the
+                // line on the side each one ends at.
+                let shell = outline(&shape, window.width);
+                let PathStep::Quad((sx, sy), _) = shell[4] else {
+                    panic!("the shell's bottom right corner is a curve")
+                };
+                assert_eq!((sx, sy - 0.5), (body.x + body.width - r, bottom));
+                let PathStep::Quad((sx, sy), _) = shell[6] else {
+                    panic!("the shell's bottom left corner is a curve")
+                };
+                assert_eq!((sx + 0.5, sy), (left, body.y + body.height - r));
+                // Never above where the top corners begin: the band keeps its look.
+                assert!(edge.iter().all(|step| match *step {
+                    PathStep::Move(_, y) | PathStep::Line(_, y) => y >= card.y + 9.0,
+                    PathStep::Quad((_, y), (_, cy)) => y >= card.y && cy >= card.y,
+                    PathStep::Arc(..) => false,
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_card_s_edge_meets_its_shortened_corners_and_a_closed_one_has_none() {
+        let screen = notched();
+        let window = window_frame(&screen);
+        let shape = Shape::expanded(&screen, EXPANDED_WIDTH, 300.0);
+        let content = content_rect(&screen, &shape, window.width);
+        let short = Rect {
+            height: 10.0,
+            ..content
+        };
+        let edge = card_edge(short, &shape, 9.0, 1.0);
+        assert_eq!(edge[0], PathStep::Move(short.x + 0.5, short.y + 5.0));
+        assert_eq!(edge[1], PathStep::Line(short.x + 0.5, short.y + 5.0));
+        // One pixel tall or less is all line: nothing is drawn.
+        for height in [0.0, 0.5, 1.0] {
+            assert!(card_edge(Rect { height, ..content }, &shape, 9.0, 1.0).is_empty());
+        }
+        assert!(
+            card_edge(
+                Rect {
+                    width: 2.0,
+                    ..content
+                },
+                &shape,
+                9.0,
+                1.0
+            )
+            .is_empty()
+        );
+        let closed = content_rect(&screen, &Shape::closed(&screen), window.width);
+        assert!(card_edge(closed, &Shape::closed(&screen), 9.0, 1.0).is_empty());
+        assert!(
+            paint(&screen, window.width, state(0.0, 0.0, false))
+                .content
+                .is_none(),
+            "a closed island has no card to edge"
+        );
     }
 
     #[test]
