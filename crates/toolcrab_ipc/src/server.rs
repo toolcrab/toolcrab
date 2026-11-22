@@ -2,8 +2,7 @@
 //! its own short-lived thread, so a slow client never blocks the others.
 
 use std::io::{BufReader, Write};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -13,7 +12,7 @@ use toolcrab_core::{Caller, Command, CommandError};
 
 use crate::lines::{Line, read_line, skip_rest_of_line};
 use crate::protocol::{MAX_REQUEST_BYTES, Response, answer, codes};
-use crate::transport::{self, Endpoint, Listener, Stream};
+use crate::transport::{self, Endpoint, Listener, Stream, Waker};
 
 /// A connection that sends nothing (or does not read its answer) for this long is closed.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -36,7 +35,8 @@ impl std::error::Error for AlreadyRunning {}
 /// Listens while it exists. Dropping it stops listening and removes the socket file, if any.
 pub struct Server {
     endpoint: Endpoint,
-    stopping: Arc<AtomicBool>,
+    stop: Arc<Stop>,
+    waker: Waker,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -46,15 +46,16 @@ impl Server {
     /// If a live instance answers there, the error is an `AlreadyRunning`.
     pub fn start(endpoint: &Endpoint, handler: Handler) -> Result<Server> {
         let listener = transport::listen(endpoint)?;
-
-        let stopping = Arc::new(AtomicBool::new(false));
+        let waker = listener.waker();
+        let stop = Arc::new(Stop::default());
         let thread = {
-            let stopping = stopping.clone();
-            thread::spawn(move || accept_loop(listener, handler, &stopping))
+            let stop = stop.clone();
+            thread::spawn(move || accept_loop(listener, handler, &stop))
         };
         Ok(Server {
             endpoint: endpoint.clone(),
-            stopping,
+            stop,
+            waker,
             thread: Some(thread),
         })
     }
@@ -62,9 +63,8 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stopping.store(true, Ordering::SeqCst);
-        // `accept` blocks; one connection of our own wakes it up to see the flag.
-        let _ = transport::connect(&self.endpoint);
+        self.stop.set();
+        self.waker.wake();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -72,18 +72,65 @@ impl Drop for Server {
     }
 }
 
-fn accept_loop(listener: Listener, handler: Handler, stopping: &AtomicBool) {
+/// A flag the accept thread can also sleep on.
+#[derive(Default)]
+struct Stop {
+    set: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Stop {
+    fn set(&self) {
+        *self.set.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
+
+    fn is_set(&self) -> bool {
+        *self.set.lock().unwrap()
+    }
+
+    /// Sleeps for `duration` or until the flag is set; returns whether it is set.
+    fn sleep(&self, duration: Duration) -> bool {
+        let set = self.set.lock().unwrap();
+        let (set, _) = self
+            .changed
+            .wait_timeout_while(set, duration, |set| !*set)
+            .unwrap();
+        *set
+    }
+}
+
+/// The pause after `failures` accept errors in a row: none, then 50 ms doubling up to 1 s.
+fn backoff(failures: u32) -> Duration {
+    if failures == 0 {
+        return Duration::ZERO;
+    }
+    let factor = 1u32.checked_shl(failures - 1).unwrap_or(u32::MAX);
+    Duration::from_millis(50)
+        .saturating_mul(factor)
+        .min(Duration::from_secs(1))
+}
+
+fn accept_loop(listener: Listener, handler: Handler, stop: &Stop) {
+    let mut failures: u32 = 0;
     loop {
         let stream = listener.accept();
-        if stopping.load(Ordering::SeqCst) {
+        if stop.is_set() {
             return;
         }
         match stream {
             Ok(stream) => {
+                failures = 0;
                 let handler = handler.clone();
                 thread::spawn(move || serve(stream, &handler));
             }
-            Err(error) => eprintln!("toolcrab: ipc accept failed: {error}"),
+            Err(error) => {
+                eprintln!("toolcrab: ipc accept failed: {error}");
+                failures = failures.saturating_add(1);
+                if stop.sleep(backoff(failures)) {
+                    return;
+                }
+            }
         }
     }
 }
@@ -169,6 +216,19 @@ mod tests {
             .take(count)
             .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
             .collect()
+    }
+
+    /// A connection that got one answer, so a connection thread serves it, and then stays quiet.
+    fn served(endpoint: &Endpoint) -> Stream {
+        let mut stream = open(endpoint);
+        stream
+            .write_all(b"{\"version\":1,\"command\":\"x\"}\n")
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("\"ok\":true"), "{line}");
+        stream
     }
 
     /// Sends `bytes`, which end with a newline, on a fresh connection and returns the answer.
@@ -348,12 +408,74 @@ mod tests {
 
     #[test]
     fn server_stops_at_once_while_a_client_stays_connected() {
-        let (_guard, endpoint) = endpoint("stop-busy");
+        for i in 0..50 {
+            let (_guard, endpoint) = endpoint(&format!("stop-busy-{i}"));
+            let server = Server::start(&endpoint, echo_handler()).unwrap();
+            let _quiet = served(&endpoint);
+            let started = Instant::now();
+            drop(server);
+            let took = started.elapsed();
+            assert!(took < Duration::from_millis(500), "round {i}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn server_starts_again_right_after_a_stop() {
+        let (_guard, endpoint) = endpoint("restart");
+        for _ in 0..3 {
+            let server = Server::start(&endpoint, echo_handler()).unwrap();
+            assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
+            drop(server);
+        }
+    }
+
+    #[test]
+    fn server_starts_again_while_a_client_of_the_old_one_stays_connected() {
+        let (_guard, endpoint) = endpoint("restart-busy");
         let server = Server::start(&endpoint, echo_handler()).unwrap();
-        let _silent = open(&endpoint);
-        let started = Instant::now();
+        let quiet = served(&endpoint);
         drop(server);
-        assert!(started.elapsed() < Duration::from_secs(1));
+        let started = Instant::now();
+        let _again = Server::start(&endpoint, echo_handler()).unwrap();
+        let took = started.elapsed();
+        assert!(took < IO_TIMEOUT + Duration::from_secs(1), "{took:?}");
+        assert!(send(&endpoint, &Request::new("x", json!({}))).unwrap().ok);
+        drop(quiet);
+    }
+
+    #[test]
+    fn accept_backoff_doubles_from_50_ms_up_to_1_s() {
+        let ms = |failures| backoff(failures).as_millis();
+        assert_eq!(ms(0), 0);
+        assert_eq!(ms(1), 50);
+        assert_eq!(ms(2), 100);
+        assert_eq!(ms(3), 200);
+        assert_eq!(ms(5), 800);
+        assert_eq!(ms(6), 1000);
+        assert_eq!(ms(7), 1000);
+        assert_eq!(ms(32), 1000);
+        assert_eq!(ms(33), 1000);
+        assert_eq!(ms(u32::MAX), 1000);
+    }
+
+    #[test]
+    fn stop_wakes_a_long_sleep_at_once() {
+        let stop = Arc::new(Stop::default());
+        assert!(!stop.sleep(Duration::from_millis(10)));
+        let sleeper = {
+            let stop = stop.clone();
+            thread::spawn(move || stop.sleep(Duration::from_secs(30)))
+        };
+        let started = Instant::now();
+        thread::sleep(Duration::from_millis(50));
+        stop.set();
+        assert!(sleeper.join().unwrap());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(stop.is_set());
+        assert!(
+            stop.sleep(Duration::from_secs(30)),
+            "a set flag returns at once"
+        );
     }
 
     #[test]

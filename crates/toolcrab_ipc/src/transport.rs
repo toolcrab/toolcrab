@@ -63,11 +63,24 @@ mod unix {
 
     pub(crate) use std::os::unix::net::UnixStream as Stream;
 
-    pub(crate) struct Listener(UnixListener);
+    pub(crate) struct Listener(UnixListener, Endpoint);
 
     impl Listener {
         pub(crate) fn accept(&self) -> io::Result<Stream> {
             self.0.accept().map(|(stream, _)| stream)
+        }
+
+        pub(crate) fn waker(&self) -> Waker {
+            Waker(self.1.clone())
+        }
+    }
+
+    /// Wakes a blocked `accept` with one connection of our own.
+    pub(crate) struct Waker(Endpoint);
+
+    impl Waker {
+        pub(crate) fn wake(&self) {
+            let _ = connect(&self.0);
         }
     }
 
@@ -99,7 +112,7 @@ mod unix {
             .with_context(|| format!("cannot listen on {}", path.display()))?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))
             .with_context(|| format!("cannot restrict {}", path.display()))?;
-        Ok(Listener(listener))
+        Ok(Listener(listener, endpoint.clone()))
     }
 
     /// Removes what `listen` left behind, once the listener is gone.
@@ -160,6 +173,18 @@ mod none {
 
     impl Listener {
         pub(crate) fn accept(&self) -> io::Result<Stream> {
+            match *self {}
+        }
+
+        pub(crate) fn waker(&self) -> Waker {
+            match *self {}
+        }
+    }
+
+    pub(crate) enum Waker {}
+
+    impl Waker {
+        pub(crate) fn wake(&self) {
             match *self {}
         }
     }

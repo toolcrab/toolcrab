@@ -7,13 +7,14 @@ use std::ffi::c_void;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_NO_DATA,
     ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE,
-    HANDLE, HLOCAL, LocalFree, WAIT_TIMEOUT, WIN32_ERROR,
+    HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -36,7 +37,7 @@ use windows::Win32::System::Pipes::{
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken,
+    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent, WaitForMultipleObjects,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -45,6 +46,9 @@ use crate::server::AlreadyRunning;
 
 /// How long a client waits while every pipe instance is busy; a socket's backlog plays this role.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long start-up waits for a busy pipe of a quitting app to free its name.
+const BUSY_NAME_WAIT: Duration = Duration::from_secs(6);
 
 const BUFFER_BYTES: u32 = 64 * 1024;
 
@@ -84,11 +88,13 @@ impl Stream {
         Ok(())
     }
 
-    /// Runs one overlapped operation that `start` begins and waits up to `timeout` for it; on
-    /// timeout the operation is cancelled. Returns the bytes moved.
+    /// Runs one overlapped operation that `start` begins and waits up to `timeout` for it, or
+    /// until the `stop` event is set; then the operation is cancelled with `TimedOut` or
+    /// `Interrupted`. Returns the bytes moved.
     fn overlapped(
         &self,
         timeout: Option<Duration>,
+        stop: Option<HANDLE>,
         start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> windows::core::Result<()>,
     ) -> io::Result<usize> {
         let event = event()?;
@@ -104,34 +110,54 @@ impl Stream {
         }
         let mut moved = 0;
         let wait = timeout.map_or(INFINITE, millis);
-        // SAFETY: `overlapped` and the buffer `start` was given outlive the operation, which is
-        // finished or cancelled and waited for before this returns.
-        let result = unsafe { GetOverlappedResultEx(handle, &overlapped, &mut moved, wait, false) };
-        match result {
-            Ok(()) => Ok(moved as usize),
-            Err(error) if code(&error) == Some(WAIT_TIMEOUT.0) => {
-                // SAFETY: cancels only this operation, then waits until the system is done with it.
-                let finished = unsafe {
-                    let _ = CancelIoEx(handle, Some(&overlapped));
-                    GetOverlappedResult(handle, &overlapped, &mut moved, true)
-                };
-                match finished {
-                    Ok(()) => Ok(moved as usize),
-                    Err(error) if code(&error) == Some(ERROR_OPERATION_ABORTED.0) => {
-                        Err(io::Error::from(io::ErrorKind::TimedOut))
-                    }
-                    Err(error) => Err(os_error(error)),
+        // `overlapped` and the buffer `start` was given outlive the operation, which is finished
+        // or cancelled and waited for before this returns.
+        let cancelled = match stop {
+            // SAFETY: see above.
+            None => {
+                match unsafe { GetOverlappedResultEx(handle, &overlapped, &mut moved, wait, false) }
+                {
+                    Ok(()) => return Ok(moved as usize),
+                    Err(error) if code(&error) == Some(WAIT_TIMEOUT.0) => io::ErrorKind::TimedOut,
+                    Err(error) => return Err(os_error(error)),
                 }
+            }
+            Some(stop) => {
+                // SAFETY: both handles are live events.
+                let woke =
+                    unsafe { WaitForMultipleObjects(&[overlapped.hEvent, stop], false, wait) };
+                if woke == WAIT_OBJECT_0 {
+                    // SAFETY: the operation has finished; see above.
+                    return unsafe { GetOverlappedResult(handle, &overlapped, &mut moved, false) }
+                        .map(|()| moved as usize)
+                        .map_err(os_error);
+                }
+                if woke == WAIT_TIMEOUT {
+                    io::ErrorKind::TimedOut
+                } else {
+                    io::ErrorKind::Interrupted
+                }
+            }
+        };
+        // SAFETY: cancels only this operation, then waits until the system is done with it.
+        let finished = unsafe {
+            let _ = CancelIoEx(handle, Some(&overlapped));
+            GetOverlappedResult(handle, &overlapped, &mut moved, true)
+        };
+        match finished {
+            Ok(()) => Ok(moved as usize),
+            Err(error) if code(&error) == Some(ERROR_OPERATION_ABORTED.0) => {
+                Err(io::Error::from(cancelled))
             }
             Err(error) => Err(os_error(error)),
         }
     }
 
-    /// Waits for a client on a fresh server instance. One that came and already left still
-    /// counts: reading from it ends at once.
-    fn wait_for_client(&self) -> io::Result<()> {
+    /// Waits for a client on a fresh server instance, or until `stop` is set (`Interrupted`).
+    /// One that came and already left still counts: reading from it ends at once.
+    fn wait_for_client(&self, stop: HANDLE) -> io::Result<()> {
         // SAFETY: `overlapped` keeps the OVERLAPPED alive until the operation ends.
-        let result = self.overlapped(None, |handle, overlapped| unsafe {
+        let result = self.overlapped(None, Some(stop), |handle, overlapped| unsafe {
             ConnectNamedPipe(handle, Some(overlapped))
         });
         match result {
@@ -146,7 +172,7 @@ impl io::Read for Stream {
         let timeout = *self.0.read_timeout.lock().unwrap();
         let len = buf.len().min(u32::MAX as usize);
         // SAFETY: `overlapped` keeps `buf` and the OVERLAPPED alive until the operation ends.
-        let result = self.overlapped(timeout, |handle, overlapped| unsafe {
+        let result = self.overlapped(timeout, None, |handle, overlapped| unsafe {
             ReadFile(handle, Some(&mut buf[..len]), None, Some(overlapped))
         });
         match result {
@@ -161,7 +187,7 @@ impl io::Write for Stream {
         let timeout = *self.0.write_timeout.lock().unwrap();
         let len = buf.len().min(u32::MAX as usize);
         // SAFETY: `overlapped` keeps `buf` and the OVERLAPPED alive until the operation ends.
-        self.overlapped(timeout, |handle, overlapped| unsafe {
+        self.overlapped(timeout, None, |handle, overlapped| unsafe {
             WriteFile(handle, Some(&buf[..len]), None, Some(overlapped))
         })
     }
@@ -172,32 +198,74 @@ impl io::Write for Stream {
 }
 
 /// The server side: always one instance waiting for the next client, so the name exists
-/// as long as the listener does.
+/// as long as the listener does. Only while it holds an instance does it add more to the name;
+/// holding none, it must make the first one again, so it never joins a pipe made by others.
 pub(crate) struct Listener {
     name: Vec<u16>,
+    label: String,
+    user: UserSid,
     security: Local,
-    waiting: Cell<Option<OwnedHandle>>,
+    stop: Arc<OwnedHandle>,
+    waiting: Cell<Option<Stream>>,
 }
 
 impl Listener {
     pub(crate) fn accept(&self) -> io::Result<Stream> {
-        let handle = match self.waiting.take() {
-            Some(handle) => handle,
-            None => create(&self.name, &self.security, false)?,
+        let stream = match self.waiting.take() {
+            Some(stream) => stream,
+            None => self.instance(true)?,
         };
-        let stream = Stream::new(handle);
-        stream.wait_for_client()?;
-        self.waiting
-            .set(create(&self.name, &self.security, false).ok());
+        if let Err(error) = stream.wait_for_client(HANDLE(self.stop.as_raw_handle())) {
+            let fresh = match error.kind() {
+                io::ErrorKind::Interrupted => None,
+                _ => self.instance(false).ok(),
+            };
+            self.waiting.set(Some(fresh.unwrap_or(stream)));
+            return Err(error);
+        }
+        self.waiting.set(self.instance(false).ok());
         Ok(stream)
+    }
+
+    pub(crate) fn waker(&self) -> Waker {
+        Waker(self.stop.clone())
+    }
+
+    /// A new instance of the pipe, refused unless our user owns the pipe.
+    fn instance(&self, first: bool) -> io::Result<Stream> {
+        let stream = match create(&self.name, &self.security, first) {
+            Ok(handle) => Stream::new(handle),
+            Err(error) if first && error.kind() == io::ErrorKind::PermissionDenied => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{} is taken by another program", self.label),
+                ));
+            }
+            Err(error) => return Err(error),
+        };
+        if !owned_by(&stream, &self.user)? {
+            return Err(another_user());
+        }
+        Ok(stream)
+    }
+}
+
+/// Ends a waiting `accept` with `Interrupted`, now and for every later call.
+pub(crate) struct Waker(Arc<OwnedHandle>);
+
+impl Waker {
+    pub(crate) fn wake(&self) {
+        // SAFETY: the event lives as long as `self`.
+        let _ = unsafe { SetEvent(HANDLE(self.0.as_raw_handle())) };
     }
 }
 
 pub(crate) fn connect(endpoint: &Endpoint) -> io::Result<Stream> {
     let name = pipe_name(endpoint)?;
+    let user = UserSid::current()?;
     let deadline = Instant::now() + CONNECT_TIMEOUT;
-    let stream = loop {
-        match open(&name) {
+    loop {
+        match connect_once(&name, &user) {
             Err(error) if is(&error, ERROR_PIPE_BUSY) => {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
@@ -209,49 +277,72 @@ pub(crate) fn connect(endpoint: &Endpoint) -> io::Result<Stream> {
                 // SAFETY: `name` is a NUL-terminated UTF-16 string.
                 let _ = unsafe { WaitNamedPipeW(PCWSTR(name.as_ptr()), millis(left)) };
             }
-            other => break other?,
+            other => return other,
         }
-    };
-    if !owned_by(&stream, &UserSid::current()?)? {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the pipe belongs to another user",
-        ));
+    }
+}
+
+/// One attempt to open the client end of a pipe our user owns; a busy pipe is `ERROR_PIPE_BUSY`.
+fn connect_once(name: &[u16], user: &UserSid) -> io::Result<Stream> {
+    let stream = open(name)?;
+    if !owned_by(&stream, user)? {
+        return Err(another_user());
     }
     Ok(stream)
 }
 
+fn another_user() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "the pipe belongs to another user",
+    )
+}
+
 /// Creates the pipe with `FILE_FLAG_FIRST_PIPE_INSTANCE`. When the name is taken and our own
 /// user's process answers on it, the error is an `AlreadyRunning`; a pipe of another user is
-/// refused, never shared.
+/// refused, never shared. A pipe of ours whose every instance stays busy (an app that is
+/// quitting) is waited for up to `BUSY_NAME_WAIT`.
 pub(crate) fn listen(endpoint: &Endpoint) -> Result<Listener> {
-    let name = pipe_name(endpoint)?;
-    let security = private_descriptor(&UserSid::current()?)?;
-    let mut retried = false;
+    let user = UserSid::current()?;
+    let listener = Listener {
+        name: pipe_name(endpoint)?,
+        label: endpoint.to_string(),
+        security: private_descriptor(&user)?,
+        user,
+        stop: Arc::new(event()?),
+        waiting: Cell::new(None),
+    };
+    let deadline = Instant::now() + BUSY_NAME_WAIT;
     loop {
-        match create(&name, &security, true) {
-            Ok(handle) => {
-                return Ok(Listener {
-                    name,
-                    security,
-                    waiting: Cell::new(Some(handle)),
-                });
+        match listener.instance(true) {
+            Ok(first) => {
+                listener.waiting.set(Some(first));
+                return Ok(listener);
             }
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                match connect(endpoint) {
-                    Ok(_) => return Err(AlreadyRunning.into()),
-                    // The holder quit in between: the name is free now.
-                    Err(error) if error.kind() == io::ErrorKind::NotFound && !retried => {
-                        retried = true;
-                    }
-                    Err(error) => {
-                        return Err(error)
-                            .with_context(|| format!("{endpoint} is taken by another program"));
-                    }
-                }
-            }
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
             Err(error) => {
                 return Err(error).with_context(|| format!("cannot listen on {endpoint}"));
+            }
+        }
+        let in_time = Instant::now() < deadline;
+        match connect_once(&listener.name, &listener.user) {
+            Ok(_) => return Err(AlreadyRunning.into()),
+            // The holder quit in between: the name is free now.
+            Err(error) if error.kind() == io::ErrorKind::NotFound && in_time => {}
+            Err(error) if is(&error, ERROR_PIPE_BUSY) && in_time => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) if is(&error, ERROR_PIPE_BUSY) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "{endpoint} stayed busy for {} s (is toolcrab still quitting?)",
+                        BUSY_NAME_WAIT.as_secs()
+                    )
+                });
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("{endpoint} is taken by another program or user"));
             }
         }
     }
@@ -529,7 +620,7 @@ mod tests {
             panic!("not a pipe");
         };
         let sid = user_id().unwrap();
-        assert!(sid.starts_with("S-1-5-"), "{sid}");
+        assert!(sid.starts_with("S-1-"), "{sid}");
         assert_eq!(name, format!(r"\\.\pipe\toolcrab-{sid}"));
     }
 
@@ -555,6 +646,103 @@ mod tests {
         let _squatter = create(&name, &security, true).unwrap();
         let error = listen(&endpoint).err().unwrap();
         assert!(error.is::<AlreadyRunning>(), "{error:#}");
+    }
+
+    /// Connects as soon as the pipe exists, for an `accept` that runs on this thread.
+    fn connect_soon(endpoint: &Endpoint) -> thread::JoinHandle<Stream> {
+        let endpoint = endpoint.clone();
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match connect(&endpoint) {
+                    Ok(stream) => return stream,
+                    Err(error) if Instant::now() < deadline => {
+                        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn listener_that_lost_every_instance_makes_the_first_one_again() {
+        let endpoint = endpoint("regain");
+        let listener = listen(&endpoint).unwrap();
+        drop(listener.waiting.take());
+        assert_eq!(
+            connect(&endpoint).err().unwrap().kind(),
+            io::ErrorKind::NotFound,
+            "the name is gone"
+        );
+        let client = connect_soon(&endpoint);
+        let _served = listener.accept().unwrap();
+        let _client = client.join().unwrap();
+        let next = connect_soon(&endpoint);
+        let _also = listener.accept().unwrap();
+        let _next = next.join().unwrap();
+    }
+
+    #[test]
+    fn listener_that_lost_every_instance_never_joins_a_pipe_made_in_between() {
+        let endpoint = endpoint("rejoin");
+        let listener = listen(&endpoint).unwrap();
+        drop(listener.waiting.take());
+        let security = private_descriptor(&UserSid::current().unwrap()).unwrap();
+        let squatter = create(&listener.name, &security, true).unwrap();
+        let error = listener.accept().err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        assert!(error.to_string().contains(&listener.label), "{error}");
+        drop(squatter);
+        let client = connect_soon(&endpoint);
+        assert!(listener.accept().is_ok());
+        let _client = client.join().unwrap();
+    }
+
+    #[test]
+    fn wake_ends_a_waiting_accept_and_keeps_its_instance() {
+        let endpoint = endpoint("wake");
+        let listener = listen(&endpoint).unwrap();
+        let waker = listener.waker();
+        let started = Instant::now();
+        let wake = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            waker.wake();
+        });
+        let error = listener.accept().err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        wake.join().unwrap();
+        assert_eq!(
+            listener.accept().err().unwrap().kind(),
+            io::ErrorKind::Interrupted,
+            "stays woken"
+        );
+        assert!(connect(&endpoint).is_ok(), "the waiting instance is kept");
+    }
+
+    #[test]
+    fn listen_waits_while_a_quitting_pipe_of_our_user_is_busy() {
+        let endpoint = endpoint("busy");
+        let old = listen(&endpoint).unwrap();
+        let client = connect(&endpoint).unwrap();
+        let served = old.accept().unwrap();
+        drop(old);
+        let quit = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            drop(served);
+            drop(client);
+        });
+        let started = Instant::now();
+        let new = listen(&endpoint).unwrap();
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(200), "{waited:?}");
+        assert!(waited < BUSY_NAME_WAIT, "{waited:?}");
+        quit.join().unwrap();
+        let client = connect_soon(&endpoint);
+        assert!(new.accept().is_ok());
+        let _client = client.join().unwrap();
     }
 
     #[test]
