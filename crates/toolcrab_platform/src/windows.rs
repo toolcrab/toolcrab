@@ -2,10 +2,11 @@
 //! hidden window on its own thread; the displays come from the monitors' work areas; the
 //! hotkeys live on their own thread, a paste is a synthetic Ctrl+V and keep awake is a power
 //! request. The screen arithmetic, the tray glyph, the tray menu's model, the keys' numbers,
-//! the clipboard's formats, the naming of apps, the machine load's arithmetic and the process
-//! table's rules are plain Rust, so they build and are tested on every OS; `shell`, `monitors`,
-//! `hotkeys`, `paste`, `clipboard`, `apps`, `imaging`, `awake`, `sampler`, `processes`,
-//! `autostart` and `console` (its Win32 half) talk to Win32.
+//! the clipboard's formats, the naming of apps, the machine load's arithmetic, the process
+//! table's rules, the colour loupe's rules and the settings pages are plain Rust, so they build
+//! and are tested on every OS; `shell`, `monitors`, `hotkeys`, `paste`, `clipboard`, `apps`,
+//! `imaging`, `awake`, `sampler`, `processes`, `autostart`, `color` and `console` (its Win32
+//! half) talk to Win32.
 
 pub mod app_names;
 #[cfg(target_os = "windows")]
@@ -16,6 +17,8 @@ pub(crate) mod autostart;
 pub(crate) mod awake;
 #[cfg(target_os = "windows")]
 pub(crate) mod clipboard;
+#[cfg(target_os = "windows")]
+pub(crate) mod color;
 pub mod console;
 pub mod formats;
 pub mod glyph;
@@ -25,6 +28,7 @@ pub(crate) mod hotkeys;
 mod imaging;
 pub mod keys;
 pub mod load;
+pub mod loupe;
 pub mod menu;
 #[cfg(target_os = "windows")]
 pub(crate) mod monitors;
@@ -37,6 +41,7 @@ pub mod run_key;
 #[cfg(target_os = "windows")]
 pub(crate) mod sampler;
 pub mod screens;
+pub mod settings;
 #[cfg(target_os = "windows")]
 pub(crate) mod shell;
 

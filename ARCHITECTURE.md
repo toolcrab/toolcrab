@@ -634,6 +634,19 @@ open between samples, so the first gives no GPU value; Windows has no pressure a
 not read. `gpu_sample` is a one-time probe (sysfs or `nvidia-smi` on Linux, adding the PDH
 counter on Windows) that a test build never runs.
 
+**Colour pick.** `pick_color` calls back once with sRGB 0..1 or `None` (cancel or failure).
+macOS shows `NSColorSampler` (`macos/color.rs`); Linux asks the portal's `PickColor` on the
+`toolcrab-color` thread (`linux/color.rs`). Windows has no system loupe, so the
+`toolcrab-color` thread draws its own (`windows/color.rs`): low-level mouse and keyboard hooks,
+a topmost click-through window beside the pointer with the magnified screen, `GetPixel` at the
+click, in device pixels (per-monitor DPI aware thread). The rules are plain Rust in
+`windows/loupe.rs`: the click that picks is swallowed (press and release), Esc and a right
+click cancel, other keys pass; the loupe flips to stay on the monitor and never covers the
+pixels it magnifies. One pick at a time; the hooks, the window and the DCs are removed before
+the callback on every way out, and a test build never installs them. `open_system_settings`
+opens `ms-settings:privacy-microphone` and, for audio capture, `ms-settings:apps-volume`
+(`windows/settings.rs`).
+
 **OS words.** A UI text that names a thing of the OS (the file manager, the settings app, the
 terminal, the menu bar, the computer, the modifier glyphs) takes `toolcrab_platform::os_words()`:
 a placeholder (`%{os}`, `%{cmd}`, `%{alt}`, `%{shift}` …) where the word keeps its form in every

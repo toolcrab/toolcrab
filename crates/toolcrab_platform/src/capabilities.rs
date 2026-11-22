@@ -237,6 +237,7 @@ fn probe() -> Capabilities {
         pasteboard_watch: crate::windows::clipboard_support(),
         source_app: crate::windows::clipboard_support(),
         keep_awake: crate::windows::awake::support(),
+        color_pick: crate::windows::color::support(),
         system_sample: Support::Available,
         gpu_sample: crate::windows::sampler::gpu_support(),
         processes: Support::Available,
@@ -583,8 +584,9 @@ mod tests {
             return;
         }
         // A test build never watches the clipboard, names its app, keeps the computer awake,
-        // opens the GPU's PDH query nor writes the login items, so `PasteboardWatch`,
-        // `SourceApp`, `KeepAwake`, `GpuSample` and `LaunchAtLogin` stay absent here; the
+        // hooks the input for a colour pick, opens the GPU's PDH query nor writes the login
+        // items, so `PasteboardWatch`, `SourceApp`, `KeepAwake`, `ColorPick`, `GpuSample` and
+        // `LaunchAtLogin` stay absent here; the
         // processes are only read, and the only test that stops one stops a child it started.
         let offered = [
             Capability::Tray,
@@ -637,6 +639,15 @@ mod tests {
         assert!(crate::running_apps().is_empty());
         let app = crate::AppId::new(crate::AppIdKind::Exe, r"c:\windows\explorer.exe");
         assert_eq!(crate::installed_app(&app, 32), None);
+    }
+
+    #[test]
+    fn a_test_build_never_hooks_the_windows_input_for_a_colour_pick() {
+        if cfg!(target_os = "windows") {
+            assert_eq!(capabilities().color_pick, Support::Absent);
+            let error = crate::pick_color(Box::new(|_| panic!("no pick runs"))).unwrap_err();
+            assert!(is_unsupported(&error));
+        }
     }
 
     #[test]

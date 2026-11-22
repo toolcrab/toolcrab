@@ -1185,7 +1185,8 @@ pub type OnColorPicked = Box<dyn FnOnce(Option<[f64; 3]>) + Send>;
 
 /// Shows the system colour loupe (it needs no screen-recording permission). Returns at once;
 /// `on_done` runs once when the user clicked or cancelled: on macOS on the main thread, on
-/// Linux (the portal's picker) on a worker thread. Main thread only.
+/// Linux (the portal's picker) and Windows (Toolcrab's own loupe; one pick at a time, a second
+/// call while one runs is an error) on a worker thread. Main thread only.
 pub fn pick_color(on_done: OnColorPicked) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::pick_color(on_done);
@@ -1193,7 +1194,10 @@ pub fn pick_color(on_done: OnColorPicked) -> Result<()> {
     #[cfg(target_os = "linux")]
     return linux::pick_color(on_done);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::color::pick_color(on_done);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = on_done;
         Err(Unsupported("picking a colour").into())
@@ -1268,7 +1272,13 @@ pub fn open_system_settings(setting: SystemSetting) -> Result<()> {
         SystemSetting::Microphone => open_url(MICROPHONE_SETTINGS_URL),
     };
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (AUDIO_CAPTURE_SETTINGS_URL, MICROPHONE_SETTINGS_URL);
+        windows::open_url(windows::settings::page(setting))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (setting, AUDIO_CAPTURE_SETTINGS_URL, MICROPHONE_SETTINGS_URL);
         Err(Unsupported("opening the system's settings").into())

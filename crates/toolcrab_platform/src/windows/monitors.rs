@@ -33,7 +33,7 @@ unsafe extern "system" fn collect(
     true.into()
 }
 
-fn monitor(handle: HMONITOR) -> Option<Monitor> {
+pub(crate) fn monitor(handle: HMONITOR) -> Option<Monitor> {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
