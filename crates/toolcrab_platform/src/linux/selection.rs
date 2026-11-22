@@ -42,10 +42,8 @@ pub const KINDS: Kinds = Kinds {
     transient: &[],
 };
 
-/// The largest transfer read for each form; a larger one reads as absent. The image limit is the
-/// history's own; text allows 4 bytes for each of the history's 1 000 000 characters.
-pub const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// The largest transfer read for each form; a larger one reads as absent.
+pub use crate::pasteboard_kind::{MAX_IMAGE_BYTES, MAX_TEXT_BYTES};
 pub const MAX_FILE_LIST_BYTES: usize = 1024 * 1024;
 pub const MAX_TARGETS_BYTES: usize = 64 * 1024;
 

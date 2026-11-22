@@ -1,12 +1,18 @@
 //! Windows backend. The tray icon is a notification-area icon (`Shell_NotifyIconW`) owned by a
 //! hidden window on its own thread; the displays come from the monitors' work areas; the
 //! hotkeys live on their own thread and a paste is a synthetic Ctrl+V. The screen arithmetic,
-//! the tray glyph, the tray menu's model and the keys' numbers are plain Rust, so they build
-//! and are tested on every OS; `shell`, `monitors`, `hotkeys` and `paste` talk to Win32.
+//! the tray glyph, the tray menu's model, the keys' numbers and the clipboard's formats are plain
+//! Rust, so they build and are tested on every OS; `shell`, `monitors`, `hotkeys`, `paste`,
+//! `clipboard` and `imaging` talk to Win32.
 
+#[cfg(target_os = "windows")]
+pub(crate) mod clipboard;
+pub mod formats;
 pub mod glyph;
 #[cfg(target_os = "windows")]
 pub(crate) mod hotkeys;
+#[cfg(target_os = "windows")]
+mod imaging;
 pub mod keys;
 pub mod menu;
 #[cfg(target_os = "windows")]
@@ -21,6 +27,17 @@ pub(crate) mod shell;
 /// activates the taskbar, and the click that follows on release must find the popover still
 /// open to close it rather than open it again.
 pub const FOCUS_LOSS_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The clipboard watch: always there, but never in a test build (this crate's tests or feature
+/// `test-support`), so no test reads or replaces the user's clipboard.
+#[cfg(target_os = "windows")]
+pub(crate) fn clipboard_support() -> crate::Support {
+    if cfg!(any(test, feature = "test-support")) {
+        crate::Support::Absent
+    } else {
+        crate::Support::Available
+    }
+}
 
 /// Opens `url` (a web page or a `ms-settings:` page) with the program the user set for it.
 #[cfg(target_os = "windows")]

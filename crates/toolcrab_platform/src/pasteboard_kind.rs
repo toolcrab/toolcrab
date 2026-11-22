@@ -27,6 +27,11 @@ pub const HTML: &str = "public.html";
 /// A larger formatting flavour is dropped (the entry stays plain).
 pub const MAX_RICH_BYTES: usize = 1024 * 1024;
 
+/// The largest text and image a backend fetches; a larger one reads as absent. The image limit
+/// is the history's own; text allows 4 bytes for each of the history's 1 000 000 characters.
+pub const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Whether a formatting flavour of `len` bytes is kept.
 pub fn keeps_rich(len: usize) -> bool {
     len > 0 && len <= MAX_RICH_BYTES

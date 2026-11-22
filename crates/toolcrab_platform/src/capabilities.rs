@@ -227,6 +227,7 @@ fn probe() -> Capabilities {
         tray: Support::Available,
         global_hotkeys: Support::Available,
         synthetic_paste: Support::Available,
+        pasteboard_watch: crate::windows::clipboard_support(),
         ..Capabilities::NONE
     };
 
@@ -559,10 +560,11 @@ mod tests {
     }
 
     #[test]
-    fn windows_offers_the_tray_the_hotkeys_and_pasting_and_nothing_else_yet() {
+    fn windows_offers_the_tray_the_hotkeys_and_pasting_and_no_clipboard_in_a_test_build() {
         if !cfg!(target_os = "windows") {
             return;
         }
+        // A test build never watches the clipboard, so `PasteboardWatch` stays absent here.
         let offered = [
             Capability::Tray,
             Capability::GlobalHotkeys,
@@ -580,6 +582,14 @@ mod tests {
                 "{}",
                 capability.name()
             );
+        }
+    }
+
+    #[test]
+    fn a_test_build_never_reaches_the_windows_clipboard() {
+        if cfg!(target_os = "windows") {
+            assert_eq!(capabilities().pasteboard_watch, Support::Absent);
+            assert!(crate::system_pasteboard().is_err());
         }
     }
 
