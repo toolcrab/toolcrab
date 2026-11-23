@@ -159,6 +159,8 @@ settings:
         label: "Гучність"
       show_activities:
         label: "Активності"
+      strip_thickness:
+        label: "Товщина смужки"
       quick:
         label: "Швидкі дії на острові"
     clipboard:
@@ -346,9 +348,11 @@ settings:
     notify_copy_description: "Показує «Скопійовано» і тип (текст, зображення, файли), коли інша програма щось копіює; вміст — ніколи."
     notify_volume_description: "Показує системну гучність, коли змінюється вона або вимкнення звуку. Індикатор гучності %{os} теж з’являється."
     show_activities_description: "Маленькі значки, що лишаються, поки щось працює, як-от «Не засинати»."
+    strip_thickness_description: "Товщина тонкої лінії біля верхнього краю екрана, поки острів закритий. Тонка темна облямівка додається ззовні."
     hotkey_none: "Немає"
     hotkey_description: "Відкриває острів з будь-якої програми. Задайте її як `[island] hotkey` у файлі конфігурації (наприклад, \"ctrl+opt+cmd+i\"), потім перезапустіть Toolcrab."
     delay: "%{seconds} с"
+    points: "%{points} пт"
   color:
     copy_format_description: "Формат, у якому копіюється вибраний колір."
     uppercase_hex_description: "#1E90FF замість #1e90ff."

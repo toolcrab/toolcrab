@@ -54,6 +54,16 @@ pub fn closed_place_unobtrusive() -> bool {
         .is_some_and(|top| toolcrab_island::closed_place_unobtrusive(&top))
 }
 
+/// `toolcrab_island::closed_shape_is_strip` on the primary screen now. Main thread only. In a
+/// test build always true, so a test never depends on the machine's screen.
+pub fn closed_shape_is_strip() -> bool {
+    #[cfg(test)]
+    return true;
+    #[cfg(not(test))]
+    toolcrab_platform::top_of_screen()
+        .is_some_and(|top| toolcrab_island::closed_shape_is_strip(&top))
+}
+
 /// The `[island]` section, or its defaults when it is broken.
 pub fn island_settings(cx: &App) -> IslandSettings {
     settings::section(cx, ID)
@@ -82,7 +92,15 @@ pub fn sync(cx: &mut App) {
             let hidden: CaptureHidden =
                 Rc::new(|drawn, cx| capture_hidden(capture::mode(cx), drawn));
             let before = cx.windows();
-            match Island::open(build, open_settings, open_on_hover, hidden, cx) {
+            let strip_thickness = island_settings(cx).strip_thickness();
+            match Island::open(
+                build,
+                open_settings,
+                open_on_hover,
+                strip_thickness,
+                hidden,
+                cx,
+            ) {
                 Ok(island) => {
                     let settings = island_settings(cx);
                     let capabilities = toolcrab_platform::capabilities();
@@ -273,6 +291,15 @@ pub fn apply_close_on_leave(cx: &mut App) {
     }
 }
 
+/// Gives an open island the saved `strip_thickness`.
+pub fn apply_strip_thickness(cx: &mut App) {
+    let points = island_settings(cx).strip_thickness();
+    if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
+        let island = island.clone();
+        island.set_strip_thickness(points, cx);
+    }
+}
+
 /// Gives an open island the saved `show_activities`.
 pub fn apply_show_activities(cx: &mut App) {
     let on = island_settings(cx).show_activities;
@@ -387,6 +414,7 @@ mod tests {
             notch,
             centre_x: None,
             over_foreign_content: false,
+            strip_thickness: DEFAULT_STRIP_THICKNESS as f32,
         };
         for notice in [
             password_notice(),

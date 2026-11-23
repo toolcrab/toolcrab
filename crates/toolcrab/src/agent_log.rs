@@ -736,6 +736,7 @@ mod tests {
             notch,
             centre_x: None,
             over_foreign_content: false,
+            strip_thickness: DEFAULT_STRIP_THICKNESS as f32,
         };
         for (changed, refused) in [
             (1, 0),

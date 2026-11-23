@@ -153,6 +153,8 @@ settings:
         label: "Volume"
       show_activities:
         label: "Attività"
+      strip_thickness:
+        label: "Spessore della striscia"
       quick:
         label: "Barra rapida nell'isola"
     clipboard:
@@ -339,9 +341,11 @@ settings:
     notify_copy_description: Mostra “Copiato” e il tipo (Testo, Immagine, file) quando un'altra app copia, mai il contenuto.
     notify_volume_description: "Mostra il volume di sistema quando cambia o cambia il muto. L'indicatore del volume di %{os} appare comunque."
     show_activities_description: Piccole icone che restano finché qualcosa è in corso, come Mantieni attivo.
+    strip_thickness_description: "Quanto è spessa la linea sottile in alto sullo schermo finché l'isola è chiusa. Un sottile bordo scuro si aggiunge all'esterno."
     hotkey_none: Nessuna
     hotkey_description: Apre l'isola da qualsiasi app. Impostala come `[island] hotkey` nel file di configurazione (per esempio "ctrl+opt+cmd+i"), poi riavvia Toolcrab.
     delay: "%{seconds} s"
+    points: "%{points} pt"
   color:
     copy_format_description: Il formato in cui viene copiato un colore prelevato.
     uppercase_hex_description: "#1E90FF invece di #1e90ff."

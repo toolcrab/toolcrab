@@ -317,6 +317,9 @@ fn probe() -> Capabilities {
         gpu_sample: crate::windows::sampler::gpu_support(),
         processes: Support::Available,
         launch_at_login: crate::login_item::support(),
+        overlay_windows: Support::Available,
+        global_pointer: Support::Available,
+        capture_hiding: crate::windows::overlay::capture_support(),
         ..Capabilities::NONE
     };
 
@@ -715,14 +718,25 @@ mod tests {
         // `PasteboardWatch`, `SourceApp`, `KeepAwake`, `ColorPick`, `GpuSample`, `LaunchAtLogin`,
         // `MediaKeys`, `PerAppPlayback`, `PerAppVolume` and both device choices stay absent here; the
         // processes are only read, and the only test that stops one stops a child it started.
+        // `CaptureHiding` follows the Windows build (checked below).
         let offered = [
             Capability::Tray,
             Capability::GlobalHotkeys,
             Capability::SyntheticPaste,
             Capability::SystemSample,
             Capability::Processes,
+            Capability::OverlayWindows,
+            Capability::GlobalPointer,
         ];
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            capabilities().get(Capability::CaptureHiding),
+            crate::windows::overlay::capture_support()
+        );
         for capability in Capability::ALL {
+            if capability == Capability::CaptureHiding {
+                continue;
+            }
             let want = if offered.contains(&capability) {
                 Support::Available
             } else {
@@ -860,6 +874,7 @@ mod tests {
             // depend on the session bus, the clipboard and the overlay windows on an X server,
             // the samples and the processes on procfs, the GPU load on sysfs (`nvidia-smi`
             // outside tests), the terminal on `PATH`; the sound server is never connected to here.
+            // Windows also has the pointer watch and, by its build, capture hiding.
             let rest = Capabilities {
                 terminal: Support::Absent,
                 system_sample: Support::Absent,
@@ -881,6 +896,8 @@ mod tests {
                 color_pick: Support::Absent,
                 pasteboard_watch: Support::Absent,
                 overlay_windows: Support::Absent,
+                global_pointer: Support::Absent,
+                capture_hiding: Support::Absent,
                 homebrew: Support::Absent,
                 ..capabilities()
             };

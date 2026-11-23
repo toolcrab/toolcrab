@@ -153,6 +153,8 @@ settings:
         label: "Volume"
       show_activities:
         label: "Atividades"
+      strip_thickness:
+        label: "Espessura da faixa"
       quick:
         label: "Barra rápida na ilha"
     clipboard:
@@ -339,9 +341,11 @@ settings:
     notify_copy_description: "Mostra “Copiado” e o tipo (Texto, Imagem, arquivos) quando outro app copia, nunca o conteúdo."
     notify_volume_description: "Mostra o volume do sistema quando ele muda ou o som é silenciado. O indicador de volume do %{os} continua aparecendo."
     show_activities_description: "Pequenos ícones que ficam enquanto algo está em andamento, como Manter ativo."
+    strip_thickness_description: "Qual a espessura da linha fina no alto da tela enquanto a ilha está fechada. Uma borda escura e fina é acrescentada por fora."
     hotkey_none: "Nenhum"
     hotkey_description: "Abre a ilha em qualquer app. Defina-o como `[island] hotkey` no arquivo de configuração (por exemplo \"ctrl+opt+cmd+i\") e reinicie o Toolcrab."
     delay: "%{seconds} s"
+    points: "%{points} pt"
   color:
     copy_format_description: "O formato em que uma cor capturada é copiada."
     uppercase_hex_description: "#1E90FF em vez de #1e90ff."

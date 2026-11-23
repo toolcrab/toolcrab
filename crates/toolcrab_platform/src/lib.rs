@@ -239,7 +239,10 @@ pub fn set_window_capture_hidden(
     #[cfg(target_os = "macos")]
     return macos::set_capture_hidden(window, hidden);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return windows::overlay::set_capture_hidden(window, hidden);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (window, hidden);
         Err(Unsupported("hiding windows from screen capture").into())
@@ -727,7 +730,10 @@ pub fn top_of_screen() -> Option<TopOfScreen> {
     #[cfg(target_os = "linux")]
     return linux::screens::top_from(&linux::displays());
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return linux::screens::top_from(&displays());
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     None
 }
 
@@ -757,11 +763,20 @@ pub fn modifier_held(key: ModifierKey) -> bool {
     #[cfg(target_os = "macos")]
     return macos::modifier_held(key);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return windows::overlay::modifier_held(key);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = key;
         false
     }
+}
+
+/// Whether `modifier_held` can tell `key` where the system reports the pointer everywhere
+/// (`GlobalPointer`): Windows never sees Fn, which the keyboard handles itself.
+pub fn modifier_readable(key: ModifierKey) -> bool {
+    cfg!(not(target_os = "windows")) || key != ModifierKey::Fn
 }
 
 /// An active pointer watch; dropping it stops it.
@@ -779,13 +794,16 @@ pub trait ScreenWatch {
     }
 }
 
-/// Calls `on_event` on the main thread for pointer moves and presses anywhere on screen, in
-/// any app, without a permission. Main thread only.
-pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent)>) -> Result<Box<dyn PointerWatch>> {
+/// Calls `on_event` for pointer moves and presses anywhere on screen, in any app, without a
+/// permission: on the main thread (macOS) or on a polling thread (Windows). Main thread only.
+pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent) + Send>) -> Result<Box<dyn PointerWatch>> {
     #[cfg(target_os = "macos")]
     return macos::watch_pointer(on_event);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return windows::overlay::watch_pointer(on_event);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = on_event;
         Err(Unsupported("pointer watching").into())
@@ -793,7 +811,8 @@ pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent)>) -> Result<Box<dyn Poin
 }
 
 /// Calls `on_change` when screens or their resolution change: on the main thread (macOS) or
-/// on a watcher thread (X11). Main thread only.
+/// on a watcher thread (X11; Windows, which also notices work area and scale changes and hides
+/// the overlay window while a full-screen window covers the primary monitor). Main thread only.
 pub fn watch_screens(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn ScreenWatch>> {
     #[cfg(target_os = "macos")]
     return macos::watch_screens(on_change);
@@ -801,7 +820,10 @@ pub fn watch_screens(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn ScreenWa
     #[cfg(target_os = "linux")]
     return linux::watch_screens(on_change);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::overlay::watch_screens(on_change);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = on_change;
         Err(Unsupported("screen watching").into())
@@ -820,7 +842,10 @@ pub fn set_overlay_frame(
     #[cfg(target_os = "linux")]
     return linux::set_overlay_frame(window, frame);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::overlay::set_overlay_frame(window, frame);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (window, frame);
         Err(Unsupported("overlay windows").into())
@@ -835,7 +860,10 @@ pub fn overlay_debug(window: &dyn raw_window_handle::HasWindowHandle) -> Result<
     #[cfg(target_os = "linux")]
     return linux::overlay_debug(window);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::overlay::overlay_debug(window);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = window;
         Err(Unsupported("overlay windows").into())
@@ -844,8 +872,8 @@ pub fn overlay_debug(window: &dyn raw_window_handle::HasWindowHandle) -> Result<
 
 /// The part of an overlay window that takes the pointer, in points from the window's
 /// top-left corner; `None`: no part, clicks pass through to the apps below. X11 shapes the
-/// window's input to `zone`; macOS cannot shape it, so any zone makes the whole window take
-/// the pointer there (the caller gives one only while the pointer is on it).
+/// window's input to `zone`; macOS and Windows cannot shape it, so any zone makes the whole
+/// window take the pointer there (the caller gives one only while the pointer is on it).
 pub fn set_input_zone(
     window: &dyn raw_window_handle::HasWindowHandle,
     zone: Option<LocalRect>,
@@ -856,20 +884,27 @@ pub fn set_input_zone(
     #[cfg(target_os = "linux")]
     return linux::set_input_zone(window, zone);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::overlay::set_takes_pointer(window, zone.is_some());
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (window, zone);
         Ok(())
     }
 }
 
-/// Gives an overlay window keyboard focus without activating the app. `Unsupported` where an
+/// Gives an overlay window keyboard focus without activating the app (Windows: makes it the
+/// foreground window, and `unfocus_overlay` gives the foreground back). `Unsupported` where an
 /// overlay window gets no keyboard (an X11 override-redirect window).
 pub fn focus_overlay(window: &dyn raw_window_handle::HasWindowHandle) -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::focus_overlay(window);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return windows::overlay::focus_overlay(window);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = window;
         Err(Unsupported("keyboard focus for overlay windows").into())
@@ -882,7 +917,10 @@ pub fn unfocus_overlay(window: &dyn raw_window_handle::HasWindowHandle) -> Resul
     #[cfg(target_os = "macos")]
     return macos::unfocus_overlay(window);
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    return windows::overlay::unfocus_overlay(window);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = window;
         Err(Unsupported("keyboard focus for overlay windows").into())

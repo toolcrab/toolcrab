@@ -1,6 +1,7 @@
 //! Which processes use audio output, which app owns them, and volume taps on them. Portable
 //! types and pure sample math only; the macOS backend talks to the Core Audio HAL.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -283,8 +284,8 @@ pub const AUDIBLE_THRESHOLD: f32 = 0.001;
 pub const SAMPLE_RING: usize = 4096;
 
 /// Gain, balance, levels and, while asked for, the latest mono samples, shared between a
-/// tap's realtime audio thread and readers. Only atomics, so the audio thread never waits or
-/// allocates.
+/// tap's realtime audio thread and readers. The audio thread touches only the atomics, so it
+/// never waits or allocates.
 #[derive(Debug)]
 pub struct TapMeter {
     gain: AtomicU32,
@@ -309,6 +310,8 @@ pub struct TapMeter {
     written: AtomicU64,
     /// 1 + the index in `BoostProblem::ALL` of why the boost is not in effect (0: none).
     boost_problem: AtomicU8,
+    /// See `kept_device`.
+    kept_device: Mutex<Option<String>>,
 }
 
 /// Peak levels (0.0–1.0 and up) since the previous read.
@@ -334,7 +337,25 @@ impl TapMeter {
             ring: (0..SAMPLE_RING).map(|_| AtomicU32::new(0)).collect(),
             written: AtomicU64::new(0),
             boost_problem: AtomicU8::new(0),
+            kept_device: Mutex::new(None),
         }
+    }
+
+    /// The output device (`OutputDevice::uid`) the tapped apps play on because they kept it
+    /// when the tap sent them to another one (`None`: they went, or the tap sends them nowhere).
+    pub fn kept_device(&self) -> Option<String> {
+        self.kept_device
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Sets what `kept_device` returns (the backend, once it saw where the apps play).
+    pub fn set_kept_device(&self, device: Option<String>) {
+        *self
+            .kept_device
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = device;
     }
 
     /// Why the gain above 1 is not applied (`None`: it is, or the gain is at most 1).
@@ -742,6 +763,16 @@ mod tests {
         }
         meter.set_boost_problem(None);
         assert_eq!(meter.boost_problem(), None);
+    }
+
+    #[test]
+    fn the_meter_names_the_device_its_apps_kept_until_cleared() {
+        let meter = TapMeter::new(1.0);
+        assert_eq!(meter.kept_device(), None);
+        meter.set_kept_device(Some("speakers".into()));
+        assert_eq!(meter.kept_device().as_deref(), Some("speakers"));
+        meter.set_kept_device(None);
+        assert_eq!(meter.kept_device(), None);
     }
 
     #[test]

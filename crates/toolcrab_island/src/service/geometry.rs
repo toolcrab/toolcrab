@@ -28,6 +28,12 @@ impl Rect {
     }
 }
 
+/// Whether the closed island is a thin strip: no notch to hide in, over other programs' content
+/// (a capsule would cover what lies under it).
+pub fn is_strip(has_notch: bool, over_foreign_content: bool) -> bool {
+    !has_notch && over_foreign_content
+}
+
 /// What the screen offers at its top.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Screen {
@@ -40,13 +46,34 @@ pub struct Screen {
     pub centre_x: Option<f32>,
     /// The closed island's place lies over other programs' content (a desktop panel's clock).
     pub over_foreign_content: bool,
+    /// The strip's thickness in points (`clamp_strip_thickness`).
+    pub strip_thickness: f32,
 }
 
 impl Screen {
-    /// The closed island is a thin strip: no notch to hide in, and a capsule would cover what
-    /// lies under it.
+    /// The closed island is a thin strip (`is_strip`).
     pub fn strip(&self) -> bool {
-        self.notch.is_none() && self.over_foreign_content
+        is_strip(self.notch.is_some(), self.over_foreign_content)
+    }
+
+    /// The height of the band at the screen's top that the capsule and the open island's top
+    /// strip take: the menu bar's or panel's, `STRIP_BAND` where a strip has no panel above it.
+    pub fn band(&self) -> f32 {
+        if self.strip() && self.menu_bar_height <= 0.0 {
+            STRIP_BAND
+        } else {
+            self.menu_bar_height
+        }
+    }
+
+    /// The strip's width: `STRIP_WIDTH_SHARE` of the screen's, a whole number of points
+    /// between `MIN_STRIP_WIDTH` and `MAX_STRIP_WIDTH`, never wider than the screen.
+    pub fn strip_width(&self) -> f32 {
+        let width = self.frame.width.max(0.0);
+        (width * STRIP_WIDTH_SHARE)
+            .round()
+            .clamp(MIN_STRIP_WIDTH, MAX_STRIP_WIDTH)
+            .min(width)
     }
 }
 
@@ -76,9 +103,9 @@ impl Shape {
             },
             None if screen.strip() => Shape {
                 top: 0.0,
-                width: STRIP_WIDTH,
-                height: STRIP_HEIGHT,
-                bottom_radius: STRIP_HEIGHT / 2.0,
+                width: screen.strip_width(),
+                height: screen.strip_thickness,
+                bottom_radius: screen.strip_thickness / 2.0,
                 ear: 0.0,
             },
             None => Shape::capsule(screen),
@@ -88,7 +115,7 @@ impl Shape {
     /// A capsule inside the menu bar: the closed shape without a notch, and on a strip the
     /// shape a notice comes out in.
     pub fn capsule(screen: &Screen) -> Shape {
-        let height = (screen.menu_bar_height - CAPSULE_INSET).max(8.0);
+        let height = (screen.band() - CAPSULE_INSET).max(8.0);
         Shape {
             top: CAPSULE_INSET / 2.0,
             width: CAPSULE_WIDTH,
@@ -141,8 +168,8 @@ impl Shape {
             top: 0.0,
             width,
             height: expanded_height(screen, content_height),
-            bottom_radius: EXPANDED_RADIUS,
-            ear: EXPANDED_EAR,
+            bottom_radius: expanded_radius(screen.strip(), cfg!(windows)),
+            ear: if screen.strip() { 0.0 } else { EXPANDED_EAR },
         }
     }
 
@@ -178,11 +205,19 @@ impl Shape {
     }
 }
 
+/// The open shape's bottom corner radius: a strip (no flared shoulders) follows Windows' own
+/// window rounding there.
+fn expanded_radius(strip: bool, windows: bool) -> f32 {
+    if strip && windows {
+        WINDOWS_STRIP_RADIUS
+    } else {
+        EXPANDED_RADIUS
+    }
+}
+
 /// Room above the content: below the notch (or the menu bar for the capsule).
 pub fn top_clearance(screen: &Screen) -> f32 {
-    screen
-        .notch
-        .map_or(screen.menu_bar_height, |(_, height)| height)
+    screen.notch.map_or(screen.band(), |(_, height)| height)
 }
 
 /// The open island's height for content `content_height` tall: clearance and content,
@@ -224,16 +259,25 @@ pub fn card_outline(card: Rect, shape: &Shape, top_radius: f32) -> Vec<PathStep>
     let (left, right) = (card.x, card.x + card.width);
     let (top, bottom) = (card.y, card.y + card.height);
     let (radius, round) = card_radii(card, shape, top_radius);
-    vec![
-        PathStep::Move(left, top + round),
-        PathStep::Arc((left + round, top), round),
-        PathStep::Line(right - round, top),
-        PathStep::Arc((right, top + round), round),
+    let mut path = vec![PathStep::Move(left, top + round)];
+    if round > 0.0 {
+        path.push(PathStep::Arc((left + round, top), round));
+    } else {
+        path.push(PathStep::Line(left, top));
+    }
+    path.push(PathStep::Line(right - round, top));
+    if round > 0.0 {
+        path.push(PathStep::Arc((right, top + round), round));
+    } else {
+        path.push(PathStep::Line(right, top));
+    }
+    path.extend([
         PathStep::Line(right, bottom - radius),
         PathStep::Quad((right - radius, bottom), (right, bottom)),
         PathStep::Line(left + radius, bottom),
         PathStep::Quad((left, bottom - radius), (left, bottom)),
-    ]
+    ]);
+    path
 }
 
 /// The card's (bottom corner, top corner) radii, as `card_outline` draws them.
@@ -262,6 +306,17 @@ pub fn card_edge(card: Rect, shape: &Shape, top_radius: f32, line: f32) -> Vec<P
         PathStep::Quad((right, bottom + inset - radius), (right, bottom)),
         PathStep::Line(right, top + round),
     ]
+}
+
+/// The dark edge around the strip `line`: `STRIP_EDGE` outside it on the sides and the bottom
+/// (the top lies on the screen's edge).
+pub fn strip_edge(line: Rect) -> Rect {
+    Rect {
+        x: line.x - STRIP_EDGE,
+        y: line.y,
+        width: line.width + 2.0 * STRIP_EDGE,
+        height: line.height + STRIP_EDGE,
+    }
 }
 
 /// The fixed window: wide and tall enough for the open shape, its ears and an overshoot,
@@ -600,7 +655,11 @@ pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
 /// The rectangles `paint` covers (strip, item ears, shape bounds with ears, then the card), for
 /// the debug dump and the tests.
 pub fn painted_bounds(paint: &Paint, window_width: f32) -> Vec<Rect> {
-    let mut bounds: Vec<Rect> = paint.strip.iter().map(|(rect, _)| *rect).collect();
+    let mut bounds: Vec<Rect> = paint
+        .strip
+        .iter()
+        .map(|(rect, _)| strip_edge(*rect))
+        .collect();
     bounds.extend(
         paint
             .ears
@@ -685,6 +744,7 @@ mod tests {
             notch: Some((185.0, 32.0)),
             centre_x: None,
             over_foreign_content: false,
+            strip_thickness: DEFAULT_STRIP_THICKNESS as f32,
         }
     }
 
@@ -729,6 +789,28 @@ mod tests {
     }
 
     #[test]
+    fn an_open_strip_has_no_shoulders_and_its_zone_is_the_body() {
+        let open = Shape::expanded(&panel(), EXPANDED_WIDTH, 300.0);
+        assert_eq!(open.ear, 0.0);
+        let zone = pointer_zone(&open, 600.0, 0.0);
+        assert_eq!((zone.x, zone.width), (open.body(600.0).x, open.width));
+        for screen in [notched(), plain()] {
+            assert_eq!(
+                Shape::expanded(&screen, EXPANDED_WIDTH, 300.0).ear,
+                EXPANDED_EAR
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_strip_on_windows_rounds_the_open_card_by_eight() {
+        assert_eq!(expanded_radius(true, true), WINDOWS_STRIP_RADIUS);
+        assert_eq!(expanded_radius(true, false), EXPANDED_RADIUS);
+        assert_eq!(expanded_radius(false, true), EXPANDED_RADIUS);
+        assert_eq!(expanded_radius(false, false), EXPANDED_RADIUS);
+    }
+
+    #[test]
     fn the_strip_is_thin_flush_with_the_top_and_centred_on_any_width() {
         for width in [400.0, 1280.0, 3840.0] {
             let screen = Screen {
@@ -739,22 +821,114 @@ mod tests {
                 ..panel()
             };
             let shape = Shape::closed(&screen);
-            assert_eq!((shape.top, shape.width), (0.0, STRIP_WIDTH), "{width}");
-            assert_eq!(shape.height, STRIP_HEIGHT);
+            let strip_width = screen.strip_width();
+            assert_eq!((shape.top, shape.width), (0.0, strip_width), "{width}");
+            assert_eq!(shape.height, screen.strip_thickness);
             assert_eq!(shape.ear, 0.0);
             let window = window_frame(&screen);
             let body = shape.body(window.width);
             assert!(body.x >= 0.0 && body.x + body.width <= window.width);
             assert_eq!(
                 window.x + body.x,
-                1920.0 + (width - STRIP_WIDTH) / 2.0,
+                1920.0 + (width - strip_width) / 2.0,
                 "centred on the screen {width}"
             );
         }
         assert!(
-            STRIP_HEIGHT < panel().menu_bar_height / 4.0,
+            MAX_STRIP_THICKNESS as f32 + STRIP_EDGE < panel().menu_bar_height / 4.0,
             "leaves the panel visible"
         );
+    }
+
+    #[test]
+    fn the_strip_follows_the_chosen_thickness_and_gets_a_dark_edge_outside_it() {
+        for choice in STRIP_THICKNESS_CHOICES {
+            let thickness = clamp_strip_thickness(choice);
+            let screen = Screen {
+                strip_thickness: thickness,
+                ..panel()
+            };
+            let shape = Shape::closed(&screen);
+            assert_eq!(shape.height, thickness);
+            assert_eq!(shape.bottom_radius, thickness / 2.0);
+            let line = shape.body(window_frame(&screen).width);
+            let edge = strip_edge(line);
+            assert_eq!(edge.x, line.x - STRIP_EDGE);
+            assert_eq!(edge.width, line.width + 2.0 * STRIP_EDGE);
+            assert_eq!((edge.y, edge.height), (0.0, thickness + STRIP_EDGE));
+            let width = window_frame(&screen).width;
+            let zone = pointer_zone(&shape, width, HOVER_MARGIN);
+            for (x, y) in [
+                (edge.x, edge.y),
+                (edge.x + edge.width, edge.y),
+                (edge.x, edge.y + edge.height),
+                (edge.x + edge.width, edge.y + edge.height),
+            ] {
+                assert!(zone.contains(x, y), "the edge is on the zone: {x}, {y}");
+            }
+            assert_eq!(zone.height, thickness + 2.0 * HOVER_MARGIN + shape.top);
+        }
+    }
+
+    #[test]
+    fn the_painted_strip_and_its_edge_are_centred_on_the_window_for_every_thickness() {
+        for choice in STRIP_THICKNESS_CHOICES {
+            for width in [1024.0, 1920.0, 3440.0] {
+                let screen = Screen {
+                    strip_thickness: clamp_strip_thickness(choice),
+                    ..sized(panel(), width)
+                };
+                let window = window_frame(&screen);
+                let painted = paint(&screen, window.width, state(0.0, 0.0, false));
+                let (fill, _) = painted.strip.expect("the closed strip");
+                let edge = strip_edge(fill);
+                let centre = |rect: Rect| window.x + rect.x + rect.width / 2.0;
+                assert_eq!(centre(fill), width / 2.0, "fill {choice} pt on {width}");
+                assert_eq!(centre(edge), width / 2.0, "edge {choice} pt on {width}");
+                assert_eq!(fill.height, choice as f32);
+                assert_eq!(
+                    painted_bounds(&painted, window.width),
+                    [edge],
+                    "the bounds are the painted edge"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_strip_is_a_share_of_the_screen_width_between_the_bounds() {
+        for (screen_width, strip) in [
+            (1024.0, 180.0),
+            (1920.0, 230.0),
+            (2560.0, 307.0),
+            (3440.0, 320.0),
+            (7680.0, 320.0),
+        ] {
+            assert_eq!(sized(panel(), screen_width).strip_width(), strip);
+        }
+        for narrow in [150.0, 1.0, 0.0, -5.0] {
+            let screen = sized(panel(), narrow);
+            let width = screen.strip_width();
+            assert!(
+                width >= 0.0 && width <= narrow.max(0.0),
+                "{narrow}: {width}"
+            );
+            let _ = Shape::closed(&screen);
+            let _ = window_frame(&screen);
+        }
+    }
+
+    #[test]
+    fn the_strips_widening_leaves_the_notch_and_the_capsule_alone() {
+        for width in [1024.0, 2560.0, 3840.0] {
+            let wide = Shape::closed(&sized(notched(), width));
+            assert_eq!(
+                (wide.width, wide.height),
+                (185.0, 32.0),
+                "the notch's own size"
+            );
+            assert_eq!(Shape::closed(&sized(plain(), width)).width, CAPSULE_WIDTH);
+        }
     }
 
     /// Where every shape's centre lands on the screen (global x).
@@ -888,7 +1062,7 @@ mod tests {
         }
         let centre = width / 2.0;
         assert!(zone.contains(centre, 0.0), "pressed against the top edge");
-        let bottom = STRIP_HEIGHT + HOVER_MARGIN;
+        let bottom = screen.strip_thickness + HOVER_MARGIN;
         assert!(zone.contains(centre, bottom), "at its bottom");
         assert!(
             !zone.contains(centre, bottom + 0.5),
@@ -910,8 +1084,23 @@ mod tests {
         for reduce_motion in [false, true] {
             let closed = paint(&screen, width, state(0.0, 0.0, reduce_motion));
             assert_eq!(closed.strip, Some((line, 1.0)), "{reduce_motion}");
-            assert_eq!(painted_bounds(&closed, width), [line], "nothing black");
+            assert_eq!(
+                painted_bounds(&closed, width),
+                [strip_edge(line)],
+                "the strip with its edge, nothing black"
+            );
         }
+        let wide = sized(panel(), 3440.0);
+        let wide_width = window_frame(&wide).width;
+        let wide_line = Shape::closed(&wide).body(wide_width);
+        assert_eq!(wide_line.width, 320.0);
+        let closed = paint(&wide, wide_width, state(0.0, 0.0, false));
+        assert_eq!(closed.strip, Some((wide_line, 1.0)));
+        assert!(
+            closed_zone(&wide, 0.0, None, wide_width).width
+                >= closed_zone(&screen, 0.0, None, width).width,
+            "the zone never gets narrower than on a small screen"
+        );
         let half = paint(
             &screen,
             width,
@@ -1044,8 +1233,8 @@ mod tests {
         Rect {
             x: 100.0,
             y: 0.0,
-            width: STRIP_WIDTH,
-            height: STRIP_HEIGHT,
+            width: MIN_STRIP_WIDTH,
+            height: DEFAULT_STRIP_THICKNESS as f32,
         }
     }
 
@@ -1063,7 +1252,7 @@ mod tests {
         assert_eq!(
             bar(0.25),
             Some(Rect {
-                width: STRIP_WIDTH / 4.0,
+                width: MIN_STRIP_WIDTH / 4.0,
                 ..line()
             }),
             "from the left end"
@@ -1077,7 +1266,7 @@ mod tests {
     fn keep_awake_is_a_segment_at_the_right_end_beside_the_timer() {
         let only = strip_marks(line(), 1, None);
         let segment = Rect {
-            x: 100.0 + STRIP_WIDTH - STRIP_MARK_WIDTH,
+            x: 100.0 + MIN_STRIP_WIDTH - STRIP_MARK_WIDTH,
             width: STRIP_MARK_WIDTH,
             ..line()
         };
@@ -1098,13 +1287,16 @@ mod tests {
     #[test]
     fn segments_take_at_most_half_the_strip() {
         let many = strip_marks(line(), 50, Some(1.0));
-        let fit = ((STRIP_WIDTH / 2.0 + STRIP_MARK_GAP) / (STRIP_MARK_WIDTH + STRIP_MARK_GAP))
+        let fit = ((MIN_STRIP_WIDTH / 2.0 + STRIP_MARK_GAP) / (STRIP_MARK_WIDTH + STRIP_MARK_GAP))
             .floor() as usize;
         assert_eq!(many.held.len(), fit);
         let leftmost = many.held.last().expect("segments");
-        assert!(leftmost.x >= line().x + STRIP_WIDTH / 2.0, "{leftmost:?}");
+        assert!(
+            leftmost.x >= line().x + MIN_STRIP_WIDTH / 2.0,
+            "{leftmost:?}"
+        );
         let bar = many.left.expect("a bar");
-        assert!(bar.width >= STRIP_WIDTH / 2.0 - STRIP_MARK_GAP);
+        assert!(bar.width >= MIN_STRIP_WIDTH / 2.0 - STRIP_MARK_GAP);
         for pair in many.held.windows(2) {
             assert_eq!(pair[0].x - (pair[1].x + pair[1].width), STRIP_MARK_GAP);
         }
@@ -1145,6 +1337,69 @@ mod tests {
             Shape::closed(&tiny).height > 0.0,
             "a hidden menu bar still leaves a shape"
         );
+    }
+
+    #[test]
+    fn a_strip_without_a_panel_above_it_gets_a_band_that_holds_a_notice() {
+        let bottom_taskbar = Screen {
+            menu_bar_height: 0.0,
+            ..panel()
+        };
+        assert!(bottom_taskbar.strip());
+        assert_eq!(bottom_taskbar.band(), STRIP_BAND);
+        let capsule = Shape::capsule(&bottom_taskbar);
+        assert_eq!(capsule.height, STRIP_BAND - CAPSULE_INSET);
+        assert!(capsule.height >= GLYPH_SIZE + 8.0, "glyph and padding fit");
+        assert_eq!(top_clearance(&bottom_taskbar), STRIP_BAND);
+        let window = window_frame(&bottom_taskbar);
+        let shape = Shape::expanded(&bottom_taskbar, EXPANDED_WIDTH, 300.0);
+        let zone = pointer_zone(&shape, window.width, CLOSE_MARGIN);
+        let centre = window.width / 2.0;
+        let at = |y: f32| press_place(&bottom_taskbar, &zone, centre, y);
+        assert_eq!(at(0.0), Place::Top);
+        assert_eq!(at(STRIP_BAND - 0.5), Place::Top);
+        assert_eq!(at(STRIP_BAND), Place::Content);
+    }
+
+    #[test]
+    fn the_band_is_the_bars_own_height_wherever_there_is_one_to_measure() {
+        for height in [16.0, 24.0, 25.6, 32.0, 48.0] {
+            let top_taskbar = Screen {
+                menu_bar_height: height,
+                ..panel()
+            };
+            assert_eq!(top_taskbar.band(), height);
+            assert_eq!(
+                Shape::capsule(&top_taskbar).height,
+                (height - CAPSULE_INSET).max(8.0)
+            );
+            assert_eq!(top_clearance(&top_taskbar), height);
+        }
+        let hidden_bar = Screen {
+            menu_bar_height: 0.0,
+            ..plain()
+        };
+        assert_eq!(hidden_bar.band(), 0.0, "a capsule's bar stays as measured");
+        assert_eq!(Shape::capsule(&hidden_bar).height, 8.0);
+        assert_eq!(top_clearance(&hidden_bar), 0.0);
+        let notch = notched();
+        assert_eq!(top_clearance(&notch), 32.0);
+        assert_eq!(top_clearance(&plain()), 24.0);
+        assert_eq!(Shape::capsule(&plain()).height, 24.0 - CAPSULE_INSET);
+    }
+
+    #[test]
+    fn the_strip_rule_is_one_function() {
+        assert!(is_strip(false, true));
+        assert!(!is_strip(true, true) && !is_strip(false, false) && !is_strip(true, false));
+        for (notch, over) in [(false, false), (false, true), (true, false), (true, true)] {
+            let screen = Screen {
+                notch: notch.then_some((185.0, 32.0)),
+                over_foreign_content: over,
+                ..plain()
+            };
+            assert_eq!(screen.strip(), is_strip(notch, over));
+        }
     }
 
     #[test]
@@ -1325,6 +1580,21 @@ mod tests {
         let card = card_outline(short, &shape, 9.0);
         assert_eq!(card[0], PathStep::Move(left, short.y + 5.0));
         assert_eq!(card[4], PathStep::Line(right, short.y + 5.0));
+    }
+
+    #[test]
+    fn a_card_without_a_top_radius_has_square_top_corners() {
+        let screen = notched();
+        let window = window_frame(&screen);
+        let shape = Shape::expanded(&screen, EXPANDED_WIDTH, 300.0);
+        let content = content_rect(&screen, &shape, window.width);
+        let card = card_outline(content, &shape, 0.0);
+        let (left, right) = (content.x, content.x + content.width);
+        assert_eq!(card[0], PathStep::Move(left, content.y));
+        assert_eq!(card[1], PathStep::Line(left, content.y));
+        assert_eq!(card[2], PathStep::Line(right, content.y));
+        assert_eq!(card[3], PathStep::Line(right, content.y));
+        assert!(!card.iter().any(|s| matches!(s, PathStep::Arc(..))));
     }
 
     #[test]

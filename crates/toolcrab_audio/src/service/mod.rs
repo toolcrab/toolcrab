@@ -32,6 +32,7 @@ pub use meters::{
 pub use players::{Playback, PlayerFacts, Players, SystemPlayers, assign, status_after};
 pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
+use volume::shown_output;
 pub use volume::{
     Action, Change, Denial, Level, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget,
     active_routes, bundle_denial, can_heal, denial, device_percent, max_volume, mute_at_zero, plan,
@@ -337,14 +338,11 @@ impl Shared {
                     .get(&key)
                     .and_then(|meter| meter.boost_problem())
                     .filter(|_| setting.volume > 100 && !setting.muted);
-                let output = routes
-                    .get(&key)
-                    .filter(|_| denial.is_none() && routed)
-                    .map(|route| AppOutput {
-                        uid: route.uid.clone(),
-                        name: route.name.clone(),
-                        connected: devices.iter().any(|device| device.uid == route.uid),
-                    });
+                let output = shown_output(
+                    routes.get(&key).filter(|_| denial.is_none() && routed),
+                    taps.get(&key).and_then(|meter| meter.kept_device()),
+                    &devices,
+                );
                 AudioApp {
                     output,
                     playback: player

@@ -147,6 +147,8 @@ settings:
         label: "Ses düzeyi"
       show_activities:
         label: "Etkinlikler"
+      strip_thickness:
+        label: "Şerit kalınlığı"
       quick:
         label: "Adada hızlı şerit"
     clipboard:
@@ -332,9 +334,11 @@ settings:
     notify_copy_description: "Başka bir uygulama kopyaladığında “Kopyalandı” yazısını ve türünü (Metin, Görüntü, dosyalar) gösterir; içeriği asla göstermez."
     notify_volume_description: "Sistem ses düzeyi veya sessiz durumu değiştiğinde ses düzeyini gösterir. %{os} ses göstergesi yine görünür."
     show_activities_description: "Bir şey çalışırken duran küçük simgeler; örneğin uyanık tutma."
+    strip_thickness_description: "Ada kapalıyken ekranın üstündeki ince çizginin kalınlığı. Dışına ince, koyu bir kenar eklenir."
     hotkey_none: "Yok"
     hotkey_description: "Adayı herhangi bir uygulamadan açar. Yapılandırma dosyasında `[island] hotkey` olarak ayarlayın (örneğin “ctrl+opt+cmd+i”), sonra Toolcrab'ı yeniden başlatın."
     delay: "%{seconds} sn"
+    points: "%{points} pt"
   color:
     copy_format_description: "Seçilen bir rengin kopyalanacağı biçim."
     uppercase_hex_description: "#1e90ff yerine #1E90FF."

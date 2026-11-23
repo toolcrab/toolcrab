@@ -1,13 +1,14 @@
 //! Windows backend. The tray icon is a notification-area icon (`Shell_NotifyIconW`) owned by a
 //! hidden window on its own thread; the displays come from the monitors' work areas; the
-//! hotkeys live on their own thread, a paste is a synthetic Ctrl+V and keep awake is a power
-//! request. The screen arithmetic, the tray glyph, the tray menu's model, the keys' numbers,
-//! the clipboard's formats, the naming of apps, the machine load's arithmetic, the process
-//! table's rules, the colour loupe's rules, the settings pages, the media sessions' names, the
-//! sound model and the per-app volume's rules are plain Rust, so they build and are tested on
+//! hotkeys live on their own thread, a paste is a synthetic Ctrl+V, keep awake is a power
+//! request and the island is GPUI's pop-up window made a layered, never-activated overlay. The
+//! screen arithmetic, the tray glyph, the tray menu's model, the keys' numbers, the clipboard's
+//! formats, the naming of apps, the machine load's arithmetic, the process table's rules, the
+//! colour loupe's rules, the settings pages, the media sessions' names, the sound model, the
+//! per-app volume's rules and the overlay's rules are plain Rust, so they build and are tested on
 //! every OS; `shell`, `monitors`, `hotkeys`, `paste`, `clipboard`, `apps`, `imaging`, `awake`,
-//! `sampler`, `processes`, `autostart`, `color`, `audio`, `audio_boost` and `console` (its
-//! Win32 half) talk to Win32, `media` to WinRT.
+//! `sampler`, `processes`, `autostart`, `color`, `audio`, `audio_boost`, `overlay` and
+//! `console` (its Win32 half) talk to Win32, `media` to WinRT.
 
 pub mod app_names;
 #[cfg(target_os = "windows")]
@@ -41,6 +42,9 @@ pub mod media_names;
 pub mod menu;
 #[cfg(target_os = "windows")]
 pub(crate) mod monitors;
+#[cfg(target_os = "windows")]
+pub(crate) mod overlay;
+pub mod overlay_model;
 #[cfg(target_os = "windows")]
 pub(crate) mod paste;
 pub mod process_table;

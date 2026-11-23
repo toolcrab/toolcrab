@@ -55,6 +55,20 @@ pub fn held_volume(gain: f32, boosted: bool, active: bool) -> Option<f32> {
     (!boosted || active).then(|| session_volume(gain, boosted))
 }
 
+/// Whether a boost may take its sessions as lowered, from each held session's (playing, written
+/// at `QUIET`): one plays and every playing one was written. Else the copy would play its full
+/// gain over an app still heard at its own volume.
+pub fn all_lowered(sessions: impl IntoIterator<Item = (bool, bool)>) -> bool {
+    let mut any = false;
+    for (playing, written) in sessions {
+        if playing && !written {
+            return false;
+        }
+        any |= playing;
+    }
+    any
+}
+
 /// Whether a session going to `state` hushes the boosted copies: one Toolcrab holds lowered
 /// (`boosted`) starts playing at the volume it had before, until the worker lowers it again.
 pub fn state_hushes(boosted: bool, state: i32) -> bool {
@@ -93,15 +107,22 @@ pub struct Replay {
     pub quiet: f32,
     /// The first capture time surely taken at `quiet`; `u64::MAX` while not lowered.
     pub from: u64,
+    /// The first mix time at which the app is surely no longer heard at `before`; `u64::MAX`
+    /// while not lowered.
+    pub gone: u64,
 }
 
 impl Replay {
-    /// The factor for a block captured at `captured` with `peak`, boosted to `gain`. Before
-    /// `from` the app still plays itself at up to `before`: the copy adds only what is missing
-    /// up to `gain`, so the two together never exceed it, whichever volume the block had.
-    pub fn factor(&self, gain: f32, captured: u64, peak: f32) -> f32 {
+    /// The factor for a block captured at `captured` with `peak`, boosted to `gain`, that is
+    /// mixed no earlier than `mixed` (same clock). Captured before `from`, it was taken at up
+    /// to `before`: while the app may still be heard (`mixed` before `gone`) the copy adds only
+    /// what is missing up to `gain`; once it is not, the copy plays `gain` over `before`. Either
+    /// way the sum never exceeds `gain`, whichever volume the block had.
+    pub fn factor(&self, gain: f32, captured: u64, mixed: u64, peak: f32) -> f32 {
         if captured >= self.from {
             replay_factor(gain, self.quiet, peak)
+        } else if mixed >= self.gone {
+            replay_factor(gain, self.before, peak)
         } else {
             replay_factor(gain - self.before, self.before, peak)
         }
@@ -191,11 +212,11 @@ pub const SETTLING: &str = "boost an app whose sound is moving to another device
 /// How long a boost that failed or ended waits before it is tried again.
 pub const BOOST_RETRY: Duration = Duration::from_secs(5);
 /// How long a boost that waits for its app's sound to settle on one device waits between tries.
-pub const SETTLE_RETRY: Duration = Duration::from_millis(200);
+pub const SETTLE_RETRY: Duration = Duration::from_millis(50);
 /// How long an app's sound may be on more than one device, or not yet on the device it was sent
-/// to, before the boost takes it as it is (a move takes a moment; the old session can still
-/// read active at the first refresh after the new one appears).
-pub const MOVE_SETTLE: Duration = Duration::from_secs(1);
+/// to, before the boost takes it as it is and a route counts as kept out (`kept_device`).
+/// Measured: a playing stream moves in 30–40 ms.
+pub const MOVE_SETTLE: Duration = Duration::from_millis(400);
 
 /// Why a boost that could not start or stopped (`error`) leaves the app at 100 %; `None` when
 /// the app's processes are gone, as nothing of it plays then, and while its sound settles.
@@ -278,11 +299,55 @@ pub fn boost_endpoint<'a>(
     }
 }
 
+/// The device an app's row shows instead of `routed`, the one it was sent to `waited` ago, from
+/// the sessions of the apps of the row (endpoint, playing) and the device shown now (`kept`).
+/// `None` while one of them plays on `routed`. After `MOVE_SETTLE`, while none plays there, the
+/// device one plays on (`kept` while it still does). Else `kept` while a session is still on it.
+/// The route stays either way: a paused app moves at its next stream.
+pub fn kept_device<'a>(
+    sessions: impl IntoIterator<Item = (&'a str, bool)>,
+    routed: &str,
+    waited: Duration,
+    kept: Option<&'a str>,
+) -> Option<&'a str> {
+    let sessions: Vec<(&str, bool)> = sessions.into_iter().collect();
+    // On `device`: any session, or one that plays.
+    let on = |device: &str, playing_only: bool| {
+        sessions.iter().any(|(endpoint, playing)| {
+            (*playing || !playing_only) && endpoint.eq_ignore_ascii_case(device)
+        })
+    };
+    if on(routed, true) {
+        return None;
+    }
+    let playing = sessions.iter().find(|(_, playing)| *playing);
+    if waited >= MOVE_SETTLE
+        && let Some((first, _)) = playing
+    {
+        return Some(kept.filter(|kept| on(kept, true)).unwrap_or(first));
+    }
+    kept.filter(|kept| on(kept, false))
+}
+
+/// Whether a new session of process `pid` (`None`: unknown) may belong to the apps `of` tells
+/// (the boosted or the tapped ones); never Toolcrab's own (`own`: the copies).
+pub fn new_session_of(pid: Option<u32>, own: u32, of: impl Fn(u32) -> bool) -> bool {
+    pid != Some(own) && pid.is_none_or(of)
+}
+
 /// Whether a new boost lowers its sessions at `now` (`clock`, 100 ns units): `lead` after its
 /// copy handed the first block to the playback (`first`), so the copy is heard by the time the
 /// app goes quiet, or once `waited` since the start reaches `most` when it never does.
-pub fn lowers(first: Option<u64>, now: u64, lead: u64, waited: Duration, most: Duration) -> bool {
-    first.is_some_and(|first| now >= first.saturating_add(lead)) || waited >= most
+/// Never while the copies are `hushed`: the app would go quiet under a silent copy.
+pub fn lowers(
+    first: Option<u64>,
+    now: u64,
+    lead: u64,
+    waited: Duration,
+    most: Duration,
+    hushed: bool,
+) -> bool {
+    !hushed && (first.is_some_and(|first| now >= first.saturating_add(lead)) || waited >= most)
 }
 
 /// How long a capture for the spectrum outlives the last sample request, so it does not stop
@@ -310,14 +375,6 @@ pub fn sample_capture(
     let retry_wait =
         !running && failed.is_some_and(|at| now.saturating_duration_since(at) < SAMPLES_RETRY);
     can_capture && !retry_wait && until.is_some_and(|until| now < until + grace)
-}
-
-/// Whether a new session of process `pid` (`None`: unknown) hushes the boosted copies: one of
-/// a boosted app (`boosted`), as it plays at its own volume until the worker lowers it, never
-/// Toolcrab's (`own`: the copies). Another process's is checked by the worker, which stops a
-/// boost whose process tree it is in.
-pub fn new_session_hushes(pid: Option<u32>, own: u32, boosted: impl Fn(u32) -> bool) -> bool {
-    pid != Some(own) && pid.is_none_or(boosted)
 }
 
 /// What a session had before Toolcrab changed it.
@@ -594,21 +651,30 @@ mod tests {
             before: 0.9,
             quiet: QUIET,
             from: u64::MAX,
+            gone: u64::MAX,
         };
-        let top_up = replay.factor(1.5, 100, 0.5);
+        let top_up = replay.factor(1.5, 100, 200, 0.5);
         assert!((top_up - 0.6 / 0.9).abs() < 1e-6);
         assert!(0.9 + 0.9 * top_up <= 1.5 + 1e-6, "never above the gain");
         assert!(
             QUIET * top_up < 0.001,
             "a block already lowered stays near silent"
         );
-        assert_eq!(replay.factor(0.8, 100, 0.5), 0.0, "below the volume it had");
-        assert_eq!(replay.factor(1.5, 100, 0.9 * GUARD * 1.01), 0.0, "raised");
+        assert_eq!(
+            replay.factor(0.8, 100, 200, 0.5),
+            0.0,
+            "below the volume it had"
+        );
+        assert_eq!(
+            replay.factor(1.5, 100, 200, 0.9 * GUARD * 1.01),
+            0.0,
+            "raised"
+        );
         let silent = Replay {
             before: 0.0,
             ..replay
         };
-        assert_eq!(silent.factor(1.5, 100, 0.0), 0.0, "was muted");
+        assert_eq!(silent.factor(1.5, 100, 200, 0.0), 0.0, "was muted");
     }
 
     #[test]
@@ -617,28 +683,84 @@ mod tests {
             before: 0.9,
             quiet: QUIET,
             from: 1_000,
+            gone: 1_000,
         };
-        assert!((replay.factor(1.5, 1_000, 0.0008) - 1500.0).abs() < 1e-2);
-        assert!((replay.factor(1.5, 999, 0.0008) - 0.6 / 0.9).abs() < 1e-6);
-        assert_eq!(replay.factor(1.5, 2_000, 0.5), 0.0, "too loud for quiet");
+        assert!((replay.factor(1.5, 1_000, 1_000, 0.0008) - 1500.0).abs() < 1e-2);
+        assert!((replay.factor(1.5, 999, 999, 0.0008) - 0.6 / 0.9).abs() < 1e-6);
+        assert_eq!(
+            replay.factor(1.5, 2_000, 2_000, 0.5),
+            0.0,
+            "too loud for quiet"
+        );
         let off = Replay {
             before: 0.0,
             quiet: 0.0,
             from: 1_000,
+            gone: 1_000,
         };
-        assert_eq!(off.factor(1.5, 2_000, 0.0008), 0.0, "silenced");
-        assert_eq!(off.factor(1.5, 10, 0.0008), 0.0);
+        assert_eq!(off.factor(1.5, 2_000, 2_000, 0.0008), 0.0, "silenced");
+        assert_eq!(off.factor(1.5, 10, 10, 0.0008), 0.0);
+        assert_eq!(off.factor(1.5, 10, 2_000, 0.0008), 0.0);
+    }
+
+    #[test]
+    fn a_block_taken_before_the_lowering_and_heard_once_the_app_is_gone_plays_gain_over_before() {
+        const GONE: u64 = 800;
+        const FROM: u64 = 1_000;
+        for before in [1.0, 0.5, 0.05] {
+            let replay = Replay {
+                before,
+                quiet: QUIET,
+                from: FROM,
+                gone: GONE,
+            };
+            for gain in [1.01, 1.5, 2.0] {
+                let factor = |captured, mixed, peak| replay.factor(gain, captured, mixed, peak);
+                let near = |a: f32, b: f32| (a - b).abs() <= b * 1e-5;
+                let top_up = (gain - before) / before;
+                assert!(near(factor(799, 799, 0.01), top_up), "app still heard");
+                assert!(near(factor(799, 800, 0.01), gain / before), "app gone");
+                assert!(near(factor(999, 999, 0.01), gain / before));
+                assert!(near(factor(0, u64::MAX, 0.01), gain / before));
+                assert!(near(factor(1_000, 1_000, 0.0008), gain / QUIET), "lowered");
+                // Until `from` a block may carry either volume; until `gone` the app may be heard.
+                for (captured, mixed) in [(799, 799), (799, 800), (999, 999), (1_000, 1_000)] {
+                    let levels: &[f32] = if captured >= FROM {
+                        &[QUIET]
+                    } else {
+                        &[before, QUIET]
+                    };
+                    let heard = if mixed >= GONE { 0.0 } else { before };
+                    for &level in levels {
+                        let out = heard + factor(captured, mixed, 0.9 * level) * level;
+                        assert!(
+                            out <= gain * 1.0001,
+                            "{before} {gain} {captured} {mixed} {level}"
+                        );
+                    }
+                }
+                assert_eq!(factor(799, 800, before * GUARD * 1.01), 0.0, "guard");
+                assert!(factor(799, 800, before * GUARD) > 0.0, "at the guard");
+            }
+        }
     }
 
     #[test]
     fn a_boost_lowers_its_sessions_once_its_copy_has_played_a_lead() {
         let most = Duration::from_millis(250);
         let short = Duration::from_millis(10);
-        assert!(!lowers(None, 1_000, 500, short, most), "nothing played yet");
-        assert!(!lowers(Some(1_000), 1_499, 500, short, most));
-        assert!(lowers(Some(1_000), 1_500, 500, short, most));
-        assert!(lowers(None, 0, 500, most, most), "a copy that never plays");
-        assert!(!lowers(Some(u64::MAX), 0, 500, short, most));
+        assert!(
+            !lowers(None, 1_000, 500, short, most, false),
+            "nothing played yet"
+        );
+        assert!(!lowers(Some(1_000), 1_499, 500, short, most, false));
+        assert!(lowers(Some(1_000), 1_500, 500, short, most, false));
+        assert!(
+            lowers(None, 0, 500, most, most, false),
+            "a copy that never plays"
+        );
+        assert!(!lowers(Some(u64::MAX), 0, 500, short, most, false));
+        assert!(!lowers(Some(1_000), 1_500, 500, most, most, true), "hushed");
     }
 
     #[test]
@@ -906,16 +1028,124 @@ mod tests {
     }
 
     #[test]
-    fn only_a_new_session_of_a_boosted_app_hushes() {
+    fn a_new_session_counts_only_for_the_apps_asked_about() {
         let boosted = |pid: u32| pid == 60 || pid == 50;
-        assert!(new_session_hushes(Some(60), 50, boosted));
-        assert!(!new_session_hushes(Some(70), 50, boosted), "another app");
-        assert!(
-            !new_session_hushes(Some(50), 50, boosted),
-            "Toolcrab's copy"
+        assert!(new_session_of(Some(60), 50, boosted));
+        assert!(!new_session_of(Some(70), 50, boosted), "another app");
+        assert!(!new_session_of(Some(50), 50, boosted), "Toolcrab's copy");
+        assert!(!new_session_of(Some(0), 50, boosted), "system sounds");
+        assert!(new_session_of(None, 50, boosted), "unknown");
+    }
+
+    #[test]
+    fn a_route_shows_where_the_app_plays_once_a_move_had_time() {
+        let ms = Duration::from_millis;
+        let (early, late) = (MOVE_SETTLE - ms(1), MOVE_SETTLE);
+        let kept = |sessions: &[(&'static str, bool)], waited, now| {
+            kept_device(sessions.iter().copied(), "headset", waited, now)
+        };
+        assert_eq!(
+            kept(&[("speakers", false), ("HEADSET", true)], early, None),
+            None
         );
-        assert!(!new_session_hushes(Some(0), 50, boosted), "system sounds");
-        assert!(new_session_hushes(None, 50, boosted), "unknown");
+        assert_eq!(
+            kept(&[("speakers", true)], early, None),
+            None,
+            "still moving"
+        );
+        assert_eq!(
+            kept(&[("speakers", true), ("headset", false)], late, None),
+            Some("speakers"),
+            "plays on its own device; an idle session on the chosen one does not count"
+        );
+        assert_eq!(
+            kept(&[("speakers", false)], ms(10_000), None),
+            None,
+            "plays nothing"
+        );
+        assert_eq!(kept(&[], late, None), None);
+    }
+
+    #[test]
+    fn a_slow_mover_shows_the_chosen_device_once_it_plays_there() {
+        let ms = Duration::from_millis;
+        let mut shown = None;
+        for (at, sessions) in [
+            (400, [("speakers", true), ("headset", false)]),
+            (600, [("speakers", false), ("headset", true)]),
+            (3_000, [("speakers", false), ("headset", true)]),
+        ] {
+            shown = kept_device(sessions, "headset", ms(at), shown);
+            assert_eq!(shown.is_some(), at == 400, "at {at} ms");
+        }
+        let silent = [("speakers", false), ("headset", false)];
+        assert_eq!(kept_device(silent, "headset", ms(400), None), None);
+        let moved = [("speakers", false), ("headset", true)];
+        assert_eq!(kept_device(moved, "headset", ms(600), None), None);
+    }
+
+    #[test]
+    fn a_paused_app_shows_its_old_device_until_it_moves() {
+        let ms = Duration::from_millis;
+        let paused = [("speakers", false)];
+        let mut shown = kept_device(paused, "headset", ms(400), None);
+        assert_eq!(shown, None, "paused at the route");
+        shown = kept_device([("speakers", true)], "headset", ms(5_000), shown);
+        assert_eq!(shown, Some("speakers"), "resumed on its old stream");
+        shown = kept_device(paused, "headset", ms(6_000), shown);
+        assert_eq!(shown, Some("speakers"), "paused again, still there");
+        shown = kept_device(
+            [("speakers", false), ("headset", true)],
+            "headset",
+            ms(9_000),
+            shown,
+        );
+        assert_eq!(shown, None, "its next stream went to the chosen device");
+    }
+
+    #[test]
+    fn an_app_that_never_moves_keeps_showing_its_device() {
+        let ms = Duration::from_millis;
+        let mut shown = None;
+        for at in [400, 1_000, 60_000] {
+            shown = kept_device([("speakers", true)], "headset", ms(at), shown);
+            assert_eq!(shown, Some("speakers"));
+        }
+        assert_eq!(
+            kept_device([], "headset", ms(61_000), shown),
+            None,
+            "its device went away"
+        );
+    }
+
+    #[test]
+    fn two_apps_of_a_row_show_the_chosen_device_while_one_plays_there() {
+        let ms = Duration::from_millis;
+        let both = [("speakers", true), ("headset", true)];
+        assert_eq!(
+            kept_device(both, "headset", ms(1_000), Some("speakers")),
+            None
+        );
+        let elsewhere = [("speakers", true), ("desk", true)];
+        assert_eq!(
+            kept_device(elsewhere, "headset", ms(1_000), Some("desk")),
+            Some("desk"),
+            "the device shown stays while an app still plays there"
+        );
+    }
+
+    #[test]
+    fn a_boost_counts_as_lowered_only_when_every_playing_session_was_written() {
+        assert!(all_lowered([(true, true), (false, false)]));
+        assert!(
+            !all_lowered([(true, true), (true, false)]),
+            "one write failed"
+        );
+        assert!(
+            !all_lowered([(false, true), (false, false)]),
+            "nothing plays"
+        );
+        assert!(!all_lowered([]));
     }
 
     fn original(volume: f32, channels: &[f32]) -> Original {

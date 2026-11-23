@@ -153,6 +153,8 @@ settings:
         label: "Volume"
       show_activities:
         label: "Activités"
+      strip_thickness:
+        label: "Épaisseur de la bande"
       quick:
         label: "Barre rapide dans l’îlot"
     clipboard:
@@ -339,9 +341,11 @@ settings:
     notify_copy_description: "Affiche « Copié » et le type (Texte, Image, fichiers) quand une autre app copie, jamais le contenu."
     notify_volume_description: "Affiche le volume du système quand il change ou que le son est coupé ou rétabli. L’affichage du volume de %{os} apparaît quand même."
     show_activities_description: "De petites icônes qui restent tant qu’une activité est en cours, comme Garder éveillé."
+    strip_thickness_description: "Épaisseur de la fine ligne en haut de l’écran tant que l’îlot est fermé. Un mince bord sombre s’ajoute à l’extérieur."
     hotkey_none: "Aucun"
     hotkey_description: "Ouvre l’îlot depuis n’importe quelle app. Définissez-le avec `[island] hotkey` dans le fichier de configuration (par exemple « ctrl+opt+cmd+i »), puis redémarrez Toolcrab."
     delay: "%{seconds} s"
+    points: "%{points} pt"
   color:
     copy_format_description: "Le format dans lequel une couleur prélevée est copiée."
     uppercase_hex_description: "#1E90FF au lieu de #1e90ff."

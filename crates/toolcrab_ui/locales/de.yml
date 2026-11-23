@@ -147,6 +147,8 @@ settings:
         label: "Lautstärke"
       show_activities:
         label: "Aktivitäten"
+      strip_thickness:
+        label: "Dicke des Streifens"
       quick:
         label: "Schnellleiste in der Island"
     clipboard:
@@ -332,9 +334,11 @@ settings:
     notify_copy_description: "Zeigt „Kopiert“ und die Art (Text, Bild, Dateien), wenn eine andere App kopiert, nie den Inhalt."
     notify_volume_description: "Zeigt die Systemlautstärke, wenn sie oder die Stummschaltung sich ändert. Die Lautstärkeanzeige von %{os} erscheint weiterhin."
     show_activities_description: "Kleine Symbole, die bleiben, solange etwas läuft, etwa „Wach halten“."
+    strip_thickness_description: "Wie dick die dünne Linie am oberen Bildschirmrand ist, solange die Island geschlossen ist. Ein dünner dunkler Rand kommt außen dazu."
     hotkey_none: "Keiner"
     hotkey_description: "Öffnet die Island aus jeder App. Als `[island] hotkey` in der Konfigurationsdatei festlegen (zum Beispiel „ctrl+opt+cmd+i“), dann Toolcrab neu starten."
     delay: "%{seconds} s"
+    points: "%{points} pt"
   color:
     copy_format_description: "Das Format, in dem eine aufgenommene Farbe kopiert wird."
     uppercase_hex_description: "#1E90FF statt #1e90ff."

@@ -76,6 +76,10 @@ const TICK: Duration = Duration::from_millis(20);
 /// How long after a session volume is written the captured sound may still carry the volume
 /// from before (measured 31–42 ms on build 26200): such blocks are not multiplied as quiet.
 const SETTLE: Duration = Duration::from_millis(60);
+/// From how long after a session volume is written a copy block, by its render queue, is surely
+/// heard after the app at its old volume: the engine delays both alike (build 26200: the volume
+/// 32–42 ms, a queued block 47–50 ms after its queue).
+const GONE: Duration = Duration::from_millis(10);
 /// How long a new boost's copy plays on top of the app before its sessions are lowered: about
 /// as long as a first block takes to be heard, so the copy is heard when the app goes quiet.
 const LEAD: Duration = Duration::from_millis(50);
@@ -91,6 +95,12 @@ const METER_AFTER_VOLUME: bool = false;
 /// process starts a session: while a boost runs, the worker reads the sessions at once rather
 /// than after the wait for more notifications.
 static PROMPT: AtomicBool = AtomicBool::new(false);
+/// The pids of the volume taps' apps, for the session callbacks.
+static TAPPED: audio_boost::PidSet = audio_boost::PidSet::new();
+/// Set by a session callback when a tapped app starts a session (it plays at its own volume
+/// until a tap holds it): the worker reads the sessions at once. At most one read per new
+/// session of a tapped app, as several merge into one flag.
+static NEW_TAPPED: AtomicBool = AtomicBool::new(false);
 
 /// The output, the input, the mixer and the levels: always there, but never in a test build
 /// (this crate's tests or feature `test-support`), so no test reads or changes the user's sound.
@@ -112,7 +122,7 @@ pub(crate) fn boost_support() -> Support {
 }
 
 /// The Windows build number from the registry (`None` when it cannot be read).
-fn build_number() -> Option<u32> {
+pub(crate) fn build_number() -> Option<u32> {
     let mut text = [0u16; 32];
     let mut size = size_of_val(&text) as u32;
     // SAFETY: the buffer has room for `size` bytes; the strings are static.
@@ -648,8 +658,10 @@ fn run(mut state: State, messages: &mpsc::Receiver<Message>) {
                 let now = Instant::now();
                 // A hush keeps the boosted copies silent until the next refresh.
                 let prompt = PROMPT.swap(false, Ordering::SeqCst);
-                if (prompt || audio_boost::hush_pending())
-                    && state.holds.values().any(|hold| hold.boost.is_some())
+                let tapped = NEW_TAPPED.swap(false, Ordering::SeqCst);
+                if tapped
+                    || ((prompt || audio_boost::hush_pending())
+                        && state.holds.values().any(|hold| hold.boost.is_some()))
                 {
                     burst = None;
                     next_poll = now + POLL;
@@ -801,6 +813,14 @@ impl Session {
     fn live(&self) -> bool {
         self.state != model::SESSION_EXPIRED
     }
+
+    /// Whether it plays now, read from the session rather than the last refresh (an app's old
+    /// session goes idle as its stream moves, with no refresh in between).
+    fn playing(&self) -> bool {
+        // SAFETY: a live session control.
+        unsafe { self.control.GetState() }.map_or(self.state, |state| state.0)
+            == model::SESSION_ACTIVE
+    }
 }
 
 impl Drop for Session {
@@ -857,6 +877,8 @@ struct Hold {
     boost_problem: Option<BoostProblem>,
     /// The output id the tap sends its apps to (`None`: they play where they play).
     routed: Option<String>,
+    /// When it sent them there; `None` when they were there already.
+    moved_at: Option<Instant>,
     /// Since when its apps' sound may be moving between devices (`session_model::MOVE_SETTLE`).
     unsettled: Option<Instant>,
     /// The captures that only feed the spectrum while not boosted.
@@ -1042,6 +1064,8 @@ struct State {
     catching_up: bool,
     /// The pids last told to `audio_boost::set_boosted`.
     boosted_pids: Vec<u32>,
+    /// The pids last put in `TAPPED`.
+    tapped_pids: Vec<u32>,
 }
 
 impl State {
@@ -1071,6 +1095,7 @@ impl State {
             can_boost: boost_support().usable(),
             catching_up: false,
             boosted_pids: Vec::new(),
+            tapped_pids: Vec::new(),
         }
     }
 
@@ -1499,19 +1524,29 @@ impl State {
         }
     }
 
-    /// Tells the session callbacks the pids of the apps that are boosted or about to be.
-    fn publish_boosted(&mut self) {
-        let mut pids: Vec<u32> = self
-            .holds
-            .values()
-            .filter(|hold| hold.wants_boost(self.can_boost))
-            .flat_map(|hold| hold.pids.iter().copied())
-            .collect();
-        pids.sort_unstable();
-        pids.dedup();
-        if pids != self.boosted_pids {
-            audio_boost::set_boosted(&pids);
-            self.boosted_pids = pids;
+    /// Tells the session callbacks the pids of the apps that are boosted or about to be, and
+    /// of the apps a volume tap holds.
+    fn publish_pids(&mut self) {
+        let pids_of = |wanted: &dyn Fn(&Hold) -> bool| {
+            let mut pids: Vec<u32> = self
+                .holds
+                .values()
+                .filter(|hold| wanted(hold))
+                .flat_map(|hold| hold.pids.iter().copied())
+                .collect();
+            pids.sort_unstable();
+            pids.dedup();
+            pids
+        };
+        let boosted = pids_of(&|hold| hold.wants_boost(self.can_boost));
+        let tapped = pids_of(&|hold| hold.volume);
+        if boosted != self.boosted_pids {
+            audio_boost::set_boosted(&boosted);
+            self.boosted_pids = boosted;
+        }
+        if tapped != self.tapped_pids {
+            TAPPED.set(&tapped);
+            self.tapped_pids = tapped;
         }
     }
 
@@ -1595,7 +1630,7 @@ impl State {
             boosted = false;
         }
         if starting {
-            self.publish_boosted();
+            self.publish_pids();
             // A volume from elsewhere hushes from here on, so `before` stays the most it plays at.
             let mut before = 0.0f32;
             for (session, _) in self.held(id) {
@@ -1636,16 +1671,18 @@ impl State {
                         audio_boost::ticks(LEAD),
                         boost.started.elapsed(),
                         MOST_LEAD,
+                        audio_boost::hushing(),
                     )
             });
         let mut quiet = None;
+        let mut lowering = Vec::new();
         for (session, claim) in self.held(id) {
             session.boosted.store(boosted, Ordering::SeqCst);
             if boosted && !ready {
                 // The copy is not heard yet: the app keeps playing itself meanwhile.
                 continue;
             }
-            let active = session.state == model::SESSION_ACTIVE;
+            let active = session.playing();
             let Some(volume) = sessions::held_volume(gain, boosted, active) else {
                 // Only a write before the session expired is kept for the app's next run.
                 // SAFETY: a live session control.
@@ -1662,20 +1699,28 @@ impl State {
             } else {
                 sessions::channel_volumes(count, balance)
             };
-            session.set(volume, (count > 0).then_some(levels.as_slice()));
+            let written = session.set(volume, (count > 0).then_some(levels.as_slice()));
             session.lowered.set(boosted);
-            if boosted && quiet.is_none() {
-                // SAFETY: a live session volume.
-                quiet = unsafe { session.simple.GetMasterVolume() }.ok();
+            if boosted {
+                lowering.push((active, written));
+                if written && quiet.is_none() {
+                    // SAFETY: a live session volume.
+                    quiet = unsafe { session.simple.GetMasterVolume() }.ok();
+                }
             }
         }
         if let Some(hold) = self.holds.get_mut(&id) {
             hold.applied = Some((gain, balance, boosted));
             if let (Some(boost), Some(quiet)) = (&mut hold.boost, quiet)
                 && !boost.lowered
+                && sessions::all_lowered(lowering)
             {
-                let from = audio_boost::clock() + audio_boost::ticks(SETTLE);
-                boost.level.lower(quiet, from);
+                let now = audio_boost::clock();
+                let (from, gone) = (
+                    now + audio_boost::ticks(SETTLE),
+                    now + audio_boost::ticks(GONE),
+                );
+                boost.level.lower(quiet, from, gone);
                 boost.lowered = true;
             }
         }
@@ -1685,13 +1730,12 @@ impl State {
     fn boost_plan(&self, id: u64, now: Instant) -> Result<Plan, TapError> {
         let hold = self.holds.get(&id).ok_or(TapError::ProcessesGone)?;
         let endpoint = sessions::boost_endpoint(
-            self.held(id).map(|(session, _)| {
-                (
-                    session.endpoint.as_str(),
-                    session.state == model::SESSION_ACTIVE,
-                )
+            self.held(id)
+                .map(|(session, _)| (session.endpoint.as_str(), session.playing())),
+            hold.routed.as_deref().filter(|_| {
+                hold.moved_at
+                    .is_some_and(|at| now.saturating_duration_since(at) < sessions::MOVE_SETTLE)
             }),
-            hold.routed.as_deref(),
             hold.unsettled
                 .map(|since| now.saturating_duration_since(since)),
         )
@@ -1809,9 +1853,10 @@ impl State {
 
     /// Applies the taps' gains and reads every level.
     fn tick(&mut self, now: Instant) {
-        self.publish_boosted();
+        self.publish_pids();
         let ids: Vec<u64> = self.holds.keys().copied().collect();
         for id in ids {
+            self.judge_route(id, now);
             self.apply(id, now, false);
             self.sample(id, now);
             let Some(hold) = self.holds.get(&id) else {
@@ -1892,11 +1937,13 @@ impl State {
                 boost_retry_at: None,
                 boost_problem: None,
                 routed: None,
+                moved_at: None,
                 unsettled: None,
                 sampling: None,
                 sampling_failed: None,
             },
         );
+        self.publish_pids();
         if volume {
             match output.filter(|output| self.sends_away(output)) {
                 // Read again, so the boost starts from where the apps play after the move.
@@ -1927,7 +1974,7 @@ impl State {
         };
         // The copy goes silent before the sessions come back up.
         drop(hold);
-        self.publish_boosted();
+        self.publish_pids();
         let mine: Vec<String> = self
             .claims
             .iter()
@@ -2054,10 +2101,51 @@ impl State {
         if let Some(hold) = self.holds.get_mut(&id) {
             hold.routed = routed.then(|| output.to_owned());
             if moved {
-                hold.unsettled = Some(Instant::now());
+                let now = Instant::now();
+                hold.unsettled = Some(now);
+                hold.moved_at = routed.then_some(now);
             }
         }
         moved
+    }
+
+    /// Names on hold `id`'s meter the device its apps play on while none plays on the one it
+    /// sent them to (`session_model::kept_device`), and pushes the snapshot when that changes.
+    /// The route stays.
+    fn judge_route(&mut self, id: u64, now: Instant) {
+        let judge = |state: &Self| {
+            let hold = state.holds.get(&id)?;
+            let (routed, moved_at) = (hold.routed.as_deref()?, hold.moved_at?);
+            let shown = hold.meter.kept_device();
+            let sessions: Vec<(&str, bool)> = state
+                .held(id)
+                .map(|(session, _)| (session.endpoint.as_str(), session.playing()))
+                .collect();
+            let kept = sessions::kept_device(
+                sessions,
+                routed,
+                now.saturating_duration_since(moved_at),
+                shown.as_deref(),
+            )
+            .map(str::to_owned);
+            (kept != shown).then_some(kept)
+        };
+        let Some(mut kept) = judge(self) else {
+            return;
+        };
+        if kept.is_some() {
+            // The sessions on the chosen device may not be read yet.
+            self.refresh();
+            match judge(self) {
+                Some(fresh) => kept = fresh,
+                None => return,
+            }
+        }
+        if let Some(hold) = self.holds.get(&id) {
+            hold.meter.set_kept_device(kept);
+        }
+        self.last = None;
+        self.refresh();
     }
 
     /// Takes tap `id` off the routes it holds. A route no tap holds any more is given back `now`
@@ -2508,8 +2596,8 @@ impl IAudioEndpointVolumeCallback_Impl for VolumeEvents_Impl {
 }
 
 /// A new session on an endpoint: a boosted app's hushes the boosted copies (it plays at its own
-/// volume until the worker lowers it); any but Toolcrab's own (a copy) has the worker read the
-/// sessions at once; it wakes the worker.
+/// volume until the worker lowers it); a tapped app's has the worker read the sessions at once,
+/// and while a boost runs any but Toolcrab's own (a copy) does; it wakes the worker.
 #[::windows::core::implement(IAudioSessionNotification)]
 struct NewSessions(mpsc::Sender<Message>);
 
@@ -2521,8 +2609,11 @@ impl IAudioSessionNotification_Impl for NewSessions_Impl {
             // SAFETY: a live session control, for the duration of the call.
             .and_then(|session| unsafe { session.GetProcessId() }.ok());
         let own = std::process::id();
-        if sessions::new_session_hushes(pid, own, audio_boost::is_boosted) {
+        if sessions::new_session_of(pid, own, audio_boost::is_boosted) {
             audio_boost::hush();
+        }
+        if sessions::new_session_of(pid, own, |pid| TAPPED.contains(pid)) {
+            NEW_TAPPED.store(true, Ordering::SeqCst);
         }
         if pid != Some(own) {
             PROMPT.store(true, Ordering::SeqCst);

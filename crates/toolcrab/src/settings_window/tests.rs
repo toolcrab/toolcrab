@@ -287,7 +287,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("agents", 3),
             ("clipboard", 9),
             ("audio", 6),
-            ("island", 26),
+            ("island", 27),
             ("color", 12),
             ("monitor", 1),
             ("timer", 3),
@@ -700,7 +700,9 @@ fn every_window_write_stores_what_its_old_setter_and_settings_set_store() {
     use toolcrab_audio::SortMode;
     use toolcrab_color::service::format::Format;
     use toolcrab_color::service::settings::HISTORY_LIMIT_CHOICES;
-    use toolcrab_island::service::tuning::{CLOSE_DELAY_CHOICES, OPEN_DELAY_CHOICES};
+    use toolcrab_island::service::tuning::{
+        CLOSE_DELAY_CHOICES, OPEN_DELAY_CHOICES, STRIP_THICKNESS_CHOICES,
+    };
     let base = parsed(
         "[clipboard]\nhistory_size = 7\n[island]\nfuture = \"x\"\n[timer]\nsound = false\n\
          [color]\nhistory_limit = 25\n",
@@ -805,6 +807,11 @@ fn every_window_write_stores_what_its_old_setter_and_settings_set_store() {
             "island.close_delay_ms",
             json!(CLOSE_DELAY_CHOICES[3]),
             old_key!("island", "close_delay_ms", CLOSE_DELAY_CHOICES[3]),
+        ),
+        (
+            "island.strip_thickness",
+            json!(STRIP_THICKNESS_CHOICES[3]),
+            old_key!("island", "strip_thickness", STRIP_THICKNESS_CHOICES[3]),
         ),
         (
             "island.notify_copy",
@@ -919,7 +926,9 @@ fn every_window_write_stores_what_its_old_setter_and_settings_set_store() {
 fn every_choice_a_window_control_offers_passes_the_registry_check() {
     use toolcrab_color::service::format::Format;
     use toolcrab_color::service::settings::HISTORY_LIMIT_CHOICES;
-    use toolcrab_island::service::tuning::{CLOSE_DELAY_CHOICES, OPEN_DELAY_CHOICES};
+    use toolcrab_island::service::tuning::{
+        CLOSE_DELAY_CHOICES, OPEN_DELAY_CHOICES, STRIP_THICKNESS_CHOICES,
+    };
     let valid = |name: &str, value: Value| {
         let spec = registry_spec(name);
         assert_eq!(setting::validate(&spec, &value), Ok(()), "{name} = {value}");
@@ -948,6 +957,9 @@ fn every_choice_a_window_control_offers_passes_the_registry_check() {
     }
     for ms in CLOSE_DELAY_CHOICES {
         valid("island.close_delay_ms", json!(ms));
+    }
+    for points in STRIP_THICKNESS_CHOICES {
+        valid("island.strip_thickness", json!(points));
     }
     for (word, _) in toolcrab_island::HOVER_MODIFIER_CHOICES {
         valid("island.hover_modifier", json!(word));
@@ -1298,6 +1310,24 @@ fn without_a_global_pointer_the_island_hides_the_hover_key_and_the_close_on_leav
         !shows(&off_all, "island.close_delay_ms"),
         "switched off where the switch counts"
     );
+}
+
+#[test]
+fn the_strip_thickness_row_shows_only_where_the_closed_island_is_a_strip() {
+    let rows = |strip: bool| -> Vec<String> {
+        super::app_pages::island_groups(&Config::default(), &Capabilities::ALL, strip)
+            .iter()
+            .flat_map(|group| group.rows.iter())
+            .map(|row| format!("{:?}", row.label))
+            .collect()
+    };
+    let has = |rows: &[String]| {
+        rows.iter()
+            .any(|row| row.contains("island.strip_thickness"))
+    };
+    assert!(has(&rows(true)), "a strip over a desktop panel");
+    assert!(!has(&rows(false)), "a notch or a capsule");
+    assert_eq!(rows(true).len(), rows(false).len() + 1, "nothing else goes");
 }
 
 #[test]

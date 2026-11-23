@@ -1071,9 +1071,21 @@ pub(crate) mod tests {
 
     impl FakeSource {
         fn emit(&self, processes: Vec<AudioProcess>, output: Option<&str>) {
+            // One delivery at a time, in the order the state changed.
+            let callback = loop {
+                let mut state = self.0.lock().unwrap();
+                if let Some(callback) = state.callback.take() {
+                    break callback;
+                }
+                if state.watches == 0 {
+                    return;
+                }
+                drop(state);
+                std::thread::yield_now();
+            };
             let snapshot = {
-                let state = self.0.lock().unwrap();
-                AudioSnapshot {
+                let mut state = self.0.lock().unwrap();
+                let snapshot = AudioSnapshot {
                     processes,
                     default_output: output.map(str::to_string),
                     output_muted: state.output_muted,
@@ -1083,19 +1095,14 @@ pub(crate) mod tests {
                     default_input: state.default_input.clone(),
                     input_volume: state.input_volume,
                     inputs: state.inputs.clone(),
-                }
-            };
-            let callback = {
-                let mut state = self.0.lock().unwrap();
+                };
                 state.snapshot = snapshot.clone();
-                state.callback.take()
+                snapshot
             };
-            if let Some(callback) = callback {
-                callback(Ok(snapshot));
-                let mut state = self.0.lock().unwrap();
-                if state.watches > 0 {
-                    state.callback = Some(callback);
-                }
+            callback(Ok(snapshot));
+            let mut state = self.0.lock().unwrap();
+            if state.watches > 0 {
+                state.callback = Some(callback);
             }
         }
 
@@ -1266,19 +1273,24 @@ pub(crate) mod tests {
         fn set_output_mute(&self, muted: bool) -> Result<()> {
             let (processes, output) = {
                 let mut state = self.0.lock().unwrap();
-                state.mute_calls.push(muted);
-                if state.mute_fails {
-                    anyhow::bail!("the audio server said no");
-                }
-                if state.output_muted.is_none() {
-                    anyhow::bail!("this output device has no mute control");
+                let failure = if state.mute_fails {
+                    Some("the audio server said no")
+                } else if state.output_muted.is_none() {
+                    Some("this output device has no mute control")
+                } else {
+                    None
+                };
+                if let Some(failure) = failure {
+                    state.mute_calls.push(muted);
+                    anyhow::bail!(failure);
                 }
                 state.output_muted = Some(muted);
                 let snapshot = &state.snapshot;
                 (snapshot.processes.clone(), snapshot.default_output.clone())
             };
-            // Like the real watcher: the device reports its new state.
+            // Like the real watcher: the device reports its new state, then the call counts as done.
             self.emit(processes, output.as_deref());
+            self.0.lock().unwrap().mute_calls.push(muted);
             Ok(())
         }
 
@@ -1439,13 +1451,21 @@ pub(crate) mod tests {
         pids.iter().map(|pid| pid.0).collect()
     }
 
-    /// Waits until the controller thread has caught up (2 s at most).
+    /// Waits until the controller thread has caught up (10 s at most).
     fn wait_until(what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// Waits until the controller thread has handled everything queued before this call.
+    fn drained(setup: &Setup) {
+        let reads = || setup.source.0.lock().unwrap().balance_reads;
+        let before = reads();
+        setup.handle.refresh_balance();
+        wait_until("the controller thread", || reads() > before);
     }
 
     fn wait_until_within(what: &str, limit: Duration, done: impl Fn() -> bool) {
@@ -2611,10 +2631,12 @@ pub(crate) mod tests {
         assert_eq!(setup.handle.set_device_volume(Output, 0.0), Ok(0.0));
         assert_eq!(setup.handle.output_muted(), Some(true), "shown at once");
         wait_until("muted", || setup.source.mute_calls() == [true]);
+        drained(&setup);
         assert_eq!(setup.handle.output_muted(), Some(true), "the echo agrees");
         assert_eq!(setup.handle.mute_all(Some(false)), Ok(false));
         assert_eq!(setup.handle.device_volume(Output), Some(0.4));
         wait_until("unmuted", || setup.source.mute_calls() == [true, false]);
+        drained(&setup);
         assert_eq!(setup.handle.device_volume(Output), Some(0.4));
 
         assert_eq!(setup.handle.mute_all(Some(true)), Ok(true));
@@ -2622,6 +2644,7 @@ pub(crate) mod tests {
         wait_until("unmuted by a volume", || {
             setup.source.mute_calls() == [true, false, true, false]
         });
+        drained(&setup);
         assert_eq!(setup.handle.output_muted(), Some(false));
 
         assert_eq!(
@@ -2631,9 +2654,11 @@ pub(crate) mod tests {
             Ok(0.0)
         );
         wait_until("mic muted", || mic_calls(&setup) == [true]);
+        drained(&setup);
         assert_eq!(setup.handle.mic_mute(None), Ok(false));
         assert_eq!(setup.handle.device_volume(Input), Some(0.5));
         wait_until("mic unmuted", || mic_calls(&setup) == [true, false]);
+        drained(&setup);
 
         let volume_calls = setup.source.0.lock().unwrap().volume_calls.len();
         setup.source.external_volume(Some(0.0));

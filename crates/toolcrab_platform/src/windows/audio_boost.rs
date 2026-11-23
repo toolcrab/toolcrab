@@ -97,7 +97,8 @@ pub(super) struct Level {
     before: AtomicU32,
     quiet: AtomicU32,
     from: AtomicU64,
-    /// When the first block was handed to the playback (`clock`); 0 before.
+    gone: AtomicU64,
+    /// When the first block not hushed was handed to the playback (`clock`); 0 before.
     first: AtomicU64,
 }
 
@@ -108,19 +109,22 @@ impl Level {
             before: AtomicU32::new(before.to_bits()),
             quiet: AtomicU32::new(0.0f32.to_bits()),
             from: AtomicU64::new(u64::MAX),
+            gone: AtomicU64::new(u64::MAX),
             first: AtomicU64::new(0),
         })
     }
 
-    /// When the copy handed its first block to the playback (`clock`).
+    /// When the copy handed its first block not hushed to the playback (`clock`).
     pub(super) fn first(&self) -> Option<u64> {
         Some(self.first.load(Ordering::SeqCst)).filter(|&first| first != 0)
     }
 
-    /// The sessions are at `quiet` for every block captured from `from` (`clock`) on.
-    pub(super) fn lower(&self, quiet: f32, from: u64) {
+    /// The sessions are at `quiet` for every block captured from `from` (`clock`) on, and the
+    /// app is no longer heard at its old volume from `gone` on.
+    pub(super) fn lower(&self, quiet: f32, from: u64, gone: u64) {
         self.quiet.store(quiet.to_bits(), Ordering::SeqCst);
         self.from.store(from, Ordering::SeqCst);
+        self.gone.store(gone, Ordering::SeqCst);
     }
 
     /// Plays nothing from now on.
@@ -134,6 +138,7 @@ impl Level {
             before: f32::from_bits(self.before.load(Ordering::SeqCst)),
             quiet: f32::from_bits(self.quiet.load(Ordering::SeqCst)),
             from: self.from.load(Ordering::SeqCst),
+            gone: self.gone.load(Ordering::SeqCst),
         }
     }
 }
@@ -173,32 +178,98 @@ pub(super) fn caught_up(from: u64) {
     HUSH_UNTIL.store(from, Ordering::SeqCst);
 }
 
+/// Whether a block captured now would not be played (`hush`).
+pub(super) fn hushing() -> bool {
+    hushed(clock())
+}
+
 fn hushed(captured: u64) -> bool {
     HUSH.load(Ordering::SeqCst) || captured < HUSH_UNTIL.load(Ordering::SeqCst)
 }
 
-/// How many pids of boosted apps the session callbacks can tell apart.
-const MOST_BOOSTED: usize = 64;
-/// The pids of the apps a boost is on or starting on (0: a free slot), for the callbacks.
-static BOOSTED: [AtomicU32; MOST_BOOSTED] = [const { AtomicU32::new(0) }; MOST_BOOSTED];
-/// More pids than `BOOSTED` holds: every pid counts as boosted.
-static BOOSTED_OVERFLOW: AtomicBool = AtomicBool::new(false);
+/// How many pids a `PidSet` tells apart.
+const MOST_PIDS: usize = 64;
+
+/// Pids the worker publishes for the session callbacks: atomics only, so a callback can read
+/// them. Past `MOST_PIDS` every pid counts as listed.
+pub(super) struct PidSet {
+    /// The pids (0: a free slot).
+    slots: [AtomicU32; MOST_PIDS],
+    overflow: AtomicBool,
+}
+
+impl PidSet {
+    pub(super) const fn new() -> Self {
+        Self {
+            slots: [const { AtomicU32::new(0) }; MOST_PIDS],
+            overflow: AtomicBool::new(false),
+        }
+    }
+
+    /// Lists exactly `pids` (one writer at a time). A pid listed before and after stays in its
+    /// slot, so `contains` finds it at every moment of the update.
+    pub(super) fn set(&self, pids: &[u32]) {
+        self.set_stepped(pids, || {});
+    }
+
+    /// `set`, calling `step` after each store.
+    fn set_stepped(&self, pids: &[u32], mut step: impl FnMut()) {
+        let overflow = pids.len() > MOST_PIDS;
+        if overflow {
+            self.overflow.store(true, Ordering::SeqCst);
+            step();
+        }
+        for slot in &self.slots {
+            let pid = slot.load(Ordering::SeqCst);
+            if pid != 0 && !pids.contains(&pid) {
+                slot.store(0, Ordering::SeqCst);
+                step();
+            }
+        }
+        let mut free = self.slots.iter();
+        for &pid in pids {
+            if pid == 0
+                || self
+                    .slots
+                    .iter()
+                    .any(|slot| slot.load(Ordering::SeqCst) == pid)
+            {
+                continue;
+            }
+            let Some(slot) = free.find(|slot| slot.load(Ordering::SeqCst) == 0) else {
+                break;
+            };
+            slot.store(pid, Ordering::SeqCst);
+            step();
+        }
+        if !overflow {
+            self.overflow.store(false, Ordering::SeqCst);
+            step();
+        }
+    }
+
+    /// Safe in a COM callback (atomic loads only).
+    pub(super) fn contains(&self, pid: u32) -> bool {
+        self.overflow.load(Ordering::SeqCst)
+            || (pid != 0
+                && self
+                    .slots
+                    .iter()
+                    .any(|slot| slot.load(Ordering::SeqCst) == pid))
+    }
+}
+
+/// The pids of the apps a boost is on or starting on.
+static BOOSTED: PidSet = PidSet::new();
 
 /// Sets the pids of the boosted apps.
 pub(super) fn set_boosted(pids: &[u32]) {
-    BOOSTED_OVERFLOW.store(pids.len() > MOST_BOOSTED, Ordering::SeqCst);
-    for (index, slot) in BOOSTED.iter().enumerate() {
-        slot.store(pids.get(index).copied().unwrap_or(0), Ordering::SeqCst);
-    }
+    BOOSTED.set(pids);
 }
 
 /// Whether `pid` is a boosted app's; safe in a COM callback (atomic loads only).
 pub(super) fn is_boosted(pid: u32) -> bool {
-    BOOSTED_OVERFLOW.load(Ordering::SeqCst)
-        || (pid != 0
-            && BOOSTED
-                .iter()
-                .any(|slot| slot.load(Ordering::SeqCst) == pid))
+    BOOSTED.contains(pid)
 }
 
 /// What the worker asks of a running link.
@@ -549,13 +620,16 @@ fn play(
     let now = Instant::now();
     let replay = render.level.get();
     let peak = peak_of(block);
-    let factor = if hushed(captured) {
-        0.0
-    } else {
-        replay.factor(meter.gain(), captured, peak)
-    };
     // SAFETY: a live render client.
     let queued = unsafe { render.client.GetCurrentPadding() }?;
+    let hushed = hushed(captured);
+    let factor = if hushed {
+        0.0
+    } else {
+        // The block is heard after the frames already queued.
+        let mixed = clock() + u64::from(queued) * 10_000_000 / u64::from(RATE);
+        replay.factor(meter.gain(), captured, mixed, peak)
+    };
     let room = render.frames.saturating_sub(queued);
     let frames = ((block.len() / CHANNELS) as u32).min(room);
     let mut peak_out = 0.0;
@@ -569,12 +643,14 @@ fn play(
         peak_out = mix.render(block, target, 0, CHANNELS);
         // SAFETY: releases the frames `GetBuffer` gave.
         unsafe { render.render.ReleaseBuffer(frames, 0) }?;
-        let _ = render.level.first.compare_exchange(
-            0,
-            clock().max(1),
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-        );
+        if !hushed {
+            let _ = render.level.first.compare_exchange(
+                0,
+                clock().max(1),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
     }
     let session = replay.session(captured);
     let peak_in = if session > 0.0 { peak / session } else { 0.0 };
@@ -653,4 +729,65 @@ fn activate_loopback(root: u32) -> Result<IAudioClient, TapError> {
     client
         .and_then(|client| client.cast().ok())
         .ok_or_else(|| failed("capture the app's sound", HRESULT(0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(set: &PidSet) -> Vec<u32> {
+        let mut pids: Vec<u32> = set
+            .slots
+            .iter()
+            .map(|slot| slot.load(Ordering::SeqCst))
+            .filter(|&pid| pid != 0)
+            .collect();
+        pids.sort_unstable();
+        pids
+    }
+
+    #[test]
+    fn a_pid_set_adds_removes_and_reuses_slots() {
+        let set = PidSet::new();
+        set.set(&[3, 5, 9]);
+        assert_eq!(listed(&set), [3, 5, 9]);
+        assert!(set.contains(5) && !set.contains(4) && !set.contains(0));
+        set.set(&[5, 9, 11]);
+        assert_eq!(listed(&set), [5, 9, 11]);
+        assert_eq!(
+            set.slots[0].load(Ordering::SeqCst),
+            11,
+            "the freed slot is reused"
+        );
+        assert_eq!(
+            set.slots[1].load(Ordering::SeqCst),
+            5,
+            "a kept pid keeps its slot"
+        );
+        set.set(&[]);
+        assert!(listed(&set).is_empty());
+        let many: Vec<u32> = (1..=MOST_PIDS as u32 + 1).collect();
+        set.set(&many);
+        assert!(set.contains(9999), "past the limit every pid counts");
+        set.set(&[2]);
+        assert_eq!(listed(&set), [2]);
+        assert!(!set.contains(9999));
+    }
+
+    #[test]
+    fn a_kept_pid_is_listed_at_every_step_of_an_update() {
+        let set = PidSet::new();
+        let before: Vec<u32> = (1..=40).collect();
+        let after: Vec<u32> = (20..=70).collect();
+        set.set(&before);
+        let mut steps = 0;
+        set.set_stepped(&after, || {
+            steps += 1;
+            for pid in 20..=40 {
+                assert!(set.contains(pid), "pid {pid} missing after step {steps}");
+            }
+        });
+        assert!(steps > 0);
+        assert_eq!(listed(&set), after);
+    }
 }

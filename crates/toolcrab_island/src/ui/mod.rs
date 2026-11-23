@@ -22,6 +22,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions,
     canvas, div, point, px, size,
 };
+use gpui_component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
 use toolcrab_core::notice::{Detail, Glance, Glyph, Label, Notice, Notifier};
 use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch, is_unsupported};
@@ -35,7 +36,8 @@ use crate::service::board::{Board, Item};
 use crate::service::geometry::{
     EarContent, EarLayout, FrameState, PathStep, Place, Rect, Screen, Shape, card_edge,
     card_outline, closed_zone, ear_side, ears_target, expanded_width, outline, paint,
-    painted_bounds, pointer_zone, press_place, strip_marks, window_frame,
+    painted_bounds, pointer_zone, press_place, strip_edge, strip_marks, top_clearance,
+    window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
 use crate::service::spring::{Animated, Motion, Spring};
@@ -117,15 +119,18 @@ pub struct Island {
 impl Island {
     /// Opens the island window at the top of the primary screen.
     /// `open_settings` opens the settings page where the user picks what the island shows;
+    /// `strip_thickness` is the saved `[island] strip_thickness` (see `clamp_strip_thickness`);
     /// `capture_hidden` is asked from the first frame on.
     pub fn open(
         build_sections: BuildSections,
         open_settings: OpenSettings,
         open_on_hover: bool,
+        strip_thickness: f32,
         capture_hidden: CaptureHidden,
         cx: &mut App,
     ) -> anyhow::Result<Island> {
-        let screen = current_screen().ok_or_else(|| anyhow::anyhow!("there is no screen"))?;
+        let screen =
+            current_screen(strip_thickness).ok_or_else(|| anyhow::anyhow!("there is no screen"))?;
         let frame = window_frame(&screen);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -320,6 +325,22 @@ impl Island {
         });
     }
 
+    /// Applies `[island] strip_thickness` (points, see `clamp_strip_thickness`) at once.
+    pub fn set_strip_thickness(&self, points: f32, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                if view.screen.strip_thickness == points {
+                    return;
+                }
+                view.screen.strip_thickness = points;
+                // Only the zone follows: placing the window again moves it on Windows.
+                view.update_click_through(window, cx);
+                cx.notify();
+            });
+        });
+    }
+
     /// Closes the island at once (the tray popover is opening).
     pub fn collapse(&self, cx: &mut App) {
         let view = self.view.clone();
@@ -373,8 +394,8 @@ impl Island {
     }
 }
 
-/// The primary screen in the geometry's terms.
-fn current_screen() -> Option<Screen> {
+/// The primary screen in the geometry's terms, with the strip `strip_thickness` points thick.
+fn current_screen(strip_thickness: f32) -> Option<Screen> {
     let top = toolcrab_platform::top_of_screen()?;
     Some(Screen {
         frame: Rect {
@@ -389,6 +410,7 @@ fn current_screen() -> Option<Screen> {
             .map(|notch| (notch.width as f32, notch.height as f32)),
         centre_x: top.centre_x.map(|x| x as f32),
         over_foreign_content: top.over_foreign_content,
+        strip_thickness,
     })
 }
 
@@ -1004,7 +1026,7 @@ impl IslandView {
     }
 
     fn screens_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(screen) = current_screen() else {
+        let Some(screen) = current_screen(self.screen.strip_thickness) else {
             return;
         };
         if screen == self.screen {
@@ -1495,7 +1517,8 @@ impl Render for IslandView {
                 STRIP_TRACK
             };
             let left = marks.left.map(|rect| (rect, STRIP_LEFT));
-            std::iter::once((line, track))
+            std::iter::once((strip_edge(line), STRIP_EDGE_COLOUR))
+                .chain(std::iter::once((line, track)))
                 .chain(left)
                 .chain(held)
                 .map(|(rect, colour)| (rect, colour.opacity(alpha)))
@@ -1504,7 +1527,12 @@ impl Render for IslandView {
         // gpui-component has one app-wide theme, so the island cannot force a dark look; the
         // content sits on a card in the app's colours to stay readable.
         let card = frame.content.map(|(rect, opacity)| {
-            let top_radius = tokens::RADIUS_CONTROL * 1.5;
+            // A strip's card meets the black band in a straight line.
+            let top_radius = if self.screen.strip() {
+                0.0
+            } else {
+                tokens::RADIUS_CONTROL * 1.5
+            };
             (
                 card_outline(rect, &frame.shape, top_radius),
                 cx.theme().background.opacity(opacity),
@@ -1611,6 +1639,46 @@ impl Render for IslandView {
             });
         }
 
+        let close_button = self
+            .screen
+            .strip()
+            .then(|| {
+                frame
+                    .content
+                    .map(|(_, opacity)| (frame.shape.body(width), opacity))
+            })
+            .flatten()
+            .map(|(body, opacity)| {
+                let band = top_clearance(&self.screen);
+                let inset = (band - tokens::ICON_BUTTON) / 2.0;
+                let entity = cx.entity();
+                div()
+                    .absolute()
+                    .left(px(body.x + body.width - tokens::ICON_BUTTON - inset))
+                    .top(px(body.y + inset))
+                    .opacity(opacity)
+                    .child(
+                        toolcrab_ui::icon_button(
+                            "island-close",
+                            Icon::from(Lucide::X).text_color(gpui::white()),
+                            toolcrab_ui::t!("menus.window.close"),
+                        )
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .foreground(gpui::white())
+                                .hover(gpui::white().opacity(0.2))
+                                .active(gpui::white().opacity(0.3)),
+                        )
+                        .on_click(move |_, window, cx| {
+                            entity.update(cx, |view, cx| {
+                                let before = view.machine.phase();
+                                let effect = view.machine.close();
+                                view.after_step(before, effect, window, cx);
+                            });
+                        }),
+                    )
+            });
+
         let ears = frame
             .ear_content
             .zip(self.ear_item.as_ref())
@@ -1626,22 +1694,30 @@ impl Render for IslandView {
             .child(painter)
             .children(ears)
             .children(content)
+            .children(close_button)
     }
 }
 
-/// The strip's own colour, bright and opaque enough to show on a dark and on a light panel,
-/// brighter while the pointer is on it; the bar of a timer's time left; a holding activity.
+/// The strip's own colour: light, so that with its dark edge it shows on a dark and on a light
+/// panel, whitest while the pointer is on it; the bar of a timer's time left; a holding activity.
 const STRIP_TRACK: gpui::Hsla = gpui::Hsla {
     h: 0.0,
     s: 0.0,
-    l: 0.55,
-    a: 0.6,
+    l: 0.94,
+    a: 0.95,
 };
 const STRIP_HOVERED: gpui::Hsla = gpui::Hsla {
     h: 0.0,
     s: 0.0,
-    l: 0.7,
-    a: 0.9,
+    l: 1.0,
+    a: 1.0,
+};
+/// The soft dark edge around the strip (`STRIP_EDGE` wide), under it and its marks.
+const STRIP_EDGE_COLOUR: gpui::Hsla = gpui::Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 0.0,
+    a: 0.55,
 };
 const STRIP_LEFT: gpui::Hsla = gpui::Hsla {
     h: 212.0 / 360.0,
@@ -1934,6 +2010,7 @@ mod tests {
             notch: None,
             centre_x: None,
             over_foreign_content: true,
+            strip_thickness: DEFAULT_STRIP_THICKNESS as f32,
         }
     }
 

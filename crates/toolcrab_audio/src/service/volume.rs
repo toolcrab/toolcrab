@@ -379,6 +379,26 @@ pub fn active_routes(
         .collect()
 }
 
+/// The device an app's row shows for its chosen `route`: the chosen one, or the one it keeps
+/// (`kept`, from its tap's meter) when it did not go there and that device is in `devices`.
+pub(super) fn shown_output(
+    route: Option<&Route>,
+    kept: Option<String>,
+    devices: &[toolcrab_platform::OutputDevice],
+) -> Option<super::AppOutput> {
+    let route = route?;
+    let kept = kept.and_then(|uid| devices.iter().find(|device| device.uid == uid));
+    let (uid, name) = match kept {
+        Some(device) => (device.uid.clone(), device.name.clone()),
+        None => (route.uid.clone(), route.name.clone()),
+    };
+    Some(super::AppOutput {
+        connected: devices.iter().any(|device| device.uid == uid),
+        uid,
+        name,
+    })
+}
+
 /// The `side` device a `device` argument means: an exact UID, else a unique name
 /// (case-insensitive).
 pub fn resolve_device<'a>(
@@ -1099,6 +1119,43 @@ mod tests {
         assert!(
             active_routes(&saved, &[], None, &BTreeMap::new()).is_empty(),
             "no devices"
+        );
+    }
+
+    #[test]
+    fn a_row_shows_the_chosen_device_unless_the_app_kept_its_own() {
+        use crate::service::AppOutput;
+        let devices = [device("speakers", "Speakers"), device("desk", "Desk")];
+        let shown = |uid: &str, name: &str, connected: bool| {
+            Some(AppOutput {
+                uid: uid.into(),
+                name: name.into(),
+                connected,
+            })
+        };
+        assert_eq!(shown_output(None, None, &devices), None, "no choice");
+        assert_eq!(
+            shown_output(None, Some("speakers".into()), &devices),
+            None,
+            "no choice: the row follows the default"
+        );
+        assert_eq!(
+            shown_output(Some(&route("desk")), None, &devices),
+            shown("desk", "desk name", true)
+        );
+        assert_eq!(
+            shown_output(Some(&route("gone")), None, &devices),
+            shown("gone", "gone name", false)
+        );
+        assert_eq!(
+            shown_output(Some(&route("desk")), Some("speakers".into()), &devices),
+            shown("speakers", "Speakers", true),
+            "the app stayed on its own device"
+        );
+        assert_eq!(
+            shown_output(Some(&route("desk")), Some("unplugged".into()), &devices),
+            shown("desk", "desk name", true),
+            "the device it kept is gone: the row shows the choice"
         );
     }
 

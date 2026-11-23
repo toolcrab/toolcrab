@@ -413,7 +413,15 @@ flowchart LR
   The black shape is drawn and animated inside it, and the window lets clicks through except
   over the shape. The island crate knows no other feature: the app hands it builders for its
   sections, its quick strip and its widget panel. Only one of popover and island shows at a
-  time.
+  time. Closed, it sits in the notch or is a capsule under the menu bar on macOS; where the top
+  centre belongs to other programs (X11, Windows: title bars and tabs of maximised windows) it
+  is a thin strip (`TopOfScreen::over_foreign_content`). X11 shapes the window's input to the
+  island's zone; macOS and Windows (`WS_EX_TRANSPARENT` on a layered window) let every click
+  through and take the pointer on the whole window only while the pointer is on the zone, which
+  the global pointer watch reports. On Windows the window is never activated by a click (a
+  subclass answers `WM_MOUSEACTIVATE`), takes the foreground only when opened by click or
+  hotkey and gives it back on close, and hides while the shell reports a full-screen window or
+  a presentation on the primary monitor.
 - **Main window** (`main_window.rs`): a normal, resizable window laid out like System
   Settings, with a sidebar and two modes. Tools mode lists Home first (always there, the
   choice when nothing else is asked for or the chosen tool stops), then the sections of the
@@ -563,7 +571,8 @@ synthetic paste, global hotkeys, media keys, per-app volume, the per-app boost a
 (`app_boost`) and whether it waits for a switch because it delays the sound (`delayed_boost`),
 one app on another output (`app_output`), choosing the default output (`output_choice`) and
 input (`input_choice`), colour pick, keep awake, machine
-load, processes, overlay windows, whether Homebrew can exist on the OS), `Support::Available`, `Limited(key)` (works, the key of
+load, processes, overlay windows, a pointer watch over the whole screen (`global_pointer`),
+whether Homebrew can exist on the OS), `Support::Available`, `Limited(key)` (works, the key of
 the text that says the limit) or `Absent`. The backend probes them once, at the first call:
 on Linux the same OS offers different functions per session (GNOME on Wayland has no layer
 shell and no clipboard data control, KDE and wlroots have both; the portals differ per
@@ -590,6 +599,8 @@ Who asks:
   closed: where the OS cannot tell which app made a copy, the strictest rule of the table
   applies to every copy (one "Never save" keeps every unknown copy out of the history).
 - Without a tray the app runs with its main window and its hotkeys.
+- Without `global_pointer` (X11) the island closes when the pointer leaves it, offers no hover
+  key and learns of the pointer from its own window's events on its zone.
 - The test seam: a feature's own tests run it on any OS (`cfg!(test) || capability`).
 
 **Folders** (`app_dirs() -> AppDirs { config, data, state, cache, runtime }`):
@@ -711,7 +722,11 @@ plays the app on the default or no volume tap is left (quit). A route to the dev
 default is
 not made (the tap follows the default); the service's tap target tells a chosen device from the
 default it follows (`TapTarget::routed`), so when the default moves off the chosen device the tap
-is rebuilt and routed. A route the system refuses for one app (a process the audio service does not
+is rebuilt and routed. While none of a row's apps plays on the chosen device 400 ms after the route
+and one plays elsewhere (it opened a device explicitly, or resumed an old stream), its
+`TapMeter::kept_device` makes the row show that device (no error; `app_output` stays offered);
+the route stays, and the row shows the chosen device again once an app of it plays there or the
+recorded device goes away. A route the system refuses for one app (a process the audio service does not
 know, E_INVALIDARG) leaves that app unrouted with one stderr line; only interface-level evidence
 (E_NOTIMPL / E_NOINTERFACE / an RPC failure, or Set returned S_OK and the device did not read back)
 withdraws `app_output` for the run (the app device buttons disappear, one stderr line; the tap goes
@@ -725,8 +740,9 @@ The sessions are cached per endpoint and kept current by `IAudioSessionNotificat
 sessions) and `IAudioSessionEvents` (state, volume, disconnect), which also only send a token;
 on a session a boost holds, a volume change from elsewhere or the start of playing also sets the
 hush atomic, and a change of state has the worker read the sessions at once; a new session sets
-it only when its pid is a boosted app's (published in atomics), another process's has the worker
-read at once and stop a boost whose process tree it is in; Toolcrab's own
+it only when its pid is a boosted app's (published in atomics); a tapped app's (also published)
+has the worker read at once, so the tap holds it before it plays long at its own volume; while a
+boost runs another process's does too, and stops a boost whose process tree it is in; Toolcrab's own
 volume writes carry a context GUID so their notifications are ignored. A tap
 (per-app volume) holds the sessions of its processes, the newest hold owning a session: up to
 100 % the gain is the session volume (`ISimpleAudioVolume`, balance through
@@ -737,10 +753,13 @@ microphone's from a capture stream run only while asked for) are read too. Above
 tree under MMCSS: the session is lowered to -60 dB (`QUIET`), its sound is captured with a
 process loopback (`ActivateAudioInterfaceAsync`) and played again on the endpoint its playing
 sessions are on (refused when they are on more than one) × gain / session volume for the blocks captured (by
-their QPC timestamps) from 60 ms after the lowering, as the engine applies a volume 30–40 ms late; earlier blocks only top the app, still
-playing itself, up to the gain, and the session is lowered only once the copy has played for
-50 ms, so the copy is heard when the app goes quiet; no block plays while it is louder than
-`GUARD` times the expected level. The copy comes 20–40 ms late, so `delayed_boost` keeps it
+their QPC timestamps) from 60 ms after the lowering, as the engine applies a volume 30–40 ms late; earlier blocks heard (by their render queue)
+before that point only top the app, still playing itself, up to the gain, those heard after it
+play × gain / the volume before the lowering, and the session is lowered only once the copy has played for
+50 ms and is not hushed, so the copy is heard when the app goes quiet, and counts as lowered only
+when every held session that plays (live state) took `QUIET`; no block plays while it is louder than
+`GUARD` times the expected level. A copy block mixed `GONE` (10 ms) or more after the lowering is taken as heard
+alone, the app's own sound being out of the mix by then. The copy comes 20–40 ms late, so `delayed_boost` keeps it
 behind the setting `audio.boost_above_100` (off: the range ends at 100 %). Every session volume
 changed is listed with what it had in `<state>/audio/changed-sessions.json` while the list is
 not empty, and given back when its tap ends; a boosted session also gets it back while it plays
@@ -751,8 +770,8 @@ errors are `TapError::Failed { step, status }`, never `Refused`. A boost
 that is refused (a helper process in the tree plays on its own, sessions on several endpoints,
 Toolcrab in the tree) or fails (capture or playback) leaves the app at 100 % and is tried again
 after 5 s; while an app's sound may still be moving to another device (several endpoints, or not yet
-on the device its tap routed it to, for less than 1 s) the boost instead waits, retrying every 200
-ms with no problem shown, and never plays its copy where the app no longer plays; meanwhile the
+on the device its tap routed it to, for less than 400 ms; a playing stream moves in 30–40 ms) the
+boost instead waits, retrying every 50 ms with no problem shown, and never plays its copy where the app no longer plays; meanwhile the
 worker sets a `BoostProblem` on the tap's `TapMeter`, which reaches
 `AudioApp::boost_problem` above 100 % and unmuted, and the row shows the reason instead of the boost colour. The plain
 rules are in `windows/audio_model.rs` and `windows/session_model.rs`. A test build reaches none
@@ -836,7 +855,11 @@ Ctrl+Shift+V in terminals, a portal or uinput), media control through MPRIS, and
   and removes taps, next to the platform's HAL watcher thread (HAL listeners only send a
   message; the watcher merges bursts and does all HAL reads); the timer has a waiter thread that
   sleeps until the nearest end (no ticking); the monitor and processes samplers read the system
-  on their own threads.
+  on their own threads. On Windows the island's pointer watch polls the cursor and the mouse
+  buttons on `toolcrab-pointer` (every 16 ms while the pointer moves or a button is held, every
+  100 ms after it rested for a second; no system-wide hook), and its screen watch looks at the
+  monitors and the shell's full-screen state every 500 ms on `toolcrab-screens`; both end when
+  the island drops its watch.
 - **Leases: read only while visible.** The monitor and processes samplers run only while
   someone holds a lease (6 s). Every drawn view, and every command, renews it, so the sampler
   sleeps when nothing shows its numbers; both run on `toolcrab_core::lease` (`Lease`,

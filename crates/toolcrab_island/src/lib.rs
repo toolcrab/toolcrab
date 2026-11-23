@@ -1,8 +1,9 @@
-//! The island: a black shape on the notch (or a capsule in the menu bar on screens without
-//! one) that opens like the iPhone's Dynamic Island and shows the sections of the running
-//! features. `service` is the pure part (state machine, spring, geometry); `ui` is the window.
-//! It knows nothing about other features: the app hands it their sections, and features post
-//! closed-island notices and activities through `toolcrab_core::notice`.
+//! The island: a black shape on the notch (a capsule in the menu bar on screens without one,
+//! a thin strip at the top edge over a desktop panel) that opens like the iPhone's Dynamic
+//! Island and shows the sections of the running features. `service` is the pure part (state
+//! machine, spring, geometry); `ui` is the window. It knows nothing about other features: the
+//! app hands it their sections, and features post closed-island notices and activities through
+//! `toolcrab_core::notice`.
 
 pub mod service;
 pub mod ui;
@@ -42,6 +43,9 @@ pub struct IslandSettings {
     pub notify_volume: bool,
     /// The closed island shows compact activities (keep awake).
     pub show_activities: bool,
+    /// Points; the closed strip's thickness where the closed island is a strip; kept between
+    /// 2 and 5 (see `strip_thickness`).
+    pub strip_thickness: i64,
 }
 
 impl Default for IslandSettings {
@@ -57,6 +61,7 @@ impl Default for IslandSettings {
             notify_copy: true,
             notify_volume: true,
             show_activities: true,
+            strip_thickness: service::tuning::DEFAULT_STRIP_THICKNESS,
         }
     }
 }
@@ -75,27 +80,26 @@ impl IslandSettings {
     }
 
     /// The key hover needs in this session: none where held keys cannot be read system-wide
-    /// (no `GlobalPointer`).
+    /// (no `GlobalPointer`) or this key cannot be (`modifier_readable`).
     pub fn hover_key(&self, capabilities: &toolcrab_platform::Capabilities) -> Option<ModifierKey> {
-        self.hover_modifier()
-            .filter(|_| capabilities.global_pointer.usable())
+        self.hover_modifier().filter(|key| {
+            capabilities.global_pointer.usable() && toolcrab_platform::modifier_readable(*key)
+        })
     }
 
     /// The key hover needs; `None` for none (also for an unknown value).
     pub fn hover_modifier(&self) -> Option<ModifierKey> {
-        match self.hover_modifier.as_str() {
-            "option" => Some(ModifierKey::Option),
-            "control" => Some(ModifierKey::Control),
-            "command" => Some(ModifierKey::Command),
-            "shift" => Some(ModifierKey::Shift),
-            "fn" => Some(ModifierKey::Fn),
-            _ => None,
-        }
+        modifier_of(&self.hover_modifier)
     }
 
     /// The close delay, clamped to the allowed range.
     pub fn close_delay(&self) -> std::time::Duration {
         service::tuning::clamp_close_delay(self.close_delay_ms)
+    }
+
+    /// The strip's thickness in points, clamped to the allowed range.
+    pub fn strip_thickness(&self) -> f32 {
+        service::tuning::clamp_strip_thickness(self.strip_thickness)
     }
 
     /// Whether `notice` shows: its `island_switch` is on, or it names none. A switch that is
@@ -157,7 +161,7 @@ pub fn settings(section_ids: &[&'static str]) -> Vec<SettingSpec> {
             "Hover needs key",
             Kind::Enum(HOVER_MODIFIER_CHOICES.map(|(word, _)| word).to_vec()),
             json!(defaults.hover_modifier),
-            "A key that must be held for hover to open the island; none for no key.",
+            "A key that must be held for hover to open the island; none for no key. Fn cannot be read on Windows and acts as none there.",
         ),
         spec(
             "hotkey",
@@ -218,10 +222,20 @@ pub fn settings(section_ids: &[&'static str]) -> Vec<SettingSpec> {
             json!(defaults.show_activities),
             "The closed island shows small icons while something runs, like keep awake.",
         ),
+        spec(
+            "strip_thickness",
+            "Strip thickness",
+            Kind::Integer {
+                min: MIN_STRIP_THICKNESS,
+                max: MAX_STRIP_THICKNESS,
+            },
+            json!(defaults.strip_thickness),
+            "Points; how thick the closed island's thin strip is on a screen where it is a strip.",
+        ),
     ]
 }
 
-/// The `[island] hover_modifier` values with their labels on the settings page.
+/// The `[island] hover_modifier` values with their labels.
 pub const HOVER_MODIFIER_CHOICES: [(&str, &str); 6] = [
     ("none", "None"),
     ("option", "Option ⌥"),
@@ -230,6 +244,26 @@ pub const HOVER_MODIFIER_CHOICES: [(&str, &str); 6] = [
     ("shift", "Shift ⇧"),
     ("fn", "Fn"),
 ];
+
+/// The key a `hover_modifier` word names; `None` for "none" and unknown words.
+fn modifier_of(word: &str) -> Option<ModifierKey> {
+    match word {
+        "option" => Some(ModifierKey::Option),
+        "control" => Some(ModifierKey::Control),
+        "command" => Some(ModifierKey::Command),
+        "shift" => Some(ModifierKey::Shift),
+        "fn" => Some(ModifierKey::Fn),
+        _ => None,
+    }
+}
+
+/// The `HOVER_MODIFIER_CHOICES` this system can read (`modifier_readable`).
+pub fn readable_hover_modifier_choices() -> Vec<(&'static str, &'static str)> {
+    HOVER_MODIFIER_CHOICES
+        .into_iter()
+        .filter(|(word, _)| modifier_of(word).is_none_or(toolcrab_platform::modifier_readable))
+        .collect()
+}
 
 /// The `[island] sections` default of the settings spec: what a session where audio runs shows.
 pub const DEFAULT_SECTIONS: &[&str] = &[PREFERRED_SECTIONS[0]];
@@ -287,6 +321,11 @@ pub fn toggle_section(
 /// over a panel. A capsule under a notchless menu bar covers part of it.
 pub fn closed_place_unobtrusive(top: &toolcrab_platform::TopOfScreen) -> bool {
     top.notch.is_some() || top.over_foreign_content
+}
+
+/// Whether the closed island is a thin strip on `top`: no notch, over other programs' content.
+pub fn closed_shape_is_strip(top: &toolcrab_platform::TopOfScreen) -> bool {
+    service::geometry::is_strip(top.notch.is_some(), top.over_foreign_content)
 }
 
 /// Whether the island runs when the config does not say: where its closed place is
@@ -435,6 +474,9 @@ mod tests {
         assert!(default(false, true), "a strip over a desktop panel");
         assert!(default(true, true));
         assert!(!default(false, false), "a Mac without a notch: a capsule");
+        let strip = |notch, over| closed_shape_is_strip(&top(notch, over));
+        assert!(strip(false, true), "the thickness applies to a strip");
+        assert!(!strip(true, false) && !strip(true, true) && !strip(false, false));
     }
 
     #[test]
@@ -632,6 +674,27 @@ mod tests {
     }
 
     #[test]
+    fn the_strip_thickness_defaults_to_three_and_clamps() {
+        let mut settings = toolcrab_core::Settings::default();
+        let read = |settings: &toolcrab_core::Settings| {
+            settings
+                .section::<IslandSettings>(ID)
+                .unwrap()
+                .strip_thickness()
+        };
+        assert_eq!(read(&settings), 3.0);
+        for (written, thickness) in [(2, 2.0), (5, 5.0), (1, 2.0), (99, 5.0), (-3, 2.0)] {
+            settings.set_key(ID, "strip_thickness", written);
+            assert_eq!(read(&settings), thickness, "{written}");
+        }
+        settings.set_key(ID, "strip_thickness", "thick");
+        assert!(
+            settings.section::<IslandSettings>(ID).is_err(),
+            "a wrong type: the app uses the defaults"
+        );
+    }
+
+    #[test]
     fn the_closed_island_switches_default_on_and_read_back() {
         let mut settings = toolcrab_core::Settings::default();
         let read =
@@ -767,6 +830,24 @@ mod tests {
         assert_eq!(off.hover_key(&limited), Some(ModifierKey::Option));
         assert_eq!(off.hover_key(&local), None, "held keys cannot be read");
         assert_eq!(settings(true, "none").hover_key(&global), None);
+        assert_eq!(
+            settings(false, "fn").hover_key(&global).is_some(),
+            !cfg!(target_os = "windows"),
+            "Windows never sees Fn"
+        );
+    }
+
+    #[test]
+    fn the_settings_offer_only_the_hover_keys_this_system_can_read() {
+        let words: Vec<_> = readable_hover_modifier_choices()
+            .into_iter()
+            .map(|(word, _)| word)
+            .collect();
+        for word in ["none", "option", "control", "command", "shift"] {
+            assert!(words.contains(&word), "{word}");
+        }
+        assert_eq!(words.contains(&"fn"), !cfg!(target_os = "windows"));
+        assert_eq!(words.len(), if cfg!(target_os = "windows") { 5 } else { 6 });
     }
 
     #[test]

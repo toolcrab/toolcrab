@@ -11,7 +11,7 @@ use gpui_component::{Disableable, Sizable, ThemeMode as Mode, v_flex};
 use serde_json::json;
 use toolcrab_core::{Settings, ThemeMode};
 use toolcrab_island::IslandSettings;
-use toolcrab_platform::Capability;
+use toolcrab_platform::{Capabilities, Capability};
 use toolcrab_ui::host::read_section;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, hotkeys, key, t};
@@ -231,173 +231,216 @@ pub fn island_page() -> PageSpec {
         icon: Lucide::PanelsTopLeft,
         rank: 50,
         groups: Rc::new(|settings, capabilities| {
-            let now = island(settings);
-            let mut hover = Group::new().row(
+            island_groups(
+                settings,
+                capabilities,
+                crate::island::closed_shape_is_strip(),
+            )
+        }),
+    }
+}
+
+/// The groups of the Island page; `strip`: the closed island is a thin strip on this screen.
+pub(super) fn island_groups(
+    settings: &Settings,
+    capabilities: &Capabilities,
+    strip: bool,
+) -> Vec<Group> {
+    let now = island(settings);
+    let mut hover = Group::new().row(
+        Row::new(
+            Text::SettingLabel("island.open_on_hover"),
+            Control::switch("island.open_on_hover", |cx| {
+                crate::island::island_settings(cx).open_on_hover
+            }),
+        )
+        .description(Text::Key(key!("settings.island.open_on_hover_description"))),
+    );
+    if now.open_on_hover {
+        let delays = toolcrab_island::service::tuning::OPEN_DELAY_CHOICES
+            .into_iter()
+            .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))
+            .collect();
+        // Only the keys that work here; every one in tests, so golden files agree on all systems.
+        let choices = if cfg!(test) {
+            toolcrab_island::HOVER_MODIFIER_CHOICES.to_vec()
+        } else {
+            toolcrab_island::readable_hover_modifier_choices()
+        };
+        let keys = choices
+            .iter()
+            .map(|(value, _)| {
+                (
+                    SharedString::from(*value),
+                    SharedString::from(hover_modifier_label(value)),
+                )
+            })
+            .collect();
+        hover = hover
+            .row(
                 Row::new(
-                    Text::SettingLabel("island.open_on_hover"),
-                    Control::switch("island.open_on_hover", |cx| {
-                        crate::island::island_settings(cx).open_on_hover
+                    Text::SettingLabel("island.open_delay_ms"),
+                    Control::integers("island.open_delay_ms", delays, |cx| {
+                        SharedString::from(
+                            crate::island::island_settings(cx).open_delay_ms.to_string(),
+                        )
                     }),
                 )
-                .description(Text::Key(key!("settings.island.open_on_hover_description"))),
-            );
-            if now.open_on_hover {
-                let delays = toolcrab_island::service::tuning::OPEN_DELAY_CHOICES
-                    .into_iter()
-                    .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))
-                    .collect();
-                let keys = toolcrab_island::HOVER_MODIFIER_CHOICES
-                    .into_iter()
-                    .map(|(value, _)| {
-                        (
-                            SharedString::from(value),
-                            SharedString::from(hover_modifier_label(value)),
-                        )
-                    })
-                    .collect();
-                hover = hover
-                    .row(
-                        Row::new(
-                            Text::SettingLabel("island.open_delay_ms"),
-                            Control::integers("island.open_delay_ms", delays, |cx| {
-                                SharedString::from(
-                                    crate::island::island_settings(cx).open_delay_ms.to_string(),
-                                )
-                            }),
-                        )
-                        .description(Text::Key(key!("settings.island.open_delay_description"))),
-                    )
-                    .row(
-                        Row::new(
-                            Text::SettingLabel("island.hover_modifier"),
-                            Control::words("island.hover_modifier", keys, |cx| {
-                                let value = crate::island::island_settings(cx).hover_modifier;
-                                let known = toolcrab_island::HOVER_MODIFIER_CHOICES
-                                    .iter()
-                                    .any(|(choice, _)| *choice == value);
-                                SharedString::from(if known { value } else { "none".into() })
-                            }),
-                        )
-                        .description(Text::Key(key!(
-                            "settings.island.hover_modifier_description"
-                        )))
-                        .needs(Some(Capability::GlobalPointer)),
-                    );
-            }
-            let hotkey = match now.hotkey.trim() {
-                "" => t!("settings.island.hotkey_none"),
-                text => text.to_string(),
-            };
-            let hover = hover.row(
+                .description(Text::Key(key!("settings.island.open_delay_description"))),
+            )
+            .row(
                 Row::new(
-                    Text::SettingLabel("island.hotkey"),
-                    hotkeys::field(toolcrab_island::ID, hotkey, now.hotkey.clone()),
-                )
-                .description(hotkeys::description(key!(
-                    "settings.island.hotkey_description"
-                )))
-                .needs(Some(Capability::GlobalHotkeys)),
-            );
-            let shown = Group::new()
-                .title(Text::SettingLabel("island.sections"))
-                .rows(
-                    crate::popover::sections()
-                        .into_iter()
-                        .map(|(id, title_key)| {
-                            Row::new(
-                                Text::Key(title_key),
-                                Control::Switch {
-                                    setting: "island.sections",
-                                    read: Rc::new(move |cx| crate::island::shows_section(id, cx)),
-                                    write: Rc::new(move |on, cx| {
-                                        json!(known_words(
-                                            "island.sections",
-                                            crate::island::sections_after(id, on, cx)
-                                        ))
-                                    }),
-                                },
-                            )
-                            .description(Text::Key(key!("settings.island.sections_description")))
-                            .needs(crate::features::needs(id))
-                        }),
-                );
-            // `feature`: the one whose notices the switch lets through (none: any).
-            let closed_switch = |name: &'static str,
-                                 read: fn(&IslandSettings) -> bool,
-                                 description,
-                                 feature: Option<&str>| {
-                Row::new(
-                    Text::SettingLabel(name),
-                    Control::switch(name, move |cx| read(&crate::island::island_settings(cx))),
-                )
-                .description(Text::Key(description))
-                .needs(feature.and_then(crate::features::needs))
-            };
-            let closed = Group::new()
-                .title(Text::Key(key!("settings.island.closed")))
-                .row(closed_switch(
-                    "island.notify_copy",
-                    |settings| settings.notify_copy,
-                    key!("settings.island.notify_copy_description"),
-                    Some("clipboard"),
-                ))
-                .row(closed_switch(
-                    "island.notify_volume",
-                    |settings| settings.notify_volume,
-                    key!("settings.island.notify_volume_description"),
-                    Some("audio"),
-                ))
-                .row(closed_switch(
-                    "island.show_activities",
-                    |settings| settings.show_activities,
-                    key!("settings.island.show_activities_description"),
-                    None,
-                ));
-            let mut behaviour = Group::new().row(
-                Row::new(
-                    Text::SettingLabel("island.close_on_leave"),
-                    Control::switch("island.close_on_leave", |cx| {
-                        crate::island::island_settings(cx).close_on_leave
+                    Text::SettingLabel("island.hover_modifier"),
+                    Control::words("island.hover_modifier", keys, move |cx| {
+                        let value = crate::island::island_settings(cx).hover_modifier;
+                        let known = choices.iter().any(|(choice, _)| *choice == value);
+                        SharedString::from(if known { value } else { "none".into() })
                     }),
                 )
                 .description(Text::Key(key!(
-                    "settings.island.close_on_leave_description"
+                    "settings.island.hover_modifier_description"
                 )))
                 .needs(Some(Capability::GlobalPointer)),
             );
-            if now.closes_on_leave(capabilities) {
-                let delays = toolcrab_island::service::tuning::CLOSE_DELAY_CHOICES
-                    .into_iter()
-                    .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))
-                    .collect();
-                behaviour = behaviour.row(
-                    Row::new(
-                        Text::SettingLabel("island.close_delay_ms"),
-                        Control::integers("island.close_delay_ms", delays, |cx| {
-                            SharedString::from(
-                                crate::island::island_settings(cx)
-                                    .close_delay_ms
-                                    .to_string(),
-                            )
-                        }),
-                    )
-                    .description(Text::Key(key!("settings.island.close_delay_description"))),
-                );
-            }
-            vec![
-                quick_group(Place::Island, Text::SettingLabel("island.quick")),
-                shown,
-                closed,
-                behaviour,
-                hover,
-            ]
-        }),
     }
+    let hotkey = match now.hotkey.trim() {
+        "" => t!("settings.island.hotkey_none"),
+        text => text.to_string(),
+    };
+    let hover = hover.row(
+        Row::new(
+            Text::SettingLabel("island.hotkey"),
+            hotkeys::field(toolcrab_island::ID, hotkey, now.hotkey.clone()),
+        )
+        .description(hotkeys::description(key!(
+            "settings.island.hotkey_description"
+        )))
+        .needs(Some(Capability::GlobalHotkeys)),
+    );
+    let shown = Group::new()
+        .title(Text::SettingLabel("island.sections"))
+        .rows(
+            crate::popover::sections()
+                .into_iter()
+                .map(|(id, title_key)| {
+                    Row::new(
+                        Text::Key(title_key),
+                        Control::Switch {
+                            setting: "island.sections",
+                            read: Rc::new(move |cx| crate::island::shows_section(id, cx)),
+                            write: Rc::new(move |on, cx| {
+                                json!(known_words(
+                                    "island.sections",
+                                    crate::island::sections_after(id, on, cx)
+                                ))
+                            }),
+                        },
+                    )
+                    .description(Text::Key(key!("settings.island.sections_description")))
+                    .needs(crate::features::needs(id))
+                }),
+        );
+    // `feature`: the one whose notices the switch lets through (none: any).
+    let closed_switch = |name: &'static str,
+                         read: fn(&IslandSettings) -> bool,
+                         description,
+                         feature: Option<&str>| {
+        Row::new(
+            Text::SettingLabel(name),
+            Control::switch(name, move |cx| read(&crate::island::island_settings(cx))),
+        )
+        .description(Text::Key(description))
+        .needs(feature.and_then(crate::features::needs))
+    };
+    let mut closed = Group::new()
+        .title(Text::Key(key!("settings.island.closed")))
+        .row(closed_switch(
+            "island.notify_copy",
+            |settings| settings.notify_copy,
+            key!("settings.island.notify_copy_description"),
+            Some("clipboard"),
+        ))
+        .row(closed_switch(
+            "island.notify_volume",
+            |settings| settings.notify_volume,
+            key!("settings.island.notify_volume_description"),
+            Some("audio"),
+        ))
+        .row(closed_switch(
+            "island.show_activities",
+            |settings| settings.show_activities,
+            key!("settings.island.show_activities_description"),
+            None,
+        ));
+    if strip {
+        let thicknesses = toolcrab_island::service::tuning::STRIP_THICKNESS_CHOICES
+            .into_iter()
+            .map(|points| (SharedString::from(points.to_string()), points_label(points)))
+            .collect();
+        closed = closed.row(
+            Row::new(
+                Text::SettingLabel("island.strip_thickness"),
+                Control::integers("island.strip_thickness", thicknesses, |cx| {
+                    SharedString::from(
+                        crate::island::island_settings(cx)
+                            .strip_thickness
+                            .to_string(),
+                    )
+                }),
+            )
+            .description(Text::Key(key!(
+                "settings.island.strip_thickness_description"
+            ))),
+        );
+    }
+    let mut behaviour = Group::new().row(
+        Row::new(
+            Text::SettingLabel("island.close_on_leave"),
+            Control::switch("island.close_on_leave", |cx| {
+                crate::island::island_settings(cx).close_on_leave
+            }),
+        )
+        .description(Text::Key(key!(
+            "settings.island.close_on_leave_description"
+        )))
+        .needs(Some(Capability::GlobalPointer)),
+    );
+    if now.closes_on_leave(capabilities) {
+        let delays = toolcrab_island::service::tuning::CLOSE_DELAY_CHOICES
+            .into_iter()
+            .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))
+            .collect();
+        behaviour = behaviour.row(
+            Row::new(
+                Text::SettingLabel("island.close_delay_ms"),
+                Control::integers("island.close_delay_ms", delays, |cx| {
+                    SharedString::from(
+                        crate::island::island_settings(cx)
+                            .close_delay_ms
+                            .to_string(),
+                    )
+                }),
+            )
+            .description(Text::Key(key!("settings.island.close_delay_description"))),
+        );
+    }
+    vec![
+        quick_group(Place::Island, Text::SettingLabel("island.quick")),
+        shown,
+        closed,
+        behaviour,
+        hover,
+    ]
 }
 
 /// "0.3 s", "1 s", "2 s" for a delay in milliseconds.
 pub(super) fn delay_label(ms: i64) -> SharedString {
     t!("settings.island.delay", seconds = ms as f64 / 1000.0).into()
+}
+
+/// "2 pt", "3 pt" for a thickness in points.
+pub(super) fn points_label(points: i64) -> SharedString {
+    t!("settings.island.points", points = points).into()
 }
 
 /// The label of `[island] hover_modifier` word `word` (one of `HOVER_MODIFIER_CHOICES`).

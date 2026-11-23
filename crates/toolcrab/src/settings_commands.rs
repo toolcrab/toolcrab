@@ -742,6 +742,7 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("island", "close_on_leave" | "close_delay_ms") => island::apply_close_on_leave,
         ("island", "hover_modifier") => island::apply_hover_modifier,
         ("island", "show_activities") => island::apply_show_activities,
+        ("island", "strip_thickness") => island::apply_strip_thickness,
         ("island", "sections" | "quick") => island::reload,
         ("island", "widgets" | "wide_widgets") => {
             |cx| crate::widgets::apply(crate::widgets::Place::Island, cx)
