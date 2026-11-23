@@ -165,6 +165,8 @@ settings:
         label: "マイクのレベルを表示"
       allow_call_apps:
         label: "通話アプリの音量調整を許可"
+      boost_above_100:
+        label: "100 %を超える音量を許可"
       volumes:
         label: "保存された音量"
     color:
@@ -287,6 +289,7 @@ settings:
     reset_order: "自動の順序に戻す"
     listen_mic_description: "サウンドパネルが画面に表示されている間だけマイクを測定します。オフ：マイクは一切録音されません。"
     allow_call_apps_description: "Zoom、Teams、FaceTime などの通話アプリをほかのアプリと同じように調整できます。通話のエコーキャンセルが正しく働かなくなるおそれがあります。オフ：一切変更しません。"
+    boost_above_100_description: "アプリを最大 2 倍の音量にできます。その場合、音が約 20〜40 ms 遅れます（動画では映像と音がずれ、ゲームや通話でも遅れを感じます）。100 %を超えている間、Windows の音量ミキサーではそのアプリがほぼ 0 %と表示され、Toolcrab が予期せず終了すると、Toolcrab を再び起動するまでそのアプリの音はほとんど聞こえません。100 %以下のアプリには影響しません。オフ：最大 100 %。"
     volumes_description: "変更した音量はアプリごとに記憶されます。"
     volumes_description_off: "変更した音量はアプリごとに記憶されます。リセットするには、「モジュール」で「アプリ別の音量」をオンにしてください。"
     reset_volumes:
@@ -548,6 +551,7 @@ audio:
     pro_audio: "独自にオーディオを管理する音楽制作アプリです。"
     processes_gone: "アプリのオーディオプロセスが終了しました。"
     no_output_device: "オーディオ出力装置がありません。"
+    failed: "サウンドシステムが処理を完了できませんでした（%{step}、エラー %{status}）。"
     no_microphone_access: "Toolcrab にはマイクの使用が許可されていません。"
     refused:
       macos: "macOSがオーディオタップを拒否しました（%{step}、エラー %{status}）。オーディオ収録の許可がない可能性があります。「システム設定」→「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」でToolcrabを許可してください。"
@@ -977,5 +981,4 @@ os:
 
 platform:
   limited:
-    app_volume: "アプリごとの音量はまだ変更できません。システムの音量、デバイス、マイクは使えます。"
     xwayland: "XWayland 経由で動作するアプリだけを認識します。ほかのアプリからのコピーには、リストで最も厳しいルールが適用されます。"

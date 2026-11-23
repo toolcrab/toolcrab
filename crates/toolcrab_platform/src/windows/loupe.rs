@@ -110,6 +110,26 @@ pub enum Action {
     Cancel,
 }
 
+/// The mouse buttons (physical, as `GetAsyncKeyState` reports them) and Esc held right now.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Pressed {
+    pub left: bool,
+    pub right: bool,
+    pub escape: bool,
+}
+
+/// The event as the user means it: with the buttons swapped, the hooks' physical left button
+/// is the secondary one. Keys are never swapped.
+pub fn logical(event: Event, swapped: bool) -> Event {
+    match event {
+        Event::LeftDown if swapped => Event::RightDown,
+        Event::RightDown if swapped => Event::LeftDown,
+        Event::LeftUp if swapped => Event::RightUp,
+        Event::RightUp if swapped => Event::LeftUp,
+        other => other,
+    }
+}
+
 /// The answer to one event: the action, and whether the event is kept from every other app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Step {
@@ -124,9 +144,43 @@ pub struct Picker {
     finished: bool,
     left_held: bool,
     right_held: bool,
+    polled: Option<Pressed>,
 }
 
 impl Picker {
+    /// True while a button whose press was swallowed is still down: its release must still be
+    /// swallowed too.
+    pub fn holding(&self) -> bool {
+        self.left_held || self.right_held
+    }
+
+    /// The (physical) events `now` shows against the previous poll, for when a hook is gone.
+    /// Repeating an event the hooks already gave changes nothing; the first poll only records.
+    pub fn poll(&mut self, now: Pressed) -> Vec<Event> {
+        let Some(before) = self.polled.replace(now) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        if now.left != before.left {
+            events.push(if now.left {
+                Event::LeftDown
+            } else {
+                Event::LeftUp
+            });
+        }
+        if now.right != before.right {
+            events.push(if now.right {
+                Event::RightDown
+            } else {
+                Event::RightUp
+            });
+        }
+        if now.escape && !before.escape {
+            events.push(Event::Escape);
+        }
+        events
+    }
+
     pub fn step(&mut self, event: Event) -> Step {
         let pass = |action| Step {
             action,
@@ -496,5 +550,66 @@ mod tests {
                 passed(Action::None),
             ]
         );
+    }
+
+    #[test]
+    fn the_picker_holds_from_a_swallowed_press_to_its_release() {
+        use Event::*;
+        let mut picker = Picker::default();
+        assert!(!picker.holding());
+        picker.step(LeftDown);
+        picker.step(Escape);
+        assert!(picker.holding(), "cancelled with the button still down");
+        picker.step(LeftUp);
+        assert!(!picker.holding());
+        let mut picker = Picker::default();
+        picker.step(RightDown);
+        assert!(picker.holding());
+        picker.step(RightUp);
+        assert!(!picker.holding());
+    }
+
+    #[test]
+    fn a_poll_gives_the_edges_and_the_hooks_events_repeat_harmlessly() {
+        use Event::*;
+        let down = Pressed {
+            left: true,
+            ..Pressed::default()
+        };
+        let mut picker = Picker::default();
+        assert_eq!(picker.poll(down), [], "the first poll only records");
+        assert_eq!(picker.poll(Pressed::default()), [LeftUp]);
+        assert_eq!(picker.poll(down), [LeftDown]);
+        let esc = Pressed {
+            escape: true,
+            ..down
+        };
+        assert_eq!(picker.poll(esc), [Escape]);
+        assert_eq!(picker.poll(esc), []);
+
+        let mut seen = Picker::default();
+        seen.step(LeftDown);
+        let before = seen.clone();
+        seen.step(LeftDown);
+        assert_eq!(seen, before, "the poll repeating a hooked press");
+        assert_eq!(seen.step(LeftUp).action, Action::Pick);
+        assert_eq!(seen.step(LeftUp), passed(Action::None), "and its release");
+    }
+
+    #[test]
+    fn swapped_buttons_exchange_left_and_right_only() {
+        use Event::*;
+        for (event, swapped) in [
+            (LeftDown, RightDown),
+            (RightDown, LeftDown),
+            (LeftUp, RightUp),
+            (RightUp, LeftUp),
+        ] {
+            assert_eq!(logical(event, true), swapped);
+            assert_eq!(logical(event, false), event);
+        }
+        for event in [Moved, Escape, OtherKey] {
+            assert_eq!(logical(event, true), event);
+        }
     }
 }

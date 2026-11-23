@@ -206,6 +206,9 @@ pub enum TapError {
     NoMicrophoneAccess,
     /// The system's microphone prompt is up and not answered yet; asking again later may work.
     MicrophoneAccessPending,
+    /// The audio system failed a step for a reason that is not a permission (`status` is its
+    /// error code).
+    Failed { step: &'static str, status: i32 },
 }
 
 impl std::fmt::Display for TapError {
@@ -227,6 +230,11 @@ impl std::fmt::Display for TapError {
             TapError::MicrophoneAccessPending => {
                 f.write_str("the microphone prompt is not answered yet")
             }
+            TapError::Failed { step, status } => write!(
+                f,
+                "the audio system could not {step} (error 0x{:08x})",
+                *status as u32
+            ),
         }
     }
 }
@@ -311,6 +319,12 @@ impl TapMeter {
     pub fn want_samples(&self, until: Instant) {
         self.samples_until
             .store(self.micros(until) + 1, Ordering::Relaxed);
+    }
+
+    /// Until when `want_samples` last asked for samples (`None`: never).
+    pub fn samples_until(&self) -> Option<Instant> {
+        let until = self.samples_until.load(Ordering::Relaxed);
+        (until > 0).then(|| self.started + Duration::from_micros(until - 1))
     }
 
     /// Keeps one buffer's samples (called on the audio thread): `interleaved` holds
@@ -698,7 +712,11 @@ mod tests {
         meter.keep_samples(&[0.5, 0.5], 1, 1.0, now);
         assert!(!meter.latest_samples(&mut out, now, FRESH), "never asked");
         assert_eq!(out, [9.0; 4], "untouched");
-        meter.want_samples(now + Duration::from_millis(600));
+        assert_eq!(meter.samples_until(), None);
+        let asked = now + Duration::from_millis(600);
+        meter.want_samples(asked);
+        let until = meter.samples_until().expect("asked");
+        assert!(until <= asked && asked - until < Duration::from_micros(1));
         meter.keep_samples(&[0.25, 0.5], 1, 1.0, now);
         assert!(meter.latest_samples(&mut out, now, FRESH));
         assert_eq!(out, [0.0, 0.0, 0.25, 0.5], "padded at the front");
@@ -1358,6 +1376,14 @@ mod tests {
         assert_eq!(
             TapError::MicrophoneAccessPending.to_string(),
             "the microphone prompt is not answered yet"
+        );
+        assert_eq!(
+            TapError::Failed {
+                step: "read the app's sound",
+                status: 0x8889_0004_u32 as i32
+            }
+            .to_string(),
+            "the audio system could not read the app's sound (error 0x88890004)"
         );
         let refused = TapError::Refused {
             step: "create the tap",

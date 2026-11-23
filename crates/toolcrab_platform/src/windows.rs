@@ -3,16 +3,19 @@
 //! hotkeys live on their own thread, a paste is a synthetic Ctrl+V and keep awake is a power
 //! request. The screen arithmetic, the tray glyph, the tray menu's model, the keys' numbers,
 //! the clipboard's formats, the naming of apps, the machine load's arithmetic, the process
-//! table's rules, the colour loupe's rules, the settings pages, the media sessions' names and the
-//! sound model are plain Rust, so they build and are tested on every OS; `shell`, `monitors`,
-//! `hotkeys`, `paste`, `clipboard`, `apps`, `imaging`, `awake`, `sampler`, `processes`,
-//! `autostart`, `color`, `audio` and `console` (its Win32 half) talk to Win32, `media` to WinRT.
+//! table's rules, the colour loupe's rules, the settings pages, the media sessions' names, the
+//! sound model and the per-app volume's rules are plain Rust, so they build and are tested on
+//! every OS; `shell`, `monitors`, `hotkeys`, `paste`, `clipboard`, `apps`, `imaging`, `awake`,
+//! `sampler`, `processes`, `autostart`, `color`, `audio`, `audio_boost` and `console` (its
+//! Win32 half) talk to Win32, `media` to WinRT.
 
 pub mod app_names;
 #[cfg(target_os = "windows")]
 pub(crate) mod apps;
 #[cfg(target_os = "windows")]
 pub(crate) mod audio;
+#[cfg(target_os = "windows")]
+mod audio_boost;
 pub mod audio_model;
 #[cfg(target_os = "windows")]
 pub(crate) mod autostart;
@@ -47,6 +50,7 @@ pub mod run_key;
 #[cfg(target_os = "windows")]
 pub(crate) mod sampler;
 pub mod screens;
+pub mod session_model;
 pub mod settings;
 #[cfg(target_os = "windows")]
 pub(crate) mod shell;
@@ -77,7 +81,7 @@ pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
     use std::time::Duration;
     let (sender, receiver) = mpsc::channel();
     let target = url.to_owned();
-    // `ShellExecuteW` pumps window messages, which on the UI thread re-enters GPUI's window
+    // `ShellExecuteExW` pumps window messages, which on the UI thread re-enters GPUI's window
     // procedure while it is borrowed (a panic there aborts the app), so it runs on its own thread.
     std::thread::Builder::new()
         .name("toolcrab-open".into())
@@ -96,32 +100,29 @@ fn shell_open(url: &str) -> anyhow::Result<()> {
     use ::windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
     };
-    use ::windows::Win32::UI::Shell::ShellExecuteW;
+    use ::windows::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
     use ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use ::windows::core::{HSTRING, PCWSTR, w};
     // SAFETY: no reserved pointer; a success is balanced by `CoUninitialize` below.
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
     let target = HSTRING::from(url);
-    // SAFETY: every string is NUL-terminated and outlives the call, which keeps no pointer.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &target,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
+    // NOASYNC: this thread exits right after the call; NO_UI: a missing handler fails fast
+    // instead of opening a dialog that would block it.
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(target.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
     };
+    // SAFETY: `info` and its strings are live for the call, which keeps no pointer.
+    let opened = unsafe { ShellExecuteExW(&mut info) };
     if com.is_ok() {
         // SAFETY: balances the successful `CoInitializeEx` above on this thread.
         unsafe { CoUninitialize() };
     }
-    // A value above 32 is success; the rest are error codes.
-    let code = result.0 as isize;
-    anyhow::ensure!(
-        code > 32,
-        "could not open {url} (ShellExecute error {code})"
-    );
-    Ok(())
+    opened.map_err(|error| anyhow::anyhow!("could not open {url}: {error}"))
 }

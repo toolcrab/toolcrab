@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use ::windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use ::windows::Win32::Graphics::Gdi::{
@@ -18,22 +19,25 @@ use ::windows::Win32::System::Threading::GetCurrentThreadId;
 use ::windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
-use ::windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VIRTUAL_KEY, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+};
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
     GetMessageW, GetSystemMetrics, HC_ACTION, HHOOK, HOOKPROC, HWND_TOPMOST, KBDLLHOOKSTRUCT,
-    LWA_ALPHA, MSG, PM_NOREMOVE, PeekMessageW, PostQuitMessage, PostThreadMessageW, RegisterClassW,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowPos,
-    SetWindowsHookExW, UnhookWindowsHookEx, UnregisterClassW, WDA_EXCLUDEFROMCAPTURE,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOWS_HOOK_ID, WM_APP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_LAYERED,
+    KillTimer, LWA_ALPHA, MSG, PM_NOREMOVE, PeekMessageW, PostQuitMessage, PostThreadMessageW,
+    RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+    SetTimer, SetWindowDisplayAffinity, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    UnhookWindowsHookEx, UnregisterClassW, WDA_EXCLUDEFROMCAPTURE, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WINDOWS_HOOK_ID, WM_APP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use ::windows::core::{PCWSTR, w};
 use anyhow::{Context, Result, anyhow, bail};
 
-use super::loupe::{self, Action, Event, Magnified, Picker};
+use super::loupe::{self, Action, Event, Magnified, Picker, Pressed};
 use super::screens::PixelRect;
 use crate::{OnColorPicked, Support};
 
@@ -41,6 +45,10 @@ const REPAINT: u32 = WM_APP;
 const PICK: u32 = WM_APP + 1;
 const CANCEL: u32 = WM_APP + 2;
 const CLASS: PCWSTR = w!("ToolcrabLoupe");
+/// How often the timer polls the keys and buttons, for when a hook is gone.
+const POLL_MS: u32 = 100;
+/// How long a finished pick waits for a swallowed button's release before it lets go.
+const RELEASE_WAIT: Duration = Duration::from_secs(1);
 
 /// Set while a pick runs: two pairs of hooks would each swallow half of the clicks.
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -102,8 +110,12 @@ fn run() -> Result<Option<[f64; 3]>> {
     let window = Loupe::new()?;
     let _mouse = Hook::install(WH_MOUSE_LL, Some(mouse_hook))?;
     let _keys = Hook::install(WH_KEYBOARD_LL, Some(key_hook))?;
+    let _timer = Timer::start()?;
     window.follow(&screen)?;
+    poll();
 
+    // The answer once decided, and when to stop waiting for a swallowed button's release.
+    let mut done: Option<(Result<Option<[f64; 3]>>, Instant)> = None;
     loop {
         // SAFETY: `message` is a live MSG.
         match unsafe { GetMessageW(&mut message, None, 0, 0) }.0 {
@@ -111,7 +123,7 @@ fn run() -> Result<Option<[f64; 3]>> {
                 "the colour picker's message loop failed: {}",
                 ::windows::core::Error::from_thread()
             ),
-            0 => return Ok(None),
+            0 => return done.map_or(Ok(None), |(answer, _)| answer),
             _ => {}
         }
         match message.message {
@@ -125,13 +137,79 @@ fn run() -> Result<Option<[f64; 3]>> {
                     eprintln!("toolcrab: the colour loupe could not draw: {error:#}");
                 }
             }
-            PICK => return pixel_at_pointer(&screen).map(Some),
-            CANCEL => return Ok(None),
+            WM_TIMER => poll(),
+            PICK | CANCEL if done.is_none() => {
+                let answer = if message.message == PICK {
+                    pixel_at_pointer(&screen).map(Some)
+                } else {
+                    Ok(None)
+                };
+                window.hide();
+                done = Some((answer, Instant::now() + RELEASE_WAIT));
+            }
             _ => {
                 // SAFETY: a message this thread's queue gave, for its own window.
                 unsafe { DispatchMessageW(&message) };
             }
         }
+        // The hooks stay until the release of a swallowed press is swallowed too.
+        if let Some((answer, _)) = done.take_if(|(_, until)| !holding() || Instant::now() >= *until)
+        {
+            return answer;
+        }
+    }
+}
+
+/// Feeds the keys and buttons held now to the picker; what a hook saw already changes nothing.
+fn poll() {
+    let down = |key: VIRTUAL_KEY| {
+        // SAFETY: plain value; the high bit is "down".
+        let state = unsafe { GetAsyncKeyState(i32::from(key.0)) };
+        state < 0
+    };
+    let now = Pressed {
+        left: down(VK_LBUTTON),
+        right: down(VK_RBUTTON),
+        escape: down(VK_ESCAPE),
+    };
+    SESSION.with_borrow_mut(|session| {
+        if let Some(session) = session {
+            for event in session.picker.poll(now) {
+                session.handle(event);
+            }
+        }
+    });
+}
+
+fn holding() -> bool {
+    SESSION.with_borrow(|session| {
+        session
+            .as_ref()
+            .is_some_and(|session| session.picker.holding())
+    })
+}
+
+/// A thread timer that wakes the loop to `poll`, killed when dropped.
+struct Timer(usize);
+
+impl Timer {
+    fn start() -> Result<Self> {
+        // SAFETY: no window and no callback: WM_TIMER goes to this thread's queue.
+        let id = unsafe { SetTimer(None, 0, POLL_MS, None) };
+        if id == 0 {
+            bail!(
+                "cannot start the colour picker's timer: {}",
+                ::windows::core::Error::from_thread()
+            );
+        }
+        Ok(Self(id))
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        // SAFETY: the id `SetTimer` gave this thread, killed once.
+        let _ = unsafe { KillTimer(None, self.0) };
     }
 }
 
@@ -193,7 +271,10 @@ impl Session {
 
     /// Runs `event` through the rules and posts what follows; true when it is swallowed.
     fn handle(&mut self, event: Event) -> bool {
-        let step = self.picker.step(event);
+        // Hooks and `GetAsyncKeyState` both report physical buttons.
+        // SAFETY: plain metric query.
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+        let step = self.picker.step(loupe::logical(event, swapped));
         let message = match step.action {
             Action::None => None,
             Action::Repaint if self.repaint_posted => None,
@@ -393,6 +474,11 @@ impl Loupe {
         // SAFETY: a live window of this thread.
         let _ = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
         Ok(window)
+    }
+
+    fn hide(&self) {
+        // SAFETY: a live window of this thread.
+        let _ = unsafe { ShowWindow(self.0, SW_HIDE) };
     }
 
     /// Moves the loupe beside the pointer and draws what is under the pointer.

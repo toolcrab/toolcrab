@@ -338,6 +338,9 @@ Capabilities:
   input_choice      available
   homebrew          available
   launch_at_login   available
+  app_boost         available
+  delayed_boost     available
+  app_output        available
 
 Permissions (of this process):
   accessibility     missing
@@ -390,6 +393,9 @@ Directories:
                     "input_choice": "available",
                     "homebrew": "available",
                     "launch_at_login": "available",
+                    "app_boost": "available",
+                    "delayed_boost": "available",
+                    "app_output": "available",
                 },
                 "permissions": { "accessibility": "missing" },
                 "directories": {

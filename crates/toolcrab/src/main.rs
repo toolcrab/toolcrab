@@ -88,6 +88,7 @@ fn main() {
                 std::process::exit(code);
             }
             start_features(cx);
+            toolcrab_platform::give_back_app_volumes();
             tray::start(cx);
             attention::watch_permission(cx);
             start_menus(cx);

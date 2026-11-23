@@ -80,6 +80,13 @@ fn apply_allow_call_apps(cx: &mut App) {
     model(cx).update(cx, |_, cx| cx.notify());
 }
 
+/// Gives the service the saved `[audio] boost_above_100`.
+fn apply_boost_above_100(cx: &mut App) {
+    let on = audio_settings(cx).boost_above_100;
+    model(cx).read(cx).handle().set_boost_allowed(on);
+    model(cx).update(cx, |_, cx| cx.notify());
+}
+
 /// Gives the mixer the saved `[audio] order`.
 fn apply_mixer_order(cx: &mut App) {
     let order = audio_settings(cx).order;
@@ -190,6 +197,9 @@ impl FeatureUi for AudioFeatureUi {
             model
                 .handle()
                 .set_call_apps_allowed(audio_config.allow_call_apps);
+            model
+                .handle()
+                .set_boost_allowed(audio_config.boost_above_100);
         });
         cx.set_global(AudioUi(model));
         if self.hears {
@@ -315,6 +325,7 @@ fn live(key: &str) -> Option<fn(&mut App)> {
         "listen_mic" => Some(apply_listen_mic),
         "device_controls_open" => Some(apply_device_controls),
         "allow_call_apps" => Some(apply_allow_call_apps),
+        "boost_above_100" => Some(apply_boost_above_100),
         _ => None,
     }
 }
@@ -338,7 +349,8 @@ fn volumes_description(settings: &Settings) -> &'static str {
     }
 }
 
-/// The mixer order, listening and call-app switches, and a reset of every remembered volume.
+/// The mixer order, listening, call-app and boost switches, and a reset of every remembered
+/// volume.
 fn audio_group(settings: &Settings) -> Group {
     let reset_field = Control::custom("reset-volumes", |options, _, cx| {
         let running = host::is_running(cx, ID);
@@ -386,6 +398,9 @@ fn audio_group(settings: &Settings) -> Group {
             .handle()
             .call_apps_allowed()
     });
+    let boost_field = Control::switch("audio.boost_above_100", |cx| {
+        cx.global::<AudioUi>().0.read(cx).handle().boost_allowed()
+    });
     Group::new()
         .row(
             Row::new(Text::SettingLabel("audio.sort"), sort_field)
@@ -404,6 +419,13 @@ fn audio_group(settings: &Settings) -> Group {
             Row::new(Text::SettingLabel("audio.allow_call_apps"), calls_field).description(
                 Text::Key(key!("settings.audio.allow_call_apps_description")),
             ),
+        )
+        .row(
+            Row::new(Text::SettingLabel("audio.boost_above_100"), boost_field)
+                .description(Text::Key(key!(
+                    "settings.audio.boost_above_100_description"
+                )))
+                .needs(Some(toolcrab_platform::Capability::DelayedBoost)),
         )
         .row(
             Row::new(Text::SettingLabel("audio.volumes"), reset_field)
@@ -468,7 +490,8 @@ mod tests {
     }
 
     #[test]
-    fn only_sort_order_listening_controls_and_call_apps_apply_live() {
+    fn only_sort_order_listening_controls_call_apps_and_boost_apply_live() {
+        assert!(live("boost_above_100").is_some());
         assert!(live("sort").is_some());
         assert!(live("order").is_some());
         assert!(live("listen_mic").is_some());
@@ -516,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn the_page_lists_sort_order_listening_call_apps_then_volumes() {
+    fn the_page_lists_sort_order_listening_call_apps_boost_then_volumes() {
         let page = ui().settings_page().unwrap();
         assert_eq!(
             (page.id, page.rank, page.icon),
@@ -532,8 +555,15 @@ mod tests {
                 Text::SettingLabel("audio.order"),
                 Text::SettingLabel("audio.listen_mic"),
                 Text::SettingLabel("audio.allow_call_apps"),
+                Text::SettingLabel("audio.boost_above_100"),
                 Text::SettingLabel("audio.volumes"),
             ]
+        );
+        let boost = &groups[0].rows[4];
+        assert_eq!(
+            boost.needs,
+            Some(toolcrab_platform::Capability::DelayedBoost),
+            "only where the boost needs the switch"
         );
         assert!(
             groups[0]

@@ -80,6 +80,14 @@ fn entries() -> Vec<Entry> {
     entries
 }
 
+/// Each process's parent pid, from one snapshot (empty when none can be taken).
+pub(crate) fn parent_pids() -> HashMap<u32, u32> {
+    entries()
+        .into_iter()
+        .map(|entry| (entry.pid, entry.ppid))
+        .collect()
+}
+
 /// `listed` each with a query handle (`None` when it cannot be opened), then checked against a
 /// second snapshot taken while the handles pin their pids: a pid reused between the first
 /// snapshot and the open is no longer listed with the same parent and name.

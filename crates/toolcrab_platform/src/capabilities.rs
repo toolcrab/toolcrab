@@ -62,6 +62,15 @@ pub struct Capabilities {
     pub homebrew: Support,
     /// Starting the app at login (`launch_at_login`, `set_launch_at_login`); never in a test build.
     pub launch_at_login: Support,
+    /// Per-app volume above 100 % (the mixer goes up to 200 %); offered only with
+    /// `per_app_volume`.
+    pub app_boost: Support,
+    /// The boost above 100 % delays the app's sound, so it stays off until the user turns it
+    /// on (`audio.boost_above_100`); offered only with `app_boost`.
+    pub delayed_boost: Support,
+    /// Playing one app on another output device than the default (`AudioSource::start_tap`'s
+    /// `output`); offered only with `per_app_volume`.
+    pub app_output: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -90,11 +99,14 @@ pub enum Capability {
     InputChoice,
     Homebrew,
     LaunchAtLogin,
+    AppBoost,
+    DelayedBoost,
+    AppOutput,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 22] = [
+    pub const ALL: [Capability; 25] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -117,6 +129,9 @@ impl Capability {
         Capability::InputChoice,
         Capability::Homebrew,
         Capability::LaunchAtLogin,
+        Capability::AppBoost,
+        Capability::DelayedBoost,
+        Capability::AppOutput,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -144,6 +159,9 @@ impl Capability {
             Capability::InputChoice => "input_choice",
             Capability::Homebrew => "homebrew",
             Capability::LaunchAtLogin => "launch_at_login",
+            Capability::AppBoost => "app_boost",
+            Capability::DelayedBoost => "delayed_boost",
+            Capability::AppOutput => "app_output",
         }
     }
 
@@ -151,9 +169,12 @@ impl Capability {
     pub fn requires(self) -> Option<Capability> {
         match self {
             Capability::GpuSample => Some(Capability::SystemSample),
-            Capability::OutputLevel | Capability::InputLevel | Capability::InputChoice => {
-                Some(Capability::PerAppVolume)
-            }
+            Capability::OutputLevel
+            | Capability::InputLevel
+            | Capability::InputChoice
+            | Capability::AppBoost
+            | Capability::AppOutput => Some(Capability::PerAppVolume),
+            Capability::DelayedBoost => Some(Capability::AppBoost),
             _ => None,
         }
     }
@@ -197,6 +218,7 @@ fn probe() -> Capabilities {
     return Capabilities::ALL
         .with(Capability::PerAppPlayback, Support::Absent)
         .with(Capability::OutputLevel, Support::Absent)
+        .with(Capability::DelayedBoost, Support::Absent)
         .with(Capability::LaunchAtLogin, crate::login_item::support());
 
     #[cfg(target_os = "linux")]
@@ -222,6 +244,8 @@ fn probe() -> Capabilities {
             output_level: audio,
             input_level: audio,
             input_choice: audio,
+            app_boost: audio,
+            app_output: audio,
             per_app_playback: bus.media,
             homebrew: Support::Available,
             launch_at_login: crate::login_item::support(),
@@ -232,7 +256,11 @@ fn probe() -> Capabilities {
     #[cfg(target_os = "windows")]
     return Capabilities {
         per_app_volume: crate::windows::audio::support(),
-        input_choice: crate::windows::audio::choice_support(),
+        input_choice: crate::windows::audio::support(),
+        output_level: crate::windows::audio::support(),
+        input_level: crate::windows::audio::support(),
+        app_boost: crate::windows::audio::boost_support(),
+        delayed_boost: crate::windows::audio::boost_support(),
         tray: Support::Available,
         global_hotkeys: Support::Available,
         synthetic_paste: Support::Available,
@@ -283,6 +311,9 @@ impl Capabilities {
             input_choice: support,
             homebrew: support,
             launch_at_login: support,
+            app_boost: support,
+            delayed_boost: support,
+            app_output: support,
         }
     }
 
@@ -311,6 +342,9 @@ impl Capabilities {
             Capability::InputChoice => self.input_choice,
             Capability::Homebrew => self.homebrew,
             Capability::LaunchAtLogin => self.launch_at_login,
+            Capability::AppBoost => self.app_boost,
+            Capability::DelayedBoost => self.delayed_boost,
+            Capability::AppOutput => self.app_output,
         }
     }
 
@@ -348,13 +382,16 @@ impl Capabilities {
             Capability::InputChoice => &mut self.input_choice,
             Capability::Homebrew => &mut self.homebrew,
             Capability::LaunchAtLogin => &mut self.launch_at_login,
+            Capability::AppBoost => &mut self.app_boost,
+            Capability::DelayedBoost => &mut self.delayed_boost,
+            Capability::AppOutput => &mut self.app_output,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 22] {
+    pub fn entries(&self) -> [(&'static str, Support); 25] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -379,6 +416,9 @@ impl Capabilities {
             input_choice,
             homebrew,
             launch_at_login,
+            app_boost,
+            delayed_boost,
+            app_output,
         } = *self;
         [
             ("tray", tray),
@@ -403,6 +443,9 @@ impl Capabilities {
             ("input_choice", input_choice),
             ("homebrew", homebrew),
             ("launch_at_login", launch_at_login),
+            ("app_boost", app_boost),
+            ("delayed_boost", delayed_boost),
+            ("app_output", app_output),
         ]
     }
 }
@@ -546,10 +589,18 @@ mod tests {
             Capability::OutputLevel,
             Capability::InputLevel,
             Capability::InputChoice,
+            Capability::AppBoost,
+            Capability::DelayedBoost,
+            Capability::AppOutput,
         ] {
             assert!(Capabilities::ALL.offers(Some(level)));
             assert!(!no_mixer.offers(Some(level)), "{level:?} without the mixer");
         }
+        let no_boost = Capabilities::ALL.with(Capability::AppBoost, Support::Absent);
+        assert!(
+            !no_boost.offers(Some(Capability::DelayedBoost)),
+            "no boost switch without a boost"
+        );
         let no_samples = Capabilities::ALL.with(Capability::SystemSample, Support::Absent);
         assert!(!no_samples.offers(gpu), "no GPU load without samples");
         let limited = samples.with(Capability::GpuSample, Support::Limited("platform.x"));
@@ -728,9 +779,10 @@ mod tests {
                 Capabilities::ALL
                     .with(Capability::PerAppPlayback, Support::Absent)
                     .with(Capability::OutputLevel, Support::Absent)
+                    .with(Capability::DelayedBoost, Support::Absent)
                     .with(Capability::LaunchAtLogin, Support::Absent),
-                "macOS offers every function but commanding one app's player, the output level \
-                 and, in a test build, launch at login"
+                "macOS offers every function but commanding one app's player, the output level, \
+                 a boost behind a switch and, in a test build, launch at login"
             );
         } else {
             // The tray, the hotkeys, pasting, the media keys, per-app playback, keep awake and the colour picker
@@ -746,6 +798,8 @@ mod tests {
                 output_level: Support::Absent,
                 input_level: Support::Absent,
                 input_choice: Support::Absent,
+                app_boost: Support::Absent,
+                app_output: Support::Absent,
                 tray: Support::Absent,
                 global_hotkeys: Support::Absent,
                 synthetic_paste: Support::Absent,

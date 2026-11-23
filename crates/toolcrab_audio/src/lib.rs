@@ -59,6 +59,9 @@ pub struct AudioSettings {
     pub device_controls_open: bool,
     /// Call apps (see `service::Denial::CallApp`) are controlled like any other app.
     pub allow_call_apps: bool,
+    /// An app's volume may go above 100 % where that delays its sound (Windows); see
+    /// `service::max_volume`.
+    pub boost_above_100: bool,
 }
 
 impl AudioSettings {
@@ -124,6 +127,19 @@ pub fn settings() -> Vec<SettingSpec> {
         .page("Audio"),
         SettingSpec::new(
             "audio",
+            "boost_above_100",
+            "Allow volume above 100 %",
+            Kind::Bool,
+            json!(false),
+            "An app can be made up to twice as loud. Its sound then comes about 20–40 ms late \
+             (lip sync drifts in videos; you feel it in games and calls), the Windows volume \
+             mixer shows it at almost 0 %, and if Toolcrab stops unexpectedly the app stays \
+             quiet until Toolcrab starts again. Apps at 100 % or below are not affected. Off: \
+             at most 100 %.",
+        )
+        .page("Audio"),
+        SettingSpec::new(
+            "audio",
             "volumes",
             "Saved volumes",
             Kind::Table { command: SET },
@@ -134,6 +150,15 @@ pub fn settings() -> Vec<SettingSpec> {
         )
         .page("Audio"),
     ]
+}
+
+/// Why `audio.set` cannot go above `max` here: the switch to turn on, when there is one.
+fn boost_hint(max: u16, switch: bool) -> &'static str {
+    if max < MAX_VOLUME && switch {
+        "; turn on audio.boost_above_100 (Allow volume above 100 %) for up to 200"
+    } else {
+        ""
+    }
 }
 
 pub const LIST: &str = "audio.list";
@@ -159,6 +184,9 @@ pub struct AudioFeature {
     fake: Option<(tests::FakeSource, OwnerLookup, std::path::PathBuf)>,
     #[cfg(test)]
     fake_players: Option<Arc<dyn service::Players>>,
+    /// Tests start with what this OS offers replaced (default `tests::native_boost`).
+    #[cfg(test)]
+    fake_capabilities: Option<toolcrab_platform::Capabilities>,
 }
 
 impl AudioFeature {
@@ -204,8 +232,10 @@ impl AudioHandle {
         self.shared.set_on_change(Arc::new(callback));
     }
 
-    /// Sets an app's volume (0–200) without waiting; the same path `audio.set` uses.
+    /// Sets an app's volume (0 to `max_volume`, clamped) without waiting; the same path
+    /// `audio.set` uses.
     pub fn set_volume(&self, bundle_id: &str, volume: i64) -> Result<(), String> {
+        let volume = volume.min(i64::from(self.shared.max_volume()));
         let change = |setting: &mut Setting| *setting = setting.with_volume(volume);
         self.shared
             .update(bundle_id, change, Apply::Async)
@@ -301,6 +331,22 @@ impl AudioHandle {
     /// Opens or closes the device controls; closed, no device level runs (not even the mic).
     pub fn set_device_controls_open(&self, open: bool) {
         self.shared.set_device_controls_open(open);
+    }
+
+    /// The highest volume the mixer offers now: 200, or 100 where the boost is missing or
+    /// waits for its switch.
+    pub fn max_volume(&self) -> u16 {
+        self.shared.max_volume()
+    }
+
+    /// A volume above 100 % is allowed where it needs the switch (off by default).
+    pub fn boost_allowed(&self) -> bool {
+        self.shared.boost_allowed()
+    }
+
+    /// Allows a volume above 100 %, or not; off, louder apps play at 100 % at once.
+    pub fn set_boost_allowed(&self, on: bool) {
+        self.shared.set_boost_allowed(on);
     }
 
     /// Call apps may be controlled (off by default).
@@ -438,7 +484,7 @@ impl Feature for AudioFeature {
                 self.shared.clone(),
                 store,
                 self.fake_players.clone(),
-                toolcrab_platform::Capabilities::ALL,
+                self.fake_capabilities.unwrap_or_else(tests::native_boost),
             )?;
             self.service = Some(service);
             return Ok(());
@@ -487,7 +533,8 @@ impl Feature for AudioFeature {
             },
             CommandSpec {
                 name: SET.into(),
-                description: "Set an app's volume in percent: 100 = its own volume, 0 = silent, up to 200 = twice as loud."
+                description: "Set an app's volume in percent: 100 = its own volume, 0 = silent, up to 200 = twice as \
+                              loud where the system allows it (Windows: only with audio.boost_above_100 on)."
                     .into(),
                 params: json!({
                     "type": "object",
@@ -659,6 +706,16 @@ impl Feature for AudioFeature {
             }
             SET => {
                 let volume = command.args["volume"].as_i64().unwrap_or(100);
+                let max = self.shared.max_volume();
+                if volume > i64::from(max) {
+                    let switch = self
+                        .shared
+                        .offers(toolcrab_platform::Capability::DelayedBoost);
+                    bail!(
+                        "`volume` must be at most {max} here{}",
+                        boost_hint(max, switch)
+                    );
+                }
                 let changed = self
                     .shared
                     .update(
@@ -834,6 +891,14 @@ pub(crate) mod tests {
     };
 
     pub(crate) use toolcrab_core::testing::TempDir;
+
+    /// Every audio function, the boost without a switch (as on macOS and Linux).
+    pub(crate) fn native_boost() -> toolcrab_platform::Capabilities {
+        toolcrab_platform::Capabilities::ALL.with(
+            toolcrab_platform::Capability::DelayedBoost,
+            toolcrab_platform::Support::Absent,
+        )
+    }
 
     /// What the fake audio system did, for the asserts.
     #[derive(Default)]
@@ -3085,6 +3150,165 @@ pub(crate) mod tests {
             read(&settings).is_err(),
             "not a bool: the caller uses the default"
         );
+    }
+
+    /// `setup` on a system offering `capabilities`, Music saved at 150 % as after a restart.
+    fn boosted_music(name: &str, capabilities: toolcrab_platform::Capabilities) -> Setup {
+        let dir = TempDir::new(name);
+        std::fs::write(
+            dir.path().join("volumes.json"),
+            r#"{"version":1,"apps":{"com.apple.Music":{"volume":150,"muted":false}}}"#,
+        )
+        .unwrap();
+        let source = FakeSource::default();
+        let owner: OwnerLookup = Arc::new(owners);
+        let feature = AudioFeature {
+            fake: Some((source.clone(), owner, dir.path().to_path_buf())),
+            fake_capabilities: Some(capabilities),
+            ..AudioFeature::default()
+        };
+        let handle = feature.audio_handle();
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        Setup {
+            registry,
+            source,
+            handle,
+            dir,
+        }
+    }
+
+    #[test]
+    fn a_boost_behind_the_switch_plays_at_most_100_until_allowed_and_keeps_the_saved_volume() {
+        let mut setup = boosted_music("au-boost-switch", toolcrab_platform::Capabilities::ALL);
+        started(&mut setup);
+        assert!(!setup.handle.boost_allowed(), "off by default");
+        assert_eq!(setup.handle.max_volume(), 100);
+        assert_eq!(app_named(&setup, "com.apple.Music").volume, 100);
+        assert!(
+            setup.source.taps().iter().all(|(_, gain)| *gain == 1.0),
+            "played at gain 1.0: {:?}",
+            setup.source.taps()
+        );
+        let error = run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 150 }),
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("at most 100")
+                && error.message.contains("audio.boost_above_100"),
+            "{error}"
+        );
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Browser", "volume": 50 }),
+        )
+        .unwrap();
+        assert_eq!(
+            saved_file(&setup.dir).unwrap()["apps"]["com.apple.Music"]["volume"],
+            150,
+            "a save while off keeps the saved 150"
+        );
+
+        setup.handle.set_boost_allowed(true);
+        assert_eq!(setup.handle.max_volume(), 200);
+        wait_until("music boosted", || {
+            setup.source.taps().contains(&(vec![200], 1.5))
+        });
+        assert_eq!(app_named(&setup, "com.apple.Music").volume, 150);
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 160 }),
+        )
+        .unwrap();
+
+        setup.handle.set_boost_allowed(false);
+        wait_until("music back at 100 %", || {
+            setup
+                .source
+                .taps()
+                .iter()
+                .all(|(pids, gain)| pids != &[200] || *gain == 1.0)
+        });
+        assert_eq!(app_named(&setup, "com.apple.Music").volume, 100);
+    }
+
+    #[test]
+    fn without_a_boost_switch_the_range_stays_200_whatever_it_says() {
+        let mut setup = boosted_music("au-boost-native", native_boost());
+        started(&mut setup);
+        for allowed in [false, true, false] {
+            setup.handle.set_boost_allowed(allowed);
+            assert_eq!(setup.handle.max_volume(), 200, "allowed: {allowed}");
+            wait_until("music boosted", || {
+                setup.source.taps() == [(vec![200], 1.5)]
+            });
+            assert_eq!(app_named(&setup, "com.apple.Music").volume, 150);
+            run(
+                &mut setup.registry,
+                SET,
+                json!({ "app": "Music", "volume": 200 }),
+            )
+            .unwrap();
+            run(
+                &mut setup.registry,
+                SET,
+                json!({ "app": "Music", "volume": 150 }),
+            )
+            .unwrap();
+        }
+        let error = run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 201 }),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (error.code, error.message.contains("audio.boost_above_100")),
+            (ErrorCode::InvalidArgs, false),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn boost_above_100_is_off_by_default_and_survives_a_save_and_load() {
+        let dir = TempDir::new("au-boost-setting");
+        let path = dir.path().join("config.toml");
+        let read = |settings: &toolcrab_core::Settings| {
+            settings
+                .section::<AudioSettings>("audio")
+                .map(|section| section.boost_above_100)
+        };
+        let mut settings = toolcrab_core::Settings::default();
+        assert!(!read(&settings).unwrap(), "off without a section");
+        settings.set_key("audio", "listen_mic", true);
+        assert!(!read(&settings).unwrap(), "off when the key is missing");
+        settings.set_key("audio", "boost_above_100", true);
+        settings.save(&path).unwrap();
+        let loaded = toolcrab_core::Settings::load(&path).unwrap();
+        assert!(read(&loaded).unwrap());
+        assert!(
+            loaded.section::<AudioSettings>("audio").unwrap().listen_mic,
+            "the other keys kept"
+        );
+        settings.set_key("audio", "boost_above_100", false);
+        settings.save(&path).unwrap();
+        assert!(!read(&toolcrab_core::Settings::load(&path).unwrap()).unwrap());
+        settings.set_key("audio", "boost_above_100", 1);
+        assert!(
+            read(&settings).is_err(),
+            "not a bool: the caller uses the default"
+        );
+        let spec = crate::settings()
+            .into_iter()
+            .find(|spec| spec.key == "boost_above_100")
+            .unwrap();
+        assert_eq!(spec.default, json!(false));
+        assert!(matches!(spec.kind, Kind::Bool));
     }
 
     #[test]

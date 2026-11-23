@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use toolcrab_platform::{AppId, Pid, TapError};
+use toolcrab_platform::{AppId, Capabilities, Capability, Pid, TapError};
 
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,18 @@ use super::balance::{MAX_BALANCE, snap_balance};
 
 /// Highest volume in percent (200 = twice as loud).
 pub const MAX_VOLUME: u16 = 200;
+
+/// The highest volume the mixer offers: `MAX_VOLUME` where this system boosts an app, and
+/// where the boost waits for a switch only while `boost_on`; 100 elsewhere.
+pub fn max_volume(capabilities: &Capabilities, boost_on: bool) -> u16 {
+    let boosts = capabilities.offers(Some(Capability::AppBoost));
+    let switched = capabilities.offers(Some(Capability::DelayedBoost));
+    if boosts && (boost_on || !switched) {
+        MAX_VOLUME
+    } else {
+        100
+    }
+}
 
 /// One app's volume as the user set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +87,14 @@ impl Setting {
         let balance = balance.clamp(-i64::from(MAX_BALANCE), i64::from(MAX_BALANCE)) as i32;
         Self {
             balance: snap_balance(balance),
+            ..self
+        }
+    }
+
+    /// This setting with the volume at most `max`; the mute and the balance stay.
+    pub fn capped(self, max: u16) -> Self {
+        Self {
+            volume: self.volume.min(max),
             ..self
         }
     }
@@ -445,6 +465,41 @@ mod tests {
         assert_eq!(Setting::new(201, false).volume, 200);
         assert_eq!(Setting::new(i64::MAX, false).volume, 200);
         assert_eq!(Setting::new(i64::MIN, false).volume, 0);
+    }
+
+    #[test]
+    fn the_range_goes_to_200_only_where_the_boost_works_and_is_allowed() {
+        use toolcrab_platform::Support;
+        let native = Capabilities::ALL.with(Capability::DelayedBoost, Support::Absent);
+        assert_eq!(
+            max_volume(&native, false),
+            200,
+            "macOS and Linux: no switch"
+        );
+        assert_eq!(max_volume(&native, true), 200);
+        let switched = Capabilities::ALL;
+        assert_eq!(max_volume(&switched, false), 100, "Windows, the switch off");
+        assert_eq!(max_volume(&switched, true), 200);
+        let none = Capabilities::ALL.with(Capability::AppBoost, Support::Absent);
+        assert_eq!(max_volume(&none, true), 100, "no process loopback");
+        assert_eq!(max_volume(&none, false), 100);
+        assert_eq!(max_volume(&Capabilities::NONE, true), 100);
+    }
+
+    #[test]
+    fn a_capped_setting_keeps_its_mute_and_balance() {
+        let setting = Setting::new(150, true).with_balance(-30);
+        assert_eq!(
+            setting.capped(100),
+            Setting {
+                volume: 100,
+                ..setting
+            }
+        );
+        assert_eq!(setting.capped(200), setting);
+        assert_eq!(Setting::new(60, false).capped(100).volume, 60);
+        assert!(Setting::new(150, false).capped(100).is_default());
+        assert_eq!(Setting::new(150, false).capped(100).gain(), 1.0);
     }
 
     #[test]

@@ -34,7 +34,7 @@ pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 pub use volume::{
     Action, Denial, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget, active_routes,
-    bundle_denial, can_heal, denial, plan, resolve, resolve_device,
+    bundle_denial, can_heal, denial, max_volume, plan, resolve, resolve_device,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -192,6 +192,10 @@ pub struct Shared {
     device_controls_open: Mutex<bool>,
     /// Call apps are controlled like any other (off: they are never tapped).
     call_apps_allowed: Mutex<bool>,
+    /// The user allows a volume above 100 % where it needs the switch (`max_volume`).
+    boost_allowed: Mutex<bool>,
+    /// What this OS offers, from the start of the service (before it: this session's).
+    capabilities: Mutex<Option<Capabilities>>,
     /// Meters of the running device levels, and the last shown level of each.
     device_meters: Mutex<BTreeMap<AudioSide, Arc<TapMeter>>>,
     device_levels: Mutex<BTreeMap<AudioSide, (f32, Instant)>>,
@@ -281,6 +285,8 @@ impl Shared {
         let players = lock(&self.players).clone();
         let playback = assign(&rows, &players);
         let now = Instant::now();
+        let max = self.max_volume();
+        let routed = self.offers(Capability::AppOutput);
         rows.into_iter()
             .zip(playback)
             .map(|(row, player)| {
@@ -288,13 +294,13 @@ impl Shared {
                 let denial = self.denial(&row);
                 // A denied app plays untouched, whatever is stored for it.
                 let setting = match denial {
-                    None => settings.get(&key).copied().unwrap_or_default(),
+                    None => settings.get(&key).copied().unwrap_or_default().capped(max),
                     Some(_) => Setting::default(),
                 };
                 let denied = denial.map(|denial| denial.to_string());
                 let output = routes
                     .get(&key)
-                    .filter(|_| denial.is_none())
+                    .filter(|_| denial.is_none() && routed)
                     .map(|route| AppOutput {
                         uid: route.uid.clone(),
                         name: route.name.clone(),
@@ -402,6 +408,11 @@ impl Shared {
         device: Option<&str>,
         apply: Apply,
     ) -> Result<(String, Option<Route>), String> {
+        if !self.offers(Capability::AppOutput) {
+            return Err(
+                toolcrab_platform::Unsupported("playing one app on another device").to_string(),
+            );
+        }
         let rows = self.rows();
         let bundle = match resolve(&rows, app) {
             Ok(row) => {
@@ -626,6 +637,48 @@ impl Shared {
         }
     }
 
+    /// What this OS offers (the service's, or this session's before it starts).
+    fn capabilities(&self) -> Capabilities {
+        lock(&self.capabilities).unwrap_or_else(toolcrab_platform::capabilities)
+    }
+
+    pub(crate) fn offers(&self, capability: Capability) -> bool {
+        self.capabilities().offers(Some(capability))
+    }
+
+    pub fn boost_allowed(&self) -> bool {
+        *lock(&self.boost_allowed)
+    }
+
+    /// Allows a volume above 100 % where it waits for the switch, or not; off, a louder app
+    /// plays at 100 % at once (its saved volume is kept for when it is turned on again).
+    pub fn set_boost_allowed(&self, on: bool) {
+        let changed = std::mem::replace(&mut *lock(&self.boost_allowed), on) != on;
+        if changed {
+            let settings = lock(&self.settings);
+            for app in settings.keys() {
+                self.sync_gain(&settings, app);
+            }
+            drop(settings);
+            self.ask_reconcile();
+            self.notify();
+        }
+    }
+
+    /// The highest volume in percent the mixer offers now (see `max_volume`).
+    pub fn max_volume(&self) -> u16 {
+        max_volume(&self.capabilities(), self.boost_allowed())
+    }
+
+    /// The saved settings as they apply now: each volume at most `max_volume`.
+    fn effective_settings(&self) -> BTreeMap<String, Setting> {
+        let max = self.max_volume();
+        lock(&self.settings)
+            .iter()
+            .map(|(app, setting)| (app.clone(), setting.capped(max)))
+            .collect()
+    }
+
     /// Why `row` is never controlled now (see `denial`), if so.
     fn denial(&self, row: &AppRow) -> Option<Denial> {
         denial(row.app_id.as_ref(), self.call_apps_allowed())
@@ -806,7 +859,7 @@ impl Shared {
                 settings.remove(&key);
             }
             let has_tap = self.sync_gain(&settings, &key);
-            let needs_new_tap = !has_tap && !setting.is_default();
+            let needs_new_tap = !has_tap && !setting.capped(self.max_volume()).is_default();
             if needs_new_tap {
                 lock(&self.previous).entry(key.clone()).or_insert(before);
             }
@@ -868,7 +921,11 @@ impl Shared {
     fn sync_gain(&self, settings: &BTreeMap<String, Setting>, app: &str) -> bool {
         let meter = lock(&self.meters).get(app).cloned();
         if let Some(meter) = &meter {
-            let setting = settings.get(app).copied().unwrap_or_default();
+            let setting = settings
+                .get(app)
+                .copied()
+                .unwrap_or_default()
+                .capped(self.max_volume());
             meter.set_gain(setting.gain());
             meter.set_balance(setting.balance_factor());
         }
@@ -946,6 +1003,7 @@ impl AudioService {
         players: Option<Arc<dyn Players>>,
         capabilities: Capabilities,
     ) -> Result<Self> {
+        *lock(&shared.capabilities) = Some(capabilities);
         let saved = store.load_all().unwrap_or_else(|error| {
             eprintln!("toolcrab: app volumes start empty: {error:#}");
             store::Saved::default()
@@ -1356,7 +1414,7 @@ impl Controller {
             .filter(|row| self.shared.denial(row).is_none())
             .filter_map(|row| Some((row.key()?, row.pids.clone())))
             .collect();
-        let settings = lock(&self.shared.settings).clone();
+        let settings = self.shared.effective_settings();
         // Apps that keep or get a volume tap lose their meter before it starts, so no app has
         // two taps.
         let volume_apps: BTreeSet<String> = self
@@ -1386,12 +1444,16 @@ impl Controller {
         // the others until their retry time.
         let mut blocked = waiting_targets(&self.failed, Instant::now());
         blocked.extend(self.refused.clone());
-        let routes = active_routes(
-            &lock(&self.shared.routes).clone(),
-            &lock(&self.shared.devices).clone(),
-            self.output.as_deref(),
-            &self.route_failed,
-        );
+        let routes = if self.shared.offers(Capability::AppOutput) {
+            active_routes(
+                &lock(&self.shared.routes).clone(),
+                &lock(&self.shared.devices).clone(),
+                self.output.as_deref(),
+                &self.route_failed,
+            )
+        } else {
+            BTreeMap::new()
+        };
         for action in plan(
             &apps,
             &settings,

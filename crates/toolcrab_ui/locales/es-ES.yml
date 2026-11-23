@@ -177,6 +177,8 @@ settings:
         label: "Mostrar el nivel del micrófono"
       allow_call_apps:
         label: "Permitir el control de volumen de las apps de llamadas"
+      boost_above_100:
+        label: "Permitir volumen por encima del 100 %"
       volumes:
         label: "Volúmenes guardados"
     color:
@@ -299,6 +301,7 @@ settings:
     reset_order: "Restablecer el orden automático"
     listen_mic_description: "El panel de sonido mide el micrófono mientras está en pantalla. Desactivado: el micrófono nunca se graba."
     allow_call_apps_description: "Zoom, Teams, FaceTime y otras apps de llamadas se pueden controlar como cualquier app. Esto puede estropear la cancelación de eco en las llamadas. Desactivado: nunca se tocan."
+    boost_above_100_description: "Una app puede sonar hasta el doble de fuerte. Su sonido llega entonces unos 20–40 ms tarde: en los vídeos la imagen y el sonido se desfasan, y se nota en juegos y llamadas. Mientras supera el 100 %, el mezclador de volumen de Windows la muestra casi al 0 %, y si Toolcrab se cierra inesperadamente, la app se queda casi en silencio hasta que Toolcrab vuelva a iniciarse. Las apps al 100 % o menos no se ven afectadas. Desactivado: como máximo 100 %."
     volumes_description: "Los volúmenes cambiados se recuerdan por app."
     volumes_description_off: "Los volúmenes cambiados se recuerdan por app. Para restablecerlos, activa Audio por app en Módulos."
     reset_volumes:
@@ -588,6 +591,7 @@ audio:
     pro_audio: "Es una app de producción musical que gestiona su propio audio."
     processes_gone: "Los procesos de audio de la app ya no existen."
     no_output_device: "No hay ningún dispositivo de salida de audio."
+    failed: "El sistema de sonido no pudo completar un paso (%{step}, error %{status})."
     no_microphone_access: "Toolcrab no tiene permiso para usar el micrófono."
     refused:
       macos: "macOS ha rechazado la captura de audio (%{step}, error %{status}); probablemente falta el permiso de captura de audio: permite Toolcrab en Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla y audio del sistema."
@@ -1033,5 +1037,4 @@ os:
 
 platform:
   limited:
-    app_volume: "Aún no se puede cambiar el volumen de cada app. El volumen del sistema, los dispositivos y el micrófono funcionan."
     xwayland: "Solo se reconocen las apps que se ejecutan a través de XWayland. Una copia de cualquier otra app recibe la regla más estricta de la lista."

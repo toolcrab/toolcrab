@@ -1418,6 +1418,14 @@ pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
     Err(Unsupported("audio").into())
 }
 
+/// Gives back the per-app volumes an earlier run changed and could not put back (Windows: it
+/// crashed, or a boosted app closed while playing), as soon as those apps play again; nothing
+/// elsewhere. Once at start.
+pub fn give_back_app_volumes() {
+    #[cfg(target_os = "windows")]
+    windows::audio::give_back_at_start();
+}
+
 /// The regular app (with a Dock icon) a process belongs to; helper processes map to their app.
 /// Safe to call from any thread.
 pub fn owning_app(pid: Pid) -> Option<AppInfo> {

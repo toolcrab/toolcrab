@@ -171,6 +171,8 @@ settings:
         label: "Mikrofon seviyesini göster"
       allow_call_apps:
         label: "Arama uygulamalarında ses denetimine izin ver"
+      boost_above_100:
+        label: "%100'ün üzerinde ses düzeyine izin ver"
       volumes:
         label: "Kaydedilen ses düzeyleri"
     color:
@@ -293,6 +295,7 @@ settings:
     reset_order: "Otomatik sıraya sıfırla"
     listen_mic_description: "Ses paneli ekrandayken mikrofonu ölçer. Kapalı: mikrofon hiçbir zaman kaydedilmez."
     allow_call_apps_description: "Zoom, Teams, FaceTime ve diğer arama uygulamaları her uygulama gibi denetlenebilir. Bu, aramalarda yankı engellemeyi bozabilir. Kapalı: bunlara hiç dokunulmaz."
+    boost_above_100_description: "Bir uygulama iki katına kadar yüksek sesli yapılabilir. Bu durumda sesi yaklaşık 20–40 ms gecikir: videolarda ses görüntüden kayar, oyunlarda ve aramalarda fark edilir. %100'ün üzerindeyken Windows ses düzeyi karıştırıcısı onu neredeyse %0'da gösterir ve Toolcrab beklenmedik şekilde kapanırsa uygulama, Toolcrab yeniden başlayana kadar neredeyse sessiz kalır. %100 veya altındaki uygulamalar etkilenmez. Kapalı: en fazla %100."
     volumes_description: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır."
     volumes_description_off: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır. Bunları sıfırlamak için Modüller'de “Uygulama başına ses” modülünü açın."
     reset_volumes:
@@ -568,6 +571,7 @@ audio:
     pro_audio: "Kendi sesini yöneten bir müzik prodüksiyon uygulaması."
     processes_gone: "Uygulamanın ses işlemleri sona erdi."
     no_output_device: "Ses çıkış aygıtı yok."
+    failed: "Ses sistemi bir adımı tamamlayamadı (%{step}, hata %{status})."
     no_microphone_access: "Toolcrab'in mikrofonu kullanma izni yok."
     refused:
       macos: "macOS ses yakalamayı (audio tap) reddetti (%{step}, hata %{status}); ses yakalama izni büyük olasılıkla eksik: Sistem Ayarları → Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünde Toolcrab'a izin verin."
@@ -1005,5 +1009,4 @@ os:
 
 platform:
   limited:
-    app_volume: "Uygulamaların ses düzeyi henüz ayrı ayrı değiştirilemiyor. Sistem ses düzeyi, aygıtlar ve mikrofon çalışıyor."
     xwayland: "Yalnızca XWayland üzerinden çalışan uygulamalar tanınır. Başka bir uygulamadan yapılan kopyaya listedeki en katı kural uygulanır."

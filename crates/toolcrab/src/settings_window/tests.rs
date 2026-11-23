@@ -275,7 +275,8 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             assert_eq!(listed, declared, "page {}: nothing hidden", page.id);
         }
     }
-    // The macOS window as it is today; a change here is a change users see.
+    // The macOS window as it is today plus the boost switch (audio); a change here is a change
+    // users see.
     let all = outline(&Config::default(), &Capabilities::ALL);
     let counts: Vec<(&str, usize)> = all.iter().map(|page| (page.id, page.items.len())).collect();
     assert_eq!(
@@ -285,7 +286,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("modules", 10),
             ("agents", 3),
             ("clipboard", 9),
-            ("audio", 5),
+            ("audio", 6),
             ("island", 26),
             ("color", 12),
             ("monitor", 1),
@@ -1141,6 +1142,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         hidden(Capability::PerAppVolume),
         [
             "audio.allow_call_apps",
+            "audio.boost_above_100",
             "audio.device_controls_open",
             "audio.listen_mic",
             "audio.order",
@@ -1157,6 +1159,16 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         hidden(Capability::InputLevel),
         ["audio.listen_mic"].map(String::from).into(),
         "no microphone level: no listening switch"
+    );
+    assert_eq!(
+        hidden(Capability::DelayedBoost),
+        ["audio.boost_above_100"].map(String::from).into(),
+        "no delayed boost: no switch for it"
+    );
+    assert_eq!(
+        hidden(Capability::AppBoost),
+        ["audio.boost_above_100"].map(String::from).into(),
+        "no boost at all: no switch for it either"
     );
     let none = offered(&Capabilities::NONE);
     for kept in [

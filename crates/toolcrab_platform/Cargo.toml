@@ -10,15 +10,13 @@ anyhow.workspace = true
 pulse-native.workspace = true
 raw-window-handle.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sys-locale.workspace = true
 
 [features]
 # Test builds of other crates: the probes start no program (`nvidia-smi`) and never
 # connect to the sound server.
 test-support = []
-
-[dev-dependencies]
-serde_json.workspace = true
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 libc.workspace = true
@@ -28,7 +26,6 @@ ashpd = { version = "=0.13.13", default-features = false, features = ["async-io"
 ksni.workspace = true
 # Rasterises SVG app icons to PNG; the version gpui already brings.
 resvg = { version = "=0.46.0", default-features = false }
-serde_json.workspace = true
 x11rb.workspace = true
 zbus.workspace = true
 

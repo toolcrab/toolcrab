@@ -177,6 +177,8 @@ settings:
         label: "Mostra il livello del microfono"
       allow_call_apps:
         label: "Consenti il controllo del volume delle app per chiamate"
+      boost_above_100:
+        label: "Consenti volume oltre il 100 %"
       volumes:
         label: "Volumi salvati"
     color:
@@ -299,6 +301,7 @@ settings:
     reset_order: Ripristina ordine automatico
     listen_mic_description: "Il pannello audio misura il microfono finché è sullo schermo. Disattivato: il microfono non viene mai registrato."
     allow_call_apps_description: "Zoom, Teams, FaceTime e le altre app per chiamate si possono regolare come qualsiasi app. Può compromettere la cancellazione dell'eco durante le chiamate. Disattivato: non vengono mai toccate."
+    boost_above_100_description: "Un'app può diventare fino al doppio più forte. Il suo suono arriva allora con circa 20–40 ms di ritardo: nei video audio e immagine si sfasano, e lo si avverte nei giochi e nelle chiamate. Finché supera il 100 %, il mixer del volume di Windows la mostra quasi a 0 %, e se Toolcrab si chiude inaspettatamente, l'app resta quasi muta finché Toolcrab non si riavvia. Le app al 100 % o meno non ne risentono. Disattivato: al massimo 100 %."
     volumes_description: I volumi che hai modificato vengono ricordati per ogni app.
     volumes_description_off: I volumi che hai modificato vengono ricordati per ogni app. Attiva Audio per app in Moduli per ripristinarli.
     reset_volumes:
@@ -588,6 +591,7 @@ audio:
     pro_audio: È un'app di produzione musicale che gestisce il proprio audio.
     processes_gone: I processi audio dell'app non ci sono più.
     no_output_device: Non c'è nessun dispositivo di uscita audio.
+    failed: "Il sistema audio non è riuscito a completare un passaggio (%{step}, errore %{status})."
     no_microphone_access: "Toolcrab non ha il permesso di usare il microfono."
     refused:
       macos: "macOS ha rifiutato il tap audio (%{step}, errore %{status}); probabilmente manca il permesso di cattura audio: consenti Toolcrab in Impostazioni di Sistema → Privacy e sicurezza → Registrazione schermo e audio di sistema."
@@ -1036,5 +1040,4 @@ os:
 
 platform:
   limited:
-    app_volume: "Il volume delle singole app non si può ancora cambiare. Il volume di sistema, i dispositivi e il microfono funzionano."
     xwayland: "Sono riconosciute solo le app eseguite tramite XWayland. Una copia da qualsiasi altra app riceve la regola più restrittiva dell'elenco."

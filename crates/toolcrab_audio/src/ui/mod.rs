@@ -31,7 +31,7 @@ use toolcrab_ui::{
     Lucide, QuickItem, QuickShape, Section, ShowSection, balance_icon, icon_button, t, tokens,
 };
 
-use crate::service::{AudioApp, MAX_BALANCE, MAX_VOLUME};
+use crate::service::{AudioApp, MAX_BALANCE};
 use crate::{AudioHandle, SortMode};
 use logic::{
     ANIMATION_FRAME, BALANCE_ROW_HEIGHT, BUTTON_LINE_HEIGHT, FINE_STEP, LEVEL_REFRESH, LEVEL_SHOWN,
@@ -359,6 +359,8 @@ struct Bands {
 
 struct RowSlider {
     state: Entity<SliderState>,
+    /// The slider's top end, the mixer's range when it was made.
+    max: u16,
     _events: Subscription,
 }
 
@@ -732,7 +734,8 @@ impl MixerSection {
 
     fn step_selected(&mut self, delta: i32, cx: &mut Context<Self>) {
         if let Some(app) = self.selected_app(cx) {
-            self.set_volume(&app, step(app.volume, delta), cx);
+            let max = self.model.read(cx).handle.max_volume();
+            self.set_volume(&app, step(app.volume, delta, max), cx);
         }
     }
 
@@ -789,10 +792,13 @@ impl MixerSection {
         }
     }
 
-    /// Creates a slider for each new row, drops those of gone rows, and moves each slider to
-    /// its app's volume, except the one being dragged (the pointer owns it).
+    /// Creates a slider for each new row, drops those of gone rows (and every one when the
+    /// range changed), and moves each slider to its app's volume, except the one being
+    /// dragged (the pointer owns it).
     fn sync_sliders(&mut self, apps: &[AudioApp], window: &mut Window, cx: &mut Context<Self>) {
-        self.sliders.retain(|key, _| self.order.contains(key));
+        let max = self.model.read(cx).handle.max_volume();
+        self.sliders
+            .retain(|key, slider| self.order.contains(key) && slider.max == max);
         for app in apps.iter().filter(|app| is_listed(app)) {
             let key = row_key(app);
             let volume = f32::from(app.volume);
@@ -809,7 +815,7 @@ impl MixerSection {
             let state = cx.new(|_| {
                 SliderState::new()
                     .min(0.0)
-                    .max(f32::from(MAX_VOLUME))
+                    .max(f32::from(max))
                     .step(1.0)
                     .default_value(volume)
             });
@@ -821,6 +827,7 @@ impl MixerSection {
                 key,
                 RowSlider {
                     state,
+                    max,
                     _events: events,
                 },
             );
@@ -1561,7 +1568,9 @@ impl MixerSection {
         } else {
             Lucide::Volume2
         };
-        let device = (controllable && app.app_id.is_some()).then(|| {
+        let routable = toolcrab_platform::capabilities()
+            .offers(Some(toolcrab_platform::Capability::AppOutput));
+        let device = (routable && controllable && app.app_id.is_some()).then(|| {
             let (devices, _) = self.model.read(cx).handle.outputs();
             let icon = app.output.as_ref().map_or(Lucide::Speaker, |chosen| {
                 devices
@@ -1600,11 +1609,13 @@ impl MixerSection {
             })
             .into_any_element()
         });
-        let device = device.unwrap_or_else(|| {
-            div()
-                .size(px(tokens::ICON_BUTTON))
-                .flex_none()
-                .into_any_element()
+        let device = routable.then(|| {
+            device.unwrap_or_else(|| {
+                div()
+                    .size(px(tokens::ICON_BUTTON))
+                    .flex_none()
+                    .into_any_element()
+            })
         });
         let mute = icon_button(
             SharedString::from(format!("mute-{key}")),
@@ -1696,7 +1707,7 @@ impl MixerSection {
             .gap_1()
             .child(reset)
             .child(balance)
-            .child(device)
+            .children(device)
             .children(playback)
             .child(mute);
         let row = match layout {

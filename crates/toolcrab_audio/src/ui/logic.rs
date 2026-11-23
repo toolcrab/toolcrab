@@ -139,6 +139,11 @@ pub fn reason_label(app: &AudioApp) -> Option<String> {
         TapError::Refused { step, status } => {
             t!("audio.reason.refused", step = step, status = status)
         }
+        TapError::Failed { step, status } => t!(
+            "audio.reason.failed",
+            step = step,
+            status = format!("0x{:08x}", *status as u32)
+        ),
     })
 }
 
@@ -391,10 +396,10 @@ pub fn snap(value: f32) -> u16 {
     }
 }
 
-/// `volume` moved by `delta` points (a key press), kept in 0–200. Keys do not snap, so ⇧→
+/// `volume` moved by `delta` points (a key press), kept in 0–`max`. Keys do not snap, so ⇧→
 /// from 100 reaches 101.
-pub fn step(volume: u16, delta: i32) -> u16 {
-    (i32::from(volume) + delta).clamp(0, i32::from(MAX_VOLUME)) as u16
+pub fn step(volume: u16, delta: i32, max: u16) -> u16 {
+    (i32::from(volume) + delta).clamp(0, i32::from(max)) as u16
 }
 
 /// The percent label, such as "85%".
@@ -507,7 +512,7 @@ pub const METER_WIDTH: f32 =
 pub const METER_HEIGHT: f32 = 12.0;
 /// The least space between the meter and the buttons on the narrow button line.
 pub const METER_BUTTONS_GAP: f32 = 8.0;
-/// The four button slots and the three gaps between them: 4 × 22 + 3 × 4 = 100.
+/// The four button slots (the widest case) and the three gaps between them: 4 × 22 + 3 × 4 = 100.
 pub const BUTTONS_WIDTH: f32 =
     ROW_BUTTONS as f32 * tokens::ICON_BUTTON + (ROW_BUTTONS - 1) as f32 * ROW_PART_GAP;
 /// The narrowest mixer whose button line holds the whole meter and the buttons:
@@ -592,8 +597,16 @@ pub const PERCENT_WIDTH: f32 = 32.0;
 /// The space at each side of a row (`px_1`) and between its parts (`gap_1`).
 pub const ROW_PADDING: f32 = 4.0;
 pub const ROW_PART_GAP: f32 = 4.0;
-/// A row's buttons: reset, balance, output device, mute (each takes its place when hidden).
+/// A row's buttons: reset, balance, output device, mute (each takes its place when hidden,
+/// except the output device where the system has none). The widest case, with the device slot:
+/// the layout thresholds below use it.
 pub const ROW_BUTTONS: usize = 4;
+
+/// The number of button slots in a row: `ROW_BUTTONS`, or one fewer where the system cannot
+/// route an app to an output device (`routable` false) and the device slot is absent.
+pub const fn row_buttons(routable: bool) -> usize {
+    ROW_BUTTONS - !routable as usize
+}
 /// The slider is never narrower than this in the wide layout.
 pub const MIN_WIDE_SLIDER: f32 = 120.0;
 /// The narrowest mixer whose rows are one line: the padding, the grip, icon and name, the
@@ -1329,13 +1342,19 @@ mod tests {
 
     #[test]
     fn step_moves_by_the_delta_and_stops_at_the_ends() {
-        assert_eq!(step(100, STEP), 105);
-        assert_eq!(step(100, -FINE_STEP), 99);
-        assert_eq!(step(100, FINE_STEP), 101, "keys do not snap back to 100");
-        assert_eq!(step(198, STEP), 200);
-        assert_eq!(step(200, FINE_STEP), 200);
-        assert_eq!(step(3, -STEP), 0);
-        assert_eq!(step(0, -FINE_STEP), 0);
+        assert_eq!(step(100, STEP, MAX_VOLUME), 105);
+        assert_eq!(step(100, -FINE_STEP, MAX_VOLUME), 99);
+        assert_eq!(
+            step(100, FINE_STEP, MAX_VOLUME),
+            101,
+            "keys do not snap back to 100"
+        );
+        assert_eq!(step(198, STEP, MAX_VOLUME), 200);
+        assert_eq!(step(200, FINE_STEP, MAX_VOLUME), 200);
+        assert_eq!(step(3, -STEP, MAX_VOLUME), 0);
+        assert_eq!(step(0, -FINE_STEP, MAX_VOLUME), 0);
+        assert_eq!(step(98, STEP, 100), 100, "the range without a boost");
+        assert_eq!(step(100, FINE_STEP, 100), 100);
     }
 
     #[test]
@@ -1609,6 +1628,12 @@ mod tests {
         assert_eq!(row_layout(popover(tokens::PANEL_WIDTH)), RowLayout::Narrow);
         let window = tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
         assert_eq!(row_layout(window), RowLayout::Wide);
+    }
+
+    #[test]
+    fn the_device_slot_is_a_button_only_where_apps_are_routable() {
+        assert_eq!(row_buttons(true), ROW_BUTTONS);
+        assert_eq!(row_buttons(false), ROW_BUTTONS - 1);
     }
 
     #[test]
@@ -2019,6 +2044,21 @@ mod tests {
             refused.ends_with("Screen & System Audio Recording."),
             "{refused}"
         );
+        let failed_step = reason_label(&failed(TapError::Failed {
+            step: "capture the app's sound",
+            status: 0x8889_0004_u32 as i32,
+        }))
+        .unwrap();
+        assert_eq!(
+            failed_step,
+            "The sound system failed a step (capture the app's sound, error 0x88890004)."
+        );
+        let mut windows = failed(TapError::Failed {
+            step: "x",
+            status: 1,
+        });
+        windows.reason = None;
+        assert!(!permission_refused(&[windows]), "no permission notice");
     }
 
     #[test]

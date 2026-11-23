@@ -546,16 +546,20 @@ stops).
 
 ### Portability
 
-The code is ready for more OS backends; only macOS has one. What the portable API looks like:
+The code has backends for macOS, Linux and Windows; a new OS adds one behind `cfg`. What the portable API looks like:
 
 **Capabilities per session.** `toolcrab_platform::capabilities() -> Capabilities` says, for
 each function (tray, background clipboard watch, the app a copy came from, capture hiding,
-synthetic paste, global hotkeys, media keys, per-app volume, colour pick, keep awake, machine
+synthetic paste, global hotkeys, media keys, per-app volume, the per-app boost above 100 %
+(`app_boost`) and whether it waits for a switch because it delays the sound (`delayed_boost`),
+one app on another output (`app_output`), colour pick, keep awake, machine
 load, processes, overlay windows, whether Homebrew can exist on the OS), `Support::Available`, `Limited(key)` (works, the key of
 the text that says the limit) or `Absent`. The backend probes them once, at the first call:
 on Linux the same OS offers different functions per session (GNOME on Wayland has no layer
 shell and no clipboard data control, KDE and wlroots have both; the portals differ per
-desktop). macOS is `Capabilities::ALL`, every other OS `NONE` for now. A function the
+desktop). macOS offers every function but per-app playback, the output level and
+`delayed_boost` (launch at login as `login_item` says); Linux and Windows probe each one
+(`probe` in `capabilities.rs`). A function the
 backend lacks returns the typed error `Unsupported` (inside `anyhow`, `is_unsupported`;
 "not available on this system: <what>"), never a silent `Ok` or a made-up value; a read
 without an error documents its "unknown" value. Permissions are a `Permission`
@@ -670,11 +674,31 @@ render endpoint (pid 0, the system sounds, is left out; an active session is pla
 process's app from its exe (`apps::owning_app`). The default device is set through the
 undocumented `IPolicyConfig` (`CPolicyConfigClient`, every role). `IMMNotificationClient` and
 the volume callbacks of the default output and input only send the worker a token; it merges a
-burst as `merge_burst` does and also reads every 3 s (session changes send nothing yet), and
-pushes a snapshot only when it changed. The rules are plain Rust in `windows/audio_model.rs`.
-Per-app volume, meters and the device levels are not built yet: `per_app_volume` is
-`Limited` (`platform.limited.app_volume`), `output_level` and `input_level` are absent, and
-`start_tap`, `start_meter` and `start_level` refuse. A test build reaches none of it.
+burst as `merge_burst` does and also reads every 3 s, and pushes a snapshot only when it changed.
+The sessions are cached per endpoint and kept current by `IAudioSessionNotification` (new
+sessions) and `IAudioSessionEvents` (state, volume, disconnect), which also only send a token;
+on a session a boost holds, a volume change from elsewhere or the start of playing also sets the
+hush atomic, and a change of state has the worker read the sessions at once; Toolcrab's own
+volume writes carry a context GUID so their notifications are ignored. A tap
+(per-app volume) holds the sessions of its processes, the newest hold owning a session: up to
+100 % the gain is the session volume (`ISimpleAudioVolume`, balance through
+`IChannelAudioVolume`), with no delay. The gain and balance travel through the `TapMeter`
+atomics, applied every 20 ms while a tap runs, when the levels (`IAudioMeterInformation`; the
+microphone's from a capture stream run only while asked for) are read too. Above 100 %
+(`app_boost`, Windows build 20348 and later) `windows/audio_boost.rs` runs a thread per process
+tree under MMCSS: the session is lowered to -60 dB (`QUIET`), its sound is captured with a
+process loopback (`ActivateAudioInterfaceAsync`) and played again on the default output
+× gain / session volume, from 60 ms after the lowering and never while a block is louder than
+`GUARD` times the expected level. The copy comes 20–40 ms late, so `delayed_boost` keeps it
+behind the setting `audio.boost_above_100` (off: the range ends at 100 %). Every session volume
+changed is listed with what it had in `<state>/audio/changed-sessions.json` while the list is
+not empty, and given back when its tap ends; a boosted session also gets it back while it plays
+nothing, because Windows keeps an idle session's volume (not an expired one's) for the app's next
+run. What a crash or a close mid-sound left is given back when the app plays again while Toolcrab
+runs (`give_back_app_volumes` starts the audio worker at launch when the list exists). Windows
+errors are `TapError::Failed { step, status }`, never `Refused`; `app_output` is absent. The plain
+rules are in `windows/audio_model.rs` and `windows/session_model.rs`. A test build reaches none
+of it.
 
 **OS words.** A UI text that names a thing of the OS (the file manager, the settings app, the
 terminal, the menu bar, the computer, the modifier glyphs) takes `toolcrab_platform::os_words()`:

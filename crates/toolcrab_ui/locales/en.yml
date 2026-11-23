@@ -179,6 +179,8 @@ settings:
         label: "Show the microphone level"
       allow_call_apps:
         label: "Allow volume control for call apps"
+      boost_above_100:
+        label: "Allow volume above 100 %"
       volumes:
         label: "Saved volumes"
     color:
@@ -301,6 +303,7 @@ settings:
     reset_order: Reset to automatic order
     listen_mic_description: "The sound panel measures the microphone while it is on screen. Off: the microphone is never recorded."
     allow_call_apps_description: "Zoom, Teams, FaceTime and other call apps can be controlled like any app. This can break echo cancellation in calls. Off: they are never touched."
+    boost_above_100_description: "An app can be made up to twice as loud. Its sound then comes about 20–40 ms late: lip sync drifts in videos, and you feel it in games and calls. While it is above 100 %, the Windows volume mixer shows it at almost 0 %, and if Toolcrab stops unexpectedly the app stays quiet until Toolcrab starts again. Apps at 100 % or below are not affected. Off: at most 100 %."
     volumes_description: Volumes you changed are remembered per app.
     volumes_description_off: Volumes you changed are remembered per app. Turn on Per-app audio in Modules to reset them.
     reset_volumes:
@@ -585,6 +588,7 @@ audio:
     pro_audio: It is a music production app that manages its own audio.
     processes_gone: The app's audio processes are gone.
     no_output_device: There is no audio output device.
+    failed: "The sound system failed a step (%{step}, error %{status})."
     no_microphone_access: "Toolcrab is not allowed to use the microphone."
     refused:
       macos: "macOS refused the audio tap (%{step}, error %{status}); the audio capture permission is probably missing: allow Toolcrab in System Settings → Privacy & Security → Screen & System Audio Recording."
@@ -1028,5 +1032,4 @@ os:
 # A function's limit in this session (`Support::Limited`), after the text of what needs it.
 platform:
   limited:
-    app_volume: "The volume of each app cannot be changed yet. The system volume, the devices and the microphone work."
     xwayland: "Only apps running through XWayland are recognised. A copy from any other app gets the strictest rule in the list."
