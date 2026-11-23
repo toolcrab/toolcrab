@@ -258,7 +258,7 @@ impl FeatureUi for AudioFeatureUi {
                 rank: 100,
                 default: false,
                 actions: &["audio.outputs", "audio.set_output"],
-                needs: None,
+                needs: Some(toolcrab_platform::Capability::OutputChoice),
             },
         ]
     }

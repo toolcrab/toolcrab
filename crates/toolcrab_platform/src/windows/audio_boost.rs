@@ -6,21 +6,21 @@
 //! has its own COM apartment; the rules live in `session_model`.
 
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use ::windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use ::windows::Win32::Media::Audio::{
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
-    AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync,
-    IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
-    IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
-    IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+    AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
+    AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+    ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
+    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+    IAudioCaptureClient, IAudioClient, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator,
     PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
     WAVEFORMATEX,
 };
@@ -28,6 +28,7 @@ use ::windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
 };
 use ::windows::Win32::System::Com::{BLOB, CLSCTX_ALL, CoCreateInstance};
+use ::windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use ::windows::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
     WaitForSingleObject,
@@ -70,30 +71,80 @@ pub(super) fn format() -> WAVEFORMATEX {
     }
 }
 
-/// The session volume the captured sound was taken at, shared with the worker: 0 (play
-/// nothing) until the session is lowered and its new volume can have reached the capture.
-pub(super) struct Level(AtomicU32);
+/// Now on the clock of the captured packets' timestamps (QPC, 100 ns units).
+pub(super) fn clock() -> u64 {
+    let (mut count, mut frequency) = (0i64, 0i64);
+    // SAFETY: both out values are live.
+    unsafe {
+        let _ = QueryPerformanceCounter(&raw mut count);
+        let _ = QueryPerformanceFrequency(&raw mut frequency);
+    }
+    if frequency <= 0 {
+        return 0;
+    }
+    (i128::from(count) * 10_000_000 / i128::from(frequency)) as u64
+}
+
+/// `time` on the `clock`.
+pub(super) fn ticks(time: Duration) -> u64 {
+    (time.as_nanos() / 100) as u64
+}
+
+/// The volumes a boost's captured sound was taken at, shared with the worker
+/// (`session_model::Replay`): from the start the copy tops the app up to the gain, and once the
+/// worker lowers the sessions it plays the whole gain.
+pub(super) struct Level {
+    before: AtomicU32,
+    quiet: AtomicU32,
+    from: AtomicU64,
+    /// When the first block was handed to the playback (`clock`); 0 before.
+    first: AtomicU64,
+}
 
 impl Level {
-    pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self(AtomicU32::new(0.0f32.to_bits())))
+    /// Plays blocks taken before the lowering on top of the app, which plays at up to `before`.
+    pub(super) fn new(before: f32) -> Arc<Self> {
+        Arc::new(Self {
+            before: AtomicU32::new(before.to_bits()),
+            quiet: AtomicU32::new(0.0f32.to_bits()),
+            from: AtomicU64::new(u64::MAX),
+            first: AtomicU64::new(0),
+        })
     }
 
-    pub(super) fn set(&self, volume: f32) {
-        self.0.store(volume.to_bits(), Ordering::Relaxed);
+    /// When the copy handed its first block to the playback (`clock`).
+    pub(super) fn first(&self) -> Option<u64> {
+        Some(self.first.load(Ordering::SeqCst)).filter(|&first| first != 0)
     }
 
-    fn get(&self) -> f32 {
-        f32::from_bits(self.0.load(Ordering::Relaxed))
+    /// The sessions are at `quiet` for every block captured from `from` (`clock`) on.
+    pub(super) fn lower(&self, quiet: f32, from: u64) {
+        self.quiet.store(quiet.to_bits(), Ordering::SeqCst);
+        self.from.store(from, Ordering::SeqCst);
+    }
+
+    /// Plays nothing from now on.
+    pub(super) fn silence(&self) {
+        self.before.store(0.0f32.to_bits(), Ordering::SeqCst);
+        self.quiet.store(0.0f32.to_bits(), Ordering::SeqCst);
+    }
+
+    fn get(&self) -> model::Replay {
+        model::Replay {
+            before: f32::from_bits(self.before.load(Ordering::SeqCst)),
+            quiet: f32::from_bits(self.quiet.load(Ordering::SeqCst)),
+            from: self.from.load(Ordering::SeqCst),
+        }
     }
 }
 
-/// Set by the session callbacks on a change Toolcrab did not make (a session raised from
-/// elsewhere, a new session): every copy plays silence until the worker has caught up.
+/// Set by the session callbacks on a change Toolcrab did not make (a boosted session raised
+/// from elsewhere, a new session of a boosted app): every copy plays silence until the worker
+/// has caught up.
 static HUSH: AtomicBool = AtomicBool::new(false);
-/// Set by the worker while the volumes it re-applied after a `HUSH` have not reached the
-/// captures yet; the copies stay silent.
-static CATCHING_UP: AtomicBool = AtomicBool::new(false);
+/// Set by the worker after a `HUSH`: blocks captured before this `clock` time may carry the
+/// volumes from before it applied them again, and are not played.
+static HUSH_UNTIL: AtomicU64 = AtomicU64::new(0);
 
 /// Silences every copy; safe in a COM callback (one atomic store).
 pub(super) fn hush() {
@@ -111,18 +162,43 @@ pub(super) fn take_hush() -> bool {
     if !HUSH.load(Ordering::SeqCst) {
         return false;
     }
-    CATCHING_UP.store(true, Ordering::SeqCst);
+    HUSH_UNTIL.store(u64::MAX, Ordering::SeqCst);
     HUSH.store(false, Ordering::SeqCst);
     true
 }
 
-/// Lets the copies play again after `take_hush` (a newer `hush` still silences them).
-pub(super) fn caught_up() {
-    CATCHING_UP.store(false, Ordering::SeqCst);
+/// Lets the copies play the blocks captured from `from` (`clock`) on after `take_hush` (a
+/// newer `hush` still silences them).
+pub(super) fn caught_up(from: u64) {
+    HUSH_UNTIL.store(from, Ordering::SeqCst);
 }
 
-fn hushed() -> bool {
-    HUSH.load(Ordering::SeqCst) || CATCHING_UP.load(Ordering::SeqCst)
+fn hushed(captured: u64) -> bool {
+    HUSH.load(Ordering::SeqCst) || captured < HUSH_UNTIL.load(Ordering::SeqCst)
+}
+
+/// How many pids of boosted apps the session callbacks can tell apart.
+const MOST_BOOSTED: usize = 64;
+/// The pids of the apps a boost is on or starting on (0: a free slot), for the callbacks.
+static BOOSTED: [AtomicU32; MOST_BOOSTED] = [const { AtomicU32::new(0) }; MOST_BOOSTED];
+/// More pids than `BOOSTED` holds: every pid counts as boosted.
+static BOOSTED_OVERFLOW: AtomicBool = AtomicBool::new(false);
+
+/// Sets the pids of the boosted apps.
+pub(super) fn set_boosted(pids: &[u32]) {
+    BOOSTED_OVERFLOW.store(pids.len() > MOST_BOOSTED, Ordering::SeqCst);
+    for (index, slot) in BOOSTED.iter().enumerate() {
+        slot.store(pids.get(index).copied().unwrap_or(0), Ordering::SeqCst);
+    }
+}
+
+/// Whether `pid` is a boosted app's; safe in a COM callback (atomic loads only).
+pub(super) fn is_boosted(pid: u32) -> bool {
+    BOOSTED_OVERFLOW.load(Ordering::SeqCst)
+        || (pid != 0
+            && BOOSTED
+                .iter()
+                .any(|slot| slot.load(Ordering::SeqCst) == pid))
 }
 
 /// What the worker asks of a running link.
@@ -431,13 +507,20 @@ fn pump(
             return Ok(());
         }
         let mut data = std::ptr::null_mut();
-        let (mut frames, mut flags) = (0u32, 0u32);
+        let (mut frames, mut flags, mut captured) = (0u32, 0u32, 0u64);
         // SAFETY: the out pointers are live; the packet is released below.
         unsafe {
-            capture
-                .client
-                .GetBuffer(&raw mut data, &raw mut frames, &raw mut flags, None, None)
+            capture.client.GetBuffer(
+                &raw mut data,
+                &raw mut frames,
+                &raw mut flags,
+                None,
+                Some(&raw mut captured),
+            )
         }?;
+        if captured == 0 || flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 {
+            captured = clock();
+        }
         let count = (frames as usize).min(MOST_FRAMES) * CHANNELS;
         let block = &mut input[..count];
         if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
@@ -449,22 +532,27 @@ fn pump(
         // SAFETY: releases the packet `GetBuffer` gave.
         unsafe { capture.client.ReleaseBuffer(frames) }?;
         match render {
-            Some(render) => play(render, meter, block)?,
+            Some(render) => play(render, meter, block, captured)?,
             // Captured after the session volume (the gain up to 100 %): no gain again.
             None => meter.keep_samples(block, CHANNELS, 1.0, Instant::now()),
         }
     }
 }
 
-/// Plays one captured block.
-fn play(render: &Render, meter: &TapMeter, block: &[f32]) -> ::windows::core::Result<()> {
+/// Plays one block, captured at `captured` (`clock`).
+fn play(
+    render: &Render,
+    meter: &TapMeter,
+    block: &[f32],
+    captured: u64,
+) -> ::windows::core::Result<()> {
     let now = Instant::now();
-    let session = render.level.get();
+    let replay = render.level.get();
     let peak = peak_of(block);
-    let factor = if hushed() {
+    let factor = if hushed(captured) {
         0.0
     } else {
-        model::replay_factor(meter.gain(), session, peak)
+        replay.factor(meter.gain(), captured, peak)
     };
     // SAFETY: a live render client.
     let queued = unsafe { render.client.GetCurrentPadding() }?;
@@ -481,7 +569,14 @@ fn play(render: &Render, meter: &TapMeter, block: &[f32]) -> ::windows::core::Re
         peak_out = mix.render(block, target, 0, CHANNELS);
         // SAFETY: releases the frames `GetBuffer` gave.
         unsafe { render.render.ReleaseBuffer(frames, 0) }?;
+        let _ = render.level.first.compare_exchange(
+            0,
+            clock().max(1),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
     }
+    let session = replay.session(captured);
     let peak_in = if session > 0.0 { peak / session } else { 0.0 };
     meter.record(peak_in, peak_out, now);
     meter.keep_samples(block, CHANNELS, factor, now);

@@ -365,6 +365,15 @@ calls `Registry::dispatch` directly (the agent guard is for socket callers only)
 paths (a volume slider, a mute button) call the feature's handle, using the same method the
 matching command uses.
 
+Every volume or mute change Toolcrab makes to an app, the speakers or the microphone goes
+through `toolcrab_audio::service::mute_at_zero`: 0 % mutes the row, a volume above 0 unmutes
+it, and unmuting at 0 brings back the volume it had before Toolcrab took it to 0 (in memory
+only, per device; else 100 % for an app, a device stays at 0). A slider drag that ends at 0
+remembers the volume before the drag, or the memory it began with when it began at 0; a drag is
+a pointer or a finger on the slider, an accessibility step is a change of its own. Outside
+changes arrive in snapshots that only show the state, so they never trigger the rule; a device
+shown above 0 after it was shown at 0 forgets its volume before 0.
+
 ## 6. UI surfaces
 
 ```mermaid
@@ -552,14 +561,19 @@ The code has backends for macOS, Linux and Windows; a new OS adds one behind `cf
 each function (tray, background clipboard watch, the app a copy came from, capture hiding,
 synthetic paste, global hotkeys, media keys, per-app volume, the per-app boost above 100 %
 (`app_boost`) and whether it waits for a switch because it delays the sound (`delayed_boost`),
-one app on another output (`app_output`), colour pick, keep awake, machine
+one app on another output (`app_output`), choosing the default output (`output_choice`) and
+input (`input_choice`), colour pick, keep awake, machine
 load, processes, overlay windows, whether Homebrew can exist on the OS), `Support::Available`, `Limited(key)` (works, the key of
 the text that says the limit) or `Absent`. The backend probes them once, at the first call:
 on Linux the same OS offers different functions per session (GNOME on Wayland has no layer
 shell and no clipboard data control, KDE and wlroots have both; the portals differ per
 desktop). macOS offers every function but per-app playback, the output level and
 `delayed_boost` (launch at login as `login_item` says); Linux and Windows probe each one
-(`probe` in `capabilities.rs`). A function the
+(`probe` in `capabilities.rs`). A function found not to work while running (an undocumented
+interface that changed) is withdrawn for the run (`withdraw`); `capabilities()` leaves it out
+from then on and the UI, which reads it when it draws, hides it. The audio service asks
+`capabilities()` each time too, so a withdrawn `app_output` ends the routes at the next re-plan
+and `audio.app_output` answers as on a system that never had it. A function the
 backend lacks returns the typed error `Unsupported` (inside `anyhow`, `is_unsupported`;
 "not available on this system: <what>"), never a silent `Ok` or a made-up value; a read
 without an error documents its "unknown" value. Permissions are a `Permission`
@@ -672,13 +686,47 @@ friendly name, the form factor as the icon), volume, mute and balance from
 by `balance_of_sides` / `sides_with_balance`), the processes from the sessions of every active
 render endpoint (pid 0, the system sounds, is left out; an active session is playing), and a
 process's app from its exe (`apps::owning_app`). The default device is set through the
-undocumented `IPolicyConfig` (`CPolicyConfigClient`, every role). `IMMNotificationClient` and
+undocumented `IPolicyConfig` (`CPolicyConfigClient`, every role). Both pickers
+(`output_choice`, `input_choice`) are offered only when a check at the first capability read
+(on a thread of its own) creates it and finds its method table in the implementing module
+(`default_device` in `toolcrab doctor`); a switch that fails for one device (an HRESULT that is not
+the interface's) is only an error, after which the UI shows the real default again; only
+interface-level evidence (E_NOTIMPL / E_NOINTERFACE / an RPC failure, or every call returned S_OK
+and the default still had not changed after 2 s while the device stayed active) withdraws both for
+the run (`capabilities::withdraw`): the input picker and the
+output-device quick item disappear and the output picker only names the device (no menu), with
+one stderr line. A changed method order under the same interface id cannot be detected
+and may crash the call. One app on another output (`app_output`) goes through the undocumented
+`IAudioPolicyConfig` (`RoGetActivationFactory("Windows.Media.Internal.AudioPolicyConfig")`,
+the 21H2-and-later interface id, then the older one; `SetPersistedDefaultAudioEndpoint` /
+`GetPersisted…` at slots 25 / 26 with the long `\\?\SWD#MMDEVAPI#{id}#{e6327cad-…}` device path,
+console and multimedia role). It is offered only when the same kind of check finds the factory
+and its slots 0–27 in one module (`app_device` in `toolcrab doctor`). A tap whose output is not
+the default output sets that device for each of its processes, notes what each app (by exe path,
+compared without case: Windows keeps the choice per exe, across runs) had before in the ledger
+first, and gives it back when the last tap routing it ends; several taps may route one app (the last
+route written wins). A route whose last tap ended is given back after 1 s unless a new tap routes
+the app again (a rebuilt tap; a device already set is not set again), and at once when another tap
+plays the app on the default or no volume tap is left (quit). A route to the device that is the
+default is
+not made (the tap follows the default); the service's tap target tells a chosen device from the
+default it follows (`TapTarget::routed`), so when the default moves off the chosen device the tap
+is rebuilt and routed. A route the system refuses for one app (a process the audio service does not
+know, E_INVALIDARG) leaves that app unrouted with one stderr line; only interface-level evidence
+(E_NOTIMPL / E_NOINTERFACE / an RPC failure, or Set returned S_OK and the device did not read back)
+withdraws `app_output` for the run (the app device buttons disappear, one stderr line; the tap goes
+on unrouted). An app whose processes all ended before the give-back, or that
+a crash left routed, is given back once one of its processes plays while Toolcrab runs.
+`ClearAllPersisted…` is never called (it would wipe the user's own choices in the Sound
+settings). `IMMNotificationClient` and
 the volume callbacks of the default output and input only send the worker a token; it merges a
 burst as `merge_burst` does and also reads every 3 s, and pushes a snapshot only when it changed.
 The sessions are cached per endpoint and kept current by `IAudioSessionNotification` (new
 sessions) and `IAudioSessionEvents` (state, volume, disconnect), which also only send a token;
 on a session a boost holds, a volume change from elsewhere or the start of playing also sets the
-hush atomic, and a change of state has the worker read the sessions at once; Toolcrab's own
+hush atomic, and a change of state has the worker read the sessions at once; a new session sets
+it only when its pid is a boosted app's (published in atomics), another process's has the worker
+read at once and stop a boost whose process tree it is in; Toolcrab's own
 volume writes carry a context GUID so their notifications are ignored. A tap
 (per-app volume) holds the sessions of its processes, the newest hold owning a session: up to
 100 % the gain is the session volume (`ISimpleAudioVolume`, balance through
@@ -687,8 +735,11 @@ atomics, applied every 20 ms while a tap runs, when the levels (`IAudioMeterInfo
 microphone's from a capture stream run only while asked for) are read too. Above 100 %
 (`app_boost`, Windows build 20348 and later) `windows/audio_boost.rs` runs a thread per process
 tree under MMCSS: the session is lowered to -60 dB (`QUIET`), its sound is captured with a
-process loopback (`ActivateAudioInterfaceAsync`) and played again on the default output
-× gain / session volume, from 60 ms after the lowering and never while a block is louder than
+process loopback (`ActivateAudioInterfaceAsync`) and played again on the endpoint its playing
+sessions are on (refused when they are on more than one) × gain / session volume for the blocks captured (by
+their QPC timestamps) from 60 ms after the lowering, as the engine applies a volume 30–40 ms late; earlier blocks only top the app, still
+playing itself, up to the gain, and the session is lowered only once the copy has played for
+50 ms, so the copy is heard when the app goes quiet; no block plays while it is louder than
 `GUARD` times the expected level. The copy comes 20–40 ms late, so `delayed_boost` keeps it
 behind the setting `audio.boost_above_100` (off: the range ends at 100 %). Every session volume
 changed is listed with what it had in `<state>/audio/changed-sessions.json` while the list is
@@ -696,7 +747,14 @@ not empty, and given back when its tap ends; a boosted session also gets it back
 nothing, because Windows keeps an idle session's volume (not an expired one's) for the app's next
 run. What a crash or a close mid-sound left is given back when the app plays again while Toolcrab
 runs (`give_back_app_volumes` starts the audio worker at launch when the list exists). Windows
-errors are `TapError::Failed { step, status }`, never `Refused`; `app_output` is absent. The plain
+errors are `TapError::Failed { step, status }`, never `Refused`. A boost
+that is refused (a helper process in the tree plays on its own, sessions on several endpoints,
+Toolcrab in the tree) or fails (capture or playback) leaves the app at 100 % and is tried again
+after 5 s; while an app's sound may still be moving to another device (several endpoints, or not yet
+on the device its tap routed it to, for less than 1 s) the boost instead waits, retrying every 200
+ms with no problem shown, and never plays its copy where the app no longer plays; meanwhile the
+worker sets a `BoostProblem` on the tap's `TapMeter`, which reaches
+`AudioApp::boost_problem` above 100 % and unmuted, and the row shows the reason instead of the boost colour. The plain
 rules are in `windows/audio_model.rs` and `windows/session_model.rs`. A test build reaches none
 of it.
 

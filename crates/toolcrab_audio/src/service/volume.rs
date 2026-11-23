@@ -25,6 +25,72 @@ pub fn max_volume(capabilities: &Capabilities, boost_on: bool) -> u16 {
     }
 }
 
+/// A row's volume as the mute-at-zero rule sees it: an app, the speakers or the microphone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Level {
+    /// Percent.
+    pub volume: u16,
+    /// `None`: the row has no mute control.
+    pub muted: Option<bool>,
+    /// The volume before a Toolcrab change brought it to 0; kept while it stays at 0.
+    pub before_zero: Option<u16>,
+}
+
+/// A change Toolcrab makes to a row (a slider, a key, a button or a command).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// Set the volume (percent). `start` is the row when a slider drag began: reaching 0
+    /// remembers its volume (its `before_zero` when it began at 0) instead of the last step.
+    Volume {
+        volume: u16,
+        start: Option<Level>,
+    },
+    Mute(bool),
+}
+
+/// The mute-at-zero rule for Toolcrab's own changes: a volume of 0 mutes, a volume above 0
+/// unmutes, and unmuting at 0 brings back the volume before 0, else `fallback`, else leaves
+/// it at 0. A row without a mute control only gets its volume.
+pub fn mute_at_zero(old: Level, change: Change, fallback: Option<u16>) -> Level {
+    let muted = |on: bool| old.muted.map(|_| on);
+    match change {
+        Change::Volume { volume: 0, start } => {
+            let from = start.unwrap_or(old);
+            Level {
+                volume: 0,
+                muted: muted(true),
+                before_zero: if from.volume > 0 {
+                    Some(from.volume)
+                } else {
+                    from.before_zero
+                },
+            }
+        }
+        Change::Volume { volume, .. } => Level {
+            volume,
+            muted: muted(false),
+            before_zero: None,
+        },
+        Change::Mute(false) if old.volume == 0 => {
+            let volume = old.before_zero.or(fallback).unwrap_or(0);
+            Level {
+                volume,
+                muted: muted(false),
+                before_zero: if volume > 0 { None } else { old.before_zero },
+            }
+        }
+        Change::Mute(on) => Level {
+            muted: muted(on),
+            ..old
+        },
+    }
+}
+
+/// A device volume (0..=1) as a whole percent (NaN: 0).
+pub fn device_percent(volume: f32) -> u16 {
+    (volume.clamp(0.0, 1.0) * 100.0).round() as u16
+}
+
 /// One app's volume as the user set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setting {
@@ -39,6 +105,9 @@ pub struct Setting {
         deserialize_with = "lenient_balance"
     )]
     pub balance: i32,
+    /// `Level::before_zero`; not saved, so it lasts until Toolcrab quits.
+    #[serde(skip)]
+    pub before_zero: Option<u16>,
 }
 
 fn is_centre(balance: &i32) -> bool {
@@ -60,6 +129,7 @@ impl Default for Setting {
             volume: 100,
             muted: false,
             balance: 0,
+            before_zero: None,
         }
     }
 }
@@ -70,15 +140,46 @@ impl Setting {
         Self {
             volume: volume.clamp(0, i64::from(MAX_VOLUME)) as u16,
             muted,
-            balance: 0,
+            ..Setting::default()
         }
     }
 
-    /// This setting with `volume` (clamped to 0–200), keeping the mute and the balance.
+    /// This setting with `volume` (clamped to 0–200), keeping the mute and the balance; the
+    /// volume before 0 stays only at 0.
     pub fn with_volume(self, volume: i64) -> Self {
+        let volume = Setting::new(volume, false).volume;
         Self {
-            balance: self.balance,
-            ..Setting::new(volume, self.muted)
+            volume,
+            before_zero: self.before_zero.filter(|_| volume == 0),
+            ..self
+        }
+    }
+
+    /// This setting as `mute_at_zero` sees it.
+    pub fn level(self) -> Level {
+        Level {
+            volume: self.volume,
+            muted: Some(self.muted),
+            before_zero: self.before_zero,
+        }
+    }
+
+    /// This setting after Toolcrab's `change` by `mute_at_zero`; unmuting at 0 with no volume
+    /// remembered goes to 100 %. The balance stays.
+    pub fn changed(self, change: Change) -> Self {
+        let change = match change {
+            Change::Volume { volume, start } => Change::Volume {
+                volume: volume.min(MAX_VOLUME),
+                start,
+            },
+            mute => mute,
+        };
+        let new = mute_at_zero(self.level(), change, Some(Setting::default().volume));
+        Self {
+            volume: new.volume,
+            muted: new.muted.unwrap_or(self.muted),
+            before_zero: new.before_zero,
+            ..self
         }
     }
 
@@ -101,7 +202,10 @@ impl Setting {
 
     /// True at 100 %, not muted and at the centre: the app needs no volume tap.
     pub fn is_default(&self) -> bool {
-        *self == Setting::default()
+        Setting {
+            before_zero: None,
+            ..*self
+        } == Setting::default()
     }
 
     /// The balance as the tap takes it, -1 (full left) to 1 (full right).
@@ -324,6 +428,9 @@ pub fn resolve_device<'a>(
 pub struct TapTarget {
     pub pids: Vec<Pid>,
     pub output: String,
+    /// `output` is the app's chosen device, not the default it follows; a tap made for the
+    /// default is not asked to route, so it must be rebuilt when the default moves away.
+    pub routed: bool,
 }
 
 /// One step to bring the taps in line with the settings.
@@ -364,10 +471,12 @@ pub fn plan(
 ) -> Vec<Action> {
     let target_of = |app: &str| -> Option<TapTarget> {
         let pids = apps.get(app).filter(|pids| !pids.is_empty())?;
-        let output = routes.get(app).map(String::as_str).or(output)?;
+        let route = routes.get(app);
+        let output = route.map(String::as_str).or(output)?;
         Some(TapTarget {
             pids: pids.clone(),
             output: output.to_string(),
+            routed: route.is_some(),
         })
     };
     let default_setting = Setting::default();
@@ -517,6 +626,198 @@ mod tests {
         );
     }
 
+    fn level(volume: u16, muted: Option<bool>, before_zero: Option<u16>) -> Level {
+        Level {
+            volume,
+            muted,
+            before_zero,
+        }
+    }
+
+    fn to(volume: u16) -> Change {
+        Change::Volume {
+            volume,
+            start: None,
+        }
+    }
+
+    #[test]
+    fn reaching_zero_mutes_and_remembers_the_volume_before() {
+        let at_zero = mute_at_zero(level(40, Some(false), None), to(0), Some(100));
+        assert_eq!(at_zero, level(0, Some(true), Some(40)));
+        assert_eq!(
+            mute_at_zero(level(40, Some(true), None), to(0), None),
+            level(0, Some(true), Some(40)),
+            "already muted"
+        );
+        assert_eq!(
+            mute_at_zero(at_zero, to(0), None),
+            at_zero,
+            "0 again keeps what was remembered"
+        );
+        assert_eq!(
+            mute_at_zero(level(3, Some(false), None), drag(0, 70, None), None),
+            level(0, Some(true), Some(70)),
+            "a drag remembers where it began"
+        );
+        assert_eq!(
+            mute_at_zero(level(0, Some(true), Some(55)), drag(0, 0, Some(55)), None),
+            level(0, Some(true), Some(55)),
+            "a drag that began at 0 keeps the older volume"
+        );
+    }
+
+    fn drag(volume: u16, start: u16, before_zero: Option<u16>) -> Change {
+        Change::Volume {
+            volume,
+            start: Some(level(start, Some(start == 0), before_zero)),
+        }
+    }
+
+    /// The row after each step of one slider drag from `start`.
+    fn dragged(start: Level, steps: &[u16]) -> Level {
+        steps.iter().fold(start, |row, &volume| {
+            let change = Change::Volume {
+                volume,
+                start: Some(start),
+            };
+            mute_at_zero(row, change, None)
+        })
+    }
+
+    #[test]
+    fn a_drag_that_ends_at_zero_remembers_the_volume_before_the_drag() {
+        assert_eq!(
+            dragged(level(60, Some(false), None), &[30, 3, 0]),
+            level(0, Some(true), Some(60))
+        );
+        assert_eq!(
+            dragged(level(60, Some(false), None), &[3, 0, 3, 0]),
+            level(0, Some(true), Some(60)),
+            "back and forth over 0"
+        );
+        assert_eq!(
+            dragged(level(60, Some(false), None), &[0, 20]),
+            level(20, Some(false), None),
+            "ending above 0 forgets"
+        );
+    }
+
+    #[test]
+    fn a_drag_from_zero_that_ends_at_zero_keeps_the_memory_it_began_with() {
+        let at_zero = level(0, Some(true), Some(40));
+        assert_eq!(dragged(at_zero, &[3, 0]), level(0, Some(true), Some(40)));
+        assert_eq!(
+            dragged(at_zero, &[3, 10, 0]).before_zero,
+            Some(40),
+            "several steps above 0"
+        );
+        let app = Setting::new(40, false)
+            .changed(to(0))
+            .changed(drag(3, 0, Some(40)))
+            .changed(drag(0, 0, Some(40)));
+        assert_eq!(
+            app.changed(Change::Mute(false)).volume,
+            40,
+            "an app's unmute brings back 40, not 100"
+        );
+    }
+
+    #[test]
+    fn a_volume_above_zero_unmutes_whoever_muted() {
+        assert_eq!(
+            mute_at_zero(level(0, Some(true), Some(40)), to(25), Some(100)),
+            level(25, Some(false), None)
+        );
+        assert_eq!(
+            mute_at_zero(level(60, Some(true), None), to(65), None),
+            level(65, Some(false), None),
+            "a mute from the button at a volume above 0"
+        );
+        assert_eq!(
+            mute_at_zero(level(60, Some(false), None), to(65), None),
+            level(65, Some(false), None)
+        );
+    }
+
+    #[test]
+    fn unmuting_at_zero_brings_back_the_volume_before() {
+        assert_eq!(
+            mute_at_zero(
+                level(0, Some(true), Some(40)),
+                Change::Mute(false),
+                Some(100)
+            ),
+            level(40, Some(false), None)
+        );
+        assert_eq!(
+            mute_at_zero(level(0, Some(true), None), Change::Mute(false), Some(100)),
+            level(100, Some(false), None),
+            "nothing remembered: the fallback"
+        );
+        assert_eq!(
+            mute_at_zero(level(0, Some(true), None), Change::Mute(false), None),
+            level(0, Some(false), None),
+            "no fallback: left at 0"
+        );
+        assert_eq!(
+            mute_at_zero(
+                level(30, Some(true), Some(80)),
+                Change::Mute(false),
+                Some(100)
+            ),
+            level(30, Some(false), Some(80)),
+            "above 0 only the mute changes"
+        );
+    }
+
+    #[test]
+    fn muting_keeps_the_volume() {
+        for volume in [0, 30, 150] {
+            assert_eq!(
+                mute_at_zero(level(volume, Some(false), None), Change::Mute(true), None),
+                level(volume, Some(true), None)
+            );
+        }
+    }
+
+    #[test]
+    fn a_row_without_mute_control_only_gets_its_volume() {
+        assert_eq!(
+            mute_at_zero(level(40, None, None), to(0), None),
+            level(0, None, Some(40))
+        );
+        assert_eq!(
+            mute_at_zero(level(0, None, Some(40)), to(10), None),
+            level(10, None, None)
+        );
+        assert_eq!(
+            mute_at_zero(level(0, None, Some(40)), Change::Mute(true), None),
+            level(0, None, Some(40))
+        );
+    }
+
+    #[test]
+    fn a_setting_follows_the_rule_and_keeps_its_balance() {
+        let setting = Setting::new(60, false).with_balance(-30);
+        let silent = setting.changed(to(0));
+        assert_eq!((silent.volume, silent.muted), (0, true));
+        assert_eq!(silent.balance, -30);
+        let back = silent.changed(Change::Mute(false));
+        assert_eq!(back, setting, "unmuted at 60 % again");
+        let old_file = Setting::new(0, true);
+        assert_eq!(
+            old_file.changed(Change::Mute(false)),
+            Setting::default(),
+            "nothing remembered: 100 %"
+        );
+        assert_eq!(setting.changed(to(250)).volume, MAX_VOLUME);
+        assert!(
+            Setting::new(0, false).changed(to(100)).is_default(),
+            "an older file's 0 % unmuted"
+        );
+    }
+
     #[test]
     fn only_100_percent_unmuted_is_default() {
         assert!(Setting::new(100, false).is_default());
@@ -561,6 +862,13 @@ mod tests {
             }
         );
         assert_eq!(setting.with_volume(999).volume, 200);
+        let silent = Setting::new(60, false).changed(to(0));
+        assert_eq!(silent.with_volume(0).before_zero, Some(60));
+        assert_eq!(
+            silent.with_volume(30).before_zero,
+            None,
+            "no volume before 0 above 0"
+        );
         assert_eq!(setting.with_balance(0).volume, 50, "the volume stays");
     }
 
@@ -844,7 +1152,7 @@ mod tests {
             ),
             [Action::Create {
                 app: "a".into(),
-                target: target(&[1], "desk"),
+                target: routed(&[1], "desk"),
                 gain: 1.0
             }]
         );
@@ -861,7 +1169,7 @@ mod tests {
         assert_eq!(actions.len(), 2, "two apps to two devices");
         assert!(actions.contains(&Action::Create {
             app: "b".into(),
-            target: target(&[2], "tv"),
+            target: routed(&[2], "tv"),
             gain: Setting::new(50, false).gain()
         }));
     }
@@ -869,7 +1177,7 @@ mod tests {
     #[test]
     fn a_route_that_goes_rebuilds_to_the_default_or_removes_the_tap() {
         let apps = map(&[("a", pids_of(&[1])), ("b", pids_of(&[2]))]);
-        let taps = map(&[("a", target(&[1], "desk")), ("b", target(&[2], "desk"))]);
+        let taps = map(&[("a", routed(&[1], "desk")), ("b", routed(&[2], "desk"))]);
         let settings = map(&[("b", Setting::new(50, false))]);
         let actions = plan(
             &apps,
@@ -893,6 +1201,74 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_route_to_the_old_default_is_made_when_the_default_moves() {
+        let apps = map(&[("a", pids_of(&[1]))]);
+        let settings = map(&[("a", Setting::new(50, false))]);
+        let saved = map(&[("a", route("desk"))]);
+        let connected = [device("desk", "Desk"), device("tv", "TV")];
+        let gain = Setting::new(50, false).gain();
+        let plan_on = |default: &str, taps: &BTreeMap<String, TapTarget>| {
+            let routes = active_routes(&saved, &connected, Some(default), &BTreeMap::new());
+            plan(
+                &apps,
+                &settings,
+                &routes,
+                taps,
+                &BTreeMap::new(),
+                Some(default),
+            )
+        };
+        let on_desk = plan_on("desk", &BTreeMap::new());
+        assert_eq!(
+            on_desk,
+            [Action::Create {
+                app: "a".into(),
+                target: target(&[1], "desk"),
+                gain
+            }],
+            "the chosen device is the default: the tap follows the default"
+        );
+        let taps = map(&[("a", target(&[1], "desk"))]);
+        assert_eq!(
+            plan_on("tv", &taps),
+            [Action::Rebuild {
+                app: "a".into(),
+                target: routed(&[1], "desk"),
+                gain
+            }],
+            "the default moved away: now a route to the chosen device"
+        );
+        let taps = map(&[("a", routed(&[1], "desk"))]);
+        assert_eq!(
+            plan_on("desk", &taps),
+            [Action::Rebuild {
+                app: "a".into(),
+                target: target(&[1], "desk"),
+                gain
+            }],
+            "the default came back: one more rebuild"
+        );
+        assert_eq!(
+            plan_on("tv", &map(&[("a", routed(&[1], "desk"))])),
+            [Action::Gain {
+                app: "a".into(),
+                gain
+            }]
+        );
+    }
+
+    #[test]
+    fn device_volumes_round_to_whole_percents() {
+        assert_eq!(device_percent(0.0), 0);
+        assert_eq!(device_percent(0.454), 45);
+        assert_eq!(device_percent(0.455), 46);
+        assert_eq!(device_percent(1.0), 100);
+        assert_eq!(device_percent(1.7), 100);
+        assert_eq!(device_percent(-0.3), 0);
+        assert_eq!(device_percent(f32::NAN), 0);
+    }
+
     fn pids_of(raw: &[u32]) -> Vec<Pid> {
         raw.iter().copied().map(Pid).collect()
     }
@@ -901,6 +1277,14 @@ mod tests {
         TapTarget {
             pids: pids_of(pids),
             output: output.into(),
+            routed: false,
+        }
+    }
+
+    fn routed(pids: &[u32], output: &str) -> TapTarget {
+        TapTarget {
+            routed: true,
+            ..target(pids, output)
         }
     }
 

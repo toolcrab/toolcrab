@@ -388,7 +388,10 @@ fn an_item_of_its_own_need_requires_its_features_need() {
             own += 1;
         }
     }
-    assert_eq!(own, 2, "the GPU quick item and widget");
+    assert_eq!(
+        own, 3,
+        "the GPU quick item and widget, the output-device quick item"
+    );
 }
 
 #[test]

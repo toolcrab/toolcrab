@@ -572,6 +572,7 @@ audio:
     none_tooltip: "Uscita: Nessuna uscita — fai clic per cambiare"
     widget_tooltip: "Uscita: %{name} — apri il mixer per cambiare"
     widget_none_tooltip: "Uscita: Nessuna uscita — apri il mixer per cambiare"
+    plain_tooltip: "Uscita: %{name}"
   device_controls:
     show: "Mostra i controlli del dispositivo"
     hide: "Nascondi i controlli del dispositivo"
@@ -591,6 +592,11 @@ audio:
     pro_audio: È un'app di produzione musicale che gestisce il proprio audio.
     processes_gone: I processi audio dell'app non ci sono più.
     no_output_device: Non c'è nessun dispositivo di uscita audio.
+    boost:
+      helper: "Suona al %{percent}: il suo audio viene da un processo ausiliario che non si può amplificare in sicurezza."
+      devices: "Suona al %{percent}: suona su più dispositivi insieme, e l'amplificazione ne richiede uno solo."
+      toolcrab: "Suona al %{percent}: Toolcrab è stato avviato da questa app, quindi l'amplificazione catturerebbe l'audio di Toolcrab stesso."
+      capture: "Per ora suona al %{percent}: il sistema ha interrotto la copia amplificata del suo audio. Toolcrab riprova ogni pochi secondi."
     failed: "Il sistema audio non è riuscito a completare un passaggio (%{step}, errore %{status})."
     no_microphone_access: "Toolcrab non ha il permesso di usare il microfono."
     refused:

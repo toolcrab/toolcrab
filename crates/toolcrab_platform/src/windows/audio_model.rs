@@ -1,6 +1,9 @@
 //! The plain parts of Windows sound: the icon of an endpoint's form factor, the balance of an
 //! endpoint's channel volumes, the snapshot built from device and session records, and when a
-//! burst of change notifications is pushed. Plain Rust, so it builds and is tested on every OS;
+//! burst of change notifications is pushed, whether choosing the default device works
+//! (`PolicyCheck`, `choice_verdict`) and whether sending an app to another device works
+//! (`AppPolicyCheck`, `route_outcome`), and which failures point at those interfaces
+//! (`interface_fault`). Plain Rust, so it builds and is tested on every OS;
 //! `audio` reads the records through the Core Audio APIs.
 
 use std::collections::BTreeMap;
@@ -16,6 +19,7 @@ pub const HANDSET: u32 = 6;
 pub const DIGITAL_AUDIO_DISPLAY_DEVICE: u32 = 9;
 
 /// `AudioSessionState` numbers.
+pub const SESSION_INACTIVE: i32 = 0;
 pub const SESSION_ACTIVE: i32 = 1;
 pub const SESSION_EXPIRED: i32 = 2;
 
@@ -185,11 +189,325 @@ pub fn burst_deadline(first: Instant, last: Instant) -> Instant {
     (last + MERGE_WINDOW).min(first + MAX_MERGE)
 }
 
+/// What the check of the undocumented `IPolicyConfig` (choosing the default device) found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyCheck {
+    Works,
+    /// The policy class cannot be created.
+    NoClass,
+    /// The class does not answer for the interface id.
+    NoInterface,
+    /// The object's method table is missing or points outside the module that implements it.
+    BadTable,
+    /// The check itself could not run (its thread or COM did not start).
+    NotChecked,
+}
+
+impl PolicyCheck {
+    /// Its words in `toolcrab doctor`.
+    pub fn word(self) -> &'static str {
+        match self {
+            PolicyCheck::Works => "available (IPolicyConfig)",
+            PolicyCheck::NoClass => "absent (IPolicyConfig: no class)",
+            PolicyCheck::NoInterface => "absent (IPolicyConfig: no interface)",
+            PolicyCheck::BadTable => "absent (IPolicyConfig: unexpected method table)",
+            PolicyCheck::NotChecked => "absent (IPolicyConfig: the check could not run)",
+        }
+    }
+}
+
+/// Whether HRESULT `result` points at the undocumented interface itself rather than at the one
+/// device or process it was asked about: the method is not there (`E_NOTIMPL`,
+/// `E_NOINTERFACE`, `E_POINTER`) or the audio service could not be reached (an RPC failure).
+/// `E_INVALIDARG` (a process unknown to the audio service, a device id it refuses) and
+/// `E_ACCESSDENIED` are about the one call.
+pub fn interface_fault(result: i32) -> bool {
+    const E_NOTIMPL: u32 = 0x8000_4001;
+    const E_NOINTERFACE: u32 = 0x8000_4002;
+    const E_POINTER: u32 = 0x8000_4003;
+    const FACILITY_RPC: u32 = 1;
+    const FACILITY_WIN32: u32 = 7;
+    let code = result as u32;
+    let facility = (code >> 16) & 0x1fff;
+    let failed = result < 0;
+    matches!(code, E_NOTIMPL | E_NOINTERFACE | E_POINTER)
+        || (failed && facility == FACILITY_RPC)
+        // The Win32 RPC_S_* errors.
+        || (failed && facility == FACILITY_WIN32 && (1700..2000).contains(&(code & 0xffff)))
+}
+
+/// What came of one choice of the default device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChoiceVerdict {
+    /// Every role reads back the device asked for.
+    Worked,
+    /// Every call succeeded and the default has not followed yet: read it again.
+    Wait,
+    /// This switch failed (the device refused it or went away); the pickers stay.
+    Failed,
+    /// The interface does not do what it should: the pickers are withdrawn for the run.
+    Broken,
+}
+
+/// The verdict on one choice of the default device: each role's call answered `results`
+/// (HRESULTs), the default reads back `now_default` per role; `waited_out` once the read-back
+/// had a clearly sufficient time, and whether the device `asked` for is `still_active` then.
+/// Only interface-level evidence breaks it: an `interface_fault`, or every call succeeded and the
+/// default never followed while the device stayed active.
+pub fn choice_verdict(
+    results: &[i32],
+    asked: &str,
+    now_default: &[Option<String>],
+    waited_out: bool,
+    still_active: bool,
+) -> ChoiceVerdict {
+    if results.iter().any(|result| interface_fault(*result)) {
+        return ChoiceVerdict::Broken;
+    }
+    if results.is_empty() || results.iter().any(|result| *result < 0) {
+        return ChoiceVerdict::Failed;
+    }
+    let followed = !now_default.is_empty()
+        && now_default.iter().all(|id| {
+            id.as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(asked))
+        });
+    match (followed, waited_out, still_active) {
+        (true, _, _) => ChoiceVerdict::Worked,
+        (false, false, _) => ChoiceVerdict::Wait,
+        (false, true, true) => ChoiceVerdict::Broken,
+        (false, true, false) => ChoiceVerdict::Failed,
+    }
+}
+
+/// What the check of the undocumented `IAudioPolicyConfig` (an app's own output device) found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppPolicyCheck {
+    /// It answers for the interface id of Windows 10 21H2 and later.
+    Works,
+    /// It answers for the interface id of the builds before 21H2.
+    WorksBefore21H2,
+    /// The activation factory cannot be had.
+    NoClass,
+    /// The factory answers for neither interface id.
+    NoInterface,
+    /// The object's method table is missing or points outside the module that implements it.
+    BadTable,
+    /// The check itself could not run (its thread or COM did not start).
+    NotChecked,
+}
+
+impl AppPolicyCheck {
+    pub fn works(self) -> bool {
+        matches!(
+            self,
+            AppPolicyCheck::Works | AppPolicyCheck::WorksBefore21H2
+        )
+    }
+
+    /// Its words in `toolcrab doctor`.
+    pub fn word(self) -> &'static str {
+        match self {
+            AppPolicyCheck::Works => "available (IAudioPolicyConfig 21H2)",
+            AppPolicyCheck::WorksBefore21H2 => "available (IAudioPolicyConfig before 21H2)",
+            AppPolicyCheck::NoClass => "absent (IAudioPolicyConfig: no class)",
+            AppPolicyCheck::NoInterface => "absent (IAudioPolicyConfig: no interface)",
+            AppPolicyCheck::BadTable => "absent (IAudioPolicyConfig: unexpected method table)",
+            AppPolicyCheck::NotChecked => "absent (IAudioPolicyConfig: the check could not run)",
+        }
+    }
+}
+
+/// The device interface class of render endpoints.
+const RENDER_INTERFACE: &str = "{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+
+/// The path of render endpoint `id` (`IMMDevice::GetId`) as `IAudioPolicyConfig` takes it and
+/// reads it back; it refuses the bare id.
+pub fn render_endpoint_path(id: &str) -> String {
+    format!(r"\\?\SWD#MMDEVAPI#{id}#{RENDER_INTERFACE}")
+}
+
+/// Whether an app's own device as read back (`read`, per role) is already device path `asked`.
+pub fn routed_to(read: &[String], asked: &str) -> bool {
+    !read.is_empty() && read.iter().all(|read| read.eq_ignore_ascii_case(asked))
+}
+
+/// One process's answer when it is sent to another device: the result of each role's call
+/// (HRESULTs; none when it was not called), the device read back per role afterwards or the
+/// HRESULT of the read that failed, and whether the process had ended by then.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteAnswer {
+    pub set: Vec<i32>,
+    pub read: Result<Vec<String>, i32>,
+    pub gone: bool,
+}
+
+/// How sending one app (the processes of one exe) to another device went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteOutcome {
+    /// A live process reads the device back.
+    Worked,
+    /// Every process ended before it could be sent: nothing says the interface is broken.
+    Gone,
+    /// No live process took it, each for a reason of its own (one the audio service does not
+    /// know or refuses): this app stays where it plays, the others can still be sent.
+    Refused,
+    /// The interface itself failed (`interface_fault`), or a call succeeded and the device did
+    /// not read back as asked: the per-app device buttons are withdrawn for the rest of the run.
+    Broken,
+}
+
+/// How the `answers` of an app's processes add up when it is sent to device path `asked`.
+pub fn route_outcome(answers: &[RouteAnswer], asked: &str) -> RouteOutcome {
+    let live: Vec<&RouteAnswer> = answers.iter().filter(|answer| !answer.gone).collect();
+    if live.is_empty() {
+        return RouteOutcome::Gone;
+    }
+    let faults = |answer: &&RouteAnswer| {
+        answer.set.iter().any(|result| interface_fault(*result))
+            || answer
+                .read
+                .as_ref()
+                .is_err_and(|result| interface_fault(*result))
+    };
+    let set_ok = |answer: &&RouteAnswer| answer.set.iter().all(|result| *result >= 0);
+    let reads_back = |answer: &&RouteAnswer| {
+        answer
+            .read
+            .as_ref()
+            .is_ok_and(|read| routed_to(read, asked))
+    };
+    let ignored = |answer: &&RouteAnswer| {
+        !answer.set.is_empty() && set_ok(answer) && answer.read.is_ok() && !reads_back(answer)
+    };
+    if live.iter().any(|answer| faults(answer) || ignored(answer)) {
+        RouteOutcome::Broken
+    } else if live
+        .iter()
+        .any(|answer| set_ok(answer) && reads_back(answer))
+    {
+        RouteOutcome::Worked
+    } else {
+        RouteOutcome::Refused
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    const INVALID_ARG: i32 = 0x8007_0057_u32 as i32;
+    const ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
+    const NO_INTERFACE: i32 = 0x8000_4002_u32 as i32;
+    const RPC_UNAVAILABLE: i32 = 0x8007_06ba_u32 as i32;
+    const RPC_DISCONNECTED: i32 = 0x8001_0108_u32 as i32;
+
+    #[test]
+    fn only_a_missing_method_or_an_unreachable_service_is_the_interface_s_fault() {
+        for fault in [
+            0x8000_4001_u32 as i32,
+            NO_INTERFACE,
+            0x8000_4003_u32 as i32,
+            RPC_UNAVAILABLE,
+            0x8007_06be_u32 as i32,
+            RPC_DISCONNECTED,
+        ] {
+            assert!(interface_fault(fault), "{fault:#x}");
+        }
+        for one_call in [
+            0,
+            1,
+            INVALID_ARG,
+            ACCESS_DENIED,
+            0x8000_4005_u32 as i32,
+            0x8889_0004_u32 as i32,
+            0x8007_0490_u32 as i32,
+            0x0001_0108,
+        ] {
+            assert!(!interface_fault(one_call), "{one_call:#x}");
+        }
+    }
+
+    #[test]
+    fn a_choice_works_once_every_role_reads_back_the_device() {
+        let asked = "{0.0.0.00000000}.{abc}";
+        let now = |id: &str| vec![Some(id.to_string()); 3];
+        let verdict = |results: &[i32], read: &[Option<String>]| {
+            choice_verdict(results, asked, read, false, true)
+        };
+        assert_eq!(verdict(&[0, 0, 0], &now(asked)), ChoiceVerdict::Worked);
+        assert_eq!(
+            verdict(&[1, 0, 0], &now(&asked.to_uppercase())),
+            ChoiceVerdict::Worked,
+            "S_FALSE succeeds, the id's case does not matter"
+        );
+        let other = now("{0.0.0.00000000}.{other}");
+        assert_eq!(verdict(&[0, 0, 0], &other), ChoiceVerdict::Wait);
+        let one_role_stayed = vec![Some(asked.to_string()), None, Some(asked.to_string())];
+        assert_eq!(verdict(&[0, 0, 0], &one_role_stayed), ChoiceVerdict::Wait);
+        assert_eq!(
+            verdict(&[0, 0, 0], &[]),
+            ChoiceVerdict::Wait,
+            "nothing read back"
+        );
+    }
+
+    #[test]
+    fn a_failed_switch_hides_the_pickers_only_on_evidence_against_the_interface() {
+        let asked = "{0.0.0.00000000}.{abc}";
+        let stayed = vec![Some("{0.0.0.00000000}.{other}".to_string()); 3];
+        let verdict = |results: &[i32], waited_out: bool, still_active: bool| {
+            choice_verdict(results, asked, &stayed, waited_out, still_active)
+        };
+        for one_device in [INVALID_ARG, ACCESS_DENIED, 0x8889_0004_u32 as i32] {
+            assert_eq!(
+                verdict(&[0, one_device, 0], false, true),
+                ChoiceVerdict::Failed,
+                "{one_device:#x}: this device, not the interface"
+            );
+        }
+        for fault in [NO_INTERFACE, RPC_UNAVAILABLE, RPC_DISCONNECTED] {
+            assert_eq!(
+                verdict(&[0, fault, INVALID_ARG], false, true),
+                ChoiceVerdict::Broken,
+                "{fault:#x}"
+            );
+        }
+        assert_eq!(
+            verdict(&[0, 0, 0], true, true),
+            ChoiceVerdict::Broken,
+            "every call said yes and the default never followed"
+        );
+        assert_eq!(
+            verdict(&[0, 0, 0], true, false),
+            ChoiceVerdict::Failed,
+            "the device went away meanwhile"
+        );
+        assert_eq!(
+            verdict(&[], true, true),
+            ChoiceVerdict::Failed,
+            "nothing called"
+        );
+    }
+
+    #[test]
+    fn the_policy_check_says_why_it_is_absent() {
+        assert!(PolicyCheck::Works.word().starts_with("available"));
+        for absent in [
+            PolicyCheck::NoClass,
+            PolicyCheck::NoInterface,
+            PolicyCheck::BadTable,
+            PolicyCheck::NotChecked,
+        ] {
+            assert!(absent.word().starts_with("absent ("), "{absent:?}");
+        }
+        assert!(
+            !PolicyCheck::NotChecked.word().contains("no class"),
+            "a check that did not run says so"
+        );
+    }
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5
@@ -463,5 +781,121 @@ mod tests {
         assert_eq!(burst_deadline(start, late), start + MAX_MERGE);
         let edge = start + MAX_MERGE - MERGE_WINDOW;
         assert_eq!(burst_deadline(start, edge), start + MAX_MERGE);
+    }
+
+    #[test]
+    fn an_app_goes_to_the_device_path_the_policy_takes() {
+        assert_eq!(
+            render_endpoint_path("{0.0.0.00000000}.{71089e08-c16a-4287-99fd-d39022a4429d}"),
+            r"\\?\SWD#MMDEVAPI#{0.0.0.00000000}.{71089e08-c16a-4287-99fd-d39022a4429d}#{e6327cad-dcec-4949-ae8a-991e976a79d2}"
+        );
+    }
+
+    #[test]
+    fn an_app_reads_as_routed_only_when_every_role_has_the_device() {
+        let asked = r"\\?\SWD#MMDEVAPI#{b}#{e6327cad}";
+        let read = |roles: &[&str]| roles.iter().map(|r| r.to_string()).collect::<Vec<_>>();
+        assert!(routed_to(&read(&[asked, &asked.to_uppercase()]), asked));
+        assert!(!routed_to(&read(&[asked, ""]), asked));
+        assert!(!routed_to(&read(&["", ""]), asked));
+        assert!(!routed_to(&[], asked));
+    }
+
+    fn answer(set: &[i32], read: Result<&[&str], i32>, gone: bool) -> RouteAnswer {
+        RouteAnswer {
+            set: set.to_vec(),
+            read: read.map(|read| read.iter().map(|read| read.to_string()).collect()),
+            gone,
+        }
+    }
+
+    const ASKED: &str =
+        r"\\?\SWD#MMDEVAPI#{0.0.0.00000000}.{b}#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+
+    #[test]
+    fn an_app_is_routed_when_a_live_process_took_it_and_reads_it_back() {
+        let took = answer(&[0, 0], Ok(&[ASKED, ASKED]), false);
+        assert_eq!(
+            route_outcome(std::slice::from_ref(&took), ASKED),
+            RouteOutcome::Worked
+        );
+        let upper = ASKED.to_uppercase();
+        assert_eq!(
+            route_outcome(&[answer(&[0, 0], Ok(&[&upper, ASKED]), false)], ASKED),
+            RouteOutcome::Worked,
+            "the case of the id does not matter"
+        );
+        assert_eq!(
+            route_outcome(&[answer(&[], Ok(&[ASKED, ASKED]), false)], ASKED),
+            RouteOutcome::Worked,
+            "already there, so not set again"
+        );
+        let helper = answer(&[INVALID_ARG, INVALID_ARG], Err(INVALID_ARG), false);
+        assert_eq!(
+            route_outcome(&[took.clone(), helper], ASKED),
+            RouteOutcome::Worked,
+            "a helper process without sound, which the audio service does not know"
+        );
+        let ended = answer(&[INVALID_ARG, INVALID_ARG], Err(INVALID_ARG), true);
+        assert_eq!(
+            route_outcome(&[took, ended.clone()], ASKED),
+            RouteOutcome::Worked
+        );
+        assert_eq!(route_outcome(&[ended], ASKED), RouteOutcome::Gone);
+        assert_eq!(route_outcome(&[], ASKED), RouteOutcome::Gone);
+    }
+
+    #[test]
+    fn an_app_the_audio_service_refuses_stays_unrouted_and_nothing_is_withdrawn() {
+        for refused in [
+            answer(&[INVALID_ARG, INVALID_ARG], Err(INVALID_ARG), false),
+            answer(&[ACCESS_DENIED, ACCESS_DENIED], Ok(&["", ""]), false),
+            answer(&[], Err(INVALID_ARG), false),
+            answer(&[0, 0], Err(ACCESS_DENIED), false),
+        ] {
+            assert_eq!(
+                route_outcome(std::slice::from_ref(&refused), ASKED),
+                RouteOutcome::Refused,
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_interface_fault_or_an_ignored_route_breaks_it_for_every_app() {
+        let took = answer(&[0, 0], Ok(&[ASKED, ASKED]), false);
+        for broken in [
+            answer(&[0, 0], Ok(&["", ""]), false),
+            answer(&[0, 0], Ok(&[ASKED, ""]), false),
+            answer(&[NO_INTERFACE, NO_INTERFACE], Err(NO_INTERFACE), false),
+            answer(&[0, RPC_DISCONNECTED], Ok(&[ASKED, ASKED]), false),
+            answer(&[0, 0], Err(RPC_UNAVAILABLE), false),
+            answer(&[], Err(RPC_UNAVAILABLE), false),
+        ] {
+            assert_eq!(
+                route_outcome(&[took.clone(), broken.clone()], ASKED),
+                RouteOutcome::Broken,
+                "{broken:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_app_policy_check_says_which_interface_id_answered() {
+        assert!(AppPolicyCheck::Works.works());
+        assert!(AppPolicyCheck::WorksBefore21H2.works());
+        for broken in [
+            AppPolicyCheck::NoClass,
+            AppPolicyCheck::NoInterface,
+            AppPolicyCheck::BadTable,
+            AppPolicyCheck::NotChecked,
+        ] {
+            assert!(!broken.works());
+            assert!(broken.word().starts_with("absent (IAudioPolicyConfig"));
+        }
+        assert_eq!(
+            AppPolicyCheck::Works.word(),
+            "available (IAudioPolicyConfig 21H2)"
+        );
     }
 }

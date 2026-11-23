@@ -97,6 +97,7 @@ pub fn plan_meters(
         Some(TapTarget {
             pids: pids.clone(),
             output: output?.to_string(),
+            routed: false,
         })
     };
     let mut actions = Vec::new();
@@ -513,6 +514,7 @@ mod tests {
         TapTarget {
             pids: pids.iter().copied().map(Pid).collect(),
             output: "speakers".into(),
+            routed: false,
         }
     }
 

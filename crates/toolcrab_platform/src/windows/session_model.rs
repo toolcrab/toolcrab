@@ -1,7 +1,8 @@
 //! The plain parts of per-app volume on Windows: the session volume a gain asks for, the factor
 //! a boosted app's captured sound is played back with, the processes a process loopback must
-//! capture, when a capture runs only for the spectrum, and the list of changed sessions kept
-//! for a crash. Plain Rust, so it builds and is
+//! capture, when a capture runs only for the spectrum, where a boost plays and when it is tried
+//! again, when an app sent to another device gets its own device back, and the list of
+//! changed sessions and routed apps kept for a crash. Plain Rust, so it builds and is
 //! tested on every OS; `audio` and `audio_boost` talk to Core Audio.
 //!
 //! Up to 100 % an app's volume is its session volume (`ISimpleAudioVolume`), with no delay.
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::audio_model::{ChannelSide, SESSION_ACTIVE, channel_side};
-use crate::ChannelGains;
+use crate::{BoostProblem, ChannelGains, TapError};
 
 /// The session volume of a boosted app (-60 dB): its own sound is inaudible, and the captured
 /// copy keeps its full float precision when it is multiplied back.
@@ -83,6 +84,39 @@ pub fn replay_factor(gain: f32, session: f32, peak: f32) -> f32 {
     gain.max(0.0) / session
 }
 
+/// How a boost's copy plays the blocks it captures, by capture time (QPC, 100 ns units).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Replay {
+    /// The highest session volume before the lowering; 0 plays nothing.
+    pub before: f32,
+    /// The session volume after the lowering; 0 plays nothing.
+    pub quiet: f32,
+    /// The first capture time surely taken at `quiet`; `u64::MAX` while not lowered.
+    pub from: u64,
+}
+
+impl Replay {
+    /// The factor for a block captured at `captured` with `peak`, boosted to `gain`. Before
+    /// `from` the app still plays itself at up to `before`: the copy adds only what is missing
+    /// up to `gain`, so the two together never exceed it, whichever volume the block had.
+    pub fn factor(&self, gain: f32, captured: u64, peak: f32) -> f32 {
+        if captured >= self.from {
+            replay_factor(gain, self.quiet, peak)
+        } else {
+            replay_factor(gain - self.before, self.before, peak)
+        }
+    }
+
+    /// The session volume a block captured at `captured` was taken at, as far as known.
+    pub fn session(&self, captured: u64) -> f32 {
+        if captured >= self.from {
+            self.quiet
+        } else {
+            self.before
+        }
+    }
+}
+
 /// A session meter's `peak` as the app's own level and as what is heard, for a session at
 /// `volume`; `after_volume` when the meter reads the sound after the session volume.
 pub fn meter_peaks(peak: f32, volume: f32, after_volume: bool) -> (f32, f32) {
@@ -134,58 +168,121 @@ pub fn loopback_roots(
     }
     let in_tree = |pid: u32| roots.iter().any(|&root| descends(pid, root, &parent));
     if in_tree(own) {
-        return Err("boost an app that started Toolcrab");
+        return Err(STARTED_TOOLCRAB);
     }
     if playing
         .iter()
         .any(|&pid| pid != 0 && !pids.contains(&pid) && in_tree(pid))
     {
-        return Err("boost an app whose child process plays on its own");
+        return Err(HELPER_PLAYS);
     }
     Ok(roots)
 }
 
-/// The one endpoint all of `endpoints` (those of the sessions a boost lowers) are on; `None`
-/// when there are none or more than one.
-pub fn one_endpoint<'a>(endpoints: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+/// The step `loopback_roots` cannot do when Toolcrab is in an app's process tree.
+pub const STARTED_TOOLCRAB: &str = "boost an app that started Toolcrab";
+/// The step `loopback_roots` cannot do when another process in the tree plays on its own.
+pub const HELPER_PLAYS: &str = "boost an app whose child process plays on its own";
+/// The step a boost cannot do when its sessions are on more than one endpoint.
+pub const SEVERAL_ENDPOINTS: &str = "boost an app that plays on more than one device";
+/// The step a boost waits for while its app's sound may still be moving to another device.
+pub const SETTLING: &str = "boost an app whose sound is moving to another device";
+
+/// How long a boost that failed or ended waits before it is tried again.
+pub const BOOST_RETRY: Duration = Duration::from_secs(5);
+/// How long a boost that waits for its app's sound to settle on one device waits between tries.
+pub const SETTLE_RETRY: Duration = Duration::from_millis(200);
+/// How long an app's sound may be on more than one device, or not yet on the device it was sent
+/// to, before the boost takes it as it is (a move takes a moment; the old session can still
+/// read active at the first refresh after the new one appears).
+pub const MOVE_SETTLE: Duration = Duration::from_secs(1);
+
+/// Why a boost that could not start or stopped (`error`) leaves the app at 100 %; `None` when
+/// the app's processes are gone, as nothing of it plays then, and while its sound settles.
+pub fn boost_problem(error: &TapError) -> Option<BoostProblem> {
+    match error {
+        TapError::ProcessesGone => None,
+        TapError::Failed { step, .. } if *step == SETTLING => None,
+        TapError::Failed { step, .. } if *step == HELPER_PLAYS => Some(BoostProblem::Helper),
+        TapError::Failed { step, .. } if *step == SEVERAL_ENDPOINTS => {
+            Some(BoostProblem::SeveralDevices)
+        }
+        TapError::Failed { step, .. } if *step == STARTED_TOOLCRAB => {
+            Some(BoostProblem::StartedToolcrab)
+        }
+        _ => Some(BoostProblem::CaptureFailed),
+    }
+}
+
+/// Whether `error` only says the app's sound is still settling on one device.
+pub fn settling(error: &TapError) -> bool {
+    matches!(error, TapError::Failed { step, .. } if *step == SETTLING)
+}
+
+/// How long a boost that could not start or stopped (`error`) waits before the next try.
+pub fn boost_retry(error: &TapError) -> Duration {
+    if settling(error) {
+        SETTLE_RETRY
+    } else {
+        BOOST_RETRY
+    }
+}
+
+/// What a hold's meter shows about its boost: nothing unless a boost is `wanted` (gain above 1
+/// where boosting is possible) and not `running`; then the last failure (`failed`).
+pub fn shown_boost_problem(
+    wanted: bool,
+    running: bool,
+    failed: Option<BoostProblem>,
+) -> Option<BoostProblem> {
+    failed.filter(|_| wanted && !running)
+}
+
+/// The one endpoint all of `endpoints` are on; `None` when there are none or more than one.
+fn one_endpoint<'a>(endpoints: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let mut endpoints = endpoints.into_iter();
     let first = endpoints.next()?;
     endpoints.all(|endpoint| endpoint == first).then_some(first)
 }
 
-/// The worker's side of a hush (the boosted copies silent after a change Toolcrab did not
-/// make): it ends `settle` after the volumes were applied again following the last hush.
-#[derive(Debug, Default, PartialEq)]
-pub struct CatchUp {
-    hushed: bool,
-    applied: Option<Instant>,
+/// Where a boost plays its copy, or the step it cannot do (`SETTLING`, `SEVERAL_ENDPOINTS`).
+/// It plays on the one endpoint of the `sessions` it holds (endpoint, playing) that play, or of
+/// all of them while none plays, as an app sent to another device keeps an idle session on the
+/// one it left. While the app's sound may still be moving (`unsettled_for` since the move or
+/// since several endpoints were first seen, below `MOVE_SETTLE`; `None`: not timed yet) it
+/// waits for that one endpoint, and for `routed` (the device the hold sends the app to) when
+/// there is one, so the copy never plays where the app no longer does. After that, several
+/// endpoints refuse the boost and one endpoint is played on, wherever it is.
+pub fn boost_endpoint<'a>(
+    sessions: impl IntoIterator<Item = (&'a str, bool)>,
+    routed: Option<&str>,
+    unsettled_for: Option<Duration>,
+) -> Result<&'a str, &'static str> {
+    let sessions: Vec<(&str, bool)> = sessions.into_iter().collect();
+    let any_playing = sessions.iter().any(|(_, playing)| *playing);
+    let found = one_endpoint(
+        sessions
+            .iter()
+            .filter(|(_, playing)| *playing || !any_playing)
+            .map(|(endpoint, _)| *endpoint),
+    );
+    let settling = unsettled_for.is_none_or(|waited| waited < MOVE_SETTLE);
+    match found {
+        Some(endpoint)
+            if !settling || routed.is_none_or(|routed| routed.eq_ignore_ascii_case(endpoint)) =>
+        {
+            Ok(endpoint)
+        }
+        _ if settling => Err(SETTLING),
+        _ => Err(SEVERAL_ENDPOINTS),
+    }
 }
 
-impl CatchUp {
-    /// A hush was taken: the copies stay silent until the volumes are applied again.
-    pub fn hushed(&mut self) {
-        self.hushed = true;
-        self.applied = None;
-    }
-
-    /// The volumes were applied at `now`.
-    pub fn applied(&mut self, now: Instant) {
-        if self.hushed && self.applied.is_none() {
-            self.applied = Some(now);
-        }
-    }
-
-    /// True once, when the copies may play again at `now`.
-    pub fn over(&mut self, now: Instant, settle: Duration) -> bool {
-        let over = self.hushed
-            && self
-                .applied
-                .is_some_and(|at| now.saturating_duration_since(at) >= settle);
-        if over {
-            *self = Self::default();
-        }
-        over
-    }
+/// Whether a new boost lowers its sessions at `now` (`clock`, 100 ns units): `lead` after its
+/// copy handed the first block to the playback (`first`), so the copy is heard by the time the
+/// app goes quiet, or once `waited` since the start reaches `most` when it never does.
+pub fn lowers(first: Option<u64>, now: u64, lead: u64, waited: Duration, most: Duration) -> bool {
+    first.is_some_and(|first| now >= first.saturating_add(lead)) || waited >= most
 }
 
 /// How long a capture for the spectrum outlives the last sample request, so it does not stop
@@ -215,10 +312,12 @@ pub fn sample_capture(
     can_capture && !retry_wait && until.is_some_and(|until| now < until + grace)
 }
 
-/// Whether a new session of process `pid` (`None`: unknown) hushes the boosted copies: every
-/// one but Toolcrab's (`own`), whose new sessions are the copies themselves.
-pub fn new_session_hushes(pid: Option<u32>, own: u32) -> bool {
-    pid != Some(own)
+/// Whether a new session of process `pid` (`None`: unknown) hushes the boosted copies: one of
+/// a boosted app (`boosted`), as it plays at its own volume until the worker lowers it, never
+/// Toolcrab's (`own`: the copies). Another process's is checked by the worker, which stops a
+/// boost whose process tree it is in.
+pub fn new_session_hushes(pid: Option<u32>, own: u32, boosted: impl Fn(u32) -> bool) -> bool {
+    pid != Some(own) && pid.is_none_or(boosted)
 }
 
 /// What a session had before Toolcrab changed it.
@@ -230,11 +329,42 @@ pub struct Original {
     pub channels: Vec<f32>,
 }
 
+/// An app's own output device for the console and the multimedia role, as
+/// `GetPersistedDefaultAudioEndpoint` gives it ("" is the system default).
+pub type AppDevice = [String; 2];
+
+/// The key of the app of exe path `exe` among the routed apps: Windows keeps an app's own device
+/// per exe path without regard to case, so two spellings of one path are one app.
+pub fn route_key(exe: &str) -> String {
+    exe.to_lowercase()
+}
+
+/// How long a route whose last tap ended waits for a new tap to route the app again (a tap that
+/// is rebuilt) before the app gets its own device back.
+pub const ROUTE_GRACE: Duration = Duration::from_secs(1);
+
+/// When an app's route whose last tap ended at `released` is given back: at once when another
+/// tap plays the app where it is (`unrouted_tap`: its device was set back to the default) or no
+/// volume tap is left that could take it again (`taps_left` false: Toolcrab quits, or every
+/// app is back at its own volume), else `ROUTE_GRACE` later.
+pub fn route_give_back_at(released: Instant, unrouted_tap: bool, taps_left: bool) -> Instant {
+    if unrouted_tap || !taps_left {
+        released
+    } else {
+        released + ROUTE_GRACE
+    }
+}
+
 /// The sessions Toolcrab changed, by session identifier (`GetSessionIdentifier`: the app and
-/// the device, the same across runs), with what each had first. Kept in a file while not
-/// empty, so a crash leaves the list for the next start.
+/// the device, the same across runs), with what each had first, and the apps it sent to
+/// another device, by exe path (`route_key`: Windows keeps that choice per exe, across runs),
+/// with the device each had first. Kept in a file while not empty, so a crash leaves the list for the
+/// next start.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Ledger(BTreeMap<String, Original>);
+pub struct Ledger {
+    sessions: BTreeMap<String, Original>,
+    routes: BTreeMap<String, AppDevice>,
+}
 
 impl Ledger {
     /// The list in `text`; entries that do not read are left out, a text that is no list is
@@ -244,12 +374,27 @@ impl Ledger {
             let level = value.as_f64()? as f32;
             (0.0..=1.0).contains(&level).then_some(level)
         };
-        let entries = serde_json::from_str::<Value>(text)
-            .ok()
-            .and_then(|value| value.get("sessions")?.as_array().cloned())
-            .unwrap_or_default();
-        Self(
-            entries
+        let value = serde_json::from_str::<Value>(text).unwrap_or_default();
+        let list = |name: &str| {
+            value
+                .get(name)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let entries = list("sessions");
+        let mut routes = BTreeMap::new();
+        for (exe, had) in list("routes").iter().filter_map(|entry| {
+            let exe = entry.get("exe")?.as_str()?;
+            let text = |role: &str| Some(entry.get(role)?.as_str()?.to_owned());
+            let had = [text("console")?, text("multimedia")?];
+            (!exe.is_empty()).then(|| (route_key(exe), had))
+        }) {
+            routes.entry(exe).or_insert(had);
+        }
+        Self {
+            routes,
+            sessions: entries
                 .iter()
                 .filter_map(|entry| {
                     let id = entry.get("id")?.as_str()?.to_owned();
@@ -266,45 +411,78 @@ impl Ledger {
                     (!id.is_empty()).then_some((id, original))
                 })
                 .collect(),
-        )
+        }
     }
 
     pub fn encode(&self) -> String {
         let sessions: Vec<Value> = self
-            .0
+            .sessions
             .iter()
             .map(|(id, original)| {
                 json!({ "id": id, "volume": original.volume, "channels": original.channels })
             })
             .collect();
-        json!({ "sessions": sessions }).to_string()
+        let routes: Vec<Value> = self
+            .routes
+            .iter()
+            .map(|(exe, [console, multimedia])| {
+                json!({ "exe": exe, "console": console, "multimedia": multimedia })
+            })
+            .collect();
+        json!({ "sessions": sessions, "routes": routes }).to_string()
     }
 
     pub fn get(&self, id: &str) -> Option<&Original> {
-        self.0.get(id)
+        self.sessions.get(id)
     }
 
     /// Lists `id` with `original` unless it is listed already (the first original stays);
     /// true when the list changed.
     pub fn note(&mut self, id: &str, original: Original) -> bool {
-        if self.0.contains_key(id) {
+        if self.sessions.contains_key(id) {
             return false;
         }
-        self.0.insert(id.to_owned(), original);
+        self.sessions.insert(id.to_owned(), original);
         true
     }
 
     /// True when `id` was listed.
     pub fn remove(&mut self, id: &str) -> bool {
-        self.0.remove(id).is_some()
+        self.sessions.remove(id).is_some()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.sessions.is_empty() && self.routes.is_empty()
     }
 
     pub fn ids(&self) -> Vec<String> {
-        self.0.keys().cloned().collect()
+        self.sessions.keys().cloned().collect()
+    }
+
+    /// The device the app of exe path `exe` had before Toolcrab sent it elsewhere.
+    pub fn route(&self, exe: &str) -> Option<&AppDevice> {
+        self.routes.get(&route_key(exe))
+    }
+
+    /// Lists the app of exe path `exe` with the device it `had` unless it is listed already (the
+    /// first stays); true when the list changed.
+    pub fn note_route(&mut self, exe: &str, had: AppDevice) -> bool {
+        let key = route_key(exe);
+        if self.routes.contains_key(&key) {
+            return false;
+        }
+        self.routes.insert(key, had);
+        true
+    }
+
+    /// True when the app of exe path `exe` was listed.
+    pub fn remove_route(&mut self, exe: &str) -> bool {
+        self.routes.remove(&route_key(exe)).is_some()
+    }
+
+    /// The listed apps, by `route_key`.
+    pub fn route_exes(&self) -> Vec<String> {
+        self.routes.keys().cloned().collect()
     }
 }
 
@@ -411,6 +589,59 @@ mod tests {
     }
 
     #[test]
+    fn before_the_lowering_the_copy_only_tops_the_app_up_to_the_gain() {
+        let replay = Replay {
+            before: 0.9,
+            quiet: QUIET,
+            from: u64::MAX,
+        };
+        let top_up = replay.factor(1.5, 100, 0.5);
+        assert!((top_up - 0.6 / 0.9).abs() < 1e-6);
+        assert!(0.9 + 0.9 * top_up <= 1.5 + 1e-6, "never above the gain");
+        assert!(
+            QUIET * top_up < 0.001,
+            "a block already lowered stays near silent"
+        );
+        assert_eq!(replay.factor(0.8, 100, 0.5), 0.0, "below the volume it had");
+        assert_eq!(replay.factor(1.5, 100, 0.9 * GUARD * 1.01), 0.0, "raised");
+        let silent = Replay {
+            before: 0.0,
+            ..replay
+        };
+        assert_eq!(silent.factor(1.5, 100, 0.0), 0.0, "was muted");
+    }
+
+    #[test]
+    fn from_the_lowering_on_the_copy_plays_the_whole_gain() {
+        let replay = Replay {
+            before: 0.9,
+            quiet: QUIET,
+            from: 1_000,
+        };
+        assert!((replay.factor(1.5, 1_000, 0.0008) - 1500.0).abs() < 1e-2);
+        assert!((replay.factor(1.5, 999, 0.0008) - 0.6 / 0.9).abs() < 1e-6);
+        assert_eq!(replay.factor(1.5, 2_000, 0.5), 0.0, "too loud for quiet");
+        let off = Replay {
+            before: 0.0,
+            quiet: 0.0,
+            from: 1_000,
+        };
+        assert_eq!(off.factor(1.5, 2_000, 0.0008), 0.0, "silenced");
+        assert_eq!(off.factor(1.5, 10, 0.0008), 0.0);
+    }
+
+    #[test]
+    fn a_boost_lowers_its_sessions_once_its_copy_has_played_a_lead() {
+        let most = Duration::from_millis(250);
+        let short = Duration::from_millis(10);
+        assert!(!lowers(None, 1_000, 500, short, most), "nothing played yet");
+        assert!(!lowers(Some(1_000), 1_499, 500, short, most));
+        assert!(lowers(Some(1_000), 1_500, 500, short, most));
+        assert!(lowers(None, 0, 500, most, most), "a copy that never plays");
+        assert!(!lowers(Some(u64::MAX), 0, 500, short, most));
+    }
+
+    #[test]
     fn a_session_meter_gives_the_own_and_the_heard_level() {
         assert_eq!(meter_peaks(0.2, 0.5, true), (0.4, 0.2));
         assert_eq!(meter_peaks(0.2, 0.5, false), (0.2, 0.1));
@@ -509,33 +740,133 @@ mod tests {
         assert_eq!(one_endpoint([]), None);
     }
 
+    const SETTLED: Option<Duration> = Some(MOVE_SETTLE);
+
     #[test]
-    fn a_hush_ends_only_a_settle_after_the_volumes_were_applied_again() {
-        let settle = Duration::from_millis(60);
-        let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        let mut catch_up = CatchUp::default();
-        assert!(!catch_up.over(at(0), settle), "no hush");
-        catch_up.applied(at(0));
-        assert!(!catch_up.over(at(100), settle), "applied without a hush");
-
-        catch_up.hushed();
-        assert!(!catch_up.over(at(500), settle), "not applied yet");
-        catch_up.applied(at(500));
-        catch_up.applied(at(540));
-        assert!(!catch_up.over(at(559), settle));
-        assert!(catch_up.over(at(560), settle), "from the first apply");
-        assert!(!catch_up.over(at(600), settle), "once");
-
-        catch_up.hushed();
-        catch_up.applied(at(700));
-        catch_up.hushed();
-        assert!(
-            !catch_up.over(at(800), settle),
-            "a newer hush waits for its own apply"
+    fn a_boost_plays_where_its_app_plays_now_not_where_it_left_an_idle_session() {
+        let at =
+            |sessions: &[(&'static str, bool)]| boost_endpoint(sessions.to_vec(), None, SETTLED);
+        assert_eq!(
+            at(&[("speakers", false), ("headset", true)]),
+            Ok("headset"),
+            "moved to the headset"
         );
-        catch_up.applied(at(800));
-        assert!(catch_up.over(at(860), settle));
+        assert_eq!(
+            at(&[("speakers", true), ("headset", true)]),
+            Err(SEVERAL_ENDPOINTS),
+            "plays on both"
+        );
+        assert_eq!(at(&[("speakers", false)]), Ok("speakers"));
+        assert_eq!(
+            at(&[("speakers", false), ("headset", false)]),
+            Err(SEVERAL_ENDPOINTS),
+            "paused after a move"
+        );
+        assert_eq!(at(&[]), Err(SEVERAL_ENDPOINTS));
+    }
+
+    #[test]
+    fn right_after_a_move_a_boost_waits_instead_of_refusing() {
+        let both = [("speakers", true), ("headset", true)];
+        for waited in [
+            None,
+            Some(Duration::ZERO),
+            Some(MOVE_SETTLE - Duration::from_millis(1)),
+        ] {
+            assert_eq!(
+                boost_endpoint(both, None, waited),
+                Err(SETTLING),
+                "{waited:?}: the old session still reads active"
+            );
+        }
+        assert_eq!(boost_endpoint(both, None, SETTLED), Err(SEVERAL_ENDPOINTS));
+        assert_eq!(
+            boost_endpoint([("speakers", true)], None, None),
+            Ok("speakers"),
+            "one device needs no wait"
+        );
+    }
+
+    #[test]
+    fn a_routed_boost_waits_for_its_app_on_the_device_it_was_sent_to() {
+        let left_behind = [("speakers", true)];
+        assert_eq!(
+            boost_endpoint(left_behind, Some("headset"), Some(Duration::ZERO)),
+            Err(SETTLING),
+            "the new session is not there yet: no copy on the speakers"
+        );
+        assert_eq!(
+            boost_endpoint(
+                [("speakers", false), ("headset", true)],
+                Some("HEADSET"),
+                None
+            ),
+            Ok("headset")
+        );
+        assert_eq!(
+            boost_endpoint(left_behind, Some("headset"), SETTLED),
+            Ok("speakers"),
+            "the app kept its stream where it was: the copy follows it"
+        );
+    }
+
+    #[test]
+    fn a_settling_boost_is_tried_again_soon_and_shows_no_problem() {
+        let settling_error = TapError::Failed {
+            step: SETTLING,
+            status: 0,
+        };
+        assert!(settling(&settling_error));
+        assert_eq!(boost_problem(&settling_error), None);
+        assert_eq!(boost_retry(&settling_error), SETTLE_RETRY);
+        let several = TapError::Failed {
+            step: SEVERAL_ENDPOINTS,
+            status: 0,
+        };
+        assert!(!settling(&several));
+        assert_eq!(boost_retry(&several), BOOST_RETRY);
+        assert_eq!(boost_retry(&TapError::ProcessesGone), BOOST_RETRY);
+        assert!(SETTLE_RETRY < MOVE_SETTLE && MOVE_SETTLE < BOOST_RETRY);
+    }
+
+    #[test]
+    fn each_boost_failure_names_why_the_app_plays_at_100() {
+        let failed = |step| TapError::Failed { step, status: 0 };
+        let parent = |pid: u32| (pid == 11).then_some(10);
+        let helper = loopback_roots(&[10], &[10, 11], parent, 99).unwrap_err();
+        let started = loopback_roots(&[10], &[], parent, 11).unwrap_err();
+        assert_eq!(boost_problem(&failed(helper)), Some(BoostProblem::Helper));
+        assert_eq!(
+            boost_problem(&failed(started)),
+            Some(BoostProblem::StartedToolcrab)
+        );
+        assert_eq!(
+            boost_problem(&failed(SEVERAL_ENDPOINTS)),
+            Some(BoostProblem::SeveralDevices)
+        );
+        let capture = TapError::Failed {
+            step: "start the process loopback",
+            status: -2147024891,
+        };
+        assert_eq!(boost_problem(&capture), Some(BoostProblem::CaptureFailed));
+        assert_eq!(boost_problem(&TapError::ProcessesGone), None);
+    }
+
+    #[test]
+    fn a_boost_problem_shows_only_while_a_wanted_boost_does_not_run() {
+        let helper = Some(BoostProblem::Helper);
+        assert_eq!(shown_boost_problem(true, false, helper), helper);
+        assert_eq!(
+            shown_boost_problem(true, true, helper),
+            None,
+            "retry worked"
+        );
+        assert_eq!(
+            shown_boost_problem(false, false, helper),
+            None,
+            "at most 100 %"
+        );
+        assert_eq!(shown_boost_problem(true, false, None), None, "starting");
     }
 
     #[test]
@@ -575,11 +906,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_new_session_of_another_process_hushes() {
-        assert!(!new_session_hushes(Some(50), 50), "Toolcrab's own copy");
-        assert!(new_session_hushes(Some(60), 50));
-        assert!(new_session_hushes(Some(0), 50), "system sounds");
-        assert!(new_session_hushes(None, 50), "unknown");
+    fn only_a_new_session_of_a_boosted_app_hushes() {
+        let boosted = |pid: u32| pid == 60 || pid == 50;
+        assert!(new_session_hushes(Some(60), 50, boosted));
+        assert!(!new_session_hushes(Some(70), 50, boosted), "another app");
+        assert!(
+            !new_session_hushes(Some(50), 50, boosted),
+            "Toolcrab's copy"
+        );
+        assert!(!new_session_hushes(Some(0), 50, boosted), "system sounds");
+        assert!(new_session_hushes(None, 50, boosted), "unknown");
     }
 
     fn original(volume: f32, channels: &[f32]) -> Original {
@@ -625,5 +961,107 @@ mod tests {
         assert_eq!(ledger.ids(), ["nochannels", "ok"]);
         assert_eq!(ledger.get("ok"), Some(&original(0.5, &[1.0, 0.25])));
         assert_eq!(ledger.get("nochannels"), Some(&original(1.0, &[])));
+    }
+
+    #[test]
+    fn the_ledger_keeps_the_first_device_of_a_routed_app() {
+        let had = |device: &str| [device.to_string(), device.to_string()];
+        let mut ledger = Ledger::default();
+        assert!(ledger.note_route(r"C:\Apps\tone.exe", had("")));
+        assert!(!ledger.is_empty());
+        assert!(
+            !ledger.note_route(r"C:\Apps\tone.exe", had("headset")),
+            "Toolcrab's own route never replaces what the app had"
+        );
+        assert!(ledger.note_route(r"C:\Apps\edge.exe", had("speakers")));
+        assert!(ledger.note("a", original(0.5, &[])));
+        assert_eq!(Ledger::decode(&ledger.encode()), ledger);
+        assert_eq!(ledger.route(r"C:\Apps\tone.exe"), Some(&had("")));
+        assert_eq!(
+            ledger.route_exes(),
+            [r"c:\apps\edge.exe", r"c:\apps\tone.exe"]
+        );
+        assert!(ledger.remove_route(r"C:\Apps\tone.exe"));
+        assert!(!ledger.remove_route(r"C:\Apps\tone.exe"));
+        assert!(ledger.remove_route(r"C:\Apps\edge.exe"));
+        assert!(!ledger.is_empty(), "the session is still listed");
+        assert!(ledger.remove("a"));
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn a_route_entry_that_does_not_read_is_skipped() {
+        let text = r#"{"routes": [
+            {"exe": "ok.exe", "console": "", "multimedia": "x"},
+            {"exe": "", "console": "", "multimedia": ""},
+            {"exe": "half.exe", "console": ""},
+            {"exe": "number.exe", "console": 1, "multimedia": ""},
+            {"console": "", "multimedia": ""}
+        ]}"#;
+        let ledger = Ledger::decode(text);
+        assert_eq!(ledger.route_exes(), ["ok.exe"]);
+        assert_eq!(
+            ledger.route("ok.exe"),
+            Some(&[String::new(), "x".to_string()])
+        );
+        assert!(ledger.ids().is_empty());
+        assert!(
+            Ledger::decode(r#"{"sessions": [], "routes": 3}"#).is_empty(),
+            "routes that are no list"
+        );
+        let old = Ledger::decode(r#"{"sessions": [{"id": "a", "volume": 0.5}]}"#);
+        assert_eq!(old.ids(), ["a"], "an old file without routes");
+        assert!(old.route_exes().is_empty());
+    }
+
+    #[test]
+    fn two_spellings_of_one_exe_are_one_routed_app() {
+        let had = |device: &str| [device.to_string(), device.to_string()];
+        let mut ledger = Ledger::default();
+        assert!(ledger.note_route(r"C:\Apps\Tone.exe", had("")));
+        assert!(
+            !ledger.note_route(r"c:\apps\TONE.EXE", had("headset")),
+            "the second spelling would note Toolcrab's own route as what the app had"
+        );
+        assert_eq!(ledger.route(r"C:\APPS\tone.exe"), Some(&had("")));
+        assert_eq!(ledger.route_exes(), [route_key(r"C:\Apps\Tone.exe")]);
+        assert_eq!(Ledger::decode(&ledger.encode()), ledger);
+        let doubled = Ledger::decode(
+            r#"{"routes": [
+                {"exe": "C:\\Apps\\Tone.exe", "console": "", "multimedia": ""},
+                {"exe": "c:\\apps\\tone.exe", "console": "x", "multimedia": "x"}
+            ]}"#,
+        );
+        assert_eq!(
+            doubled.route(r"c:\apps\tone.exe"),
+            Some(&had("")),
+            "the first stays"
+        );
+        assert!(ledger.remove_route(r"C:\APPS\TONE.exe"));
+        assert!(ledger.is_empty());
+        assert_eq!(
+            route_key(r"C:\Program Files\Ä.exe"),
+            r"c:\program files\ä.exe"
+        );
+    }
+
+    #[test]
+    fn a_route_without_a_tap_is_given_back_after_a_grace_unless_nothing_can_take_it() {
+        let released = Instant::now();
+        assert_eq!(
+            route_give_back_at(released, false, true),
+            released + ROUTE_GRACE,
+            "a rebuilt tap may route it again"
+        );
+        assert_eq!(
+            route_give_back_at(released, true, true),
+            released,
+            "another tap plays it on the default"
+        );
+        assert_eq!(
+            route_give_back_at(released, false, false),
+            released,
+            "no tap left: Toolcrab quits"
+        );
     }
 }

@@ -532,6 +532,7 @@ audio:
     none_tooltip: "出力：出力なし — クリックして切り替え"
     widget_tooltip: "出力：%{name} — ミキサーを開いて切り替え"
     widget_none_tooltip: "出力：出力なし — ミキサーを開いて切り替え"
+    plain_tooltip: "出力：%{name}"
   device_controls:
     show: "装置のコントロールを表示"
     hide: "装置のコントロールを隠す"
@@ -551,6 +552,11 @@ audio:
     pro_audio: "独自にオーディオを管理する音楽制作アプリです。"
     processes_gone: "アプリのオーディオプロセスが終了しました。"
     no_output_device: "オーディオ出力装置がありません。"
+    boost:
+      helper: "%{percent} で再生中：音が補助プロセスから出ているため、安全に増幅できません。"
+      devices: "%{percent} で再生中：複数の装置で同時に再生しています。増幅できるのは 1 つの装置だけです。"
+      toolcrab: "%{percent} で再生中：Toolcrab がこのアプリから起動されたため、増幅すると Toolcrab 自身の音も取り込んでしまいます。"
+      capture: "今は %{percent} で再生中：システムが増幅した音のコピーを止めました。Toolcrab は数秒ごとに再試行します。"
     failed: "サウンドシステムが処理を完了できませんでした（%{step}、エラー %{status}）。"
     no_microphone_access: "Toolcrab にはマイクの使用が許可されていません。"
     refused:

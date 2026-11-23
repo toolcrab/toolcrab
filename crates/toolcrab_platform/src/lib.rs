@@ -39,10 +39,10 @@ pub use app_group::{AppGroup, app_group_of, macos_app_group};
 pub use app_id::{AppId, AppIdKind};
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch,
-    ChannelGains, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate, OutputDevice,
-    SampleFormat, TapError, TapLevels, TapMeter, Transport, VolumeTap, audible_within,
-    balance_of_sides, checked_balance, clamp_volume, is_listed_output, merge_burst, peak_of_bytes,
-    sides_with_balance, unique_apps,
+    BoostProblem, ChannelGains, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate,
+    OutputDevice, SampleFormat, TapError, TapLevels, TapMeter, Transport, VolumeTap,
+    audible_within, balance_of_sides, checked_balance, clamp_volume, is_listed_output, merge_burst,
+    peak_of_bytes, sides_with_balance, unique_apps,
 };
 
 pub use capabilities::{
@@ -1424,6 +1424,23 @@ pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
 pub fn give_back_app_volumes() {
     #[cfg(target_os = "windows")]
     windows::audio::give_back_at_start();
+}
+
+/// What the checks of the undocumented sound interfaces found, by name, in words for a problem
+/// report: `default_device` (choosing the default device) and `app_device` (an app's own
+/// device). Windows only; empty elsewhere and in a test build.
+pub fn interface_checks() -> Vec<(&'static str, &'static str)> {
+    #[cfg(target_os = "windows")]
+    return [
+        windows::audio::policy_report().map(|check| ("default_device", check.word())),
+        windows::audio::app_policy_report().map(|check| ("app_device", check.word())),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    #[cfg(not(target_os = "windows"))]
+    Vec::new()
 }
 
 /// The regular app (with a Dock icon) a process belongs to; helper processes map to their app.

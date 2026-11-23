@@ -33,8 +33,9 @@ pub use players::{Playback, PlayerFacts, Players, SystemPlayers, assign, status_
 pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 pub use volume::{
-    Action, Denial, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget, active_routes,
-    bundle_denial, can_heal, denial, max_volume, plan, resolve, resolve_device,
+    Action, Change, Denial, Level, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget,
+    active_routes, bundle_denial, can_heal, denial, device_percent, max_volume, mute_at_zero, plan,
+    resolve, resolve_device,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,8 +47,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use toolcrab_core::notice::Notifier;
 use toolcrab_platform::{
-    AppId, AudioSide, AudioSnapshot, AudioSource, AudioWatch, Capabilities, Capability,
-    OutputDevice, Pid, TapError, TapLevels, TapMeter, Transport, VolumeTap,
+    AppId, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, Capabilities,
+    Capability, OutputDevice, Pid, TapError, TapLevels, TapMeter, Transport, VolumeTap,
 };
 
 /// Samples older than this are not shown: the app stopped or its tap went away.
@@ -100,6 +101,9 @@ pub struct AudioApp {
     pub reason: Option<String>,
     /// The last tap failure of this app, if any.
     pub tap_error: Option<TapError>,
+    /// Why its volume above 100 % is not in effect, so it plays at 100 % (`None`: it is, or the
+    /// volume is at most 100 % or muted).
+    pub boost_problem: Option<BoostProblem>,
     pub has_owner: bool,
     /// The device chosen for this app (`None`: the system default).
     pub output: Option<AppOutput>,
@@ -158,11 +162,15 @@ enum Message {
     ReadBalance,
     /// Set the output balance (-100..=100).
     SetBalance(i32),
-    /// Set the system output mute; `reply` gets the outcome.
+    /// Set the system output mute, already shown; `reply` gets the outcome.
     SetMute {
         /// The microphone (default input) instead of the output.
         input: bool,
         muted: bool,
+        /// Shown again when the change fails.
+        previous: Option<bool>,
+        /// The volume to bring back first (unmuting at 0); when it cannot be set, the mute stays.
+        restore: Option<Restore>,
         reply: Option<mpsc::Sender<Result<(), String>>>,
     },
     /// Set the volume (0..=1) of the default device of a side.
@@ -173,6 +181,28 @@ enum Message {
     SaveSoon,
     Stop,
 }
+
+/// A volume an unmute brings back, and the `before_zero` entry it used up (put back when the
+/// volume cannot be set).
+struct Restore {
+    volume: f32,
+    used: Option<(DeviceKey, BeforeZero)>,
+}
+
+/// A side and its default device's UID.
+type DeviceKey = (AudioSide, Option<String>);
+
+/// A device's `Level::before_zero`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BeforeZero {
+    volume: u16,
+    /// A snapshot has shown the device at 0 since; an earlier one above 0 may have been read
+    /// before Toolcrab's own change to 0 landed.
+    seen_at_zero: bool,
+}
+
+/// What this OS offers now, asked each time (a capability can be withdrawn while running).
+pub type CapabilitySource = Arc<dyn Fn() -> Capabilities + Send + Sync>;
 
 /// The state readers and commands share; lives as long as the feature.
 #[derive(Default)]
@@ -194,8 +224,8 @@ pub struct Shared {
     call_apps_allowed: Mutex<bool>,
     /// The user allows a volume above 100 % where it needs the switch (`max_volume`).
     boost_allowed: Mutex<bool>,
-    /// What this OS offers, from the start of the service (before it: this session's).
-    capabilities: Mutex<Option<Capabilities>>,
+    /// What this OS offers, as the service was started with (before it: this session's).
+    capabilities: Mutex<Option<CapabilitySource>>,
     /// Meters of the running device levels, and the last shown level of each.
     device_meters: Mutex<BTreeMap<AudioSide, Arc<TapMeter>>>,
     device_levels: Mutex<BTreeMap<AudioSide, (f32, Instant)>>,
@@ -203,6 +233,10 @@ pub struct Shared {
     device_errors: Mutex<BTreeMap<AudioSide, TapError>>,
     /// The default devices' volumes (0..=1) from the last snapshot or the last change.
     volumes: Mutex<BTreeMap<AudioSide, f32>>,
+    /// `Level::before_zero` of each device by side and UID; in memory only.
+    before_zero: Mutex<BTreeMap<DeviceKey, BeforeZero>>,
+    /// The device mute Toolcrab last asked for, by side.
+    mute_sent: Mutex<BTreeMap<AudioSide, bool>>,
     /// The input devices and the default one, from the last snapshot.
     inputs: Mutex<Vec<OutputDevice>>,
     default_input: Mutex<Option<String>>,
@@ -277,8 +311,9 @@ impl Shared {
         let rows = self.rows();
         let settings = lock(&self.settings).clone();
         let mut meters = lock(&self.passive).clone();
+        let taps = lock(&self.meters).clone();
         // A volume tap's meter wins; an app never has both for long.
-        meters.extend(lock(&self.meters).clone());
+        meters.extend(taps.clone());
         let errors = lock(&self.errors).clone();
         let routes = lock(&self.routes).clone();
         let devices = lock(&self.devices).clone();
@@ -298,6 +333,10 @@ impl Shared {
                     Some(_) => Setting::default(),
                 };
                 let denied = denial.map(|denial| denial.to_string());
+                let boost_problem = taps
+                    .get(&key)
+                    .and_then(|meter| meter.boost_problem())
+                    .filter(|_| setting.volume > 100 && !setting.muted);
                 let output = routes
                     .get(&key)
                     .filter(|_| denial.is_none() && routed)
@@ -318,8 +357,11 @@ impl Shared {
                     balance: setting.balance,
                     controllable: denied.is_none(),
                     denial,
-                    reason: denied.or_else(|| errors.get(&key).map(|error| error.to_string())),
+                    reason: denied
+                        .or_else(|| errors.get(&key).map(|error| error.to_string()))
+                        .or_else(|| boost_problem.map(|problem| problem.to_string())),
                     tap_error: errors.get(&key).cloned(),
+                    boost_problem,
                     name: row.name,
                     app_id: row.app_id,
                     pid: row.pid,
@@ -459,6 +501,16 @@ impl Shared {
         Ok((bundle, route))
     }
 
+    /// The app `bundle_id` as `mute_at_zero` sees it (its volume capped as it plays).
+    pub fn app_level(&self, bundle_id: &str) -> Level {
+        lock(&self.settings)
+            .get(bundle_id)
+            .copied()
+            .unwrap_or_default()
+            .capped(self.max_volume())
+            .level()
+    }
+
     /// How many apps have a remembered (non-default) volume.
     pub fn saved_count(&self) -> usize {
         lock(&self.settings).len()
@@ -478,7 +530,8 @@ impl Shared {
     /// Mutes (or unmutes) all sound: the system output mute of the default device, as the mute
     /// key does. `muted: None` toggles. With `Apply::Wait` the answer waits (up to 3 s) for the
     /// audio server; with `Apply::Async` it returns at once and the state arrives with the next
-    /// update. Returns the state asked for.
+    /// update. Unmuting at 0 % brings back the volume Toolcrab took to 0 (`mute_at_zero`).
+    /// Returns the state asked for.
     pub fn mute_all(&self, muted: Option<bool>, apply: Apply) -> Result<bool, String> {
         self.set_mute(false, muted, apply)
     }
@@ -509,12 +562,30 @@ impl Shared {
             return Err(format!("this {device} device has no mute control"));
         };
         let muted = muted.unwrap_or(!current);
+        let side = if input {
+            AudioSide::Input
+        } else {
+            AudioSide::Output
+        };
+        let restore = self.device_level(side).and_then(|old| {
+            let new = mute_at_zero(old, Change::Mute(muted), None);
+            (new.volume != old.volume).then(|| {
+                let volume = f32::from(new.volume) / 100.0;
+                lock(&self.volumes).insert(side, volume);
+                let used = self.remember_before_zero(side, new.before_zero);
+                Restore { volume, used }
+            })
+        });
         let (reply, answer) = mpsc::channel();
         let reply = (apply == Apply::Wait).then_some(reply);
+        *lock(self.muted_state(side)) = Some(muted);
+        lock(&self.mute_sent).insert(side, muted);
         if control
             .send(Message::SetMute {
                 input,
                 muted,
+                previous: Some(current),
+                restore,
                 reply,
             })
             .is_err()
@@ -637,9 +708,10 @@ impl Shared {
         }
     }
 
-    /// What this OS offers (the service's, or this session's before it starts).
+    /// What this OS offers now (the service's source, or this session's before it starts).
     fn capabilities(&self) -> Capabilities {
-        lock(&self.capabilities).unwrap_or_else(toolcrab_platform::capabilities)
+        let source = lock(&self.capabilities).clone();
+        source.map_or_else(toolcrab_platform::capabilities, |source| source())
     }
 
     pub(crate) fn offers(&self, capability: Capability) -> bool {
@@ -737,25 +809,129 @@ impl Shared {
         lock(&self.volumes).get(&side).copied()
     }
 
-    /// Sets the volume of the default device of `side` (clamped to 0..=1) without waiting;
-    /// `device_volume` shows it at once. Returns the volume asked for.
-    pub fn set_device_volume(&self, side: AudioSide, volume: f32) -> Result<f32, String> {
+    /// Sets the volume of the default device of `side` (clamped to 0..=1) without waiting,
+    /// muting it at 0 % and unmuting it above (`mute_at_zero`; `start`: where a slider drag
+    /// began). `device_volume` and the mute show it at once. Returns the volume set.
+    pub fn set_device_volume(
+        &self,
+        side: AudioSide,
+        volume: f32,
+        start: Option<Level>,
+    ) -> Result<f32, String> {
         if volume.is_nan() {
             return Err("the volume is not a number".into());
         }
         let Some(control) = lock(&self.control).clone() else {
             return Err("per-app audio is not running".into());
         };
-        if self.device_volume(side).is_none() {
+        let Some(old) = self.device_level(side) else {
             return Err("this device has no volume control".into());
-        }
+        };
         let volume = volume.clamp(0.0, 1.0);
+        let change = Change::Volume {
+            volume: device_percent(volume),
+            start,
+        };
+        let new = mute_at_zero(old, change, None);
+        let volume = if new.volume == 0 { 0.0 } else { volume };
         lock(&self.volumes).insert(side, volume);
+        self.remember_before_zero(side, new.before_zero);
         if control.send(Message::SetVolume(side, volume)).is_err() {
             return Err("per-app audio stopped".into());
         }
+        // A snapshot read before Toolcrab's last mute landed can show the old mute.
+        let sent = lock(&self.mute_sent).get(&side).copied();
+        if let Some(muted) = new
+            .muted
+            .filter(|muted| new.muted != old.muted || sent.is_some_and(|sent| sent != *muted))
+        {
+            *lock(self.muted_state(side)) = Some(muted);
+            lock(&self.mute_sent).insert(side, muted);
+            let message = Message::SetMute {
+                input: side == AudioSide::Input,
+                muted,
+                previous: old.muted,
+                restore: None,
+                reply: None,
+            };
+            if control.send(message).is_err() {
+                return Err("per-app audio stopped".into());
+            }
+        }
         self.notify();
         Ok(volume)
+    }
+
+    fn muted_state(&self, side: AudioSide) -> &Mutex<Option<bool>> {
+        match side {
+            AudioSide::Output => &self.output_muted,
+            AudioSide::Input => &self.input_muted,
+        }
+    }
+
+    fn default_device(&self, side: AudioSide) -> Option<String> {
+        match side {
+            AudioSide::Output => self.default_output(),
+            AudioSide::Input => self.default_input(),
+        }
+    }
+
+    /// The default device of `side` as `mute_at_zero` sees it; `None` without a volume control.
+    pub fn device_level(&self, side: AudioSide) -> Option<Level> {
+        let volume = self.device_volume(side)?;
+        let key = (side, self.default_device(side));
+        let before_zero = lock(&self.before_zero).get(&key).map(|entry| entry.volume);
+        Some(Level {
+            volume: device_percent(volume),
+            muted: *lock(self.muted_state(side)),
+            before_zero,
+        })
+    }
+
+    /// Sets the `before_zero` of the default device of `side`, the other devices' stay;
+    /// returns the entry `None` removed.
+    fn remember_before_zero(
+        &self,
+        side: AudioSide,
+        volume: Option<u16>,
+    ) -> Option<(DeviceKey, BeforeZero)> {
+        let key = (side, self.default_device(side));
+        let mut before_zero = lock(&self.before_zero);
+        match volume {
+            Some(volume) => {
+                let seen_at_zero = before_zero
+                    .get(&key)
+                    .is_some_and(|entry| entry.seen_at_zero);
+                before_zero.insert(
+                    key,
+                    BeforeZero {
+                        volume,
+                        seen_at_zero,
+                    },
+                );
+                None
+            }
+            None => before_zero.remove(&key).map(|entry| (key, entry)),
+        }
+    }
+
+    /// Follows the default devices' `volumes` from a snapshot: a device shown above 0 after it
+    /// was shown at 0 was raised outside Toolcrab, so the volume before 0 no longer applies.
+    fn saw_device_volumes(&self, volumes: &BTreeMap<AudioSide, f32>) {
+        let keys: Vec<(DeviceKey, u16)> = volumes
+            .iter()
+            .map(|(side, volume)| ((*side, self.default_device(*side)), device_percent(*volume)))
+            .collect();
+        let mut before_zero = lock(&self.before_zero);
+        for (key, percent) in keys {
+            match before_zero.get_mut(&key) {
+                Some(entry) if percent == 0 => entry.seen_at_zero = true,
+                Some(entry) if entry.seen_at_zero => {
+                    before_zero.remove(&key);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The input devices now (empty while stopped or where the input cannot be chosen).
@@ -992,8 +1168,8 @@ pub struct AudioService {
 impl AudioService {
     /// Loads the remembered volumes from `store`, starts watching `source` and applies the
     /// volumes to apps as they appear. With `players`, the apps' own media players are read on
-    /// every audio change and on `refresh_players`. `capabilities` say which device levels
-    /// this OS can measure.
+    /// every audio change and on `refresh_players`. `capabilities` says what this OS offers,
+    /// asked again whenever it matters.
     pub fn start(
         source: Box<dyn AudioSource>,
         owner: OwnerLookup,
@@ -1001,7 +1177,7 @@ impl AudioService {
         shared: Arc<Shared>,
         store: VolumeStore,
         players: Option<Arc<dyn Players>>,
-        capabilities: Capabilities,
+        capabilities: CapabilitySource,
     ) -> Result<Self> {
         *lock(&shared.capabilities) = Some(capabilities);
         let saved = store.load_all().unwrap_or_else(|error| {
@@ -1049,10 +1225,6 @@ impl AudioService {
             route_failed: BTreeMap::new(),
             route_attempts: BTreeMap::new(),
             levels: BTreeMap::new(),
-            level_support: (
-                capabilities.offers(Some(Capability::OutputLevel)),
-                capabilities.offers(Some(Capability::InputLevel)),
-            ),
         };
         let thread = thread::Builder::new()
             .name("toolcrab-audio-control".into())
@@ -1132,6 +1304,7 @@ impl Drop for AudioService {
         lock(&self.shared.device_levels).clear();
         lock(&self.shared.device_errors).clear();
         lock(&self.shared.volumes).clear();
+        lock(&self.shared.mute_sent).clear();
         lock(&self.shared.inputs).clear();
         *lock(&self.shared.default_input) = None;
         lock(&self.shared.errors).clear();
@@ -1174,8 +1347,6 @@ struct Controller {
     /// The device levels by side: the device measured, and the level or why it did not start
     /// (see `plan_device_levels`).
     levels: BTreeMap<AudioSide, DeviceLevel<Box<dyn VolumeTap>>>,
-    /// This OS measures the default output / input.
-    level_support: (bool, bool),
 }
 
 impl Controller {
@@ -1278,6 +1449,7 @@ impl Controller {
                     *lock(&self.shared.volumes) = self.device_volumes.clone();
                     *lock(&self.shared.inputs) = snapshot.inputs;
                     *lock(&self.shared.default_input) = snapshot.default_input;
+                    self.shared.saw_device_volumes(&self.device_volumes);
                     if self.balance_read_for.as_ref() != Some(&self.output) {
                         self.balance_read_for = Some(self.output.clone());
                         self.read_balance();
@@ -1309,6 +1481,8 @@ impl Controller {
                         .map_err(|error| format!("{error:#}"));
                     if let Err(error) = &outcome {
                         eprintln!("toolcrab: cannot switch the output device: {error}");
+                        // A choice that failed may have hidden the pickers (a withdrawn capability).
+                        self.shared.notify();
                     }
                     if let Some(reply) = reply {
                         let _ = reply.send(outcome);
@@ -1332,26 +1506,42 @@ impl Controller {
                 Message::SetMute {
                     input,
                     muted,
+                    previous,
+                    restore,
                     reply,
                 } => {
-                    let outcome = if input {
-                        self.source.set_input_mute(muted)
+                    let side = if input {
+                        AudioSide::Input
                     } else {
-                        self.source.set_output_mute(muted)
+                        AudioSide::Output
+                    };
+                    let outcome = match restore {
+                        Some(restore) => self.restore_volume(side, restore),
+                        None => Ok(()),
                     }
-                    .map_err(|error| format!("{error:#}"));
-                    if outcome.is_ok() {
-                        // Shown at once; the watcher confirms it with the next snapshot.
-                        let state = if input {
-                            &self.shared.input_muted
+                    .and_then(|()| {
+                        if input {
+                            self.source.set_input_mute(muted)
                         } else {
-                            &self.shared.output_muted
-                        };
-                        *lock(state) = Some(muted);
-                        self.shared.notify();
-                    } else if let Err(error) = &outcome {
-                        let side = if input { "microphone" } else { "output" };
-                        eprintln!("toolcrab: cannot change the {side} mute: {error}");
+                            self.source.set_output_mute(muted)
+                        }
+                        .map_err(|error| format!("{error:#}"))
+                    });
+                    let state = if input {
+                        &self.shared.input_muted
+                    } else {
+                        &self.shared.output_muted
+                    };
+                    // Again, in case a snapshot read before the change showed the old state.
+                    *lock(state) = if outcome.is_ok() {
+                        Some(muted)
+                    } else {
+                        previous
+                    };
+                    self.shared.notify();
+                    if let Err(error) = &outcome {
+                        let name = if input { "microphone" } else { "output" };
+                        eprintln!("toolcrab: cannot change the {name} mute: {error}");
                     }
                     if let Some(reply) = reply {
                         let _ = reply.send(outcome);
@@ -1368,6 +1558,7 @@ impl Controller {
                 Message::SetInput(uid) => {
                     if let Err(error) = self.source.set_default_input(&uid) {
                         eprintln!("toolcrab: cannot switch the input device: {error:#}");
+                        self.shared.notify();
                     }
                 }
                 Message::SaveSoon => saving.poke(Instant::now()),
@@ -1384,6 +1575,20 @@ impl Controller {
         lock(&self.shared.meters).clear();
         lock(&self.shared.passive).clear();
         drop(watch);
+    }
+
+    /// Sets the volume an unmute brings back; when it cannot, the slider and the volume before
+    /// 0 show what they did before.
+    fn restore_volume(&self, side: AudioSide, restore: Restore) -> Result<(), String> {
+        self.source
+            .set_volume(side, restore.volume)
+            .map_err(|error| {
+                *lock(&self.shared.volumes) = self.device_volumes.clone();
+                if let Some((key, entry)) = restore.used {
+                    lock(&self.shared.before_zero).insert(key, entry);
+                }
+                format!("cannot bring the volume back: {error:#}")
+            })
     }
 
     fn read_balance(&self) {
@@ -1498,8 +1703,8 @@ impl Controller {
             shown: self.shared.panel_shown(Instant::now()),
             controls_open: self.shared.device_controls_open(),
             mic_on: self.shared.mic_listening(),
-            output_level: self.level_support.0,
-            input_level: self.level_support.1,
+            output_level: self.shared.offers(Capability::OutputLevel),
+            input_level: self.shared.offers(Capability::InputLevel),
         };
         let default_input = self.shared.default_input();
         for action in plan_device_levels(
@@ -1608,7 +1813,7 @@ impl Controller {
 
     /// Starts the tap of `app`; true when it runs.
     fn create(&mut self, app: String, target: TapTarget, gain: f32) -> bool {
-        let routed = self.output.as_deref() != Some(target.output.as_str());
+        let routed = target.routed;
         match self.source.start_tap(&target.pids, gain, &target.output) {
             Ok(tap) => {
                 {

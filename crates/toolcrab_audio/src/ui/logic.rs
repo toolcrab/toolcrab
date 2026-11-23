@@ -4,12 +4,28 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use toolcrab_platform::TapError;
+use toolcrab_platform::{BoostProblem, TapError};
 use toolcrab_ui::settings_page::setting_label;
 use toolcrab_ui::{Lucide, i18n, t, tokens};
 
 use crate::SortMode;
 use crate::service::{AudioApp, Denial, MAX_BALANCE, MAX_VOLUME, snap_balance};
+
+/// The drag after a slider change on `row`: a drag of `row` goes on, else one begins with
+/// `start()`. A change that is not part of a drag (`drags` false: an assistive technology's
+/// step, which no release ends) ends any drag, so its start is never used again.
+pub fn drag_after_change<R: PartialEq, S>(
+    drag: Option<(R, S)>,
+    row: R,
+    drags: bool,
+    start: impl FnOnce() -> S,
+) -> Option<(R, S)> {
+    match drag {
+        _ if !drags => None,
+        Some((dragged, start)) if dragged == row => Some((dragged, start)),
+        _ => Some((row, start())),
+    }
+}
 
 /// A dragged value this close to 100 % lands on 100 %.
 pub const SNAP_ZONE: u16 = 3;
@@ -115,8 +131,8 @@ pub fn app_device_tooltip(chosen: Option<&crate::service::AppOutput>) -> String 
     }
 }
 
-/// Why `app` cannot be controlled, or why its tap failed, in the user's language (the
-/// commands return the English `AudioApp::reason`).
+/// Why `app` cannot be controlled, why its tap failed, or why its volume above 100 % is not in
+/// effect, in the user's language (the commands return the English `AudioApp::reason`).
 pub fn reason_label(app: &AudioApp) -> Option<String> {
     if let Some(denial) = app.denial {
         return Some(match denial {
@@ -130,7 +146,7 @@ pub fn reason_label(app: &AudioApp) -> Option<String> {
             Denial::ProAudio => t!("audio.reason.pro_audio"),
         });
     }
-    app.tap_error.as_ref().map(|error| match error {
+    let tap = app.tap_error.as_ref().map(|error| match error {
         TapError::ProcessesGone => t!("audio.reason.processes_gone"),
         TapError::NoOutputDevice => t!("audio.reason.no_output_device"),
         TapError::NoMicrophoneAccess | TapError::MicrophoneAccessPending => {
@@ -144,11 +160,24 @@ pub fn reason_label(app: &AudioApp) -> Option<String> {
             step = step,
             status = format!("0x{:08x}", *status as u32)
         ),
+    });
+    tap.or_else(|| {
+        let percent = percent_text(100);
+        Some(match app.boost_problem? {
+            BoostProblem::Helper => t!("audio.reason.boost.helper", percent = percent),
+            BoostProblem::SeveralDevices => t!("audio.reason.boost.devices", percent = percent),
+            BoostProblem::StartedToolcrab => t!("audio.reason.boost.toolcrab", percent = percent),
+            BoostProblem::CaptureFailed => t!("audio.reason.boost.capture", percent = percent),
+        })
     })
 }
 
-/// The output picker's tooltip for the current device's `name` (`None`: no output).
-pub fn output_tooltip(name: Option<&str>) -> String {
+/// The output picker's tooltip for the current device's `name` (`None`: no output); without
+/// `choosable` (the system's default device cannot be chosen here) it only names the device.
+pub fn output_tooltip(name: Option<&str>, choosable: bool) -> String {
+    if !choosable {
+        return t!("audio.output.plain_tooltip", name = output_name(name));
+    }
     match name {
         Some(name) => t!("audio.output.tooltip", name = name),
         None => t!("audio.output.none_tooltip"),
@@ -160,8 +189,12 @@ pub fn output_name(name: Option<&str>) -> String {
     name.map_or_else(|| t!("audio.output.none"), str::to_string)
 }
 
-/// The output widget's tooltip for the current device's `name` (`None`: no output).
-pub fn output_widget_tooltip(name: Option<&str>) -> String {
+/// The output widget's tooltip for the current device's `name` (`None`: no output); without
+/// `choosable` it only names the device.
+pub fn output_widget_tooltip(name: Option<&str>, choosable: bool) -> String {
+    if !choosable {
+        return output_tooltip(name, false);
+    }
     match name {
         Some(name) => t!("audio.output.widget_tooltip", name = name),
         None => t!("audio.output.widget_none_tooltip"),
@@ -410,6 +443,12 @@ pub fn percent_text(volume: u16) -> String {
 /// Above 100 % the sound is amplified (and can clip), so the slider turns orange.
 pub fn is_boosted(volume: u16) -> bool {
     volume > 100
+}
+
+/// The row shows its volume as amplified: above 100 % and the boost in effect (else the app
+/// plays at 100 % and the reason is shown instead).
+pub fn shows_boost(app: &AudioApp) -> bool {
+    is_boosted(app.volume) && app.boost_problem.is_none()
 }
 
 /// The reset button shows only when there is something to reset.
@@ -810,11 +849,6 @@ pub fn mic_notice_space(shown: bool) -> f32 {
     }
 }
 
-/// A device volume (0..=1) as a whole percent (NaN: 0).
-pub fn device_percent(volume: f32) -> u16 {
-    (volume.clamp(0.0, 1.0) * 100.0).round() as u16
-}
-
 /// The tooltip of the listening button while the level is `on` or off.
 pub fn listen_tooltip(on: bool) -> String {
     if on {
@@ -940,6 +974,7 @@ mod tests {
             denial: None,
             reason: None,
             tap_error: None,
+            boost_problem: None,
             has_owner: true,
             output: None,
             playback: None,
@@ -1936,18 +1971,29 @@ mod tests {
         assert_eq!(output_name(Some("Desk")), "Desk");
         assert_eq!(output_name(None), "No output");
         assert_eq!(
-            output_tooltip(Some("Desk")),
+            output_tooltip(Some("Desk"), true),
             "Output: Desk — click to switch"
         );
-        assert_eq!(output_tooltip(None), "Output: No output — click to switch");
         assert_eq!(
-            output_widget_tooltip(Some("Desk")),
+            output_tooltip(None, true),
+            "Output: No output — click to switch"
+        );
+        assert_eq!(
+            output_widget_tooltip(Some("Desk"), true),
             "Output: Desk — open the mixer to switch"
         );
         assert_eq!(
-            output_widget_tooltip(None),
+            output_widget_tooltip(None, true),
             "Output: No output — open the mixer to switch"
         );
+        for tooltip in [output_tooltip, output_widget_tooltip] {
+            assert_eq!(
+                tooltip(Some("Desk"), false),
+                "Output: Desk",
+                "nothing to switch"
+            );
+            assert_eq!(tooltip(None, false), "Output: No output");
+        }
     }
 
     #[test]
@@ -2059,6 +2105,57 @@ mod tests {
         });
         windows.reason = None;
         assert!(!permission_refused(&[windows]), "no permission notice");
+    }
+
+    #[test]
+    fn a_boost_not_in_effect_names_why_and_drops_the_boost_colour() {
+        let at = |volume: u16, problem: Option<BoostProblem>| AudioApp {
+            volume,
+            boost_problem: problem,
+            ..app("Edge", Some("exe:c:/edge.exe"))
+        };
+        assert!(shows_boost(&at(150, None)));
+        assert_eq!(reason_label(&at(150, None)), None);
+        assert!(!shows_boost(&at(100, None)));
+        let cases = [
+            (BoostProblem::Helper, "sound comes from a helper process"),
+            (BoostProblem::SeveralDevices, "plays on several devices"),
+            (
+                BoostProblem::StartedToolcrab,
+                "Toolcrab was started from this app",
+            ),
+            (
+                BoostProblem::CaptureFailed,
+                "the system stopped the boosted copy",
+            ),
+        ];
+        for (problem, words) in cases {
+            let app = at(150, Some(problem));
+            assert!(!shows_boost(&app), "{problem:?}");
+            let reason = reason_label(&app).unwrap();
+            assert!(reason.starts_with("Plays at 100%"), "{reason}");
+            assert!(reason.contains(words), "{reason}");
+        }
+        let failed = AudioApp {
+            tap_error: Some(TapError::ProcessesGone),
+            ..at(150, Some(BoostProblem::Helper))
+        };
+        assert_eq!(
+            reason_label(&failed).unwrap(),
+            "The app's audio processes are gone.",
+            "a failed tap comes first"
+        );
+        for locale in i18n::available() {
+            for key in ["helper", "devices", "toolcrab", "capture"] {
+                let text = i18n::text_in(
+                    locale,
+                    &format!("audio.reason.boost.{key}"),
+                    &[("percent", &"100 %")],
+                );
+                assert!(text.contains("100 %"), "{locale} {key}: {text}");
+                assert!(!text.contains("%{"), "{locale} {key}: {text}");
+            }
+        }
     }
 
     #[test]
@@ -2242,14 +2339,29 @@ mod tests {
     }
 
     #[test]
-    fn a_device_volume_reads_as_a_clamped_whole_percent() {
-        assert_eq!(device_percent(0.0), 0);
-        assert_eq!(device_percent(0.454), 45);
-        assert_eq!(device_percent(0.455), 46);
-        assert_eq!(device_percent(1.0), 100);
-        assert_eq!(device_percent(1.7), 100);
-        assert_eq!(device_percent(-0.3), 0);
-        assert_eq!(device_percent(f32::NAN), 0);
+    fn a_drag_keeps_its_start_until_a_step_that_is_no_drag() {
+        let begun = drag_after_change(None, "a", true, || 40);
+        assert_eq!(begun, Some(("a", 40)));
+        assert_eq!(
+            drag_after_change(begun, "a", true, || 3),
+            Some(("a", 40)),
+            "the same drag"
+        );
+        assert_eq!(
+            drag_after_change(begun, "b", true, || 70),
+            Some(("b", 70)),
+            "another row's slider"
+        );
+        assert_eq!(
+            drag_after_change(begun, "a", false, || 3),
+            None,
+            "an accessibility step"
+        );
+        assert_eq!(
+            drag_after_change(None, "a", true, || 3),
+            Some(("a", 3)),
+            "the next drag starts anew"
+        );
     }
 
     #[test]

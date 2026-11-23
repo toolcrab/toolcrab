@@ -24,6 +24,9 @@ pub struct Facts {
     /// The entry that starts the app at login; `None` where it cannot be read.
     pub login_item: Option<LoginItem>,
     pub capabilities: Capabilities,
+    /// The checks of the undocumented sound interfaces, by name (Windows only,
+    /// `toolcrab_platform::interface_checks`).
+    pub interfaces: Vec<(&'static str, &'static str)>,
     pub accessibility: Permission,
     pub dirs: [(&'static str, DirState); 5],
 }
@@ -92,6 +95,7 @@ pub fn facts(app: AppState) -> Facts {
             .and_then(|command| toolcrab_platform::launch_at_login(&command))
             .ok(),
         capabilities: toolcrab_platform::capabilities(),
+        interfaces: toolcrab_platform::interface_checks(),
         accessibility: toolcrab_platform::accessibility(),
         dirs,
     }
@@ -191,12 +195,19 @@ fn os_version(facts: &Facts) -> &str {
 }
 
 fn capability_rows(facts: &Facts) -> Vec<(&'static str, String)> {
-    facts
+    let mut rows: Vec<_> = facts
         .capabilities
         .entries()
         .into_iter()
         .map(|(name, support)| (name, support_word(support)))
-        .collect()
+        .collect();
+    rows.extend(
+        facts
+            .interfaces
+            .iter()
+            .map(|(name, check)| (*name, check.to_string())),
+    );
+    rows
 }
 
 fn permission_rows(facts: &Facts) -> Vec<(&'static str, String)> {
@@ -298,6 +309,7 @@ mod tests {
             app: AppState::NotRunning,
             login_item: Some(LoginItem::On { stale: false }),
             capabilities,
+            interfaces: Vec::new(),
             accessibility: Permission::Missing { can_request: true },
             dirs: [
                 ("config", DirState::Ok),
@@ -341,6 +353,7 @@ Capabilities:
   app_boost         available
   delayed_boost     available
   app_output        available
+  output_choice     available
 
 Permissions (of this process):
   accessibility     missing
@@ -396,6 +409,7 @@ Directories:
                     "app_boost": "available",
                     "delayed_boost": "available",
                     "app_output": "available",
+                    "output_choice": "available",
                 },
                 "permissions": { "accessibility": "missing" },
                 "directories": {
@@ -419,6 +433,27 @@ Directories:
             assert!(listed.contains_key(name), "{name}");
             assert!(text(&facts).contains(&format!("\n  {name} ")), "{name}");
         }
+    }
+
+    #[test]
+    fn the_interface_checks_show_under_the_capabilities_where_there_are_some() {
+        let mut facts = fixed();
+        assert!(!text(&facts).contains("default_device"), "none on this OS");
+        facts.interfaces = vec![
+            ("default_device", "absent (IPolicyConfig: no interface)"),
+            ("app_device", "available (IAudioPolicyConfig 21H2)"),
+        ];
+        assert!(
+            text(&facts).contains(
+                "  output_choice     available\n  default_device    absent (IPolicyConfig: no interface)\n  app_device        available (IAudioPolicyConfig 21H2)\n\nPermissions"
+            ),
+            "{}",
+            text(&facts)
+        );
+        assert_eq!(
+            json(&facts)["capabilities"]["default_device"],
+            "absent (IPolicyConfig: no interface)"
+        );
     }
 
     #[test]

@@ -552,6 +552,7 @@ audio:
     none_tooltip: "Çıkış: Çıkış yok — değiştirmek için tıklayın"
     widget_tooltip: "Çıkış: %{name} — değiştirmek için mikseri açın"
     widget_none_tooltip: "Çıkış: Çıkış yok — değiştirmek için mikseri açın"
+    plain_tooltip: "Çıkış: %{name}"
   device_controls:
     show: "Aygıt denetimlerini göster"
     hide: "Aygıt denetimlerini gizle"
@@ -571,6 +572,11 @@ audio:
     pro_audio: "Kendi sesini yöneten bir müzik prodüksiyon uygulaması."
     processes_gone: "Uygulamanın ses işlemleri sona erdi."
     no_output_device: "Ses çıkış aygıtı yok."
+    boost:
+      helper: "%{percent} çalıyor: sesi güvenle yükseltilemeyen bir yardımcı işlemden geliyor."
+      devices: "%{percent} çalıyor: aynı anda birden çok cihazda çalıyor; yükseltme için tek cihaz gerekir."
+      toolcrab: "%{percent} çalıyor: Toolcrab bu uygulamadan başlatıldı; yükseltme Toolcrab'ın kendi sesini de yakalardı."
+      capture: "Şimdilik %{percent} çalıyor: sistem sesinin yükseltilmiş kopyasını durdurdu. Toolcrab birkaç saniyede bir yeniden dener."
     failed: "Ses sistemi bir adımı tamamlayamadı (%{step}, hata %{status})."
     no_microphone_access: "Toolcrab'in mikrofonu kullanma izni yok."
     refused:

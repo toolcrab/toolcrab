@@ -3,6 +3,8 @@
 //! a UI part asks the capabilities before it offers something, so a missing function is
 //! hidden or said, never a silent no-op or an empty list that looks normal.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 /// How far this session offers each function. A function whose capability is `Absent` returns
 /// `Unsupported` (or, for a read without an error, its documented "unknown" value). On Linux the
 /// same OS offers different functions per session (GNOME on Wayland has no layer shell and no
@@ -71,6 +73,9 @@ pub struct Capabilities {
     /// Playing one app on another output device than the default (`AudioSource::start_tap`'s
     /// `output`); offered only with `per_app_volume`.
     pub app_output: Support,
+    /// Choosing the default output device (`AudioSource::set_default_output`); offered only
+    /// with `per_app_volume`.
+    pub output_choice: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -102,11 +107,12 @@ pub enum Capability {
     AppBoost,
     DelayedBoost,
     AppOutput,
+    OutputChoice,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 25] = [
+    pub const ALL: [Capability; 26] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -132,6 +138,7 @@ impl Capability {
         Capability::AppBoost,
         Capability::DelayedBoost,
         Capability::AppOutput,
+        Capability::OutputChoice,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -162,6 +169,7 @@ impl Capability {
             Capability::AppBoost => "app_boost",
             Capability::DelayedBoost => "delayed_boost",
             Capability::AppOutput => "app_output",
+            Capability::OutputChoice => "output_choice",
         }
     }
 
@@ -173,7 +181,8 @@ impl Capability {
             | Capability::InputLevel
             | Capability::InputChoice
             | Capability::AppBoost
-            | Capability::AppOutput => Some(Capability::PerAppVolume),
+            | Capability::AppOutput
+            | Capability::OutputChoice => Some(Capability::PerAppVolume),
             Capability::DelayedBoost => Some(Capability::AppBoost),
             _ => None,
         }
@@ -204,10 +213,41 @@ impl Support {
     }
 }
 
-/// This session's capabilities, probed once at the first call (macOS: every function).
+/// This session's capabilities, probed once at the first call (macOS: every function),
+/// without the ones withdrawn since (`withdraw`).
 pub fn capabilities() -> Capabilities {
     static PROBED: std::sync::OnceLock<Capabilities> = std::sync::OnceLock::new();
-    *PROBED.get_or_init(probe)
+    without(*PROBED.get_or_init(probe), WITHDRAWN.load(Ordering::SeqCst))
+}
+
+/// The capabilities withdrawn while running, one bit per position in `Capability::ALL`.
+static WITHDRAWN: AtomicU32 = AtomicU32::new(0);
+const _: () = assert!(Capability::ALL.len() <= 32);
+
+/// Takes `capability` away for the rest of this run: a function that turned out not to work
+/// here (an undocumented system interface that changed) is hidden from then on, like one the
+/// probe did not find. The UI reads `capabilities()` when it draws, so it goes at the next draw.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn withdraw(capability: Capability) {
+    WITHDRAWN.fetch_or(bit(capability), Ordering::SeqCst);
+}
+
+fn bit(capability: Capability) -> u32 {
+    let position = Capability::ALL
+        .iter()
+        .position(|listed| *listed == capability)
+        .unwrap_or_default();
+    1 << position
+}
+
+/// `capabilities` with every capability in the `withdrawn` bits absent.
+fn without(capabilities: Capabilities, withdrawn: u32) -> Capabilities {
+    Capability::ALL
+        .into_iter()
+        .filter(|capability| withdrawn & bit(*capability) != 0)
+        .fold(capabilities, |capabilities, capability| {
+            capabilities.with(capability, Support::Absent)
+        })
 }
 
 /// What the backend finds in this session.
@@ -246,6 +286,7 @@ fn probe() -> Capabilities {
             input_choice: audio,
             app_boost: audio,
             app_output: audio,
+            output_choice: audio,
             per_app_playback: bus.media,
             homebrew: Support::Available,
             launch_at_login: crate::login_item::support(),
@@ -256,7 +297,9 @@ fn probe() -> Capabilities {
     #[cfg(target_os = "windows")]
     return Capabilities {
         per_app_volume: crate::windows::audio::support(),
-        input_choice: crate::windows::audio::support(),
+        input_choice: crate::windows::audio::choice_support(),
+        output_choice: crate::windows::audio::choice_support(),
+        app_output: crate::windows::audio::app_output_support(),
         output_level: crate::windows::audio::support(),
         input_level: crate::windows::audio::support(),
         app_boost: crate::windows::audio::boost_support(),
@@ -314,6 +357,7 @@ impl Capabilities {
             app_boost: support,
             delayed_boost: support,
             app_output: support,
+            output_choice: support,
         }
     }
 
@@ -345,6 +389,7 @@ impl Capabilities {
             Capability::AppBoost => self.app_boost,
             Capability::DelayedBoost => self.delayed_boost,
             Capability::AppOutput => self.app_output,
+            Capability::OutputChoice => self.output_choice,
         }
     }
 
@@ -385,13 +430,14 @@ impl Capabilities {
             Capability::AppBoost => &mut self.app_boost,
             Capability::DelayedBoost => &mut self.delayed_boost,
             Capability::AppOutput => &mut self.app_output,
+            Capability::OutputChoice => &mut self.output_choice,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 25] {
+    pub fn entries(&self) -> [(&'static str, Support); 26] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -419,6 +465,7 @@ impl Capabilities {
             app_boost,
             delayed_boost,
             app_output,
+            output_choice,
         } = *self;
         [
             ("tray", tray),
@@ -446,6 +493,7 @@ impl Capabilities {
             ("app_boost", app_boost),
             ("delayed_boost", delayed_boost),
             ("app_output", app_output),
+            ("output_choice", output_choice),
         ]
     }
 }
@@ -592,6 +640,7 @@ mod tests {
             Capability::AppBoost,
             Capability::DelayedBoost,
             Capability::AppOutput,
+            Capability::OutputChoice,
         ] {
             assert!(Capabilities::ALL.offers(Some(level)));
             assert!(!no_mixer.offers(Some(level)), "{level:?} without the mixer");
@@ -608,6 +657,28 @@ mod tests {
         for capability in Capability::ALL {
             assert_ne!(capability.requires(), Some(capability));
         }
+    }
+
+    #[test]
+    fn a_withdrawn_capability_is_absent_and_the_others_stay() {
+        let withdrawn = bit(Capability::OutputChoice) | bit(Capability::InputChoice);
+        let left = without(Capabilities::ALL, withdrawn);
+        assert_eq!(
+            left,
+            Capabilities::ALL
+                .with(Capability::OutputChoice, Support::Absent)
+                .with(Capability::InputChoice, Support::Absent)
+        );
+        assert!(!left.offers(Some(Capability::OutputChoice)));
+        assert!(left.offers(Some(Capability::PerAppVolume)));
+        assert_eq!(without(Capabilities::ALL, 0), Capabilities::ALL);
+        let bits: Vec<u32> = Capability::ALL.into_iter().map(bit).collect();
+        assert!(
+            bits.iter()
+                .enumerate()
+                .all(|(index, bit)| *bit == 1 << index),
+            "one bit each"
+        );
     }
 
     #[test]
@@ -642,7 +713,7 @@ mod tests {
         // hooks the input for a colour pick, opens the GPU's PDH query, writes the login items,
         // talks to the media sessions, presses a media key nor reaches the sound system, so
         // `PasteboardWatch`, `SourceApp`, `KeepAwake`, `ColorPick`, `GpuSample`, `LaunchAtLogin`,
-        // `MediaKeys`, `PerAppPlayback`, `PerAppVolume` and `InputChoice` stay absent here; the
+        // `MediaKeys`, `PerAppPlayback`, `PerAppVolume` and both device choices stay absent here; the
         // processes are only read, and the only test that stops one stops a child it started.
         let offered = [
             Capability::Tray,
@@ -800,6 +871,7 @@ mod tests {
                 input_choice: Support::Absent,
                 app_boost: Support::Absent,
                 app_output: Support::Absent,
+                output_choice: Support::Absent,
                 tray: Support::Absent,
                 global_hotkeys: Support::Absent,
                 synthetic_paste: Support::Absent,

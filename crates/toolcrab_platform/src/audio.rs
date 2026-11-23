@@ -1,7 +1,7 @@
 //! Which processes use audio output, which app owns them, and volume taps on them. Portable
 //! types and pure sample math only; the macOS backend talks to the Core Audio HAL.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -241,6 +241,40 @@ impl std::fmt::Display for TapError {
 
 impl std::error::Error for TapError {}
 
+/// Why an app's volume above 100 % is not in effect: it plays at 100 % meanwhile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoostProblem {
+    /// A helper process in the app's process tree plays on its own; capturing the tree would
+    /// multiply that sound too.
+    Helper,
+    /// The app plays on more than one output device.
+    SeveralDevices,
+    /// Toolcrab runs inside the app's process tree, so its own sound would be captured.
+    StartedToolcrab,
+    /// The system refused the capture of the app's sound, or ended it.
+    CaptureFailed,
+}
+
+impl BoostProblem {
+    const ALL: [BoostProblem; 4] = [
+        BoostProblem::Helper,
+        BoostProblem::SeveralDevices,
+        BoostProblem::StartedToolcrab,
+        BoostProblem::CaptureFailed,
+    ];
+}
+
+impl std::fmt::Display for BoostProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            BoostProblem::Helper => "plays at 100 %: its sound comes from a helper process",
+            BoostProblem::SeveralDevices => "plays at 100 %: it plays on several devices",
+            BoostProblem::StartedToolcrab => "plays at 100 %: Toolcrab was started from it",
+            BoostProblem::CaptureFailed => "plays at 100 %: the system stopped the boosted copy",
+        })
+    }
+}
+
 /// Output louder than this (about -60 dB) counts as audible.
 pub const AUDIBLE_THRESHOLD: f32 = 0.001;
 
@@ -273,6 +307,8 @@ pub struct TapMeter {
     ring: Box<[AtomicU32]>,
     /// How many samples were ever written to `ring`.
     written: AtomicU64,
+    /// 1 + the index in `BoostProblem::ALL` of why the boost is not in effect (0: none).
+    boost_problem: AtomicU8,
 }
 
 /// Peak levels (0.0–1.0 and up) since the previous read.
@@ -297,7 +333,26 @@ impl TapMeter {
             last_samples: AtomicU64::new(0),
             ring: (0..SAMPLE_RING).map(|_| AtomicU32::new(0)).collect(),
             written: AtomicU64::new(0),
+            boost_problem: AtomicU8::new(0),
         }
+    }
+
+    /// Why the gain above 1 is not applied (`None`: it is, or the gain is at most 1).
+    pub fn boost_problem(&self) -> Option<BoostProblem> {
+        let code = self.boost_problem.load(Ordering::Relaxed) as usize;
+        code.checked_sub(1)
+            .and_then(|index| BoostProblem::ALL.get(index).copied())
+    }
+
+    /// Sets what `boost_problem` returns (the backend, as the boost fails or recovers).
+    pub fn set_boost_problem(&self, problem: Option<BoostProblem>) {
+        let code = problem.map_or(0, |problem| {
+            BoostProblem::ALL
+                .iter()
+                .position(|&known| known == problem)
+                .map_or(0, |index| index as u8 + 1)
+        });
+        self.boost_problem.store(code, Ordering::Relaxed);
     }
 
     fn micros(&self, now: Instant) -> u64 {
@@ -676,6 +731,18 @@ mod tests {
     use super::*;
 
     const FRESH: Duration = Duration::from_millis(200);
+
+    #[test]
+    fn the_meter_keeps_each_boost_problem_until_it_is_cleared() {
+        let meter = TapMeter::new(1.5);
+        assert_eq!(meter.boost_problem(), None);
+        for problem in BoostProblem::ALL {
+            meter.set_boost_problem(Some(problem));
+            assert_eq!(meter.boost_problem(), Some(problem));
+        }
+        meter.set_boost_problem(None);
+        assert_eq!(meter.boost_problem(), None);
+    }
 
     #[test]
     fn unique_apps_keep_each_id_once_with_its_lowest_pid_sorted_by_name_then_id() {

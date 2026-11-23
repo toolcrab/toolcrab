@@ -12,8 +12,8 @@ use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 
 use service::{
-    Apply, AudioApp, AudioService, MAX_BALANCE, MAX_VOLUME, OwnerLookup, Setting, Shared,
-    VolumeStore,
+    Apply, AudioApp, AudioService, Change, Level, MAX_BALANCE, MAX_VOLUME, OwnerLookup, Setting,
+    Shared, VolumeStore,
 };
 
 /// How the mixer orders its rows (`[audio] sort`).
@@ -161,6 +161,14 @@ fn boost_hint(max: u16, switch: bool) -> &'static str {
     }
 }
 
+/// Setting an app to `volume`, clamped to 0..=`max`.
+fn volume_change(volume: i64, start: Option<Level>, max: u16) -> Change {
+    Change::Volume {
+        volume: volume.clamp(0, i64::from(max)) as u16,
+        start,
+    }
+}
+
 pub const LIST: &str = "audio.list";
 pub const SET: &str = "audio.set";
 pub const MUTE: &str = "audio.mute";
@@ -186,7 +194,7 @@ pub struct AudioFeature {
     fake_players: Option<Arc<dyn service::Players>>,
     /// Tests start with what this OS offers replaced (default `tests::native_boost`).
     #[cfg(test)]
-    fake_capabilities: Option<toolcrab_platform::Capabilities>,
+    fake_capabilities: Option<service::CapabilitySource>,
 }
 
 impl AudioFeature {
@@ -232,20 +240,40 @@ impl AudioHandle {
         self.shared.set_on_change(Arc::new(callback));
     }
 
-    /// Sets an app's volume (0 to `max_volume`, clamped) without waiting; the same path
-    /// `audio.set` uses.
+    /// Sets an app's volume (0 to `max_volume`, clamped) without waiting, muting it at 0 and
+    /// unmuting it above (`mute_at_zero`); the same path `audio.set` uses.
     pub fn set_volume(&self, bundle_id: &str, volume: i64) -> Result<(), String> {
-        let volume = volume.min(i64::from(self.shared.max_volume()));
-        let change = |setting: &mut Setting| *setting = setting.with_volume(volume);
+        self.drag_volume(bundle_id, volume, None)
+    }
+
+    /// `set_volume` for a step of a slider drag; `start` is the app's `volume_level` when the
+    /// drag began.
+    pub fn drag_volume(
+        &self,
+        bundle_id: &str,
+        volume: i64,
+        start: Option<Level>,
+    ) -> Result<(), String> {
+        let change = volume_change(volume, start, self.shared.max_volume());
         self.shared
-            .update(bundle_id, change, Apply::Async)
+            .update(
+                bundle_id,
+                |setting| *setting = setting.changed(change),
+                Apply::Async,
+            )
             .map(|_| ())
     }
 
-    /// Mutes or unmutes an app without waiting; the same path `audio.mute` uses.
+    /// Mutes or unmutes an app without waiting; the same path `audio.mute` uses. Unmuting at
+    /// 0 brings back the volume before 0, or 100 %.
     pub fn set_muted(&self, bundle_id: &str, muted: bool) -> Result<(), String> {
+        let change = Change::Mute(muted);
         self.shared
-            .update(bundle_id, |setting| setting.muted = muted, Apply::Async)
+            .update(
+                bundle_id,
+                |setting| *setting = setting.changed(change),
+                Apply::Async,
+            )
             .map(|_| ())
     }
 
@@ -377,13 +405,35 @@ impl AudioHandle {
         self.shared.device_volume(side)
     }
 
-    /// Sets the volume of the default device of `side` (clamped to 0..=1) without waiting.
+    /// Sets the volume of the default device of `side` (clamped to 0..=1) without waiting,
+    /// muting it at 0 % and unmuting it above where it has a mute control.
     pub fn set_device_volume(
         &self,
         side: toolcrab_platform::AudioSide,
         volume: f32,
     ) -> Result<f32, String> {
-        self.shared.set_device_volume(side, volume)
+        self.shared.set_device_volume(side, volume, None)
+    }
+
+    /// `set_device_volume` for a step of a slider drag; `start` is the device's `device_level`
+    /// when the drag began.
+    pub fn drag_device_volume(
+        &self,
+        side: toolcrab_platform::AudioSide,
+        volume: f32,
+        start: Option<Level>,
+    ) -> Result<f32, String> {
+        self.shared.set_device_volume(side, volume, start)
+    }
+
+    /// The default device of `side` as the mute-at-zero rule sees it (`None`: no volume control).
+    pub fn device_level(&self, side: toolcrab_platform::AudioSide) -> Option<Level> {
+        self.shared.device_level(side)
+    }
+
+    /// The app `bundle_id` as the mute-at-zero rule sees it.
+    pub fn volume_level(&self, bundle_id: &str) -> Level {
+        self.shared.app_level(bundle_id)
     }
 
     /// The input devices now and the default one's UID.
@@ -484,7 +534,9 @@ impl Feature for AudioFeature {
                 self.shared.clone(),
                 store,
                 self.fake_players.clone(),
-                self.fake_capabilities.unwrap_or_else(tests::native_boost),
+                self.fake_capabilities
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(tests::native_boost)),
             )?;
             self.service = Some(service);
             return Ok(());
@@ -502,7 +554,7 @@ impl Feature for AudioFeature {
             self.shared.clone(),
             store,
             players,
-            toolcrab_platform::capabilities(),
+            Arc::new(toolcrab_platform::capabilities),
         )?);
         Ok(())
     }
@@ -534,7 +586,8 @@ impl Feature for AudioFeature {
             CommandSpec {
                 name: SET.into(),
                 description: "Set an app's volume in percent: 100 = its own volume, 0 = silent, up to 200 = twice as \
-                              loud where the system allows it (Windows: only with audio.boost_above_100 on)."
+                              loud where the system allows it (Windows: only with audio.boost_above_100 on). 0 also \
+                              mutes the app; a volume above 0 unmutes it."
                     .into(),
                 params: json!({
                     "type": "object",
@@ -569,7 +622,9 @@ impl Feature for AudioFeature {
             .logs(LogArgs::All),
             CommandSpec {
                 name: MUTE.into(),
-                description: "Mute or unmute an app (its volume is kept). Use this to silence music.".into(),
+                description: "Mute or unmute an app (muting keeps its volume; unmuting at 0 brings back the volume it \
+                              had before 0, else 100). Use this to silence music."
+                    .into(),
                 params: json!({
                     "type": "object",
                     "properties": {
@@ -587,7 +642,7 @@ impl Feature for AudioFeature {
                 name: MUTE_ALL.into(),
                 description: "Mute or unmute all sound: the system output mute of the current output device (what \
                               the keyboard mute key does). Without `muted` it toggles. Fails when the device has \
-                              no mute control."
+                              no mute control. Unmuting at 0 % brings back the volume Toolcrab took to 0."
                     .into(),
                 params: json!({
                     "type": "object",
@@ -602,7 +657,8 @@ impl Feature for AudioFeature {
             CommandSpec {
                 name: MIC_MUTE.into(),
                 description: "Mute or unmute the microphone: the mute control of the current input device. Without \
-                              `muted` it toggles. Fails when the device has no mute control. Records nothing."
+                              `muted` it toggles. Fails when the device has no mute control. Records nothing. \
+                              Unmuting at 0 % brings back the volume Toolcrab took to 0."
                     .into(),
                 params: json!({
                     "type": "object",
@@ -716,11 +772,12 @@ impl Feature for AudioFeature {
                         boost_hint(max, switch)
                     );
                 }
+                let change = volume_change(volume, None, max);
                 let changed = self
                     .shared
                     .update(
                         app,
-                        |setting| *setting = setting.with_volume(volume),
+                        |setting| *setting = setting.changed(change),
                         Apply::Wait,
                     )
                     .map_err(fail)?;
@@ -739,10 +796,14 @@ impl Feature for AudioFeature {
                 Ok(app_json(&changed, None))
             }
             MUTE => {
-                let muted = command.args["muted"].as_bool().unwrap_or(true);
+                let change = Change::Mute(command.args["muted"].as_bool().unwrap_or(true));
                 let changed = self
                     .shared
-                    .update(app, |setting| setting.muted = muted, Apply::Wait)
+                    .update(
+                        app,
+                        |setting| *setting = setting.changed(change),
+                        Apply::Wait,
+                    )
                     .map_err(fail)?;
                 Ok(app_json(&changed, None))
             }
@@ -1066,6 +1127,13 @@ pub(crate) mod tests {
             state.meters.iter().map(|(pids, _)| pids.clone()).collect()
         }
 
+        /// The meter of the volume tap on `pids`.
+        fn tap_meter_on(&self, pids: &[u32]) -> Arc<TapMeter> {
+            let state = self.0.lock().unwrap();
+            let found = state.taps.iter().find(|(on, _, _)| on == pids);
+            found.expect("a volume tap on these pids").1.clone()
+        }
+
         /// The meter of the passive tap on `pids`.
         fn meter_on(&self, pids: &[u32]) -> Arc<TapMeter> {
             let state = self.0.lock().unwrap();
@@ -1258,6 +1326,10 @@ pub(crate) mod tests {
             state.volume_calls.push((side, volume));
             if state.volume_fails {
                 anyhow::bail!("Invalid argument");
+            }
+            match side {
+                AudioSide::Output => state.output_volume = Some(volume),
+                AudioSide::Input => state.input_volume = Some(volume),
             }
             Ok(())
         }
@@ -2472,6 +2544,273 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn zero_mutes_an_app_a_volume_above_unmutes_and_unmuting_at_zero_brings_it_back() {
+        let mut setup = setup("au-mute-at-zero");
+        started(&mut setup);
+        let set = |setup: &mut Setup, volume: u16| {
+            let app = json!({ "app": "Music", "volume": volume });
+            let changed = run(&mut setup.registry, SET, app).unwrap();
+            (changed["volume"].clone(), changed["muted"].clone())
+        };
+        let mute = |setup: &mut Setup, muted: bool| {
+            let app = json!({ "app": "Music", "muted": muted });
+            let changed = run(&mut setup.registry, MUTE, app).unwrap();
+            (changed["volume"].clone(), changed["muted"].clone())
+        };
+        assert_eq!(set(&mut setup, 60), (json!(60), json!(false)));
+        assert_eq!(set(&mut setup, 0), (json!(0), json!(true)));
+        assert_eq!(set(&mut setup, 0), (json!(0), json!(true)), "0 again");
+        assert_eq!(mute(&mut setup, false), (json!(60), json!(false)));
+        assert_eq!(setup.source.taps(), [(vec![200], 0.36)]);
+        assert_eq!(mute(&mut setup, true), (json!(60), json!(true)));
+        assert_eq!(
+            set(&mut setup, 70),
+            (json!(70), json!(false)),
+            "the button's mute goes too"
+        );
+
+        let music = |setup: &Setup| {
+            let app = setup
+                .handle
+                .apps()
+                .into_iter()
+                .find(|app| app.name == "Music");
+            app.map(|app| (app.volume, app.muted))
+        };
+        setup
+            .handle
+            .drag_volume("com.apple.Music", 0, Some(Setting::new(90, false).level()))
+            .unwrap();
+        assert_eq!(music(&setup), Some((0, true)));
+        setup.handle.set_muted("com.apple.Music", false).unwrap();
+        assert_eq!(music(&setup), Some((90, false)), "where the drag began");
+        setup.handle.reset_volume("com.apple.Music").unwrap();
+        assert_eq!(music(&setup), Some((100, false)));
+    }
+
+    #[test]
+    fn zero_mutes_a_device_and_unmuting_brings_its_volume_back_but_outside_changes_stay() {
+        use AudioSide::*;
+        let mut setup = setup("au-device-mute-at-zero");
+        {
+            let mut state = setup.source.0.lock().unwrap();
+            state.output_volume = Some(0.4);
+            state.output_muted = Some(false);
+            state.inputs = vec![device("mic", "Built-in Mic")];
+            state.default_input = Some("mic".into());
+            state.input_volume = Some(0.5);
+            state.input_muted = Some(false);
+        }
+        start(&mut setup);
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("mute states", || {
+            setup.handle.output_muted() == Some(false) && setup.handle.input_muted() == Some(false)
+        });
+        let mic_calls = |setup: &Setup| setup.source.0.lock().unwrap().mic_calls.clone();
+
+        assert_eq!(setup.handle.set_device_volume(Output, 0.0), Ok(0.0));
+        assert_eq!(setup.handle.output_muted(), Some(true), "shown at once");
+        wait_until("muted", || setup.source.mute_calls() == [true]);
+        assert_eq!(setup.handle.output_muted(), Some(true), "the echo agrees");
+        assert_eq!(setup.handle.mute_all(Some(false)), Ok(false));
+        assert_eq!(setup.handle.device_volume(Output), Some(0.4));
+        wait_until("unmuted", || setup.source.mute_calls() == [true, false]);
+        assert_eq!(setup.handle.device_volume(Output), Some(0.4));
+
+        assert_eq!(setup.handle.mute_all(Some(true)), Ok(true));
+        assert_eq!(setup.handle.set_device_volume(Output, 0.3), Ok(0.3));
+        wait_until("unmuted by a volume", || {
+            setup.source.mute_calls() == [true, false, true, false]
+        });
+        assert_eq!(setup.handle.output_muted(), Some(false));
+
+        assert_eq!(
+            setup
+                .handle
+                .drag_device_volume(Input, 0.0, setup.handle.device_level(Input)),
+            Ok(0.0)
+        );
+        wait_until("mic muted", || mic_calls(&setup) == [true]);
+        assert_eq!(setup.handle.mic_mute(None), Ok(false));
+        assert_eq!(setup.handle.device_volume(Input), Some(0.5));
+        wait_until("mic unmuted", || mic_calls(&setup) == [true, false]);
+
+        let volume_calls = setup.source.0.lock().unwrap().volume_calls.len();
+        setup.source.external_volume(Some(0.0));
+        wait_until("the volume keys", || {
+            setup.handle.device_volume(Output) == Some(0.0)
+        });
+        assert_eq!(setup.handle.output_muted(), Some(false), "not muted by us");
+        setup.source.external_mute(Some(true));
+        wait_until("the mute key", || setup.handle.output_muted() == Some(true));
+        assert_eq!(setup.handle.mute_all(Some(false)), Ok(false));
+        wait_until("unmuted", || setup.source.mute_calls().len() == 5);
+        assert_eq!(
+            setup.handle.device_volume(Output),
+            Some(0.0),
+            "nothing of ours to bring back"
+        );
+        assert_eq!(
+            setup.source.0.lock().unwrap().volume_calls.len(),
+            volume_calls,
+            "outside changes set no volume"
+        );
+    }
+
+    /// The speakers at 40 %, unmuted, with the service started.
+    fn speakers_at_40(name: &str) -> Setup {
+        let mut setup = setup(name);
+        {
+            let mut state = setup.source.0.lock().unwrap();
+            state.outputs = vec![device("speakers", "Speakers"), device("desk", "Desk")];
+            state.output_volume = Some(0.4);
+            state.output_muted = Some(false);
+        }
+        start(&mut setup);
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("the mute", || setup.handle.output_muted() == Some(false));
+        setup
+    }
+
+    #[test]
+    fn a_device_raised_outside_after_zero_forgets_the_volume_before() {
+        use AudioSide::*;
+        let setup = speakers_at_40("au-device-raised-outside");
+        assert_eq!(setup.handle.set_device_volume(Output, 0.0), Ok(0.0));
+        wait_until("muted", || setup.source.mute_calls() == [true]);
+        setup.source.external_volume(Some(0.2));
+        wait_until("raised", || setup.handle.device_volume(Output) == Some(0.2));
+        setup.source.external_volume(Some(0.0));
+        wait_until("lowered", || {
+            setup.handle.device_volume(Output) == Some(0.0)
+        });
+        assert_eq!(setup.handle.mute_all(Some(false)), Ok(false));
+        wait_until("unmuted", || setup.source.mute_calls() == [true, false]);
+        assert_eq!(setup.handle.device_volume(Output), Some(0.0));
+    }
+
+    #[test]
+    fn each_device_keeps_its_own_volume_before_zero() {
+        use AudioSide::*;
+        let setup = speakers_at_40("au-device-own-memory");
+        assert_eq!(setup.handle.set_device_volume(Output, 0.0), Ok(0.0));
+        wait_until("muted", || setup.source.mute_calls() == [true]);
+        setup.source.0.lock().unwrap().output_volume = Some(0.7);
+        setup.source.emit(scene(), Some("desk"));
+        wait_until("on the desk", || {
+            setup.handle.device_volume(Output) == Some(0.7)
+        });
+        assert_eq!(setup.handle.set_device_volume(Output, 0.5), Ok(0.5));
+        wait_until("desk unmuted", || {
+            setup.source.mute_calls() == [true, false]
+        });
+        setup.source.0.lock().unwrap().output_volume = Some(0.0);
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("back on the speakers", || {
+            setup.handle.device_volume(Output) == Some(0.0)
+        });
+        assert_eq!(setup.handle.mute_all(Some(false)), Ok(false));
+        assert_eq!(
+            setup.handle.device_volume(Output),
+            Some(0.4),
+            "the desk's change kept the speakers' 40 %"
+        );
+    }
+
+    #[test]
+    fn a_stale_mute_does_not_keep_a_raised_device_muted() {
+        use AudioSide::*;
+        let setup = speakers_at_40("au-device-stale-mute");
+        assert_eq!(setup.handle.set_device_volume(Output, 0.0), Ok(0.0));
+        wait_until("muted", || setup.source.mute_calls() == [true]);
+        // A snapshot read before both changes landed arrives last.
+        {
+            let mut state = setup.source.0.lock().unwrap();
+            state.output_muted = Some(false);
+            state.output_volume = Some(0.1);
+        }
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("the stale state", || {
+            setup.handle.output_muted() == Some(false)
+        });
+        {
+            let mut state = setup.source.0.lock().unwrap();
+            state.output_muted = Some(true);
+            state.output_volume = Some(0.0);
+        }
+        assert_eq!(setup.handle.set_device_volume(Output, 0.02), Ok(0.02));
+        wait_until("unmuted at 2 %", || {
+            setup.source.mute_calls() == [true, false]
+        });
+    }
+
+    #[test]
+    fn an_unmute_whose_volume_cannot_be_set_stays_muted_and_remembers() {
+        use AudioSide::*;
+        let setup = speakers_at_40("au-device-unmute-fails");
+        assert_eq!(setup.handle.set_device_volume(Output, 0.0), Ok(0.0));
+        wait_until("muted", || setup.source.mute_calls() == [true]);
+        setup.source.0.lock().unwrap().volume_fails = true;
+        assert_eq!(setup.handle.mute_all(Some(false)), Ok(false));
+        wait_until("the old state again", || {
+            setup.handle.output_muted() == Some(true)
+                && setup.handle.device_volume(Output) == Some(0.0)
+        });
+        assert_eq!(setup.source.mute_calls(), [true], "not unmuted at 0");
+        setup.source.0.lock().unwrap().volume_fails = false;
+        assert_eq!(setup.handle.mute_all(Some(false)), Ok(false));
+        wait_until("unmuted", || setup.source.mute_calls() == [true, false]);
+        assert_eq!(
+            setup.handle.device_volume(Output),
+            Some(0.4),
+            "the volume before 0 was kept"
+        );
+    }
+
+    #[test]
+    fn a_withdrawn_app_output_answers_as_where_it_never_was() {
+        let offered = Arc::new(Mutex::new(native_boost()));
+        let dir = TempDir::new("au-route-withdrawn");
+        let source = FakeSource::default();
+        source.0.lock().unwrap().outputs =
+            vec![device("speakers", "Speakers"), device("desk", "Desk")];
+        let reader = offered.clone();
+        let feature = AudioFeature {
+            fake: Some((source.clone(), Arc::new(owners), dir.path().to_path_buf())),
+            fake_capabilities: Some(Arc::new(move || *reader.lock().unwrap())),
+            ..AudioFeature::default()
+        };
+        let handle = feature.audio_handle();
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        let mut setup = Setup {
+            registry,
+            source,
+            handle,
+            dir,
+        };
+        started(&mut setup);
+        let to_desk = json!({ "app": "Music", "device": "desk" });
+        run(&mut setup.registry, APP_OUTPUT, to_desk.clone()).unwrap();
+        wait_until("on desk", || {
+            setup.source.tap_outputs() == [(vec![200], "desk".to_string())]
+        });
+        *offered.lock().unwrap() = native_boost().with(
+            toolcrab_platform::Capability::AppOutput,
+            toolcrab_platform::Support::Absent,
+        );
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("no route", || setup.source.taps().is_empty());
+        let music = app_named(&setup, "com.apple.Music");
+        assert_eq!(music.output, None);
+        let refused = run(&mut setup.registry, APP_OUTPUT, to_desk).unwrap_err();
+        assert_eq!(
+            refused.message,
+            toolcrab_platform::Unsupported("playing one app on another device").to_string()
+        );
+    }
+
+    #[test]
     fn back_to_100_removes_the_tap() {
         let mut setup = setup("au-back");
         started(&mut setup);
@@ -3164,7 +3503,7 @@ pub(crate) mod tests {
         let owner: OwnerLookup = Arc::new(owners);
         let feature = AudioFeature {
             fake: Some((source.clone(), owner, dir.path().to_path_buf())),
-            fake_capabilities: Some(capabilities),
+            fake_capabilities: Some(Arc::new(move || capabilities)),
             ..AudioFeature::default()
         };
         let handle = feature.audio_handle();
@@ -3235,6 +3574,50 @@ pub(crate) mod tests {
                 .all(|(pids, gain)| pids != &[200] || *gain == 1.0)
         });
         assert_eq!(app_named(&setup, "com.apple.Music").volume, 100);
+    }
+
+    #[test]
+    fn a_boost_not_in_effect_reaches_the_row_only_above_100_and_clears_when_it_recovers() {
+        let mut setup = boosted_music("au-boost-problem", native_boost());
+        started(&mut setup);
+        wait_until("music boosted", || {
+            setup.source.taps() == [(vec![200], 1.5)]
+        });
+        let meter = setup.source.tap_meter_on(&[200]);
+        meter.set_boost_problem(Some(toolcrab_platform::BoostProblem::Helper));
+        let music = app_named(&setup, "com.apple.Music");
+        assert_eq!(
+            music.boost_problem,
+            Some(toolcrab_platform::BoostProblem::Helper)
+        );
+        assert!(music.controllable, "still controlled up to 100 %");
+        assert_eq!(
+            music.reason.as_deref(),
+            Some("plays at 100 %: its sound comes from a helper process")
+        );
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 90 }),
+        )
+        .unwrap();
+        let music = app_named(&setup, "com.apple.Music");
+        assert_eq!((music.boost_problem, music.reason), (None, None), "at 90 %");
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 150 }),
+        )
+        .unwrap();
+        let meter = setup.source.tap_meter_on(&[200]);
+        meter.set_boost_problem(Some(toolcrab_platform::BoostProblem::CaptureFailed));
+        assert!(app_named(&setup, "com.apple.Music").boost_problem.is_some());
+        meter.set_boost_problem(None);
+        assert_eq!(
+            app_named(&setup, "com.apple.Music").boost_problem,
+            None,
+            "the retry worked"
+        );
     }
 
     #[test]
@@ -3987,6 +4370,10 @@ pub(crate) mod tests {
         assert_eq!(
             setup.source.0.lock().unwrap().volume_calls,
             [(Input, 1.0), (Output, 0.0), (Output, 0.45)]
+        );
+        assert!(
+            setup.source.mute_calls().is_empty(),
+            "0 % on a device without a mute control only sets the volume"
         );
         setup.source.external_input(Some("mic"), None);
         wait_until("no input volume", || {

@@ -5,9 +5,9 @@
 use toolcrab_platform::AudioSide;
 
 use super::*;
+use crate::service::device_percent;
 use logic::{
-    MASTER_ROW_HEIGHT, MasterRows, ROW_PART_GAP, device_percent, input_name, input_tooltip,
-    listen_tooltip,
+    MASTER_ROW_HEIGHT, MasterRows, ROW_PART_GAP, input_name, input_tooltip, listen_tooltip,
 };
 
 /// Three 2 pt bars with 1 pt between them (`level_indicator`).
@@ -17,8 +17,8 @@ const INDICATOR_WIDTH: f32 = 8.0;
 pub(super) struct MasterSliders {
     speakers: Entity<SliderState>,
     mic: Entity<SliderState>,
-    /// The side whose slider is held down.
-    dragging: Option<AudioSide>,
+    /// The side whose slider is being dragged, and its level when the drag began.
+    dragging: Option<(AudioSide, Option<Level>)>,
     _events: [Subscription; 2],
 }
 
@@ -111,12 +111,18 @@ impl MixerSection {
         match event {
             SliderEvent::Change(value) => {
                 let percent = value.end().round();
-                self.master.dragging = Some(side);
+                let handle = self.model.read(cx).handle.clone();
+                self.master.dragging = logic::drag_after_change(
+                    self.master.dragging.take(),
+                    side,
+                    drags(self.pressed, window),
+                    || handle.device_level(side),
+                );
                 if value.end() != percent {
                     state.update(cx, |state, cx| state.set_value(percent, window, cx));
                 }
-                let handle = self.model.read(cx).handle.clone();
-                if let Err(error) = handle.set_device_volume(side, percent / 100.0) {
+                let start = self.master.dragging.and_then(|(_, start)| start);
+                if let Err(error) = handle.drag_device_volume(side, percent / 100.0, start) {
                     eprintln!("toolcrab: {error}");
                 }
                 cx.notify();
@@ -138,7 +144,11 @@ impl MixerSection {
             };
             let percent = f32::from(device_percent(volume));
             let state = self.master.state(side).clone();
-            if self.master.dragging != Some(side) && state.read(cx).value().end() != percent {
+            let dragged = self
+                .master
+                .dragging
+                .is_some_and(|(dragged, _)| dragged == side);
+            if !dragged && state.read(cx).value().end() != percent {
                 state.update(cx, |state, cx| state.set_value(percent, window, cx));
             }
         }
@@ -259,8 +269,7 @@ impl MixerSection {
                     .then(|| self.meter_slot(side, rows, cx).into_any_element()),
             );
         let volume = handle.device_volume(side);
-        let slider = div()
-            .id(SharedString::from(format!("{id}-slider")))
+        let slider = tracking_press(div().id(SharedString::from(format!("{id}-slider"))), cx)
             .flex_1()
             .min_w_0()
             .child(Slider::new(self.master.state(side)).disabled(volume.is_none()))
@@ -355,15 +364,17 @@ fn buttons_width() -> f32 {
 }
 
 /// The default device picker of `side`: the current device's icon (and name), a menu of the
-/// devices. With the name it fills the width of its parent, which must be a block (`div()`) of
-/// definite width, and cuts a long name with an ellipsis.
+/// devices; for the output only the icon and name where it cannot be chosen (`OutputChoice`).
+/// The input picker is shown only where the input can be chosen (`InputChoice`, see
+/// `logic::master_rows`). With the name it fills the width of its parent, which must be a
+/// block (`div()`) of definite width, and cuts a long name with an ellipsis.
 pub(super) fn device_picker(
     model: &Entity<AudioModel>,
     id: &'static str,
     side: AudioSide,
     with_name: bool,
     cx: &App,
-) -> impl IntoElement + use<> {
+) -> gpui::AnyElement {
     let handle = model.read(cx).handle.clone();
     let list = move |handle: &AudioHandle| match side {
         AudioSide::Output => handle.outputs(),
@@ -374,12 +385,15 @@ pub(super) fn device_picker(
         .iter()
         .find(|device| Some(&device.uid) == default.as_ref());
     let name = current.map(|device| device.name.as_str());
+    let choosable = side == AudioSide::Input
+        || toolcrab_platform::capabilities()
+            .offers(Some(toolcrab_platform::Capability::OutputChoice));
     let (icon, tooltip, name) = match side {
         AudioSide::Output => (
             current.map_or(Lucide::Speaker, |device| {
                 logic::transport_icon(device.transport)
             }),
-            logic::output_tooltip(name),
+            logic::output_tooltip(name, choosable),
             logic::output_name(name),
         ),
         AudioSide::Input => (Lucide::Mic, input_tooltip(name), input_name(name)),
@@ -388,7 +402,7 @@ pub(super) fn device_picker(
         .icon(icon)
         .ghost()
         .small()
-        .tab_stop(true)
+        .tab_stop(choosable)
         .tooltip(toolcrab_ui::tooltip::text(tooltip))
         // The menu's trigger container sizes to the whole name and cannot be told to shrink, so the
         // picker fills a block parent instead; a child (not `label`) keeps the name left-aligned.
@@ -396,23 +410,28 @@ pub(super) fn device_picker(
             this.accessibility_label(name.clone())
                 .child(div().flex_1().min_w_0().truncate().child(name))
         });
-    button.dropdown_menu(move |menu, _, _| {
-        let handle = handle.clone();
-        let (devices, default) = list(&handle);
-        let lines = logic::default_device_menu(&devices, default.as_deref());
-        device_menu(
-            menu,
-            lines,
-            Rc::new(move |uid, _| {
-                let Some(uid) = uid else { return };
-                let result = match side {
-                    AudioSide::Output => handle.set_default_output(&uid),
-                    AudioSide::Input => handle.set_default_input(&uid),
-                };
-                if let Err(error) = result {
-                    eprintln!("toolcrab: {error}");
-                }
-            }),
-        )
-    })
+    if !choosable {
+        return button.into_any_element();
+    }
+    button
+        .dropdown_menu(move |menu, _, _| {
+            let handle = handle.clone();
+            let (devices, default) = list(&handle);
+            let lines = logic::default_device_menu(&devices, default.as_deref());
+            device_menu(
+                menu,
+                lines,
+                Rc::new(move |uid, _| {
+                    let Some(uid) = uid else { return };
+                    let result = match side {
+                        AudioSide::Output => handle.set_default_output(&uid),
+                        AudioSide::Input => handle.set_default_input(&uid),
+                    };
+                    if let Err(error) = result {
+                        eprintln!("toolcrab: {error}");
+                    }
+                }),
+            )
+        })
+        .into_any_element()
 }

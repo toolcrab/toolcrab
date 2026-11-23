@@ -569,6 +569,7 @@ audio:
     none_tooltip: "Output: No output — click to switch"
     widget_tooltip: "Output: %{name} — open the mixer to switch"
     widget_none_tooltip: "Output: No output — open the mixer to switch"
+    plain_tooltip: "Output: %{name}"
   device_controls:
     show: "Show device controls"
     hide: "Hide device controls"
@@ -588,6 +589,11 @@ audio:
     pro_audio: It is a music production app that manages its own audio.
     processes_gone: The app's audio processes are gone.
     no_output_device: There is no audio output device.
+    boost:
+      helper: "Plays at %{percent}: its sound comes from a helper process that cannot be boosted safely."
+      devices: "Plays at %{percent}: it plays on several devices at once, and a boost needs one."
+      toolcrab: "Plays at %{percent}: Toolcrab was started from this app, so a boost would capture Toolcrab's own sound."
+      capture: "Plays at %{percent} for now: the system stopped the boosted copy of its sound. Toolcrab tries again every few seconds."
     failed: "The sound system failed a step (%{step}, error %{status})."
     no_microphone_access: "Toolcrab is not allowed to use the microphone."
     refused:

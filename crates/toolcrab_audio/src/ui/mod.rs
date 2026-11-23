@@ -31,15 +31,15 @@ use toolcrab_ui::{
     Lucide, QuickItem, QuickShape, Section, ShowSection, balance_icon, icon_button, t, tokens,
 };
 
-use crate::service::{AudioApp, MAX_BALANCE};
+use crate::service::{AudioApp, Level, MAX_BALANCE};
 use crate::{AudioHandle, SortMode};
 use logic::{
     ANIMATION_FRAME, BALANCE_ROW_HEIGHT, BUTTON_LINE_HEIGHT, FINE_STEP, LEVEL_REFRESH, LEVEL_SHOWN,
     METER_BAR_GAP, METER_BAR_WIDTH, METER_BARS, METER_BUTTONS_GAP, METER_HEIGHT, METER_WIDTH,
     MixerOrder, NAME_WIDTH, NARROW_LINE_HEIGHT, NARROW_NAME_WIDTH, PERCENT_WIDTH, RowLayout,
-    SHOWN_WITHIN, STEP, balance_label, bar_heights, bar_time, is_boosted, is_listed, meter_bars,
-    mixer_height, move_selection, mute_tooltip, on_screen, percent_text, permission_refused,
-    row_gap, row_height, row_key, row_layout, shows_reset, snap, sort_tooltip, step,
+    SHOWN_WITHIN, STEP, balance_label, bar_heights, bar_time, is_listed, meter_bars, mixer_height,
+    move_selection, mute_tooltip, on_screen, percent_text, permission_refused, row_gap, row_height,
+    row_key, row_layout, shows_boost, shows_reset, snap, sort_tooltip, step,
 };
 
 const CONTEXT: &str = "MixerSection";
@@ -373,8 +373,8 @@ pub struct MixerSection {
     sorter: MixerOrder,
     /// The pointer button is down on a row control; rows must not move under it.
     pressed: bool,
-    /// The row whose slider is held down.
-    dragging: Option<String>,
+    /// The row whose slider is being dragged, and its level when the drag began.
+    dragging: Option<(String, Level)>,
     balance_slider: Entity<SliderState>,
     /// The balance slider is held down.
     balance_dragging: bool,
@@ -577,6 +577,15 @@ impl MixerSection {
         );
     }
 
+    fn drag_volume(&mut self, app: &AudioApp, volume: u16, cx: &mut Context<Self>) {
+        let start = self.dragging.as_ref().map(|(_, start)| *start);
+        self.change(
+            app,
+            |handle, id| handle.drag_volume(id, i64::from(volume), start),
+            cx,
+        );
+    }
+
     fn toggle_mute(&mut self, app: &AudioApp, cx: &mut Context<Self>) {
         let muted = !app.muted;
         self.change(app, |handle, id| handle.set_muted(id, muted), cx);
@@ -607,15 +616,22 @@ impl MixerSection {
         match event {
             SliderEvent::Change(value) => {
                 let volume = snap(value.end());
-                self.dragging = Some(key.to_string());
+                let app = self.app(key, cx);
+                let handle = self.model.read(cx).handle.clone();
+                self.dragging = logic::drag_after_change(
+                    self.dragging.take(),
+                    key.to_string(),
+                    drags(self.pressed, window),
+                    || handle.volume_level(key),
+                );
                 self.selected = Some(key.to_string());
                 if value.end() != f32::from(volume) {
                     state.update(cx, |state, cx| {
                         state.set_value(f32::from(volume), window, cx)
                     });
                 }
-                if let Some(app) = self.app(key, cx) {
-                    self.set_volume(&app, volume, cx);
+                if let Some(app) = app {
+                    self.drag_volume(&app, volume, cx);
                 }
             }
             SliderEvent::Release(_) => {
@@ -803,7 +819,7 @@ impl MixerSection {
             let key = row_key(app);
             let volume = f32::from(app.volume);
             if let Some(slider) = self.sliders.get(&key) {
-                if self.dragging.as_deref() != Some(key.as_str())
+                if self.dragging.as_ref().map(|(row, _)| row) != Some(&key)
                     && slider.state.read(cx).value().end() != volume
                 {
                     slider
@@ -1130,6 +1146,36 @@ fn balance_row(
 type OnPick = Rc<dyn Fn(Option<String>, &mut App)>;
 
 /// A device menu from its lines; a pick calls `on_pick`.
+/// `element` with `MixerSection::pressed` set while a pointer button is down on it; seen
+/// before its controls handle the press (they stop it from bubbling).
+fn tracking_press(
+    element: gpui::Stateful<gpui::Div>,
+    cx: &Context<MixerSection>,
+) -> gpui::Stateful<gpui::Div> {
+    let set_pressed = |entity: Entity<MixerSection>, pressed: bool, cx: &mut App| {
+        entity.update(cx, |this, cx| {
+            if this.pressed != pressed {
+                this.pressed = pressed;
+                cx.notify();
+            }
+        });
+    };
+    let (press, release, release_out) = (cx.entity(), cx.entity(), cx.entity());
+    element
+        .capture_any_mouse_down(move |_, _, cx| set_pressed(press.clone(), true, cx))
+        .capture_any_mouse_up(move |_, _, cx| set_pressed(release.clone(), false, cx))
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+            set_pressed(release_out.clone(), false, cx)
+        })
+}
+
+/// A slider change belongs to a drag: a pointer held on a mixer control (`pressed`) or a
+/// finger moves it. An assistive technology's step has no end event, so it is a change of
+/// its own and keeps no drag start.
+fn drags(pressed: bool, window: &Window) -> bool {
+    pressed || window.last_input_was_touch()
+}
+
 fn device_menu(menu: PopupMenu, lines: Vec<logic::MenuLine>, on_pick: OnPick) -> PopupMenu {
     lines.into_iter().fold(menu, |menu, line| {
         let on_pick = on_pick.clone();
@@ -1217,7 +1263,9 @@ impl Render for OutputWidget {
             logic::transport_icon(device.transport)
         });
         let name = current.map(|device| device.name.as_str());
-        let tooltip = logic::output_widget_tooltip(name);
+        let choosable = toolcrab_platform::capabilities()
+            .offers(Some(toolcrab_platform::Capability::OutputChoice));
+        let tooltip = logic::output_widget_tooltip(name, choosable);
         let name = logic::output_name(name);
         let show_section = self.show_section.clone();
         h_flex().size_full().min_w_0().child(
@@ -1427,7 +1475,8 @@ impl MixerSection {
         let key = row_key(app);
         let selected = self.selected.as_deref() == Some(key.as_str());
         let level = self.levels.get(&key).copied().unwrap_or(0.0);
-        let boosted = is_boosted(app.volume);
+        let boosted = shows_boost(app);
+        let boost_lost = app.boost_problem.is_some();
         let controllable = app.controllable;
         let reason = logic::reason_label(app).map(SharedString::from);
         let icon = app
@@ -1472,7 +1521,7 @@ impl MixerSection {
                 })
             });
 
-        let slider_tip = match reason.clone().filter(|_| !controllable) {
+        let slider_tip = match reason.clone().filter(|_| !controllable || boost_lost) {
             Some(reason) => reason,
             None => SharedString::from(t!("audio.row.slider")),
         };
@@ -1512,6 +1561,7 @@ impl MixerSection {
             } else {
                 theme.muted_foreground
             })
+            .when(boost_lost, |this| this.line_through())
             .child(percent_text(app.volume));
 
         let reset_app = app.clone();
@@ -1655,17 +1705,6 @@ impl MixerSection {
 
         let select_key = key.clone();
         let select_entity = cx.entity();
-        let press = cx.entity();
-        let release = cx.entity();
-        let release_out = cx.entity();
-        let set_pressed = |entity: Entity<Self>, pressed: bool, cx: &mut App| {
-            entity.update(cx, |this, cx| {
-                if this.pressed != pressed {
-                    this.pressed = pressed;
-                    cx.notify();
-                }
-            });
-        };
         let handle = order.handle(
             &SharedString::from(key.clone()),
             app.name.clone(),
@@ -1679,14 +1718,7 @@ impl MixerSection {
                 .child(icon)
                 .child(name),
         );
-        let row = div()
-            .id(SharedString::from(format!("row-{key}")))
-            // Seen before the row's controls handle the press (they stop it from bubbling).
-            .capture_any_mouse_down(move |_, _, cx| set_pressed(press.clone(), true, cx))
-            .capture_any_mouse_up(move |_, _, cx| set_pressed(release.clone(), false, cx))
-            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                set_pressed(release_out.clone(), false, cx)
-            })
+        let row = tracking_press(div().id(SharedString::from(format!("row-{key}"))), cx)
             .flex()
             .h(px(row_height(layout)))
             .flex_none()

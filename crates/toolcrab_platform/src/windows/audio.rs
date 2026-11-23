@@ -2,13 +2,15 @@
 //! and balance from `IAudioEndpointVolume`, the processes and per-app volume from each render
 //! endpoint's sessions (`ISimpleAudioVolume`, `IChannelAudioVolume`), levels from
 //! `IAudioMeterInformation` (the microphone's from a capture stream, run only while asked for),
-//! and the default device through the undocumented `IPolicyConfig`. One worker thread in the
-//! multithreaded apartment owns every COM object; the `AudioSource` methods send it jobs and
-//! wait for the answer, and the change callbacks (on COM threads) only send it a token. Every
-//! session volume changed is listed with what it had (`session_model::Ledger`), in a file while
-//! the list is not empty, and given back when its tap ends; a boosted session also gets it
-//! back while it plays nothing, as Windows keeps that for the app's next run. What a crash or
-//! an app closed mid-sound left is given back when the app plays again while Toolcrab runs
+//! the default device through the undocumented `IPolicyConfig`, and an app's own output device
+//! through the undocumented `IAudioPolicyConfig` (listed by exe path in the same ledger as the
+//! volumes and given back the same way). One worker thread in the multithreaded apartment owns
+//! every COM object; the `AudioSource` methods send it jobs and wait for the answer, and the
+//! change callbacks (on COM threads) only send it a token. Every session volume changed is
+//! listed with what it had (`session_model::Ledger`), in a file while the list is not empty,
+//! and given back when its tap ends; a boosted session also gets it back while it plays
+//! nothing, as Windows keeps that for the app's next run. What a crash or an app closed
+//! mid-sound left is given back when the app plays again while Toolcrab runs
 //! (`give_back_at_start` starts the worker for it). A volume above 100 % plays through
 //! `audio_boost`. Nothing runs in a test build. The rules live in `audio_model` and
 //! `session_model`.
@@ -23,7 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ::windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use ::windows::Win32::Foundation::{E_ACCESSDENIED, PROPERTYKEY};
+use ::windows::Win32::Foundation::{E_ACCESSDENIED, E_NOINTERFACE, HMODULE, PROPERTYKEY};
 use ::windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
     IAudioMeterInformation,
@@ -43,22 +45,27 @@ use ::windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PropVariantClear, PropVariantToStringAlloc, PropVariantToUInt32,
 };
 use ::windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
+use ::windows::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleHandleExW,
+};
 use ::windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use ::windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-use ::windows::core::{
-    BOOL, GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, PWSTR, Ref, w,
-};
+use ::windows::core::{BOOL, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Ref, w};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use super::audio_boost::{self, Level, Link};
-use super::audio_model::{self as model, DeviceRecord, SessionRecord};
-use super::imaging::Com;
-use super::session_model::{self as sessions, CatchUp, Ledger, Original};
-use crate::audio::{
-    AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, OnAudioUpdate, TapError,
-    TapMeter, VolumeTap, peak_of,
+use super::audio_model::{
+    self as model, AppPolicyCheck, ChoiceVerdict, DeviceRecord, PolicyCheck, RouteOutcome,
+    SessionRecord,
 };
-use crate::{Support, Unsupported};
+use super::imaging::Com;
+use super::session_model::{self as sessions, AppDevice, Ledger, Original};
+use crate::audio::{
+    AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
+    TapError, TapMeter, VolumeTap, peak_of,
+};
+use crate::{Capability, Support, Unsupported};
 
 /// How long a caller waits for the worker's answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -66,19 +73,23 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_secs(3);
 /// How often the gains of the taps are applied and the levels are read while any runs.
 const TICK: Duration = Duration::from_millis(20);
-/// How long after a session was lowered for a boost its captured sound is played: packets
-/// taken before still carry the old volume.
+/// How long after a session volume is written the captured sound may still carry the volume
+/// from before (measured 31–42 ms on build 26200): such blocks are not multiplied as quiet.
 const SETTLE: Duration = Duration::from_millis(60);
-/// How long a boost that failed or ended waits before it is tried again.
-const BOOST_RETRY: Duration = Duration::from_secs(5);
+/// How long a new boost's copy plays on top of the app before its sessions are lowered: about
+/// as long as a first block takes to be heard, so the copy is heard when the app goes quiet.
+const LEAD: Duration = Duration::from_millis(50);
+/// The longest a new boost waits for its copy to play before its sessions are lowered anyway.
+const MOST_LEAD: Duration = Duration::from_millis(250);
 /// The context of Toolcrab's own session volume changes, so their notifications are ignored.
 const OUR_CHANGE: GUID = GUID::from_u128(0x5c3a_9e1d_6f2b_4d7a_b1e8_0a4c_2f6d_8e93);
 /// Whether a session's peak meter reads its sound after the session volume (measured on build
 /// 26200: it reads before the session and the channel volumes).
 const METER_AFTER_VOLUME: bool = false;
 
-/// Set by a session callback when a session a boost lowered starts or stops playing: the worker
-/// reads the sessions at once rather than after the wait for more notifications.
+/// Set by a session callback when a session a boost lowered starts or stops playing, or another
+/// process starts a session: while a boost runs, the worker reads the sessions at once rather
+/// than after the wait for more notifications.
 static PROMPT: AtomicBool = AtomicBool::new(false);
 
 /// The output, the input, the mixer and the levels: always there, but never in a test build
@@ -178,41 +189,315 @@ const POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290
 /// GetMixFormat, GetDeviceFormat, ResetDeviceFormat, SetDeviceFormat, GetProcessingPeriod,
 /// SetProcessingPeriod, GetShareMode, SetShareMode, GetPropertyValue, SetPropertyValue.
 const SLOTS_BEFORE_SET_DEFAULT: usize = 10;
+/// The `IUnknown` slots before them.
+const UNKNOWN_SLOTS: usize = 3;
+/// How long the default read back may take to show a choice every call accepted before the
+/// interface is taken as not working (well within `ANSWER_TIMEOUT`).
+const CHOICE_SHOWS_WITHIN: Duration = Duration::from_secs(2);
+const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
 
-/// `IPolicyConfig`'s vtable: only `SetDefaultEndpoint` is called, so the slots before it are
-/// opaque and only their count matters; `SetEndpointVisibility` after it is never reached.
-#[repr(C)]
-struct PolicyConfigVtbl {
-    base: IUnknown_Vtbl,
-    before: [*const c_void; SLOTS_BEFORE_SET_DEFAULT],
-    set_default_endpoint: unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> HRESULT,
+type SetDefaultEndpoint = unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> HRESULT;
+
+/// Choosing the default device (both pickers): where the audio is and `IPolicyConfig` checks
+/// out (`policy_check`); withdrawn for the run when the interface itself fails
+/// (`State::set_default`).
+pub(crate) fn choice_support() -> Support {
+    if support().usable() && policy_check() == PolicyCheck::Works {
+        Support::Available
+    } else {
+        Support::Absent
+    }
 }
 
-/// Makes `id` the default endpoint for every role, as the Sound settings do.
-fn set_default_endpoint(id: &str) -> Result<()> {
-    // SAFETY: plain values; COM is initialised on the worker thread.
+/// What `IPolicyConfig` looks like on this system, checked once on a thread of its own (the
+/// caller may be a UI thread in another apartment); `None` in a test build, which never checks.
+pub(crate) fn policy_report() -> Option<PolicyCheck> {
+    support().usable().then(policy_check)
+}
+
+fn policy_check() -> PolicyCheck {
+    static CHECKED: OnceLock<PolicyCheck> = OnceLock::new();
+    *CHECKED.get_or_init(|| {
+        check_apart("toolcrab-audio-policy", || {
+            open_policy().map_or_else(|check| check, |_| PolicyCheck::Works)
+        })
+        .unwrap_or(PolicyCheck::NotChecked)
+    })
+}
+
+/// Runs `check` on a thread of its own with COM in the multithreaded apartment and waits for it
+/// (the caller may be a UI thread in another apartment); `None` when the thread or COM did not
+/// start, or the check panicked.
+fn check_apart<T: Send + 'static>(
+    name: &str,
+    check: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _com = Com::init().ok()?;
+            Some(check())
+        })
+        .ok()?
+        .join()
+        .ok()
+        .flatten()
+}
+
+/// A live `IPolicyConfig` and its `SetDefaultEndpoint`, or what is wrong with it. A changed
+/// method order under the same interface id cannot be seen from here and may crash the call.
+fn open_policy() -> Result<(IUnknown, SetDefaultEndpoint), PolicyCheck> {
+    // SAFETY: plain values; COM is initialised on the calling thread.
     let client: IUnknown = unsafe { CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL) }
-        .context("the system's audio policy is not available")?;
+        .map_err(|_| PolicyCheck::NoClass)?;
     let mut raw: *mut c_void = std::ptr::null_mut();
     // SAFETY: `raw` receives an AddRef'ed `IPolicyConfig` pointer on success.
     unsafe { client.query(&POLICY_CONFIG, &mut raw) }
         .ok()
-        .context("the system's audio policy does not offer choosing the default device")?;
+        .map_err(|_| PolicyCheck::NoInterface)?;
+    if raw.is_null() {
+        return Err(PolicyCheck::NoInterface);
+    }
     // SAFETY: `raw` is a live COM object; taking it releases it once when dropped.
     let policy = unsafe { IUnknown::from_raw(raw) };
-    let id = HSTRING::from(id);
-    for role in [eConsole, eMultimedia, eCommunications] {
-        // SAFETY: the object's vtable has the `PolicyConfigVtbl` layout (an undocumented
-        // interface, see above); `id` is NUL-terminated and outlives the call.
-        let result = unsafe {
-            let vtable = *(raw as *const *const PolicyConfigVtbl);
-            ((*vtable).set_default_endpoint)(policy.as_raw(), PCWSTR(id.as_ptr()), role)
-        };
-        result
-            .ok()
-            .with_context(|| format!("could not make the device the default (role {})", role.0))?;
+    let set_index = UNKNOWN_SLOTS + SLOTS_BEFORE_SET_DEFAULT;
+    let table = checked_table(raw, set_index).ok_or(PolicyCheck::BadTable)?;
+    // SAFETY: a non-null code pointer in the implementing module, in `SetDefaultEndpoint`'s slot.
+    let set_default =
+        unsafe { std::mem::transmute::<*const c_void, SetDefaultEndpoint>(*table.add(set_index)) };
+    Ok((policy, set_default))
+}
+
+/// The method table of the live COM object `raw` when its slots `0..=last` all point into the
+/// module of slot 0.
+fn checked_table(raw: *mut c_void, last: usize) -> Option<*const *const c_void> {
+    // SAFETY: a COM object starts with its vtable pointer.
+    let table = unsafe { *(raw as *const *const *const c_void) };
+    if table.is_null() {
+        return None;
     }
-    Ok(())
+    // SAFETY: the table has at least `IUnknown`'s three slots. A table shorter than `last` is
+    // not caught: the reads past it land in the module's neighbouring data, often other method
+    // tables that point into the same module. The check catches null and foreign slots.
+    let slot = |index: usize| unsafe { *table.add(index) };
+    let home = module_of(slot(0))?;
+    (1..=last)
+        .all(|index| module_of(slot(index)) == Some(home))
+        .then_some(table)
+}
+
+/// The module whose image holds `address` (`None` for null or memory outside any module).
+fn module_of(address: *const c_void) -> Option<usize> {
+    if address.is_null() {
+        return None;
+    }
+    let mut module = HMODULE::default();
+    // SAFETY: only asks which loaded module contains the address; its count is not changed.
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            PCWSTR(address.cast()),
+            &raw mut module,
+        )
+    }
+    .ok()?;
+    (!module.is_invalid()).then_some(module.0 as usize)
+}
+
+/// Asks `IPolicyConfig` to make `id` the default endpoint for every role, as the Sound
+/// settings do; the HRESULT of each role's call, or why the interface could not be used.
+fn set_default_endpoint(id: &str) -> Result<Vec<i32>, PolicyCheck> {
+    let (policy, set_default) = open_policy()?;
+    let id = HSTRING::from(id);
+    Ok(ROLES
+        .iter()
+        // SAFETY: `set_default` is `SetDefaultEndpoint` of `policy` (checked by `open_policy`);
+        // `id` is NUL-terminated and outlives the call. No Rust code runs inside it.
+        .map(|role| unsafe { set_default(policy.as_raw(), PCWSTR(id.as_ptr()), *role) }.0)
+        .collect())
+}
+
+// Undocumented (Windows 10 1803 and later; as EarTrumpet uses it): an app's own output device,
+// which Windows keeps per exe path across runs.
+/// The runtime class whose activation factory is the interface.
+const APP_POLICY_CLASS: &str = "Windows.Media.Internal.AudioPolicyConfig";
+/// The interface id of Windows 10 21H2 and later.
+const APP_POLICY_21H2: GUID = GUID::from_u128(0xab3d4648_e242_459f_b02f_541c70306324);
+/// The interface id of the builds before 21H2.
+const APP_POLICY_BEFORE_21H2: GUID = GUID::from_u128(0x2a59116d_6c4f_45e0_a74f_707e3fef9258);
+/// `SetPersistedDefaultAudioEndpoint`, after `IUnknown`, `IInspectable` and 19 methods.
+const SET_PERSISTED_SLOT: usize = 25;
+/// `GetPersistedDefaultAudioEndpoint`.
+const GET_PERSISTED_SLOT: usize = 26;
+/// `ClearAllPersistedApplicationDefaultEndpoints`: never called, as it would wipe the user's own
+/// choices in the Sound settings; only checked to be in the table.
+const CLEAR_ALL_PERSISTED_SLOT: usize = 27;
+/// The roles an app's own device is set and given back for, as the Sound settings do.
+const APP_ROLES: [ERole; 2] = [eConsole, eMultimedia];
+
+#[link(name = "combase", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn RoGetActivationFactory(
+        class: *mut c_void,
+        iid: *const GUID,
+        factory: *mut *mut c_void,
+    ) -> HRESULT;
+}
+
+type SetPersisted =
+    unsafe extern "system" fn(*mut c_void, u32, EDataFlow, ERole, *mut c_void) -> HRESULT;
+type GetPersisted =
+    unsafe extern "system" fn(*mut c_void, u32, EDataFlow, ERole, *mut *mut c_void) -> HRESULT;
+
+/// Playing one app on another output device: where the audio is and `IAudioPolicyConfig`
+/// checks out (`app_policy_check`); withdrawn for the run when the interface itself fails
+/// (`State::route`).
+pub(crate) fn app_output_support() -> Support {
+    if support().usable() && app_policy_check().works() {
+        Support::Available
+    } else {
+        Support::Absent
+    }
+}
+
+/// What `IAudioPolicyConfig` looks like on this system (see `policy_report`).
+pub(crate) fn app_policy_report() -> Option<AppPolicyCheck> {
+    support().usable().then(app_policy_check)
+}
+
+fn app_policy_check() -> AppPolicyCheck {
+    static CHECKED: OnceLock<AppPolicyCheck> = OnceLock::new();
+    *CHECKED.get_or_init(|| {
+        check_apart("toolcrab-audio-app-policy", || {
+            AppPolicy::open().map_or_else(|check| check, |policy| policy.check)
+        })
+        .unwrap_or(AppPolicyCheck::NotChecked)
+    })
+}
+
+/// A live `IAudioPolicyConfig` factory and its methods. A changed method order under the same
+/// interface id cannot be seen from here and may crash a call.
+struct AppPolicy {
+    factory: IUnknown,
+    set: SetPersisted,
+    get: GetPersisted,
+    check: AppPolicyCheck,
+}
+
+impl AppPolicy {
+    fn open() -> Result<Self, AppPolicyCheck> {
+        let class = HSTRING::from(APP_POLICY_CLASS);
+        let mut failed = AppPolicyCheck::NoClass;
+        for (iid, check) in [
+            (APP_POLICY_21H2, AppPolicyCheck::Works),
+            (APP_POLICY_BEFORE_21H2, AppPolicyCheck::WorksBefore21H2),
+        ] {
+            let mut raw: *mut c_void = std::ptr::null_mut();
+            // SAFETY: `class` outlives the call and is passed as the borrowed HSTRING it is;
+            // `raw` receives an AddRef'ed pointer on success.
+            let result = unsafe {
+                RoGetActivationFactory(
+                    std::mem::transmute_copy::<HSTRING, *mut c_void>(&class),
+                    &raw const iid,
+                    &raw mut raw,
+                )
+            };
+            if result.is_err() || raw.is_null() {
+                if result == E_NOINTERFACE {
+                    failed = AppPolicyCheck::NoInterface;
+                }
+                continue;
+            }
+            // SAFETY: `raw` is a live COM object; taking it releases it once when dropped.
+            let factory = unsafe { IUnknown::from_raw(raw) };
+            let table =
+                checked_table(raw, CLEAR_ALL_PERSISTED_SLOT).ok_or(AppPolicyCheck::BadTable)?;
+            // SAFETY: non-null code pointers in the implementing module, in the slots of
+            // `SetPersistedDefaultAudioEndpoint` and `GetPersistedDefaultAudioEndpoint`.
+            let (set, get) = unsafe {
+                (
+                    std::mem::transmute::<*const c_void, SetPersisted>(
+                        *table.add(SET_PERSISTED_SLOT),
+                    ),
+                    std::mem::transmute::<*const c_void, GetPersisted>(
+                        *table.add(GET_PERSISTED_SLOT),
+                    ),
+                )
+            };
+            return Ok(Self {
+                factory,
+                set,
+                get,
+                check,
+            });
+        }
+        Err(failed)
+    }
+
+    /// Sets process `pid`'s own render device per role (`devices` in `APP_ROLES` order, as
+    /// `render_endpoint_path` gives it; "" is the system default); each call's HRESULT.
+    fn set(&self, pid: u32, devices: &AppDevice) -> Vec<i32> {
+        APP_ROLES
+            .iter()
+            .zip(devices)
+            .map(|(role, device)| {
+                let device = HSTRING::from(device.as_str());
+                // SAFETY: `set` is `SetPersistedDefaultAudioEndpoint` of `factory` (checked by
+                // `open`); `device` outlives the call and is passed borrowed. No Rust code runs
+                // inside it.
+                unsafe {
+                    (self.set)(
+                        self.factory.as_raw(),
+                        pid,
+                        eRender,
+                        *role,
+                        std::mem::transmute_copy::<HSTRING, *mut c_void>(&device),
+                    )
+                }
+                .0
+            })
+            .collect()
+    }
+
+    /// Process `pid`'s own render device per role, or the HRESULT of the first call that failed.
+    fn get(&self, pid: u32) -> Result<AppDevice, i32> {
+        let mut devices = AppDevice::default();
+        for (role, device) in APP_ROLES.iter().zip(&mut devices) {
+            let mut raw: *mut c_void = std::ptr::null_mut();
+            // SAFETY: `get` is `GetPersistedDefaultAudioEndpoint` of `factory` (checked by
+            // `open`); `raw` receives null or an HSTRING the caller owns. No Rust code runs
+            // inside it.
+            let result =
+                unsafe { (self.get)(self.factory.as_raw(), pid, eRender, *role, &raw mut raw) };
+            // SAFETY: null or an owned HSTRING, taken once (and freed when dropped).
+            let read = (!raw.is_null())
+                .then(|| unsafe { std::mem::transmute::<*mut c_void, HSTRING>(raw) }.to_string());
+            if result.is_err() {
+                return Err(result.0);
+            }
+            *device = read.unwrap_or_default();
+        }
+        Ok(devices)
+    }
+
+    /// Sends process `pid` to device path `path` for every role and reads it back; one that
+    /// is there already is not set again (a set can move the app's streams).
+    fn route(&self, pid: u32, path: &str) -> model::RouteAnswer {
+        let before = self.get(pid).map(Vec::from);
+        let (set, read) = match before {
+            Ok(read) if model::routed_to(&read, path) => (Vec::new(), Ok(read)),
+            _ => (
+                self.set(pid, &[path.to_owned(), path.to_owned()]),
+                self.get(pid).map(Vec::from),
+            ),
+        };
+        let failed = set.iter().any(|result| *result < 0) || read.is_err();
+        model::RouteAnswer {
+            gone: failed && super::apps::exe_path(pid).is_none(),
+            set,
+            read,
+        }
+    }
 }
 
 type Job = Box<dyn FnOnce(&mut State) + Send>;
@@ -330,6 +615,7 @@ fn run(mut state: State, messages: &mpsc::Receiver<Message>) {
     let mut next_poll = Instant::now() + POLL;
     let mut next_tick = Instant::now();
     loop {
+        state.give_back_due_routes(Instant::now());
         // A listed session is given back when its app plays again, also with no tap running.
         let watched =
             !state.watchers.is_empty() || !state.holds.is_empty() || !state.ledger.is_empty();
@@ -341,6 +627,11 @@ fn run(mut state: State, messages: &mpsc::Receiver<Message>) {
                 })
             }),
             ticking.then_some(next_tick),
+            state
+                .routes
+                .values()
+                .filter_map(|route| route.give_back_at)
+                .min(),
         ]
         .into_iter()
         .flatten()
@@ -416,15 +707,15 @@ impl Session {
     ) -> Option<Self> {
         let control = control.cast::<IAudioSessionControl2>().ok()?;
         // SAFETY: a live session control; the string it returns is taken (and freed).
-        let (identifier, pid, state) = unsafe {
+        let (identifier, pid) = unsafe {
             (
                 take(control.GetSessionIdentifier().ok()?)?,
                 control.GetProcessId().ok()?,
-                control.GetState().ok()?,
             )
         };
         let simple = control.cast::<ISimpleAudioVolume>().ok()?;
-        let boosted = Arc::new(AtomicBool::new(false));
+        // A boosted app's new session hushes when it starts playing, before the worker holds it.
+        let boosted = Arc::new(AtomicBool::new(audio_boost::is_boosted(pid)));
         let callback: IAudioSessionEvents = SessionEvents {
             events: events.clone(),
             boosted: boosted.clone(),
@@ -432,10 +723,13 @@ impl Session {
         .into();
         // SAFETY: a live session control and callback object.
         let registered = unsafe { control.RegisterAudioSessionNotification(&callback) }.is_ok();
+        // Read after registering, so a change in between is not missed.
+        // SAFETY: a live session control.
+        let state = unsafe { control.GetState() }.map_or(model::SESSION_INACTIVE, |state| state.0);
         Some(Self {
             pid,
             endpoint: endpoint.to_owned(),
-            state: state.0,
+            state,
             identifier,
             channels: control.cast().ok(),
             meter: control.cast().ok(),
@@ -531,6 +825,16 @@ impl Drop for Endpoint {
     }
 }
 
+/// An app (exe) the taps sent to another device: the taps that hold the route (the last one to
+/// route it chose the device), the processes it was set for, and, once no tap holds it, when it
+/// is given back (`session_model::route_give_back_at`) unless a new tap routes it first.
+#[derive(Default)]
+struct RouteClaim {
+    owners: BTreeSet<u64>,
+    pids: BTreeSet<u32>,
+    give_back_at: Option<Instant>,
+}
+
 /// A session a tap changed: which tap holds it, and what it had before.
 struct Claim {
     owner: u64,
@@ -547,12 +851,37 @@ struct Hold {
     /// The gain, balance and boost last applied (`None`: apply on the next tick).
     applied: Option<(f32, f32, bool)>,
     boost: Option<Boost>,
-    /// When a boost last failed or ended by itself; it waits `BOOST_RETRY`.
-    boost_failed: Option<Instant>,
+    /// After a boost failed or ended by itself: when it may be tried again.
+    boost_retry_at: Option<Instant>,
+    /// Why that boost failed or ended; the meter shows it while a boost is wanted and not running.
+    boost_problem: Option<BoostProblem>,
+    /// The output id the tap sends its apps to (`None`: they play where they play).
+    routed: Option<String>,
+    /// Since when its apps' sound may be moving between devices (`session_model::MOVE_SETTLE`).
+    unsettled: Option<Instant>,
     /// The captures that only feed the spectrum while not boosted.
     sampling: Option<Sampling>,
     /// When those last failed to start.
     sampling_failed: Option<Instant>,
+}
+
+impl Hold {
+    /// Whether it is a volume tap whose gain asks for a boost that `can_boost`.
+    fn wants_boost(&self, can_boost: bool) -> bool {
+        self.volume && sessions::boosted(self.meter.gain(), can_boost)
+    }
+
+    /// Notes at `now` that its boost could not start or stopped (`error`; `None`: its capture
+    /// ended), so it waits before the next try and the meter can say why.
+    fn boost_failed(&mut self, error: Option<&TapError>, now: Instant) {
+        self.boost_retry_at =
+            Some(now + error.map_or(sessions::BOOST_RETRY, sessions::boost_retry));
+        self.boost_problem =
+            error.map_or(Some(BoostProblem::CaptureFailed), sessions::boost_problem);
+        if error.is_some_and(sessions::settling) {
+            self.unsettled.get_or_insert(now);
+        }
+    }
 }
 
 /// Captures of process trees that play nothing.
@@ -568,22 +897,21 @@ struct Plan {
     endpoint: String,
 }
 
-/// A running boost: the captures and the session volume they were taken at.
+/// A running boost: the captures and the session volumes they were taken at.
 struct Boost {
     links: Vec<Link>,
     plan: Plan,
     level: Arc<Level>,
-    lowered_at: Instant,
-    /// The session volume read back after lowering, passed to the links after `SETTLE`.
-    quiet: f32,
-    playing: bool,
+    started: Instant,
+    /// Whether `level` has the volume its sessions were lowered to.
+    lowered: bool,
 }
 
 impl Boost {
     /// Silences and stops the playback and keeps the captures; `None` (all stopped) when one
     /// did not confirm. Either way nothing plays multiplied once it returns.
     fn into_sampling(mut self) -> Option<Sampling> {
-        self.level.set(0.0);
+        self.level.silence();
         let links = std::mem::take(&mut self.links);
         let roots = std::mem::take(&mut self.plan.roots);
         links
@@ -595,7 +923,7 @@ impl Boost {
 
 impl Drop for Boost {
     fn drop(&mut self) {
-        self.level.set(0.0);
+        self.level.silence();
     }
 }
 
@@ -705,11 +1033,15 @@ struct State {
     next_id: u64,
     /// The sessions the taps changed, by instance identifier.
     claims: BTreeMap<String, Claim>,
+    /// The apps the taps sent to another device, by `session_model::route_key`.
+    routes: BTreeMap<String, RouteClaim>,
     ledger: Ledger,
     ledger_file: Option<PathBuf>,
     can_boost: bool,
-    /// The hush taken from `audio_boost`, lifted once the volumes were applied again.
-    catch_up: CatchUp,
+    /// A hush was taken from `audio_boost` and the volumes were not applied again yet.
+    catching_up: bool,
+    /// The pids last told to `audio_boost::set_boosted`.
+    boosted_pids: Vec<u32>,
 }
 
 impl State {
@@ -733,10 +1065,12 @@ impl State {
             levels: BTreeMap::new(),
             next_id: 0,
             claims: BTreeMap::new(),
+            routes: BTreeMap::new(),
             ledger,
             ledger_file,
             can_boost: boost_support().usable(),
-            catch_up: CatchUp::default(),
+            catching_up: false,
+            boosted_pids: Vec::new(),
         }
     }
 
@@ -922,7 +1256,7 @@ impl State {
         if read.is_ok() {
             self.reapply();
             self.give_back_left_over();
-            self.catch_up.applied(Instant::now());
+            self.caught_up();
         }
         if !self.watchers.is_empty() {
             self.publish(read);
@@ -1030,12 +1364,53 @@ impl State {
                 given.push(id);
             }
         }
-        if !given.is_empty() {
-            for id in &given {
-                self.ledger.remove(id);
-            }
+        let mut changed = !given.is_empty();
+        for id in &given {
+            self.ledger.remove(id);
+        }
+        changed |= self.give_back_left_over_routes();
+        if changed {
             self.save_ledger();
         }
+    }
+
+    /// Gives every listed app no tap routes its own device back, once one of its processes
+    /// plays (a live process is needed); true when the list changed.
+    fn give_back_left_over_routes(&mut self) -> bool {
+        let left: BTreeSet<String> = self
+            .ledger
+            .route_exes()
+            .into_iter()
+            .filter(|exe| !self.routes.contains_key(exe))
+            .collect();
+        if left.is_empty() {
+            return false;
+        }
+        let mut found: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+        for session in self.sessions.values() {
+            if let Some(exe) =
+                super::apps::exe_path(session.pid).map(|exe| sessions::route_key(&exe))
+                && left.contains(&exe)
+            {
+                found.entry(exe).or_default().insert(session.pid);
+            }
+        }
+        if found.is_empty() {
+            return false;
+        }
+        let Ok(policy) = AppPolicy::open() else {
+            return false;
+        };
+        let mut changed = false;
+        for (exe, pids) in found {
+            let Some(had) = self.ledger.route(&exe).cloned() else {
+                continue;
+            };
+            if gave_back(&policy, pids, &had) {
+                changed |= self.ledger.remove_route(&exe);
+            }
+        }
+        changed
     }
 
     /// Lets hold `id` take every live session of its processes, keeping what each had (from
@@ -1112,10 +1487,32 @@ impl State {
     /// when one was pending.
     fn take_hush(&mut self) -> bool {
         let taken = audio_boost::take_hush();
-        if taken {
-            self.catch_up.hushed();
-        }
+        self.catching_up |= taken;
         taken
+    }
+
+    /// Lets the copies play again after a hush, from the blocks that carry the volumes just
+    /// applied.
+    fn caught_up(&mut self) {
+        if std::mem::take(&mut self.catching_up) {
+            audio_boost::caught_up(audio_boost::clock() + audio_boost::ticks(SETTLE));
+        }
+    }
+
+    /// Tells the session callbacks the pids of the apps that are boosted or about to be.
+    fn publish_boosted(&mut self) {
+        let mut pids: Vec<u32> = self
+            .holds
+            .values()
+            .filter(|hold| hold.wants_boost(self.can_boost))
+            .flat_map(|hold| hold.pids.iter().copied())
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        if pids != self.boosted_pids {
+            audio_boost::set_boosted(&pids);
+            self.boosted_pids = pids;
+        }
     }
 
     /// Brings hold `id`'s sessions and boost in line with its gain and balance; `force` writes
@@ -1140,25 +1537,25 @@ impl State {
         };
         let gain = hold.meter.gain();
         let balance = hold.meter.balance();
-        let retry_wait = hold
-            .boost_failed
-            .is_some_and(|at| now.saturating_duration_since(at) < BOOST_RETRY);
+        let retry_wait = hold.boost_retry_at.is_some_and(|at| now < at);
         let dead = hold
             .boost
             .as_ref()
             .is_some_and(|boost| boost.links.iter().any(|link| !link.alive()));
-        let want = sessions::boosted(gain, self.can_boost);
+        let want = hold.wants_boost(self.can_boost);
         // The sessions or the processes changed since the boost started: it may no longer
         // capture what it should, or play where it should.
         let replan = match &hold.boost {
             Some(boost) if force && want && !dead => {
-                Some(self.boost_plan(id).map(|plan| plan != boost.plan))
+                Some(self.boost_plan(id, now).map(|plan| plan != boost.plan))
             }
             _ => None,
         };
         let refused = matches!(replan, Some(Err(_)));
         let moved = matches!(replan, Some(Ok(true)));
-        if let Some(Err(error)) = &replan {
+        if let Some(Err(error)) = &replan
+            && !sessions::settling(error)
+        {
             eprintln!("toolcrab: a boosted app plays at 100 % for now: {error}");
         }
         let mut boosted = hold.boost.is_some() && !dead && !refused && !moved;
@@ -1168,15 +1565,26 @@ impl State {
         let starting = want && !boosted && !retry_wait && !dead && !refused;
         let state = (gain, balance, want && (boosted || starting));
         let changed = hold.applied != Some(state);
-        if !changed && !force && !dead {
-            self.settle(id, now);
+        let leading = hold.boost.as_ref().is_some_and(|boost| !boost.lowered);
+        if !changed && !force && !dead && !leading {
             return;
+        }
+        if (!want || matches!(replan, Some(Ok(false))))
+            && let Some(hold) = self.holds.get_mut(&id)
+        {
+            hold.unsettled = None;
         }
         if (!want || dead || refused || moved)
             && let Some(hold) = self.holds.get_mut(&id)
         {
             if dead || refused {
-                hold.boost_failed = Some(now);
+                hold.boost_failed(
+                    match &replan {
+                        Some(Err(error)) => Some(error),
+                        _ => None,
+                    },
+                    now,
+                );
             }
             // Silences the copy first, then the session gets its own volume back.
             if let Some(boost) = hold.boost.take()
@@ -1187,26 +1595,56 @@ impl State {
             boosted = false;
         }
         if starting {
-            match self.start_boost(id) {
+            self.publish_boosted();
+            // A volume from elsewhere hushes from here on, so `before` stays the most it plays at.
+            let mut before = 0.0f32;
+            for (session, _) in self.held(id) {
+                session.boosted.store(true, Ordering::SeqCst);
+                // SAFETY: a live session volume.
+                before = before.max(unsafe { session.simple.GetMasterVolume() }.unwrap_or(1.0));
+            }
+            match self.start_boost(id, before, now) {
                 Ok(boost) => {
                     if let Some(hold) = self.holds.get_mut(&id) {
                         hold.boost = Some(boost);
-                        hold.boost_failed = None;
+                        hold.boost_retry_at = None;
+                        hold.boost_problem = None;
+                        hold.unsettled = None;
                     }
                     boosted = true;
                 }
                 Err(error) => {
-                    eprintln!("toolcrab: no boost above 100 % for this app: {error}");
+                    if !sessions::settling(&error) {
+                        eprintln!("toolcrab: no boost above 100 % for this app: {error}");
+                    }
                     if let Some(hold) = self.holds.get_mut(&id) {
                         // After the attempt, which can take seconds.
-                        hold.boost_failed = Some(Instant::now());
+                        hold.boost_failed(Some(&error), Instant::now());
                     }
                 }
             }
         }
+        let ready = self
+            .holds
+            .get(&id)
+            .and_then(|hold| hold.boost.as_ref())
+            .is_none_or(|boost| {
+                boost.lowered
+                    || sessions::lowers(
+                        boost.level.first(),
+                        audio_boost::clock(),
+                        audio_boost::ticks(LEAD),
+                        boost.started.elapsed(),
+                        MOST_LEAD,
+                    )
+            });
         let mut quiet = None;
         for (session, claim) in self.held(id) {
             session.boosted.store(boosted, Ordering::SeqCst);
+            if boosted && !ready {
+                // The copy is not heard yet: the app keeps playing itself meanwhile.
+                continue;
+            }
             let active = session.state == model::SESSION_ACTIVE;
             let Some(volume) = sessions::held_volume(gain, boosted, active) else {
                 // Only a write before the session expired is kept for the app's next run.
@@ -1234,36 +1672,31 @@ impl State {
         if let Some(hold) = self.holds.get_mut(&id) {
             hold.applied = Some((gain, balance, boosted));
             if let (Some(boost), Some(quiet)) = (&mut hold.boost, quiet)
-                && !boost.playing
+                && !boost.lowered
             {
-                boost.quiet = quiet;
+                let from = audio_boost::clock() + audio_boost::ticks(SETTLE);
+                boost.level.lower(quiet, from);
+                boost.lowered = true;
             }
         }
-        self.settle(id, now);
     }
 
-    /// Lets a new boost play once its session's lower volume has reached the capture.
-    fn settle(&mut self, id: u64, now: Instant) {
-        if let Some(boost) = self.holds.get_mut(&id).and_then(|hold| hold.boost.as_mut())
-            && !boost.playing
-            && now.saturating_duration_since(boost.lowered_at) >= SETTLE
-            && boost.quiet > 0.0
-        {
-            boost.level.set(boost.quiet);
-            boost.playing = true;
-        }
-    }
-
-    /// Where hold `id`'s boost captures and plays, or why it cannot.
-    fn boost_plan(&self, id: u64) -> Result<Plan, TapError> {
+    /// Where hold `id`'s boost captures and plays at `now`, or why it cannot.
+    fn boost_plan(&self, id: u64, now: Instant) -> Result<Plan, TapError> {
         let hold = self.holds.get(&id).ok_or(TapError::ProcessesGone)?;
-        let endpoint =
-            sessions::one_endpoint(self.held(id).map(|(session, _)| session.endpoint.as_str()))
-                .ok_or(TapError::Failed {
-                    step: "boost an app that plays on more than one device",
-                    status: 0,
-                })?
-                .to_owned();
+        let endpoint = sessions::boost_endpoint(
+            self.held(id).map(|(session, _)| {
+                (
+                    session.endpoint.as_str(),
+                    session.state == model::SESSION_ACTIVE,
+                )
+            }),
+            hold.routed.as_deref(),
+            hold.unsettled
+                .map(|since| now.saturating_duration_since(since)),
+        )
+        .map_err(|step| TapError::Failed { step, status: 0 })?
+        .to_owned();
         let playing: Vec<u32> = self.sessions.values().map(|session| session.pid).collect();
         let parents = super::processes::parent_pids();
         let roots = sessions::loopback_roots(
@@ -1279,10 +1712,11 @@ impl State {
         Ok(Plan { roots, endpoint })
     }
 
-    /// Starts the playback of hold `id`'s process trees (silent yet), on its running captures
-    /// for the spectrum when they capture the same trees, else on new ones.
-    fn start_boost(&mut self, id: u64) -> Result<Boost, TapError> {
-        let plan = self.boost_plan(id)?;
+    /// Starts the playback of hold `id`'s process trees, whose sessions play at up to `before`
+    /// until they are lowered, on its running captures for the spectrum when they capture the
+    /// same trees, else on new ones.
+    fn start_boost(&mut self, id: u64, before: f32, now: Instant) -> Result<Boost, TapError> {
+        let plan = self.boost_plan(id, now)?;
         let hold = self.holds.get_mut(&id).ok_or(TapError::ProcessesGone)?;
         let links = match hold.sampling.take() {
             Some(sampling)
@@ -1296,7 +1730,7 @@ impl State {
                 .map(|&root| Link::start(root, hold.meter.clone()))
                 .collect::<Result<Vec<Link>, TapError>>()?,
         };
-        let level = Level::new();
+        let level = Level::new(before);
         for link in &links {
             link.play(&plan.endpoint, level.clone())?;
         }
@@ -1304,9 +1738,8 @@ impl State {
             links,
             plan,
             level,
-            lowered_at: Instant::now(),
-            quiet: 0.0,
-            playing: false,
+            started: Instant::now(),
+            lowered: false,
         })
     }
 
@@ -1376,9 +1809,7 @@ impl State {
 
     /// Applies the taps' gains and reads every level.
     fn tick(&mut self, now: Instant) {
-        if self.catch_up.over(now, SETTLE) {
-            audio_boost::caught_up();
-        }
+        self.publish_boosted();
         let ids: Vec<u64> = self.holds.keys().copied().collect();
         for id in ids {
             self.apply(id, now, false);
@@ -1386,6 +1817,11 @@ impl State {
             let Some(hold) = self.holds.get(&id) else {
                 continue;
             };
+            hold.meter.set_boost_problem(sessions::shown_boost_problem(
+                hold.wants_boost(self.can_boost),
+                hold.boost.is_some(),
+                hold.boost_problem,
+            ));
             if hold.boost.is_some() {
                 continue;
             }
@@ -1420,12 +1856,14 @@ impl State {
         }
     }
 
-    /// Starts a volume tap (`volume`) or a passive meter on `pids`.
+    /// Starts a volume tap (`volume`) or a passive meter on `pids`; a tap whose `output` is
+    /// not the default output sends its apps there.
     fn start_hold(
         &mut self,
         pids: &[crate::Pid],
         gain: f32,
         volume: bool,
+        output: Option<&str>,
     ) -> Result<(u64, Arc<TapMeter>), TapError> {
         let hushed = self.take_hush();
         self.read_sessions().map_err(|_| TapError::Failed {
@@ -1451,11 +1889,24 @@ impl State {
                 volume,
                 applied: None,
                 boost: None,
-                boost_failed: None,
+                boost_retry_at: None,
+                boost_problem: None,
+                routed: None,
+                unsettled: None,
                 sampling: None,
                 sampling_failed: None,
             },
         );
+        if volume {
+            match output.filter(|output| self.sends_away(output)) {
+                // Read again, so the boost starts from where the apps play after the move.
+                Some(output) if self.route(id, output) => {
+                    let _ = self.read_sessions();
+                }
+                Some(_) => {}
+                None => self.give_back_played_here(id),
+            }
+        }
         if hushed {
             // The hush silenced every copy: all of them catch up, not only this one.
             self.reapply();
@@ -1463,12 +1914,12 @@ impl State {
             self.claim(id);
             self.apply(id, Instant::now(), true);
         }
-        self.catch_up.applied(Instant::now());
+        self.caught_up();
         Ok((id, meter))
     }
 
     /// Ends tap, meter or level `id`; a tap's sessions that no newer tap holds get back what
-    /// they had.
+    /// they had, and its routes are released (`release_routes`).
     fn end(&mut self, id: u64) {
         self.levels.remove(&id);
         let Some(hold) = self.holds.remove(&id) else {
@@ -1476,6 +1927,7 @@ impl State {
         };
         // The copy goes silent before the sessions come back up.
         drop(hold);
+        self.publish_boosted();
         let mine: Vec<String> = self
             .claims
             .iter()
@@ -1495,6 +1947,7 @@ impl State {
                 }
             }
         }
+        self.release_routes(id, false);
         let mut changed = false;
         for identifier in given {
             if !self
@@ -1503,6 +1956,177 @@ impl State {
                 .any(|claim| claim.identifier == identifier)
             {
                 changed |= self.ledger.remove(&identifier);
+            }
+        }
+        if changed {
+            self.save_ledger();
+        }
+    }
+
+    /// Whether a tap towards `output` sends its apps there: the per-app device choice is
+    /// offered and `output` is not the default output (where they play anyway).
+    fn sends_away(&self, output: &str) -> bool {
+        let default = self
+            .default_device(AudioSide::Output)
+            .ok()
+            .as_ref()
+            .and_then(device_id);
+        crate::capabilities().offers(Some(Capability::AppOutput))
+            && !default.is_some_and(|default| default.eq_ignore_ascii_case(output))
+    }
+
+    /// Sends hold `id`'s apps to `output`, noting the device each had first; true when one was
+    /// moved (it was not there already). An app the system refuses stays where it plays, with
+    /// one line on stderr. When the answers point at the interface itself
+    /// (`audio_model::route_outcome`), the per-app device choice is withdrawn for the run, so its
+    /// buttons disappear; the tap goes on where the apps play.
+    fn route(&mut self, id: u64, output: &str) -> bool {
+        let Some(hold) = self.holds.get(&id) else {
+            return false;
+        };
+        let policy = match AppPolicy::open() {
+            Ok(policy) => policy,
+            Err(check) => {
+                withdraw_app_output(&format!("{check:?}"));
+                return false;
+            }
+        };
+        let mut apps: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        for &pid in &hold.pids {
+            if let Some(exe) = super::apps::exe_path(pid) {
+                apps.entry(sessions::route_key(&exe)).or_default().push(pid);
+            }
+        }
+        let path = model::render_endpoint_path(output);
+        let (mut moved, mut routed) = (false, false);
+        for (exe, pids) in apps {
+            let mut noted = false;
+            let answers: Vec<model::RouteAnswer> = if self.ledger.route(&exe).is_some() {
+                pids.iter().map(|&pid| policy.route(pid, &path)).collect()
+            } else {
+                let reads: Vec<Result<AppDevice, i32>> =
+                    pids.iter().map(|&pid| policy.get(pid)).collect();
+                match reads.iter().find_map(|read| read.as_ref().ok()) {
+                    Some(had) => {
+                        // Listed before the change, so a crash leaves it for the next start.
+                        noted = self.ledger.note_route(&exe, had.clone());
+                        if noted {
+                            self.save_ledger();
+                        }
+                        pids.iter().map(|&pid| policy.route(pid, &path)).collect()
+                    }
+                    None => pids
+                        .iter()
+                        .zip(reads)
+                        .map(|(&pid, read)| model::RouteAnswer {
+                            set: Vec::new(),
+                            read: read.map(Vec::from),
+                            gone: super::apps::exe_path(pid).is_none(),
+                        })
+                        .collect(),
+                }
+            };
+            let outcome = model::route_outcome(&answers, &path);
+            if outcome == RouteOutcome::Refused {
+                if noted && !self.routes.contains_key(&exe) && self.ledger.remove_route(&exe) {
+                    self.save_ledger();
+                }
+                eprintln!(
+                    "toolcrab: an app stays on its own device, as the system refused to send it \
+                     elsewhere ({answers:?})"
+                );
+                continue;
+            }
+            let claim = self.routes.entry(exe).or_default();
+            claim.owners.insert(id);
+            claim.pids.extend(&pids);
+            claim.give_back_at = None;
+            if outcome == RouteOutcome::Broken {
+                self.release_routes(id, true);
+                withdraw_app_output(&format!("{answers:?}"));
+                return false;
+            }
+            routed |= outcome == RouteOutcome::Worked;
+            moved |= answers
+                .iter()
+                .any(|answer| !answer.gone && !answer.set.is_empty());
+        }
+        if let Some(hold) = self.holds.get_mut(&id) {
+            hold.routed = routed.then(|| output.to_owned());
+            if moved {
+                hold.unsettled = Some(Instant::now());
+            }
+        }
+        moved
+    }
+
+    /// Takes tap `id` off the routes it holds. A route no tap holds any more is given back `now`
+    /// (`at_once`) or when `session_model::route_give_back_at` says, unless a new tap routes the
+    /// app first; an app whose processes all ended stays listed, for when it plays again.
+    fn release_routes(&mut self, id: u64, at_once: bool) {
+        let now = Instant::now();
+        let taps_left = self.holds.values().any(|hold| hold.volume);
+        let mut released = Vec::new();
+        for (exe, route) in &mut self.routes {
+            if route.owners.remove(&id) && route.owners.is_empty() {
+                released.push(exe.clone());
+            }
+        }
+        for exe in released {
+            let unrouted_tap = self.routes.get(&exe).is_some_and(|route| {
+                self.holds
+                    .values()
+                    .any(|hold| hold.volume && hold.pids.iter().any(|pid| route.pids.contains(pid)))
+            });
+            if let Some(route) = self.routes.get_mut(&exe) {
+                route.give_back_at = Some(if at_once {
+                    now
+                } else {
+                    sessions::route_give_back_at(now, unrouted_tap, taps_left)
+                });
+            }
+        }
+        self.give_back_due_routes(now);
+    }
+
+    /// Gives back at once the routes no tap holds of the apps volume tap `id` plays where they
+    /// are (their device was set back to the default).
+    fn give_back_played_here(&mut self, id: u64) {
+        let Some(hold) = self.holds.get(&id) else {
+            return;
+        };
+        let now = Instant::now();
+        for route in self.routes.values_mut() {
+            if route.give_back_at.is_some() && hold.pids.iter().any(|pid| route.pids.contains(pid))
+            {
+                route.give_back_at = Some(now);
+            }
+        }
+        self.give_back_due_routes(now);
+    }
+
+    /// Gives every route no tap holds whose time has come (`RouteClaim::give_back_at`) the
+    /// device its app had, for the processes still running.
+    fn give_back_due_routes(&mut self, now: Instant) {
+        let due: Vec<String> = self
+            .routes
+            .iter()
+            .filter(|(_, route)| route.give_back_at.is_some_and(|at| at <= now))
+            .map(|(exe, _)| exe.clone())
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        let policy = AppPolicy::open().ok();
+        let mut changed = false;
+        for exe in due {
+            let Some(route) = self.routes.remove(&exe) else {
+                continue;
+            };
+            if let (Some(policy), Some(had)) = (&policy, self.ledger.route(&exe).cloned())
+                && gave_back(policy, route.pids, &had)
+            {
+                changed |= self.ledger.remove_route(&exe);
             }
         }
         if changed {
@@ -1537,13 +2161,71 @@ impl State {
         Ok((self.next_id, meter))
     }
 
+    /// Makes `uid` the default device of `side`. A switch that fails for this device is an
+    /// error; when the answers point at the interface itself (`audio_model::choice_verdict`),
+    /// both device choices are withdrawn for the run, so the pickers disappear, and the error
+    /// says so once.
     fn set_default(&self, side: AudioSide, uid: &str) -> Result<()> {
-        let known = self
-            .active(flow(side))?
+        let choice = match side {
+            AudioSide::Output => Capability::OutputChoice,
+            AudioSide::Input => Capability::InputChoice,
+        };
+        if !crate::capabilities().offers(Some(choice)) {
+            return Err(Unsupported("choosing the default sound device").into());
+        }
+        let is_active = || {
+            self.active(flow(side)).is_ok_and(|devices| {
+                devices
+                    .iter()
+                    .any(|device| device_id(device).is_some_and(|id| id.eq_ignore_ascii_case(uid)))
+            })
+        };
+        ensure!(
+            is_active(),
+            "there is no audio {} device {uid}",
+            side_word(side)
+        );
+        let results = match set_default_endpoint(uid) {
+            Ok(results) => results,
+            Err(check) => return Err(withdraw_choice(&format!("{check:?}"))),
+        };
+        let deadline = Instant::now() + CHOICE_SHOWS_WITHIN;
+        loop {
+            let now_default = self.default_ids(side);
+            let waited_out = Instant::now() >= deadline;
+            let still_active = waited_out && is_active();
+            let detail = || {
+                let calls: Vec<String> = results
+                    .iter()
+                    .map(|result| format!("{:#010x}", *result as u32))
+                    .collect();
+                format!(
+                    "calls {} and the default is {:?}",
+                    calls.join(" "),
+                    now_default.first().cloned().flatten()
+                )
+            };
+            match model::choice_verdict(&results, uid, &now_default, waited_out, still_active) {
+                ChoiceVerdict::Worked => return Ok(()),
+                ChoiceVerdict::Wait => thread::sleep(Duration::from_millis(20)),
+                ChoiceVerdict::Failed => bail!(
+                    "the {} device did not switch ({})",
+                    side_word(side),
+                    detail()
+                ),
+                ChoiceVerdict::Broken => return Err(withdraw_choice(&detail())),
+            }
+        }
+    }
+
+    /// The id of the default device of `side` for each role.
+    fn default_ids(&self, side: AudioSide) -> Vec<Option<String>> {
+        ROLES
             .iter()
-            .any(|device| device_id(device).as_deref() == Some(uid));
-        ensure!(known, "there is no audio {} device {uid}", side_word(side));
-        set_default_endpoint(uid)
+            // SAFETY: plain values.
+            .map(|role| unsafe { self.enumerator.GetDefaultAudioEndpoint(flow(side), *role) })
+            .map(|device| device.ok().as_ref().and_then(device_id))
+            .collect()
     }
 
     fn set_mute(&self, side: AudioSide, muted: bool) -> Result<()> {
@@ -1607,6 +2289,34 @@ fn copy(update: &Result<AudioSnapshot>) -> Result<AudioSnapshot> {
         Ok(snapshot) => Ok(snapshot.clone()),
         Err(error) => Err(anyhow!("{error:#}")),
     }
+}
+
+/// Withdraws both device choices for the run; the error that says why (`detail`) and that the
+/// pickers are hidden.
+fn withdraw_choice(detail: &str) -> anyhow::Error {
+    crate::capabilities::withdraw(Capability::OutputChoice);
+    crate::capabilities::withdraw(Capability::InputChoice);
+    anyhow!(
+        "choosing the default sound device does not work on this system ({detail}); the device \
+         pickers are hidden until Toolcrab restarts"
+    )
+}
+
+/// Withdraws the per-app device choice for the run and says why (`detail`), once.
+fn withdraw_app_output(detail: &str) {
+    crate::capabilities::withdraw(Capability::AppOutput);
+    eprintln!(
+        "toolcrab: playing an app on another sound device does not work on this system \
+         ({detail}); the app device buttons are hidden until Toolcrab restarts"
+    );
+}
+
+/// Gives the device an app `had` back to each of its `pids` still running; true when one took it.
+fn gave_back(policy: &AppPolicy, pids: impl IntoIterator<Item = u32>, had: &AppDevice) -> bool {
+    pids.into_iter()
+        .filter(|&pid| policy.set(pid, had).iter().all(|result| *result >= 0))
+        .count()
+        > 0
 }
 
 fn flow(side: AudioSide) -> EDataFlow {
@@ -1797,8 +2507,9 @@ impl IAudioEndpointVolumeCallback_Impl for VolumeEvents_Impl {
     }
 }
 
-/// A new session on an endpoint: unless it is Toolcrab's own (a boosted copy), it hushes the
-/// boosted copies (it may be a held app's, at its own volume); it wakes the worker.
+/// A new session on an endpoint: a boosted app's hushes the boosted copies (it plays at its own
+/// volume until the worker lowers it); any but Toolcrab's own (a copy) has the worker read the
+/// sessions at once; it wakes the worker.
 #[::windows::core::implement(IAudioSessionNotification)]
 struct NewSessions(mpsc::Sender<Message>);
 
@@ -1809,8 +2520,12 @@ impl IAudioSessionNotification_Impl for NewSessions_Impl {
             .and_then(|session| session.cast::<IAudioSessionControl2>().ok())
             // SAFETY: a live session control, for the duration of the call.
             .and_then(|session| unsafe { session.GetProcessId() }.ok());
-        if sessions::new_session_hushes(pid, std::process::id()) {
+        let own = std::process::id();
+        if sessions::new_session_hushes(pid, own, audio_boost::is_boosted) {
             audio_boost::hush();
+        }
+        if pid != Some(own) {
+            PROMPT.store(true, Ordering::SeqCst);
         }
         let _ = self.0.send(Message::Changed);
         Ok(())
@@ -1961,15 +2676,17 @@ impl AudioSource for WindowsAudioSource {
         Ok(Box::new(WindowsAudioWatch(id)))
     }
 
-    /// `output` is not used: an app plays on its own device (`app_output` is absent here).
+    /// An `output` that is not the default output becomes the apps' own device while the tap
+    /// runs (`State::route`).
     fn start_tap(
         &self,
         pids: &[crate::Pid],
         gain: f32,
-        _output: &str,
+        output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
-        ask_tap(move |state| state.start_hold(&pids, gain, true)).map(tap)
+        let output = output.to_owned();
+        ask_tap(move |state| state.start_hold(&pids, gain, true, Some(&output))).map(tap)
     }
 
     fn set_default_output(&self, uid: &str) -> Result<()> {
@@ -1979,7 +2696,7 @@ impl AudioSource for WindowsAudioSource {
 
     fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
-        ask_tap(move |state| state.start_hold(&pids, 1.0, false)).map(tap)
+        ask_tap(move |state| state.start_hold(&pids, 1.0, false, None)).map(tap)
     }
 
     fn set_output_mute(&self, muted: bool) -> Result<()> {
