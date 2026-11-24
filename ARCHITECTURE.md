@@ -87,6 +87,7 @@ SIGTERM to the `brew` child it started.
 | `toolcrab_timer` | Countdown timers on wall-clock time |
 | `toolcrab_media` | Media controls: play / pause, next, previous sent like the media keys; a quick item and a widget that read the mixer's apps through `toolcrab_ui::playback` |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
+| `toolcrab_cli` | `toolcrab-cli`, the console entry for terminals on Windows: runs `toolcrab.exe` with the same arguments and exits with its code; std only |
 | `toolcrab_secret` | The one "likely password" check of a copied text: PEM keys, token shapes (alone or inside text), credential lines and flags, random mixes, zxcvbn; pure, no UI or OS |
 
 ## 4. The feature contract
@@ -813,10 +814,12 @@ takes effect at the next login; macOS's own switch in Login Items cannot be read
 switched off by the system. Windows: the value `Toolcrab` under `HKCU\...\CurrentVersion\Run`;
 Task Manager's switch is read from `...\Explorer\StartupApproved\Run` (an odd first byte is off)
 and never written; Toolcrab's own record there is deleted with the `Run` value, so a stale
-"off" never shadows a later switch-on. `toolcrab.exe` is a console program (it is the CLI too):
-a GUI start alone in its console (`GetConsoleProcessList` = 1: Explorer, the `Run` value)
-calls `FreeConsole` and clears the std handles before any window (`windows::console`), so
-closing that console cannot end the app; a start from a terminal keeps it for the logs.
+"off" never shadows a later switch-on. `toolcrab.exe` is a GUI-subsystem program (no console
+flash from Explorer or the `Run` value): a CLI run joins its parent's console and fills the std
+handles that are missing (`windows::console`), an `mcp` run uses the pipes it was given, and a
+GUI start never joins and clears console std handles. `toolcrab-cli.exe` (`crates/toolcrab_cli`)
+is the console entry for terminals: it runs `toolcrab.exe` with the same arguments and waits.
+MCP clients start `toolcrab.exe mcp` directly over pipes.
 
 **Linux skeleton.** `toolcrab_platform::linux` holds the module plan (`x11`, `wayland`,
 `portal`, built only on Linux) and `session::detect`, a pure function of the environment

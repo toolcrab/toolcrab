@@ -83,7 +83,7 @@ build, and the app is not notarised.
 ## Build and run
 
 ```sh
-cargo run                      # start the app from the build directory
+cargo run -p toolcrab           # start the app from the build directory
 cargo test --workspace         # run the tests
 
 scripts/create-dev-cert.sh     # once per machine: a self-signed "Toolcrab Dev" signing identity
@@ -347,6 +347,7 @@ Text the password check did not mark, and a copy you kept, is plain for agents t
 | `toolcrab_timer` | Timers |
 | `toolcrab_media` | Media controls |
 | `toolcrab_island` | The island window and its pure state machine |
+| `toolcrab_cli` | `toolcrab-cli`: the console entry for terminals on Windows, forwards to `toolcrab.exe` |
 | `toolcrab_secret` | The "likely password" check of copied text |
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together and how to add a

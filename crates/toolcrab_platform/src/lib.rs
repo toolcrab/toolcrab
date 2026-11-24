@@ -1064,8 +1064,11 @@ pub fn os_version() -> Option<String> {
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         let output = std::process::Command::new("cmd")
             .args(["/c", "ver"])
+            // Without it a GUI-subsystem parent has no console to share, so one would flash.
+            .creation_flags(::windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
             .output()
             .ok()?;
         let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -1385,14 +1388,22 @@ pub fn open_terminal() -> Result<()> {
     Err(Unsupported("opening a terminal").into())
 }
 
-/// For a GUI start (`gui_start`), lets go of a console window the OS opened for this process
-/// alone (Windows: a start from Explorer or at login); a terminal's console stays, and other
-/// OSes have none to let go of. Call it before the first window opens.
-pub fn leave_own_console(gui_start: bool) {
+/// For a CLI run, joins the console of the parent process (Windows: the terminal that started
+/// it) and gives the std handles that are missing that console; a handle that is already set
+/// (a pipe, a file) is kept. A no-op without a parent console and on other OSes. Never call it
+/// for a GUI start (a terminal's console ends its processes when it closes) or for `mcp`,
+/// which uses the pipes it was given.
+pub fn join_parent_console() {
     #[cfg(target_os = "windows")]
-    windows::console::leave_own(gui_start);
-    #[cfg(not(target_os = "windows"))]
-    let _ = gui_start;
+    windows::console::join_parent();
+}
+
+/// For a GUI start, clears the std handles that are consoles (Windows: inherited from a
+/// launcher's terminal), so a write after that terminal closes cannot fail; files and pipes
+/// are kept. A no-op on other OSes.
+pub fn drop_console_handles() {
+    #[cfg(target_os = "windows")]
+    windows::console::drop_console_handles();
 }
 
 /// The OS's entry that starts the app at login, against the command `wanted`: a LaunchAgent on

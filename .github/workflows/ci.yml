@@ -1,5 +1,5 @@
 # No macOS job, on purpose: macOS minutes on a private repo cost ten times as much, and macOS is
-# checked locally before each push. Windows is only compiled, not tested.
+# checked locally before each push. Windows runs the same lint and tests.
 name: CI
 
 on:
@@ -9,14 +9,13 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # No debug info or incremental data: the GPUI test binaries otherwise fill the runner disk.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    # No debug info or incremental data: the GPUI test binaries otherwise fill the runner disk.
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v5
 
@@ -56,7 +55,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.0
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
 
-      - run: cargo check --workspace --all-targets
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The tests that check English UI texts and the golden files hold the macOS words.
+      - run: cargo test --workspace
+        env:
+          TOOLCRAB_OS_WORDS: macos

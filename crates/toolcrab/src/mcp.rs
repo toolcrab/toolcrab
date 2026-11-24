@@ -209,8 +209,8 @@ pub fn instructions(modules: &[(&str, bool)]) -> String {
         on.join(", ")
     };
     format!(
-        "Toolcrab is a macOS menu-bar app with small everyday tools; these tools act in the \
-         running app on the user's Mac. Modules on: {on}. The user turns modules on and off in \
+        "Toolcrab is a desktop app with small everyday tools; these tools act in the \
+         running app on the user's computer. Modules on: {on}. The user turns modules on and off in \
          Settings → Modules. Tool names are the command names with _ for the dot \
          (clipboard.list is clipboard_list). Call settings_list to see every option and its \
          allowed values, or toolcrab_capabilities for everything at once. By default agents \

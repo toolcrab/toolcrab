@@ -4,6 +4,8 @@
 //! icon on left click. With other arguments: a CLI client of the running app (no GPUI, no tray
 //! icon).
 
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
 mod agent_log;
 mod attention;
 mod capture;
@@ -49,12 +51,11 @@ fn main() {
     if args.first().is_some_and(|arg| arg == "mcp") {
         std::process::exit(mcp::run(&args[1..]));
     }
-    let start = cli::app_start(&args);
-    // Closing a console opened for this GUI start alone would end the app.
-    toolcrab_platform::leave_own_console(start.is_some());
-    let Some(start) = start else {
+    let Some(start) = cli::app_start(&args) else {
+        toolcrab_platform::join_parent_console();
         std::process::exit(cli::run(&args));
     };
+    toolcrab_platform::drop_console_handles();
     toolcrab_platform::choose_display_backend();
     gpui_platform::application()
         .with_assets(toolcrab_ui::Assets)

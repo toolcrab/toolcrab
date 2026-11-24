@@ -6669,6 +6669,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "toolcrab_cli"
+version = "0.1.0"
+
+[[package]]
 name = "toolcrab_clipboard"
 version = "0.1.0"
 dependencies = [
