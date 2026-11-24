@@ -5,14 +5,18 @@
 //! CLI, marked as coming from an agent (`Caller::Mcp`), so schemas, validation and errors match.
 //!
 //! Choices:
-//! - Requests are served before `initialize` too (lenient: some clients probe `tools/list`),
-//!   as for the newest protocol version.
+//! - Two protocol eras, chosen per request: one whose `params._meta` names
+//!   `io.modelcontextprotocol/protocolVersion` is served statelessly as MCP 2026-07-28
+//!   (`server/discover`, `tools/list`, `tools/call`); every other one as the `initialize`
+//!   handshake era ([`SUPPORTED_VERSIONS`]), which is unchanged.
+//! - Legacy requests are served before `initialize` too (lenient: some clients probe
+//!   `tools/list`), as for the newest legacy protocol version.
 //! - Every `--full` tool carries `annotations` derived from its command's `Effect`, and a
 //!   `title`; the compact tools carry fixed ones. Both only for the protocol versions that
 //!   know them (annotations since 2025-03-26, the tool's own `title` since 2025-06-18).
 //! - A failing tool answers with a tool result with `isError: true` and one actionable text;
-//!   JSON-RPC errors are only for malformed requests and unknown tools (MCP 2025-11-25,
-//!   "Tools → Error Handling").
+//!   JSON-RPC errors are only for malformed requests, unknown tools and an unsupported
+//!   protocol version (MCP 2025-11-25, "Tools → Error Handling").
 //! - Batches (JSON arrays) are refused with -32600; newer MCP revisions dropped them.
 //! - stdout carries only protocol messages; diagnostics go to stderr.
 
@@ -25,8 +29,20 @@ use toolcrab_core::{Command, CommandSpec, Effect, Settings};
 use toolcrab_ipc::lines::{Line, read_line, skip_rest_of_line};
 use toolcrab_platform::Capabilities;
 
-/// Protocol revisions this server can answer with, newest first.
+/// Protocol revisions `initialize` can agree, newest first.
 pub const SUPPORTED_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// The stateless protocol revision, served to requests that claim it in `params._meta`.
+pub const MODERN_VERSION: &str = "2026-07-28";
+
+/// The `params._meta` keys of a modern request, and the `result._meta` key of its answer.
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+const CLIENT_INFO_KEY: &str = "io.modelcontextprotocol/clientInfo";
+const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
+
+/// How long a modern client may cache `server/discover` and `tools/list`, in milliseconds.
+const CACHE_TTL_MS: u64 = 300_000;
 
 /// Longest accepted message line, in bytes (1 MiB).
 const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -70,6 +86,7 @@ const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
+const UNSUPPORTED_VERSION: i64 = -32022;
 
 /// What the protocol handling needs from the outside world.
 pub trait Backend {
@@ -247,7 +264,7 @@ fn module_phrase(id: &str) -> Option<&'static str> {
     })
 }
 
-/// The `instructions` of `initialize`: a short map of the app for an agent (under 1500
+/// The `instructions` of `initialize` and `server/discover`: a short map of the app for an agent (under 1500
 /// characters), for the tools of `mode`. The first 512 characters stand alone: what the app
 /// does with the modules that are on (`modules`: id, name and on / off) and how to start.
 pub fn instructions(modules: &[(&str, &str, bool)], mode: Mode) -> String {
@@ -296,8 +313,9 @@ pub fn instructions(modules: &[(&str, &str, bool)], mode: Mode) -> String {
     )
 }
 
-/// One server run: its commands and how it offers them, the `instructions` for `initialize`,
-/// and the protocol version agreed there (the newest until then).
+/// One server run: its commands and how it offers them, the `instructions` for `initialize`
+/// and `server/discover`, and the legacy protocol version `initialize` agreed (the newest
+/// until then; modern requests never read it).
 pub struct Session<'a> {
     specs: &'a [CommandSpec],
     mode: Mode,
@@ -399,22 +417,100 @@ pub fn respond(line: &str, session: &mut Session, backend: &dyn Backend) -> Opti
         Some(params @ Value::Object(_)) => params.clone(),
         Some(_) => return Some(error(id, INVALID_PARAMS, "`params` must be an object")),
     };
+    if let Some(meta) = params["_meta"]
+        .as_object()
+        .filter(|meta| meta.contains_key(VERSION_KEY))
+    {
+        return Some(respond_modern(id, method, &params, meta, session, backend));
+    }
     Some(match method {
         "initialize" => success(id, initialize(&params, session)),
         "ping" => success(id, json!({})),
-        "tools/list" => {
-            let tools = match session.mode {
-                Mode::Compact => compact_tools(session.version),
-                Mode::Full => tools(session.specs, session.version),
-            };
-            success(id, json!({ "tools": tools }))
-        }
+        "tools/list" => success(
+            id,
+            json!({ "tools": listed_tools(session, session.version) }),
+        ),
         "tools/call" => match call(&params, session.specs, session.mode, backend) {
             Ok(result) => success(id, result),
             Err(message) => error(id, INVALID_PARAMS, message),
         },
         other => error(id, METHOD_NOT_FOUND, format!("unknown method `{other}`")),
     })
+}
+
+/// The response to a request that claims a protocol version in `meta` (its `params._meta`):
+/// served as [`MODERN_VERSION`], whatever earlier requests agreed.
+fn respond_modern(
+    id: Value,
+    method: &str,
+    params: &Value,
+    meta: &serde_json::Map<String, Value>,
+    session: &Session,
+    backend: &dyn Backend,
+) -> Value {
+    let malformed =
+        |key: &str| format!("request _meta is missing or has malformed required fields: {key}");
+    let Some(version) = meta.get(VERSION_KEY).and_then(Value::as_str) else {
+        return error(id, INVALID_PARAMS, malformed(VERSION_KEY));
+    };
+    if version != MODERN_VERSION {
+        let supported: Vec<&str> = std::iter::once(MODERN_VERSION)
+            .chain(SUPPORTED_VERSIONS)
+            .collect();
+        let mut response = error(id, UNSUPPORTED_VERSION, "Unsupported protocol version");
+        response["error"]["data"] = json!({ "supported": supported, "requested": version });
+        return response;
+    }
+    if !meta.get(CAPABILITIES_KEY).is_some_and(Value::is_object) {
+        return error(id, INVALID_PARAMS, malformed(CAPABILITIES_KEY));
+    }
+    if meta
+        .get(CLIENT_INFO_KEY)
+        .is_some_and(|info| !info.is_object())
+    {
+        return error(id, INVALID_PARAMS, malformed(CLIENT_INFO_KEY));
+    }
+    let mut result = match method {
+        "server/discover" => json!({
+            "supportedVersions": [MODERN_VERSION],
+            "capabilities": { "tools": {} },
+            "instructions": session.instructions,
+            "ttlMs": CACHE_TTL_MS,
+            "cacheScope": "private",
+        }),
+        "tools/list" if params.get("cursor").is_some() => {
+            return error(
+                id,
+                INVALID_PARAMS,
+                "invalid cursor: the tool list has one page",
+            );
+        }
+        "tools/list" => json!({
+            "tools": listed_tools(session, SUPPORTED_VERSIONS[0]),
+            "ttlMs": CACHE_TTL_MS,
+            "cacheScope": "private",
+        }),
+        "tools/call" => match call(params, session.specs, session.mode, backend) {
+            Ok(result) => result,
+            Err(message) => return error(id, INVALID_PARAMS, message),
+        },
+        other => return error(id, METHOD_NOT_FOUND, format!("unknown method `{other}`")),
+    };
+    result["resultType"] = json!("complete");
+    result["_meta"][SERVER_INFO_KEY] = server_info();
+    success(id, result)
+}
+
+/// The tools of the session's mode, shaped for protocol `version`.
+fn listed_tools(session: &Session, version: &str) -> Vec<Value> {
+    match session.mode {
+        Mode::Compact => compact_tools(version),
+        Mode::Full => tools(session.specs, version),
+    }
+}
+
+fn server_info() -> Value {
+    json!({ "name": "toolcrab", "version": env!("CARGO_PKG_VERSION") })
 }
 
 fn success(id: Value, result: Value) -> Value {
@@ -436,7 +532,7 @@ fn initialize(params: &Value, session: &mut Session) -> Value {
     json!({
         "protocolVersion": session.version,
         "capabilities": { "tools": {} },
-        "serverInfo": { "name": "toolcrab", "version": env!("CARGO_PKG_VERSION") },
+        "serverInfo": server_info(),
         "instructions": session.instructions,
     })
 }
@@ -2796,5 +2892,278 @@ mod tests {
             let length = first.chars().count();
             assert!(length <= 80, "{}: {length} characters: {first}", spec.name);
         }
+    }
+
+    /// A valid 2026-07-28 `params._meta`.
+    fn modern_meta() -> Value {
+        json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { "name": "c", "version": "1" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+        })
+    }
+
+    /// The `_meta` of every modern result.
+    fn server_meta() -> Value {
+        json!({
+            "io.modelcontextprotocol/serverInfo": {
+                "name": "toolcrab",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+        })
+    }
+
+    /// A request carrying `meta` as its `params._meta`.
+    fn with_meta(id: Value, method: &str, mut params: Value, meta: Value) -> Value {
+        params["_meta"] = meta;
+        request(id, method, params)
+    }
+
+    fn modern(id: Value, method: &str, params: Value) -> Value {
+        with_meta(id, method, params, modern_meta())
+    }
+
+    /// The `server/discover` result for a [`session`].
+    fn discover_result() -> Value {
+        json!({
+            "resultType": "complete",
+            "supportedVersions": ["2026-07-28"],
+            "capabilities": { "tools": {} },
+            "instructions": "Test instructions.",
+            "ttlMs": 300000,
+            "cacheScope": "private",
+            "_meta": server_meta(),
+        })
+    }
+
+    #[test]
+    fn a_modern_client_gets_stateless_answers() {
+        let specs = specs();
+        let backend = FakeBackend::answering("clipboard.list", Ok(json!([])));
+        let mut session = session(&specs);
+        let mut answer =
+            |message: Value| respond(&message.to_string(), &mut session, &backend).unwrap();
+
+        assert_eq!(
+            answer(modern(json!(1), "server/discover", json!({}))),
+            success(json!(1), discover_result())
+        );
+        assert_eq!(
+            answer(modern(json!(2), "tools/list", json!({}))),
+            success(
+                json!(2),
+                json!({
+                    "resultType": "complete",
+                    "tools": tools(&specs, SUPPORTED_VERSIONS[0]),
+                    "ttlMs": 300000,
+                    "cacheScope": "private",
+                    "_meta": server_meta(),
+                })
+            )
+        );
+        let call = |id: i64, name: &str| {
+            modern(
+                json!(id),
+                "tools/call",
+                json!({ "name": name, "arguments": {} }),
+            )
+        };
+        assert_eq!(
+            answer(call(3, "clipboard_list")),
+            success(
+                json!(3),
+                json!({
+                    "resultType": "complete",
+                    "content": [{ "type": "text", "text": "[]" }],
+                    "isError": false,
+                    "_meta": server_meta(),
+                })
+            )
+        );
+        assert_eq!(
+            answer(call(4, "settings_list")),
+            success(
+                json!(4),
+                json!({
+                    "resultType": "complete",
+                    "content": [{ "type": "text", "text": "toolcrab is not running" }],
+                    "isError": true,
+                    "_meta": server_meta(),
+                })
+            )
+        );
+        assert_eq!(
+            answer(call(5, "nope")),
+            error(json!(5), INVALID_PARAMS, "Unknown tool: nope")
+        );
+        let unsupported = json!({
+            "io.modelcontextprotocol/protocolVersion": "2099-01-01",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        assert_eq!(
+            answer(with_meta(json!(6), "tools/list", json!({}), unsupported)),
+            json!({ "jsonrpc": "2.0", "id": 6, "error": {
+                "code": -32022,
+                "message": "Unsupported protocol version",
+                "data": {
+                    "supported": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"],
+                    "requested": "2099-01-01",
+                },
+            } })
+        );
+        let no_capabilities = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28" });
+        assert_eq!(
+            answer(with_meta(
+                json!(7),
+                "tools/list",
+                json!({}),
+                no_capabilities
+            )),
+            error(
+                json!(7),
+                INVALID_PARAMS,
+                "request _meta is missing or has malformed required fields: \
+                 io.modelcontextprotocol/clientCapabilities"
+            )
+        );
+        for (id, method) in [
+            (8, "ping"),
+            (9, "initialize"),
+            (10, "logging/setLevel"),
+            (11, "subscriptions/listen"),
+            (12, "no/such/method"),
+        ] {
+            let response = answer(modern(json!(id), method, json!({})));
+            assert_eq!(response["id"], id, "{method}");
+            assert_eq!(response["error"]["code"], METHOD_NOT_FOUND, "{method}");
+            assert!(response.get("result").is_none(), "{method}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_modern_meta_is_invalid_params() {
+        let meta = |key: &str, value: Value| {
+            let mut meta = modern_meta();
+            meta[key] = value;
+            meta
+        };
+        for (bad, key) in [
+            (meta(VERSION_KEY, json!(20260728)), VERSION_KEY),
+            (meta(VERSION_KEY, Value::Null), VERSION_KEY),
+            (meta(CAPABILITIES_KEY, json!([])), CAPABILITIES_KEY),
+            (meta(CLIENT_INFO_KEY, json!("c 1")), CLIENT_INFO_KEY),
+        ] {
+            let response = ask(
+                with_meta(json!(1), "server/discover", json!({}), bad.clone()),
+                &FakeBackend::default(),
+            )
+            .unwrap();
+            assert_eq!(response["error"]["code"], INVALID_PARAMS, "{bad}");
+            let message = response["error"]["message"].as_str().unwrap();
+            assert!(message.ends_with(key), "{message}");
+        }
+    }
+
+    #[test]
+    fn the_modern_tool_list_is_the_newest_legacy_list_in_one_page() {
+        let specs = specs();
+        let backend = FakeBackend::default();
+        for mode in [Mode::Compact, Mode::Full] {
+            let mut session = Session::new(&specs, mode, String::new());
+            let mut tools_of = |message: Value| {
+                respond(&message.to_string(), &mut session, &backend).unwrap()["result"]["tools"]
+                    .clone()
+            };
+            let legacy = tools_of(request(json!(1), "tools/list", json!({})));
+            let modern_tools = tools_of(modern(json!(2), "tools/list", json!({})));
+            assert_eq!(modern_tools, legacy, "{mode:?}");
+            for tool in legacy.as_array().unwrap() {
+                assert!(tool.get("execution").is_none(), "{tool}");
+            }
+        }
+        let paged = ask(
+            modern(json!(3), "tools/list", json!({ "cursor": "x" })),
+            &backend,
+        );
+        assert_eq!(error_of(paged), (json!(3), INVALID_PARAMS));
+    }
+
+    #[test]
+    fn legacy_requests_answer_as_before_around_modern_ones() {
+        let specs = specs();
+        let backend = FakeBackend::answering("clipboard.list", Ok(json!([])));
+        let mut session = session(&specs);
+        let mut answer = |message: Value| respond(&message.to_string(), &mut session, &backend);
+        let old = "2024-11-05";
+        let init = request(json!(0), "initialize", json!({ "protocolVersion": old }));
+        assert_eq!(answer(init).unwrap()["result"]["protocolVersion"], old);
+        let legacy_list =
+            json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": tools(&specs, old) } });
+        assert_eq!(
+            answer(request(json!(1), "tools/list", json!({}))),
+            Some(legacy_list.clone())
+        );
+
+        let modern_list = answer(modern(json!(2), "tools/list", json!({}))).unwrap();
+        assert_eq!(
+            modern_list["result"]["tools"],
+            json!(tools(&specs, SUPPORTED_VERSIONS[0])),
+            "not the version initialize agreed"
+        );
+        assert_eq!(
+            answer(modern(json!(3), "server/discover", json!({}))).unwrap()["result"]["supportedVersions"],
+            json!(["2026-07-28"])
+        );
+        let notification = json!({ "jsonrpc": "2.0", "method": "notifications/initialized",
+            "params": { "_meta": modern_meta() } });
+        assert_eq!(answer(notification), None);
+
+        assert_eq!(
+            answer(request(json!(1), "tools/list", json!({}))),
+            Some(legacy_list)
+        );
+        assert_eq!(
+            answer(json!({ "jsonrpc": "2.0", "id": 4, "method": "ping" })),
+            Some(json!({ "jsonrpc": "2.0", "id": 4, "result": {} }))
+        );
+        let called = answer(request(
+            json!(5),
+            "tools/call",
+            json!({ "name": "clipboard_list" }),
+        ));
+        assert_eq!(
+            called.unwrap()["result"],
+            json!({ "content": [{ "type": "text", "text": "[]" }], "isError": false })
+        );
+        // Without a claim, `server/discover` is a legacy request; modern clients fall back on it.
+        let probe = request(json!(6), "server/discover", json!({}));
+        assert_eq!(error_of(answer(probe)), (json!(6), METHOD_NOT_FOUND));
+    }
+
+    #[test]
+    fn a_legacy_initialize_never_agrees_the_modern_version() {
+        let response = ask(
+            request(
+                json!(1),
+                "initialize",
+                json!({ "protocolVersion": MODERN_VERSION }),
+            ),
+            &FakeBackend::default(),
+        );
+        assert_eq!(
+            response.unwrap()["result"]["protocolVersion"],
+            SUPPORTED_VERSIONS[0]
+        );
+    }
+
+    #[test]
+    fn the_opencode_probe_gets_a_full_discover_result() {
+        let probe = r#"{"jsonrpc":"2.0","id":"server-discover-probe-1","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"opencode","version":"2.4.0"},"io.modelcontextprotocol/clientCapabilities":{"elicitation":{},"roots":{}}}}}"#;
+        let specs = specs();
+        let response = respond(probe, &mut session(&specs), &FakeBackend::default());
+        assert_eq!(
+            response,
+            Some(success(json!("server-discover-probe-1"), discover_result()))
+        );
     }
 }

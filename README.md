@@ -280,7 +280,11 @@ per command instead, named after the command with `_` for `.`, for example `clip
 `timer_start`. Each call goes through the same socket as the CLI, as the same request in both
 modes.
 
-- **Discovery.** `initialize` returns short `instructions` for the agent: what Toolcrab is,
+The server speaks both MCP eras, chosen per request: the `initialize` handshake (protocol
+versions 2024-11-05 to 2025-11-25) and the stateless revision 2026-07-28 (`server/discover`,
+then `tools/list` and `tools/call` with the protocol version in each request's `_meta`).
+
+- **Discovery.** `initialize` (and `server/discover`) returns short `instructions` for the agent: what Toolcrab is,
   what it can do with the modules that are on and how to start (all in the first 512
   characters), then which modules are on and what agents cannot do by default. The command
   `toolcrab.capabilities` (run with `run_readonly`; the tool `toolcrab_capabilities` with

@@ -345,6 +345,11 @@ sequenceDiagram
   such as `toolcrab awake on` (for an on / off `set` command) or `toolcrab audio output <device>`
   (for `audio.set_output`). Exit codes: 0 ok, 1 command error, 2 usage error, 3 app not running.
 - The MCP server (`mcp.rs`) speaks JSON-RPC 2.0 over stdin / stdout, one message per line. It
+  answers both the `initialize` handshake (versions 2024-11-05 to 2025-11-25) and the
+  stateless revision 2026-07-28, chosen per request: a request whose `params._meta` names
+  `io.modelcontextprotocol/protocolVersion` is modern (`respond_modern`: `server/discover`,
+  `tools/list`, `tools/call`, results with `resultType` and `serverInfo` in `_meta`), every
+  other one takes the handshake path unchanged; the session keeps no era. It
   builds its command list from `all_features()` without the app running and runs every call
   through the same socket. By default (`Mode::Compact`) it offers three tools:
   `list_commands`, `run_readonly` (only commands whose `effect` is read only) and `run_action`;
@@ -360,7 +365,7 @@ sequenceDiagram
   full-mode tool gets a `title` and `annotations` from its `effect` (the three compact tools have
   fixed ones), only for the protocol versions that define them
   (annotations since 2025-03-26, the tool `title` since 2025-06-18; the version agreed in
-  `initialize` is kept per session). `initialize` also returns `instructions`, built from the
+  `initialize` is kept per session; 2026-07-28 requests always get the newest tool shape). `initialize` also returns `instructions`, built from the
   config file at the start: what the modules that are on let an agent do and how to start
   (kept within the first 512 characters, which some clients show alone), the modules that
   offer tools and are on, how to discover the rest, what agents may not do by default. The
