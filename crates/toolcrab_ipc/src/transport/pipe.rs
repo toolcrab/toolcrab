@@ -634,7 +634,13 @@ mod tests {
         let dacl = dacl(&stream);
         assert!(dacl.starts_with("D:P"), "{dacl}");
         assert_eq!(dacl.matches("(A;").count(), 2, "{dacl}");
-        assert!(dacl.contains(&format!(";;;{sid})")), "{dacl}");
+        // SDDL prints the built-in Administrator (RID 500) by its alias, LA.
+        let user_entry = if sid.ends_with("-500") {
+            ";;;LA)".to_owned()
+        } else {
+            format!(";;;{sid})")
+        };
+        assert!(dacl.contains(&user_entry), "{dacl}");
         assert!(dacl.contains(";;;SY)"), "{dacl}");
     }
 

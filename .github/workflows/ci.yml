@@ -61,6 +61,6 @@ jobs:
 
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The tests that check English UI texts and the golden files hold the macOS words.
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
         env:
           TOOLCRAB_OS_WORDS: macos
