@@ -1,14 +1,15 @@
 //! `toolcrab mcp`: a minimal MCP server over stdin / stdout (JSON-RPC 2.0, one message per
-//! line) for desktop agents without a shell. It offers one tool per feature command and per
-//! settings command and runs each call through the same socket as the CLI, marked as coming
-//! from an agent (`Caller::Mcp`), so schemas, validation and errors match.
+//! line) for desktop agents without a shell. By default ([`Mode::Compact`]) it offers three
+//! tools that list and run the commands; with `--full` ([`Mode::Full`]) one tool per feature
+//! command and per settings command. Either way each call runs through the same socket as the
+//! CLI, marked as coming from an agent (`Caller::Mcp`), so schemas, validation and errors match.
 //!
 //! Choices:
 //! - Requests are served before `initialize` too (lenient: some clients probe `tools/list`),
 //!   as for the newest protocol version.
-//! - Every tool carries `annotations` derived from its command's `Effect`, and a `title`;
-//!   both only for the protocol versions that know them (annotations since 2025-03-26, the
-//!   tool's own `title` since 2025-06-18).
+//! - Every `--full` tool carries `annotations` derived from its command's `Effect`, and a
+//!   `title`; the compact tools carry fixed ones. Both only for the protocol versions that
+//!   know them (annotations since 2025-03-26, the tool's own `title` since 2025-06-18).
 //! - A failing tool answers with a tool result with `isError: true` and one actionable text;
 //!   JSON-RPC errors are only for malformed requests and unknown tools (MCP 2025-11-25,
 //!   "Tools → Error Handling").
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use serde_json::{Value, json};
-use toolcrab_core::{Command, CommandSpec, Settings};
+use toolcrab_core::{Command, CommandSpec, Effect, Settings};
 use toolcrab_ipc::lines::{Line, read_line, skip_rest_of_line};
 use toolcrab_platform::Capabilities;
 
@@ -40,6 +41,30 @@ const TITLE_SINCE: &str = "2025-06-18";
 /// What an agent gets when the app does not answer on its socket. It must not start the app.
 pub const NOT_RUNNING: &str = "Toolcrab is not running, so this tool cannot reach it. Ask the \
     user to start the Toolcrab app, then try again. Do not start it yourself.";
+
+/// The tools of [`Mode::Compact`].
+const LIST_COMMANDS: &str = "list_commands";
+const RUN_READONLY: &str = "run_readonly";
+const RUN_ACTION: &str = "run_action";
+
+/// The keys of `list_commands`' arguments, of the run tools' arguments, and the values of
+/// `list_commands`' `detail`.
+const LIST_KEYS: [&str; 2] = ["group", "detail"];
+const RUN_KEYS: [&str; 2] = ["command", "args"];
+const LIST_DETAILS: [&str; 3] = ["names", "brief", "schema"];
+
+/// How `tools/list` offers the commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Three tools: `list_commands`, `run_readonly` and `run_action`.
+    Compact,
+    /// One tool per command (`toolcrab mcp --full`).
+    Full,
+}
+
+/// The end `agent_error` gives an `invalid_args` answer; compact mode tells argument errors
+/// apart by it.
+const CHECK_ARGS: &str = "Check the arguments against this tool's input schema and call it again.";
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -102,9 +127,7 @@ fn unreachable_app(error: &anyhow::Error) -> String {
 pub fn agent_error(code: &str, message: &str) -> String {
     let message = message.trim_end_matches('.');
     match code {
-        "invalid_args" => format!(
-            "{message}. Check the arguments against this tool's input schema and call it again."
-        ),
+        "invalid_args" => format!("{message}. {CHECK_ARGS}"),
         "unknown_feature" | "unknown_command" => format!(
             "{message}. The running Toolcrab app does not have this tool; it may be an older \
              version. Ask the user to update or restart Toolcrab."
@@ -126,13 +149,13 @@ fn agent_request(command: Command) -> toolcrab_ipc::Request {
 
 /// Runs the server until stdin ends. Returns the exit code.
 pub fn run(args: &[String]) -> i32 {
-    if !args.is_empty() {
-        eprintln!("toolcrab: `toolcrab mcp` takes no arguments");
+    let Some(mode) = mode(args) else {
+        eprintln!("toolcrab: `toolcrab mcp` takes only `--full`");
         return crate::cli::EXIT_USAGE;
-    }
+    };
     let settings = config().unwrap_or_default();
     let specs = tool_specs(&settings);
-    let mut session = Session::new(&specs, instructions(&modules(&settings)));
+    let mut session = Session::new(&specs, mode, instructions(&modules(&settings), mode));
     match serve(
         io::stdin().lock(),
         io::stdout().lock(),
@@ -144,6 +167,15 @@ pub fn run(args: &[String]) -> i32 {
             eprintln!("toolcrab mcp: {error}");
             crate::cli::EXIT_COMMAND_ERROR
         }
+    }
+}
+
+/// The mode `toolcrab mcp`'s arguments ask for; `None` for anything but nothing or `--full`.
+fn mode(args: &[String]) -> Option<Mode> {
+    match args {
+        [] => Some(Mode::Compact),
+        [flag] if flag == "--full" => Some(Mode::Full),
+        _ => None,
     }
 }
 
@@ -176,63 +208,108 @@ fn config() -> Option<Settings> {
     Settings::load(&dirs.config.join("config.toml")).ok()
 }
 
-/// `(name, on)` of every feature that offers agents a tool, in the app's order. The island
-/// (no tools) is left out, so the notch, which only the app can see, does not matter.
-fn modules(settings: &Settings) -> Vec<(&'static str, bool)> {
+/// `(id, name, on)` of every feature that offers agents a command, in the app's order. The
+/// island (no commands) is left out, so the notch, which only the app can see, does not matter.
+fn modules(settings: &Settings) -> Vec<(&'static str, &'static str, bool)> {
     modules_offered(settings, &toolcrab_platform::capabilities())
 }
 
 /// `modules` where the session offers `capabilities`.
-fn modules_offered(settings: &Settings, capabilities: &Capabilities) -> Vec<(&'static str, bool)> {
+fn modules_offered(
+    settings: &Settings,
+    capabilities: &Capabilities,
+) -> Vec<(&'static str, &'static str, bool)> {
     crate::all_features()
         .features
         .iter()
         .filter(|feature| capabilities.offers(feature.needs()) && !feature.commands().is_empty())
         .map(|feature| {
             let on = crate::island::feature_enabled(settings, feature.id(), false);
-            (feature.name(), on)
+            (feature.id(), feature.name(), on)
         })
         .collect()
 }
 
-/// The `instructions` of `initialize`: a short map of the app for an agent (under 1200
-/// bytes), naming the modules that are on (`modules`: name and on / off).
-pub fn instructions(modules: &[(&str, bool)]) -> String {
+/// What a module lets an agent do, in the user's words, by feature id; `None` for an id
+/// without one.
+fn module_phrase(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "clipboard" => "clipboard history",
+        "audio" => "per-app volume and mute, the output device, microphone mute",
+        "awake" => "keeping the computer awake",
+        "color" => "a colour picker",
+        "monitor" => "a CPU and memory monitor",
+        "processes" => "processes and ports",
+        "homebrew" => "outdated Homebrew packages",
+        "timer" => "timers",
+        "media" => "media play, pause and next",
+        _ => return None,
+    })
+}
+
+/// The `instructions` of `initialize`: a short map of the app for an agent (under 1500
+/// characters), for the tools of `mode`. The first 512 characters stand alone: what the app
+/// does with the modules that are on (`modules`: id, name and on / off) and how to start.
+pub fn instructions(modules: &[(&str, &str, bool)], mode: Mode) -> String {
+    let phrases: Vec<&str> = modules
+        .iter()
+        .filter(|(_, _, on)| *on)
+        .filter_map(|(id, _, _)| module_phrase(id))
+        .collect();
     let on: Vec<&str> = modules
         .iter()
-        .filter(|(_, on)| *on)
-        .map(|(name, _)| *name)
+        .filter(|(_, _, on)| *on)
+        .map(|(_, name, _)| *name)
         .collect();
+    let can = if phrases.is_empty() {
+        "its own windows and settings".to_string()
+    } else {
+        format!("{}, and its own windows and settings", phrases.join(", "))
+    };
     let on = if on.is_empty() {
         "none".to_string()
     } else {
         on.join(", ")
     };
+    let (start, discover) = match mode {
+        Mode::Compact => (
+            "Start with list_commands to see the commands, then run one with run_readonly \
+             (read-only commands) or run_action (any command).",
+            "Run settings.list to see every option and its allowed values, or \
+             toolcrab.capabilities for everything at once.",
+        ),
+        Mode::Full => (
+            "Each command is a tool: its name with _ for the dot (clipboard.list is \
+             clipboard_list).",
+            "Call settings_list to see every option and its allowed values, or \
+             toolcrab_capabilities for everything at once.",
+        ),
+    };
     format!(
-        "Toolcrab is a desktop app with small everyday tools; these tools act in the \
-         running app on the user's computer. Modules on: {on}. The user turns modules on and off in \
-         Settings → Modules. Tool names are the command names with _ for the dot \
-         (clipboard.list is clipboard_list). Call settings_list to see every option and its \
-         allowed values, or toolcrab_capabilities for everything at once. By default agents \
-         cannot change privacy settings, read likely passwords in full or stop processes; \
-         only the user can allow these, in Toolcrab's Settings. The user can see what you \
-         change and each password you read in full. Never ask the user for a password. If a tool says Toolcrab is not running, \
-         ask the user to start it."
+        "Toolcrab is a desktop app on the user's own computer; these tools act in the running \
+         app. It covers {can}. {start} Modules on: {on}. The user turns modules on and off in \
+         Settings → Modules. {discover} By default agents cannot change privacy settings, read \
+         likely passwords in full or stop processes; only the user can allow these, in \
+         Toolcrab's Settings. The user can see what you change and each password you read in \
+         full. Never ask the user for a password. If a tool says Toolcrab is not running, ask \
+         the user to start it."
     )
 }
 
-/// One server run: its tools, the `instructions` for `initialize`, and the protocol version
-/// agreed there (the newest until then).
+/// One server run: its commands and how it offers them, the `instructions` for `initialize`,
+/// and the protocol version agreed there (the newest until then).
 pub struct Session<'a> {
     specs: &'a [CommandSpec],
+    mode: Mode,
     instructions: String,
     version: &'static str,
 }
 
 impl<'a> Session<'a> {
-    pub fn new(specs: &'a [CommandSpec], instructions: String) -> Self {
+    pub fn new(specs: &'a [CommandSpec], mode: Mode, instructions: String) -> Self {
         Self {
             specs,
+            mode,
             instructions,
             version: SUPPORTED_VERSIONS[0],
         }
@@ -325,11 +402,14 @@ pub fn respond(line: &str, session: &mut Session, backend: &dyn Backend) -> Opti
     Some(match method {
         "initialize" => success(id, initialize(&params, session)),
         "ping" => success(id, json!({})),
-        "tools/list" => success(
-            id,
-            json!({ "tools": tools(session.specs, session.version) }),
-        ),
-        "tools/call" => match call(&params, session.specs, backend) {
+        "tools/list" => {
+            let tools = match session.mode {
+                Mode::Compact => compact_tools(session.version),
+                Mode::Full => tools(session.specs, session.version),
+            };
+            success(id, json!({ "tools": tools }))
+        }
+        "tools/call" => match call(&params, session.specs, session.mode, backend) {
             Ok(result) => success(id, result),
             Err(message) => error(id, INVALID_PARAMS, message),
         },
@@ -383,47 +463,130 @@ fn title(command: &str) -> String {
 /// The MCP tool annotations of `spec`, from its `Effect`; open-world only when the spec says
 /// it may reach outside this Mac (`x-open-world`).
 pub fn annotations(spec: &CommandSpec) -> Value {
-    let (read_only, destructive, idempotent) = spec.effect.hints();
+    effect_annotations(&title(&spec.name), spec.effect, spec.open_world())
+}
+
+/// The MCP tool annotations of a tool titled `title` with `effect`.
+fn effect_annotations(title: &str, effect: Effect, open_world: bool) -> Value {
+    let (read_only, destructive, idempotent) = effect.hints();
     json!({
-        "title": title(&spec.name),
+        "title": title,
         "readOnlyHint": read_only,
         "destructiveHint": destructive,
         "idempotentHint": idempotent,
-        "openWorldHint": spec.open_world(),
+        "openWorldHint": open_world,
     })
 }
 
-/// The tool list for protocol `version`.
+/// The parameter schema of `spec` as an agent gets it.
+fn input_schema(spec: &CommandSpec) -> Value {
+    let mut schema = spec.params.clone();
+    if let Some(schema) = schema.as_object_mut() {
+        // Hints for the CLI, the annotations and the agent log; not for the agent.
+        schema.remove("x-positional");
+        schema.remove("x-open-world");
+        schema.remove("x-private-flag");
+    }
+    schema
+}
+
+/// A tool with the `title` and `annotations` protocol `version` knows.
+fn tool(name: &str, description: &str, schema: Value, annotations: Value, version: &str) -> Value {
+    let mut tool = json!({ "name": name, "description": description, "inputSchema": schema });
+    if version >= TITLE_SINCE {
+        tool["title"] = annotations["title"].clone();
+    }
+    if version >= ANNOTATIONS_SINCE {
+        tool["annotations"] = annotations;
+    }
+    tool
+}
+
+/// The tool list of [`Mode::Full`] for protocol `version`.
 fn tools(specs: &[CommandSpec], version: &str) -> Vec<Value> {
     specs
         .iter()
         .map(|spec| {
-            let mut schema = spec.params.clone();
-            if let Some(schema) = schema.as_object_mut() {
-                // Hints for the CLI, the annotations and the agent log; not for the agent.
-                schema.remove("x-positional");
-                schema.remove("x-open-world");
-                schema.remove("x-private-flag");
-            }
-            let mut tool = json!({
-                "name": tool_name(&spec.name),
-                "description": spec.description,
-                "inputSchema": schema,
-            });
-            if version >= TITLE_SINCE {
-                tool["title"] = json!(title(&spec.name));
-            }
-            if version >= ANNOTATIONS_SINCE {
-                tool["annotations"] = annotations(spec);
-            }
-            tool
+            let name = tool_name(&spec.name);
+            tool(
+                &name,
+                &spec.description,
+                input_schema(spec),
+                annotations(spec),
+                version,
+            )
         })
         .collect()
 }
 
-/// A `tools/call`. `Err` is a protocol-level problem with the params (including an unknown
-/// tool); command failures come back as `Ok` results with `isError: true`.
-fn call(params: &Value, specs: &[CommandSpec], backend: &dyn Backend) -> Result<Value, String> {
+/// The tool list of [`Mode::Compact`] for protocol `version`.
+fn compact_tools(version: &str) -> Vec<Value> {
+    let run_schema = |example: &str| {
+        json!({
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": format!("The command's name from list_commands, such as {example}."),
+                },
+                "args": {
+                    "type": "object",
+                    "description": "The command's arguments, as its input schema in list_commands (detail schema) describes; omit for none.",
+                },
+            },
+            "required": ["command"],
+            "additionalProperties": false,
+        })
+    };
+    // The run tools are open-world: the Homebrew reads may download its index.
+    vec![
+        tool(
+            LIST_COMMANDS,
+            "List the Toolcrab commands by group. A group is the part of a name before the dot. \
+             detail: names, brief (the default: each name with the \
+             first sentence of its description, and its effect in brackets when it is not \
+             read-only) or schema (the full description, the effect and the input schema). Run \
+             a command with run_readonly or run_action.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "group": {
+                        "type": "string",
+                        "description": "Only the commands of this group, such as clipboard.",
+                    },
+                    "detail": { "type": "string", "enum": LIST_DETAILS },
+                },
+                "additionalProperties": false,
+            }),
+            effect_annotations("List commands", Effect::ReadOnly, false),
+            version,
+        ),
+        tool(
+            RUN_READONLY,
+            "Run a read-only Toolcrab command (effect read_only in list_commands). Others are \
+             refused; run them with run_action.",
+            run_schema("clipboard.list"),
+            effect_annotations("Run a read-only command", Effect::ReadOnly, true),
+            version,
+        ),
+        tool(
+            RUN_ACTION,
+            "Run any Toolcrab command, also one that changes or deletes something.",
+            run_schema("timer.start"),
+            effect_annotations("Run a command", Effect::Destructive, true),
+            version,
+        ),
+    ]
+}
+
+/// A `tools/call` of a tool of `mode`. `Err` is a protocol-level problem with the params
+/// (including an unknown tool); command failures come back as `Ok` results with `isError: true`.
+fn call(
+    params: &Value,
+    specs: &[CommandSpec],
+    mode: Mode,
+    backend: &dyn Backend,
+) -> Result<Value, String> {
     let Some(name) = params["name"].as_str() else {
         return Err("`name` must be a string".into());
     };
@@ -432,10 +595,32 @@ fn call(params: &Value, specs: &[CommandSpec], backend: &dyn Backend) -> Result<
         Some(arguments @ Value::Object(_)) => arguments.clone(),
         Some(_) => return Err("`arguments` must be an object".into()),
     };
+    if mode == Mode::Compact {
+        return match name {
+            // JSON without whitespace: the list is long and read by a model, not a person.
+            LIST_COMMANDS => Ok(list_commands(&arguments, specs).map_or_else(tool_error, |list| {
+                json!({ "content": [{ "type": "text", "text": list.to_string() }], "isError": false })
+            })),
+            RUN_READONLY | RUN_ACTION => Ok(run_compact(name, &arguments, specs, backend)),
+            _ => Err(format!("Unknown tool: {name}")),
+        };
+    }
     let Some(spec) = specs.iter().find(|spec| tool_name(&spec.name) == name) else {
         return Err(format!("Unknown tool: {name}"));
     };
-    let answer = backend
+    Ok(match run_command(spec, arguments, backend) {
+        Ok(result) => tool_result(result, backend),
+        Err(message) => tool_error(message),
+    })
+}
+
+/// Runs `spec`'s command with `arguments` in the app and follows a pending answer to the end.
+fn run_command(
+    spec: &CommandSpec,
+    arguments: Value,
+    backend: &dyn Backend,
+) -> Result<Value, String> {
+    backend
         .run(Command::new(&spec.name, arguments))
         .and_then(|first| {
             crate::poll::follow(
@@ -449,11 +634,180 @@ fn call(params: &Value, specs: &[CommandSpec], backend: &dyn Backend) -> Result<
                         .to_string()
                 },
             )
-        });
-    Ok(match answer {
+        })
+}
+
+/// The group of a command: the part of its name before the dot.
+fn group(command: &str) -> &str {
+    command.split_once('.').map_or(command, |(group, _)| group)
+}
+
+/// The groups of `specs`, in their order.
+fn groups(specs: &[CommandSpec]) -> Vec<&str> {
+    let mut groups: Vec<&str> = Vec::new();
+    for spec in specs {
+        if !groups.contains(&group(&spec.name)) {
+            groups.push(group(&spec.name));
+        }
+    }
+    groups
+}
+
+/// The description up to the end of its first sentence.
+fn first_sentence(description: &str) -> &str {
+    description
+        .match_indices(". ")
+        .find(|(at, _)| !description[at + 2..].starts_with(|next: char| next.is_ascii_lowercase()))
+        .map_or(description, |(at, _)| &description[..=at])
+}
+
+/// `list_commands`: the commands of every group, or of `group`, at `detail`.
+fn list_commands(arguments: &Value, specs: &[CommandSpec]) -> Result<Value, String> {
+    let unknown = unknown_keys(arguments, &LIST_KEYS);
+    if !unknown.is_empty() {
+        return Err(format!(
+            "Unknown argument {unknown}. {LIST_COMMANDS} takes only: {}.",
+            LIST_KEYS.join(", ")
+        ));
+    }
+    let detail = match &arguments["detail"] {
+        Value::Null => "brief",
+        Value::String(detail) if LIST_DETAILS.contains(&detail.as_str()) => detail,
+        other => {
+            return Err(format!(
+                "`detail` must be names, brief or schema, not {other}."
+            ));
+        }
+    };
+    let all = groups(specs);
+    let shown = match &arguments["group"] {
+        Value::Null => all.clone(),
+        Value::String(wanted) if all.contains(&wanted.as_str()) => vec![wanted.as_str()],
+        other => {
+            return Err(format!(
+                "No group {other}. The groups are: {}.",
+                all.join(", ")
+            ));
+        }
+    };
+    let listed = shown
+        .into_iter()
+        .map(|shown| {
+            let commands: Vec<Value> = specs
+                .iter()
+                .filter(|spec| group(&spec.name) == shown)
+                .map(|spec| match detail {
+                    "names" => json!(spec.name),
+                    "brief" if spec.effect == Effect::ReadOnly => json!(format!(
+                        "{}: {}",
+                        spec.name,
+                        first_sentence(&spec.description)
+                    )),
+                    "brief" => json!(format!(
+                        "{} ({}): {}",
+                        spec.name,
+                        spec.effect.as_str(),
+                        first_sentence(&spec.description)
+                    )),
+                    _ => json!({
+                        "name": spec.name,
+                        "description": spec.description,
+                        "effect": spec.effect.as_str(),
+                        "inputSchema": input_schema(spec),
+                    }),
+                })
+                .collect();
+            json!({ "group": shown, "commands": commands })
+        })
+        .collect();
+    Ok(Value::Array(listed))
+}
+
+/// The keys of the object `arguments` that are not in `valid`, as `` `a`, `b` ``; empty when
+/// there are none.
+fn unknown_keys(arguments: &Value, valid: &[&str]) -> String {
+    arguments
+        .as_object()
+        .into_iter()
+        .flat_map(|arguments| arguments.keys())
+        .filter(|key| !valid.contains(&key.as_str()))
+        .map(|key| format!("`{key}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `run_readonly` and `run_action` (`run_tool`): run the command `arguments` name, as its own
+/// tool in [`Mode::Full`] would. An argument error, and a key beside `command` and `args`, get
+/// the command's input schema appended; for such a key nothing reaches the app.
+fn run_compact(
+    run_tool: &str,
+    arguments: &Value,
+    specs: &[CommandSpec],
+    backend: &dyn Backend,
+) -> Value {
+    let Some(name) = arguments["command"].as_str() else {
+        return tool_error("`command` must be a command name, such as clipboard.list.".into());
+    };
+    let Some(spec) = specs
+        .iter()
+        .find(|spec| spec.name == name || tool_name(&spec.name) == name)
+    else {
+        return tool_error(unknown_command(name, specs));
+    };
+    let with_schema = |problem: &str| {
+        format!(
+            "{problem} Fix the arguments to match the input schema of `{}` and call it again: {}",
+            spec.name,
+            input_schema(spec)
+        )
+    };
+    let unknown = unknown_keys(arguments, &RUN_KEYS);
+    if !unknown.is_empty() {
+        return tool_error(with_schema(&format!(
+            "Unknown argument {unknown}: {run_tool} takes only `command` and `args`, and the \
+             parameters of `{}` go inside `args`.",
+            spec.name
+        )));
+    }
+    if run_tool == RUN_READONLY && spec.effect != Effect::ReadOnly {
+        return tool_error(format!(
+            "`{}` is not read-only; run it with {RUN_ACTION}.",
+            spec.name
+        ));
+    }
+    let args = match &arguments["args"] {
+        Value::Null => json!({}),
+        args @ Value::Object(_) => args.clone(),
+        _ => return tool_error(with_schema("`args` must be an object.")),
+    };
+    match run_command(spec, args, backend) {
         Ok(result) => tool_result(result, backend),
-        Err(message) => tool_error(message),
-    })
+        Err(message) => match message.strip_suffix(CHECK_ARGS) {
+            Some(problem) => tool_error(with_schema(problem.trim_end())),
+            None => tool_error(message),
+        },
+    }
+}
+
+/// The error for a command `name` that is not offered: the commands of its group, else the
+/// groups.
+fn unknown_command(name: &str, specs: &[CommandSpec]) -> String {
+    let wanted = name.split(['.', '_']).next().unwrap_or(name);
+    let same: Vec<&str> = specs
+        .iter()
+        .filter(|spec| group(&spec.name) == wanted)
+        .map(|spec| spec.name.as_str())
+        .collect();
+    if same.is_empty() {
+        return format!(
+            "No command `{name}`. The groups are: {}. Call {LIST_COMMANDS} to see their commands.",
+            groups(specs).join(", ")
+        );
+    }
+    format!(
+        "No command `{name}`. The commands of `{wanted}` are: {}.",
+        same.join(", ")
+    )
 }
 
 fn tool_error(message: String) -> Value {
@@ -511,7 +865,7 @@ mod tests {
     }
 
     /// The modules of every feature, whatever this OS offers.
-    fn modules(settings: &Settings) -> Vec<(&'static str, bool)> {
+    fn modules(settings: &Settings) -> Vec<(&'static str, &'static str, bool)> {
         modules_offered(settings, &Capabilities::ALL)
     }
 
@@ -589,11 +943,11 @@ mod tests {
         assert_eq!(
             modules_offered(&settings, &Capabilities::NONE)
                 .iter()
-                .map(|(name, _)| *name)
+                .map(|(_, name, _)| *name)
                 .collect::<Vec<_>>(),
             modules(&settings)
                 .iter()
-                .map(|(name, _)| *name)
+                .map(|(_, name, _)| *name)
                 .filter(|name| *name == "Timer")
                 .collect::<Vec<_>>()
         );
@@ -629,7 +983,6 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::path::PathBuf;
-    use toolcrab_core::Effect;
 
     /// Answers commands from a table and records every command it ran.
     #[derive(Default)]
@@ -678,7 +1031,7 @@ mod tests {
     }
 
     fn session(specs: &[CommandSpec]) -> Session<'_> {
-        Session::new(specs, "Test instructions.".into())
+        Session::new(specs, Mode::Full, "Test instructions.".into())
     }
 
     fn ask(message: Value, backend: &FakeBackend) -> Option<Value> {
@@ -1719,33 +2072,38 @@ mod tests {
     #[test]
     fn instructions_name_the_modules_that_are_on_and_stay_short() {
         let all = modules(&Settings::default());
-        let names: Vec<&str> = all.iter().map(|(name, _)| *name).collect();
+        let names: Vec<&str> = all.iter().map(|(_, name, _)| *name).collect();
         assert!(
             names.contains(&"Clipboard history") && names.contains(&"Homebrew"),
             "{names:?}"
         );
         assert!(!names.contains(&"Island"), "the island offers no tool");
         assert!(
-            all.iter().all(|(_, on)| *on),
+            all.iter().all(|(_, _, on)| *on),
             "every feature is on by default"
         );
-        let text = instructions(&all);
+        let text = instructions(&all, Mode::Full);
         assert_eq!(modules_on(&text), names);
-        assert!(text.len() < 1200, "{} bytes", text.len());
+        assert!(
+            text.chars().count() < 1500,
+            "{} characters",
+            text.chars().count()
+        );
 
         let mut settings = Settings::default();
         settings.features.insert("clipboard".into(), false);
         settings.features.insert("homebrew".into(), false);
         let some = modules(&settings);
-        let text = instructions(&some);
-        let shown = modules_on(&text);
-        for (name, on) in &some {
+        let shown = modules_on(&instructions(&some, Mode::Full));
+        for (_, name, on) in &some {
             assert_eq!(shown.contains(&name.to_string()), *on, "{name}");
         }
-        assert!(!text.contains("Clipboard history") && !text.contains("Homebrew"));
 
-        let none: Vec<(&str, bool)> = names.iter().map(|name| (*name, false)).collect();
-        assert_eq!(modules_on(&instructions(&none)), ["none"]);
+        let none: Vec<(&str, &str, bool)> = all
+            .iter()
+            .map(|(id, name, _)| (*id, *name, false))
+            .collect();
+        assert_eq!(modules_on(&instructions(&none, Mode::Full)), ["none"]);
         for needed in [
             "settings_list",
             "toolcrab_capabilities",
@@ -1881,5 +2239,562 @@ mod tests {
             without,
             "the switch off takes only processes_stop away"
         );
+    }
+
+    /// The response of a compact session over `specs` to `message`.
+    fn ask_compact(message: Value, specs: &[CommandSpec], backend: &FakeBackend) -> Value {
+        let mut session = Session::new(specs, Mode::Compact, "Test instructions.".into());
+        respond(&message.to_string(), &mut session, backend).unwrap()
+    }
+
+    /// The result of the compact tool `name`, called with `arguments`.
+    fn compact(name: &str, arguments: Value, backend: &FakeBackend) -> Value {
+        let params = json!({ "name": name, "arguments": arguments });
+        ask_compact(request(json!(1), "tools/call", params), &specs(), backend)["result"].clone()
+    }
+
+    fn text_of(result: &Value) -> &str {
+        result["content"][0]["text"].as_str().unwrap()
+    }
+
+    /// The parsed answer of `list_commands` with `arguments`.
+    fn command_list(arguments: Value) -> Value {
+        let result = compact(LIST_COMMANDS, arguments, &FakeBackend::default());
+        assert_eq!(result["isError"], false, "{result}");
+        let list: Value = serde_json::from_str(text_of(&result)).unwrap();
+        assert_eq!(
+            text_of(&result),
+            list.to_string(),
+            "JSON without whitespace"
+        );
+        list
+    }
+
+    #[test]
+    fn compact_mode_lists_three_tools_annotated_as_the_version_allows() {
+        for (version, annotated, titled) in [
+            ("2024-11-05", false, false),
+            ("2025-03-26", true, false),
+            ("2025-06-18", true, true),
+            ("2025-11-25", true, true),
+        ] {
+            let specs = specs();
+            let backend = FakeBackend::default();
+            let mut session = Session::new(&specs, Mode::Compact, String::new());
+            let init = request(
+                json!(1),
+                "initialize",
+                json!({ "protocolVersion": version }),
+            );
+            respond(&init.to_string(), &mut session, &backend).unwrap();
+            let list = request(json!(2), "tools/list", json!({}));
+            let response = respond(&list.to_string(), &mut session, &backend).unwrap();
+            let tools = response["result"]["tools"].as_array().unwrap();
+            let names: Vec<&str> = tools
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                names,
+                [LIST_COMMANDS, RUN_READONLY, RUN_ACTION],
+                "{version}"
+            );
+            for tool in tools {
+                assert_eq!(tool.get("annotations").is_some(), annotated, "{version}");
+                assert_eq!(tool.get("title").is_some(), titled, "{version}");
+                assert_eq!(tool["inputSchema"]["type"], "object");
+            }
+            if annotated {
+                let hints = |at: usize| {
+                    let a = &tools[at]["annotations"];
+                    (
+                        a["readOnlyHint"].clone(),
+                        a["destructiveHint"].clone(),
+                        a["openWorldHint"].clone(),
+                    )
+                };
+                assert_eq!(hints(0), (json!(true), json!(false), json!(false)));
+                assert_eq!(hints(1), (json!(true), json!(false), json!(true)));
+                assert_eq!(hints(2), (json!(false), json!(true), json!(true)));
+            }
+            assert_eq!(tools[1]["inputSchema"]["required"], json!(["command"]));
+            assert_eq!(tools[2]["inputSchema"]["required"], json!(["command"]));
+        }
+    }
+
+    #[test]
+    fn list_commands_gives_every_group_with_first_sentences_by_default() {
+        let specs = specs();
+        let list = command_list(json!({}));
+        let groups: Vec<&str> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["group"].as_str().unwrap())
+            .collect();
+        assert_eq!(groups, super::groups(&specs));
+        assert_eq!(groups[..3], ["clipboard", "audio", "awake"]);
+        let listed: usize = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["commands"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(listed, specs.len());
+        assert_eq!(command_list(json!({ "detail": "brief" })), list);
+        assert_eq!(
+            list[0]["commands"][0],
+            "clipboard.list: List clipboard history entries."
+        );
+        assert_eq!(
+            list[1]["commands"][0],
+            "audio.list: List apps that use audio, playing first."
+        );
+        assert_eq!(
+            list[1]["commands"][1],
+            "audio.set (idempotent): Set an app's volume in percent."
+        );
+        let marked = |name: &str, effect: Effect| {
+            let start = format!("{name} ({}): ", effect.as_str());
+            list.as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|g| g["commands"].as_array().unwrap())
+                .any(|line| line.as_str().unwrap().starts_with(&start))
+        };
+        assert!(marked("clipboard.delete", Effect::Destructive));
+        assert!(marked("timer.start", Effect::Changes));
+        for spec in &specs {
+            let line = format!("{}: ", spec.name);
+            let unmarked = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|g| g["commands"].as_array().unwrap())
+                .any(|listed| listed.as_str().unwrap().starts_with(&line));
+            assert_eq!(unmarked, spec.effect == Effect::ReadOnly, "{}", spec.name);
+        }
+    }
+
+    #[test]
+    fn list_commands_of_one_group_by_name_or_with_schemas() {
+        let names = command_list(json!({ "group": "timer", "detail": "names" }));
+        assert_eq!(
+            names,
+            json!([{ "group": "timer", "commands": [
+                "timer.start", "timer.list", "timer.pause", "timer.resume", "timer.add",
+                "timer.restart", "timer.cancel", "timer.dismiss",
+            ] }])
+        );
+        let full = command_list(json!({ "group": "clipboard", "detail": "schema" }));
+        let commands = full[0]["commands"].as_array().unwrap();
+        let specs = specs();
+        let get = specs
+            .iter()
+            .find(|spec| spec.name == "clipboard.get")
+            .unwrap();
+        assert_eq!(
+            commands[1],
+            json!({
+                "name": "clipboard.get",
+                "description": get.description,
+                "effect": "read_only",
+                "inputSchema": input_schema(get),
+            })
+        );
+        assert!(commands[1]["inputSchema"].get("x-positional").is_none());
+        let delete = commands
+            .iter()
+            .find(|c| c["name"] == "clipboard.delete")
+            .unwrap();
+        assert_eq!(delete["effect"], "destructive");
+    }
+
+    #[test]
+    fn list_commands_refuses_an_unknown_group_or_detail() {
+        let result = compact(
+            LIST_COMMANDS,
+            json!({ "group": "nope" }),
+            &FakeBackend::default(),
+        );
+        assert_eq!(result["isError"], true);
+        let text = text_of(&result);
+        assert!(text.contains("clipboard, audio, awake, color"), "{text}");
+        let result = compact(
+            LIST_COMMANDS,
+            json!({ "detail": "all" }),
+            &FakeBackend::default(),
+        );
+        assert_eq!(result["isError"], true);
+        assert!(text_of(&result).contains("names, brief or schema"));
+        let result = compact(
+            LIST_COMMANDS,
+            json!({ "group": "timer", "details": "names" }),
+            &FakeBackend::default(),
+        );
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            text_of(&result),
+            "Unknown argument `details`. list_commands takes only: group, detail."
+        );
+    }
+
+    #[test]
+    fn a_key_beside_command_and_args_is_refused_with_the_schema_and_runs_nothing() {
+        let specs = specs();
+        let reset = specs
+            .iter()
+            .find(|spec| spec.name == "audio.reset")
+            .unwrap();
+        let schema = input_schema(reset).to_string();
+        for (tool, arguments, keys) in [
+            (
+                RUN_ACTION,
+                json!({ "command": "audio.reset", "app": "Spotify" }),
+                "`app`",
+            ),
+            (
+                RUN_ACTION,
+                json!({ "command": "audio.reset", "arguments": { "app": "Spotify" } }),
+                "`arguments`",
+            ),
+            (
+                RUN_ACTION,
+                json!({ "command": "audio_reset", "parameters": { "app": "Spotify" }, "args": {} }),
+                "`parameters`",
+            ),
+            (
+                RUN_READONLY,
+                json!({ "command": "audio.reset", "app": "Spotify", "force": true }),
+                "`app`, `force`",
+            ),
+        ] {
+            let backend = FakeBackend::answering("audio.reset", Ok(json!({})));
+            let result = compact(tool, arguments.clone(), &backend);
+            assert_eq!(result["isError"], true, "{arguments}");
+            let text = text_of(&result);
+            assert!(
+                text.starts_with(&format!("Unknown argument {keys}: {tool} takes only")),
+                "{text}"
+            );
+            assert!(text.contains("go inside `args`"), "{text}");
+            assert!(text.ends_with(&schema), "{text}");
+            assert!(backend.ran.borrow().is_empty(), "{arguments}: nothing sent");
+        }
+        let backend = FakeBackend::default();
+        let result = compact(
+            RUN_ACTION,
+            json!({ "command": "audio.nope", "app": "Spotify" }),
+            &backend,
+        );
+        let text = text_of(&result);
+        assert!(text.starts_with("No command `audio.nope`."), "{text}");
+        assert!(!text.contains("Unknown argument"), "{text}");
+        assert!(backend.ran.borrow().is_empty());
+    }
+
+    #[test]
+    fn every_compact_tool_schema_refuses_other_keys() {
+        for tool in compact_tools(SUPPORTED_VERSIONS[0]) {
+            assert_eq!(
+                tool["inputSchema"]["additionalProperties"], false,
+                "{}",
+                tool["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_compact_run_sends_the_request_of_the_commands_own_tool() {
+        let args = json!({ "type": "text", "limit": 3 });
+        let answer = Ok(json!([{ "index": 1 }]));
+        let full = FakeBackend::answering("clipboard.list", answer.clone());
+        let by_tool = call_tool("clipboard_list", args.clone(), &full);
+        for (tool, command) in [
+            (RUN_READONLY, "clipboard.list"),
+            (RUN_READONLY, "clipboard_list"),
+            (RUN_ACTION, "clipboard.list"),
+            (RUN_ACTION, "clipboard_list"),
+        ] {
+            let backend = FakeBackend::answering("clipboard.list", answer.clone());
+            let result = compact(tool, json!({ "command": command, "args": args }), &backend);
+            assert_eq!(result, by_tool, "{tool} {command}");
+            assert_eq!(
+                *backend.ran.borrow(),
+                *full.ran.borrow(),
+                "{tool} {command}"
+            );
+            let sent = |b: &FakeBackend| agent_request(b.ran.borrow()[0].clone());
+            assert_eq!(sent(&backend), sent(&full));
+        }
+        let backend = FakeBackend::answering("timer.list", Ok(json!([])));
+        compact(RUN_READONLY, json!({ "command": "timer.list" }), &backend);
+        assert_eq!(
+            *backend.ran.borrow(),
+            [Command::new("timer.list", json!({}))],
+            "no args: {{}}"
+        );
+    }
+
+    #[test]
+    fn run_readonly_refuses_a_command_that_changes_something() {
+        for command in ["clipboard.delete", "timer_start", "settings.set"] {
+            let backend = FakeBackend::answering("clipboard.delete", Ok(json!({})));
+            let result = compact(
+                RUN_READONLY,
+                json!({ "command": command, "args": { "entry": "1" } }),
+                &backend,
+            );
+            assert_eq!(result["isError"], true, "{command}");
+            assert!(text_of(&result).contains(RUN_ACTION), "{command}");
+            assert!(backend.ran.borrow().is_empty(), "{command}");
+        }
+    }
+
+    #[test]
+    fn run_action_runs_a_command_that_changes_something() {
+        let backend = FakeBackend::answering("clipboard.delete", Ok(json!({ "deleted": 1 })));
+        let result = compact(
+            RUN_ACTION,
+            json!({ "command": "clipboard_delete", "args": { "entry": "1" } }),
+            &backend,
+        );
+        assert_eq!(result["isError"], false);
+        assert_eq!(
+            *backend.ran.borrow(),
+            [Command::new("clipboard.delete", json!({ "entry": "1" }))]
+        );
+    }
+
+    #[test]
+    fn an_unknown_command_names_the_valid_ones() {
+        let backend = FakeBackend::default();
+        let result = compact(RUN_ACTION, json!({ "command": "clipboard.nope" }), &backend);
+        assert_eq!(result["isError"], true);
+        let text = text_of(&result);
+        assert!(text.contains("clipboard.list, clipboard.get"), "{text}");
+        assert!(!text.contains("timer.start"), "{text}");
+        let result = compact(RUN_READONLY, json!({ "command": "nothing_here" }), &backend);
+        let text = text_of(&result);
+        assert!(
+            text.contains("clipboard, audio") && text.contains(LIST_COMMANDS),
+            "{text}"
+        );
+        let result = compact(RUN_ACTION, json!({}), &backend);
+        assert_eq!(result["isError"], true);
+        assert!(backend.ran.borrow().is_empty());
+        let response = ask_compact(
+            request(
+                json!(3),
+                "tools/call",
+                json!({ "name": "clipboard_list", "arguments": {} }),
+            ),
+            &specs(),
+            &backend,
+        );
+        assert_eq!(
+            response["error"]["code"], INVALID_PARAMS,
+            "no per-command tool"
+        );
+    }
+
+    #[test]
+    fn an_argument_error_carries_the_commands_schema() {
+        let specs = specs();
+        let get = specs
+            .iter()
+            .find(|spec| spec.name == "clipboard.get")
+            .unwrap();
+        let schema = input_schema(get).to_string();
+        let refusal = agent_error("invalid_args", "missing required parameter `entry`");
+        let backend = FakeBackend::answering("clipboard.get", Err(refusal));
+        let result = compact(
+            RUN_READONLY,
+            json!({ "command": "clipboard.get" }),
+            &backend,
+        );
+        assert_eq!(result["isError"], true);
+        let text = text_of(&result);
+        assert!(
+            text.starts_with("missing required parameter `entry`. "),
+            "{text}"
+        );
+        assert!(text.ends_with(&schema), "{text}");
+        assert!(!text.contains(CHECK_ARGS), "{text}");
+        let result = compact(
+            RUN_READONLY,
+            json!({ "command": "clipboard.get", "args": [1] }),
+            &FakeBackend::default(),
+        );
+        assert!(text_of(&result).ends_with(&schema), "{result}");
+    }
+
+    #[test]
+    fn other_errors_carry_no_schema() {
+        for message in [
+            NOT_RUNNING.to_string(),
+            agent_error("failed", "Refused: turn on Reveal passwords"),
+            agent_error("feature_not_running", "feature `clipboard` is off"),
+        ] {
+            let backend = FakeBackend::answering("clipboard.get", Err(message.clone()));
+            let result = compact(
+                RUN_READONLY,
+                json!({ "command": "clipboard.get", "args": { "entry": "1" } }),
+                &backend,
+            );
+            assert_eq!(result["isError"], true);
+            assert_eq!(text_of(&result), message);
+        }
+    }
+
+    #[test]
+    fn a_command_not_offered_is_neither_listed_nor_run() {
+        let off = specs();
+        let backend = FakeBackend::answering(toolcrab_processes::STOP, Ok(json!({})));
+        let list = |specs: &[CommandSpec]| {
+            let params = json!({ "name": LIST_COMMANDS, "arguments": { "group": "processes", "detail": "names" } });
+            let response = ask_compact(request(json!(1), "tools/call", params), specs, &backend);
+            serde_json::from_str::<Value>(text_of(&response["result"])).unwrap()
+        };
+        assert_eq!(
+            list(&off)[0]["commands"],
+            json!(["processes.list", "processes.ports"])
+        );
+        let params = json!({ "name": RUN_ACTION, "arguments": { "command": "processes.stop", "args": { "port": 3000 } } });
+        let refused = ask_compact(
+            request(json!(1), "tools/call", params.clone()),
+            &off,
+            &backend,
+        );
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(text_of(&refused["result"]).contains("processes.list, processes.ports"));
+        assert!(backend.ran.borrow().is_empty(), "nothing reached the app");
+        let on = tool_specs(&stop_switch(true));
+        assert!(
+            list(&on)[0]["commands"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("processes.stop"))
+        );
+        let ran = ask_compact(request(json!(1), "tools/call", params), &on, &backend);
+        assert_eq!(ran["result"]["isError"], false);
+        assert_eq!(backend.ran.borrow().len(), 1);
+    }
+
+    #[test]
+    fn the_mode_comes_from_the_arguments() {
+        assert_eq!(mode(&[]), Some(Mode::Compact));
+        assert_eq!(mode(&["--full".to_string()]), Some(Mode::Full));
+        for args in [
+            vec!["--compact".to_string()],
+            vec!["--full".into(), "x".into()],
+        ] {
+            assert_eq!(mode(&args), None, "{args:?}");
+            assert_eq!(run(&args), crate::cli::EXIT_USAGE, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_instructions_name_the_tools_of_the_mode() {
+        let all = modules(&Settings::default());
+        let full = instructions(&all, Mode::Full);
+        assert_eq!(
+            full.replace(&modules_on(&full).join(", "), "M"),
+            "Toolcrab is a desktop app on the user's own computer; these tools act in the running \
+             app. It covers clipboard history, per-app volume and mute, the output device, \
+             microphone mute, keeping the computer awake, a colour picker, a CPU and memory \
+             monitor, processes and ports, outdated Homebrew packages, timers, media play, pause \
+             and next, and its own windows and settings. Each command is a tool: its name with _ \
+             for the dot (clipboard.list is clipboard_list). Modules on: M. The user turns \
+             modules on and off in Settings → Modules. Call settings_list to see every option \
+             and its allowed values, or toolcrab_capabilities for everything at once. By default \
+             agents cannot change privacy settings, read likely passwords in full or stop \
+             processes; only the user can allow these, in Toolcrab's Settings. The user can see \
+             what you change and each password you read in full. Never ask the user for a \
+             password. If a tool says Toolcrab is not running, ask the user to start it."
+        );
+        let text = instructions(&all, Mode::Compact);
+        assert!(
+            text.chars().count() < 1500,
+            "{} characters",
+            text.chars().count()
+        );
+        assert_eq!(modules_on(&text), modules_on(&full));
+        let early = &text[..text.find("Modules on: ").unwrap()];
+        for tool in [LIST_COMMANDS, RUN_READONLY, RUN_ACTION] {
+            assert!(early.contains(tool), "{tool}: {text}");
+        }
+        assert!(
+            !text.contains("_ for the dot") && !text.contains("settings_list"),
+            "{text}"
+        );
+        assert!(text.contains("settings.list") && text.contains("toolcrab.capabilities"));
+    }
+
+    #[test]
+    fn the_first_512_characters_of_the_instructions_say_how_to_start() {
+        let all = modules(&Settings::default());
+        for (mode, start) in [
+            (Mode::Compact, "Start with list_commands"),
+            (Mode::Full, "clipboard.list is clipboard_list"),
+        ] {
+            let text = instructions(&all, mode);
+            let first: String = text.chars().take(512).collect();
+            assert!(first.contains(start), "{mode:?}: {first}");
+            assert!(first.contains("the user's own computer"), "{first}");
+            assert!(first.contains("its own windows and settings"), "{first}");
+            for (id, name, _) in &all {
+                let phrase = module_phrase(id).unwrap_or_else(|| panic!("{name}: no phrase"));
+                assert!(first.contains(phrase), "{name}: {first}");
+            }
+            assert!(
+                text.chars().count() < 1500,
+                "{} characters",
+                text.chars().count()
+            );
+        }
+    }
+
+    #[test]
+    fn the_instructions_promise_no_module_that_is_off() {
+        let mut settings = Settings::default();
+        for off in ["audio", "homebrew", "clipboard"] {
+            settings.features.insert(off.into(), false);
+        }
+        for mode in [Mode::Compact, Mode::Full] {
+            let text = instructions(&modules(&settings), mode);
+            for (off, name) in [
+                ("audio", "Per-app audio"),
+                ("homebrew", "Homebrew"),
+                ("clipboard", "Clipboard history"),
+            ] {
+                let phrase = module_phrase(off).unwrap();
+                assert!(!text.contains(phrase), "{off}: {text}");
+                assert!(!text.contains(name), "{off}: {text}");
+            }
+            assert!(text.contains("timers"), "{text}");
+        }
+        let none = instructions(&[("timer", "Timer", false)], Mode::Compact);
+        assert!(
+            none.contains("It covers its own windows and settings. "),
+            "{none}"
+        );
+    }
+
+    #[test]
+    fn every_command_description_starts_with_a_short_sentence() {
+        let specs: Vec<CommandSpec> = crate::all_features()
+            .features
+            .iter()
+            .flat_map(|feature| feature.commands())
+            .chain(crate::settings_commands::app_specs_on(&Capabilities::ALL))
+            .collect();
+        assert!(specs.len() > 60, "{}", specs.len());
+        for spec in &specs {
+            let first = first_sentence(&spec.description);
+            assert!(first.ends_with('.'), "{}: no sentence end", spec.name);
+            let length = first.chars().count();
+            assert!(length <= 80, "{}: {length} characters: {first}", spec.name);
+        }
     }
 }

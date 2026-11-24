@@ -345,18 +345,29 @@ sequenceDiagram
   such as `toolcrab awake on` (for an on / off `set` command) or `toolcrab audio output <device>`
   (for `audio.set_output`). Exit codes: 0 ok, 1 command error, 2 usage error, 3 app not running.
 - The MCP server (`mcp.rs`) speaks JSON-RPC 2.0 over stdin / stdout, one message per line. It
-  builds its tool list from `all_features()` without the app running, names each tool after
-  its command with `_` for `.`, and runs every call through the same socket.
+  builds its command list from `all_features()` without the app running and runs every call
+  through the same socket. By default (`Mode::Compact`) it offers three tools:
+  `list_commands`, `run_readonly` (only commands whose `effect` is read only) and `run_action`;
+  both run tools take the command as `clipboard.list` or `clipboard_list` and send the app the
+  request the command's own tool would. An `invalid_args` answer gets the command's input
+  schema appended. `toolcrab mcp --full` (`Mode::Full`) offers one tool per command, named
+  after it with `_` for `.`.
   A command with a `When::Always` gate (`processes.stop`) is offered only while its switch is
   on (`CommandSpec::offered_to_agents`, `[processes] agent_stop = true`, read at the start;
   the app checks it again per call). Homebrew offers
   only its two read commands; upgrades have no command and run from the section's buttons.
-  The four settings commands, `toolcrab.capabilities` and the window commands are tools too. Each tool gets a
-  `title` and `annotations` from its `effect`, only for the protocol versions that define them
+  The four settings commands, `toolcrab.capabilities` and the window commands are offered to agents too. Each
+  full-mode tool gets a `title` and `annotations` from its `effect` (the three compact tools have
+  fixed ones), only for the protocol versions that define them
   (annotations since 2025-03-26, the tool `title` since 2025-06-18; the version agreed in
   `initialize` is kept per session). `initialize` also returns `instructions`, built from the
-  config file at the start: the modules that offer tools and are on, how to discover the
-  rest, what agents may not do by default. A failed call is a tool result with `isError: true`
+  config file at the start: what the modules that are on let an agent do and how to start
+  (kept within the first 512 characters, which some clients show alone), the modules that
+  offer tools and are on, how to discover the rest, what agents may not do by default. The
+  first sentence of each command description is what `list_commands` shows by default and
+  what some clients show before loading a tool: it starts with the action, stands alone and
+  has at most 80 characters (a test checks the length for every command). `list_commands` answers
+  in JSON without whitespace. A failed call is a tool result with `isError: true`
   whose text adds the next step to the app's message (`agent_error`); "not running" tells the
   agent to ask the user to start Toolcrab. JSON-RPC errors are only for malformed messages and
   unknown tools.
@@ -945,9 +956,9 @@ only when its problem changes (or after it was read fine), not at every draw.
   (feature `test-support`) offers a temporary directory guard to all crates.
   `toolcrab_core::lease::Lease::with_clock` takes a fake clock, so the lease's end is tested
   to the nanosecond without waiting; each versioned store pins its JSON file byte for byte.
-- **Golden outputs.** `settings.list` (defaults), `toolcrab.capabilities` and the MCP tool
-  list are pinned byte for byte in `crates/toolcrab/src/snapshots/` (one compact JSON item per
-  line; `TOOLCRAB_BLESS=1 cargo test` rewrites them after a meant change), the agent log row
+- **Golden outputs.** `settings.list` (defaults), `toolcrab.capabilities` and the `--full`
+  MCP tool list are pinned byte for byte in `crates/toolcrab/src/snapshots/` (one JSON item
+  without whitespace per line; `TOOLCRAB_BLESS=1 cargo test` rewrites them after a meant change), the agent log row
   and notice of every logged command and each refusal text in the tests themselves.
 - **Ignored tests for the real system.** A few `#[ignore]` tests read this Mac (devices,
   machine numbers, processes, ports, Homebrew's read-only lists) or write the real

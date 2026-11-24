@@ -149,7 +149,7 @@ impl Feature for AwakeFeature {
             CommandSpec {
                 name: SET.into(),
                 description:
-                    "Keep the Mac awake (on) or let it sleep again (off); without `on` it toggles. \
+                    "Keep the computer awake (on), let it sleep (off), or toggle without `on`. \
                               Off at every start of Toolcrab."
                         .into(),
                 params: json!({
@@ -165,7 +165,7 @@ impl Feature for AwakeFeature {
             .logs(LogArgs::All),
             CommandSpec {
                 name: STATUS.into(),
-                description: "Whether the Mac is kept awake: `on`.".into(),
+                description: "Show whether the computer is kept awake (`on`).".into(),
                 params: json!({ "type": "object", "properties": {} }),
                 effect: Effect::ReadOnly,
                 rules: Default::default(),

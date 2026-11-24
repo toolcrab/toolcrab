@@ -72,7 +72,7 @@ build, and the app is not notarised.
   tray icon when you log in (a LaunchAgent on macOS, an autostart entry on Linux, a `Run`
   value on Windows); `toolcrab --background` starts it the same way by hand.
 - **CLI**: `toolcrab <feature> <command> …` talks to the running app.
-- **MCP server**: `toolcrab mcp` offers every command as a tool to desktop AI agents.
+- **MCP server**: `toolcrab mcp` lets desktop AI agents list and run every command.
 
 ## Requirements
 
@@ -269,33 +269,46 @@ is not running.
 binary with the single argument `mcp`. Settings → Agents shows both ways with the path of the
 running binary, each with a Copy button: the command for Claude Code
 (`claude mcp add --scope user toolcrab -- /Applications/Toolcrab.app/Contents/MacOS/toolcrab mcp`)
-and the `mcpServers` entry for `claude_desktop_config.json` and other clients. Tool names are the command names with `_` for `.`, for
-example `clipboard_list` or `timer_start`. Each call goes through the same socket as the CLI.
+and the `mcpServers` entry for `claude_desktop_config.json` and other clients. It offers three
+tools, so the list stays small in the agent's context: `list_commands` (the commands by group,
+as names, with the first sentence of their description and the effect of each that is not
+read-only, or with their input schemas),
+`run_readonly` (runs a read-only command and refuses others) and `run_action` (runs any
+command). A command is named as `clipboard.list` or `clipboard_list`; when the app rejects its
+arguments, the error carries that command's input schema. `toolcrab mcp --full` offers one tool
+per command instead, named after the command with `_` for `.`, for example `clipboard_list` or
+`timer_start`. Each call goes through the same socket as the CLI, as the same request in both
+modes.
 
 - **Discovery.** `initialize` returns short `instructions` for the agent: what Toolcrab is,
-  which modules are on, what agents cannot do by default. The tool `toolcrab_capabilities`
-  (`toolcrab capabilities` in the terminal) gives everything in one answer: the version, the
+  what it can do with the modules that are on and how to start (all in the first 512
+  characters), then which modules are on and what agents cannot do by default. The command
+  `toolcrab.capabilities` (run with `run_readonly`; the tool `toolcrab_capabilities` with
+  `--full`; `toolcrab capabilities` in the terminal) gives everything in one answer: the version, the
   modules (on / off), every command with its parameters and annotations, and every setting
   with its value and allowed values; it holds no clipboard content.
-- **Annotations.** Every tool has a `title` and MCP `annotations` (`readOnlyHint`,
-  `destructiveHint`, `idempotentHint`, `openWorldHint`), from the class each command declares:
+- **Annotations.** With `--full`, every tool has a `title` and MCP `annotations`
+  (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), from the class each
+  command declares:
   read only (list, get, status), idempotent (set a volume, a setting, a rule), changes
   (toggles, start a timer, pin by index) or destructive (delete, clear, reset, cancel, stop a
   process). Only the two Homebrew reads are open-world: `brew` downloads its package index
-  when it has no copy yet. They are hints for the agent's client, not a guard.
+  when it has no copy yet. In the default compact mode the hints are fixed: `list_commands` and
+  `run_readonly` are read-only, `run_action` is destructive, and both run tools are open-world.
+  They are hints for the agent's client, not a guard.
 - **What agents cannot do by default.** Change privacy settings, turn the island off (it shows
   what agents do) or edit the clipboard's app rules (allowed with
   `[agents] privacy_write = true`); read a likely password in full with
-  `clipboard_get` and `reveal`, or put one on the clipboard with `clipboard_copy`, where any
+  `clipboard.get` and `reveal`, or put one on the clipboard with `clipboard.copy`, where any
   app can read it (both allowed with `[agents] reveal_passwords = true`; without it the entry
   stays masked in every answer); stop a process (`[processes] agent_stop = true`
-  offers the tool, and the app checks the switch again on each call). The three switches are on
+  offers the command, and the app checks the switch again on each call). The three switches are on
   Settings → Agents. Agents cannot change them over MCP; the CLI may do everything.
 - **What the user sees.** Each agent call that changes something, each password an agent
   reads in full, and each call the guard refuses, shows a short notice on the closed island
   ("Agent changed", "Agent revealed", "Agent blocked"; calls
   less than 2 s apart share one notice, "Agent 3 changes") and goes into a log of the last 50
-  calls, kept until the app quits: `toolcrab agents log` or the tool `agents_log`. A row has
+  calls, kept until the app quits: `toolcrab agents log` or the command `agents.log`. A row has
   the time, the command, a summary and ok or refused; the summary never holds clipboard text
   or the value of a privacy or agent setting. Other read-only calls (an entry the user kept,
   a masked password) and the CLI's calls are not logged.

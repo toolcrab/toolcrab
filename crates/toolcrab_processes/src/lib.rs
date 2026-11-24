@@ -143,8 +143,8 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
             name: LIST.into(),
-            description: "Your processes using the most CPU or memory now (an app's helpers \
-                          count with the app). Other users' processes are not listed."
+            description: "List your processes using the most CPU or memory now. An app's helpers count \
+                          with the app. Other users' processes are not listed."
                 .into(),
             params: json!({
                 "type": "object",
@@ -160,8 +160,8 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: PORTS.into(),
-            description: "The TCP ports your processes listen on, by port: the process, its pid \
-                          and its working folder."
+            description: "List the TCP ports your processes listen on. For each port: the process, its \
+                          pid and its working folder."
                 .into(),
             params: json!({
                 "type": "object",
@@ -175,8 +175,10 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: STOP.into(),
-            description: "End one of your processes, by pid or by the port it listens on: \
-                          SIGTERM, or SIGKILL with force. Unsaved work in that process is lost, \
+            description: "Stop one of your processes, by pid or by the port it listens on. The process \
+                          gets a polite stop, or a forced one with `force` (SIGTERM / SIGKILL \
+                          on Unix; on Windows a close request to its windows / \
+                          TerminateProcess). Unsaved work in that process is lost, \
                           so ask the user first unless the user asked for the stop. System \
                           processes, other users' processes and Toolcrab are refused."
                 .into(),

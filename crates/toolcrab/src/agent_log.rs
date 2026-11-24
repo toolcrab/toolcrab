@@ -151,8 +151,8 @@ impl AgentLog {
 pub fn spec() -> CommandSpec {
     CommandSpec::without_params(
         LOG,
-        "What agents changed in Toolcrab since it started, the passwords they read in full and \
-         the calls it refused, newest first (at most 50): when, the command, a short summary \
+        "Show what agents changed in Toolcrab since it started. Also the passwords they read \
+         in full and the calls it refused. Newest first, at most 50: when, the command, a short summary \
          and ok or refused. Summaries never contain clipboard text or the value of a protected \
          setting.",
         Effect::ReadOnly,

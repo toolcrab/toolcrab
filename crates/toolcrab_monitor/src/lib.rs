@@ -194,7 +194,8 @@ impl Feature for MonitorFeature {
     fn commands(&self) -> Vec<CommandSpec> {
         vec![CommandSpec::without_params(
             STATUS,
-            "GPU, CPU, memory and swap load now, and the loaded local models (Ollama, LM Studio).",
+            "Show CPU, GPU, memory and swap load now. Also lists the loaded local models (Ollama, \
+             LM Studio).",
             Effect::ReadOnly,
         )]
     }

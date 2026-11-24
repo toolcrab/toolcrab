@@ -102,9 +102,10 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
     let specs = vec![
         CommandSpec {
             name: ISLAND_OPEN.into(),
-            description: "Open the island as its hotkey does, on one of its tabs if named. Fails \
-                          while the island is off or cannot be shown."
-                .into(),
+            description:
+                "Open the island as its hotkey does. It opens on one of its tabs if named. \
+                          Fails while the island is off or cannot be shown."
+                    .into(),
             params: json!({
                 "type": "object",
                 "properties": { "section": section("The tab to show (see island.status).") },
@@ -122,15 +123,16 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
         .logs(LogArgs::All),
         CommandSpec::without_params(
             ISLAND_STATUS,
-            "Whether the island is closed, peeking or open, the tab it shows while open, and \
-             the tabs it has.",
+            "Show whether the island is closed, peeking or open. Also the tab it shows while \
+             open, and the tabs it has.",
             Effect::ReadOnly,
         ),
         CommandSpec {
             name: POPOVER_OPEN.into(),
-            description: "Open the menu-bar panel under the tray icon, like a click on it, on \
-                          one of its tabs if named (else the tab shown last)."
-                .into(),
+            description:
+                "Open the menu-bar panel, like a click on the tray icon. It opens under the tray \
+                          icon, on one of its tabs if named (else the tab shown last)."
+                    .into(),
             params: json!({
                 "type": "object",
                 "properties": { "section": section("The tab to show; its feature must run.") },
@@ -148,9 +150,11 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
         .logs(LogArgs::All),
         CommandSpec {
             name: WINDOW_OPEN.into(),
-            description: "Bring the main window to the front, on a tool (Home or a running \
-                          feature's tool) or a settings page; with neither, as it was."
-                .into(),
+            description:
+                "Open the main window on a tool or a settings page. It comes to the front. The \
+                          tool is Home or a running feature's tool; with neither, the window shows \
+                          as it was."
+                    .into(),
             params: json!({
                 "type": "object",
                 "properties": {
@@ -172,8 +176,8 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
         .logs(LogArgs::All),
         CommandSpec {
             name: WINDOW_CLOSE.into(),
-            description: "Close the main window, like its close button; Toolcrab keeps running in \
-                          the menu bar. Settings are part of the main window. Use popover.close \
+            description: "Close the main window, like its close button. Toolcrab keeps running in \
+                          the menu bar or tray. Settings are part of the main window. Use popover.close \
                           or island.close for those."
                 .into(),
             params: json!({
@@ -193,17 +197,19 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
         .logs(LogArgs::All),
         CommandSpec::without_params(
             ATTENTION_LIST,
-            "What the attention indicator shows now (Homebrew updates or a failed check, copies \
-             that look like passwords, a missing permission): each item with a stable id, its \
-             source, severity, count and English text. An empty list when nothing needs \
-             attention.",
+            "List what the attention indicator shows now. Its items are Homebrew updates or a \
+             failed check, copies that look like passwords, the missing Accessibility \
+             permission, or a settings file that failed to load. Each item \
+             comes with a stable id, its source, severity, count and English text. An empty \
+             list when nothing needs attention.",
             Effect::ReadOnly,
         ),
         CommandSpec {
             name: WIDGETS_LIST.into(),
-            description: "The widgets of a panel in order: position (1 = first), full width or \
-                          not, whether each shows and why not, and what can be added."
-                .into(),
+            description:
+                "List the widgets of a panel in order. For each: its position (1 = first), full \
+                          width or not, and whether it shows and why not. Also what can be added."
+                    .into(),
             params: json!({
                 "type": "object",
                 "properties": { "place": place },

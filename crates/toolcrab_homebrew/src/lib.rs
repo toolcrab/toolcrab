@@ -121,15 +121,15 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::without_params(
             OUTDATED,
-            "The installed Homebrew packages that have a newer version, from the last \
-             check (checks first when there was none). Installs and upgrades nothing.",
+            "List outdated Homebrew packages from the last check. These are the installed \
+             packages that have a newer version; it checks first when there was no check. Installs and upgrades nothing.",
             Effect::ReadOnly,
         )
         .reaching_out(),
         CommandSpec::without_params(
             REFRESH,
-            "Read the installed and outdated Homebrew packages again, then list the outdated \
-             ones. Does not run `brew update`; installs and upgrades nothing. Homebrew may \
+            "Check Homebrew for outdated packages again and list them. It reads the installed \
+             and outdated packages. Does not run `brew update`; installs and upgrades nothing. Homebrew may \
              download its package index when it has no copy yet.",
             Effect::ReadOnly,
         )

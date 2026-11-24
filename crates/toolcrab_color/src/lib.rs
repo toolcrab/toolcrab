@@ -116,8 +116,8 @@ fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::without_params(
             PICK,
-            "Show the colour loupe; the picked colour becomes current and is copied. Waits for \
-             the click and returns the colour, or `cancelled` after Esc.",
+            "Pick a colour from the screen with the colour loupe. The picked colour becomes current \
+             and is copied. Waits for the click and returns the colour, or `cancelled` after Esc.",
             Effect::Changes,
         )
         // The loupe must not sample the app's own panels.
@@ -125,7 +125,7 @@ fn specs() -> Vec<CommandSpec> {
         .logs(LogArgs::All),
         CommandSpec {
             name: PICK_STATUS.into(),
-            description: "Where pick number `pick` (from color.pick) stands.".into(),
+            description: "Show where a colour pick stands. `pick` is its number from color.pick.".into(),
             params: json!({
                 "type": "object",
                 "properties": { "pick": { "type": "integer", "minimum": 1, "description": "The pick number." } },
@@ -136,17 +136,17 @@ fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec::without_params(
             CURRENT,
-            "The current colour in the listed formats.",
+            "Show the current colour in the listed formats.",
             Effect::ReadOnly,
         ),
         CommandSpec::without_params(
             HISTORY,
-            "The picked colours, newest first.",
+            "List the picked colours, newest first.",
             Effect::ReadOnly,
         ),
         CommandSpec {
             name: CONVERT.into(),
-            description: "Write a colour in the listed formats (or one `format`). Changes nothing."
+            description: "Convert a colour to the listed formats (or one `format`). Changes nothing."
                 .into(),
             params: json!({
                 "type": "object",
@@ -159,7 +159,8 @@ fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: CONTRAST.into(),
-            description: "The WCAG 2.x contrast ratio of two colours and the levels it passes."
+            description: "Check the contrast ratio of two colours (WCAG 2.x). Returns the ratio and the levels \
+                          it passes."
                 .into(),
             params: json!({
                 "type": "object",
@@ -175,19 +176,19 @@ fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec::without_params(
             CLEAR,
-            "Remove every colour from the history.",
+            "Clear the colour history: remove every colour.",
             Effect::Destructive,
         )
         .logs(LogArgs::All),
         one_color(
             SET,
-            "Make a colour the current one (the history is unchanged).",
+            "Set the current colour (the history is unchanged).",
             Effect::Idempotent,
         )
         .logs(LogArgs::All),
         one_color(
             REMOVE,
-            "Remove one colour from the history.",
+            "Remove one colour from the colour history.",
             Effect::Destructive,
         )
         .logs(LogArgs::All),

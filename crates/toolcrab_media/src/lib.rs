@@ -83,9 +83,9 @@ impl Feature for MediaFeature {
 
     fn commands(&self) -> Vec<CommandSpec> {
         [
-            (PLAY_PAUSE, "Play or pause."),
-            (NEXT, "Skip to the next track."),
-            (PREVIOUS, "Go to the previous track."),
+            (PLAY_PAUSE, "Play or pause media."),
+            (NEXT, "Skip to the next media track."),
+            (PREVIOUS, "Go back to the previous media track."),
         ]
         .into_iter()
         .map(|(name, what)| {

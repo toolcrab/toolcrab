@@ -95,8 +95,8 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
             name: LIST.into(),
-            description: "List the settings with their type, default, current value, \
-                          description and whether agents may change them."
+            description: "List Toolcrab's settings with their current values. Each also has its type, \
+                          default, description and whether agents may change it."
                 .into(),
             params: json!({
                 "type": "object",
@@ -115,7 +115,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         CommandSpec {
             name: SET.into(),
-            description: "Change one setting; it applies at once, like in the Settings window. \
+            description: "Change one Toolcrab setting. It applies at once, like in the Settings window. \
                           Agents may not change privacy settings unless the user allows it, nor \
                           the switches about agents."
                 .into(),
@@ -143,7 +143,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         one(
             RESET,
-            "Set one setting back to its default.",
+            "Reset one setting to its default.",
             Effect::Destructive,
         )
         .logs(LogArgs::Setting {
@@ -152,7 +152,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         CommandSpec::without_params(
             CAPABILITIES,
-            "Everything Toolcrab offers in one answer: the app version, which modules are on, \
+            "Describe everything Toolcrab offers in one answer. It holds the app version, which modules are on, \
              every command with its parameters and annotations, and every setting with its \
              value and allowed values. Contains no clipboard content.",
             Effect::ReadOnly,
@@ -364,7 +364,6 @@ fn capabilities(
         .iter()
         .map(|spec| {
             let mut item = json!(spec);
-            item["tool"] = json!(crate::mcp::tool_name(&spec.name));
             item["annotations"] = crate::mcp::annotations(spec);
             item
         })
@@ -2734,7 +2733,10 @@ pub(crate) mod tests {
             .iter()
             .find(|item| item["name"] == toolcrab_processes::STOP)
             .unwrap();
-        assert_eq!(stop["tool"], "processes_stop");
+        assert!(
+            stop.get("tool").is_none(),
+            "no tool name: compact mode has none"
+        );
         assert_eq!(stop["effect"], "destructive");
         assert_eq!(stop["annotations"]["destructiveHint"], true);
         assert_eq!(stop["params"]["properties"]["port"]["type"], "integer");

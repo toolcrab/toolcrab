@@ -585,7 +585,7 @@ impl Feature for AudioFeature {
             },
             CommandSpec {
                 name: SET.into(),
-                description: "Set an app's volume in percent: 100 = its own volume, 0 = silent, up to 200 = twice as \
+                description: "Set an app's volume in percent. 100 = its own volume, 0 = silent, up to 200 = twice as \
                               loud where the system allows it (Windows: only with audio.boost_above_100 on). 0 also \
                               mutes the app; a volume above 0 unmutes it."
                     .into(),
@@ -604,7 +604,7 @@ impl Feature for AudioFeature {
             .logs(LogArgs::All),
             CommandSpec {
                 name: BALANCE.into(),
-                description: "Set an app's left/right balance: -100 = full left, 0 = centre, 100 = full right. The \
+                description: "Set an app's left/right balance. -100 = full left, 0 = centre, 100 = full right. The \
                               other side fades out; nothing gets louder. Within 4 of the centre is the centre."
                     .into(),
                 params: json!({
@@ -622,8 +622,8 @@ impl Feature for AudioFeature {
             .logs(LogArgs::All),
             CommandSpec {
                 name: MUTE.into(),
-                description: "Mute or unmute an app (muting keeps its volume; unmuting at 0 brings back the volume it \
-                              had before 0, else 100). Use this to silence music."
+                description: "Mute or unmute one app's sound. Muting keeps its volume; unmuting at 0 brings back the \
+                              volume it had before 0, else 100. Use this to silence music."
                     .into(),
                 params: json!({
                     "type": "object",
@@ -640,8 +640,8 @@ impl Feature for AudioFeature {
             .logs(LogArgs::All),
             CommandSpec {
                 name: MUTE_ALL.into(),
-                description: "Mute or unmute all sound: the system output mute of the current output device (what \
-                              the keyboard mute key does). Without `muted` it toggles. Fails when the device has \
+                description: "Mute or unmute all sound, like the keyboard's mute key. It is the system output mute of \
+                              the current output device. Without `muted` it toggles. Fails when the device has \
                               no mute control. Unmuting at 0 % brings back the volume Toolcrab took to 0."
                     .into(),
                 params: json!({
@@ -656,7 +656,7 @@ impl Feature for AudioFeature {
             .logs(LogArgs::All),
             CommandSpec {
                 name: MIC_MUTE.into(),
-                description: "Mute or unmute the microphone: the mute control of the current input device. Without \
+                description: "Mute or unmute the microphone. It uses the mute control of the current input device. Without \
                               `muted` it toggles. Fails when the device has no mute control. Records nothing. \
                               Unmuting at 0 % brings back the volume Toolcrab took to 0."
                     .into(),
@@ -673,8 +673,8 @@ impl Feature for AudioFeature {
             .logs(LogArgs::All),
             CommandSpec {
                 name: DEVICE_BALANCE.into(),
-                description: "Set the left/right balance of the current output device (what the Sound settings \
-                              set): -100 = full left, 0 = centre, 100 = full right. Within 4 of the centre is the \
+                description: "Set the output device's left/right balance. It is the balance of the current output \
+                              device that the Sound settings set: -100 = full left, 0 = centre, 100 = full right. Within 4 of the centre is the \
                               centre. Fails when the device has none (mono, many HDMI and Bluetooth devices)."
                     .into(),
                 params: json!({
@@ -691,7 +691,7 @@ impl Feature for AudioFeature {
             .logs(LogArgs::All),
             CommandSpec {
                 name: STATUS.into(),
-                description: "The system audio state: `output_muted` = the output device is muted, `input_muted` = \
+                description: "Show the output mute, microphone mute and output balance. `output_muted` = the output device is muted, `input_muted` = \
                               the microphone is muted (null when the device has no mute control), \
                               `output_balance` = the output device's balance, -100 to 100, as last read (null \
                               when it has none)."
@@ -702,12 +702,15 @@ impl Feature for AudioFeature {
             },
             CommandSpec::without_params(
                 OUTPUTS,
-                "The output devices: `id` (stable), `name`, `transport` and which one is the default.",
+                "List the audio output devices and which one is the default. Each has `id` (stable), \
+                 `name` and `transport`.",
                 Effect::ReadOnly,
             ),
             CommandSpec {
                 name: SET_OUTPUT.into(),
-                description: "Make a device the system's default output (by id, or by a name that only one device has).".into(),
+                description: "Switch the system's default audio output device. Name it by id, or by a name that only \
+                              one device has."
+                    .into(),
                 params: json!({
                     "type": "object",
                     "properties": { "device": { "type": "string", "description": "Device id or unique name (see audio.outputs)." } },
@@ -720,8 +723,8 @@ impl Feature for AudioFeature {
             .logs(LogArgs::All),
             CommandSpec {
                 name: APP_OUTPUT.into(),
-                description: "Play one app on a chosen output device, or `default` for the system default. \
-                              Remembered by bundle id; while that device is not connected the app plays on the default."
+                description: "Play one app on a chosen output device. Use `default` for the system default. \
+                              Remembered per app; while that device is not connected the app plays on the default."
                     .into(),
                 params: json!({
                     "type": "object",
@@ -738,7 +741,9 @@ impl Feature for AudioFeature {
             .logs(LogArgs::All),
             CommandSpec {
                 name: RESET.into(),
-                description: "Set an app (or, without `app`, every app) back to 100 %, unmuted and centred.".into(),
+                description: "Reset volume, mute and balance of one app, or of every app without `app`. \
+                              Each goes back to 100 %, unmuted and centred."
+                    .into(),
                 params: json!({
                     "type": "object",
                     "properties": { "app": app },

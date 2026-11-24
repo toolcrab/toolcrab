@@ -92,8 +92,8 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
             name: LIST.into(),
-            description: "List clipboard history entries: pinned first, then newest first. A \
-                          likely password shows as dots; one the user kept (`secret: kept`) is a \
+            description: "List clipboard history entries. Pinned entries come first, then the \
+                          rest, newest first. A likely password shows as dots; one the user kept (`secret: kept`) is a \
                           normal entry and shows in full."
                 .into(),
             params: json!({
@@ -121,8 +121,8 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             name: GET.into(),
-            description: "Get one entry's content: text, image file path or file paths. A likely \
-                          password is masked unless named by id with --reveal; one the user kept \
+            description: "Get the content of one clipboard history entry. It is the text, the \
+                          image file's path or the file paths. A likely password is masked unless named by id with --reveal; one the user kept \
                           (`secret: kept`) is a normal entry and is never masked."
                 .into(),
             params: {
@@ -142,8 +142,8 @@ pub fn specs() -> Vec<CommandSpec> {
         .logs(LogArgs::Safe),
         CommandSpec {
             name: COPY.into(),
-            description: "Put an entry back on the clipboard, with its formatting (with --plain: \
-                          the plain text only). Never pastes. Agents may copy a likely password \
+            description: "Copy a clipboard history entry back to the clipboard. It keeps its \
+                          formatting (with --plain: the plain text only). Never pastes. Agents may copy a likely password \
                           only when the user allows it."
                 .into(),
             params: {
@@ -161,19 +161,21 @@ pub fn specs() -> Vec<CommandSpec> {
         .logs(LogArgs::Safe),
         entry_spec(
             PIN,
-            "Pin an entry: it stays on top and is never dropped by the limit.",
+            "Pin a clipboard history entry. It stays on top and is never dropped by the limit.",
             // Pinning moves the entry, so the same index then names another one.
             Effect::Changes,
         ),
-        entry_spec(UNPIN, "Unpin an entry.", Effect::Changes),
+        entry_spec(UNPIN, "Unpin a clipboard history entry.", Effect::Changes),
         entry_spec(
             DELETE,
-            "Delete an entry from the history.",
+            "Delete one entry from the clipboard history.",
             Effect::Destructive,
         ),
         CommandSpec {
             name: CLEAR.into(),
-            description: "Delete every unpinned entry (with --all: pinned ones too).".into(),
+            description: "Clear the clipboard history: delete every unpinned entry. With --all, \
+                          pinned entries too."
+                .into(),
             params: json!({
                 "type": "object",
                 "properties": {
@@ -186,8 +188,8 @@ pub fn specs() -> Vec<CommandSpec> {
         .logs(LogArgs::Safe),
         CommandSpec {
             name: APPS.into(),
-            description: "List the per-app rules: apps whose copies are never saved (never) or \
-                          whose likely passwords are not saved (passwords)."
+            description: "List the per-app clipboard rules. Each names an app whose copies are \
+                          never saved (never) or whose likely passwords are not saved (passwords)."
                 .into(),
             params: json!({ "type": "object", "properties": {} }),
             effect: Effect::ReadOnly,
@@ -196,8 +198,9 @@ pub fn specs() -> Vec<CommandSpec> {
         .needs(Some(Capability::SourceApp)),
         CommandSpec {
             name: APP_RULE.into(),
-            description: "Never save what is copied in an app (never), skip only what looks like a \
-                          password (passwords), or save everything again (save)."
+            description: "Set what the clipboard history saves from one app. It can never save \
+                          what is copied in the app (never), skip only what looks like a password \
+                          (passwords), or save everything again (save)."
                 .into(),
             params: json!({
                 "type": "object",

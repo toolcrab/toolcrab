@@ -188,11 +188,13 @@ fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: START.into(),
             description:
-                "Start a timer: `25` (minutes), `90s`, `10m`, `1h20m`, `1:30`; 1 s to 24 h.".into(),
+                "Start a timer of 1 s to 24 h; a bare number is minutes (`25`). Other durations: \
+                 `90s`, `10m`, `1h20m`, or `1:30` (minutes:seconds; `1:02:03` adds hours)."
+                    .into(),
             params: json!({
                 "type": "object",
                 "properties": {
-                    "duration": { "type": "string", "description": "How long, such as 25, 10m or 1:30." },
+                    "duration": { "type": "string", "description": "How long, such as 25 (a bare number is minutes), 10m or 1:30." },
                     "label": { "type": "string", "description": "A short name (at most 60 characters)." },
                 },
                 "required": ["duration"],
@@ -211,7 +213,7 @@ fn specs() -> Vec<CommandSpec> {
         id_spec(RESUME, "Resume a paused timer.", Effect::Idempotent),
         CommandSpec {
             name: ADD.into(),
-            description: "Add time to a timer (`-1m` takes time away; at least 1 s stays).".into(),
+            description: "Add time to a timer. `-1m` takes time away; at least 1 s stays.".into(),
             params: json!({
                 "type": "object",
                 "properties": {
