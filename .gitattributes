@@ -1,0 +1,2 @@
+# The tests compare text files byte for byte, so every checkout keeps LF (Windows too).
+* text=auto eol=lf
