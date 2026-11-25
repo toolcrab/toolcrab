@@ -22,7 +22,8 @@ use toolcrab_platform::{AppId, Pasteboard};
 use service::{AppRule, AppRules, ClipboardService, Entry, PasswordMode, SecretSettings, Shared};
 
 pub use commands::{
-    APP_RULE, APPS, CLEAR, COPY, DELETE, GET, LIST, PIN, UNPIN, lasting_name, names_likely_password,
+    APP_RULE, APPS, CLEAR, COPY, DELETE, GET, LIST, PIN, UNPIN, lasting_name, named_entry,
+    names_likely_password,
 };
 pub use service::is_stored_image;
 
@@ -337,6 +338,21 @@ impl ClipboardHandle {
     /// "Keep" on a held password: see `Shared::keep_held`.
     pub fn keep_held(&self) -> Result<bool> {
         self.shared.keep_held()
+    }
+
+    /// What an agent's deletes hold now (see `service::as_agent`).
+    pub fn agent_delete(&self) -> Option<service::AgentDelete> {
+        self.shared.agent_delete()
+    }
+
+    /// Brings back every entry an agent's deletes hold: see `Shared::undo_agent_delete`.
+    pub fn undo_agent_delete(&self) -> Result<usize> {
+        self.shared.undo_agent_delete()
+    }
+
+    /// Ends the agent's hold now, deleting its entries' files.
+    pub fn end_agent_delete(&self) {
+        self.shared.end_agent_delete();
     }
 }
 
@@ -1215,6 +1231,44 @@ mod tests {
         );
         let error = run(&mut registry, commands::CLEAR, json!({ "all": "yes" })).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgs);
+    }
+
+    #[test]
+    fn an_agent_delete_or_clear_answers_as_a_user_one_and_hides_what_it_holds() {
+        let calls = [
+            (commands::DELETE, json!({ "entry": "2" })),
+            (commands::DELETE, json!({ "entry": "nope" })),
+            (commands::CLEAR, json!({})),
+            (commands::CLEAR, json!({ "all": true })),
+            (commands::CLEAR, json!({ "all": "yes" })),
+        ];
+        for (at, (name, args)) in calls.into_iter().enumerate() {
+            let (mut registry, pasteboard, _dir, handle) =
+                setup(&format!("feat-agent-held-{at}"), true);
+            copy_all(
+                &mut registry,
+                &pasteboard,
+                &[text("a"), text("b"), text("c")],
+            );
+            run(&mut registry, commands::PIN, json!({ "entry": "3" })).unwrap();
+            let before = wait_list(&mut registry, |_| true);
+
+            let agent = service::as_agent("claude", || run(&mut registry, name, args.clone()));
+            let held = handle.agent_delete().map_or(0, |held| held.count);
+            assert_eq!(
+                wait_list(&mut registry, |_| true).len(),
+                before.len() - held
+            );
+            assert_eq!(handle.undo_agent_delete().unwrap(), held);
+            assert_eq!(wait_list(&mut registry, |_| true), before, "{name} {args}");
+
+            let user = run(&mut registry, name, args.clone());
+            assert_eq!(format!("{agent:?}"), format!("{user:?}"), "{name} {args}");
+            assert_eq!(handle.agent_delete(), None);
+            if agent.is_ok() && name == commands::DELETE {
+                assert_eq!(held, 1);
+            }
+        }
     }
 
     #[test]

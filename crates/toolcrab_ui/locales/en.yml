@@ -429,6 +429,17 @@ settings:
       forget: "Forget"
       clipboard_reads: "May read clipboard history"
       clipboard_reads_description: "Lets this agent list and read what you copied. The switches under “What agents may do” still apply."
+    once:
+      title: "Calls waiting for your answer"
+      help: "Allowing does not repeat the call: the agent has to send the same call again. It covers only that one call, within 5 minutes."
+      clipboard_reads: "Reads the clipboard history, which this agent may not do"
+      switch_off: "Needs “%{switch}”, which is off"
+      asked: "Asked %{when}"
+      allow: "Allow once"
+      dismiss: "Dismiss"
+      entry: "Entry: %{entry}"
+      entry_gone: "The entry is no longer in the clipboard history, so this call cannot succeed."
+      reveal: "Asks to show a likely password in full"
     switches: What agents may do
     switches_description: Agents cannot change these switches through MCP. The CLI may do everything, and an agent that can run shell commands can run it too.
     # A switch's registry description, then when its change takes effect.
@@ -440,7 +451,7 @@ settings:
 # The agent log on the Agents page and its island notice; the agents.log command keeps its
 # own English text.
 agent_log:
-  empty: No agent changes since Toolcrab started.
+  empty: No agent changes yet.
   # One row: how long ago, which agent, what came of the call, and the call (command notation).
   row: "%{when} · %{agent} · %{outcome} · %{summary}"
   agent:
@@ -547,6 +558,12 @@ attention:
     likely_passwords:
       one: "%{count} copy looks like a password"
       other: "%{count} copies look like passwords"
+    agent_delete:
+      one: "An agent deleted %{count} clipboard entry — you can bring it back"
+      other: "An agent deleted %{count} clipboard entries — you can bring them back"
+      agent:
+        one: "%{agent} deleted %{count} clipboard entry — you can bring it back"
+        other: "%{agent} deleted %{count} clipboard entries — you can bring them back"
   accessibility:
     missing:
       macos: Accessibility permission is missing (paste and media keys)
@@ -556,6 +573,12 @@ attention:
   agents:
     question: "Allow %{agent} to use Toolcrab?"
     question_unnamed: "Allow unnamed agents to use Toolcrab?"
+    once:
+      one: "%{count} agent call waits for your answer"
+      other: "%{count} agent calls wait for your answer"
+      agent:
+        one: "%{agent} asks to allow %{count} call"
+        other: "%{agent} asks to allow %{count} calls"
 
 media:
   quick:
@@ -761,6 +784,12 @@ clipboard:
     passwords_rule: Passwords from %{app} will be deleted.
     skipped: Password not saved
     held: Password from %{app} deleted
+    agent_deleted:
+      one: "An agent deleted %{count} entry"
+      other: "An agent deleted %{count} entries"
+      agent:
+        one: "%{agent} deleted %{count} entry"
+        other: "%{agent} deleted %{count} entries"
   settings:
     confirm_title: Never save from %{app}?
     confirm_text: Toolcrab will stop saving everything you copy in %{app}.

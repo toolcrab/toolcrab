@@ -71,7 +71,8 @@ impl Ticket {
 }
 
 /// Starts the socket server. Commands are queued, with their caller, to a main-thread task
-/// that runs them with `settings_commands::dispatch` through `agent_log::dispatch`. Fails with
+/// that runs them through `agent_log::dispatch`: `settings_commands::dispatch` for the CLI,
+/// `settings_commands::dispatch_agent` for agents. Fails with
 /// `toolcrab_ipc::AlreadyRunning` if another instance is listening.
 pub fn start(cx: &mut App) -> anyhow::Result<()> {
     // Features may only be touched on the main thread, so socket threads send each command

@@ -419,6 +419,17 @@ settings:
       forget: "Vergessen"
       clipboard_reads: "Darf den Zwischenablageverlauf lesen"
       clipboard_reads_description: "Dieser Agent darf auflisten und lesen, was du kopiert hast. Die Schalter unter „Was Agenten dürfen“ gelten weiterhin."
+    once:
+      title: "Aufrufe, die auf deine Antwort warten"
+      help: "Erlauben wiederholt den Aufruf nicht: Der Agent muss denselben Aufruf noch einmal senden. Es gilt nur für diesen einen Aufruf, 5 Minuten lang."
+      clipboard_reads: "Liest den Zwischenablageverlauf, was dieser Agent nicht darf"
+      switch_off: "Braucht „%{switch}“, und das ist aus"
+      asked: "Angefragt %{when}"
+      allow: "Einmal erlauben"
+      dismiss: "Ablehnen"
+      entry: "Eintrag: %{entry}"
+      entry_gone: "Der Eintrag ist nicht mehr im Zwischenablageverlauf, daher kann dieser Aufruf nicht gelingen."
+      reveal: "Will ein wahrscheinliches Passwort vollständig zeigen"
     switches: "Was Agenten dürfen"
     switches_description: "Agenten können diese Schalter über MCP nicht ändern. Die CLI darf alles, und ein Agent, der Shell-Befehle ausführen kann, kann sie ebenfalls ausführen."
     switch_description: "%{description} %{restart}"
@@ -427,7 +438,7 @@ settings:
     copy: "Kopieren"
 
 agent_log:
-  empty: "Keine Änderungen durch Agenten seit dem Start von Toolcrab."
+  empty: "Noch keine Änderungen durch Agenten."
   row: "%{when} · %{agent} · %{outcome} · %{summary}"
   agent:
     unnamed: "Unbenannter Agent"
@@ -528,6 +539,12 @@ attention:
     likely_passwords:
       one: "%{count} Kopie sieht wie ein Passwort aus"
       other: "%{count} Kopien sehen wie Passwörter aus"
+    agent_delete:
+      one: "Ein Agent hat %{count} Eintrag aus der Zwischenablage gelöscht – du kannst ihn zurückholen"
+      other: "Ein Agent hat %{count} Einträge aus der Zwischenablage gelöscht – du kannst sie zurückholen"
+      agent:
+        one: "%{agent} hat %{count} Eintrag aus der Zwischenablage gelöscht – du kannst ihn zurückholen"
+        other: "%{agent} hat %{count} Einträge aus der Zwischenablage gelöscht – du kannst sie zurückholen"
   accessibility:
     missing:
       macos: "Berechtigung für Bedienungshilfen fehlt (Einsetzen und Medientasten)"
@@ -537,6 +554,12 @@ attention:
   agents:
     question: "%{agent} erlauben, Toolcrab zu verwenden?"
     question_unnamed: "Agenten ohne Namen erlauben, Toolcrab zu verwenden?"
+    once:
+      one: "%{count} Agentenaufruf wartet auf deine Antwort"
+      other: "%{count} Agentenaufrufe warten auf deine Antwort"
+      agent:
+        one: "%{agent} bittet, %{count} Aufruf zu erlauben"
+        other: "%{agent} bittet, %{count} Aufrufe zu erlauben"
 
 media:
   quick:
@@ -742,6 +765,12 @@ clipboard:
     passwords_rule: "Passwörter aus %{app} werden gelöscht."
     skipped: "Passwort nicht gespeichert"
     held: "Passwort aus %{app} gelöscht"
+    agent_deleted:
+      one: "Ein Agent hat %{count} Eintrag gelöscht"
+      other: "Ein Agent hat %{count} Einträge gelöscht"
+      agent:
+        one: "%{agent} hat %{count} Eintrag gelöscht"
+        other: "%{agent} hat %{count} Einträge gelöscht"
   settings:
     confirm_title: "Nie aus %{app} speichern?"
     confirm_text: "Toolcrab speichert nichts mehr, was in %{app} kopiert wird."

@@ -67,6 +67,8 @@ pub enum Verdict {
     Refuse(CommandError),
     /// Refused, and the user is asked about the agent.
     Ask(CommandError),
+    /// Refused unless the user allows this one call (`once`); the guard still applies.
+    Confirm(CommandError),
 }
 
 /// The verdict on a call by `caller` from agent `key` with record `permission`, of a command
@@ -97,7 +99,7 @@ pub fn decide(
             ),
         )),
         Some(Decision::Allowed) if reads_content && !permission.clipboard_reads => {
-            Verdict::Refuse(CommandError::new(
+            Verdict::Confirm(CommandError::new(
                 ErrorCode::Failed,
                 format!(
                     "Refused: {who} may not read the clipboard history. Only the user can allow \
@@ -155,11 +157,15 @@ pub fn waiting(cx: &App) -> Vec<&'static str> {
 }
 
 /// Stores the user's `permission` for agent `key` (`None` forgets the record) and drops its
-/// question. The user's path: no guard.
+/// question; a changed record also drops its "Allow once" requests. The user's path: no guard.
 pub fn store(key: &str, permission: Option<AgentPermission>, cx: &mut App) {
+    let before = setting::agent_permission(crate::settings::get(cx), key);
     crate::settings::update(cx, |settings| {
         setting::set_agent_permission(settings, key, permission);
     });
+    if setting::agent_permission(crate::settings::get(cx), key) != before {
+        cx.default_global::<super::once::Once>().forget(key);
+    }
     cx.default_global::<Questions>().forget(key);
     cx.refresh_windows();
 }
@@ -317,7 +323,7 @@ mod tests {
                     let verdict = decide(Caller::Mcp, key, permission, reads_content);
                     let code = |verdict: &Verdict| match verdict {
                         Verdict::Run => None,
-                        Verdict::Refuse(error) | Verdict::Ask(error) => {
+                        Verdict::Refuse(error) | Verdict::Ask(error) | Verdict::Confirm(error) => {
                             assert!(error.message.starts_with("Refused: "), "{error:?}");
                             Some(error.code)
                         }
@@ -335,6 +341,11 @@ mod tests {
                         matches!(verdict, Verdict::Ask(_)),
                         record.is_none(),
                         "only an agent not asked yet is asked about"
+                    );
+                    assert_eq!(
+                        matches!(verdict, Verdict::Confirm(_)),
+                        want == Some(ErrorCode::Failed),
+                        "only a clipboard read may be allowed once"
                     );
                 }
             }

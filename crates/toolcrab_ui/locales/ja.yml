@@ -411,6 +411,17 @@ settings:
       forget: "削除"
       clipboard_reads: "クリップボード履歴の読み取りを許可"
       clipboard_reads_description: "このエージェントはコピーした内容を一覧表示して読み取れます。「エージェントに許可すること」のスイッチも引き続き適用されます。"
+    once:
+      title: "回答を待っている呼び出し"
+      help: "許可しても呼び出しは再実行されません。エージェントが同じ呼び出しをもう一度送る必要があります。許可はその1回の呼び出しにだけ、5分間有効です。"
+      clipboard_reads: "クリップボード履歴を読み取ります（このエージェントには許可されていません）"
+      switch_off: "「%{switch}」が必要ですが、オフになっています"
+      asked: "依頼: %{when}"
+      allow: "1回だけ許可"
+      dismiss: "却下"
+      entry: "項目: %{entry}"
+      entry_gone: "この項目はもうクリップボード履歴にないため、この呼び出しは成功しません。"
+      reveal: "パスワードと思われる項目の全文表示を求めています"
     switches: "エージェントに許可すること"
     switches_description: "エージェントはMCP経由でこれらのスイッチを変更できません。CLIはすべて操作でき、シェルコマンドを実行できるエージェントもCLIを使えます。"
     switch_description: "%{description}%{restart}"
@@ -419,7 +430,7 @@ settings:
     copy: "コピー"
 
 agent_log:
-  empty: "Toolcrabの起動後、エージェントによる変更はありません。"
+  empty: "エージェントによる変更はまだありません。"
   row: "%{when} · %{agent} · %{outcome} · %{summary}"
   agent:
     unnamed: "名前のないエージェント"
@@ -508,6 +519,10 @@ attention:
   clipboard:
     likely_passwords:
       other: "パスワードと思われるコピーが%{count}件あります"
+    agent_delete:
+      other: "エージェントがクリップボードの項目%{count}件を削除しました — 元に戻せます"
+      agent:
+        other: "%{agent} がクリップボードの項目%{count}件を削除しました — 元に戻せます"
   accessibility:
     missing:
       macos: "アクセシビリティの許可がありません（ペーストとメディアキー）"
@@ -517,6 +532,10 @@ attention:
   agents:
     question: "%{agent} に Toolcrab の使用を許可しますか？"
     question_unnamed: "名前のないエージェントに Toolcrab の使用を許可しますか？"
+    once:
+      other: "エージェントの呼び出し%{count}件が回答を待っています"
+      agent:
+        other: "%{agent} が呼び出し%{count}件の許可を求めています"
 
 media:
   quick:
@@ -720,6 +739,10 @@ clipboard:
     passwords_rule: "%{app}のパスワードは削除されます。"
     skipped: "パスワードは保存されませんでした"
     held: "%{app}のパスワードを削除しました"
+    agent_deleted:
+      other: "エージェントが%{count}件の項目を削除しました"
+      agent:
+        other: "%{agent} が%{count}件の項目を削除しました"
   settings:
     confirm_title: "%{app}からのコピーを保存しないようにしますか？"
     confirm_text: "Toolcrabは、%{app}でコピーしたものをすべて保存しなくなります。"

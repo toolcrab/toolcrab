@@ -43,7 +43,10 @@ use toolcrab_ui::{
 
 use crate::ClipboardHandle;
 use crate::service::{AppRule, Entry, PASSWORD_UNDO_WINDOW, PasswordMode, matches_shown};
-use apps_logic::{Banner, UNDO_BAR_HEIGHT, UNDO_WINDOW, action_label, app_name, kind_label};
+use apps_logic::{
+    Banner, UNDO_BAR_HEIGHT, UNDO_WINDOW, action_label, agent_banner, app_name, kind_label,
+    shown_banner,
+};
 use cards_logic::placeholder_bars;
 use cards_logic::{OpenTarget, open_target, open_tooltip, target_missing};
 use clear_logic::{CONFIRM_WINDOW, ClearArm, ClearClick};
@@ -189,6 +192,12 @@ pub struct ClipboardModel {
     banner: Option<Banner>,
     /// Ends the undo window; dropping it cancels the timer.
     banner_timer: Option<Task<()>>,
+    /// The bar of entries an agent deleted, while the service holds them (`agent_banner`).
+    agent_bar: Option<Banner>,
+    /// Takes `agent_bar` away at its `until`; dropping it cancels the timer.
+    agent_timer: Option<Task<()>>,
+    /// Display names of agent keys, given by the app; without it every agent is unnamed.
+    agent_names: Option<AgentNames>,
     /// `[clipboard] privacy`, kept here by the app; every history view reads it.
     privacy: bool,
     /// Saves privacy mode after the history's own toggle changed it.
@@ -197,6 +206,9 @@ pub struct ClipboardModel {
 
 /// Saves privacy mode (`true`: on); runs on the main thread after the model changed.
 pub type OnPrivacyChange = Rc<dyn Fn(bool, &mut App)>;
+
+/// The display name of an agent's settings key; `None` for an unnamed agent.
+pub type AgentNames = Rc<dyn Fn(&str) -> Option<String>>;
 
 impl ClipboardModel {
     /// Creates the model and starts listening for history changes. Create it once per app.
@@ -214,10 +226,14 @@ impl ClipboardModel {
                 looks: HashMap::new(),
                 banner: None,
                 banner_timer: None,
+                agent_bar: None,
+                agent_timer: None,
+                agent_names: None,
                 privacy: false,
                 on_privacy_change: None,
             };
             model.load_looks(cx);
+            model.sync_agent_delete(cx);
             model
         });
         let weak = model.downgrade();
@@ -227,6 +243,7 @@ impl ClipboardModel {
                     model.entries = model.handle.entries();
                     model.load_looks(cx);
                     model.sync_held(cx);
+                    model.sync_agent_delete(cx);
                     cx.notify();
                 });
                 if refreshed.is_err() {
@@ -283,6 +300,13 @@ impl ClipboardModel {
         self.on_privacy_change = Some(save);
     }
 
+    /// Names agents in the bar of their deletes.
+    pub fn set_agent_names(&mut self, names: AgentNames, cx: &mut Context<Self>) {
+        self.agent_names = Some(names);
+        self.agent_bar = None;
+        self.sync_agent_delete(cx);
+    }
+
     /// How `app` is shown: its name and icon once fetched, else the end of its id.
     pub fn app_look(&self, app: &AppId) -> AppLook {
         self.looks.get(app).cloned().unwrap_or_else(|| AppLook {
@@ -330,9 +354,14 @@ impl ClipboardModel {
         }
     }
 
-    /// The undo bar to show above the history.
+    /// The one bar to show above the history (`shown_banner`).
     pub fn banner(&self) -> Option<&Banner> {
-        self.banner.as_ref()
+        shown_banner(self.banner.as_ref(), self.agent_bar.as_ref())
+    }
+
+    /// The bar of entries an agent deleted, while they can be brought back.
+    pub fn agent_bar(&self) -> Option<&Banner> {
+        self.agent_bar.as_ref()
     }
 
     /// The entries marked as likely passwords now.
@@ -425,6 +454,43 @@ impl ClipboardModel {
         }
     }
 
+    /// Follows what an agent's deletes hold; ending a hold does not notify, so a timer takes
+    /// the bar away at its `until`.
+    fn sync_agent_delete(&mut self, cx: &mut Context<Self>) {
+        let names = self.agent_names.clone();
+        let bar = agent_banner(self.handle.agent_delete().as_ref(), Instant::now(), |key| {
+            names.as_ref().and_then(|names| names(key))
+        });
+        if bar == self.agent_bar {
+            return;
+        }
+        self.agent_timer = match &bar {
+            Some(Banner::AgentDelete { until, .. }) => {
+                let until = *until;
+                Some(cx.spawn(async move |model, cx| {
+                    let left = until.saturating_duration_since(Instant::now());
+                    cx.background_executor().timer(left).await;
+                    let _ = model.update(cx, |model, cx| {
+                        model.sync_agent_delete(cx);
+                        cx.notify();
+                    });
+                }))
+            }
+            _ => None,
+        };
+        self.agent_bar = bar;
+    }
+
+    /// Undo on the agent's bar: every entry its deletes hold comes back.
+    pub fn undo_agent_delete(&mut self, cx: &mut Context<Self>) {
+        self.agent_timer = None;
+        self.agent_bar = None;
+        if let Err(error) = self.handle.undo_agent_delete() {
+            eprintln!("toolcrab: {error:#}");
+        }
+        cx.notify();
+    }
+
     /// The bar's button: Keep stores a skipped password, Undo brings back the entry (and the
     /// app's saving).
     pub fn undo_never_save(&mut self, cx: &mut Context<Self>) {
@@ -457,7 +523,8 @@ impl ClipboardModel {
     }
 }
 
-/// The bar above the history while an app rule or a held password offers Undo.
+/// The bar above the history while an app rule, a held password or an agent's deletes offer
+/// Undo.
 fn banner_bar(model: &Entity<ClipboardModel>, cx: &App) -> Option<AnyElement> {
     let banner = model.read(cx).banner()?.clone();
     let theme = cx.theme();
@@ -482,7 +549,10 @@ fn banner_bar(model: &Entity<ClipboardModel>, cx: &App) -> Option<AnyElement> {
                     .xsmall()
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
-                        model.update(cx, |model, cx| model.undo_never_save(cx));
+                        model.update(cx, |model, cx| match banner {
+                            Banner::AgentDelete { .. } => model.undo_agent_delete(cx),
+                            _ => model.undo_never_save(cx),
+                        });
                     }),
             )
             .into_any_element(),

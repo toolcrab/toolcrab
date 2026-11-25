@@ -1,11 +1,15 @@
 //! Named pipes, the Windows transport. Every handle is overlapped, so reads and writes keep the
 //! same timeouts a socket has. The pipe is owned by the current user and only they and SYSTEM
-//! may open it; a client talks only to a pipe whose owner is its own user.
+//! may open it; a client talks only to a pipe whose owner is its own user. A client's program
+//! is checked as a socket peer's is; its user needs no check, the pipe's access list does that.
 
 use std::cell::Cell;
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
+use std::fs;
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,15 +37,18 @@ use windows::Win32::System::IO::{
     CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    WaitNamedPipeW,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, INFINITE, OpenProcessToken, SetEvent, WaitForMultipleObjects,
+    CreateEventW, GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetEvent,
+    WaitForMultipleObjects,
 };
 use windows::core::{PCWSTR, PWSTR};
 
-use super::Endpoint;
+use super::{Endpoint, Peer, Trust, judge};
 use crate::server::AlreadyRunning;
 
 /// How long a client waits while every pipe instance is busy; a socket's backlog plays this role.
@@ -350,6 +357,44 @@ pub(crate) fn listen(endpoint: &Endpoint) -> Result<Listener> {
 
 /// Nothing is left behind: the pipe goes with its last handle.
 pub(crate) fn remove(_: &Endpoint) {}
+
+/// Judges each client's program against our own, read now; the user is the pipe's to check.
+pub(crate) fn checker() -> impl Fn(&Stream) -> Trust + Send + Sync + 'static {
+    let program = std::env::current_exe().and_then(fs::canonicalize).ok();
+    move |stream| {
+        // The same placeholder user on both sides: the pipe's access list did the user check.
+        let peer = Peer {
+            uid: Some(0),
+            program: client_program(stream),
+        };
+        judge(&peer, 0, program.as_deref(), cfg!(debug_assertions))
+    }
+}
+
+/// The program of the process at the client end of `stream`, canonicalized.
+fn client_program(stream: &Stream) -> Option<PathBuf> {
+    let mut pid = 0;
+    // SAFETY: `pid` is writable; the handle is a live pipe.
+    unsafe { GetNamedPipeClientProcessId(stream.raw(), &mut pid) }.ok()?;
+    // SAFETY: no handle is inherited; the result is checked.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    // SAFETY: a fresh handle nothing else owns.
+    let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+    let mut buffer = vec![0u16; 32 * 1024];
+    let mut len = buffer.len() as u32;
+    // SAFETY: `buffer` is writable for `len` UTF-16 units.
+    unsafe {
+        QueryFullProcessImageNameW(
+            HANDLE(process.as_raw_handle()),
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .ok()?;
+    let path = OsString::from_wide(buffer.get(..len as usize)?);
+    fs::canonicalize(path).ok()
+}
 
 pub(super) fn user_id() -> io::Result<String> {
     UserSid::current()?.to_string()
@@ -749,6 +794,18 @@ mod tests {
         let client = connect_soon(&endpoint);
         assert!(new.accept().is_ok());
         let _client = client.join().unwrap();
+    }
+
+    #[test]
+    fn a_client_of_our_own_is_seen_as_our_program() {
+        let endpoint = endpoint("peer");
+        let listener = listen(&endpoint).unwrap();
+        let client = connect_soon(&endpoint);
+        let served = listener.accept().unwrap();
+        let _client = client.join().unwrap();
+        let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+        assert_eq!(client_program(&served), Some(own));
+        assert_eq!(checker()(&served), Trust::Trusted);
     }
 
     #[test]

@@ -427,6 +427,17 @@ settings:
       forget: "Dimentica"
       clipboard_reads: "Può leggere la cronologia degli appunti"
       clipboard_reads_description: "Questo agente potrà elencare e leggere ciò che hai copiato. Gli interruttori in “Cosa possono fare gli agenti” restano validi."
+    once:
+      title: "Chiamate in attesa della tua risposta"
+      help: "Consentire non ripete la chiamata: l’agente deve inviare di nuovo la stessa chiamata. Vale solo per quella chiamata, entro 5 minuti."
+      clipboard_reads: "Legge la cronologia degli appunti, cosa che questo agente non può fare"
+      switch_off: "Richiede “%{switch}”, che è disattivato"
+      asked: "Richiesta %{when}"
+      allow: "Consenti una volta"
+      dismiss: "Ignora"
+      entry: "Voce: %{entry}"
+      entry_gone: "La voce non è più nella cronologia degli appunti, quindi questa chiamata non può riuscire."
+      reveal: "Chiede di mostrare per intero una probabile password"
     switches: Cosa possono fare gli agenti
     switches_description: Gli agenti non possono modificare questi interruttori tramite MCP. La CLI può fare tutto, e anche un agente che può eseguire comandi della shell può usarla.
     switch_description: "%{description} %{restart}"
@@ -435,7 +446,7 @@ settings:
     copy: Copia
 
 agent_log:
-  empty: Nessuna modifica degli agenti dall'avvio di Toolcrab.
+  empty: Nessuna modifica degli agenti finora.
   row: "%{when} · %{agent} · %{outcome} · %{summary}"
   agent:
     unnamed: "Agente senza nome"
@@ -548,6 +559,14 @@ attention:
       one: "%{count} copia sembra una password"
       many: "%{count} copie sembrano password"
       other: "%{count} copie sembrano password"
+    agent_delete:
+      one: "Un agente ha eliminato %{count} voce degli appunti: puoi recuperarla"
+      many: "Un agente ha eliminato %{count} voci degli appunti: puoi recuperarle"
+      other: "Un agente ha eliminato %{count} voci degli appunti: puoi recuperarle"
+      agent:
+        one: "%{agent} ha eliminato %{count} voce degli appunti: puoi recuperarla"
+        many: "%{agent} ha eliminato %{count} voci degli appunti: puoi recuperarle"
+        other: "%{agent} ha eliminato %{count} voci degli appunti: puoi recuperarle"
   accessibility:
     missing:
       macos: Manca il permesso di Accessibilità (incolla e tasti multimediali)
@@ -557,6 +576,14 @@ attention:
   agents:
     question: "Consentire a %{agent} di usare Toolcrab?"
     question_unnamed: "Consentire agli agenti senza nome di usare Toolcrab?"
+    once:
+      one: "%{count} chiamata di agente attende la tua risposta"
+      many: "%{count} chiamate di agenti attendono la tua risposta"
+      other: "%{count} chiamate di agenti attendono la tua risposta"
+      agent:
+        one: "%{agent} chiede di consentire %{count} chiamata"
+        many: "%{agent} chiede di consentire %{count} chiamate"
+        other: "%{agent} chiede di consentire %{count} chiamate"
 
 media:
   quick:
@@ -764,6 +791,14 @@ clipboard:
     passwords_rule: Le password da %{app} verranno eliminate.
     skipped: Password non salvata
     held: Password da %{app} eliminata
+    agent_deleted:
+      one: "Un agente ha eliminato %{count} voce"
+      many: "Un agente ha eliminato %{count} voci"
+      other: "Un agente ha eliminato %{count} voci"
+      agent:
+        one: "%{agent} ha eliminato %{count} voce"
+        many: "%{agent} ha eliminato %{count} voci"
+        other: "%{agent} ha eliminato %{count} voci"
   settings:
     confirm_title: Non salvare mai da %{app}?
     confirm_text: Toolcrab smetterà di salvare tutto ciò che copi in %{app}.

@@ -427,6 +427,17 @@ settings:
       forget: "Esquecer"
       clipboard_reads: "Pode ler o histórico da área de transferência"
       clipboard_reads_description: "Este agente poderá listar e ler o que você copiou. As chaves em “O que os agentes podem fazer” continuam valendo."
+    once:
+      title: "Chamadas aguardando sua resposta"
+      help: "Permitir não repete a chamada: o agente precisa enviar a mesma chamada de novo. Vale só para essa chamada, por 5 minutos."
+      clipboard_reads: "Lê o histórico da área de transferência, o que este agente não pode fazer"
+      switch_off: "Precisa de “%{switch}”, que está desligado"
+      asked: "Solicitada %{when}"
+      allow: "Permitir uma vez"
+      dismiss: "Dispensar"
+      entry: "Item: %{entry}"
+      entry_gone: "O item não está mais no histórico da área de transferência, então esta chamada não pode dar certo."
+      reveal: "Pede para mostrar por completo uma provável senha"
     switches: "O que os agentes podem fazer"
     switches_description: "Os agentes não podem alterar estas opções pelo MCP. A CLI pode fazer tudo, e um agente que pode executar comandos de shell também pode usá-la."
     switch_description: "%{description} %{restart}"
@@ -435,7 +446,7 @@ settings:
     copy: "Copiar"
 
 agent_log:
-  empty: "Nenhuma alteração de agente desde que o Toolcrab foi iniciado."
+  empty: "Nenhuma alteração de agente ainda."
   row: "%{when} · %{agent} · %{outcome} · %{summary}"
   agent:
     unnamed: "Agente sem nome"
@@ -548,6 +559,14 @@ attention:
       one: "%{count} cópia parece uma senha"
       many: "%{count} cópias parecem senhas"
       other: "%{count} cópias parecem senhas"
+    agent_delete:
+      one: "Um agente apagou %{count} item da área de transferência — você pode recuperá-lo"
+      many: "Um agente apagou %{count} itens da área de transferência — você pode recuperá-los"
+      other: "Um agente apagou %{count} itens da área de transferência — você pode recuperá-los"
+      agent:
+        one: "%{agent} apagou %{count} item da área de transferência — você pode recuperá-lo"
+        many: "%{agent} apagou %{count} itens da área de transferência — você pode recuperá-los"
+        other: "%{agent} apagou %{count} itens da área de transferência — você pode recuperá-los"
   accessibility:
     missing:
       macos: "Falta a permissão de Acessibilidade (colar e teclas de mídia)"
@@ -557,6 +576,14 @@ attention:
   agents:
     question: "Permitir que %{agent} use o Toolcrab?"
     question_unnamed: "Permitir que agentes sem nome usem o Toolcrab?"
+    once:
+      one: "%{count} chamada de agente aguarda sua resposta"
+      many: "%{count} chamadas de agentes aguardam sua resposta"
+      other: "%{count} chamadas de agentes aguardam sua resposta"
+      agent:
+        one: "%{agent} pede para permitir %{count} chamada"
+        many: "%{agent} pede para permitir %{count} chamadas"
+        other: "%{agent} pede para permitir %{count} chamadas"
 
 media:
   quick:
@@ -764,6 +791,14 @@ clipboard:
     passwords_rule: "As senhas de %{app} serão apagadas."
     skipped: "Senha não salva"
     held: "Senha de %{app} apagada"
+    agent_deleted:
+      one: "Um agente apagou %{count} item"
+      many: "Um agente apagou %{count} itens"
+      other: "Um agente apagou %{count} itens"
+      agent:
+        one: "%{agent} apagou %{count} item"
+        many: "%{agent} apagou %{count} itens"
+        other: "%{agent} apagou %{count} itens"
   settings:
     confirm_title: "Nunca salvar de %{app}?"
     confirm_text: "O Toolcrab deixará de salvar tudo o que você copiar em %{app}."

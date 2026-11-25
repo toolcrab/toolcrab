@@ -319,7 +319,10 @@ pub fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, Comm
             text("window").unwrap_or(WINDOWS[0]),
             main_window::close(cx),
         )),
-        ATTENTION_LIST => Ok(crate::attention::listing(&crate::attention::current(cx))),
+        ATTENTION_LIST => Ok(crate::attention::listing_for(
+            &crate::attention::current(cx),
+            caller,
+        )),
         _ => widget_command(&command, caller, cx),
     }
 }

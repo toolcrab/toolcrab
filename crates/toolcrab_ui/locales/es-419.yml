@@ -427,6 +427,17 @@ settings:
       forget: "Olvidar"
       clipboard_reads: "Puede leer el historial del portapapeles"
       clipboard_reads_description: "Este agente podrá listar y leer lo que copiaste. Los interruptores de “Qué pueden hacer los agentes” siguen aplicándose."
+    once:
+      title: "Llamadas que esperan tu respuesta"
+      help: "Permitir no repite la llamada: el agente tiene que enviar la misma llamada otra vez. Solo cubre esa llamada, durante 5 minutos."
+      clipboard_reads: "Lee el historial del portapapeles, y este agente no puede hacerlo"
+      switch_off: "Necesita “%{switch}”, que está desactivado"
+      asked: "Solicitada %{when}"
+      allow: "Permitir una vez"
+      dismiss: "Descartar"
+      entry: "Entrada: %{entry}"
+      entry_gone: "La entrada ya no está en el historial del portapapeles, así que esta llamada no puede funcionar."
+      reveal: "Pide mostrar completa una probable contraseña"
     switches: "Qué pueden hacer los agentes"
     switches_description: "Los agentes no pueden cambiar estos interruptores mediante MCP. La CLI puede hacerlo todo, y un agente que puede ejecutar comandos de shell también puede usarla."
     switch_description: "%{description} %{restart}"
@@ -435,7 +446,7 @@ settings:
     copy: "Copiar"
 
 agent_log:
-  empty: "Ningún agente hizo cambios desde que se inició Toolcrab."
+  empty: "Ningún agente hizo cambios todavía."
   row: "%{when} · %{agent} · %{outcome} · %{summary}"
   agent:
     unnamed: "Agente sin nombre"
@@ -548,6 +559,14 @@ attention:
       one: "%{count} copia parece una contraseña"
       many: "%{count} copias parecen contraseñas"
       other: "%{count} copias parecen contraseñas"
+    agent_delete:
+      one: "Un agente eliminó %{count} entrada del portapapeles: puedes recuperarla"
+      many: "Un agente eliminó %{count} entradas del portapapeles: puedes recuperarlas"
+      other: "Un agente eliminó %{count} entradas del portapapeles: puedes recuperarlas"
+      agent:
+        one: "%{agent} eliminó %{count} entrada del portapapeles: puedes recuperarla"
+        many: "%{agent} eliminó %{count} entradas del portapapeles: puedes recuperarlas"
+        other: "%{agent} eliminó %{count} entradas del portapapeles: puedes recuperarlas"
   accessibility:
     missing:
       macos: "Falta el permiso de Accesibilidad (pegar y teclas multimedia)"
@@ -557,6 +576,14 @@ attention:
   agents:
     question: "¿Permitir que %{agent} use Toolcrab?"
     question_unnamed: "¿Permitir que los agentes sin nombre usen Toolcrab?"
+    once:
+      one: "%{count} llamada de agente espera tu respuesta"
+      many: "%{count} llamadas de agentes esperan tu respuesta"
+      other: "%{count} llamadas de agentes esperan tu respuesta"
+      agent:
+        one: "%{agent} pide permitir %{count} llamada"
+        many: "%{agent} pide permitir %{count} llamadas"
+        other: "%{agent} pide permitir %{count} llamadas"
 
 media:
   quick:
@@ -764,6 +791,14 @@ clipboard:
     passwords_rule: "Las contraseñas de %{app} se eliminarán."
     skipped: "Contraseña no guardada"
     held: "Contraseña de %{app} eliminada"
+    agent_deleted:
+      one: "Un agente eliminó %{count} entrada"
+      many: "Un agente eliminó %{count} entradas"
+      other: "Un agente eliminó %{count} entradas"
+      agent:
+        one: "%{agent} eliminó %{count} entrada"
+        many: "%{agent} eliminó %{count} entradas"
+        other: "%{agent} eliminó %{count} entradas"
   settings:
     confirm_title: "¿Nunca guardar de %{app}?"
     confirm_text: "Toolcrab dejará de guardar todo lo que se copie en %{app}."

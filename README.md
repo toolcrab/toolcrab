@@ -248,7 +248,7 @@ toolcrab widgets add home media     # add the media controls to Home, at half wi
 toolcrab widgets remove island timer
 toolcrab widgets move home gpu 1    # put the GPU card first on Home
 toolcrab widgets wide island media on   # full width (off: half)
-toolcrab agents log                 # what agents changed since the app started, and what was refused
+toolcrab agents log                 # what agents changed, and what was refused
 toolcrab agents permit codex allowed --clipboard-reads   # allow an agent (or denied, forget)
 ```
 
@@ -296,6 +296,18 @@ only while it has an answer or a question. Only you change these, in that page o
 commands could still run the `toolcrab` CLI or edit the settings file, and the name an agent
 goes by is what the program that starts `toolcrab mcp` says it is: the permission keeps
 well-behaved agents apart and is not a security boundary.
+
+When an allowed agent's call is refused only because it reads the clipboard history or needs a
+switch that is off, Toolcrab asks you instead: the call waits at the top of Settings → Agents
+(and in the attention indicator) with Allow once and Dismiss; a call about a clipboard entry
+shows which one, a likely password as dots. Allow once lets the agent send that same call one
+time within 5 minutes; nothing is saved and the switches stay as they are.
+
+An allowed agent may delete clipboard entries (`clipboard.delete`, `clipboard.clear`), but
+nothing it deletes is lost at once: for 5 minutes the clipboard history shows a bar such as
+"Codex deleted 3 entries" with Undo, and the attention indicator lists it and opens the
+history. Undo puts the entries back in their places with their pins; after 5 minutes, or when
+Toolcrab quits, they are gone for good.
 
 The commands Connect runs, to do it by hand:
 
@@ -360,8 +372,9 @@ then `tools/list` and `tools/call` with the protocol version in each request's `
 - **What the user sees.** Each agent call that changes something, each password an agent
   reads in full, and each call the guard refuses, shows a short notice on the closed island
   ("Agent changed", "Agent revealed", "Agent blocked"; calls
-  less than 2 s apart share one notice, "Agent 3 changes") and goes into a log of the last 50
-  calls, kept until the app quits: `toolcrab agents log` or the command `agents.log`. A row has
+  less than 2 s apart share one notice, "Agent 3 changes") and goes into a log of the last 500
+  calls, kept across restarts (the newest 50 shown by `toolcrab agents log` or the command
+  `agents.log`). A row has
   the time, the agent, the command, a summary and ok or refused (also every call of an agent you
   have not allowed or have denied); the summary never holds clipboard text
   or the value of a privacy or agent setting. Other read-only calls (an entry the user kept,
@@ -373,8 +386,9 @@ then `tools/list` and `tools/call` with the protocol version in each request's `
 
 Homebrew is read only for the CLI and agents (`homebrew.outdated`, `homebrew.refresh`);
 upgrades run only from the app's buttons. This is a guard against mistakes, not a sandbox: the
-app believes the caller kind a client declares, so any program of your user, and an agent that
-can run shell commands, can run the CLI, edit `config.toml` or read the history files as well.
+app believes the caller kind a client declares only from its own program, but any program of
+your user, and an agent that can run shell commands, can run the CLI, edit `config.toml` or read
+the history files as well.
 Text the password check did not mark, and a copy you kept, is plain for agents too.
 
 ## Adding a language

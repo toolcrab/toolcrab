@@ -3,10 +3,10 @@
 //! functions, no GPUI.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::service::apps::{fallback_name, is_own_app, is_protected};
-use crate::service::{AppRule, AppRules, EntryKind};
+use crate::service::{AgentDelete, AppRule, AppRules, EntryKind};
 use toolcrab_platform::AppId;
 use toolcrab_ui::{t, tn};
 
@@ -34,6 +34,14 @@ pub enum Banner {
     /// A likely password was not saved (`PasswordMode::Skip`); Keep stores it. It lasts
     /// `PASSWORD_UNDO_WINDOW`.
     Skipped { id: String },
+    /// Entries agent `agent` (its settings key) deleted are held until `until`; Undo brings
+    /// them back. `name`: the agent's display name, `None` for an unnamed agent.
+    AgentDelete {
+        agent: String,
+        name: Option<String>,
+        count: usize,
+        until: Instant,
+    },
 }
 
 impl Banner {
@@ -48,6 +56,7 @@ impl Banner {
             Banner::PasswordsRule { name, .. } => passwords_rule_undo_text(name),
             Banner::Held { name, .. } => held_text(name),
             Banner::Skipped { .. } => t!("clipboard.banner.skipped"),
+            Banner::AgentDelete { name, count, .. } => agent_deleted_text(name.as_deref(), *count),
         }
     }
 
@@ -63,8 +72,45 @@ impl Banner {
     pub fn held_id(&self) -> Option<&str> {
         match self {
             Banner::Held { id, .. } | Banner::Skipped { id } => Some(id),
-            Banner::Undo { .. } | Banner::PasswordsRule { .. } => None,
+            Banner::Undo { .. } | Banner::PasswordsRule { .. } | Banner::AgentDelete { .. } => None,
         }
+    }
+}
+
+/// The bar for what an agent's deletes hold at `now`; none once its `until` has passed.
+/// `name` gives an agent key's display name, `None` for an unnamed agent.
+pub fn agent_banner(
+    held: Option<&AgentDelete>,
+    now: Instant,
+    name: impl Fn(&str) -> Option<String>,
+) -> Option<Banner> {
+    held.filter(|held| held.count > 0 && now < held.until)
+        .map(|held| Banner::AgentDelete {
+            agent: held.agent.clone(),
+            name: name(&held.agent),
+            count: held.count,
+            until: held.until,
+        })
+}
+
+/// The one bar shown: a never-save or password bar, which lasts seconds, wins; the agent's
+/// bar shows before and after it.
+pub fn shown_banner<'a>(
+    short: Option<&'a Banner>,
+    agent: Option<&'a Banner>,
+) -> Option<&'a Banner> {
+    short.or(agent)
+}
+
+/// "Codex deleted 3 entries"; a neutral subject without `name`.
+pub fn agent_deleted_text(name: Option<&str>, count: usize) -> String {
+    match name {
+        Some(name) => tn!(
+            "clipboard.banner.agent_deleted.agent",
+            count as u64,
+            agent = name
+        ),
+        None => tn!("clipboard.banner.agent_deleted", count as u64),
     }
 }
 
@@ -420,6 +466,97 @@ mod tests {
             assert!(!needs_confirm(&id(ordinary), AppRule::Passwords));
         }
     }
+
+    fn agent_held(count: usize, until: Instant) -> AgentDelete {
+        AgentDelete {
+            agent: "codex".into(),
+            count,
+            until,
+        }
+    }
+
+    fn codex(key: &str) -> Option<String> {
+        (key == "codex").then(|| "Codex".to_string())
+    }
+
+    #[test]
+    fn an_agent_hold_shows_its_bar_until_it_ends() {
+        let now = Instant::now();
+        let until = now + Duration::from_secs(300);
+        let bar = agent_banner(Some(&agent_held(3, until)), now, codex).unwrap();
+        assert_eq!(
+            bar,
+            Banner::AgentDelete {
+                agent: "codex".into(),
+                name: Some("Codex".into()),
+                count: 3,
+                until,
+            }
+        );
+        assert_eq!(bar.text(), "Codex deleted 3 entries");
+        assert_eq!(bar.button(), "Undo");
+        assert_eq!(bar.held_id(), None);
+        assert_eq!(agent_banner(None, now, codex), None, "no hold");
+        assert_eq!(
+            agent_banner(Some(&agent_held(3, until)), until, codex),
+            None,
+            "its time is up"
+        );
+        assert_eq!(agent_banner(Some(&agent_held(0, until)), now, codex), None);
+        let unnamed = AgentDelete {
+            agent: "unnamed".into(),
+            ..agent_held(1, until)
+        };
+        let bar = agent_banner(Some(&unnamed), now, codex).unwrap();
+        assert_eq!(bar.text(), "An agent deleted 1 entry");
+    }
+
+    #[test]
+    fn the_agent_bar_counts_its_entries_in_each_language() {
+        assert_eq!(
+            agent_deleted_text(Some("Codex"), 1),
+            "Codex deleted 1 entry"
+        );
+        assert_eq!(agent_deleted_text(None, 21), "An agent deleted 21 entries");
+        let uk = |name: Option<&str>, count: u64| match name {
+            Some(name) => toolcrab_ui::i18n::plural_in(
+                "uk",
+                "clipboard.banner.agent_deleted.agent",
+                count,
+                &[("agent", &name)],
+            ),
+            None => {
+                toolcrab_ui::i18n::plural_in("uk", "clipboard.banner.agent_deleted", count, &[])
+            }
+        };
+        assert_eq!(uk(Some("Codex"), 1), "Codex видалив 1 запис");
+        assert_eq!(uk(Some("Codex"), 3), "Codex видалив 3 записи");
+        assert_eq!(uk(None, 5), "Агент видалив 5 записів");
+        let ru = toolcrab_ui::i18n::plural_in(
+            "ru",
+            "clipboard.banner.agent_deleted.agent",
+            2,
+            &[("agent", &"Codex")],
+        );
+        assert_eq!(ru, "Codex удалил 2 записи");
+    }
+
+    #[test]
+    fn a_short_bar_shows_first_and_the_agent_bar_before_and_after_it() {
+        let now = Instant::now();
+        let agent = agent_banner(Some(&agent_held(2, now + AGENT_WINDOW)), now, codex);
+        let held = Banner::Held {
+            id: "1".into(),
+            app: "a".into(),
+            name: "A".into(),
+        };
+        assert_eq!(shown_banner(None, None), None);
+        assert_eq!(shown_banner(None, agent.as_ref()), agent.as_ref());
+        assert_eq!(shown_banner(Some(&held), agent.as_ref()), Some(&held));
+        assert_eq!(shown_banner(Some(&held), None), Some(&held));
+    }
+
+    const AGENT_WINDOW: Duration = crate::service::AGENT_UNDO_WINDOW;
 
     #[test]
     fn the_bar_adds_its_height_and_the_gap_only_while_shown() {

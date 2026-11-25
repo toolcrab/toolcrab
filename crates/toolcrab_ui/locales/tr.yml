@@ -419,6 +419,17 @@ settings:
       forget: "Unut"
       clipboard_reads: "Pano geçmişini okuyabilir"
       clipboard_reads_description: "Bu ajan kopyaladıklarını listeleyip okuyabilir. “Ajanların yapabilecekleri” altındaki anahtarlar yine geçerlidir."
+    once:
+      title: "Yanıtını bekleyen çağrılar"
+      help: "İzin vermek çağrıyı yinelemez: ajanın aynı çağrıyı yeniden göndermesi gerekir. İzin yalnızca o tek çağrı için, 5 dakika geçerlidir."
+      clipboard_reads: "Pano geçmişini okuyor; bu ajanın buna izni yok"
+      switch_off: "“%{switch}” gerekiyor ama kapalı"
+      asked: "İstek: %{when}"
+      allow: "Bir kez izin ver"
+      dismiss: "Reddet"
+      entry: "Kayıt: %{entry}"
+      entry_gone: "Bu kayıt artık pano geçmişinde değil, bu yüzden bu çağrı başarılı olamaz."
+      reveal: "Olası bir parolayı tamamen göstermek istiyor"
     switches: "Ajanların yapabilecekleri"
     switches_description: "Ajanlar bu anahtarları MCP üzerinden değiştiremez. CLI her şeyi yapabilir ve kabuk komutları çalıştırabilen bir ajan da CLI'ı kullanabilir."
     switch_description: "%{description} %{restart}"
@@ -427,7 +438,7 @@ settings:
     copy: "Kopyala"
 
 agent_log:
-  empty: "Toolcrab başladığından beri ajan değişikliği yok."
+  empty: "Henüz ajan değişikliği yok."
   row: "%{when} · %{agent} · %{outcome} · %{summary}"
   agent:
     unnamed: "Adsız ajan"
@@ -528,6 +539,12 @@ attention:
     likely_passwords:
       one: "%{count} kopya parolaya benziyor"
       other: "%{count} kopya parolaya benziyor"
+    agent_delete:
+      one: "Bir ajan panodan %{count} öğeyi sildi — geri getirebilirsin"
+      other: "Bir ajan panodan %{count} öğeyi sildi — geri getirebilirsin"
+      agent:
+        one: "%{agent} panodan %{count} öğeyi sildi — geri getirebilirsin"
+        other: "%{agent} panodan %{count} öğeyi sildi — geri getirebilirsin"
   accessibility:
     missing:
       macos: "Erişilebilirlik izni eksik (yapıştırma ve medya tuşları)"
@@ -537,6 +554,12 @@ attention:
   agents:
     question: "%{agent} Toolcrab'i kullanabilsin mi?"
     question_unnamed: "Adsız ajanlar Toolcrab'i kullanabilsin mi?"
+    once:
+      one: "%{count} ajan çağrısı yanıtını bekliyor"
+      other: "%{count} ajan çağrısı yanıtını bekliyor"
+      agent:
+        one: "%{agent} %{count} çağrıya izin istiyor"
+        other: "%{agent} %{count} çağrıya izin istiyor"
 
 media:
   quick:
@@ -742,6 +765,12 @@ clipboard:
     passwords_rule: "%{app} uygulamasından parolalar silinecek."
     skipped: "Parola kaydedilmedi"
     held: "%{app} uygulamasından parola silindi"
+    agent_deleted:
+      one: "Bir ajan %{count} öğeyi sildi"
+      other: "Bir ajan %{count} öğeyi sildi"
+      agent:
+        one: "%{agent} %{count} öğeyi sildi"
+        other: "%{agent} %{count} öğeyi sildi"
   settings:
     confirm_title: "%{app} uygulamasından hiçbir şey kaydedilmesin mi?"
     confirm_text: "Toolcrab, %{app} uygulamasında kopyaladığınız her şeyi kaydetmeyi bırakacak."

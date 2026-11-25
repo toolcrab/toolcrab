@@ -444,6 +444,11 @@ pub fn lasting_name(entries: &[Entry], wanted: &str) -> Result<String> {
     Ok(if reads_as_index { wanted } else { id }.to_string())
 }
 
+/// The entry `wanted` (an index or an id) names now, as the commands find it.
+pub fn named_entry<'a>(entries: &'a [Entry], wanted: &str) -> Option<&'a Entry> {
+    find(entries, wanted).ok()
+}
+
 /// An entry by 1-based index (all digits) or by id (anything else).
 pub(crate) fn find<'a>(entries: &'a [Entry], wanted: &str) -> Result<&'a Entry> {
     if !wanted.is_empty() && wanted.chars().all(|c| c.is_ascii_digit()) {

@@ -111,12 +111,22 @@ fn the_settings_pages_keep_their_order_ids_titles_and_icons() {
 }
 
 /// The sources in the order `attention::current` asks them.
-const ATTENTION_ORDER: [&str; 4] = ["homebrew", "clipboard", "settings", "accessibility"];
+const ATTENTION_ORDER: [&str; 5] = [
+    "homebrew",
+    "clipboard",
+    "settings",
+    "accessibility",
+    crate::agents::permission::SOURCE,
+];
 
 #[test]
 fn the_attention_items_keep_their_ids_severities_targets_and_order() {
-    use crate::attention::{Attention, Item, accessibility_items, config_items, listing};
-    use toolcrab_clipboard::ui::contract::clipboard_items;
+    use crate::agents::once::{Once, Rule};
+    use crate::agents::permission::{UNNAMED, attention_items};
+    use crate::attention::{
+        Attention, Item, accessibility_items, config_items, listing, once_items,
+    };
+    use toolcrab_clipboard::ui::contract::{agent_delete_items, clipboard_items};
     use toolcrab_homebrew::ui::contract::homebrew_items;
     let path = std::path::Path::new("/tmp/config.toml.broken-1");
     let row = |items: &[Item]| -> Vec<Value> {
@@ -155,6 +165,16 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
             "items": row(&clipboard_items(likely, signal)),
         }));
     }
+    for (count, agent, name) in [
+        (0, "codex", Some("Codex")),
+        (3, "codex", Some("Codex")),
+        (1, UNNAMED, None),
+    ] {
+        items.push(json!({
+            "clipboard_agent_delete": [count, agent, name],
+            "items": row(&agent_delete_items(count, agent, name)),
+        }));
+    }
     for (granted, needed) in [(true, true), (false, false), (false, true)] {
         items.push(json!({
             "accessibility": [granted, needed],
@@ -164,11 +184,32 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     for copy in [None, Some(path)] {
         items.push(json!({ "config": copy.is_some(), "items": row(&config_items(copy)) }));
     }
+    let (mut once, now) = (Once::default(), std::time::Instant::now());
+    let mut agents = |calls: &[(&'static str, &str)]| {
+        for &(agent, command) in calls {
+            let rules = vec![Rule::ClipboardReads];
+            once.ask(now, agent, command, json!({}), rules, || {
+                command.to_string()
+            });
+        }
+        let mut items = attention_items(&["codex", UNNAMED]);
+        items.extend(once_items(&once.waiting(now)));
+        items
+    };
+    let questions = agents(&[]);
+    items.push(json!({ "agents": "questions", "items": row(&questions) }));
+    let one = agents(&[("codex", "clipboard.list")]);
+    items.push(json!({ "agents": "one call", "items": row(&one) }));
+    let several = agents(&[("claude_code", "clipboard.list")]);
+    items.push(json!({ "agents": "several calls", "items": row(&several) }));
     let mut all = Attention::default();
     all.set(ATTENTION_ORDER[0], homebrew_items(Some(3), false, true));
-    all.set(ATTENTION_ORDER[1], clipboard_items(1, true));
+    let mut clipboard = clipboard_items(1, true);
+    clipboard.extend(agent_delete_items(3, "codex", Some("Codex")));
+    all.set(ATTENTION_ORDER[1], clipboard);
     all.set(ATTENTION_ORDER[2], config_items(Some(path)));
     all.set(ATTENTION_ORDER[3], accessibility_items(false, true));
+    all.set(ATTENTION_ORDER[4], several);
     items.push(json!({ "listing": listing(&all) }));
     check("ui_attention.jsonl", &lines(&items));
 }

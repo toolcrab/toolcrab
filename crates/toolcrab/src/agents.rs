@@ -10,6 +10,7 @@ pub mod config_file;
 pub mod connect;
 pub mod detect;
 mod jsonc;
+pub mod once;
 pub mod permission;
 
 use std::ffi::OsString;

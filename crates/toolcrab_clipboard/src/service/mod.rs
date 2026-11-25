@@ -63,6 +63,47 @@ impl Pending {
     }
 }
 
+/// How long entries an agent deleted can be brought back before they and their files go.
+pub const AGENT_UNDO_WINDOW: Duration = Duration::from_secs(5 * 60);
+
+/// Entries an agent deleted, in the order they were taken, kept with their files.
+struct AgentHold {
+    agent: String,
+    taken: Vec<Taken>,
+    until: Instant,
+}
+
+/// What an agent's deletes hold now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentDelete {
+    /// The agent's record key.
+    pub agent: String,
+    pub count: usize,
+    /// When the entries go for good.
+    pub until: Instant,
+}
+
+thread_local! {
+    static ACTING_AGENT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `run` with every `ClipboardService::delete` and `clear` on this thread held for agent
+/// `agent` (see `Shared::agent_delete`) instead of destroyed; answers stay the same.
+pub fn as_agent<R>(agent: &str, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ACTING_AGENT.set(self.0.take());
+        }
+    }
+    let _restore = Restore(ACTING_AGENT.replace(Some(agent.to_string())));
+    run()
+}
+
+fn acting_agent() -> Option<String> {
+    ACTING_AGENT.with_borrow(Clone::clone)
+}
+
 enum Why {
     /// The entry went with a new rule for its app; the UI ends the undo, and undoing also
     /// removes the rule.
@@ -165,6 +206,8 @@ pub struct Shared {
     rules: Mutex<AppRules>,
     on_rule_change: Mutex<Option<OnRuleChange>>,
     pending: Mutex<Option<Pending>>,
+    /// Apart from `pending`, so neither undo ends the other.
+    agent_hold: Mutex<Option<AgentHold>>,
     secret_settings: Mutex<SecretSettings>,
 }
 
@@ -503,25 +546,44 @@ impl Shared {
     }
 
     /// Deletes the entries whose `Likely` mark outlived `LIKELY_SECRET_LIFETIME_SECS` at
-    /// `now` (Unix seconds), in `PasswordMode::Expire`. Reports a change only when one went.
+    /// `now` (Unix seconds), in `PasswordMode::Expire`, also from an agent's hold. Reports a
+    /// change only when one went.
     fn sweep_secrets(&self, now: u64) -> Result<()> {
         if self.secret_settings().mode != PasswordMode::Expire {
             return Ok(());
         }
         let store = self.store()?;
-        {
+        let held_went = {
+            let mut slot = lock(&self.agent_hold);
+            let went = slot.as_mut().is_some_and(|hold| {
+                let before = hold.taken.len();
+                hold.taken.retain(|taken| {
+                    let expired = taken.entry.is_expired_secret(now);
+                    if expired {
+                        store.delete_files(&taken.entry.owned_files());
+                    }
+                    !expired
+                });
+                hold.taken.len() != before
+            });
+            slot.take_if(|hold| hold.taken.is_empty());
+            went
+        };
+        let saved = {
             let mut history = lock(&self.history);
-            if !history.has_likely_secret() {
-                return Ok(());
-            }
-            let Some(orphans) = history.remove_expired_secrets(now) else {
-                return Ok(());
-            };
-            store.delete_files(&orphans);
-            save(self, &store, &history)?;
+            let orphans = history
+                .has_likely_secret()
+                .then(|| history.remove_expired_secrets(now))
+                .flatten();
+            orphans.map(|orphans| {
+                store.delete_files(&orphans);
+                save(self, &store, &history)
+            })
+        };
+        if held_went || saved.is_some() {
+            self.notify();
         }
-        self.notify();
-        Ok(())
+        saved.unwrap_or(Ok(()))
     }
 
     /// Ends the undo of the last `never_save` or held password: its entry's files are deleted.
@@ -541,6 +603,80 @@ impl Shared {
             && let Ok(store) = self.store()
         {
             store.delete_files(&taken.entry.owned_files());
+        }
+    }
+
+    /// The entries an agent's deletes hold now; never their content.
+    pub fn agent_delete(&self) -> Option<AgentDelete> {
+        lock(&self.agent_hold).as_ref().map(|hold| AgentDelete {
+            agent: hold.agent.clone(),
+            count: hold.taken.len(),
+            until: hold.until,
+        })
+    }
+
+    /// Brings every held entry back to its place with its pin, time and files; one whose
+    /// content was copied again meanwhile is not (its files go), and the limit then applies as
+    /// after any change. How many held entries are in the history again.
+    pub fn undo_agent_delete(&self) -> Result<usize> {
+        let store = self.store()?;
+        let Some(hold) = lock(&self.agent_hold).take() else {
+            return Ok(0);
+        };
+        let ids: Vec<String> = hold.taken.iter().map(|t| t.entry.id.clone()).collect();
+        let restored = {
+            let mut history = lock(&self.history);
+            store.delete_files(&history.put_back_all(hold.taken));
+            save(self, &store, &history)?;
+            let back = history.in_copy_order();
+            ids.iter()
+                .filter(|id| back.iter().any(|entry| &entry.id == *id))
+                .count()
+        };
+        self.notify();
+        Ok(restored)
+    }
+
+    /// Ends the agent's hold now: its entries' files are deleted.
+    pub fn end_agent_delete(&self) {
+        let hold = lock(&self.agent_hold).take();
+        self.end_agent_hold(hold);
+    }
+
+    /// Holds `taken` for `agent` until `AGENT_UNDO_WINDOW` after `now`. One hold at a time:
+    /// the same agent's hold grows and its window restarts; another agent's is ended first.
+    fn hold_for_agent(&self, agent: String, taken: Vec<Taken>, now: Instant) {
+        let until = now + AGENT_UNDO_WINDOW;
+        let ended = {
+            let mut slot = lock(&self.agent_hold);
+            match slot.as_mut() {
+                Some(hold) if hold.agent == agent => {
+                    hold.taken.extend(taken);
+                    hold.until = until;
+                    None
+                }
+                _ => slot.replace(AgentHold {
+                    agent,
+                    taken,
+                    until,
+                }),
+            }
+        };
+        self.end_agent_hold(ended);
+    }
+
+    fn end_expired_agent_hold(&self, now: Instant) {
+        let expired = lock(&self.agent_hold).take_if(|hold| now >= hold.until);
+        self.end_agent_hold(expired);
+    }
+
+    fn end_agent_hold(&self, hold: Option<AgentHold>) {
+        if let Some(hold) = hold
+            && let Ok(store) = self.store()
+        {
+            for taken in hold.taken {
+                store.delete_files(&taken.entry.owned_files());
+            }
         }
     }
 }
@@ -636,15 +772,47 @@ impl ClipboardService {
     }
 
     /// Deletes an entry (and its image) and saves. False when there is no entry with `id`.
+    /// Inside `as_agent`, held instead.
     pub fn delete(&self, id: &str) -> Result<bool> {
+        if let Some(agent) = acting_agent() {
+            return Ok(
+                self.hold_taken(agent, |history| history.take(id).into_iter().collect())? > 0,
+            );
+        }
         let changed = self.change(|history| history.delete(id).map(|orphans| ((), orphans)))?;
         Ok(changed.is_some())
     }
 
-    /// Removes unpinned entries, or all when `all`, and saves. Returns how many went.
+    /// Removes unpinned entries, or all when `all`, and saves. Returns how many went. Inside
+    /// `as_agent`, held instead.
     pub fn clear(&self, all: bool) -> Result<usize> {
+        if let Some(agent) = acting_agent() {
+            return self.hold_taken(agent, |history| history.take_cleared(all));
+        }
         let removed = self.change(|history| Some(history.clear(all)).filter(|(n, _)| *n > 0))?;
         Ok(removed.unwrap_or(0))
+    }
+
+    /// Takes entries out with `take`, saves and holds them for `agent`. How many were taken.
+    fn hold_taken(
+        &self,
+        agent: String,
+        take: impl FnOnce(&mut History) -> Vec<Taken>,
+    ) -> Result<usize> {
+        let (taken, saved) = {
+            let mut history = lock(&self.shared.history);
+            let taken = take(&mut history);
+            if taken.is_empty() {
+                return Ok(0);
+            }
+            let saved = save(&self.shared, &self.store, &history);
+            (taken, saved)
+        };
+        let count = taken.len();
+        self.shared.hold_for_agent(agent, taken, Instant::now());
+        self.shared.notify();
+        saved?;
+        Ok(count)
     }
 
     /// Records Toolcrab's own write of `entry` marked concealed, which the watcher cannot read
@@ -687,6 +855,7 @@ impl Drop for ClipboardService {
             let _ = thread.join();
         }
         self.shared.finish_never_save();
+        self.shared.end_agent_delete();
         *lock(&self.shared.history) = History::default();
         *lock(&self.shared.dir) = None;
         self.shared.notify();
@@ -773,12 +942,15 @@ impl Worker {
         }
     }
 
-    /// The poll's housekeeping: expired likely passwords and an expired held password go.
+    /// The poll's housekeeping: expired likely passwords, an expired held password and an
+    /// expired agent hold go.
     fn sweep(&self) {
         if let Err(error) = self.shared.sweep_secrets(unix_now()) {
             eprintln!("toolcrab: expired clipboard passwords not deleted: {error:#}");
         }
-        self.shared.finish_expired_hold(Instant::now());
+        let now = Instant::now();
+        self.shared.finish_expired_hold(now);
+        self.shared.end_expired_agent_hold(now);
     }
 
     /// Reads the pasteboard and stores the copy if it passes the limits; a text or link that
@@ -2025,6 +2197,333 @@ mod tests {
         assert_ne!(found[0].id, b);
         assert_eq!(files_in(&dir, "rich"), 0);
         assert!(shared.app_rules().is_empty());
+    }
+
+    fn held(shared: &Shared) -> Option<(String, usize)> {
+        shared.agent_delete().map(|held| (held.agent, held.count))
+    }
+
+    #[test]
+    fn an_agent_delete_is_held_and_undo_brings_it_back_exactly() {
+        let (dir, _pasteboard, shared, service) = never_save_setup("svc-agent-one");
+        let before = shared.entries();
+        let order = copy_order_ids(&shared);
+        let b = before[0].clone();
+        assert!(b.pinned && b.has_rich());
+        let started = Instant::now();
+        assert!(as_agent("claude", || service.delete(&b.id)).unwrap());
+        assert!(shared.entries().iter().all(|entry| entry.id != b.id));
+        assert_eq!(files_in(&dir, "rich"), 2, "the files wait for the undo");
+        let saved = fs::read_to_string(dir.join("history.json")).unwrap();
+        assert!(!saved.contains(&b.id), "saved without it");
+        let hold = shared.agent_delete().unwrap();
+        assert_eq!((hold.agent.as_str(), hold.count), ("claude", 1));
+        assert!(hold.until >= started + AGENT_UNDO_WINDOW);
+
+        assert_eq!(shared.undo_agent_delete().unwrap(), 1);
+        assert_eq!(shared.entries(), before, "same id, pin, time, formatting");
+        assert_eq!(copy_order_ids(&shared), order);
+        assert_eq!(files_in(&dir, "rich"), 2);
+        assert_eq!(shared.agent_delete(), None);
+        assert_eq!(shared.undo_agent_delete().unwrap(), 0, "only once");
+    }
+
+    #[test]
+    fn an_agent_clear_with_or_without_all_comes_back_in_order() {
+        for all in [false, true] {
+            let (dir, _pasteboard, shared, service) =
+                never_save_setup(&format!("svc-agent-clear-{all}"));
+            let before = shared.entries();
+            let order = copy_order_ids(&shared);
+            let removed = as_agent("claude", || service.clear(all)).unwrap();
+            assert_eq!(removed, if all { 4 } else { 3 });
+            assert_eq!(shared.entries().len(), 4 - removed);
+            assert_eq!(held(&shared), Some(("claude".into(), removed)));
+            assert_eq!((files_in(&dir, "images"), files_in(&dir, "rich")), (1, 2));
+            assert_eq!(shared.undo_agent_delete().unwrap(), removed);
+            assert_eq!(shared.entries(), before);
+            assert_eq!(copy_order_ids(&shared), order);
+        }
+    }
+
+    #[test]
+    fn an_agent_hold_ends_at_its_window_and_its_files_go() {
+        let (dir, _pasteboard, shared, service) = never_save_setup("svc-agent-end");
+        as_agent("claude", || service.clear(true)).unwrap();
+        let until = shared.agent_delete().unwrap().until;
+        shared.end_expired_agent_hold(until - Duration::from_secs(1));
+        assert!(shared.agent_delete().is_some(), "window - 1 s");
+        shared.end_expired_agent_hold(until);
+        assert_eq!(shared.agent_delete(), None);
+        assert_eq!((files_in(&dir, "images"), files_in(&dir, "rich")), (0, 0));
+        assert_eq!(shared.undo_agent_delete().unwrap(), 0);
+        assert_eq!(service.entries(), []);
+    }
+
+    #[test]
+    fn the_same_agent_adds_to_its_hold_and_another_agent_ends_it() {
+        let (dir, _pasteboard, shared, service) = never_save_setup("svc-agent-two");
+        let e = service.entries();
+        as_agent("claude", || service.delete(&e[0].id)).unwrap();
+        let first = shared.agent_delete().unwrap().until;
+        as_agent("claude", || service.delete(&e[3].id)).unwrap();
+        assert_eq!(held(&shared), Some(("claude".into(), 2)));
+        assert!(
+            shared.agent_delete().unwrap().until >= first,
+            "the window restarts"
+        );
+        as_agent("codex", || service.delete(&e[1].id)).unwrap();
+        assert_eq!(held(&shared), Some(("codex".into(), 1)));
+        assert_eq!(files_in(&dir, "rich"), 0, "claude's hold is gone");
+        assert_eq!(shared.undo_agent_delete().unwrap(), 1);
+        let ids: Vec<String> = service.entries().into_iter().map(|e| e.id).collect();
+        assert_eq!(ids, [e[1].id.clone(), e[2].id.clone()]);
+
+        as_agent("claude", || service.delete(&e[1].id)).unwrap();
+        shared.end_agent_delete();
+        assert_eq!(shared.undo_agent_delete().unwrap(), 0);
+        assert_eq!(service.entries().len(), 1);
+    }
+
+    #[test]
+    fn a_user_delete_or_clear_holds_nothing() {
+        let (dir, _pasteboard, shared, service) = never_save_setup("svc-agent-user");
+        let b = service.entries()[0].id.clone();
+        assert!(service.delete(&b).unwrap());
+        assert_eq!(shared.agent_delete(), None);
+        assert_eq!(files_in(&dir, "rich"), 0);
+        as_agent("claude", || ());
+        assert_eq!(service.clear(true).unwrap(), 3, "after the agent's scope");
+        assert_eq!(shared.agent_delete(), None);
+        assert_eq!(files_in(&dir, "images"), 0);
+    }
+
+    #[test]
+    fn stopping_or_a_restart_leaves_nothing_held_and_no_stray_files() {
+        let (dir, _pasteboard, _shared, service) = never_save_setup("svc-agent-stop");
+        let b = service.entries()[0].id.clone();
+        as_agent("claude", || service.delete(&b)).unwrap();
+        // A second service on the same folder loads what a start after a crash would.
+        let restarted = Arc::<Shared>::default();
+        let next = start_with(&FakePasteboard::new(), &dir, &restarted);
+        wait_for(&next, |e| e.len() == 3);
+        assert_eq!(restarted.agent_delete(), None);
+        assert_eq!((files_in(&dir, "images"), files_in(&dir, "rich")), (1, 0));
+        drop(next);
+
+        let (dir, _pasteboard, shared, quitting) = never_save_setup("svc-agent-quit");
+        as_agent("claude", || quitting.clear(true)).unwrap();
+        drop(quitting);
+        assert_eq!(shared.agent_delete(), None);
+        assert_eq!((files_in(&dir, "images"), files_in(&dir, "rich")), (0, 0));
+        drop(service);
+    }
+
+    #[test]
+    fn never_save_undo_and_an_agent_hold_leave_each_other_alone() {
+        for agent_first in [true, false] {
+            let (_dir, _pasteboard, shared, service) =
+                never_save_setup(&format!("svc-agent-never-{agent_first}"));
+            let before = shared.entries();
+            let e = before.clone();
+            let agent = || as_agent("claude", || service.delete(&e[2].id)).unwrap();
+            if agent_first {
+                agent();
+                shared.never_save(&e[0].id).unwrap();
+            } else {
+                shared.never_save(&e[0].id).unwrap();
+                agent();
+            }
+            assert_eq!(held(&shared), Some(("claude".into(), 1)));
+            if agent_first {
+                assert!(shared.undo_never_save().unwrap());
+                assert_eq!(shared.undo_agent_delete().unwrap(), 1);
+            } else {
+                assert_eq!(shared.undo_agent_delete().unwrap(), 1);
+                assert!(shared.undo_never_save().unwrap());
+            }
+            assert_eq!(shared.entries(), before);
+        }
+    }
+
+    #[test]
+    fn a_held_password_and_an_agent_hold_leave_each_other_alone() {
+        for agent_first in [true, false] {
+            let dir = test_dir(&format!("svc-agent-password-{agent_first}"));
+            let pasteboard = FakePasteboard::new();
+            let shared = expiring();
+            shared.set_app_rules(passwords_rule("com.vault"));
+            let service = start_with(&pasteboard, &dir, &shared);
+            copy_from(&service, &pasteboard, "older", None);
+            let older = service.entries()[0].id.clone();
+            let agent = || as_agent("claude", || service.delete(&older)).unwrap();
+            if agent_first {
+                agent();
+            }
+            pasteboard.copy(text_from(PASSWORD, "com.vault"));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while shared.held_password_app().is_none() && Instant::now() < deadline {
+                thread::sleep(POLL);
+            }
+            if !agent_first {
+                agent();
+            }
+            assert_eq!(shared.held_password_app().as_deref(), Some("com.vault"));
+            assert_eq!(held(&shared), Some(("claude".into(), 1)));
+            assert!(service.entries().is_empty(), "neither is listed");
+            if agent_first {
+                assert!(shared.keep_held().unwrap());
+                assert_eq!(shared.undo_agent_delete().unwrap(), 1);
+            } else {
+                assert_eq!(shared.undo_agent_delete().unwrap(), 1);
+                assert!(shared.undo_never_save().unwrap());
+            }
+            assert_eq!(texts(&service.entries()), [PASSWORD, "older"]);
+        }
+    }
+
+    #[test]
+    fn undo_after_an_agent_delete_skips_content_copied_again() {
+        let (dir, pasteboard, shared, service) = never_save_setup("svc-agent-dup");
+        let before = service.entries();
+        as_agent("claude", || service.clear(false)).unwrap();
+        copy_from(&service, &pasteboard, "d", None);
+        let again = service.entries()[0].id.clone();
+        assert_eq!(
+            shared.undo_agent_delete().unwrap(),
+            2,
+            "d stays the newer copy"
+        );
+        let entries = service.entries();
+        assert_eq!(texts(&entries).iter().filter(|t| *t == "d").count(), 1);
+        assert!(entries.iter().any(|e| e.id == again));
+        assert_eq!(entries.len(), before.len());
+        assert_eq!(files_in(&dir, "images"), 1);
+    }
+
+    /// A service loaded with a full unpinned part: u1 (newest) … u50, each with `rich/u<i>.html`.
+    fn full_history(
+        name: &str,
+    ) -> (
+        toolcrab_core::testing::TempDir,
+        FakePasteboard,
+        Arc<Shared>,
+        ClipboardService,
+    ) {
+        let dir = test_dir(name);
+        fs::create_dir_all(dir.join("rich")).unwrap();
+        let entries: Vec<serde_json::Value> = (1..=MAX_UNPINNED)
+            .map(|i| {
+                let mut entry =
+                    saved_entry(&format!("u{i}"), &format!("u{i}"), i as u64, false, None);
+                entry["rich"] = serde_json::json!({ "html": format!("u{i}.html") });
+                fs::write(dir.join("rich").join(format!("u{i}.html")), b"<b>u</b>").unwrap();
+                entry
+            })
+            .collect();
+        write_history(&dir, &entries);
+        let pasteboard = FakePasteboard::new();
+        let shared = expiring();
+        let service = start_with(&pasteboard, &dir, &shared);
+        wait_for(&service, |e| e.len() == MAX_UNPINNED);
+        (dir, pasteboard, shared, service)
+    }
+
+    fn rich_files(dir: &std::path::Path, ids: impl IntoIterator<Item = usize>) -> Vec<bool> {
+        ids.into_iter()
+            .map(|i| dir.join("rich").join(format!("u{i}.html")).exists())
+            .collect()
+    }
+
+    #[test]
+    fn undo_applies_the_limit_once_so_no_live_entry_is_lost() {
+        let (dir, pasteboard, shared, service) = full_history("svc-agent-limit");
+        as_agent("claude", || service.delete("u49")).unwrap();
+        as_agent("claude", || service.delete("u50")).unwrap();
+        copy_from(&service, &pasteboard, "n1", None);
+        copy_from(&service, &pasteboard, "n2", None);
+        assert_eq!(
+            shared.undo_agent_delete().unwrap(),
+            0,
+            "both are the oldest"
+        );
+        let mut expected = vec!["n2".to_string(), "n1".to_string()];
+        expected.extend((1..=48).map(|i| format!("u{i}")));
+        assert_eq!(texts(&service.entries()), expected);
+        assert!(rich_files(&dir, 1..=48).into_iter().all(|kept| kept));
+        assert_eq!(rich_files(&dir, 49..=50), [false, false]);
+    }
+
+    #[test]
+    fn undo_of_a_hold_larger_than_the_free_room_drops_the_oldest_held() {
+        let (dir, pasteboard, shared, service) = full_history("svc-agent-room");
+        assert_eq!(as_agent("claude", || service.clear(false)).unwrap(), 50);
+        for text in ["n1", "n2", "n3"] {
+            copy_from(&service, &pasteboard, text, None);
+        }
+        assert_eq!(shared.undo_agent_delete().unwrap(), 47);
+        let mut expected = vec!["n3".to_string(), "n2".to_string(), "n1".to_string()];
+        expected.extend((1..=47).map(|i| format!("u{i}")));
+        assert_eq!(texts(&service.entries()), expected);
+        assert!(rich_files(&dir, 1..=47).into_iter().all(|kept| kept));
+        assert_eq!(rich_files(&dir, 48..=50), [false, false, false]);
+    }
+
+    #[test]
+    fn a_hold_whose_save_fails_still_reaches_the_ui() {
+        let (dir, _pasteboard, shared, service) = never_save_setup("svc-agent-save-fail");
+        let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = changes.clone();
+        shared.set_on_change(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        fs::remove_file(dir.join("history.json")).unwrap();
+        fs::create_dir_all(dir.join("history.json").join("blocked")).unwrap();
+        let b = service.entries()[0].id.clone();
+        assert!(as_agent("claude", || service.delete(&b)).is_err());
+        assert_eq!(held(&shared), Some(("claude".into(), 1)));
+        assert_eq!(changes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_expired_likely_password_goes_from_an_agent_hold_too() {
+        for with_plain in [true, false] {
+            let dir = test_dir(&format!("svc-agent-secret-{with_plain}"));
+            let created = unix_now() - (LIKELY_SECRET_LIFETIME_SECS - 60);
+            let mut likely = saved_entry("likely", "Xk9mP2vL5qWz", 0, false, Some("likely"));
+            likely["created_at"] = created.into();
+            likely["rich"] = serde_json::json!({ "html": "likely.html" });
+            fs::create_dir_all(dir.join("rich")).unwrap();
+            fs::write(dir.join("rich").join("likely.html"), b"<b>x</b>").unwrap();
+            write_history(
+                &dir,
+                &[likely, saved_entry("plain", "plain", 30, false, None)],
+            );
+            let shared = expiring();
+            let service = start_with(&FakePasteboard::new(), &dir, &shared);
+            wait_for(&service, |e| e.len() == 2);
+            as_agent("claude", || service.delete("likely")).unwrap();
+            if with_plain {
+                as_agent("claude", || service.delete("plain")).unwrap();
+            }
+            let count = if with_plain { 2 } else { 1 };
+            shared
+                .sweep_secrets(created + LIKELY_SECRET_LIFETIME_SECS - 1)
+                .unwrap();
+            assert_eq!(held(&shared), Some(("claude".into(), count)));
+            shared
+                .sweep_secrets(created + LIKELY_SECRET_LIFETIME_SECS)
+                .unwrap();
+            assert_eq!(files_in(&dir, "rich"), 0, "its files went");
+            if with_plain {
+                assert_eq!(held(&shared), Some(("claude".into(), 1)));
+                assert_eq!(shared.undo_agent_delete().unwrap(), 1);
+                assert_eq!(texts(&service.entries()), ["plain"]);
+            } else {
+                assert_eq!(held(&shared), None, "an empty hold ends");
+                assert_eq!(texts(&service.entries()), ["plain"]);
+            }
+        }
     }
 
     #[test]

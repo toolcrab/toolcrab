@@ -1,7 +1,8 @@
 //! What agents did in the app: each call an agent (`Caller::Mcp`) makes that changes something
 //! or reads something private (`CommandSpec::reads_private`, such as a password reveal), and
-//! each call the agent guard refuses, goes into a short in-memory log (`agents.log`) and
-//! onto the closed island as a notice; calls in quick succession share one notice. The CLI's
+//! each call the agent guard refuses, goes into a short log (`agents.log`), kept in the app's
+//! state folder across restarts, and onto the closed island as a notice; calls in quick
+//! succession share one notice. The CLI's
 //! calls are the user's own and stay out. A summary carries only the arguments the command's
 //! spec declares loggable (`CommandSpec::log_args`; undeclared: flags, numbers and schema
 //! words), so no clipboard text and no value of a setting that is not `Protection::Open`. Each
@@ -9,6 +10,9 @@
 //! in English; the Agents page and the notice use UI texts.
 
 use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, Global};
@@ -19,15 +23,21 @@ use toolcrab_core::{
     AgentLabel, Caller, CallerId, Command, CommandError, CommandSpec, Effect, ErrorCode, LogArgs,
     validate_args,
 };
+use toolcrab_platform::owner_only;
 
+use crate::agents::once::{self, Call};
 use crate::agents::permission::{self, Verdict};
 use crate::{island, settings_commands};
 
 pub const LOG: &str = "agents.log";
 /// The kind of the island notice; a later one replaces the shown one in place.
 pub const NOTICE: &str = "agents.changed";
-/// Rows kept; the oldest goes first.
-const CAPACITY: usize = 50;
+/// Rows kept, in memory and in the file; the oldest goes first.
+const CAPACITY: usize = 500;
+/// Rows `agents.log` lists, newest first.
+const LISTED: usize = 50;
+/// The log's file in the app's state folder: one JSON row per line, oldest first.
+const FILE_NAME: &str = "agents-log.jsonl";
 /// Calls less than this apart share one notice.
 const RUN_WINDOW: Duration = Duration::from_secs(2);
 const NOTICE_DURATION: Duration = Duration::from_secs(3);
@@ -35,6 +45,12 @@ const NOTICE_DURATION: Duration = Duration::from_secs(3);
 const NOTICE_CAP: usize = 99;
 /// Longest argument value a summary shows, in characters.
 const MAX_VALUE_CHARS: usize = 32;
+/// Longest argument name a summary shows, in characters.
+const MAX_KEY_CHARS: usize = 32;
+/// Most arguments a summary shows; more read as "…".
+const MAX_ARGS_SHOWN: usize = 8;
+/// Longest summary, in characters.
+const MAX_SUMMARY_CHARS: usize = 256;
 /// Longest undeclared command name a row shows, in characters.
 const MAX_NAME_CHARS: usize = 64;
 /// Every agent guard refusal starts so (`check_agent_command`, `setting::check_write`).
@@ -56,7 +72,10 @@ impl Outcome {
             Err(error)
                 if matches!(
                     error.code,
-                    ErrorCode::Failed | ErrorCode::AgentNotAllowed | ErrorCode::AgentDenied
+                    ErrorCode::Failed
+                        | ErrorCode::AgentNotAllowed
+                        | ErrorCode::AgentDenied
+                        | ErrorCode::ConfirmationNeeded
                 ) && error.message.starts_with(REFUSED_PREFIX) =>
             {
                 Outcome::Refused
@@ -142,26 +161,178 @@ struct AgentLog {
     /// Newest first, at most `CAPACITY`.
     rows: VecDeque<Row>,
     run: Option<Run>,
+    /// Where rows are saved; `None` (the default, so in tests): in memory only.
+    file: Option<LogFile>,
+    /// Whether a disk error was reported in this run of the app.
+    reported: bool,
 }
 
 impl Global for AgentLog {}
 
 impl AgentLog {
-    /// Adds `row` (the oldest row goes past `CAPACITY`) and returns the run it joins at `now`.
+    /// Adds `row` (the oldest row goes past `CAPACITY`), saves it, and returns the run it joins
+    /// at `now`. A failed save is reported once and changes nothing else.
     fn add(&mut self, row: Row, act: Act, now: Instant) -> Run {
         let run = next_run(self.run, now, act);
         self.run = Some(run);
         self.rows.push_front(row);
         self.rows.truncate(CAPACITY);
+        if let Some(file) = &mut self.file
+            && let Err(error) = file.save(&self.rows)
+        {
+            self.report(error);
+        }
         run
     }
+
+    /// Prints `error` unless one was printed before in this run of the app.
+    fn report(&mut self, error: anyhow::Error) {
+        if !std::mem::replace(&mut self.reported, true) {
+            eprintln!("toolcrab: agent log: {error:#}");
+        }
+    }
+}
+
+/// Makes the log global with the rows of its file in the app's state folder. When the folder
+/// is unknown or the file cannot be read, the log stays in memory for this run.
+pub fn init(cx: &mut App) {
+    let mut log = AgentLog::default();
+    match toolcrab_platform::app_dirs() {
+        Ok(dirs) => {
+            let path = dirs.state.join(FILE_NAME);
+            match load(&path) {
+                Ok((rows, lines, torn)) => {
+                    log.rows = rows;
+                    log.file = Some(LogFile { path, lines, torn });
+                }
+                Err(error) => {
+                    log.report(anyhow::anyhow!("cannot read {}: {error}", path.display()))
+                }
+            }
+        }
+        Err(error) => log.report(error),
+    }
+    cx.set_global(log);
+}
+
+/// The log's file and how many lines it holds.
+#[derive(Debug)]
+struct LogFile {
+    path: PathBuf,
+    lines: usize,
+    /// The file ends in a line without its `\n`, which the next append ends first.
+    torn: bool,
+}
+
+impl LogFile {
+    /// Appends the newest of `rows` (newest first); once the file holds more than twice
+    /// `CAPACITY` lines, replaces it with `rows`.
+    fn save(&mut self, rows: &VecDeque<Row>) -> anyhow::Result<()> {
+        use anyhow::Context;
+
+        let Some(newest) = rows.front() else {
+            return Ok(());
+        };
+        append(&self.path, newest, self.torn)
+            .with_context(|| format!("cannot write {}", self.path.display()))?;
+        self.torn = false;
+        self.lines += 1;
+        if self.lines > 2 * CAPACITY {
+            // Counted first, so a failed rewrite is tried again only `CAPACITY` rows later.
+            self.lines = rows.len();
+            rewrite(&self.path, rows)?;
+        }
+        Ok(())
+    }
+}
+
+/// One file line for `row`: what `agents.log` lists of it, as JSON.
+fn encode(row: &Row) -> String {
+    entry(row).to_string()
+}
+
+/// The row a file line holds; `None` for a line that does not parse, has a control character
+/// in its command or summary, or names its agent by a label that is not a valid `AgentLabel`.
+fn decode(line: &str) -> Option<Row> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    let text = |key: &str| {
+        value[key]
+            .as_str()
+            .filter(|text| !text.chars().any(char::is_control))
+            .map(str::to_string)
+    };
+    let agent = match &value["agent"] {
+        Value::Null => None,
+        Value::String(label) => {
+            Some(AgentLabel::new(label).filter(|valid| valid.as_str() == label)?)
+        }
+        _ => return None,
+    };
+    let word = value["outcome"].as_str()?;
+    Some(Row {
+        at: value["at"].as_u64()?,
+        agent,
+        command: text("command")?,
+        summary: text("summary")?,
+        outcome: [Outcome::Ok, Outcome::Refused, Outcome::Failed]
+            .into_iter()
+            .find(|outcome| outcome.word() == word)?,
+    })
+}
+
+/// The newest `CAPACITY` rows of the file at `path`, newest first, how many lines the file
+/// holds and whether its last line lacks its `\n`. Lines that do not decode are skipped; a
+/// missing file is an empty log.
+fn load(path: &Path) -> io::Result<(VecDeque<Row>, usize, bool)> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok((VecDeque::new(), 0, false));
+        }
+        Err(error) => return Err(error),
+    };
+    let mut reader = BufReader::new(file);
+    let (mut rows, mut lines, mut torn, mut line) = (VecDeque::new(), 0, false, Vec::new());
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        lines += 1;
+        torn = line.pop_if(|last| *last == b'\n').is_none();
+        if let Some(row) = std::str::from_utf8(&line).ok().and_then(decode) {
+            rows.push_front(row);
+            rows.truncate(CAPACITY);
+        }
+        line.clear();
+    }
+    Ok((rows, lines, torn))
+}
+
+/// Adds `row` as the last line of the file at `path`, first ending a `torn` last line, creating
+/// the file and its folder for the owner only.
+fn append(path: &Path, row: &Row, torn: bool) -> io::Result<()> {
+    let mut file = match OpenOptions::new().append(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Some(dir) = path.parent() {
+                owner_only::create_dirs(dir)?;
+            }
+            owner_only::create_file(path)?
+        }
+        Err(error) => return Err(error),
+    };
+    let end = if torn { "\n" } else { "" };
+    file.write_all(format!("{end}{}\n", encode(row)).as_bytes())
+}
+
+/// Replaces the file at `path` with `rows` (newest first), written oldest first.
+fn rewrite(path: &Path, rows: &VecDeque<Row>) -> anyhow::Result<()> {
+    let text: String = rows.iter().rev().map(|row| encode(row) + "\n").collect();
+    owner_only::write_atomically(path, text.as_bytes())
 }
 
 /// The spec of `agents.log`, for the command list and the MCP tools.
 pub fn spec() -> CommandSpec {
     CommandSpec::without_params(
         LOG,
-        "Show what agents changed in Toolcrab since it started. Also the passwords they read \
+        "Show what agents changed in Toolcrab. Also the passwords they read \
          in full and the calls it refused. Newest first, at most 50: when, the command, a short summary \
          and ok or refused. Summaries never contain clipboard text or the value of a protected \
          setting.",
@@ -169,8 +340,9 @@ pub fn spec() -> CommandSpec {
     )
 }
 
-/// Runs a command that came over the socket (`settings_commands::dispatch`) when the agent's
-/// permission lets it (`permission::decide`; asking the user about an agent not asked yet) and,
+/// Runs a command that came over the socket (`settings_commands::dispatch_agent`) when the
+/// agent's permission lets it (`permission::decide`; asking the user about an agent not asked
+/// yet; a clipboard read the user may allow once goes on to the guard, which decides) and,
 /// when `seen` says so, logs it with the caller's agent label and shows the island notice.
 pub fn dispatch(command: Command, caller: CallerId, cx: &mut App) -> Result<Value, CommandError> {
     if caller.kind == Caller::Cli {
@@ -178,28 +350,29 @@ pub fn dispatch(command: Command, caller: CallerId, cx: &mut App) -> Result<Valu
     }
     let (name, args) = (command.name.clone(), command.args.clone());
     let spec = command_spec(&name, cx);
+    let key = permission::key(caller.agent.as_ref());
     let result = match verdict(&name, &caller, cx) {
-        Verdict::Run => settings_commands::dispatch(command, caller.kind, cx),
+        Verdict::Run => settings_commands::dispatch_agent(command, Call { key, reads: None }, cx),
+        Verdict::Confirm(error) => {
+            let call = Call {
+                key,
+                reads: Some(error),
+            };
+            settings_commands::dispatch_agent(command, call, cx)
+        }
         Verdict::Refuse(error) => Err(error),
         Verdict::Ask(error) => {
-            permission::ask(permission::key(caller.agent.as_ref()), cx);
+            permission::ask(key, cx);
             Err(error)
         }
     };
     let outcome = Outcome::of(&result);
     if seen(caller.kind, spec.as_ref(), &args, outcome) {
-        let name = logged_name(name);
         let row = Row {
             at: unix_now(),
             agent: caller.agent,
-            summary: summary(
-                &name,
-                &args,
-                spec.as_ref(),
-                logged_args(&name),
-                &settings_commands::all_now(cx),
-            ),
-            command: name,
+            summary: call_summary(&name, &args, cx),
+            command: logged_name(name),
             outcome,
         };
         record(row, Act::of(spec.as_ref(), outcome), Instant::now(), cx);
@@ -207,9 +380,27 @@ pub fn dispatch(command: Command, caller: CallerId, cx: &mut App) -> Result<Valu
     result
 }
 
-/// Whether the agent's permission lets a call of `name` by `caller` run now.
+/// Whether the agent's permission lets a call of `name` by `caller` run now, counting a grant
+/// to allow it once (`once::has_grant`, which uses nothing up).
 pub fn permitted(name: &str, caller: &CallerId, cx: &App) -> bool {
-    verdict(name, caller, cx) == Verdict::Run
+    match verdict(name, caller, cx) {
+        Verdict::Run => true,
+        Verdict::Confirm(_) => once::has_grant(permission::key(caller.agent.as_ref()), name, cx),
+        Verdict::Refuse(_) | Verdict::Ask(_) => false,
+    }
+}
+
+/// The one line a row shows of a call of `name` with `args` (`summary`).
+pub(crate) fn call_summary(name: &str, args: &Value, cx: &App) -> String {
+    let spec = command_spec(name, cx);
+    let name = logged_name(name.to_string());
+    summary(
+        &name,
+        args,
+        spec.as_ref(),
+        logged_args(&name),
+        &settings_commands::all_now(cx),
+    )
 }
 
 fn verdict(name: &str, caller: &CallerId, cx: &App) -> Verdict {
@@ -229,6 +420,7 @@ pub fn run(command: &Command, cx: &mut App) -> Result<Value, CommandError> {
         .default_global::<AgentLog>()
         .rows
         .iter()
+        .take(LISTED)
         .cloned()
         .collect();
     Ok(listing(&rows, now))
@@ -310,8 +502,9 @@ fn logged_args(name: &str) -> LogArgs {
     settings_commands::declared(name).map_or(LogArgs::Safe, CommandSpec::log_args)
 }
 
-/// One line about a call: the command and the arguments `log` lets it show. `spec` (the running
-/// command's, `None` while its feature is off) gives the schema words.
+/// One line about a call: the command and the first `MAX_ARGS_SHOWN` arguments `log` lets it
+/// show, cut to `MAX_SUMMARY_CHARS`. `spec` (the running command's, `None` while its feature is
+/// off) gives the schema words.
 fn summary(
     name: &str,
     args: &Value,
@@ -340,18 +533,24 @@ fn summary(
             .is_some_and(|words| words.iter().any(|known| known == word))
     };
     let mut parts = vec![name.to_string()];
-    for (key, value) in args.as_object().into_iter().flatten() {
-        let safe = match value {
+    let safe = args
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, value)| match value {
             Value::Null => false,
             Value::Bool(_) | Value::Number(_) => true,
             Value::String(word) => all || listed(key, word),
             Value::Array(_) | Value::Object(_) => all,
-        };
-        if safe {
-            parts.push(format!("{key}={}", shown(value)));
+        });
+    for (shown_args, (key, value)) in safe.enumerate() {
+        if shown_args == MAX_ARGS_SHOWN {
+            parts.push("…".to_string());
+            break;
         }
+        parts.push(format!("{}={}", one_line(key, MAX_KEY_CHARS), shown(value)));
     }
-    parts.join(" ")
+    one_line(&parts.join(" "), MAX_SUMMARY_CHARS)
 }
 
 /// The command name a row shows: a declared one as is; any other (an agent's free text) on one
@@ -387,18 +586,7 @@ fn one_line(text: &str, max: usize) -> String {
 
 /// `agents.log`'s answer: the rows (newest first) and the same as text lines for the CLI.
 fn listing(rows: &[Row], now: u64) -> Value {
-    let entries: Vec<Value> = rows
-        .iter()
-        .map(|row| {
-            json!({
-                "at": row.at,
-                "agent": row.agent.as_ref().map(AgentLabel::as_str),
-                "command": row.command,
-                "summary": row.summary,
-                "outcome": row.outcome.word(),
-            })
-        })
-        .collect();
+    let entries: Vec<Value> = rows.iter().map(entry).collect();
     let text = if rows.is_empty() {
         EMPTY_TEXT.to_string()
     } else {
@@ -407,8 +595,19 @@ fn listing(rows: &[Row], now: u64) -> Value {
     json!({ "entries": entries, "text": text })
 }
 
+/// `row` as one of `agents.log`'s entries.
+fn entry(row: &Row) -> Value {
+    json!({
+        "at": row.at,
+        "agent": row.agent.as_ref().map(AgentLabel::as_str),
+        "command": row.command,
+        "summary": row.summary,
+        "outcome": row.outcome.word(),
+    })
+}
+
 /// What `agents.log` says while no row is kept.
-const EMPTY_TEXT: &str = "No agent changes since Toolcrab started.";
+const EMPTY_TEXT: &str = "No agent changes yet.";
 
 /// What the Agents page says while no row is kept, in the user's language.
 pub fn empty_label() -> String {
@@ -490,6 +689,7 @@ fn ago(seconds: u64) -> String {
 mod tests {
     use super::*;
     use toolcrab_core::FeatureInfo;
+    use toolcrab_core::testing::TempDir;
 
     fn registry() -> Vec<SettingSpec> {
         let features: Vec<FeatureInfo> = crate::all_features()
@@ -1203,6 +1403,193 @@ mod tests {
         );
     }
 
+    fn file_row(at: u64) -> Row {
+        Row {
+            at,
+            agent: AgentLabel::new("claude_code"),
+            command: "timer.start".into(),
+            summary: format!("timer.start #{at}"),
+            outcome: Outcome::Ok,
+        }
+    }
+
+    fn file_lines(path: &Path) -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_row_survives_a_file_line_unchanged() {
+        for (agent, outcome) in [
+            (AgentLabel::new("claude_code"), Outcome::Ok),
+            (AgentLabel::new("next-agent_2"), Outcome::Refused),
+            (None, Outcome::Failed),
+        ] {
+            let row = Row {
+                at: 1_750_000_000,
+                agent,
+                command: "settings.set".into(),
+                summary: "settings.set theme = \"dark\" ü…".into(),
+                outcome,
+            };
+            let line = encode(&row);
+            assert!(!line.contains('\n'), "{line}");
+            assert_eq!(decode(&line), Some(row), "{line}");
+        }
+        assert_eq!(
+            encode(&file_row(7)),
+            r#"{"at":7,"agent":"claude_code","command":"timer.start","summary":"timer.start #7","outcome":"ok"}"#,
+            "the fields agents.log lists, no more"
+        );
+    }
+
+    #[test]
+    fn a_row_with_a_label_that_is_not_an_agent_label_is_skipped() {
+        let line = |agent: Value| {
+            json!({ "at": 1, "agent": agent, "command": "c", "summary": "s", "outcome": "ok" })
+                .to_string()
+        };
+        assert_eq!(decode(&line(Value::Null)).unwrap().agent, None, "unnamed");
+        for bad in [
+            json!("has space"),
+            json!(""),
+            json!("x".repeat(33)),
+            json!(7),
+        ] {
+            assert_eq!(decode(&line(bad.clone())), None, "{bad}");
+        }
+        let forged =
+            json!({ "at": 1, "agent": null, "command": "c", "summary": "a\nb", "outcome": "ok" });
+        assert_eq!(decode(&forged.to_string()), None, "a row on two lines");
+        let outcome =
+            json!({ "at": 1, "agent": null, "command": "c", "summary": "s", "outcome": "maybe" });
+        assert_eq!(decode(&outcome.to_string()), None);
+    }
+
+    #[test]
+    fn load_skips_broken_lines_and_reads_a_missing_file_as_empty() {
+        let dir = TempDir::new("agent-log-broken");
+        let path = dir.join(FILE_NAME);
+        assert_eq!(load(&path).unwrap(), (VecDeque::new(), 0, false), "no file");
+        let mut text = format!("{}\n", encode(&file_row(1)));
+        text.push_str("not json\n{\"at\":2}\n");
+        text.push_str(&format!("{}\n", encode(&file_row(3))));
+        let mut bytes = text.into_bytes();
+        bytes.extend_from_slice(b"\xff\xfe\n");
+        bytes.extend_from_slice(format!("{}\n", encode(&file_row(4))).as_bytes());
+        bytes.extend_from_slice(b"{\"at\":5,\"agent\""); // a line cut off by a crash
+        std::fs::write(&path, bytes).unwrap();
+        let (rows, lines, torn) = load(&path).unwrap();
+        assert_eq!(
+            rows,
+            [file_row(4), file_row(3), file_row(1)],
+            "newest first"
+        );
+        assert_eq!(lines, 7);
+        assert!(torn, "the last line lacks its end");
+    }
+
+    #[test]
+    fn load_keeps_the_newest_rows_up_to_the_capacity() {
+        let dir = TempDir::new("agent-log-load-cap");
+        let path = dir.join(FILE_NAME);
+        let total = CAPACITY as u64 + 20;
+        let text: String = (0..total).map(|at| encode(&file_row(at)) + "\n").collect();
+        std::fs::write(&path, text).unwrap();
+        let (rows, lines, torn) = load(&path).unwrap();
+        assert_eq!(lines, total as usize);
+        assert!(!torn);
+        assert_eq!(rows.len(), CAPACITY);
+        assert_eq!(rows.front(), Some(&file_row(total - 1)), "the newest first");
+        assert_eq!(rows.back(), Some(&file_row(20)), "the oldest kept");
+    }
+
+    #[test]
+    fn an_appended_row_loads_back_and_the_file_is_trimmed_past_twice_the_capacity() {
+        let dir = TempDir::new("agent-log-append");
+        let path = dir.join("state").join(FILE_NAME);
+        append(&path, &file_row(1), false).unwrap();
+        assert_eq!(
+            load(&path).unwrap(),
+            (VecDeque::from([file_row(1)]), 1, false)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(mode(path.parent().unwrap()), 0o700);
+        }
+
+        std::fs::remove_file(&path).unwrap();
+        let mut log = AgentLog {
+            file: Some(LogFile {
+                path: path.clone(),
+                lines: 0,
+                torn: false,
+            }),
+            ..AgentLog::default()
+        };
+        let start = Instant::now();
+        for at in 0..2 * CAPACITY as u64 {
+            log.add(file_row(at), Act::Changed, start);
+        }
+        assert_eq!(file_lines(&path).len(), 2 * CAPACITY, "not yet past twice");
+        log.add(file_row(2 * CAPACITY as u64), Act::Changed, start);
+        let lines = file_lines(&path);
+        assert_eq!(lines.len(), CAPACITY, "rewritten to the capacity");
+        assert_eq!(
+            lines[0],
+            encode(&file_row(CAPACITY as u64 + 1)),
+            "oldest first"
+        );
+        assert_eq!(lines[CAPACITY - 1], encode(&file_row(2 * CAPACITY as u64)));
+        assert_eq!(log.file.as_ref().unwrap().lines, CAPACITY);
+        log.add(file_row(9_999), Act::Changed, start);
+        assert_eq!(file_lines(&path).len(), CAPACITY + 1, "appends again");
+        let (rows, ..) = load(&path).unwrap();
+        assert_eq!(rows, log.rows, "the file gives back what memory holds");
+        assert!(!log.reported);
+    }
+
+    #[test]
+    fn an_append_after_a_torn_last_line_ends_it_first() {
+        let dir = TempDir::new("agent-log-torn");
+        let path = dir.join(FILE_NAME);
+        let text = format!("{}\n{{\"at\":2,\"agent\"", encode(&file_row(1)));
+        std::fs::write(&path, text).unwrap();
+        let (_, lines, torn) = load(&path).unwrap();
+        assert!(torn);
+        let mut file = LogFile { path, lines, torn };
+        file.save(&VecDeque::from([file_row(3)])).unwrap();
+        file.save(&VecDeque::from([file_row(4)])).unwrap();
+        let (rows, lines, torn) = load(&file.path).unwrap();
+        assert_eq!(rows, [file_row(4), file_row(3), file_row(1)]);
+        assert_eq!((lines, torn), (4, false), "one end added, no empty line");
+    }
+
+    #[test]
+    fn a_failed_write_is_reported_once_and_keeps_the_row_in_memory() {
+        let dir = TempDir::new("agent-log-fails");
+        let blocker = dir.join("not-a-folder");
+        std::fs::write(&blocker, b"x").unwrap();
+        let mut log = AgentLog {
+            file: Some(LogFile {
+                path: blocker.join(FILE_NAME),
+                lines: 0,
+                torn: false,
+            }),
+            ..AgentLog::default()
+        };
+        log.add(file_row(1), Act::Changed, Instant::now());
+        log.add(file_row(2), Act::Changed, Instant::now());
+        assert!(log.reported);
+        assert_eq!(log.rows, [file_row(2), file_row(1)]);
+    }
+
     /// A value for every property of `spec`: the first schema word, the lowest number, `true`,
     /// and for free text and untyped values a marker that names the property.
     fn sample_args(spec: &CommandSpec) -> Value {
@@ -1535,8 +1922,76 @@ refused: blocked"#;
     }
 
     #[test]
+    fn every_row_of_a_hostile_call_decodes_from_its_file_line() {
+        let hostile = "a\u{0}b\nc\r\u{1b}[2J\u{7f}\u{85}\u{2028}d";
+        let mut args = serde_json::Map::new();
+        args.insert(hostile.into(), json!(hostile));
+        args.insert("k".repeat(1 << 20), json!(1));
+        for n in 0..20 {
+            args.insert(format!("{hostile}{n}\n"), json!({ hostile: [hostile] }));
+        }
+        let args = Value::Object(args);
+        let name = format!("{hostile}{}", "n".repeat(1 << 16));
+        for log in [LogArgs::Safe, LogArgs::All] {
+            let command = logged_name(name.clone());
+            let row = Row {
+                at: 1,
+                agent: None,
+                summary: summary(&command, &args, None, log, &[]),
+                command,
+                outcome: Outcome::Refused,
+            };
+            let line = encode(&row);
+            assert_eq!(decode(&line), Some(row.clone()), "{log:?}: {line}");
+            assert_eq!(lines([&row], 1, 0)[0].lines().count(), 1, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_summary_caps_its_keys_its_arguments_and_its_length() {
+        let key = "k".repeat(MAX_KEY_CHARS + 10);
+        assert_eq!(
+            summary("demo", &json!({ key: 1 }), None, LogArgs::Safe, &[]),
+            format!("demo {}…=1", "k".repeat(MAX_KEY_CHARS - 1))
+        );
+
+        let numbered = |count: usize| {
+            let args: serde_json::Map<String, Value> =
+                (0..count).map(|n| (format!("a{n:02}"), json!(n))).collect();
+            summary("demo", &Value::Object(args), None, LogArgs::Safe, &[])
+        };
+        let first: Vec<String> = (0..MAX_ARGS_SHOWN)
+            .map(|n| format!("a{n:02}={n}"))
+            .collect();
+        assert_eq!(
+            numbered(MAX_ARGS_SHOWN),
+            format!("demo {}", first.join(" "))
+        );
+        assert_eq!(
+            numbered(MAX_ARGS_SHOWN + 3),
+            format!("demo {} …", first.join(" "))
+        );
+
+        let long: serde_json::Map<String, Value> = (0..MAX_ARGS_SHOWN)
+            .map(|n| {
+                (
+                    format!("{n}{}", "k".repeat(MAX_KEY_CHARS)),
+                    json!("v".repeat(99)),
+                )
+            })
+            .collect();
+        let row = summary("demo", &Value::Object(long), None, LogArgs::All, &[]);
+        assert_eq!(row.chars().count(), MAX_SUMMARY_CHARS, "{row}");
+        assert!(row.ends_with('…'));
+    }
+
+    #[test]
     fn the_log_command_is_read_only_and_takes_no_arguments() {
         let spec = spec();
+        assert!(
+            spec.description.contains(&format!("at most {LISTED}")),
+            "the description names LISTED"
+        );
         assert_eq!(spec.effect, Effect::ReadOnly);
         assert_eq!(validate_args(&spec, &json!({})), Ok(()));
         assert!(validate_args(&spec, &json!({ "limit": 5 })).is_err());

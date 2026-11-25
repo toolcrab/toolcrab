@@ -1,5 +1,5 @@
 //! The clipboard's `FeatureUi`: its model global, its section, the privacy quick item, the
-//! likely-password attention item, its settings page and what applies a stored change.
+//! likely-password and agent-delete attention items, its settings page and what applies a stored change.
 
 use std::rc::Rc;
 
@@ -17,6 +17,7 @@ use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key, t, tn};
 
 use super::app_rules::rules_list;
+use super::apps_logic::Banner;
 use super::secret_logic::{password_mode_choices, password_mode_texts};
 use super::{ClipboardModel, PRIVACY_QUICK_ID, privacy_quick_item, section, section_height};
 use crate::service::PasswordMode;
@@ -136,6 +137,36 @@ pub fn clipboard_items(likely: usize, signal: bool) -> Vec<Item> {
     }]
 }
 
+/// The id of the item `agent_delete_items` makes.
+pub const AGENT_DELETE_ITEM: &str = "clipboard.agent_delete";
+
+/// The clipboard's item while `count` entries agent `agent` (its settings key) deleted can be
+/// brought back; `name`: its display name, `None` for an unnamed agent, which the text leaves out.
+pub fn agent_delete_items(count: usize, agent: &str, name: Option<&str>) -> Vec<Item> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let count = count as u64;
+    let text = match name {
+        Some(name) => tn!(
+            "attention.clipboard.agent_delete.agent",
+            count,
+            agent = name
+        ),
+        None => tn!("attention.clipboard.agent_delete", count),
+    };
+    vec![Item {
+        source: ID,
+        id: AGENT_DELETE_ITEM,
+        count: Some(count),
+        file: None,
+        agent: name.map(|_| agent.to_string()),
+        severity: Severity::Warning,
+        text,
+        target: Target::Tool(ID),
+    }]
+}
+
 impl FeatureUi for ClipboardFeatureUi {
     fn id(&self) -> &'static str {
         ID
@@ -216,13 +247,18 @@ impl FeatureUi for ClipboardFeatureUi {
     }
 
     fn attention(&self, cx: &App) -> Vec<Item> {
-        let likely = cx
-            .try_global::<ClipboardUi>()
-            .map_or(0, |ui| ui.0.read(cx).likely_count());
-        clipboard_items(
-            likely,
+        let model = cx.try_global::<ClipboardUi>().map(|ui| ui.0.read(cx));
+        let mut items = clipboard_items(
+            model.map_or(0, ClipboardModel::likely_count),
             clipboard_settings(cx).secret_settings().signals_attention(),
-        )
+        );
+        if let Some(Banner::AgentDelete {
+            agent, name, count, ..
+        }) = model.and_then(ClipboardModel::agent_bar)
+        {
+            items.extend(agent_delete_items(*count, agent, name.as_deref()));
+        }
+        items
     }
 
     fn observe_attention(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
@@ -514,6 +550,32 @@ mod tests {
             clipboard_items(usize::MAX, true)[0].count,
             Some(usize::MAX as u64),
             "the largest count is kept"
+        );
+    }
+
+    #[test]
+    fn entries_an_agent_deleted_are_one_item_that_names_a_known_agent() {
+        assert!(agent_delete_items(0, "codex", Some("Codex")).is_empty());
+        let one = agent_delete_items(1, "codex", Some("Codex"));
+        assert_eq!(one.len(), 1);
+        assert_eq!(
+            (one[0].source, one[0].id, one[0].count, one[0].target),
+            (ID, "clipboard.agent_delete", Some(1), Target::Tool(ID))
+        );
+        assert_eq!(one[0].agent.as_deref(), Some("codex"));
+        assert_eq!(
+            one[0].text,
+            "Codex deleted 1 clipboard entry — you can bring it back"
+        );
+        assert_eq!(
+            agent_delete_items(3, "codex", Some("Codex"))[0].text,
+            "Codex deleted 3 clipboard entries — you can bring them back"
+        );
+        let unnamed = agent_delete_items(3, "unnamed", None);
+        assert_eq!(unnamed[0].agent, None);
+        assert_eq!(
+            unnamed[0].text,
+            "An agent deleted 3 clipboard entries — you can bring them back"
         );
     }
 

@@ -107,6 +107,14 @@ impl Entry {
         self.secret == Some(SecretMark::Likely)
     }
 
+    /// True when it is unpinned, marked `Likely` and its latest copy is at least
+    /// `LIKELY_SECRET_LIFETIME_SECS` before `now` (Unix seconds).
+    pub fn is_expired_secret(&self, now: u64) -> bool {
+        self.is_likely_secret()
+            && !self.pinned
+            && now.saturating_sub(self.created_at) >= LIKELY_SECRET_LIFETIME_SECS
+    }
+
     /// True when the entry has formatting to paste.
     pub fn has_rich(&self) -> bool {
         self.rich
@@ -291,6 +299,18 @@ impl History {
         Some(Taken { entry, index, next })
     }
 
+    /// Takes out what `clear(all)` would remove, keeping the files; putting the result back
+    /// last to first restores the order.
+    pub fn take_cleared(&mut self, all: bool) -> Vec<Taken> {
+        let ids: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|entry| all || !entry.pinned)
+            .map(|entry| entry.id.clone())
+            .collect();
+        ids.iter().filter_map(|id| self.take(id)).collect()
+    }
+
     /// `entry`, not in the history, as if taken from the top: `put_back` adds it where a new
     /// copy goes.
     pub fn taken_new(&self, entry: Entry) -> Taken {
@@ -347,9 +367,7 @@ impl History {
         let before = self.entries.len();
         let mut orphans = Vec::new();
         self.entries.retain(|entry| {
-            let expired = entry.is_likely_secret()
-                && !entry.pinned
-                && now.saturating_sub(entry.created_at) >= LIKELY_SECRET_LIFETIME_SECS;
+            let expired = entry.is_expired_secret(now);
             if expired {
                 orphans.extend(entry.owned_files());
             }
@@ -362,6 +380,24 @@ impl History {
     /// at the end when it was the oldest, else at its old index. Returns the files the limit
     /// dropped, or the entry itself when the same content was copied again meanwhile.
     pub fn put_back(&mut self, taken: Taken) -> Result<Vec<String>, Box<Entry>> {
+        self.insert_back(taken)?;
+        Ok(self.trim())
+    }
+
+    /// Puts back entries taken in this order, last first as `put_back` does, then applies the
+    /// limit once. Returns the files of the entries refused or dropped by the limit.
+    pub fn put_back_all(&mut self, taken: Vec<Taken>) -> Vec<String> {
+        let mut orphans: Vec<String> = taken
+            .into_iter()
+            .rev()
+            .filter_map(|taken| self.insert_back(taken).err())
+            .flat_map(|entry| entry.owned_files())
+            .collect();
+        orphans.extend(self.trim());
+        orphans
+    }
+
+    fn insert_back(&mut self, taken: Taken) -> Result<(), Box<Entry>> {
         let Taken { entry, index, next } = taken;
         if self
             .entries
@@ -379,7 +415,7 @@ impl History {
             None => self.entries.len(),
         };
         self.entries.insert(place, entry);
-        Ok(self.trim())
+        Ok(())
     }
 
     /// Removes every unpinned entry, or every entry when `all`. Returns how many were removed

@@ -8,17 +8,20 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::Value;
-use toolcrab_core::{CallerId, Command, CommandError};
+use toolcrab_core::{Caller, CallerId, Command, CommandError};
 
 use crate::lines::{Line, read_line, skip_rest_of_line};
 use crate::protocol::{MAX_REQUEST_BYTES, Response, answer, codes};
-use crate::transport::{self, Endpoint, Listener, Stream, Waker};
+use crate::transport::{self, Endpoint, Listener, Stream, Trust, Waker};
 
 /// A connection that sends nothing (or does not read its answer) for this long is closed.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runs one command. Called on a connection thread, so it must be thread-safe.
 pub type Handler = Arc<dyn Fn(Command, CallerId) -> Result<Value, CommandError> + Send + Sync>;
+
+/// Decides how a fresh connection is treated, from its peer.
+type Check = Arc<dyn Fn(&Stream) -> Trust + Send + Sync>;
 
 /// Another instance answers on the endpoint.
 #[derive(Debug)]
@@ -43,14 +46,20 @@ pub struct Server {
 impl Server {
     /// Listens on `endpoint`. A Unix socket file gets mode 0600 and its directory is created;
     /// a file left by a crashed run is replaced. A named pipe is open only to the current user.
-    /// If a live instance answers there, the error is an `AlreadyRunning`.
+    /// If a live instance answers there, the error is an `AlreadyRunning`. A peer that is not this
+    /// program counts as an unnamed agent; the user is checked by the server on a socket (another
+    /// user is closed out) and by the access list on a pipe.
     pub fn start(endpoint: &Endpoint, handler: Handler) -> Result<Server> {
+        Self::start_checked(endpoint, handler, Arc::new(transport::checker()))
+    }
+
+    fn start_checked(endpoint: &Endpoint, handler: Handler, check: Check) -> Result<Server> {
         let listener = transport::listen(endpoint)?;
         let waker = listener.waker();
         let stop = Arc::new(Stop::default());
         let thread = {
             let stop = stop.clone();
-            thread::spawn(move || accept_loop(listener, handler, &stop))
+            thread::spawn(move || accept_loop(listener, handler, check, &stop))
         };
         Ok(Server {
             endpoint: endpoint.clone(),
@@ -111,7 +120,7 @@ fn backoff(failures: u32) -> Duration {
         .min(Duration::from_secs(1))
 }
 
-fn accept_loop(listener: Listener, handler: Handler, stop: &Stop) {
+fn accept_loop(listener: Listener, handler: Handler, check: Check, stop: &Stop) {
     let mut failures: u32 = 0;
     loop {
         let stream = listener.accept();
@@ -121,8 +130,8 @@ fn accept_loop(listener: Listener, handler: Handler, stop: &Stop) {
         match stream {
             Ok(stream) => {
                 failures = 0;
-                let handler = handler.clone();
-                thread::spawn(move || serve(stream, &handler));
+                let (handler, check) = (handler.clone(), check.clone());
+                thread::spawn(move || serve(stream, &handler, &check));
             }
             Err(error) => {
                 eprintln!("toolcrab: ipc accept failed: {error}");
@@ -135,8 +144,26 @@ fn accept_loop(listener: Listener, handler: Handler, stop: &Stop) {
     }
 }
 
-/// Answers every request line of one connection until it closes or goes quiet.
-fn serve(stream: Stream, handler: &Handler) {
+/// Closes, or answers every request line of one connection as `check` trusts its peer, until
+/// it closes or goes quiet.
+fn serve(stream: Stream, handler: &Handler, check: &Check) {
+    let trust = check(&stream);
+    if trust == Trust::Close {
+        return;
+    }
+    let as_unnamed_agent = |command, _claimed| {
+        let caller = CallerId {
+            kind: Caller::Mcp,
+            agent: None,
+        };
+        handler(command, caller)
+    };
+    let handler: &dyn Fn(Command, CallerId) -> Result<Value, CommandError> =
+        if trust == Trust::Trusted {
+            handler.as_ref()
+        } else {
+            &as_unnamed_agent
+        };
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let Ok(mut writer) = stream.try_clone() else {
@@ -145,7 +172,7 @@ fn serve(stream: Stream, handler: &Handler) {
     let mut reader = BufReader::new(stream);
     loop {
         let (response, keep_open) = match read_line(&mut reader, MAX_REQUEST_BYTES) {
-            Ok(Line::Request(line)) => (answer(&line, handler.as_ref()), true),
+            Ok(Line::Request(line)) => (answer(&line, handler), true),
             Ok(Line::TooLong) => {
                 // The client may still be writing; read past its line so it can finish and
                 // read our answer.
@@ -270,6 +297,47 @@ mod tests {
             named.result,
             Some(json!({ "kind": "mcp", "agent": "claude_code" }))
         );
+    }
+
+    #[test]
+    fn a_connection_not_trusted_counts_as_an_unnamed_agent_whatever_it_claims() {
+        let mut request = Request::new("caller", json!({}));
+        request.agent = Some("claude_code".into());
+        for (trust, expected) in [
+            (Trust::Trusted, json!({ "kind": "cli", "agent": null })),
+            (Trust::Untrusted, json!({ "kind": "mcp", "agent": null })),
+        ] {
+            let (_guard, endpoint) = endpoint("trust");
+            let check: Check = Arc::new(move |_: &Stream| trust);
+            let _server = Server::start_checked(&endpoint, echo_handler(), check).unwrap();
+            request.caller = toolcrab_core::Caller::Cli;
+            assert_eq!(send(&endpoint, &request).unwrap().result, Some(expected));
+            request.caller = toolcrab_core::Caller::Mcp;
+            let claimed = if trust == Trust::Trusted {
+                json!({ "kind": "mcp", "agent": "claude_code" })
+            } else {
+                json!({ "kind": "mcp", "agent": null })
+            };
+            assert_eq!(send(&endpoint, &request).unwrap().result, Some(claimed));
+        }
+    }
+
+    #[test]
+    fn a_connection_to_close_gets_no_answer() {
+        let (_guard, endpoint) = endpoint("close");
+        let check: Check = Arc::new(|_: &Stream| Trust::Close);
+        let calls = Arc::new(Mutex::new(0));
+        let handler: Handler = {
+            let calls = calls.clone();
+            Arc::new(move |_: Command, _: CallerId| {
+                *calls.lock().unwrap() += 1;
+                Ok(json!({}))
+            })
+        };
+        let _server = Server::start_checked(&endpoint, handler, check).unwrap();
+        // The close can reach the client before, during or after its write: any error will do.
+        assert!(send(&endpoint, &Request::new("x", json!({}))).is_err());
+        assert_eq!(*calls.lock().unwrap(), 0, "the handler never ran");
     }
 
     #[test]

@@ -427,6 +427,17 @@ settings:
       forget: "Oublier"
       clipboard_reads: "Peut lire l’historique du presse-papiers"
       clipboard_reads_description: "Cet agent pourra lister et lire ce que vous avez copié. Les interrupteurs de « Ce que les agents peuvent faire » s’appliquent toujours."
+    once:
+      title: "Appels en attente de votre réponse"
+      help: "Autoriser ne relance pas l’appel : l’agent doit renvoyer le même appel. L’autorisation ne vaut que pour cet appel, pendant 5 minutes."
+      clipboard_reads: "Lit l’historique du presse-papiers, ce que cet agent n’a pas le droit de faire"
+      switch_off: "Nécessite « %{switch} », qui est désactivé"
+      asked: "Demandé %{when}"
+      allow: "Autoriser une fois"
+      dismiss: "Ignorer"
+      entry: "Entrée : %{entry}"
+      entry_gone: "L’entrée n’est plus dans l’historique du presse-papiers, donc cet appel ne peut pas réussir."
+      reveal: "Demande d’afficher en entier un mot de passe probable"
     switches: "Ce que les agents peuvent faire"
     switches_description: "Les agents ne peuvent pas modifier ces réglages par MCP. La CLI peut tout faire, et un agent qui peut lancer des commandes shell peut aussi l’utiliser."
     switch_description: "%{description} %{restart}"
@@ -435,7 +446,7 @@ settings:
     copy: "Copier"
 
 agent_log:
-  empty: "Aucune modification par un agent depuis le démarrage de Toolcrab."
+  empty: "Aucune modification par un agent pour l’instant."
   row: "%{when} · %{agent} · %{outcome} · %{summary}"
   agent:
     unnamed: "Agent sans nom"
@@ -548,6 +559,14 @@ attention:
       one: "%{count} copie ressemble à un mot de passe"
       many: "%{count} copies ressemblent à des mots de passe"
       other: "%{count} copies ressemblent à des mots de passe"
+    agent_delete:
+      one: "Un agent a supprimé %{count} entrée du presse-papiers — vous pouvez la récupérer"
+      many: "Un agent a supprimé %{count} entrées du presse-papiers — vous pouvez les récupérer"
+      other: "Un agent a supprimé %{count} entrées du presse-papiers — vous pouvez les récupérer"
+      agent:
+        one: "%{agent} a supprimé %{count} entrée du presse-papiers — vous pouvez la récupérer"
+        many: "%{agent} a supprimé %{count} entrées du presse-papiers — vous pouvez les récupérer"
+        other: "%{agent} a supprimé %{count} entrées du presse-papiers — vous pouvez les récupérer"
   accessibility:
     missing:
       macos: "L’autorisation d’Accessibilité manque (collage et touches multimédias)"
@@ -557,6 +576,14 @@ attention:
   agents:
     question: "Autoriser %{agent} à utiliser Toolcrab ?"
     question_unnamed: "Autoriser les agents sans nom à utiliser Toolcrab ?"
+    once:
+      one: "%{count} appel d’agent attend votre réponse"
+      many: "%{count} appels d’agents attendent votre réponse"
+      other: "%{count} appels d’agents attendent votre réponse"
+      agent:
+        one: "%{agent} demande d’autoriser %{count} appel"
+        many: "%{agent} demande d’autoriser %{count} appels"
+        other: "%{agent} demande d’autoriser %{count} appels"
 
 media:
   quick:
@@ -764,6 +791,14 @@ clipboard:
     passwords_rule: "Les mots de passe de %{app} seront supprimés."
     skipped: "Mot de passe non enregistré"
     held: "Mot de passe de %{app} supprimé"
+    agent_deleted:
+      one: "Un agent a supprimé %{count} entrée"
+      many: "Un agent a supprimé %{count} entrées"
+      other: "Un agent a supprimé %{count} entrées"
+      agent:
+        one: "%{agent} a supprimé %{count} entrée"
+        many: "%{agent} a supprimé %{count} entrées"
+        other: "%{agent} a supprimé %{count} entrées"
   settings:
     confirm_title: "Ne jamais enregistrer depuis %{app} ?"
     confirm_text: "Toolcrab cessera d’enregistrer tout ce que vous copiez dans %{app}."

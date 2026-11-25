@@ -142,8 +142,8 @@ the agent's permission lets run). A test fails
 when a logged command (not `ReadOnly`, or a private read) declares no `LogArgs`, and lists
 the non-`All` ones and the gates as reviewed. A `Command` is a name plus a
 JSON object of arguments. A `CommandError` has a stable `ErrorCode` (`unknown_feature`,
-`feature_not_running`, `unknown_command`, `invalid_args`, `failed`, `unavailable`) and a
-message.
+`feature_not_running`, `unknown_command`, `invalid_args`, `failed`, `unavailable`,
+`unsupported`, `agent_not_allowed`, `agent_denied`, `confirmation_needed`) and a message.
 
 A command that finishes later (a colour pick waits for a click) answers at once with
 `{"poll": {"command": …, "args": …}}`. The CLI and the MCP server ask again every 250 ms, for at
@@ -277,8 +277,24 @@ sequenceDiagram
   result is unknown, so a client must not resend a command that changes something blindly.
 - **Caller kind.** `caller` is `"cli"` or `"mcp"`; `toolcrab mcp` sends `"mcp"`, and a request
   without the field counts as the CLI, so older clients keep working with protocol version 1
-  (an older app ignores the field). It is declared by the client and not checked: the socket
-  is the user's only (0600), but any process of that user may send `"cli"`. So the guard
+  (an older app ignores the field). The client declares it, and the server believes it only
+  from toolcrab's own program: on each connection to the socket (0600, the user's only) it
+  reads the peer's user and process (`getpeereid` and `LOCAL_PEERPID` on macOS, `SO_PEERCRED`
+  on Linux). A peer of another user is closed without an answer. A peer whose program,
+  canonicalized, is not the server's own (read once when it starts, the same way as a peer's),
+  or whose user or program cannot be read, has every request handled as an unnamed agent
+  (`Caller::Mcp`, no label), whatever it claims; a debug build also takes a program of its own
+  file name (the re-signed dev bundle). On Windows the pipe admits only the user and SYSTEM,
+  so the server does not check the user; it reads the client's program
+  (`GetNamedPipeClientProcessId`, `QueryFullProcessImageNameW`) and compares it ignoring letter
+  case, and only that program path decides.
+
+  This is not a boundary against a program of the same user: it can run our CLI, or open the
+  socket and `exec` toolcrab with it, and its requests then come from our program. It only
+  stops another program from speaking the raw socket as the user. A program of ours started
+  from another path than the running app's (macOS running a quarantined app from a translocated
+  path while the CLI is started by its real path) is handled as an unnamed agent, and so is a
+  long-running client whose program file an update replaced, until it restarts. So the guard
   below holds only for an agent that reaches the app through `toolcrab mcp` alone; an agent
   with a shell can run the CLI, edit `config.toml` or read the history files, and the guard
   stops mistakes, not a determined agent.
@@ -287,8 +303,8 @@ sequenceDiagram
   and drops it from a `"cli"` request; `toolcrab_ipc::answer` hands the handler a `CallerId`
   (the kind and the optional label). A request without the field is an unnamed agent, and an
   older app ignores the field (the request struct takes unknown fields), so old and new shims
-  and apps mix. The label is a claim of the program that started the shim, like the kind: it
-  names the agent in the log and picks its permission record below. That keeps well-behaved
+  and apps mix. The label stays a claim of the program that started the shim, even from our
+  own program: it names the agent in the log and picks its permission record below. That keeps well-behaved
   agents apart; it is no security boundary against a hostile local program, which can claim
   any label.
 - **Agent permission** (`crates/toolcrab/src/agents/permission.rs`), for `Caller::Mcp` only,
@@ -300,7 +316,8 @@ sequenceDiagram
   guard below (an agent gets the intersection), except that a command declared
   `CommandSpec::reads_content` (today `clipboard.list` and `clipboard.get`; `clipboard.copy`
   writes the pasteboard, `clipboard.apps` lists rules, neither returns history content) is
-  refused (`failed`, `Refused:`) while the record's `clipboard_reads` is off. `agents.permit`
+  refused (`Refused:`, which the user may allow once, below) while the record's
+  `clipboard_reads` is off. `agents.permit`
   is `user_only`: never offered to agents; an agent's call is refused by the guard of the table
   it edits (`settings_commands::check_table_command`).
 - **Settings commands** (`crates/toolcrab/src/settings_commands.rs`). `settings.list
@@ -333,7 +350,42 @@ sequenceDiagram
   caller (`list`, a query, `get` without `reveal`) or carries no text (`pin`, `unpin`,
   `delete`, `clear`). An entry the user kept (`SecretMark::Kept`, from "Keep" on the bar or
   "Keep: not a password") is a normal entry: never masked, and agents read it without any
-  switch. A refusal says what, why and where the user allows it.
+  switch. A refusal says what, why and where the user allows it. An agent's `clipboard.delete`
+  and `clipboard.clear` run inside `toolcrab_clipboard::service::as_agent` (the same dispatch,
+  validation and answer as a user's): the entries leave the history for every reader, but the
+  service holds them and their files for `AGENT_UNDO_WINDOW` (5 minutes) so the user can bring
+  them back (`ClipboardHandle::agent_delete`, `undo_agent_delete`, `end_agent_delete`). One
+  hold at a time: the same agent's next delete adds to it, another agent's ends it first.
+  The clipboard UI shows the hold as `Banner::AgentDelete` above the history (a never-save or
+  password bar, which lasts seconds, shows instead while it lasts; `shown_banner`) and as the
+  clipboard's `clipboard.agent_delete` attention item (left out of an agent's `attention.list`);
+  its own timer ends the bar at `until`, as ending a hold sends no change. The app hands the
+  model agents' names (`set_agent_names`). Undo puts the whole hold back, then applies the
+  limit once. Not every way an agent makes entries go is held: unpinning while the unpinned part
+  is full lets the limit drop the oldest entry, and turning the clipboard feature off or
+  changing the password rule (both need the user's privacy-write switch) ends or bypasses the
+  hold. An entry whose place marker is gone at undo returns at its old index, which may be
+  above newer copies.
+- **Allow once** (`crates/toolcrab/src/agents/once.rs`): an allowed agent's call refused only by
+  `clipboard_reads` (`Verdict::Confirm`) or by gates (`check_agent_call`; not by a table's
+  guard, not with invalid arguments) becomes a request in memory (agent key, command, the
+  log's summary, the rules, when; the arguments, with a clipboard entry by its lasting name,
+  only to match) and is refused with `confirmation_needed`, saying to send the same call again
+  once the user allows it. An allowed request is a grant the next identical call uses up,
+  passing those rules only, and only while every rule refusing the call then is one the request
+  showed; a call refused by more rules asks anew with them. A granted call runs with the
+  compared arguments, so a clipboard command acts on the entry the user saw, by its id. A call
+  to a feature that is not running asks nothing and gets the plain refusal. Requests wait 5
+  minutes, at most 5 per agent key (beyond that the plain refusal); a grant lasts 5 minutes; a
+  dismissed call does not ask again for 5 minutes. Nothing is saved, and a change of the agent's
+  record (`permission::store`) drops its requests, grants and dismissals. The user answers on
+  the Agents page (`once::waiting`, `allow`, `dismiss`); a row shows the log's summary and, for
+  a call that names a clipboard entry, that entry as the clipboard rows show it (a likely
+  password as dots; `agent_rows::once_row`), or that it is gone (no Allow once then), and
+  whether it asks to `reveal` a password; none of it reaches the agent or the log. One
+  attention item (`agents.once`) leads there while any request waits. A command that agents do
+  not see while its switch is off (stopping processes) never reaches Allow once: the user turns
+  the switch on instead.
 - **Window commands** (`crates/toolcrab/src/ui_commands.rs`), run in the app like the settings
   commands: `island.open [section]`, `island.close`, `island.status`, `popover.open
   [section]`, `popover.close`, `window.open [tool | --page]`, `window.close [main]`,
@@ -354,15 +406,17 @@ sequenceDiagram
   and `settings.list`; only registry keys are read, so no clipboard content and no unknown
   config key is in it. `toolcrab capabilities` prints it as text.
 - **Agent log** (`crates/toolcrab/src/agent_log.rs`). `ipc.rs` runs every command through
-  `agent_log::dispatch`, which calls `settings_commands::dispatch` and, for `Caller::Mcp`
-  only, records the call when it succeeded and changed something (its spec's `Effect` is not
+  `agent_log::dispatch`, which calls `settings_commands::dispatch` for the CLI and
+  `settings_commands::dispatch_agent` for agents and, for `Caller::Mcp` only, records the call when it succeeded and changed something (its spec's `Effect` is not
   `ReadOnly`) or read something private (`CommandSpec::reads_private`: the spec's
   `x-private-flag` names a boolean argument that is true, today only `clipboard.get` with
   `reveal`; it stays `readOnlyHint`, since it changes nothing), or the guard refused it (a
   `failed` error starting with `Refused:`); the
-  pure `seen` decides (a refusal is a `failed`, `agent_not_allowed` or `agent_denied` error
-  starting with `Refused:`). A row (time, agent label, command, summary, ok / refused) goes into an in-memory
-  ring of 50, read with `agents.log`; the summary shows only what the spec's `LogArgs`
+  pure `seen` decides (a refusal is a `failed`, `agent_not_allowed`, `agent_denied` or
+  `confirmation_needed` error starting with `Refused:`). A row (time, agent label, command, summary, ok / refused) goes into a ring
+  of 500, also appended to `<state>/agents-log.jsonl` (one JSON row per line, the owner's only,
+  rewritten with the newest 500 once it holds over 1000 lines; read back at start) and read
+  with `agents.log` (the newest 50); the summary shows only what the spec's `LogArgs`
   allow (`settings.set` the value only of an `Open` setting, the clipboard commands `Safe`:
   only flags, numbers and schema words). A row names its agent by the `AGENTS` name of a known
   label, "Unknown agent (<label>)" for a label this build does not know, else "Unnamed agent".
@@ -554,7 +608,8 @@ are computed when drawn, each source in rank order: the features' (`FeatureUi::a
 Homebrew (the update count of top-level packages, unless
 `[homebrew] attention = false`, or an error when the last check failed), the clipboard (the
 count of entries marked as likely passwords while `SecretSettings::signals_attention`, never
-their text; it opens the clipboard tool); then the app's own: Accessibility
+their text, and the entries an agent deleted while they can be brought back,
+`clipboard.agent_delete`; both open the clipboard tool); then the app's own: Accessibility
 (missing while a feature needs it: pasting, or the media keys) and a `config.toml` that failed to load at start
 (`settings.config_broken`, an error naming the kept copy; choosing it shows the copy in Finder
 and removes the item, a later save does not), and one question per agent asked about and not
@@ -759,7 +814,7 @@ Who asks:
 | --- | --- | --- | --- | --- |
 | config | `~/Library/Application Support/toolcrab` | `$XDG_CONFIG_HOME/toolcrab` | `%APPDATA%\toolcrab` | `config.toml`, a broken config's copy |
 | data | same | `$XDG_DATA_HOME/toolcrab` | `%LOCALAPPDATA%\toolcrab` | `clipboard/` (history, images, formatting), `color/` (picked colours) |
-| state | same | `$XDG_STATE_HOME/toolcrab` | `…\toolcrab\state` | `audio/volumes.json`, `timer/timers.json` |
+| state | same | `$XDG_STATE_HOME/toolcrab` | `…\toolcrab\state` | `audio/volumes.json`, `timer/timers.json`, `agents-log.jsonl` |
 | cache | same | `$XDG_CACHE_HOME/toolcrab` | `…\toolcrab\cache` | nothing yet |
 | runtime | same | `$XDG_RUNTIME_DIR/toolcrab` (else the data folder) | none: IPC is a named pipe | `toolcrab.sock` |
 
@@ -770,7 +825,7 @@ the owner's only (`create_dirs`, `create_file`, `make_owner_only`; 0700 / 0600 o
 uses it, and `settings::init` calls `make_owner_only` on every folder once.
 
 **IPC endpoint.** `toolcrab_ipc::Endpoint` is `UnixPath(PathBuf)` (the socket in the runtime
-folder) or `Pipe(String)` (Windows, `\\.\pipe\toolcrab`; `Unsupported` until that backend).
+folder) or `Pipe(String)` (Windows, `\\.\pipe\toolcrab-<user SID>`; `Unsupported` elsewhere).
 Lines end in `\n`; the reader also accepts `\r\n`.
 
 **Geometry.** A window of Toolcrab's own is placed on one display, in that display's own
@@ -1065,6 +1120,11 @@ inside (`make_owner_only`; links are never followed). The files are not encrypte
 folder loses it); a failure is one line on stderr and the service runs anyway, and an OS
 without the flag (`BackupExclusionError::Unsupported`) logs nothing. Everything else is
 backed up.
+
+An entry the clipboard holds for an undo (one slot for "never save" and a held password, a
+separate one for an agent's deletes) is already gone from `history.json`; its files stay until
+the undo ends, the service stops, or, after a crash, the next start deletes the files no saved
+entry owns.
 
 The four JSON files above are read and written through `toolcrab_core::VersionedFile`: a
 missing file is empty; a broken one or one of another version is moved to `<name>.broken`

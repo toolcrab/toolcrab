@@ -311,7 +311,8 @@ impl Command {
 }
 
 /// Who sent a request over the socket: the user's CLI or an agent through `toolcrab mcp`.
-/// Self-declared by the client: an agent with a shell can still run the CLI or edit the config.
+/// The client declares it; the server believes it only from toolcrab's own program, and any other
+/// program counts as an unnamed agent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Caller {
@@ -376,6 +377,8 @@ pub enum ErrorCode {
     AgentNotAllowed,
     /// The user denied the calling agent in Toolcrab; nothing ran.
     AgentDenied,
+    /// The call needs the user to allow it once in Toolcrab; nothing ran, the user was asked.
+    ConfirmationNeeded,
 }
 
 impl ErrorCode {
@@ -391,6 +394,7 @@ impl ErrorCode {
             ErrorCode::Unsupported => "unsupported",
             ErrorCode::AgentNotAllowed => "agent_not_allowed",
             ErrorCode::AgentDenied => "agent_denied",
+            ErrorCode::ConfirmationNeeded => "confirmation_needed",
         }
     }
 }
@@ -847,6 +851,7 @@ mod tests {
             ErrorCode::Failed,
             ErrorCode::Unavailable,
             ErrorCode::Unsupported,
+            ErrorCode::ConfirmationNeeded,
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), json!(code.as_str()));
         }

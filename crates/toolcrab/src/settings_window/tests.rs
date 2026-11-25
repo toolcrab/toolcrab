@@ -2069,3 +2069,167 @@ fn the_permission_controls_stay_while_an_operation_runs() {
         "the row does not read the record"
     );
 }
+
+/// An app's name in the rows below: its id.
+fn app_id_name(app: &toolcrab_platform::AppId) -> String {
+    app.value.clone()
+}
+
+/// The history of a request that names no clipboard entry.
+const NO_HISTORY: agent_rows::History<'static> = agent_rows::History {
+    entries: &[],
+    now: 0,
+    app_name: &app_id_name,
+};
+
+/// The one request agent `agent` left waiting at `now` by asking with `rules`.
+fn waiting_request(
+    agent: &'static str,
+    rules: Vec<crate::agents::once::Rule>,
+    now: std::time::Instant,
+) -> crate::agents::once::Request {
+    let mut once = crate::agents::once::Once::default();
+    let args = json!({ "query": "bank", "limit": 5 });
+    once.ask(now, agent, "clipboard.search", args, rules, || {
+        "clipboard.search limit=5".to_string()
+    });
+    once.waiting(now).remove(0)
+}
+
+#[test]
+fn a_waiting_call_shows_its_agent_summary_and_each_rule_it_needs_allowed() {
+    use crate::agents::once::Rule;
+    let now = std::time::Instant::now();
+    let clipboard = agent_rows::once_row(
+        &waiting_request("codex", vec![Rule::ClipboardReads], now),
+        now,
+        &NO_HISTORY,
+    );
+    assert_eq!(clipboard.agent, "Codex");
+    assert_eq!(
+        clipboard.why,
+        ["Reads the clipboard history, which this agent may not do"]
+    );
+    assert_eq!(clipboard.asked, "Asked just now");
+    let switch = Rule::Switch("agents.reveal_passwords");
+    let label = setting_label("agents.reveal_passwords");
+    let gated = agent_rows::once_row(
+        &waiting_request("codex", vec![switch], now),
+        now,
+        &NO_HISTORY,
+    );
+    assert_eq!(gated.why, [format!("Needs “{label}”, which is off")]);
+    let both = waiting_request(
+        crate::agents::permission::UNNAMED,
+        vec![Rule::ClipboardReads, switch],
+        now,
+    );
+    let later = now + std::time::Duration::from_secs(120);
+    let both = agent_rows::once_row(&both, later, &NO_HISTORY);
+    assert_eq!(both.agent, "Unnamed agents");
+    assert_eq!(both.why, [clipboard.why[0].clone(), gated.why[0].clone()]);
+    assert_eq!(both.asked, "Asked 2 min ago");
+}
+
+#[test]
+fn a_waiting_call_shows_nothing_of_its_arguments_beyond_the_summary() {
+    use crate::agents::once::{LIFETIME, Rule};
+    let now = std::time::Instant::now();
+    let request = waiting_request("codex", vec![Rule::ClipboardReads], now);
+    let row = agent_rows::once_row(&request, now, &NO_HISTORY);
+    assert_eq!(row.id, request.id);
+    assert_eq!(
+        (&row.entry, &row.reveal, row.allowable),
+        (&None, &None, true)
+    );
+    assert_eq!(row.call, "clipboard.search limit=5");
+    let shown = format!("{row:?}");
+    assert!(!shown.contains("bank"), "{shown}");
+    assert_eq!(
+        LIFETIME,
+        std::time::Duration::from_secs(5 * 60),
+        "the page's help says 5 minutes"
+    );
+}
+
+#[test]
+fn a_waiting_call_shows_the_entry_it_names_masked_as_the_clipboard_shows_it() {
+    use crate::agents::once::{Once, Rule};
+    use toolcrab_clipboard::service::{Entry, EntryKind, SecretMark};
+    use toolcrab_platform::{AppId, AppIdKind};
+    let start = std::time::Instant::now();
+    let now = 1_700_000_600;
+    let entry = |id: &str, kind, secret| Entry {
+        id: id.into(),
+        kind,
+        created_at: now - 300,
+        pinned: false,
+        source_app: Some(AppId::new(AppIdKind::Bundle, "com.apple.Safari")),
+        rich: None,
+        secret,
+    };
+    let text = |text: &str| EntryKind::Text { text: text.into() };
+    let entries = [
+        entry(
+            "note",
+            text("Meeting at noon in the\nsmall room, bring the printed slides"),
+            None,
+        ),
+        entry("pw", text("Xk9mP2vL5qWzR7tB"), Some(SecretMark::Likely)),
+        entry(
+            "pic",
+            EntryKind::Image {
+                file: "pic.png".into(),
+                sha256: String::new(),
+                width: Some(800),
+                height: Some(600),
+            },
+            None,
+        ),
+    ];
+    let history = agent_rows::History {
+        entries: &entries,
+        now,
+        app_name: &app_id_name,
+    };
+    let mut once = Once::default();
+    let mut row = |command: &str, args: serde_json::Value| {
+        let rules = vec![Rule::ClipboardReads];
+        once.ask(start, "codex", command, args, rules, || command.to_string());
+        let request = once.waiting(start).pop().unwrap();
+        agent_rows::once_row(&request, start, &history)
+    };
+    let note = row("clipboard.get", json!({ "entry": "note" }));
+    assert_eq!(
+        note.entry.as_deref(),
+        Some(
+            "Entry: Text · “Meeting at noon in the small room, bring…” · com.apple.Safari · 5 min ago"
+        )
+    );
+    assert_eq!((note.reveal, note.allowable), (None, true));
+    let password = row("clipboard.get", json!({ "entry": "pw", "reveal": true }));
+    assert_eq!(
+        password.entry.as_deref(),
+        Some("Entry: Text · “••••••••” · com.apple.Safari · 5 min ago")
+    );
+    assert!(!format!("{password:?}").contains("Xk9m"), "never the text");
+    assert_eq!(
+        password.reveal.as_deref(),
+        Some("Asks to show a likely password in full")
+    );
+    let copy = row("clipboard.copy", json!({ "entry": "pw" }));
+    assert_eq!(copy.entry, password.entry);
+    assert_eq!(copy.reveal, None);
+    assert_ne!(copy.entry, note.entry, "two entries, two rows");
+    let image = row("clipboard.get", json!({ "entry": "pic" }));
+    assert_eq!(
+        image.entry.as_deref(),
+        Some("Entry: Image · 800 × 600 · 5 min ago")
+    );
+    let gone = row("clipboard.get", json!({ "entry": "deleted" }));
+    assert_eq!(
+        gone.entry.as_deref(),
+        Some("The entry is no longer in the clipboard history, so this call cannot succeed.")
+    );
+    assert!(!gone.allowable, "Allow once cannot help");
+}

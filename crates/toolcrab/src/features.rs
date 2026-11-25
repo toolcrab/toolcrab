@@ -159,6 +159,7 @@ pub fn start_features(cx: &mut App) {
     for ui in uis.iter() {
         ui.install(cx);
     }
+    name_clipboard_agents(cx);
     cx.set_global(uis);
     let mut registry = Registry::default();
     for feature in features {
@@ -176,6 +177,23 @@ pub fn start_features(cx: &mut App) {
         async {}
     })
     .detach();
+}
+
+/// Gives the clipboard history the display names of known agents for the bar of their deletes.
+fn name_clipboard_agents(cx: &mut App) {
+    use crate::agents::permission;
+    let Some(ui) = cx.try_global::<toolcrab_clipboard::ui::contract::ClipboardUi>() else {
+        return;
+    };
+    let model = ui.0.clone();
+    model.update(cx, |model, cx| {
+        model.set_agent_names(
+            std::rc::Rc::new(|key: &str| {
+                permission::known(Some(key)).map(|id| id.agent().name.to_string())
+            }),
+            cx,
+        );
+    });
 }
 
 /// Runs a command for the UI through the registry. Errors are printed; true on success.

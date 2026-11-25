@@ -1,17 +1,26 @@
 //! The rows of the Agents page's "Connect agents" group as plain data: what the page knows of an
 //! agent goes in, its status word, button, note and the text "Show what will change" shows come
 //! out, and its permission (`permission_row`) with what Connect and Disconnect store
-//! (`before_run`, `after_run`). No GPUI and no OS access, so every state and route is tested.
+//! (`before_run`, `after_run`), and the calls waiting for "Allow once" (`once_row`). No GPUI
+//! and no OS access, so every state and route is tested.
 
 use std::ffi::OsString;
 use std::path::Path;
+use std::time::Instant;
 
+use toolcrab_clipboard::service::Entry;
+use toolcrab_clipboard::ui::apps_logic::kind_label;
+use toolcrab_clipboard::ui::row::{RowContent, row as entry_row};
 use toolcrab_core::setting::{AgentPermission, Decision};
-use toolcrab_ui::{key, t};
+use toolcrab_platform::AppId;
+use toolcrab_ui::settings_page::setting_label;
+use toolcrab_ui::{i18n, key, t};
 
 use crate::agents::config_file::{self, FileError};
 use crate::agents::connect::{self, Error, Problem, Reason, RunError, Status};
 use crate::agents::detect::Detection;
+use crate::agents::once::{Request, Rule};
+use crate::agents::permission;
 use crate::agents::{AgentId, Os, Route};
 
 /// What a row's button asks for.
@@ -143,6 +152,110 @@ pub fn answered(answer: Answer, permission: AgentPermission) -> Option<AgentPerm
         Answer::Deny => Some(AgentPermission::DENIED),
         Answer::Forget => None,
     }
+}
+
+/// A call waiting for the user's "Allow once", as its row shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnceRow {
+    pub id: u64,
+    pub agent: String,
+    /// The request's summary: the command and the arguments the agent log shows, nothing more.
+    pub call: String,
+    /// The clipboard entry the call names, masked as the clipboard windows show it, or that it
+    /// is gone; `None` for a call that names no entry. Shown only in the user's window.
+    pub entry: Option<String>,
+    /// That the call asks to show a likely password in full (`reveal`).
+    pub reveal: Option<String>,
+    /// Why it waits for the user: a line per rule it would pass once.
+    pub why: Vec<String>,
+    /// When the agent asked: "Asked 2 min ago".
+    pub asked: String,
+    /// "Allow once" can help: false when the entry the call names is gone.
+    pub allowable: bool,
+}
+
+/// The clipboard history as the Agents page sees it when drawn.
+pub struct History<'a> {
+    pub entries: &'a [Entry],
+    /// Unix seconds now.
+    pub now: u64,
+    /// An app's name as the clipboard windows show it.
+    pub app_name: &'a dyn Fn(&AppId) -> String,
+}
+
+/// Characters of an entry's text a request's row shows.
+const ENTRY_CHARS: usize = 40;
+
+/// The row of `request` at `now`, its clipboard entry looked up in `history`.
+pub fn once_row(request: &Request, now: Instant, history: &History) -> OnceRow {
+    let spec = crate::settings_commands::declared(&request.command);
+    let named =
+        crate::settings_commands::compared_entry(spec).and_then(|arg| request.args()[arg].as_str());
+    let found = named.map(|name| toolcrab_clipboard::named_entry(history.entries, name));
+    OnceRow {
+        id: request.id,
+        agent: permission::name(request.agent),
+        call: request.summary.clone(),
+        entry: found.map(|found| match found {
+            Some(entry) => t!(
+                "settings.agents.once.entry",
+                entry = entry_line(entry, history)
+            ),
+            None => t!("settings.agents.once.entry_gone"),
+        }),
+        reveal: (request.args()["reveal"] == true).then(|| t!("settings.agents.once.reveal")),
+        allowable: !matches!(found, Some(None)),
+        why: request
+            .rules
+            .iter()
+            .map(|rule| match rule {
+                Rule::ClipboardReads => t!("settings.agents.once.clipboard_reads"),
+                Rule::Switch(name) => {
+                    t!(
+                        "settings.agents.once.switch_off",
+                        switch = setting_label(name)
+                    )
+                }
+            })
+            .collect(),
+        asked: t!(
+            "settings.agents.once.asked",
+            when = i18n::ago(now.saturating_duration_since(request.asked).as_secs())
+        ),
+    }
+}
+
+/// `entry` in one line: its kind, its content as the clipboard row shows it (a likely password as
+/// dots) cut short, its app and its age.
+fn entry_line(entry: &Entry, history: &History) -> String {
+    let row = entry_row(entry, None, history.now, false);
+    let short = |text: &str| match text.char_indices().nth(ENTRY_CHARS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    };
+    let (kind, content) = match row.content {
+        RowContent::Text(text) => (
+            t!("clipboard.notice.text"),
+            Some(format!("“{}”", short(&text))),
+        ),
+        RowContent::Link(text) => (
+            t!("clipboard.notice.link"),
+            Some(format!("“{}”", short(&text))),
+        ),
+        RowContent::Image { size, .. } => (kind_label(&entry.kind).unwrap_or_default(), size),
+        RowContent::Files(names) => (
+            kind_label(&entry.kind).unwrap_or_default(),
+            Some(short(&names)),
+        ),
+    };
+    let age =
+        (entry.created_at != 0).then(|| i18n::ago(history.now.saturating_sub(entry.created_at)));
+    std::iter::once(kind)
+        .chain(content)
+        .chain(row.source_app.as_ref().map(history.app_name))
+        .chain(age)
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// An agent's record at the press of its button and what the page stored then.

@@ -4,9 +4,11 @@
 //! once (`change`); the Settings window writes through the same path (`change_by_user`). Writes from
 //! an agent pass the guard of `toolcrab_core::setting::check_write`, also for the commands
 //! that edit a protected table; any other call of an agent needs the switches its command's
-//! spec declares (`CommandSpec::gated`, checked in `check_agent_command`).
+//! spec declares (`CommandSpec::gated`, checked in `check_agent_call`).
 
-use gpui::App;
+use std::time::Instant;
+
+use gpui::{App, BorrowAppContext};
 use serde_json::{Value, json};
 use toolcrab_core::setting::{self, Kind, SettingSpec};
 use toolcrab_core::{
@@ -17,6 +19,7 @@ use toolcrab_platform::Capability;
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::sortable::merge_shown;
 
+use crate::agents::once::{self, Call, Once, Rule};
 use crate::{Features, island, settings};
 
 pub const LIST: &str = "settings.list";
@@ -178,9 +181,23 @@ pub fn app_specs_on(capabilities: &toolcrab_platform::Capabilities) -> Vec<Comma
 }
 
 /// Runs a command that arrived over the socket: the settings and window commands here, every
-/// other one through the feature registry. `commands` lists both. An agent's call of a command
-/// that edits a protected table (`clipboard.app_rule`) passes the guard first.
+/// other one through the feature registry. `commands` lists both. The CLI's path; an allowed
+/// agent's call goes through [`dispatch_agent`].
 pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandError> {
+    dispatch_as(command, caller, None, cx)
+}
+
+/// [`dispatch`] for an allowed agent's `call`, whose guard is [`check_agent_call`].
+pub fn dispatch_agent(command: Command, call: Call, cx: &mut App) -> Result<Value, CommandError> {
+    dispatch_as(command, Caller::Mcp, Some(call), cx)
+}
+
+fn dispatch_as(
+    command: Command,
+    caller: Caller,
+    call: Option<Call>,
+    cx: &mut App,
+) -> Result<Value, CommandError> {
     if command.name == COMMANDS_COMMAND {
         let mut list = cx.global_mut::<Features>().0.dispatch(command)?;
         if let Value::Array(items) = &mut list {
@@ -224,6 +241,7 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
     let clipboard = cx
         .try_global::<toolcrab_clipboard::ui::contract::ClipboardUi>()
         .map(|ui| ui.0.read(cx).handle().clone());
+    let sent = command.args.clone();
     let command = match (&clipboard, names_entry(spec)) {
         (Some(clipboard), Some(arg)) => by_lasting_name(command, arg, &clipboard.entries())?,
         _ => command,
@@ -233,16 +251,59 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
             .as_ref()
             .is_some_and(|c| c.names_likely_password(wanted))
     };
-    check_agent_command(
-        &all_now(cx),
-        spec,
-        &command,
-        caller,
-        settings::get(cx),
-        &names_private,
-    )
-    .map_err(failed)?;
-    cx.global_mut::<Features>().0.dispatch(command)
+    let specs = all_now(cx);
+    let Some(call) = call else {
+        // Only the CLI comes here today; the guard stays for any other caller.
+        check_agent_command(
+            &specs,
+            spec,
+            &command,
+            caller,
+            settings::get(cx),
+            &names_private,
+        )
+        .map_err(failed)?;
+        return cx.global_mut::<Features>().0.dispatch(command);
+    };
+    let agent = call.key;
+    let running = command
+        .name
+        .split_once('.')
+        .is_some_and(|(feature, _)| cx.global::<Features>().0.is_running(feature));
+    let (checked, recorded) = cx.update_default_global::<Once, _>(|once, cx| {
+        let cx: &App = cx;
+        let compared = || {
+            let entries = clipboard.as_ref().map(|clipboard| clipboard.entries());
+            compared_args(spec, &command, running, entries.as_deref())
+        };
+        let summary = || crate::agent_log::call_summary(&command.name, &sent, cx);
+        let before = once.recorded();
+        let asking = Asking {
+            call,
+            compared: &compared,
+            summary: &summary,
+            now: Instant::now(),
+        };
+        let checked = check_agent_call(
+            &specs,
+            spec,
+            &command,
+            settings::get(cx),
+            &names_private,
+            asking,
+            once,
+        );
+        (checked, once.recorded() != before)
+    });
+    if recorded {
+        once::redraw_now_and_at_expiry(cx);
+    }
+    let mut command = command;
+    if let Some(granted) = checked? {
+        command.args = granted;
+    }
+    // An agent's clipboard deletes are held so the user can bring them back.
+    toolcrab_clipboard::service::as_agent(agent, || cx.global_mut::<Features>().0.dispatch(command))
 }
 
 /// Why feature command `name` cannot run where the session offers `capabilities`: its feature
@@ -305,6 +366,37 @@ fn by_lasting_name(
     Ok(command)
 }
 
+/// The property whose clipboard entry a grant to allow a call once is matched by: the one the
+/// guard judges, else the `entry` of a command that reads the history.
+pub(crate) fn compared_entry(spec: Option<&CommandSpec>) -> Option<&'static str> {
+    let reads_entry = spec.is_some_and(|spec| {
+        spec.rules.reads_content && spec.params["properties"].get("entry").is_some()
+    });
+    names_entry(spec).or(reads_entry.then_some("entry"))
+}
+
+/// `command`'s arguments as a grant is matched, over the clipboard `entries` (`None`: the
+/// clipboard is not running); `None` (nothing to ask) when its entry is gone or its feature is
+/// not `running`. `command` already names the entry `names_entry` judges by its lasting name.
+fn compared_args(
+    spec: Option<&CommandSpec>,
+    command: &Command,
+    running: bool,
+    entries: Option<&[toolcrab_clipboard::service::Entry]>,
+) -> Option<Value> {
+    if !running {
+        return None;
+    }
+    match (entries, compared_entry(spec)) {
+        (Some(entries), Some(arg)) if names_entry(spec).is_none() => {
+            by_lasting_name(command.clone(), arg, entries)
+                .ok()
+                .map(|command| command.args)
+        }
+        _ => Some(command.args.clone()),
+    }
+}
+
 /// The guard for an agent's call of a feature command (the CLI passes): every switch `spec`
 /// declares (`CommandSpec::gated`) that the call needs must be on, and a command that edits a
 /// protected table passes `check_write`. `names_private` says whether a text argument names
@@ -321,6 +413,30 @@ fn check_agent_command(
     if caller == Caller::Cli {
         return Ok(());
     }
+    if let Some((_, refusal)) = refused_gates(specs, spec, command, settings, names_private)
+        .into_iter()
+        .next()
+    {
+        return Err(refusal);
+    }
+    check_table_command(
+        specs,
+        &command.name,
+        Caller::Mcp,
+        setting::privacy_write(settings),
+    )
+}
+
+/// The switches of `spec`'s gates the agent's `command` needs and finds off, each with its
+/// refusal, in the order declared.
+fn refused_gates(
+    specs: &[SettingSpec],
+    spec: Option<&CommandSpec>,
+    command: &Command,
+    settings: &Settings,
+    names_private: &dyn Fn(&str) -> bool,
+) -> Vec<(&'static str, String)> {
+    let mut refused = Vec::new();
     for gate in spec.iter().flat_map(|spec| &spec.rules.gates) {
         let needed = match gate.when {
             When::Always => true,
@@ -332,15 +448,64 @@ fn check_agent_command(
         if needed && !(gate.on)(settings) {
             let switch = setting::find(specs, gate.switch).expect("a declared switch");
             let named = format!("“{}” ({})", switch.label, switch.place_text());
-            return Err(gate.refusal.replace("{switch}", &named));
+            refused.push((gate.switch, gate.refusal.replace("{switch}", &named)));
         }
     }
-    check_table_command(
+    refused
+}
+
+/// What [`check_agent_call`] needs to allow a call once or ask the user to.
+struct Asking<'a> {
+    call: Call,
+    /// The call's arguments as a grant is matched (`compared_args`); `None` asks nothing.
+    compared: &'a dyn Fn() -> Option<Value>,
+    /// The agent log's line for the call, for a new request.
+    summary: &'a dyn Fn() -> String,
+    now: Instant,
+}
+
+/// [`check_agent_command`] for an allowed agent's call where the clipboard-reads refusal
+/// (`asking.call.reads`) and the switches may be set aside once: a call refused only by them
+/// runs on the user's grant in `once` (used up) with the compared arguments it returns, else it
+/// is refused and becomes a request. `Ok(None)`: no grant was needed.
+fn check_agent_call(
+    specs: &[SettingSpec],
+    spec: Option<&CommandSpec>,
+    command: &Command,
+    settings: &Settings,
+    names_private: &dyn Fn(&str) -> bool,
+    asking: Asking,
+    once: &mut Once,
+) -> Result<Option<Value>, CommandError> {
+    let gates = refused_gates(specs, spec, command, settings, names_private);
+    let table = check_table_command(
         specs,
         &command.name,
         Caller::Mcp,
         setting::privacy_write(settings),
-    )
+    );
+    let mut rules: Vec<Rule> = asking
+        .call
+        .reads
+        .iter()
+        .map(|_| Rule::ClipboardReads)
+        .collect();
+    rules.extend(gates.iter().map(|(switch, _)| Rule::Switch(switch)));
+    let first_gate = gates.into_iter().next().map(|(_, refusal)| failed(refusal));
+    let Some(refusal) = asking.call.reads.or(first_gate) else {
+        return table.map(|()| None).map_err(failed);
+    };
+    let only_these =
+        table.is_ok() && spec.is_some_and(|spec| validate_args(spec, &command.args).is_ok());
+    let Some(args) = only_these.then(asking.compared).flatten() else {
+        return Err(refusal);
+    };
+    let key = asking.call.key;
+    if once.take_grant(asking.now, key, &command.name, &args, &rules) {
+        return Ok(Some(args));
+    }
+    let asked = once.ask(asking.now, key, &command.name, args, rules, asking.summary);
+    Err(once::refusal(refusal, asked))
 }
 
 /// `toolcrab.capabilities`: the app version, the features `offered` (on or off), the `commands` with
@@ -2898,5 +3063,371 @@ pub(crate) mod tests {
         let mut lines = vec![shown.to_string()];
         lines.extend(crate::snapshot::lines(commands.as_array().unwrap()));
         crate::snapshot::check("capabilities_commands.jsonl", &lines);
+    }
+
+    /// An agent's call as `agent_log::dispatch` and `dispatch_agent` decide it, by `permission`
+    /// under `config` over the clipboard `entries`, with `once` at `now`.
+    fn agent_call(
+        once: &mut Once,
+        now: Instant,
+        permission: toolcrab_core::setting::AgentPermission,
+        command: &str,
+        args: Value,
+        config: &str,
+        entries: &[toolcrab_clipboard::service::Entry],
+    ) -> Result<Option<Value>, CommandError> {
+        agent_call_running(true, once, now, permission, command, args, config, entries)
+    }
+
+    /// [`agent_call`] while the command's feature is `running` or not.
+    #[allow(clippy::too_many_arguments)]
+    fn agent_call_running(
+        running: bool,
+        once: &mut Once,
+        now: Instant,
+        permission: toolcrab_core::setting::AgentPermission,
+        command: &str,
+        args: Value,
+        config: &str,
+        entries: &[toolcrab_clipboard::service::Entry],
+    ) -> Result<Option<Value>, CommandError> {
+        use crate::agents::permission::{Verdict, decide};
+        let spec = declared(command);
+        let reads = match decide(
+            Caller::Mcp,
+            "codex",
+            permission,
+            spec.unwrap().rules.reads_content,
+        ) {
+            Verdict::Run => None,
+            Verdict::Confirm(error) => Some(error),
+            Verdict::Refuse(error) | Verdict::Ask(error) => return Err(error),
+        };
+        let command = copy_by_id(Command::new(command, args), entries)?;
+        let compared = || compared_args(spec, &command, running, Some(entries));
+        let asking = Asking {
+            call: Call {
+                key: "codex",
+                reads,
+            },
+            compared: &compared,
+            summary: &|| format!("{} summary", command.name),
+            now,
+        };
+        check_agent_call(
+            &registry(),
+            spec,
+            &command,
+            &settings_with(config),
+            &|wanted| toolcrab_clipboard::names_likely_password(entries, wanted),
+            asking,
+            once,
+        )
+    }
+
+    const NO_READS: toolcrab_core::setting::AgentPermission =
+        toolcrab_core::setting::AgentPermission::ALLOWED;
+
+    #[test]
+    fn a_clipboard_read_refused_by_the_agents_record_may_be_allowed_once() {
+        let (mut once, now) = (Once::default(), Instant::now());
+        let get = toolcrab_clipboard::GET;
+        let call = |once: &mut Once, entry: &str| {
+            agent_call(
+                once,
+                now,
+                NO_READS,
+                get,
+                json!({ "entry": entry }),
+                "",
+                &history(),
+            )
+        };
+        let error = call(&mut once, "plain").unwrap_err();
+        assert_eq!(error.code, ErrorCode::ConfirmationNeeded);
+        assert!(
+            error
+                .message
+                .starts_with("Refused: Codex may not read the clipboard history.")
+        );
+        assert!(error.message.ends_with(
+            "Toolcrab asked the user to allow this one call; once they allow it, send the same \
+             call again."
+        ));
+        let waiting = once.waiting(now);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(
+            (
+                waiting[0].agent,
+                waiting[0].command.as_str(),
+                waiting[0].summary.as_str()
+            ),
+            ("codex", get, "clipboard.get summary")
+        );
+        assert_eq!(waiting[0].rules, [Rule::ClipboardReads]);
+        assert_eq!(call(&mut once, "plain").unwrap_err(), error, "asked once");
+        assert_eq!(once.waiting(now).len(), 1);
+        assert!(once.allow(now, waiting[0].id));
+        let other = call(&mut once, "kept").unwrap_err();
+        assert_eq!(other.code, ErrorCode::ConfirmationNeeded, "another entry");
+        assert_eq!(
+            call(&mut once, "3"),
+            Ok(Some(json!({ "entry": "plain" }))),
+            "entry 3 is the entry asked about, and runs by its lasting name"
+        );
+        let again = call(&mut once, "plain").unwrap_err();
+        assert_eq!(again.code, ErrorCode::ConfirmationNeeded, "used up");
+        let missing = agent_call(
+            &mut once,
+            now,
+            NO_READS,
+            get,
+            json!({ "entry": "9" }),
+            "",
+            &history(),
+        );
+        assert_eq!(
+            missing.unwrap_err().code,
+            ErrorCode::Failed,
+            "no such entry asks nothing"
+        );
+        let reads = toolcrab_core::setting::AgentPermission {
+            clipboard_reads: true,
+            ..NO_READS
+        };
+        let allowed = agent_call(
+            &mut once,
+            now,
+            reads,
+            get,
+            json!({ "entry": "9" }),
+            "",
+            &history(),
+        );
+        assert_eq!(
+            allowed,
+            Ok(None),
+            "the guard passes; the handler finds no entry"
+        );
+    }
+
+    #[test]
+    fn a_switch_refusal_may_be_allowed_once_and_one_grant_covers_both_rules() {
+        let (mut once, now) = (Once::default(), Instant::now());
+        let stop = toolcrab_processes::STOP;
+        let args = json!({ "pid": 4242 });
+        let call = |once: &mut Once| agent_call(once, now, NO_READS, stop, args.clone(), "", &[]);
+        let error = call(&mut once).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ConfirmationNeeded);
+        assert!(
+            error
+                .message
+                .starts_with("Refused: agents may not stop processes")
+        );
+        let request = once.waiting(now).remove(0);
+        assert_eq!(request.rules, [Rule::Switch("processes.agent_stop")]);
+        once.allow(now, request.id);
+        let other = agent_call(
+            &mut once,
+            now,
+            NO_READS,
+            stop,
+            json!({ "pid": 4243 }),
+            "",
+            &[],
+        );
+        assert_eq!(
+            other.unwrap_err().code,
+            ErrorCode::ConfirmationNeeded,
+            "another pid"
+        );
+        assert_eq!(call(&mut once), Ok(Some(args.clone())));
+        assert_eq!(
+            call(&mut once).unwrap_err().code,
+            ErrorCode::ConfirmationNeeded
+        );
+
+        let get = toolcrab_clipboard::GET;
+        let reveal = json!({ "entry": "marked", "reveal": true });
+        let both =
+            |once: &mut Once| agent_call(once, now, NO_READS, get, reveal.clone(), "", &history());
+        assert_eq!(
+            both(&mut once).unwrap_err().code,
+            ErrorCode::ConfirmationNeeded
+        );
+        let request = once.waiting(now).pop().unwrap();
+        assert_eq!(
+            request.rules,
+            [
+                Rule::ClipboardReads,
+                Rule::Switch("agents.reveal_passwords")
+            ]
+        );
+        once.allow(now, request.id);
+        assert_eq!(both(&mut once), Ok(Some(reveal.clone())));
+        assert!(both(&mut once).is_err());
+    }
+
+    #[test]
+    fn only_an_allowed_agent_asks_and_a_grant_opens_nothing_else() {
+        use toolcrab_core::setting::AgentPermission;
+        let (mut once, now) = (Once::default(), Instant::now());
+        let get = toolcrab_clipboard::GET;
+        for (permission, code) in [
+            (AgentPermission::default(), ErrorCode::AgentNotAllowed),
+            (AgentPermission::DENIED, ErrorCode::AgentDenied),
+        ] {
+            let error = agent_call(
+                &mut once,
+                now,
+                permission,
+                get,
+                json!({ "entry": "1" }),
+                "",
+                &history(),
+            );
+            assert_eq!(error.unwrap_err().code, code);
+        }
+        let stop = toolcrab_processes::STOP;
+        let bad = agent_call(
+            &mut once,
+            now,
+            NO_READS,
+            stop,
+            json!({ "pid": "x" }),
+            "",
+            &[],
+        );
+        assert_eq!(
+            bad.unwrap_err().code,
+            ErrorCode::Failed,
+            "invalid arguments ask nothing"
+        );
+        assert!(once.waiting(now).is_empty());
+
+        let app_rule = toolcrab_clipboard::APP_RULE;
+        let rule = json!({ "app": "com.a", "rule": "never" });
+        once.ask(
+            now,
+            "codex",
+            app_rule,
+            rule.clone(),
+            vec![Rule::ClipboardReads],
+            String::new,
+        );
+        assert!(once.allow(now, 1));
+        let error = agent_call(&mut once, now, NO_READS, app_rule, rule.clone(), "", &[]);
+        assert_eq!(
+            error.unwrap_err().code,
+            ErrorCode::Failed,
+            "the table's guard"
+        );
+        assert!(once.has_grant(now, "codex", app_rule), "not used up");
+    }
+
+    #[test]
+    fn a_granted_read_runs_on_the_entry_the_user_saw_and_may_reveal_it() {
+        let (mut once, now) = (Once::default(), Instant::now());
+        let get = toolcrab_clipboard::GET;
+        let by_index = json!({ "entry": "1", "reveal": true });
+        let call = |once: &mut Once, history: &[toolcrab_clipboard::service::Entry]| {
+            agent_call(once, now, NO_READS, get, by_index.clone(), "", history)
+        };
+        assert!(call(&mut once, &history()).is_err());
+        let request = once.waiting(now).remove(0);
+        assert_eq!(
+            request.args(),
+            &json!({ "entry": "marked", "reveal": true })
+        );
+        once.allow(now, request.id);
+        let granted = call(&mut once, &history()).unwrap();
+        assert_eq!(
+            granted,
+            Some(json!({ "entry": "marked", "reveal": true })),
+            "named by id, as `--reveal` needs"
+        );
+
+        let reads = toolcrab_core::setting::AgentPermission {
+            clipboard_reads: true,
+            ..NO_READS
+        };
+        let ungranted = agent_call(
+            &mut once,
+            now,
+            reads,
+            get,
+            by_index.clone(),
+            REVEAL_ON,
+            &history(),
+        );
+        assert_eq!(
+            ungranted,
+            Ok(None),
+            "runs with the index, which `--reveal` refuses"
+        );
+
+        assert!(call(&mut once, &history()).is_err());
+        let id = once.waiting(now).remove(0).id;
+        once.allow(now, id);
+        let mut moved = history();
+        moved.insert(0, history().remove(2));
+        moved[0].id = "newer".into();
+        assert!(
+            call(&mut once, &moved).is_err(),
+            "index 1 now names another entry"
+        );
+    }
+
+    #[test]
+    fn a_switch_turned_off_after_the_request_is_not_opened_by_its_grant() {
+        let (mut once, now) = (Once::default(), Instant::now());
+        let get = toolcrab_clipboard::GET;
+        let reveal = json!({ "entry": "marked", "reveal": true });
+        let reads = toolcrab_core::setting::AgentPermission {
+            clipboard_reads: true,
+            ..NO_READS
+        };
+        let call = |once: &mut Once, permission, config| {
+            agent_call(
+                once,
+                now,
+                permission,
+                get,
+                reveal.clone(),
+                config,
+                &history(),
+            )
+        };
+        assert!(call(&mut once, NO_READS, REVEAL_ON).is_err());
+        let request = once.waiting(now).remove(0);
+        assert_eq!(request.rules, [Rule::ClipboardReads]);
+        once.allow(now, request.id);
+        let error = call(&mut once, NO_READS, "").unwrap_err();
+        assert_eq!(error.code, ErrorCode::ConfirmationNeeded, "asks anew");
+        let request = once.waiting(now).remove(0);
+        assert_eq!(
+            request.rules,
+            [
+                Rule::ClipboardReads,
+                Rule::Switch("agents.reveal_passwords")
+            ]
+        );
+        assert_eq!(
+            call(&mut once, reads, REVEAL_ON),
+            Ok(None),
+            "no grant needed, none used"
+        );
+    }
+
+    #[test]
+    fn a_call_to_a_feature_that_is_not_running_is_refused_without_a_request() {
+        let (mut once, now) = (Once::default(), Instant::now());
+        let get = toolcrab_clipboard::GET;
+        let args = json!({ "entry": "plain" });
+        let error = agent_call_running(false, &mut once, now, NO_READS, get, args, "", &history())
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Failed);
+        assert!(!error.message.contains("Toolcrab asked the user"));
+        assert!(once.waiting(now).is_empty());
     }
 }

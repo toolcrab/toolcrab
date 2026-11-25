@@ -74,6 +74,7 @@ fn main() {
             popover::init(cx);
             main_window::init(cx);
             settings::init(cx);
+            agent_log::init(cx);
             // The socket goes first: it is how a second instance notices the first one, before
             // it starts a second clipboard watcher. Commands are only handled once this
             // callback returns, when the features below exist.

@@ -11,8 +11,12 @@ use gpui::{Anchor, App, Context, Subscription, Window, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, IconName, Sizable};
+use toolcrab_clipboard::ui::contract::AGENT_DELETE_ITEM;
+use toolcrab_core::Caller;
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::{QuickItem, QuickKind, QuickShape, i18n, t, tn, tokens};
+
+use crate::agents::{once, permission};
 
 pub const ACCESSIBILITY: &str = "accessibility";
 pub const SETTINGS: &str = "settings";
@@ -66,6 +70,36 @@ pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     }]
 }
 
+/// The item while calls wait for "Allow once" (`once::waiting`), opening the Agents page: the
+/// calls of one known agent name it ("Codex asks to allow 1 call"), any others are counted.
+pub fn once_items(waiting: &[once::Request]) -> Vec<Item> {
+    let Some(first) = waiting.first() else {
+        return Vec::new();
+    };
+    let count = waiting.len() as u64;
+    let agent = (permission::known(Some(first.agent)).is_some()
+        && waiting.iter().all(|request| request.agent == first.agent))
+    .then(|| first.agent.to_string());
+    let text = match &agent {
+        Some(key) => tn!(
+            "attention.agents.once.agent",
+            count,
+            agent = permission::name(key)
+        ),
+        None => tn!("attention.agents.once", count),
+    };
+    vec![Item {
+        source: permission::SOURCE,
+        id: "agents.once",
+        count: Some(count),
+        file: None,
+        agent,
+        severity: Severity::Warning,
+        text,
+        target: Target::AgentsPage,
+    }]
+}
+
 /// Every item now: each source in rank order, the features' and the app's.
 pub fn current(cx: &App) -> Attention {
     let uis = cx.global::<UiRegistry>();
@@ -86,11 +120,9 @@ pub fn current(cx: &App) -> Attention {
             uis.iter().any(|ui| ui.needs_accessibility(cx)),
         ),
     ));
-    sources.push((
-        AGENTS_RANK,
-        crate::agents::permission::SOURCE,
-        crate::agents::permission::attention_items(&crate::agents::permission::waiting(cx)),
-    ));
+    let mut agents = permission::attention_items(&permission::waiting(cx));
+    agents.extend(once_items(&once::waiting(cx)));
+    sources.push((AGENTS_RANK, permission::SOURCE, agents));
     sources.sort_by_key(|(rank, _, _)| *rank);
     let mut attention = Attention::default();
     for (_, source, items) in sources {
@@ -136,13 +168,17 @@ pub fn observe<V: 'static>(cx: &mut Context<V>) -> Vec<Subscription> {
 }
 
 /// The text of `item` in `locale`, from its id and count; `attention.list` gives the English.
+/// An item that counts one agent's things reads the plural `attention.<id>.agent`.
 pub fn text_in(item: &Item, locale: &str) -> String {
-    let key = format!("attention.{}", item.id);
+    let key = match (item.count, &item.agent) {
+        (Some(_), Some(_)) => format!("attention.{}.agent", item.id),
+        _ => format!("attention.{}", item.id),
+    };
     let file = item.file.as_deref().unwrap_or_default();
     let agent = item
         .agent
         .as_deref()
-        .map(|key| crate::agents::permission::name_in(key, locale))
+        .map(|key| permission::name_in(key, locale))
         .unwrap_or_default();
     let args: &[(&str, &dyn std::fmt::Display)] = &[("file", &file), ("agent", &agent)];
     match item.count {
@@ -171,6 +207,27 @@ pub fn listing(attention: &Attention) -> serde_json::Value {
         })
         .collect();
     serde_json::json!({ "count": items.len(), "items": items })
+}
+
+/// `attention.list` for `caller`: an agent is not shown the undo of an agent's clipboard
+/// deletes, which the delete's own answer keeps from it.
+pub fn listing_for(attention: &Attention, caller: Caller) -> serde_json::Value {
+    let mut shown = attention.clone();
+    if caller == Caller::Mcp
+        && let Some(held) = attention
+            .items()
+            .iter()
+            .find(|item| item.id == AGENT_DELETE_ITEM)
+    {
+        let rest = attention
+            .items()
+            .iter()
+            .filter(|item| item.source == held.source && item.id != AGENT_DELETE_ITEM)
+            .cloned()
+            .collect();
+        shown.set(held.source, rest);
+    }
+    listing(&shown)
 }
 
 /// The popover's extra height for `count` items: its header row, or nothing.
@@ -590,6 +647,95 @@ mod tests {
     }
 
     #[test]
+    fn entries_an_agent_deleted_follow_the_password_item_and_read_in_each_language() {
+        use toolcrab_clipboard::ui::contract::agent_delete_items;
+        assert!(
+            agent_delete_items(0, "codex", Some("Codex")).is_empty(),
+            "no hold"
+        );
+        let mut items = clipboard_items(2, true);
+        items.extend(agent_delete_items(3, "codex", Some("Codex")));
+        let mut attention = Attention::default();
+        attention.set(HOMEBREW, homebrew_items(Some(1), false, true));
+        attention.set(CLIPBOARD, items);
+        let ids: Vec<_> = attention.items().iter().map(|item| item.id).collect();
+        assert_eq!(
+            ids,
+            [
+                "homebrew.updates",
+                "clipboard.likely_passwords",
+                "clipboard.agent_delete"
+            ]
+        );
+        let named = &attention.items()[2];
+        assert_eq!(
+            (named.source, named.target),
+            (CLIPBOARD, Target::Tool(CLIPBOARD))
+        );
+        assert_eq!(
+            named.text,
+            "Codex deleted 3 clipboard entries — you can bring them back"
+        );
+        assert_eq!(text_in(named, "en"), named.text);
+        assert_eq!(
+            text_in(named, "uk"),
+            "Codex видалив 3 записи буфера обміну — їх можна повернути"
+        );
+        assert_eq!(
+            text_in(named, "ru"),
+            "Codex удалил 3 записи буфера обмена — их можно вернуть"
+        );
+        let unnamed = &agent_delete_items(1, permission::UNNAMED, None)[0];
+        assert_eq!(
+            unnamed.text,
+            "An agent deleted 1 clipboard entry — you can bring it back"
+        );
+        assert_eq!(text_in(unnamed, "en"), unnamed.text);
+        assert_eq!(
+            text_in(unnamed, "uk"),
+            "Агент видалив 1 запис буфера обміну — його можна повернути"
+        );
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            for item in [named, unnamed] {
+                let text = text_in(item, language.code);
+                assert!(
+                    !text.starts_with("attention.") && !text.contains("%{"),
+                    "{} {text}",
+                    language.code
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_agent_listing_leaves_out_only_the_undo_of_agent_deletes() {
+        use toolcrab_clipboard::ui::contract::agent_delete_items;
+        let mut clipboard = clipboard_items(2, true);
+        clipboard.extend(agent_delete_items(3, "codex", Some("Codex")));
+        let mut agents = permission::attention_items(&["codex"]);
+        agents.extend(once_items(&requests(&[("codex", "clipboard.list")])));
+        let mut attention = Attention::default();
+        attention.set(CLIPBOARD, clipboard);
+        attention.set(permission::SOURCE, agents);
+        let ids = |caller| -> Vec<String> {
+            let listed = listing_for(&attention, caller);
+            let items = listed["items"].as_array().unwrap().clone();
+            assert_eq!(listed["count"], items.len());
+            items.iter().map(|item| item["id"].to_string()).collect()
+        };
+        assert_eq!(ids(Caller::Cli).len(), 4);
+        assert_eq!(listing_for(&attention, Caller::Cli), listing(&attention));
+        assert_eq!(
+            ids(Caller::Mcp),
+            [
+                "\"clipboard.likely_passwords\"",
+                "\"agents.question\"",
+                "\"agents.once\""
+            ]
+        );
+    }
+
+    #[test]
     fn a_broken_config_names_its_copy_until_it_is_seen() {
         assert!(
             config_items(None).is_empty(),
@@ -635,5 +781,75 @@ mod tests {
         assert_eq!(header_height(0), 0.0);
         assert_eq!(header_height(1), ROW_HEIGHT + tokens::GAP);
         assert_eq!(header_height(9), header_height(1));
+    }
+
+    /// The requests waiting after `calls` (agent key, command) each asked once.
+    fn requests(calls: &[(&'static str, &str)]) -> Vec<once::Request> {
+        let (mut waiting, now) = (once::Once::default(), std::time::Instant::now());
+        for (index, &(agent, command)) in calls.iter().enumerate() {
+            let args = serde_json::json!({ "n": index });
+            let rules = vec![once::Rule::ClipboardReads];
+            waiting.ask(now, agent, command, args, rules, || command.to_string());
+        }
+        waiting.waiting(now)
+    }
+
+    #[test]
+    fn waiting_calls_are_one_item_that_names_a_single_agent_or_counts_them() {
+        assert!(once_items(&[]).is_empty(), "nothing waits, no item");
+        let one = once_items(&requests(&[("codex", "clipboard.list")]));
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].text, "Codex asks to allow 1 call");
+        assert_eq!(one[0].agent.as_deref(), Some("codex"));
+        let same = once_items(&requests(&[("codex", "clipboard.list"), ("codex", "a.b")]));
+        assert_eq!(same[0].text, "Codex asks to allow 2 calls");
+        let calls = [
+            ("codex", "clipboard.list"),
+            ("claude_code", "clipboard.list"),
+            ("codex", "a.b"),
+        ];
+        let several = once_items(&requests(&calls));
+        assert_eq!(several.len(), 1, "one item, not one per request");
+        assert_eq!(several[0].text, "3 agent calls wait for your answer");
+        assert_eq!(several[0].agent, None);
+        let unnamed = once_items(&requests(&[(permission::UNNAMED, "clipboard.list")]));
+        assert_eq!(unnamed[0].text, "1 agent call waits for your answer");
+        for item in one.iter().chain(&several).chain(&unnamed) {
+            assert_eq!((item.source, item.id), (permission::SOURCE, "agents.once"));
+            assert_eq!(item.target, Target::AgentsPage);
+            assert_eq!(item.severity, Severity::Warning);
+        }
+    }
+
+    #[test]
+    fn the_waiting_calls_item_follows_the_agent_questions_and_reads_in_each_language() {
+        let mut items = permission::attention_items(&["codex"]);
+        items.extend(once_items(&requests(&[("codex", "clipboard.list")])));
+        let ids: Vec<_> = items.iter().map(|item| item.id).collect();
+        assert_eq!(ids, ["agents.question", "agents.once"]);
+        let one = &items[1];
+        assert_eq!(text_in(one, "uk"), "Codex просить дозволити 1 виклик");
+        assert_eq!(text_in(one, "ru"), "Codex просит разрешить 1 вызов");
+        let several = &once_items(&requests(&[
+            ("codex", "a.b"),
+            ("claude_code", "a.b"),
+            ("codex", "c.d"),
+            ("claude_code", "c.d"),
+            ("codex", "e.f"),
+        ]))[0];
+        assert_eq!(
+            text_in(several, "uk"),
+            "5 викликів агентів чекають на вашу відповідь"
+        );
+        assert_eq!(
+            text_in(several, "ru"),
+            "5 вызовов агентов ждут вашего ответа"
+        );
+        let mut attention = Attention::default();
+        attention.set(permission::SOURCE, items);
+        assert_eq!(
+            listing(&attention)["items"][1]["text"],
+            "Codex asks to allow 1 call"
+        );
     }
 }

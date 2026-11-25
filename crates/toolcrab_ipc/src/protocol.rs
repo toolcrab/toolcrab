@@ -34,7 +34,8 @@ pub struct Request {
     pub command: String,
     #[serde(default = "empty_object")]
     pub args: Value,
-    /// Who sends it; `toolcrab mcp` sets `Caller::Mcp`. Self-declared, see `Caller`.
+    /// Who sends it; `toolcrab mcp` sets `Caller::Mcp`. Believed only from toolcrab's own program,
+    /// see `Caller`.
     #[serde(default)]
     pub caller: Caller,
     /// The label of the agent an MCP session serves; cut to `AgentLabel`'s form on arrival.

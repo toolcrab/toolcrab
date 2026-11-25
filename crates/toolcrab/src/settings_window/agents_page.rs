@@ -1,9 +1,10 @@
-//! The Agents page: one row per agent to connect Toolcrab's MCP server, the switches about
-//! agents and the newest rows of the agent log. Hand-written: the rows, copy blocks and the log
+//! The Agents page: the calls waiting for "Allow once", one row per agent to connect Toolcrab's
+//! MCP server, the switches about agents and the newest rows of the agent log. Hand-written: the rows, copy blocks and the log
 //! are no setting controls.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Global, SharedString, div};
@@ -12,13 +13,15 @@ use gpui_component::clipboard::Clipboard;
 use gpui_component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use serde_json::json;
+use toolcrab_clipboard::ui::apps_logic::app_name;
 use toolcrab_core::setting::{self, Place, SettingSpec};
-use toolcrab_platform::{Capabilities, Capability};
+use toolcrab_platform::{AppId, Capabilities, Capability};
 use toolcrab_ui::settings_page::{setting_description, setting_label, setting_restart};
 use toolcrab_ui::{Lucide, t};
 
 use super::agent_rows::{self, Action, AgentState, Answer};
 use crate::agents::detect::{self, Detection};
+use crate::agents::once;
 use crate::agents::permission::{self, UNNAMED};
 use crate::agents::{AGENTS, Os, RealSystem, connect};
 use crate::settings;
@@ -167,8 +170,8 @@ fn cli() -> PathBuf {
     PathBuf::from(cli_path())
 }
 
-/// The Agents page: one row per agent to connect, the switches about agents and the newest rows
-/// of the agent log.
+/// The Agents page: the calls waiting for "Allow once" (while any wait), one row per agent to
+/// connect, the switches about agents and the newest rows of the agent log.
 pub(super) fn agents_page(
     title: String,
     capabilities: &Capabilities,
@@ -186,9 +189,12 @@ pub(super) fn agents_page(
     });
     let recent = crate::agent_log::recent_labels(RECENT_ROWS, cx);
     let muted = cx.theme().muted_foreground;
-    SettingPage::new(title)
-        .description(t!("settings.agents.intro"))
-        .group(connect_group(model, cx))
+    let page = SettingPage::new(title).description(t!("settings.agents.intro"));
+    let page = match once_group(cx) {
+        Some(group) => page.group(group),
+        None => page,
+    };
+    page.group(connect_group(model, cx))
         .group(
             SettingGroup::new()
                 .title(t!("settings.agents.switches"))
@@ -214,6 +220,77 @@ pub(super) fn agents_page(
                         .children(recent.iter().map(|line| div().child(line.clone())))
                 })),
         )
+}
+
+/// A row per call waiting for "Allow once" (`agent_rows::once_row`) with Allow once and Dismiss,
+/// and how a grant works under them; `None` while none waits.
+fn once_group(cx: &App) -> Option<SettingGroup> {
+    let waiting = once::waiting(cx);
+    if waiting.is_empty() {
+        return None;
+    }
+    let now = Instant::now();
+    let clipboard = cx
+        .try_global::<toolcrab_clipboard::ui::contract::ClipboardUi>()
+        .map(|ui| ui.0.read(cx));
+    let entries = clipboard.map(|model| model.handle().entries());
+    let app_name = |app: &AppId| match clipboard {
+        Some(model) => model.app_look(app).name.to_string(),
+        None => app_name(app, None),
+    };
+    let history = agent_rows::History {
+        entries: entries.as_deref().unwrap_or_default(),
+        now: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs()),
+        app_name: &app_name,
+    };
+    let rows = waiting.iter().map(|request| {
+        let row = agent_rows::once_row(request, now, &history);
+        let description = [Some(&row.call), row.entry.as_ref(), row.reveal.as_ref()]
+            .into_iter()
+            .flatten()
+            .chain(&row.why)
+            .chain([&row.asked])
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (id, allowable) = (row.id, row.allowable);
+        let field = SettingField::render(move |_, _, _| {
+            h_flex()
+                .gap_2()
+                .when(allowable, |this| {
+                    this.child(
+                        Button::new(SharedString::from(format!("agent-once-allow-{id}")))
+                            .label(t!("settings.agents.once.allow"))
+                            .small()
+                            .on_click(move |_, _, cx| {
+                                once::allow(id, cx);
+                            }),
+                    )
+                })
+                .child(
+                    Button::new(SharedString::from(format!("agent-once-dismiss-{id}")))
+                        .label(t!("settings.agents.once.dismiss"))
+                        .small()
+                        .on_click(move |_, _, cx| {
+                            once::dismiss(id, cx);
+                        }),
+                )
+        });
+        SettingItem::new(row.agent, field).description(description)
+    });
+    Some(
+        SettingGroup::new()
+            .title(t!("settings.agents.once.title"))
+            .items(rows)
+            .footer(|_, cx| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("settings.agents.once.help"))
+            }),
+    )
 }
 
 /// "Connect agents": a row per agent with its status and button, "Show what will change" under
