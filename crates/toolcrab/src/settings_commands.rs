@@ -164,8 +164,8 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 /// The commands the app itself runs, next to the features': the settings commands,
-/// `toolcrab.capabilities`, the commands for its windows (`ui_commands`) and `agents.log`,
-/// whatever this system offers.
+/// `toolcrab.capabilities`, the commands for its windows (`ui_commands`), `agents.log` and
+/// `events.list`, whatever this system offers.
 pub fn app_specs() -> Vec<CommandSpec> {
     app_specs_on(&toolcrab_platform::Capabilities::ALL)
 }
@@ -176,6 +176,7 @@ pub fn app_specs_on(capabilities: &toolcrab_platform::Capabilities) -> Vec<Comma
     let mut all = specs();
     all.extend(crate::ui_commands::specs_on(capabilities));
     all.push(crate::agent_log::spec());
+    all.push(crate::events::spec());
     all.push(crate::agents::permission::spec());
     all
 }
@@ -227,6 +228,13 @@ fn dispatch_as(
     }
     if command.name == crate::agent_log::LOG {
         return crate::agent_log::run(&command, cx);
+    }
+    if command.name == crate::events::LIST {
+        let clipboard = match &call {
+            Some(call) => setting::agent_permission(settings::get(cx), call.key).clipboard_reads,
+            None => caller == Caller::Cli,
+        };
+        return crate::events::run(&command, clipboard, cx);
     }
     if command.name == setting::PERMIT {
         return crate::agents::permission::run(&command, caller, &all_now(cx), cx);

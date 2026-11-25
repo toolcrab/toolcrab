@@ -257,6 +257,11 @@ impl ClipboardModel {
 }
 
 impl ClipboardModel {
+    /// The entries as the model shows them: pinned first, then newest first.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
     /// How many entries the history has.
     pub fn len(&self) -> usize {
         self.entries.len()

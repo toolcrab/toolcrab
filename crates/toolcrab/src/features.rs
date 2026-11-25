@@ -217,10 +217,16 @@ pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), 
     });
     let settings = settings::get(cx).clone();
     let unobtrusive = island::closed_place_unobtrusive();
+    let before = cx.global::<Features>().0.features();
     let errors = cx
         .global_mut::<Features>()
         .0
         .sync(&|feature| island::feature_enabled(&settings, feature, unobtrusive));
+    for (was, now) in before.iter().zip(cx.global::<Features>().0.features()) {
+        if was.running != now.running {
+            crate::events::feature_changed(now.id, now.running, cx);
+        }
+    }
     let mut own = None;
     for (feature, error) in errors {
         if feature == id {

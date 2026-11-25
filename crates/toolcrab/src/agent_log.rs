@@ -427,7 +427,7 @@ pub fn run(command: &Command, cx: &mut App) -> Result<Value, CommandError> {
 }
 
 /// Seconds since the Unix epoch; 0 for a clock before it.
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())

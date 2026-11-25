@@ -250,6 +250,7 @@ toolcrab widgets move home gpu 1    # put the GPU card first on Home
 toolcrab widgets wide island media on   # full width (off: half)
 toolcrab agents log                 # what agents changed, and what was refused
 toolcrab agents permit codex allowed --clipboard-reads   # allow an agent (or denied, forget)
+toolcrab events list --since 12     # what happened after event 12 (timer done, clipboard change, module on/off)
 ```
 
 The widget commands store `[island] widgets` / `wide_widgets` or `[window] home_widgets` /
@@ -379,6 +380,17 @@ then `tools/list` and `tools/call` with the protocol version in each request's `
   have not allowed or have denied); the summary never holds clipboard text
   or the value of a privacy or agent setting. Other read-only calls (an entry the user kept,
   a masked password) and the CLI's calls are not logged.
+- **Events.** There is no push channel, so an agent polls `events.list` (`toolcrab events
+  list`) with `since` set to the `next` of its last answer. The app keeps the newest 200 events
+  of this run in memory: `timer.done` (id and label), `clipboard.changed` (at most one a second,
+  never any content) and `feature.changed` (module id, on); `missed` says some were dropped.
+  Each answer carries `run`: a different `run` than last time means the app restarted, so start
+  again without `since`. An agent gets `clipboard.changed` only if it may read the clipboard
+  history (`clipboard_reads`).
+- **Results.** A successful call returns one JSON object as text and, for clients on MCP
+  2025-06-18 or newer, also as `structuredContent`, the same JSON: an object as is, any other
+  value (a list, a number) as `{"result": <value>}`. A result with an embedded image has no
+  `structuredContent`. No tool declares an output schema.
 - **Errors.** A failed call is a tool result with `isError: true` and one text that says what
   failed and what to do next (for example, ask the user to start Toolcrab when it is not
   running; the server never starts it). Malformed requests and unknown tools are JSON-RPC

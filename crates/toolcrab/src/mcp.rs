@@ -15,6 +15,10 @@
 //! - Every `--full` tool carries `annotations` derived from its command's `Effect`, and a
 //!   `title`; the compact tools carry fixed ones. Both only for the protocol versions that
 //!   know them (annotations since 2025-03-26, the tool's own `title` since 2025-06-18).
+//! - A successful tool result carries one JSON object twice, as text and as `structuredContent`:
+//!   an object payload as is, any other as `{"result": <value>}`; no tool declares an
+//!   `outputSchema`. Protocol versions before 2025-06-18 get the same text only. A result with
+//!   an embedded image has no `structuredContent`.
 //! - A failing tool answers with a tool result with `isError: true` and one actionable text;
 //!   JSON-RPC errors are only for malformed requests, unknown tools and an unsupported
 //!   protocol version (MCP 2025-11-25, "Tools → Error Handling").
@@ -51,9 +55,12 @@ const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// Larger stored images are not embedded in a tool result; the result keeps the path.
 pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 
-/// The first protocol version with tool annotations, and the first with a tool `title`.
+/// The first protocol version with tool annotations.
 const ANNOTATIONS_SINCE: &str = "2025-03-26";
+/// The first protocol version with a tool `title`.
 const TITLE_SINCE: &str = "2025-06-18";
+/// The first protocol version with `structuredContent` in a tool result.
+const STRUCTURED_SINCE: &str = "2025-06-18";
 
 /// What an agent gets when the app does not answer on its socket. It must not start the app.
 pub const NOT_RUNNING: &str = "Toolcrab is not running, so this tool cannot reach it. Ask the \
@@ -451,7 +458,14 @@ pub fn respond(line: &str, session: &mut Session, backend: &dyn Backend) -> Opti
             json!({ "tools": listed_tools(session, session.version) }),
         ),
         "tools/call" => match call(&params, session.specs, session.mode, backend) {
-            Ok(result) => success(id, result),
+            Ok(mut result) => {
+                if let Some(fields) = result.as_object_mut()
+                    && session.version < STRUCTURED_SINCE
+                {
+                    fields.remove("structuredContent");
+                }
+                success(id, result)
+            }
             Err(message) => error(id, INVALID_PARAMS, message),
         },
         other => error(id, METHOD_NOT_FOUND, format!("unknown method `{other}`")),
@@ -714,9 +728,8 @@ fn call(
     if mode == Mode::Compact {
         return match name {
             // JSON without whitespace: the list is long and read by a model, not a person.
-            LIST_COMMANDS => Ok(list_commands(&arguments, specs).map_or_else(tool_error, |list| {
-                json!({ "content": [{ "type": "text", "text": list.to_string() }], "isError": false })
-            })),
+            LIST_COMMANDS => Ok(list_commands(&arguments, specs)
+                .map_or_else(tool_error, |list| tool_success(list, false))),
             RUN_READONLY | RUN_ACTION => Ok(run_compact(name, &arguments, specs, backend)),
             _ => Err(format!("Unknown tool: {name}")),
         };
@@ -930,9 +943,11 @@ fn tool_error(message: String) -> Value {
     json!({ "content": [{ "type": "text", "text": message }], "isError": true })
 }
 
-/// The result as pretty JSON text. An image result also gets the PNG itself, because a
-/// desktop agent cannot open the path; when that is not possible a `note` says why. Only a
-/// file inside the clipboard images dir is read, whatever else a result names.
+/// The result as pretty JSON text and `structuredContent` ([`tool_success`]). An image result
+/// also gets the PNG itself, because a desktop agent cannot open the path; when that is not
+/// possible a `note` says why. Only a file inside the clipboard images dir is read, whatever
+/// else a result names. Nothing may live only in `content`: a result with the PNG has no
+/// `structuredContent`, since some clients keep only that.
 fn tool_result(mut result: Value, backend: &dyn Backend) -> Value {
     let image_path = (result["type"] == "image")
         .then(|| result["path"].as_str().map(str::to_string))
@@ -962,12 +977,34 @@ fn tool_result(mut result: Value, backend: &dyn Backend) -> Value {
             }
         }
     }
-    let text = serde_json::to_string_pretty(&result).expect("plain JSON");
-    let mut content = vec![json!({ "type": "text", "text": text })];
-    if let Some(data) = image {
-        content.push(json!({ "type": "image", "data": data, "mimeType": "image/png" }));
+    let mut success = tool_success(result, true);
+    if let (Some(data), Value::Object(fields)) = (image, &mut success) {
+        fields.remove("structuredContent");
+        if let Some(Value::Array(content)) = fields.get_mut("content") {
+            content.push(json!({ "type": "image", "data": data, "mimeType": "image/png" }));
+        }
     }
-    json!({ "content": content, "isError": false })
+    success
+}
+
+/// A successful result: `structuredContent` is `payload` when an object, else
+/// `{"result": payload}`, and the one text block is that same JSON, pretty or compact.
+fn tool_success(payload: Value, pretty: bool) -> Value {
+    let structured = if payload.is_object() {
+        payload
+    } else {
+        json!({ "result": payload })
+    };
+    let text = if pretty {
+        serde_json::to_string_pretty(&structured).expect("plain JSON")
+    } else {
+        structured.to_string()
+    };
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "structuredContent": structured,
+        "isError": false,
+    })
 }
 
 #[cfg(test)]
@@ -1073,7 +1110,7 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            26,
+            27,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
@@ -1088,6 +1125,7 @@ mod tests {
                     "attention.",
                     "widgets.",
                     "agents.",
+                    "events.",
                 ]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
@@ -1302,7 +1340,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (68, 69));
+        assert_eq!((off.len(), on.len()), (69, 70));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1395,7 +1433,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            68
+            69
         );
     }
 
@@ -1640,6 +1678,7 @@ mod tests {
                 "widgets_move",
                 "widgets_wide",
                 "agents_log",
+                "events_list",
             ]
         );
         assert!(
@@ -1695,8 +1734,10 @@ mod tests {
         let content = result["content"].as_array().unwrap();
         assert_eq!(content.len(), 1);
         assert_eq!(content[0]["type"], "text");
-        let parsed: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(parsed, json!([{ "index": 1, "preview": "日本 👋" }]));
+        assert_eq!(
+            structured_text(&result),
+            json!({ "result": [{ "index": 1, "preview": "日本 👋" }] })
+        );
     }
 
     #[test]
@@ -1707,6 +1748,10 @@ mod tests {
         assert_eq!(
             result["content"][0]["text"],
             serde_json::to_string_pretty(&json!({ "type": "text", "text": "hi" })).unwrap()
+        );
+        assert_eq!(
+            structured_text(&result),
+            json!({ "type": "text", "text": "hi" })
         );
     }
 
@@ -1793,6 +1838,80 @@ mod tests {
             let result = call_tool("clipboard_list", json!({}), &backend);
             assert_eq!(result["isError"], true, "{message}");
             assert_eq!(result["content"][0]["text"], message);
+            assert!(result.get("structuredContent").is_none(), "{message}");
+        }
+    }
+
+    /// The parsed text of `result`, after checking that `structuredContent` is the same JSON.
+    fn structured_text(result: &Value) -> Value {
+        let text: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(result["structuredContent"], text, "{result}");
+        text
+    }
+
+    #[test]
+    fn every_success_text_is_the_json_of_its_structured_content() {
+        let specs = specs();
+        let same = |result: &Value, case: &str| {
+            let text: Value = serde_json::from_str(text_of(result)).unwrap();
+            assert_eq!(text, result["structuredContent"], "{case}");
+            assert!(text.is_object(), "{case}");
+        };
+        for payload in [
+            json!({ "n": 1 }),
+            json!([1, "a"]),
+            json!(3),
+            json!("ok"),
+            json!(true),
+            Value::Null,
+        ] {
+            let backend = FakeBackend::answering("clipboard.list", Ok(payload.clone()));
+            let full = call_tool("clipboard_list", json!({}), &backend);
+            same(&full, &format!("full {payload}"));
+            let wrapped = if payload.is_object() {
+                payload.clone()
+            } else {
+                json!({ "result": payload })
+            };
+            assert_eq!(full["structuredContent"], wrapped, "{payload}");
+            for tool in [RUN_READONLY, RUN_ACTION] {
+                let run = compact(tool, json!({ "command": "clipboard.list" }), &backend);
+                same(&run, &format!("{tool} {payload}"));
+            }
+            let call = modern(json!(1), "tools/call", json!({ "name": "clipboard_list" }));
+            let stateless = respond(&call.to_string(), &mut session(&specs), &backend).unwrap();
+            same(&stateless["result"], &format!("stateless {payload}"));
+        }
+        let listed = compact(LIST_COMMANDS, json!({}), &FakeBackend::default());
+        same(&listed, LIST_COMMANDS);
+    }
+
+    #[test]
+    fn structured_content_needs_protocol_2025_06_18() {
+        let specs = specs();
+        let backend = FakeBackend::answering("clipboard.list", Ok(json!({ "n": 1 })));
+        for version in SUPPORTED_VERSIONS {
+            let mut session = session(&specs);
+            let init = request(
+                json!(0),
+                "initialize",
+                json!({ "protocolVersion": version }),
+            );
+            respond(&init.to_string(), &mut session, &backend);
+            let call = request(json!(1), "tools/call", json!({ "name": "clipboard_list" }));
+            let result =
+                respond(&call.to_string(), &mut session, &backend).unwrap()["result"].clone();
+            let structured = result.get("structuredContent");
+            assert_eq!(
+                structured.is_some(),
+                version >= STRUCTURED_SINCE,
+                "{version}"
+            );
+            assert_eq!(
+                result["content"][0]["text"], "{\n  \"n\": 1\n}",
+                "{version}"
+            );
         }
     }
 
@@ -1887,9 +2006,13 @@ mod tests {
             .decode(content[1]["data"].as_str().unwrap())
             .unwrap();
         assert_eq!(data, vec![7; 10]);
-        let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+        let text: Value = serde_json::from_str(text_of(&result)).unwrap();
         assert_eq!(text["path"], json!(images.images.join("a.png")));
         assert!(text.get("note").is_none());
+        assert!(
+            result.get("structuredContent").is_none(),
+            "the image must not be lost to a client that keeps only structuredContent"
+        );
     }
 
     #[test]
@@ -1901,6 +2024,7 @@ mod tests {
             &image_backend(&images, MAX_IMAGE_BYTES),
         );
         assert_eq!(at["content"].as_array().unwrap().len(), 2);
+        assert!(at.get("structuredContent").is_none());
 
         let over = call_tool(
             "clipboard_get",
@@ -1909,7 +2033,7 @@ mod tests {
         );
         let content = over["content"].as_array().unwrap();
         assert_eq!(content.len(), 1);
-        let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+        let text = structured_text(&over);
         assert_eq!(text["path"], json!(images.images.join("a.png")));
         assert_eq!(
             text["note"],
@@ -2045,7 +2169,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 69] = {
+    const EFFECTS: [(&str, Effect); 70] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2117,6 +2241,7 @@ mod tests {
             ("widgets_move", Idempotent),
             ("widgets_wide", Idempotent),
             ("agents_log", ReadOnly),
+            ("events_list", ReadOnly),
         ]
     };
 
@@ -2382,13 +2507,14 @@ mod tests {
     fn command_list(arguments: Value) -> Value {
         let result = compact(LIST_COMMANDS, arguments, &FakeBackend::default());
         assert_eq!(result["isError"], false, "{result}");
-        let list: Value = serde_json::from_str(text_of(&result)).unwrap();
+        let shown: Value = serde_json::from_str(text_of(&result)).unwrap();
         assert_eq!(
             text_of(&result),
-            list.to_string(),
+            shown.to_string(),
             "JSON without whitespace"
         );
-        list
+        assert_eq!(result["structuredContent"], shown);
+        shown["result"].clone()
     }
 
     #[test]
@@ -2681,6 +2807,7 @@ mod tests {
             &backend,
         );
         assert_eq!(result["isError"], false);
+        assert_eq!(structured_text(&result), json!({ "deleted": 1 }));
         assert_eq!(
             *backend.ran.borrow(),
             [Command::new("clipboard.delete", json!({ "entry": "1" }))]
@@ -2742,6 +2869,7 @@ mod tests {
         );
         assert!(text.ends_with(&schema), "{text}");
         assert!(!text.contains(CHECK_ARGS), "{text}");
+        assert!(result.get("structuredContent").is_none(), "text only");
         let result = compact(
             RUN_READONLY,
             json!({ "command": "clipboard.get", "args": [1] }),
@@ -2775,7 +2903,7 @@ mod tests {
         let list = |specs: &[CommandSpec]| {
             let params = json!({ "name": LIST_COMMANDS, "arguments": { "group": "processes", "detail": "names" } });
             let response = ask_compact(request(json!(1), "tools/call", params), specs, &backend);
-            serde_json::from_str::<Value>(text_of(&response["result"])).unwrap()
+            serde_json::from_str::<Value>(text_of(&response["result"])).unwrap()["result"].clone()
         };
         assert_eq!(
             list(&off)[0]["commands"],
@@ -3034,7 +3162,8 @@ mod tests {
                 json!(3),
                 json!({
                     "resultType": "complete",
-                    "content": [{ "type": "text", "text": "[]" }],
+                    "content": [{ "type": "text", "text": "{\n  \"result\": []\n}" }],
+                    "structuredContent": { "result": [] },
                     "isError": false,
                     "_meta": server_meta(),
                 })
@@ -3098,6 +3227,10 @@ mod tests {
             assert_eq!(response["error"]["code"], METHOD_NOT_FOUND, "{method}");
             assert!(response.get("result").is_none(), "{method}");
         }
+        let params = json!({ "name": LIST_COMMANDS, "arguments": { "detail": "names" } });
+        let listed = ask_compact(modern(json!(13), "tools/call", params), &specs, &backend);
+        let list: Value = serde_json::from_str(text_of(&listed["result"])).unwrap();
+        assert_eq!(listed["result"]["structuredContent"], list);
     }
 
     #[test]
@@ -3193,7 +3326,7 @@ mod tests {
         ));
         assert_eq!(
             called.unwrap()["result"],
-            json!({ "content": [{ "type": "text", "text": "[]" }], "isError": false })
+            json!({ "content": [{ "type": "text", "text": "{\n  \"result\": []\n}" }], "isError": false })
         );
         // Without a claim, `server/discover` is a legacy request; modern clients fall back on it.
         let probe = request(json!(6), "server/discover", json!({}));

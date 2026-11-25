@@ -425,6 +425,21 @@ sequenceDiagram
   notifier (dropped while the island is off, which an agent needs `privacy_write` for); calls
   less than 2 s apart form one run, and the notice counts the run ("revealed" for a lone
   private read, never "changed").
+- **Events** (`crates/toolcrab/src/events.rs`). `events.list` is an app-level, read-only
+  command an agent polls; nothing is pushed, since the MCP server asks the app one request at a
+  time. A global ring keeps the newest 200 events of this run in memory (never on disk),
+  numbered from 1 per run. Each answer carries `run`, the app's start time in Unix seconds: a
+  different `run` means a restart, and the agent starts again without `since`. `since` is the
+  cursor (`next` of the last answer; one past the newest returns nothing) and `missed` says the
+  ring dropped some after it. `feature.changed` (id, on) comes from `features::set_feature_enabled`, by the
+  running state before and after the sync; `timer.done` (id and the label `timer.list` shows)
+  and `clipboard.changed` come from observing the timer and clipboard models, which already
+  bring their service's changes to the main thread: a timer seen running or paused that is now
+  done, and a change of the history's entry ids or pins while the clipboard feature runs (a
+  change within a second of the last `clipboard.changed` moves that event to a new number, so
+  none are closer than a second and the last of a burst is never lost). No event carries
+  content. An agent without the "May read clipboard history" right (`clipboard_reads`) gets no
+  `clipboard.changed`: `next` still moves past them and `missed` counts only what it may see. The call is not logged (`seen`: read-only).
 - The socket also keeps a second instance out: the app starts the server before any feature,
   and exits if another instance answers on the socket.
 - The CLI (`cli.rs`) first asks for `commands`, then builds the `Command` from argv using the
@@ -453,7 +468,8 @@ sequenceDiagram
   A `user_only` command (`agents.permit`) is never offered. `initialize`, `server/discover`,
   `tools/list` and `list_commands` are answered by the shim itself, so an agent not allowed yet
   still sees the tools; its calls get the app's refusal as a tool error.
-  The four settings commands, `toolcrab.capabilities` and the window commands are offered to agents too. Each
+  The four settings commands, `toolcrab.capabilities`, the window commands, `agents.log` and
+  `events.list` are offered to agents too. Each
   full-mode tool gets a `title` and `annotations` from its `effect` (the three compact tools have
   fixed ones), only for the protocol versions that define them
   (annotations since 2025-03-26, the tool `title` since 2025-06-18; the version agreed in
@@ -464,7 +480,11 @@ sequenceDiagram
   first sentence of each command description is what `list_commands` shows by default and
   what some clients show before loading a tool: it starts with the action, stands alone and
   has at most 80 characters (a test checks the length for every command). `list_commands` answers
-  in JSON without whitespace. A failed call is a tool result with `isError: true`
+  in JSON without whitespace. A successful call returns one JSON object as text and, for
+  protocol versions since 2025-06-18, also as `structuredContent`, the same JSON: an object as
+  is, any other value as `{"result": <value>}` (older versions get the same text only). A
+  result with an embedded PNG has no `structuredContent`, since some clients keep only that
+  and would lose the image. No tool declares an `outputSchema`. A failed call is a tool result with `isError: true`
   whose text adds the next step to the app's message (`agent_error`); "not running" tells the
   agent to ask the user to start Toolcrab. JSON-RPC errors are only for malformed messages and
   unknown tools.

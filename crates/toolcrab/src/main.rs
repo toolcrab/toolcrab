@@ -12,6 +12,7 @@ mod attention;
 mod capture;
 mod cli;
 mod doctor;
+mod events;
 mod features;
 mod home;
 mod ipc;
@@ -91,6 +92,7 @@ fn main() {
                 std::process::exit(code);
             }
             start_features(cx);
+            events::follow(cx);
             toolcrab_platform::give_back_app_volumes();
             tray::start(cx);
             attention::watch_permission(cx);
