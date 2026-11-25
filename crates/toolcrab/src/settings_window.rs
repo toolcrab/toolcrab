@@ -3,6 +3,9 @@
 //! feature declares its own (`FeatureUi::settings_page`), and one renderer draws them all;
 //! Modules and Agents are hand-written.
 
+pub use agents_page::AgentsModel;
+
+mod agent_rows;
 mod agents_page;
 mod app_pages;
 mod modules_page;
@@ -12,7 +15,7 @@ mod tests;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{App, Pixels, SharedString, div};
+use gpui::{App, Entity, Pixels, SharedString, div};
 use gpui_component::Icon;
 use gpui_component::setting::{SelectIndex, SettingPage, Settings};
 use serde_json::Value;
@@ -298,12 +301,14 @@ pub fn page_for_feature(id: &str) -> Option<SettingsPage> {
 /// Every settings page, opening on `page`, for a page area `content_width` wide (the element's
 /// width minus its sidebar). gpui-component keeps the selected page in state keyed by `id`, so a
 /// new `id` is how a shown element jumps to another page. The page on show is written to `shown`
-/// whenever it is drawn, as the element tells nobody about a click.
+/// whenever it is drawn, as the element tells nobody about a click. `agents` is what the Agents
+/// page knows of the agents.
 pub fn settings(
     id: impl Into<SharedString>,
     page: SettingsPage,
     shown: Rc<Cell<SettingsPage>>,
     content_width: Pixels,
+    agents: &Entity<AgentsModel>,
     cx: &App,
 ) -> Settings {
     let layout = row_layout(content_width);
@@ -322,7 +327,9 @@ pub fn settings(
             let built: SettingPage = match which.body {
                 Body::Declared(spec) => spec.render(layout, now, &capabilities),
                 Body::Modules => modules_page::modules_page(t!(which.label_key), &capabilities, cx),
-                Body::Agents => agents_page::agents_page(t!(which.label_key), &capabilities, cx),
+                Body::Agents => {
+                    agents_page::agents_page(t!(which.label_key), &capabilities, agents, cx)
+                }
             };
             built
                 .icon(Icon::from(which.icon))

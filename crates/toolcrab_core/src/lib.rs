@@ -17,8 +17,8 @@ pub mod testing;
 mod versioned;
 
 pub use commands::{
-    Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, Gate, LogArgs, Rules, When,
-    validate_args,
+    AgentLabel, Caller, CallerId, Command, CommandError, CommandSpec, Effect, ErrorCode, Gate,
+    LogArgs, Rules, When, validate_args,
 };
 pub use files::{keep_copy, move_aside, write_atomically};
 pub use settings::{Settings, ThemeMode};

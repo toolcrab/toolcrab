@@ -173,6 +173,7 @@ pub fn app_specs_on(capabilities: &toolcrab_platform::Capabilities) -> Vec<Comma
     let mut all = specs();
     all.extend(crate::ui_commands::specs_on(capabilities));
     all.push(crate::agent_log::spec());
+    all.push(crate::agents::permission::spec());
     all
 }
 
@@ -209,6 +210,9 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
     }
     if command.name == crate::agent_log::LOG {
         return crate::agent_log::run(&command, cx);
+    }
+    if command.name == setting::PERMIT {
+        return crate::agents::permission::run(&command, caller, &all_now(cx), cx);
     }
     if crate::ui_commands::handles(&command.name) {
         return crate::ui_commands::run(command, caller, cx);
@@ -379,7 +383,7 @@ fn capabilities(
 
 /// The guard for a command that edits a table setting (`clipboard.app_rule` edits
 /// `[clipboard.apps]`): the table's class decides, as for `settings.set`.
-fn check_table_command(
+pub(crate) fn check_table_command(
     specs: &[SettingSpec],
     command: &str,
     caller: Caller,
@@ -816,7 +820,8 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 11] = [
+    const NO_SETTINGS_CONTROL: [&str; 12] = [
+        "agents.permissions",
         "general.tab_order",
         "popover.section",
         "island.widgets",
@@ -1310,6 +1315,7 @@ pub(crate) mod tests {
         let switches: BTreeSet<String> = registry()
             .into_iter()
             .filter(|spec| spec.protection == Protection::AgentSwitch)
+            .filter(|spec| !matches!(spec.kind, Kind::Table { .. }))
             .map(|spec| spec.name())
             .collect();
         assert_eq!(agents_page, switches, "every agent switch, and only those");
@@ -1339,6 +1345,7 @@ pub(crate) mod tests {
             "processes.agent_stop",
             "agents.privacy_write",
             "agents.reveal_passwords",
+            "agents.permissions",
         ];
         assert_eq!(
             of(Protection::AgentSwitch),
@@ -1452,11 +1459,92 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn no_agent_may_allow_itself_or_its_clipboard_reads_and_the_cli_may() {
+        use crate::agents::permission;
+        let specs = registry();
+        for privacy_write in [false, true] {
+            let refusal = check_table_command(&specs, setting::PERMIT, Caller::Mcp, privacy_write)
+                .unwrap_err();
+            assert!(
+                refusal.starts_with("Refused: agents may not change `agents.permissions`"),
+                "{refusal}"
+            );
+            assert!(
+                check_table_command(&specs, setting::PERMIT, Caller::Cli, privacy_write).is_ok()
+            );
+        }
+        let table = setting::find(&specs, "agents.permissions").unwrap();
+        let mine = json!({ "codex": { "decision": "allowed", "clipboard_reads": true } });
+        assert!(
+            setting::validate(table, &mine).is_err(),
+            "settings.set refuses the table"
+        );
+        assert!(
+            !permission::spec().offered_to_agents(&Settings::default()),
+            "never offered"
+        );
+        let declared = declared(setting::PERMIT).expect("the CLI finds it");
+        assert_eq!(declared.effect, Effect::Idempotent);
+    }
+
+    #[test]
+    fn only_the_history_reads_need_an_agents_clipboard_permission() {
+        let mut reads: Vec<String> = crate::all_features()
+            .features
+            .iter()
+            .flat_map(|feature| feature.commands())
+            .chain(app_specs())
+            .filter(|spec| spec.rules.reads_content)
+            .inspect(|spec| assert_eq!(spec.effect, Effect::ReadOnly, "{}", spec.name))
+            .map(|spec| spec.name)
+            .collect();
+        reads.sort();
+        assert_eq!(reads, [toolcrab_clipboard::GET, toolcrab_clipboard::LIST]);
+    }
+
+    #[test]
+    fn an_allowed_agent_still_meets_the_agent_switches() {
+        use crate::agents::permission::{Verdict, decide};
+        use toolcrab_core::setting::AgentPermission;
+        let specs = registry();
+        let get = declared(toolcrab_clipboard::GET).unwrap();
+        let reveal = Command::new(
+            toolcrab_clipboard::GET,
+            json!({ "entry": "id-1", "reveal": true }),
+        );
+        for clipboard_reads in [false, true] {
+            for reveal_passwords in [false, true] {
+                let permission = AgentPermission {
+                    clipboard_reads,
+                    ..AgentPermission::ALLOWED
+                };
+                let mut settings = Settings::default();
+                settings.set_key(setting::AGENTS, setting::REVEAL_PASSWORDS, reveal_passwords);
+                let verdict = decide(Caller::Mcp, "codex", permission, get.rules.reads_content);
+                let guard = check_agent_command(
+                    &specs,
+                    Some(get),
+                    &reveal,
+                    Caller::Mcp,
+                    &settings,
+                    &|_| false,
+                );
+                assert_eq!(
+                    verdict == Verdict::Run && guard.is_ok(),
+                    clipboard_reads && reveal_passwords,
+                    "{clipboard_reads} {reveal_passwords}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn every_table_names_a_real_command() {
         let commands: Vec<String> = crate::all_features()
             .features
             .iter()
             .flat_map(|feature| feature.commands())
+            .chain(app_specs())
             .map(|spec| spec.name)
             .collect();
         for spec in registry() {

@@ -10,7 +10,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{App, Global};
 use serde_json::{Map, Value};
-use toolcrab_core::{Caller, Command, CommandError, ErrorCode};
+use toolcrab_core::{CallerId, Command, CommandError, ErrorCode};
 use toolcrab_ipc::{Endpoint, Handler, Request, Server};
 
 /// How long a socket thread waits for the main thread to run a command.
@@ -76,7 +76,7 @@ impl Ticket {
 pub fn start(cx: &mut App) -> anyhow::Result<()> {
     // Features may only be touched on the main thread, so socket threads send each command
     // here together with a channel for the answer.
-    let (sender, mut requests) = mpsc::unbounded::<(Command, Caller, Reply, Arc<Ticket>)>();
+    let (sender, mut requests) = mpsc::unbounded::<(Command, CallerId, Reply, Arc<Ticket>)>();
     let handler: Handler = Arc::new(move |command, caller| {
         let (reply, answer) = std_mpsc::channel();
         let ticket = Arc::new(Ticket::default());
@@ -99,7 +99,10 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
             if !ticket.start() {
                 continue;
             }
-            if let Some(delay) = clear_screen_delay(&command.name) {
+            // A refused call must not close the user's panels.
+            if let Some(delay) = clear_screen_delay(&command.name)
+                && cx.update(|cx| crate::agent_log::permitted(&command.name, &caller, cx))
+            {
                 cx.update(crate::features::close_panels);
                 cx.background_executor().timer(delay).await;
             }

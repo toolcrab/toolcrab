@@ -378,10 +378,57 @@ settings:
       other: Every %{count} hours
   agents:
     intro: AI agents (Claude Code, Claude Desktop, other MCP clients) can read and control Toolcrab through its MCP server. Everything an agent changes shows on the island and in `toolcrab agents log`.
-    claude_code: Connect Claude Code
-    claude_code_description: Run this once in a terminal.
-    desktop: Connect Claude Desktop and other clients
-    desktop_description: Add this to claude_desktop_config.json (or the client's MCP config), then restart the client.
+    connect:
+      title: "Connect agents"
+      description: "Toolcrab registers its MCP server in each agent as “toolcrab”, with this app as the command. Checking only reads; Connect and Disconnect change only Toolcrab’s entry."
+      refresh: "Refresh"
+      checking: "Checking…"
+      not_installed: "Not installed"
+      not_connected: "Not connected"
+      connected: "Connected"
+      stale: "Needs update: registered with another path"
+      unknown: "Unknown"
+      connecting: "Connecting…"
+      disconnecting: "Disconnecting…"
+      connect: "Connect"
+      update: "Update"
+      disconnect: "Disconnect"
+      restart: "Restart %{name} to load it."
+      show: "Show what will change"
+      entry_in: "Toolcrab adds this entry to %{path}."
+      command_writes: "The command writes to %{path}."
+      removes_then_command: "Toolcrab first removes its old entry from %{path}; then the command writes the new one there."
+      error:
+        not_installed: "The agent's program was not found."
+        cli_unknown: "Connecting needs the installed app."
+        not_confirmed: "The agent did not confirm the connection; try again or connect by hand."
+        not_run: "%{program} did not run: %{reason}."
+        not_understood: "The answer of %{program} was not understood; it may be a newer version."
+        failed: "%{program} failed with exit code %{code}."
+        signal: "%{program} was ended by a signal."
+      file:
+        no_path: "The config file cannot be found: the home folder is unknown."
+        no_folder: "%{path} does not exist; start the agent once, then try again."
+        unreadable: "Cannot read %{path}: %{reason}. Check its permissions."
+        unwritable: "Cannot write %{path}: %{reason}. Check its permissions."
+        not_utf8: "%{path} is not UTF-8 text; fix it or connect by hand."
+        syntax: "%{path} has a syntax error at line %{line}, column %{column}; fix it or connect by hand."
+        top_not_object: "The top level of %{path} is not an object; fix it or connect by hand."
+        not_object: "In %{path}, %{key} is not an object; fix it or connect by hand."
+        duplicate: "In %{path}, %{key} appears more than once; remove the extra one or connect by hand."
+        unsafe: "Toolcrab could not plan a safe edit of %{path}; nothing was changed. Connect by hand."
+        changed: "%{path} changed while Toolcrab was editing it; nothing was written, try again."
+    permission:
+      unnamed: "Unnamed agents"
+      unnamed_description: "Agents connected without a name Toolcrab knows (set up by hand, or by an older Toolcrab) share this permission."
+      asks: "Asks to use Toolcrab"
+      allowed: "Allowed"
+      denied: "Denied"
+      allow: "Allow"
+      deny: "Deny"
+      forget: "Forget"
+      clipboard_reads: "May read clipboard history"
+      clipboard_reads_description: "Lets this agent list and read what you copied. The switches under “What agents may do” still apply."
     switches: What agents may do
     switches_description: Agents cannot change these switches through MCP. The CLI may do everything, and an agent that can run shell commands can run it too.
     # A switch's registry description, then when its change takes effect.
@@ -394,8 +441,13 @@ settings:
 # own English text.
 agent_log:
   empty: No agent changes since Toolcrab started.
-  # One row: how long ago, what came of the call, and the call (command notation).
-  row: "%{when} · %{outcome} · %{summary}"
+  # One row: how long ago, which agent, what came of the call, and the call (command notation).
+  row: "%{when} · %{agent} · %{outcome} · %{summary}"
+  agent:
+    # A session that named no agent.
+    unnamed: "Unnamed agent"
+    # The agent of a row whose session named no agent this build knows; `label` is the name it gave.
+    unknown: "Unknown agent (%{label})"
   outcome:
     ok: ok
     refused: refused
@@ -501,6 +553,9 @@ attention:
       others: "Toolcrab may not press %{cmd}V to paste"
   settings:
     config_broken: "config.toml could not be read, so the defaults are in use; it was kept as %{file}"
+  agents:
+    question: "Allow %{agent} to use Toolcrab?"
+    question_unnamed: "Allow unnamed agents to use Toolcrab?"
 
 media:
   quick:

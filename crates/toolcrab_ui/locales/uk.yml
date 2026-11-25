@@ -384,10 +384,57 @@ settings:
       other: "Кожні %{count} години"
   agents:
     intro: "ШІ-агенти (Claude Code, Claude Desktop, інші клієнти MCP) можуть отримувати дані з Toolcrab і керувати ним через його сервер MCP. Усе, що змінює агент, видно на острові та в `toolcrab agents log`."
-    claude_code: "Під’єднати Claude Code"
-    claude_code_description: "Виконайте це один раз у терміналі."
-    desktop: "Під’єднати Claude Desktop та інші клієнти"
-    desktop_description: "Додайте це в claude_desktop_config.json (або в конфігурацію MCP клієнта), потім перезапустіть клієнт."
+    connect:
+      title: "Під’єднати агентів"
+      description: "Toolcrab реєструє свій сервер MCP у кожному агенті як «toolcrab» з цим застосунком як командою. Перевірка лише читає; «Під’єднати» і «Від’єднати» змінюють тільки запис Toolcrab."
+      refresh: "Оновити"
+      checking: "Перевірка…"
+      not_installed: "Не встановлено"
+      not_connected: "Не під’єднано"
+      connected: "Під’єднано"
+      stale: "Потрібне оновлення: зареєстровано з іншим шляхом"
+      unknown: "Невідомо"
+      connecting: "Під’єднання…"
+      disconnecting: "Від’єднання…"
+      connect: "Під’єднати"
+      update: "Оновити"
+      disconnect: "Від’єднати"
+      restart: "Перезапустіть %{name}, щоб він це завантажив."
+      show: "Показати, що зміниться"
+      entry_in: "Toolcrab додасть цей запис у %{path}."
+      command_writes: "Команда записує в %{path}."
+      removes_then_command: "Спершу Toolcrab видалить свій старий запис із %{path}; потім команда запише туди новий."
+      error:
+        not_installed: "Програму агента не знайдено."
+        cli_unknown: "Для під’єднання потрібен встановлений застосунок."
+        not_confirmed: "Агент не підтвердив під’єднання; спробуйте ще раз або під’єднайте вручну."
+        not_run: "%{program} не запустився: %{reason}."
+        not_understood: "Відповідь %{program} не зрозуміло; можливо, це новіша версія."
+        failed: "%{program} завершився з кодом %{code}."
+        signal: "%{program} зупинено сигналом."
+      file:
+        no_path: "Не вдається знайти файл налаштувань: домашня тека невідома."
+        no_folder: "%{path} не існує; запустіть агента один раз і спробуйте знову."
+        unreadable: "Не вдається прочитати %{path}: %{reason}. Перевірте права доступу."
+        unwritable: "Не вдається записати %{path}: %{reason}. Перевірте права доступу."
+        not_utf8: "%{path} не є текстом UTF-8; виправте його або під’єднайте вручну."
+        syntax: "У %{path} синтаксична помилка в рядку %{line}, стовпці %{column}; виправте її або під’єднайте вручну."
+        top_not_object: "Верхній рівень %{path} не є об’єктом; виправте це або під’єднайте вручну."
+        not_object: "У %{path} %{key} не є об’єктом; виправте це або під’єднайте вручну."
+        duplicate: "У %{path} %{key} трапляється більше одного разу; видаліть зайве або під’єднайте вручну."
+        unsafe: "Toolcrab не зміг спланувати безпечну зміну %{path}; нічого не змінено. Під’єднайте вручну."
+        changed: "%{path} змінився, поки Toolcrab його редагував; нічого не записано, спробуйте ще раз."
+    permission:
+      unnamed: "Агенти без назви"
+      unnamed_description: "Агенти, під’єднані без назви, відомої Toolcrab (вручну або старішою версією Toolcrab), мають спільний дозвіл."
+      asks: "Просить доступ до Toolcrab"
+      allowed: "Дозволено"
+      denied: "Заборонено"
+      allow: "Дозволити"
+      deny: "Заборонити"
+      forget: "Забути"
+      clipboard_reads: "Може читати історію буфера обміну"
+      clipboard_reads_description: "Агент зможе переглядати й читати те, що ви копіювали. Перемикачі в розділі «Що дозволено агентам» діють і далі."
     switches: "Що дозволено агентам"
     switches_description: "Агенти не можуть змінювати ці перемикачі через MCP. CLI може все, а агент із доступом до командного рядка теж може запускати CLI."
     switch_description: "%{description} %{restart}"
@@ -397,7 +444,10 @@ settings:
 
 agent_log:
   empty: "Від запуску Toolcrab агенти нічого не змінювали."
-  row: "%{when} · %{outcome} · %{summary}"
+  row: "%{when} · %{agent} · %{outcome} · %{summary}"
+  agent:
+    unnamed: "Агент без назви"
+    unknown: "Невідомий агент (%{label})"
   outcome:
     ok: "виконано"
     refused: "відхилено"
@@ -524,6 +574,9 @@ attention:
       others: "Toolcrab не може натиснути %{cmd}V для вставлення"
   settings:
     config_broken: "Не вдалося прочитати config.toml, тому діють типові налаштування; файл збережено як %{file}"
+  agents:
+    question: "Дозволити %{agent} користуватися Toolcrab?"
+    question_unnamed: "Дозволити агентам без назви користуватися Toolcrab?"
 
 media:
   quick:

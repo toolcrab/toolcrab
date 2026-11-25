@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::Value;
-use toolcrab_core::{Caller, Command, CommandError};
+use toolcrab_core::{CallerId, Command, CommandError};
 
 use crate::lines::{Line, read_line, skip_rest_of_line};
 use crate::protocol::{MAX_REQUEST_BYTES, Response, answer, codes};
@@ -18,7 +18,7 @@ use crate::transport::{self, Endpoint, Listener, Stream, Waker};
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runs one command. Called on a connection thread, so it must be thread-safe.
-pub type Handler = Arc<dyn Fn(Command, Caller) -> Result<Value, CommandError> + Send + Sync>;
+pub type Handler = Arc<dyn Fn(Command, CallerId) -> Result<Value, CommandError> + Send + Sync>;
 
 /// Another instance answers on the endpoint.
 #[derive(Debug)]
@@ -177,8 +177,12 @@ mod tests {
     use toolcrab_core::ErrorCode;
 
     fn echo_handler() -> Handler {
-        Arc::new(|command: Command, _: Caller| {
+        Arc::new(|command: Command, caller: CallerId| {
             match command.name.as_str() {
+                "caller" => {
+                    let agent = caller.agent.as_ref().map(toolcrab_core::AgentLabel::as_str);
+                    return Ok(json!({ "kind": caller.kind, "agent": agent }));
+                }
                 "fail" => return Err(CommandError::new(ErrorCode::Failed, "it failed")),
                 "panic" => panic!("handler panicked on purpose"),
                 "slow" => thread::sleep(Duration::from_millis(300)),
@@ -246,6 +250,25 @@ mod tests {
         assert_eq!(
             response,
             Response::success(json!({ "name": "a.b", "args": { "x": "日本" } }))
+        );
+    }
+
+    #[test]
+    fn an_agent_label_reaches_the_handler() {
+        let (_guard, endpoint) = endpoint("label");
+        let _server = Server::start(&endpoint, echo_handler()).unwrap();
+        let mut request = Request::new("caller", json!({}));
+        request.caller = toolcrab_core::Caller::Mcp;
+        let unnamed = send(&endpoint, &request).unwrap();
+        assert_eq!(
+            unnamed.result,
+            Some(json!({ "kind": "mcp", "agent": null }))
+        );
+        request.agent = Some("claude_code".into());
+        let named = send(&endpoint, &request).unwrap();
+        assert_eq!(
+            named.result,
+            Some(json!({ "kind": "mcp", "agent": "claude_code" }))
         );
     }
 

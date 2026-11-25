@@ -376,10 +376,57 @@ settings:
       other: "A cada %{count} horas"
   agents:
     intro: "Agentes de IA (Claude Code, Claude Desktop, outros clientes MCP) podem ler e controlar o Toolcrab pelo servidor MCP dele. Tudo o que um agente altera aparece na ilha e em `toolcrab agents log`."
-    claude_code: "Conectar o Claude Code"
-    claude_code_description: "Execute isto uma vez em um terminal."
-    desktop: "Conectar o Claude Desktop e outros clientes"
-    desktop_description: "Adicione isto ao claude_desktop_config.json (ou à configuração MCP do cliente) e reinicie o cliente."
+    connect:
+      title: "Conectar agentes"
+      description: "O Toolcrab registra o servidor MCP dele em cada agente como “toolcrab”, com este app como comando. A verificação só lê; Conectar e Desconectar mudam só a entrada do Toolcrab."
+      refresh: "Atualizar"
+      checking: "Verificando…"
+      not_installed: "Não instalado"
+      not_connected: "Não conectado"
+      connected: "Conectado"
+      stale: "Precisa atualizar: registrado com outro caminho"
+      unknown: "Desconhecido"
+      connecting: "Conectando…"
+      disconnecting: "Desconectando…"
+      connect: "Conectar"
+      update: "Atualizar"
+      disconnect: "Desconectar"
+      restart: "Reinicie o %{name} para carregar."
+      show: "Mostrar o que vai mudar"
+      entry_in: "O Toolcrab adiciona esta entrada a %{path}."
+      command_writes: "O comando grava em %{path}."
+      removes_then_command: "O Toolcrab primeiro remove a entrada antiga dele de %{path}; depois o comando grava a nova lá."
+      error:
+        not_installed: "O programa do agente não foi encontrado."
+        cli_unknown: "Para conectar, é preciso o app instalado."
+        not_confirmed: "O agente não confirmou a conexão; tente de novo ou conecte manualmente."
+        not_run: "%{program} não foi executado: %{reason}."
+        not_understood: "A resposta de %{program} não foi entendida; pode ser uma versão mais nova."
+        failed: "%{program} falhou com o código de saída %{code}."
+        signal: "%{program} foi encerrado por um sinal."
+      file:
+        no_path: "O arquivo de configuração não foi encontrado: a pasta pessoal é desconhecida."
+        no_folder: "%{path} não existe; abra o agente uma vez e tente de novo."
+        unreadable: "Não é possível ler %{path}: %{reason}. Verifique as permissões."
+        unwritable: "Não é possível gravar %{path}: %{reason}. Verifique as permissões."
+        not_utf8: "%{path} não é texto UTF-8; corrija o arquivo ou conecte manualmente."
+        syntax: "%{path} tem um erro de sintaxe na linha %{line}, coluna %{column}; corrija ou conecte manualmente."
+        top_not_object: "O nível superior de %{path} não é um objeto; corrija ou conecte manualmente."
+        not_object: "Em %{path}, %{key} não é um objeto; corrija ou conecte manualmente."
+        duplicate: "Em %{path}, %{key} aparece mais de uma vez; remova a duplicada ou conecte manualmente."
+        unsafe: "O Toolcrab não conseguiu planejar uma alteração segura de %{path}; nada foi alterado. Conecte manualmente."
+        changed: "%{path} mudou enquanto o Toolcrab o editava; nada foi gravado, tente de novo."
+    permission:
+      unnamed: "Agentes sem nome"
+      unnamed_description: "Agentes conectados sem um nome que o Toolcrab conheça (à mão ou por uma versão anterior do Toolcrab) compartilham esta permissão."
+      asks: "Pede para usar o Toolcrab"
+      allowed: "Permitido"
+      denied: "Negado"
+      allow: "Permitir"
+      deny: "Negar"
+      forget: "Esquecer"
+      clipboard_reads: "Pode ler o histórico da área de transferência"
+      clipboard_reads_description: "Este agente poderá listar e ler o que você copiou. As chaves em “O que os agentes podem fazer” continuam valendo."
     switches: "O que os agentes podem fazer"
     switches_description: "Os agentes não podem alterar estas opções pelo MCP. A CLI pode fazer tudo, e um agente que pode executar comandos de shell também pode usá-la."
     switch_description: "%{description} %{restart}"
@@ -389,7 +436,10 @@ settings:
 
 agent_log:
   empty: "Nenhuma alteração de agente desde que o Toolcrab foi iniciado."
-  row: "%{when} · %{outcome} · %{summary}"
+  row: "%{when} · %{agent} · %{outcome} · %{summary}"
+  agent:
+    unnamed: "Agente sem nome"
+    unknown: "Agente desconhecido (%{label})"
   outcome:
     ok: "ok"
     refused: "recusado"
@@ -504,6 +554,9 @@ attention:
       others: "O Toolcrab não pode pressionar %{cmd}V para colar"
   settings:
     config_broken: "Não foi possível ler o config.toml, então os ajustes padrão estão em uso; o arquivo foi guardado como %{file}"
+  agents:
+    question: "Permitir que %{agent} use o Toolcrab?"
+    question_unnamed: "Permitir que agentes sem nome usem o Toolcrab?"
 
 media:
   quick:

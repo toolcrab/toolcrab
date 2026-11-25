@@ -73,7 +73,7 @@ SIGTERM to the `brew` child it started.
 | Crate | Responsibility |
 | --- | --- |
 | `toolcrab` | Entry point (`main.rs`: menus), the one list of features (`features.rs`), tray and hotkeys (`tray.rs`), popover (`popover.rs`, `popover/`), island glue (`island.rs`), widget panels, quick strip, main window with its Home (`home.rs`) and the Settings window (`settings_window.rs`, `settings_window/`), attention indicator (`attention.rs`), the settings commands (`settings_commands.rs`), the window and widget commands (`ui_commands.rs`), CLI client, MCP server, the agents it can be registered in (`agents.rs`). It names no feature outside `features.rs`; the surfaces iterate the `UiRegistry` |
-| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting`), atomic file writes, a feature's versioned JSON file (`VersionedFile`), the sampler lease (`lease`), the `notice` channel; knows nothing about UI or the OS |
+| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller` / `CallerId` / `AgentLabel`, `Settings` and the settings registry (`setting`), atomic file writes, a feature's versioned JSON file (`VersionedFile`), the sampler lease (`lease`), the `notice` channel; knows nothing about UI or the OS |
 | `toolcrab_platform` | Portable access to OS services; the macOS backend in `src/macos/` |
 | `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
 | `toolcrab_ui` | The UI contract (`feature`: `FeatureUi`, `UiRegistry`; `host`: the app's side; `settings_page`: declared pages and their renderer; `attention`: the model; `playback`; `capture`: the capture mode), size tokens, `Section`, `QuickItem`, `ShowSection`, the quick-strip layout, the two-column layout (`layout`), drag to reorder (`sortable`), extra icons, the UI texts in the user's language (`i18n`, `locales/`) |
@@ -137,7 +137,8 @@ in the app, never serialized): `logs(LogArgs)` says what an agent log row shows 
 arguments (`Safe`: flags, numbers and schema words, also for an undeclared command; `All`;
 `Setting` for `settings.set` / `reset`), `gated(Gate)` names a switch an agent's call needs
 (always, for a private read, or when an argument names a likely password) with its refusal,
-and `clears_screen(delay)` makes the app close its panels first (`color.pick`). A test fails
+and `clears_screen(delay)` makes the app close its panels first (`color.pick`; only for a call
+the agent's permission lets run). A test fails
 when a logged command (not `ReadOnly`, or a private read) declares no `LogArgs`, and lists
 the non-`All` ones and the gates as reviewed. A `Command` is a name plus a
 JSON object of arguments. A `CommandError` has a stable `ErrorCode` (`unknown_feature`,
@@ -179,9 +180,16 @@ the struct default; every enum word round-trips through the module's parser.
 and signal, privacy mode, hiding from capture, the app rules, the clipboard feature switch,
 and the island's, since the island shows the user what agents do) only while
 `[agents] privacy_write` is on; `AgentSwitch` ones (`[agents]`, `[processes] agent_stop`)
-never. Reading is always allowed. The three agent switches name
+never. Reading is always allowed. The per-agent records `[agents.permissions.<key>]`
+(`setting::AgentPermission`: `decision` allowed / denied, absent while not asked;
+`clipboard_reads`, off by default) are one `AgentSwitch` table setting, `agents.permissions`,
+placed on the Agents page rows; `settings.set` refuses it for everyone, its command
+`agents.permit` passes `check_write` (so the CLI may, an agent never), and the window writes it
+through `permission::store`. `[agents]` is read key by key: a switch that is not a boolean is
+off, a record that does not parse is "not asked" for its key alone, and storing a record
+replaces whatever its key held (other keys, readable or not, are kept). The three agent switches name
 the Settings page "Agents" as their place; that page lists every registry setting placed on
-it and reads each switch the way the guard does (a broken section reads as off there too).
+it and reads each switch the way the guard does (a broken key reads as off there too).
 
 **Enabling and disabling.** At start the binary calls `registry.sync` with
 `island::feature_enabled`, which is `[features]` plus one special case: the island defaults to
@@ -274,6 +282,27 @@ sequenceDiagram
   below holds only for an agent that reaches the app through `toolcrab mcp` alone; an agent
   with a shell can run the CLI, edit `config.toml` or read the history files, and the guard
   stops mistakes, not a determined agent.
+- **Agent label.** `toolcrab mcp --agent <id>` adds `"agent": "<id>"` to each request of the
+  session. The app cuts it to `AgentLabel`'s form (ASCII letters, digits, `_`, `-`, at most 32)
+  and drops it from a `"cli"` request; `toolcrab_ipc::answer` hands the handler a `CallerId`
+  (the kind and the optional label). A request without the field is an unnamed agent, and an
+  older app ignores the field (the request struct takes unknown fields), so old and new shims
+  and apps mix. The label is a claim of the program that started the shim, like the kind: it
+  names the agent in the log and picks its permission record below. That keeps well-behaved
+  agents apart; it is no security boundary against a hostile local program, which can claim
+  any label.
+- **Agent permission** (`crates/toolcrab/src/agents/permission.rs`), for `Caller::Mcp` only,
+  in `agent_log::dispatch` before anything else: the label's record key (a known `AgentId`, else
+  one shared `unnamed`) and its record give `decide`'s verdict. Not asked yet: refused with
+  `agent_not_allowed` ("the user has not allowed <agent> to use Toolcrab yet … once they allow it
+  in Toolcrab (Settings → Agents), try again"), and the app asks the user once per key
+  (`Questions`, in memory). Denied: refused with `agent_denied`. Allowed: the call goes on to the
+  guard below (an agent gets the intersection), except that a command declared
+  `CommandSpec::reads_content` (today `clipboard.list` and `clipboard.get`; `clipboard.copy`
+  writes the pasteboard, `clipboard.apps` lists rules, neither returns history content) is
+  refused (`failed`, `Refused:`) while the record's `clipboard_reads` is off. `agents.permit`
+  is `user_only`: never offered to agents; an agent's call is refused by the guard of the table
+  it edits (`settings_commands::check_table_command`).
 - **Settings commands** (`crates/toolcrab/src/settings_commands.rs`). `settings.list
   [section]`, `settings.get <key>`, `settings.set <key> <value>` and `settings.reset <key>`
   work on the registry. `set` and `reset` parse and validate the value, pass
@@ -331,10 +360,14 @@ sequenceDiagram
   `x-private-flag` names a boolean argument that is true, today only `clipboard.get` with
   `reveal`; it stays `readOnlyHint`, since it changes nothing), or the guard refused it (a
   `failed` error starting with `Refused:`); the
-  pure `seen` decides. A row (time, command, summary, ok / refused) goes into an in-memory
+  pure `seen` decides (a refusal is a `failed`, `agent_not_allowed` or `agent_denied` error
+  starting with `Refused:`). A row (time, agent label, command, summary, ok / refused) goes into an in-memory
   ring of 50, read with `agents.log`; the summary shows only what the spec's `LogArgs`
   allow (`settings.set` the value only of an `Open` setting, the clipboard commands `Safe`:
-  only flags, numbers and schema words). Each row also posts the `agents.changed` notice to the island's
+  only flags, numbers and schema words). A row names its agent by the `AGENTS` name of a known
+  label, "Unknown agent (<label>)" for a label this build does not know, else "Unnamed agent".
+  A command name that is not declared (the permission refuses before names are checked) is
+  logged on one line and cut to 64 characters, so an agent cannot forge rows. Each row also posts the `agents.changed` notice to the island's
   notifier (dropped while the island is off, which an agent needs `privacy_write` for); calls
   less than 2 s apart form one run, and the notice counts the run ("revealed" for a lone
   private read, never "changed").
@@ -356,11 +389,16 @@ sequenceDiagram
   both run tools take the command as `clipboard.list` or `clipboard_list` and send the app the
   request the command's own tool would. An `invalid_args` answer gets the command's input
   schema appended. `toolcrab mcp --full` (`Mode::Full`) offers one tool per command, named
-  after it with `_` for `.`.
+  after it with `_` for `.`. `--agent <id>` (either order with `--full`) labels the session;
+  any value is taken in its cut form, so an id from a newer app does not stop the start, and
+  a missing value or a repeated flag is a usage error.
   A command with a `When::Always` gate (`processes.stop`) is offered only while its switch is
   on (`CommandSpec::offered_to_agents`, `[processes] agent_stop = true`, read at the start;
   the app checks it again per call). Homebrew offers
   only its two read commands; upgrades have no command and run from the section's buttons.
+  A `user_only` command (`agents.permit`) is never offered. `initialize`, `server/discover`,
+  `tools/list` and `list_commands` are answered by the shim itself, so an agent not allowed yet
+  still sees the tools; its calls get the app's refusal as a tool error.
   The four settings commands, `toolcrab.capabilities` and the window commands are offered to agents too. Each
   full-mode tool gets a `title` and `annotations` from its `effect` (the three compact tools have
   fixed ones), only for the protocol versions that define them
@@ -450,10 +488,7 @@ flowchart LR
   widget panel. Settings mode shows the settings pages from
   `settings_window.rs` (General, Modules, Agents, then the Island page and the features'
   declared pages by rank). Agents shows
-  how to connect an MCP client, built from the running binary's own path
-  (`std::env::current_exe`, the bundle's `Contents/MacOS/toolcrab`): the `claude mcp add`
-  command (shell-quoted) and the `claude_desktop_config.json` entry (serde_json), each with
-  gpui-component's copy button; then the agent switches and the newest agent log rows. A row pinned at the
+  "Connect agents" (below, **Agents**), then the agent switches and the newest agent log rows. A row pinned at the
   bottom of the sidebar switches the mode. Toolcrab is a regular Dock app: launching it,
   clicking its Dock icon or opening it again from Finder (`toolcrab_platform::on_reopen`, an
   Apple event handler, since the island is always on screen) opens the window in Tools mode;
@@ -522,7 +557,12 @@ count of entries marked as likely passwords while `SecretSettings::signals_atten
 their text; it opens the clipboard tool); then the app's own: Accessibility
 (missing while a feature needs it: pasting, or the media keys) and a `config.toml` that failed to load at start
 (`settings.config_broken`, an error naming the kept copy; choosing it shows the copy in Finder
-and removes the item, a later save does not). The popover shows a warning icon with the
+and removes the item, a later save does not), and one question per agent asked about and not
+answered yet (`agents.question`, "Allow <agent> to use Toolcrab?", or
+`agents.question_unnamed` for the shared record, `permission::attention_items`; the item stores
+the agent's key and each language resolves its name, so `attention.list` stays English;
+the model has no actions, so choosing it opens the Agents page, where the row has Allow and
+Deny). The popover shows a warning icon with the
 count in a header row that exists only while there are items (its height is counted when the
 popover opens); the island adds it as an automatic quick-strip item; a click lists the items.
 The main window's sidebar shows the same Homebrew count next to its row (`FeatureUi::badge`). Outdated
@@ -597,10 +637,12 @@ lives in the binary, not in `toolcrab_platform`: it is knowledge of other vendor
 MCP server, with no OS API of its own. Every child runs through
 `toolcrab_platform::output_within`: the limit applies to the child's exit, both pipes are read
 as they come, and the output is returned after a short grace even when a process the child left
-behind still holds a pipe. All OS access goes through the `System` trait (`RealSystem`,
+behind still holds a pipe (its reader then drains the pipe to its end, so that process never
+gets SIGPIPE); a timeout too long for the clock means no limit. All OS access goes through the `System` trait (`RealSystem`,
 `FakeSystem` in tests) and the OS family is a parameter, so every rule is tested for macOS,
 Linux and Windows on any machine. `connect::{status, connect, disconnect}` register the server
-as `toolcrab` with the command `<Toolcrab's CLI> mcp` by the agent's route. Claude Code, Codex
+as `toolcrab` with the command `<Toolcrab's CLI> mcp --agent <id>` (`connect::server_args`, the
+agent's stable id) by the agent's route. Claude Code, Codex
 and Hermes go through their CLI (`connect::args` builds each command line; `parse_status` reads
 `claude mcp get`, `codex mcp get --json` and `hermes mcp list`); Claude Desktop through its
 config file; OpenCode adds by `opencode mcp add --global` and is checked and removed in its file
@@ -609,8 +651,9 @@ macOS: the Codex 0.172.0 formats, and that OpenCode 2.4.0's `mcp add --global` w
 `mcp.servers.toolcrab` into `opencode.json`; the Claude Code and Hermes formats are assumed, and
 every Windows and Linux location comes from documentation. Status is not connected, connected,
 stale (the name `toolcrab` with another command or without `mcp` as the first argument; extra
-arguments such as `mcp --full` count as connected) or unknown with the reason (a run or the
-file). Connect and disconnect are idempotent; on the CLI routes connect removes a stale entry
+arguments such as `mcp --full` count as connected, and so does an entry from before `--agent`,
+which is not rewritten and runs as an unnamed agent until it is disconnected and connected
+again) or unknown with the reason (a run or the file). Connect and disconnect are idempotent; on the CLI routes connect removes a stale entry
 first and confirms the add with a status, while Claude Desktop's stale entry is corrected in
 place (only `command` and `args`; a value that is not an object is replaced). Each run goes
 through `System::run`: the detected program, arguments as a list without a shell (on Windows a
@@ -632,11 +675,41 @@ parse (the error names line and column, never content), a non-object on the path
 duplicated key. `apply` refuses a read-only config file before writing anything, copies the old
 text to `<file>.toolcrab-backup` (overwritten each time, through `write_atomically`), then
 `System::replace_file` (`toolcrab_platform::owner_only::replace_if_unchanged`, which shares
-`write_atomically`'s temp-and-rename core) writes a temp file named uniquely per process and
-call beside the target (a link's target, the link kept) with the old permissions, reads the file
+`write_atomically`'s temp-and-rename core; the temp is removed on failure, never after its
+rename) writes a temp file named uniquely per process and call (a name left by a crashed run
+is skipped for the next) beside the target (a link's target, the link kept) with the old permissions, reads the file
 again and refuses if it changed since the plan (Claude Desktop rewrites its config while
 running), and renames. A missing file is created (owner-only) only in an existing folder; a
 blank file counts as empty. It blocks, so never on the UI thread.
+The Settings page Agents is the caller (`settings_window/agents_page.rs`, `agent_rows.rs`). Its
+`AgentsModel` is one GPUI entity the app owns (a global made on first use, `AgentsModel::shared`),
+so an operation finishes after the window closed and a reopened window shows the same state
+without detecting again; the first draw of the page starts
+`detect::detect`, then one `connect::status` per installed agent, each on GPUI's background
+executor and independent of the others, and writes each result into the model. Refresh (only while nothing
+runs) does it again; Connect, Update and Disconnect run one at a time per agent, then re-check
+only that agent; nothing polls. The program given to agents is the running binary
+(`std::env::current_exe`); when it is unknown, the rows say connecting needs the installed app.
+`agent_rows::row` turns what is known of an agent into its row without GPUI: the status (checking,
+not installed, not connected, connected, needs update, unknown, connecting, disconnecting), the
+one button, a note (the last error as a localised sentence, a vendor CLI's stderr excerpt
+included but never logged, "Restart Claude Desktop" after it was connected, or why the status
+is unknown) and "Show what will change": the command line `connect` would run
+(`connect::add_args`, POSIX- or PowerShell-quoted), after the removal for a row that needs an
+update (`connect::remove_args`, or for OpenCode a sentence naming the file it edits), for
+OpenCode with the file it writes, and for
+Claude Desktop only Toolcrab's entry (`config_file::desktop_entry`, the text `plan_add` writes into
+a new file) and its file, never the file's other content; each with a Copy button.
+Connect and Update pressed in the page are the user allowing that agent: `agent_rows::before_run`
+stores it allowed with the defaults (an allowed agent keeps its clipboard switch) before the
+operation runs, and `after_run` puts back the record from before when it fails; a Disconnect
+that succeeded forgets the record. Each undo or forget happens only while the record is still
+what the press left, so a decision made while it ran is kept; every write goes through
+`permission::store`, which also drops the agent's waiting question. `agent_rows::permission_row` gives an agent's permission
+under its row when it is not the obvious default: a question waiting (Allow, Deny), Denied
+(Allow), or for an allowed agent the switch "May read clipboard history". An "Unnamed agents"
+row shows only while the shared record exists or its question waits, with Forget beside the
+answers.
 
 ### Portability
 

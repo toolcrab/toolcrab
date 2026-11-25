@@ -320,6 +320,8 @@ pub struct MainWindow {
     tools: Vec<Section>,
     /// Made when Home is first shown.
     home: Option<Entity<HomeView>>,
+    /// What the Agents settings page knows of the agents; the app's, so it outlives the window.
+    agents: Entity<settings_window::AgentsModel>,
     /// The settings page on show, as last drawn.
     shown_page: Rc<Cell<SettingsPage>>,
     /// Part of the settings element's id, so entering Settings opens it on `nav.page`.
@@ -357,7 +359,10 @@ impl MainWindow {
         ];
         // The sidebar badges and the attention items on Home, also while another tool is shown.
         subscriptions.extend(crate::attention::observe(cx));
+        let agents = settings_window::AgentsModel::shared(cx);
+        subscriptions.push(cx.observe(&agents, |_, _, cx| cx.notify()));
         let mut view = Self {
+            agents,
             nav,
             tools: Vec::new(),
             home: None,
@@ -623,12 +628,13 @@ impl MainWindow {
             cx,
         );
         let (page, shown) = (self.nav.page, self.shown_page.clone());
+        let agents = self.agents.clone();
         div()
             .relative()
             .size_full()
             // The fixed sidebar (min = max) leaves the page area exactly this width minus it.
             .child(gpui::container_query(move |size, _, cx| {
-                settings_window::settings(id, page, shown, size.width - sidebar_width, cx)
+                settings_window::settings(id, page, shown, size.width - sidebar_width, &agents, cx)
                     .sidebar_width(sidebar_width)
                     .sidebar_size_range(sidebar_width..sidebar_width)
                     .sidebar_style(&sidebar_style)

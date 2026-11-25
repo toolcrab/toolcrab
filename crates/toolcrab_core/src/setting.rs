@@ -4,7 +4,9 @@
 //! write, the agent guard). Each feature crate declares its own settings next to its settings
 //! struct; the app collects them. This module knows the types, not the features.
 
-use serde::Deserialize;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{Caller, Settings};
@@ -158,6 +160,10 @@ impl SettingSpec {
 pub const AGENTS: &str = "agents";
 pub const PRIVACY_WRITE: &str = "privacy_write";
 pub const REVEAL_PASSWORDS: &str = "reveal_passwords";
+/// The table of per-agent permissions, `[agents.permissions.<agent key>]`.
+pub const PERMISSIONS: &str = "permissions";
+/// The command that changes `[agents.permissions]`; agents may never run it.
+pub const PERMIT: &str = "agents.permit";
 
 /// The `[agents]` section of the config.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -167,6 +173,84 @@ pub struct AgentsSettings {
     pub privacy_write: bool,
     /// Agents may read likely passwords in full (`clipboard.get` with `reveal`).
     pub reveal_passwords: bool,
+    /// Agent key (a known agent's id, or the shared key of unnamed agents) → its record.
+    pub permissions: BTreeMap<String, AgentPermission>,
+}
+
+/// What the user decided about one agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Decision {
+    Allowed,
+    Denied,
+}
+
+/// One agent's record in `[agents.permissions.<key>]`; the default is "not asked yet".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentPermission {
+    /// `None`: the user has not decided yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<Decision>,
+    /// The agent may read the clipboard history's content.
+    pub clipboard_reads: bool,
+}
+
+impl AgentPermission {
+    /// What a newly allowed agent gets: everything the `[agents]` switches allow but clipboard
+    /// reads.
+    pub const ALLOWED: Self = Self {
+        decision: Some(Decision::Allowed),
+        clipboard_reads: false,
+    };
+    pub const DENIED: Self = Self {
+        decision: Some(Decision::Denied),
+        clipboard_reads: false,
+    };
+}
+
+/// `[agents] <name>`, raw; each key is read on its own so one bad value spoils only itself.
+fn agents_value<'a>(settings: &'a Settings, name: &str) -> Option<&'a toml::Value> {
+    settings.other.get(AGENTS)?.get(name)
+}
+
+/// The record of agent `key`; absent or unreadable, it is "not asked".
+pub fn agent_permission(settings: &Settings, key: &str) -> AgentPermission {
+    agents_value(settings, PERMISSIONS)
+        .and_then(|records| records.get(key))
+        .and_then(|record| record.clone().try_into().ok())
+        .unwrap_or_default()
+}
+
+/// Stores `permission` as agent `key`'s record, replacing whatever the key held, or removes the
+/// record (`None`), keeping every other key of `[agents]`. Not guarded: only the user's paths call it.
+pub fn set_agent_permission(
+    settings: &mut Settings,
+    key: &str,
+    permission: Option<AgentPermission>,
+) {
+    let mut table = match settings
+        .other
+        .get(AGENTS)
+        .and_then(|agents| agents.get(PERMISSIONS))
+    {
+        Some(toml::Value::Table(table)) => table.clone(),
+        _ => toml::Table::new(),
+    };
+    match permission.and_then(|permission| toml::Value::try_from(permission).ok()) {
+        Some(record) => table.insert(key.to_string(), record),
+        None => table.remove(key),
+    };
+    if table.is_empty() {
+        if let Some(toml::Value::Table(agents)) = settings.other.get_mut(AGENTS) {
+            agents.remove(PERMISSIONS);
+            if agents.is_empty() {
+                settings.other.remove(AGENTS);
+            }
+        }
+    } else {
+        settings.set_key(AGENTS, PERMISSIONS, toml::Value::Table(table));
+    }
 }
 
 /// The Settings page that holds the switches about agents (`[agents]`,
@@ -198,21 +282,32 @@ pub fn agent_settings() -> Vec<SettingSpec> {
         )
         .page(AGENTS_PAGE)
         .agent_switch(),
+        SettingSpec::new(
+            AGENTS,
+            PERMISSIONS,
+            "Agent permissions",
+            Kind::Table { command: PERMIT },
+            json!({}),
+            "Per agent: allowed or denied (absent: not asked yet), and whether it may read the \
+             clipboard history. Unnamed agents share one record.",
+        )
+        .elsewhere("Settings → Agents, in the agent's row")
+        .agent_switch(),
     ]
 }
 
 /// `[agents] privacy_write`; false when absent or broken.
 pub fn privacy_write(settings: &Settings) -> bool {
-    settings
-        .section::<AgentsSettings>(AGENTS)
-        .is_ok_and(|agents| agents.privacy_write)
+    agents_switch(settings, PRIVACY_WRITE)
 }
 
 /// `[agents] reveal_passwords`; false when absent or broken.
 pub fn reveal_passwords(settings: &Settings) -> bool {
-    settings
-        .section::<AgentsSettings>(AGENTS)
-        .is_ok_and(|agents| agents.reveal_passwords)
+    agents_switch(settings, REVEAL_PASSWORDS)
+}
+
+fn agents_switch(settings: &Settings, name: &str) -> bool {
+    agents_value(settings, name).and_then(toml::Value::as_bool) == Some(true)
 }
 
 /// The distinct sections of `specs`, in their order (`""` for the top level).
@@ -948,11 +1043,106 @@ mod tests {
     #[test]
     fn the_agent_switches_live_on_the_agents_page() {
         for spec in agent_settings() {
+            if spec.key == PERMISSIONS {
+                assert_eq!(spec.place_text(), "Settings → Agents, in the agent's row");
+                continue;
+            }
             assert_eq!(
                 spec.place_text(),
                 format!("Settings → Agents → {}", spec.label)
             );
         }
+    }
+
+    #[test]
+    fn agent_permissions_are_readable_by_all_and_writable_only_by_the_user() {
+        let spec = agent_settings()
+            .into_iter()
+            .find(|spec| spec.key == PERMISSIONS)
+            .unwrap();
+        assert_eq!(spec.protection, Protection::AgentSwitch);
+        assert!(matches!(spec.kind, Kind::Table { command: PERMIT }));
+        for privacy_write in [false, true] {
+            assert!(check_write(&spec, Caller::Cli, privacy_write).is_ok());
+            let refusal = check_write(&spec, Caller::Mcp, privacy_write).unwrap_err();
+            assert!(refusal.starts_with("Refused:"), "{refusal}");
+            assert!(refusal.contains("Settings → Agents"), "{refusal}");
+        }
+        let mut settings = Settings::default();
+        set_agent_permission(&mut settings, "codex", Some(AgentPermission::ALLOWED));
+        assert_eq!(
+            describe(&spec, &settings)["value"],
+            json!({ "codex": { "decision": "allowed", "clipboard_reads": false } })
+        );
+    }
+
+    #[test]
+    fn an_agent_record_round_trips_and_keeps_the_switches() {
+        let mut settings: Settings =
+            toml::from_str("[agents]\nprivacy_write = true\nfuture = 1\n").unwrap();
+        assert_eq!(
+            agent_permission(&settings, "codex"),
+            AgentPermission::default()
+        );
+        let reads = AgentPermission {
+            clipboard_reads: true,
+            ..AgentPermission::ALLOWED
+        };
+        set_agent_permission(&mut settings, "codex", Some(reads));
+        set_agent_permission(&mut settings, "unnamed", Some(AgentPermission::DENIED));
+        let text = toml::to_string(&settings).unwrap();
+        assert!(
+            text.contains(
+                "[agents.permissions.codex]\nclipboard_reads = true\ndecision = \"allowed\""
+            ),
+            "{text}"
+        );
+        let again: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(agent_permission(&again, "codex"), reads);
+        assert_eq!(agent_permission(&again, "unnamed"), AgentPermission::DENIED);
+        assert!(privacy_write(&again));
+        set_agent_permission(&mut settings, "codex", None);
+        set_agent_permission(&mut settings, "unnamed", None);
+        let text = toml::to_string(&settings).unwrap();
+        assert!(!text.contains("permissions"), "an empty table goes: {text}");
+        assert!(text.contains("future = 1"), "{text}");
+    }
+
+    #[test]
+    fn one_bad_agents_value_spoils_only_itself() {
+        let text = "[other]\nkept = \"as is\"\n\n[agents]\nprivacy_write = \"yes\"\n\
+                    reveal_passwords = true\n\n[agents.permissions.codex]\ndecision = \"allow\"\n\n\
+                    [agents.permissions.cursor]\ndecision = \"allowed\"\n\n\
+                    [agents.permissions.unnamed]\ndecision = \"denied\"\n";
+        let mut settings: Settings = toml::from_str(text).unwrap();
+        assert_eq!(
+            agent_permission(&settings, "codex"),
+            AgentPermission::default()
+        );
+        assert_eq!(
+            agent_permission(&settings, "cursor"),
+            AgentPermission::ALLOWED
+        );
+        assert_eq!(
+            agent_permission(&settings, "unnamed"),
+            AgentPermission::DENIED
+        );
+        assert!(!privacy_write(&settings), "a bad switch is off");
+        assert!(
+            reveal_passwords(&settings),
+            "the good switch next to it reads"
+        );
+
+        set_agent_permission(&mut settings, "codex", Some(AgentPermission::ALLOWED));
+        let again: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(agent_permission(&again, "codex"), AgentPermission::ALLOWED);
+        assert_eq!(agent_permission(&again, "cursor"), AgentPermission::ALLOWED);
+        assert_eq!(
+            again.other["agents"]["privacy_write"].as_str(),
+            Some("yes"),
+            "a value Toolcrab does not read is kept"
+        );
+        assert_eq!(again.other["other"], settings.other["other"]);
     }
 
     #[test]

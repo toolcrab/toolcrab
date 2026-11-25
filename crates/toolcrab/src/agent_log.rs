@@ -4,8 +4,9 @@
 //! onto the closed island as a notice; calls in quick succession share one notice. The CLI's
 //! calls are the user's own and stay out. A summary carries only the arguments the command's
 //! spec declares loggable (`CommandSpec::log_args`; undeclared: flags, numbers and schema
-//! words), so no clipboard text and no value of a setting that is not `Protection::Open`. The
-//! command answers in English; the Agents page and the notice use UI texts.
+//! words), so no clipboard text and no value of a setting that is not `Protection::Open`. Each
+//! row names the agent by the label its session claims (`CallerId::agent`). The command answers
+//! in English; the Agents page and the notice use UI texts.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,9 +16,11 @@ use serde_json::{Value, json};
 use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_core::setting::{self, Protection, SettingSpec};
 use toolcrab_core::{
-    Caller, Command, CommandError, CommandSpec, Effect, ErrorCode, LogArgs, validate_args,
+    AgentLabel, Caller, CallerId, Command, CommandError, CommandSpec, Effect, ErrorCode, LogArgs,
+    validate_args,
 };
 
+use crate::agents::permission::{self, Verdict};
 use crate::{island, settings_commands};
 
 pub const LOG: &str = "agents.log";
@@ -32,13 +35,15 @@ const NOTICE_DURATION: Duration = Duration::from_secs(3);
 const NOTICE_CAP: usize = 99;
 /// Longest argument value a summary shows, in characters.
 const MAX_VALUE_CHARS: usize = 32;
+/// Longest undeclared command name a row shows, in characters.
+const MAX_NAME_CHARS: usize = 64;
 /// Every agent guard refusal starts so (`check_agent_command`, `setting::check_write`).
 const REFUSED_PREFIX: &str = "Refused:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Ok,
-    /// The agent guard said no.
+    /// The agent guard or the agent's permission said no.
     Refused,
     /// Any other error (bad arguments, a feature that is off, …): nothing changed.
     Failed,
@@ -49,7 +54,10 @@ impl Outcome {
         match result {
             Ok(_) => Outcome::Ok,
             Err(error)
-                if error.code == ErrorCode::Failed && error.message.starts_with(REFUSED_PREFIX) =>
+                if matches!(
+                    error.code,
+                    ErrorCode::Failed | ErrorCode::AgentNotAllowed | ErrorCode::AgentDenied
+                ) && error.message.starts_with(REFUSED_PREFIX) =>
             {
                 Outcome::Refused
             }
@@ -92,6 +100,8 @@ fn seen(caller: Caller, spec: Option<&CommandSpec>, args: &Value, outcome: Outco
 struct Row {
     /// Seconds since the Unix epoch.
     at: u64,
+    /// The label the calling session claims; `None` for an unnamed agent.
+    agent: Option<AgentLabel>,
     command: String,
     summary: String,
     outcome: Outcome,
@@ -159,19 +169,29 @@ pub fn spec() -> CommandSpec {
     )
 }
 
-/// Runs a command that came over the socket (`settings_commands::dispatch`) and, when `seen`
-/// says so, logs it and shows the island notice.
-pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value, CommandError> {
-    if caller == Caller::Cli {
-        return settings_commands::dispatch(command, caller, cx);
+/// Runs a command that came over the socket (`settings_commands::dispatch`) when the agent's
+/// permission lets it (`permission::decide`; asking the user about an agent not asked yet) and,
+/// when `seen` says so, logs it with the caller's agent label and shows the island notice.
+pub fn dispatch(command: Command, caller: CallerId, cx: &mut App) -> Result<Value, CommandError> {
+    if caller.kind == Caller::Cli {
+        return settings_commands::dispatch(command, caller.kind, cx);
     }
     let (name, args) = (command.name.clone(), command.args.clone());
     let spec = command_spec(&name, cx);
-    let result = settings_commands::dispatch(command, caller, cx);
+    let result = match verdict(&name, &caller, cx) {
+        Verdict::Run => settings_commands::dispatch(command, caller.kind, cx),
+        Verdict::Refuse(error) => Err(error),
+        Verdict::Ask(error) => {
+            permission::ask(permission::key(caller.agent.as_ref()), cx);
+            Err(error)
+        }
+    };
     let outcome = Outcome::of(&result);
-    if seen(caller, spec.as_ref(), &args, outcome) {
+    if seen(caller.kind, spec.as_ref(), &args, outcome) {
+        let name = logged_name(name);
         let row = Row {
             at: unix_now(),
+            agent: caller.agent,
             summary: summary(
                 &name,
                 &args,
@@ -185,6 +205,19 @@ pub fn dispatch(command: Command, caller: Caller, cx: &mut App) -> Result<Value,
         record(row, Act::of(spec.as_ref(), outcome), Instant::now(), cx);
     }
     result
+}
+
+/// Whether the agent's permission lets a call of `name` by `caller` run now.
+pub fn permitted(name: &str, caller: &CallerId, cx: &App) -> bool {
+    verdict(name, caller, cx) == Verdict::Run
+}
+
+fn verdict(name: &str, caller: &CallerId, cx: &App) -> Verdict {
+    let key = permission::key(caller.agent.as_ref());
+    let reads_content =
+        settings_commands::declared(name).is_some_and(|spec| spec.rules.reads_content);
+    let permission = setting::agent_permission(crate::settings::get(cx), key);
+    permission::decide(caller.kind, key, permission, reads_content)
 }
 
 /// `agents.log`.
@@ -321,20 +354,34 @@ fn summary(
     parts.join(" ")
 }
 
+/// The command name a row shows: a declared one as is; any other (an agent's free text) on one
+/// line, cut to `MAX_NAME_CHARS`, so it cannot forge rows.
+fn logged_name(name: String) -> String {
+    if settings_commands::declared(&name).is_some() {
+        name
+    } else {
+        one_line(&name, MAX_NAME_CHARS)
+    }
+}
+
 /// `value` on one line, cut to `MAX_VALUE_CHARS`.
 fn shown(value: &Value) -> String {
-    let text = match value {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    };
+    match value {
+        Value::String(text) => one_line(text, MAX_VALUE_CHARS),
+        other => one_line(&other.to_string(), MAX_VALUE_CHARS),
+    }
+}
+
+/// `text` with control characters as spaces, cut to `max` characters.
+fn one_line(text: &str, max: usize) -> String {
     let flat: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    if flat.chars().count() <= MAX_VALUE_CHARS {
+    if flat.chars().count() <= max {
         return flat;
     }
-    let cut: String = flat.chars().take(MAX_VALUE_CHARS - 1).collect();
+    let cut: String = flat.chars().take(max - 1).collect();
     format!("{cut}…")
 }
 
@@ -345,6 +392,7 @@ fn listing(rows: &[Row], now: u64) -> Value {
         .map(|row| {
             json!({
                 "at": row.at,
+                "agent": row.agent.as_ref().map(AgentLabel::as_str),
                 "command": row.command,
                 "summary": row.summary,
                 "outcome": row.outcome.word(),
@@ -382,6 +430,7 @@ fn labels<'a>(rows: impl IntoIterator<Item = &'a Row>, limit: usize, now: u64) -
             toolcrab_ui::t!(
                 "agent_log.row",
                 when = toolcrab_ui::i18n::ago(now.saturating_sub(row.at)),
+                agent = agent_name(row.agent.as_ref()),
                 outcome = row.outcome.label(),
                 summary = row.summary,
             )
@@ -395,13 +444,35 @@ fn lines<'a>(rows: impl IntoIterator<Item = &'a Row>, limit: usize, now: u64) ->
         .take(limit)
         .map(|row| {
             format!(
-                "{:<11} {:<8} {}",
+                "{:<11} {:<8} {}: {}",
                 ago(now.saturating_sub(row.at)),
                 row.outcome.word(),
+                agent_word(row.agent.as_ref()),
                 row.summary
             )
         })
         .collect()
+}
+
+/// `agent` for `agents.log`: its name, or "Unnamed agent" / "Unknown agent (<label>)" for a
+/// label this build does not know.
+fn agent_word(agent: Option<&AgentLabel>) -> String {
+    let label = agent.map(AgentLabel::as_str);
+    match (permission::known(label), label) {
+        (Some(id), _) => id.agent().name.to_string(),
+        (None, Some(label)) => format!("Unknown agent ({label})"),
+        (None, None) => "Unnamed agent".to_string(),
+    }
+}
+
+/// [`agent_word`] in the user's language.
+fn agent_name(agent: Option<&AgentLabel>) -> String {
+    let label = agent.map(AgentLabel::as_str);
+    match (permission::known(label), label) {
+        (Some(id), _) => id.agent().name.to_string(),
+        (None, Some(label)) => toolcrab_ui::t!("agent_log.agent.unknown", label = label),
+        (None, None) => toolcrab_ui::t!("agent_log.agent.unnamed"),
+    }
 }
 
 /// `seconds` as "now", "12 s ago", "5 min ago", "3 h ago" or "2 d ago", for `agents.log`.
@@ -940,9 +1011,10 @@ mod tests {
     }
 
     #[test]
-    fn the_log_lists_rows_newest_first_with_their_age() {
+    fn the_log_lists_rows_newest_first_with_their_age_and_agent() {
         let row = |at, outcome| Row {
             at,
+            agent: AgentLabel::new(if at == 100 { "codex" } else { "next_agent" }),
             command: "settings.set".into(),
             summary: "settings.set theme = dark".into(),
             outcome,
@@ -955,6 +1027,7 @@ mod tests {
             shown["entries"][1],
             json!({
                 "at": 40,
+                "agent": "next_agent",
                 "command": "settings.set",
                 "summary": "settings.set theme = dark",
                 "outcome": "refused",
@@ -962,8 +1035,8 @@ mod tests {
         );
         assert_eq!(
             shown["text"],
-            "now         ok       settings.set theme = dark\n\
-             1 min ago   refused  settings.set theme = dark"
+            "now         ok       Codex: settings.set theme = dark\n\
+             1 min ago   refused  Unknown agent (next_agent): settings.set theme = dark"
         );
         assert_eq!(
             listing(&[row(200, Outcome::Ok)], 100)["text"]
@@ -981,6 +1054,7 @@ mod tests {
         let rows: Vec<Row> = (0..7)
             .map(|n| Row {
                 at: 100 - n,
+                agent: None,
                 command: "timer.start".into(),
                 summary: format!("timer.start #{n}"),
                 outcome: Outcome::Ok,
@@ -989,7 +1063,7 @@ mod tests {
         let summaries = |limit| -> Vec<String> {
             lines(&rows, limit, 100)
                 .iter()
-                .map(|line| line.rsplit("  ").next().unwrap().trim().to_string())
+                .map(|line| line.rsplit(": ").next().unwrap().to_string())
                 .collect()
         };
         assert!(lines(&rows, 0, 100).is_empty(), "a limit of 0");
@@ -1010,6 +1084,7 @@ mod tests {
     fn page_rows_keep_the_newest_up_to_the_limit_with_a_minute_age() {
         let row = |at, summary: &str, outcome| Row {
             at,
+            agent: AgentLabel::new("claude_desktop"),
             command: "timer.start".into(),
             summary: summary.into(),
             outcome,
@@ -1027,11 +1102,11 @@ mod tests {
         assert_eq!(
             shown,
             [
-                "just now · ok · island.close".to_string(),
-                "just now · refused · settings.set clipboard.privacy".into(),
-                format!("1 min ago · ok · {long}"),
-                "1 h ago · ok · ".into(),
-                "just now · ok · island.open".into(),
+                "just now · Claude Desktop · ok · island.close".to_string(),
+                "just now · Claude Desktop · refused · settings.set clipboard.privacy".into(),
+                format!("1 min ago · Claude Desktop · ok · {long}"),
+                "1 h ago · Claude Desktop · ok · ".into(),
+                "just now · Claude Desktop · ok · island.open".into(),
             ],
             "59 s is still now, a clock that went back too"
         );
@@ -1045,6 +1120,21 @@ mod tests {
             "the page says what the command says"
         );
         assert_eq!(Outcome::Failed.label(), Outcome::Failed.word());
+    }
+
+    #[test]
+    fn a_row_names_a_known_agent_unknown_for_another_label_and_unnamed_without() {
+        for (label, want) in [
+            (Some("claude_code"), "Claude Code"),
+            (Some("hermes"), "Hermes Agent"),
+            (Some("Codex"), "Unknown agent (Codex)"),
+            (Some("future"), "Unknown agent (future)"),
+            (None, "Unnamed agent"),
+        ] {
+            let label = label.and_then(AgentLabel::new);
+            assert_eq!(agent_word(label.as_ref()), want);
+            assert_eq!(agent_name(label.as_ref()), want, "the page says it too");
+        }
     }
 
     #[test]
@@ -1069,6 +1159,7 @@ mod tests {
         let start = Instant::now();
         let row = |at, outcome| Row {
             at,
+            agent: None,
             command: "island.close".into(),
             summary: "island.close".into(),
             outcome,
@@ -1222,6 +1313,8 @@ widgets.move: changed | widgets.move place=island widget=cpu position=1
 widgets.move odd: widgets.move place=<place> widget=<widget> position=<position> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 widgets.wide: changed | widgets.wide place=island widget=cpu on=true
 widgets.wide odd: widgets.wide place=<place> widget=<widget> on=<on> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+agents.permit: changed | agents.permit agent=claude_code decision=allowed clipboard_reads=true
+agents.permit odd: agents.permit agent=<agent> decision=<decision> clipboard_reads=<clipboard_reads> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 settings.set: settings.set island.open_delay_ms = 800
 settings.reset: settings.reset island.open_delay_ms
 settings.set: settings.set theme = dark
@@ -1415,6 +1508,30 @@ refused: blocked"#;
             "a word outside the schema"
         );
         assert_eq!(logged_args("demo.add"), LogArgs::Safe, "unknown: safe");
+    }
+
+    #[test]
+    fn an_undeclared_command_name_is_logged_short_and_on_one_line() {
+        let forged = "x\n1 min ago   ok       Codex: settings.set agents.privacy_write = true";
+        let logged = logged_name(forged.to_string());
+        assert!(!logged.contains('\n'), "{logged}");
+        assert!(logged.chars().count() <= MAX_NAME_CHARS, "{logged}");
+        let row = Row {
+            at: 0,
+            agent: None,
+            summary: logged.clone(),
+            command: logged,
+            outcome: Outcome::Refused,
+        };
+        assert_eq!(lines([&row], 1, 0).len(), 1);
+        assert_eq!(lines([&row], 1, 0)[0].lines().count(), 1);
+
+        let huge = logged_name("a".repeat(1 << 20));
+        assert_eq!(huge.chars().count(), MAX_NAME_CHARS);
+        assert!(huge.ends_with('…'));
+
+        let declared = every_spec()[0].name.to_string();
+        assert_eq!(logged_name(declared.clone()), declared);
     }
 
     #[test]

@@ -64,6 +64,7 @@ pub fn homebrew_items(
         id,
         count,
         file: None,
+        agent: None,
         severity,
         text,
         target: Target::Tool(ID),

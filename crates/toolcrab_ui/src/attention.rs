@@ -16,6 +16,8 @@ pub enum Target {
     RequestAccessibility,
     /// Shows the copy of the config file that failed to load in Finder; the item goes away.
     RevealConfigCopy,
+    /// Opens the Agents settings page, where the user answers an agent's question.
+    AgentsPage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +31,8 @@ pub struct Item {
     pub count: Option<u64>,
     /// A file name the text names (`%{file}`).
     pub file: Option<String>,
+    /// The key of the agent the text names (`%{agent}`); its name is resolved per language.
+    pub agent: Option<String>,
     pub severity: Severity,
     /// In the current language; the items are made again for each draw (`current`).
     pub text: String,

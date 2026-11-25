@@ -96,12 +96,7 @@ pub fn replace_if_unchanged(
     let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
         return Err(io::Error::other("the path names no file"));
     };
-    // Unique to this process and call: two writers never share a temp file.
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut temp = name.to_owned();
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    temp.push(format!(".{}-{n}.tmp", std::process::id()));
-    let temp = Temp::write(dir.join(temp), bytes)?;
+    let mut temp = unique_temp(dir, name, bytes)?;
     if let Some(old) = old {
         fs::set_permissions(&temp.0, old)?;
     }
@@ -117,8 +112,31 @@ pub fn replace_if_unchanged(
     Ok(true)
 }
 
+/// Names tried for a unique temp before giving up; a taken name is a leftover of a crashed run
+/// whose process id was this one's.
+const TEMP_TRIES: usize = 8;
+/// Unique to this process and call: two writers never share a temp file.
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A new temp `<name>.<pid>-<n>.tmp` in `dir` holding `bytes`, taking the next `n` while a name
+/// is taken.
+fn unique_temp(dir: &Path, name: &std::ffi::OsStr, bytes: &[u8]) -> io::Result<Temp> {
+    let mut tries = 1;
+    loop {
+        let mut temp = name.to_owned();
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        temp.push(format!(".{}-{n}.tmp", std::process::id()));
+        match Temp::write(dir.join(temp), bytes) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && tries < TEMP_TRIES => {
+                tries += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
 /// A new owner-only temp file beside its target (a rename is atomic only within one file
-/// system), removed when dropped; after a rename nothing is left at its name to remove.
+/// system), removed when dropped unless it was renamed: by then its name may be another writer's.
 struct Temp(PathBuf);
 
 impl Temp {
@@ -133,9 +151,10 @@ impl Temp {
         Ok(temp)
     }
 
-    fn rename_over(self, target: &Path) -> io::Result<()> {
+    fn rename_over(&mut self, target: &Path) -> io::Result<()> {
         // std's rename replaces an existing file on Unix and on Windows alike.
         fs::rename(&self.0, target)?;
+        self.0 = PathBuf::new();
         // Makes the rename itself durable; the new content is already in place, so a file
         // system that cannot sync a directory is not an error.
         if let Some(dir) = target.parent() {
@@ -147,7 +166,9 @@ impl Temp {
 
 impl Drop for Temp {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.0);
+        }
     }
 }
 
@@ -360,6 +381,39 @@ mod tests {
             fs::read(dir.join("config.json.tmp")).unwrap(),
             b"another writer's"
         );
+    }
+
+    #[test]
+    fn a_renamed_temp_leaves_the_next_writers_temp_at_its_name_alone() {
+        let dir = test_dir("renamed-temp");
+        let name = dir.join("config.toml.tmp");
+        let mut temp = Temp::write(name.clone(), b"one").unwrap();
+        temp.rename_over(&dir.join("config.toml")).unwrap();
+        fs::write(&name, b"the next writer's").unwrap();
+        drop(temp);
+        assert_eq!(fs::read(&name).unwrap(), b"the next writer's");
+        let unused = Temp::write(dir.join("unused.tmp"), b"x").unwrap();
+        drop(unused);
+        assert!(
+            !dir.join("unused.tmp").exists(),
+            "a temp never renamed goes"
+        );
+    }
+
+    #[test]
+    fn replace_takes_the_next_temp_name_past_a_crashed_run_leftover() {
+        let dir = test_dir("replace-leftover");
+        let path = dir.join("config.json");
+        let next = NEXT.load(Ordering::Relaxed);
+        for n in next..next + 3 {
+            fs::write(
+                dir.join(format!("config.json.{}-{n}.tmp", std::process::id())),
+                b"left",
+            )
+            .unwrap();
+        }
+        assert!(replace_if_unchanged(&path, b"new", None).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"new");
     }
 
     #[test]

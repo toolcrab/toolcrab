@@ -194,6 +194,10 @@ privacy_write = false          # let agents change privacy settings (passwords, 
 reveal_passwords = false       # let agents read likely passwords in full (clipboard get --reveal)
                                # and copy them (clipboard copy)
 
+[agents.permissions.codex]     # one per agent (unnamed: every agent without a known id);
+decision = "allowed"           # allowed or denied; absent: not asked yet
+clipboard_reads = false        # may it read the clipboard history (clipboard list / get)
+
 [homebrew]
 check_every_hours = 6          # background check; 0 = only on open and Refresh
 attention = true               # count the updates in the attention indicator
@@ -245,6 +249,7 @@ toolcrab widgets remove island timer
 toolcrab widgets move home gpu 1    # put the GPU card first on Home
 toolcrab widgets wide island media on   # full width (off: half)
 toolcrab agents log                 # what agents changed since the app started, and what was refused
+toolcrab agents permit codex allowed --clipboard-reads   # allow an agent (or denied, forget)
 ```
 
 The widget commands store `[island] widgets` / `wide_widgets` or `[window] home_widgets` /
@@ -266,10 +271,53 @@ Add `--json` for the raw result. Exit codes: 0 ok, 1 command error, 2 usage erro
 is not running.
 
 `toolcrab mcp` is an MCP server over stdin / stdout. Point a desktop agent at the `toolcrab`
-binary with the single argument `mcp`. Settings → Agents shows both ways with the path of the
-running binary, each with a Copy button: the command for Claude Code
-(`claude mcp add --scope user toolcrab -- /Applications/Toolcrab.app/Contents/MacOS/toolcrab mcp`)
-and the `mcpServers` entry for `claude_desktop_config.json` and other clients. It offers three
+binary with the argument `mcp`, optionally followed by `--agent <id>` (`claude_code`,
+`claude_desktop`, `codex`, `opencode` or `hermes`) so the agent log on the Agents page names
+the agent; without it the calls show as an unnamed agent. Settings → Agents has a row for Claude Code, Claude
+Desktop, Codex, OpenCode and Hermes Agent: whether it is installed and connected, and a Connect,
+Update (the entry points at another path, e.g. after the app moved) or Disconnect button. The
+server is registered as `toolcrab`; restart Claude Desktop after connecting it. "Show what will
+change" shows, without changing anything, the command or entry Connect uses, with a Copy button,
+so you can also do it by hand. Update (like the correction of a stale Claude Desktop entry)
+writes Toolcrab's standard arguments, so a `--full` you added by hand is not kept. A
+registration made before agent names existed (plain `mcp`) keeps working and counts as
+connected, but runs as an unnamed agent: allow "Unnamed agents", or disconnect and connect
+again.
+
+Each agent needs your permission. Pressing Connect or Update allows that agent; Disconnect
+forgets it. An agent you have not allowed yet (connected by hand, or registered by an older
+Toolcrab) gets every call refused, and Toolcrab asks you once, in the attention indicator:
+"Allow Codex to use Toolcrab?". Choosing it opens Settings → Agents, where the agent's row has
+Allow and Deny. An allowed agent may do everything the switches below allow, except read the
+clipboard history: its row has "May read clipboard history" for that. A denied agent's row
+shows Denied with Allow. Agents without a known name share one row, "Unnamed agents", shown
+only while it has an answer or a question. Only you change these, in that page or with
+`toolcrab agents permit`; agents cannot through `toolcrab mcp`. An agent that can run shell
+commands could still run the `toolcrab` CLI or edit the settings file, and the name an agent
+goes by is what the program that starts `toolcrab mcp` says it is: the permission keeps
+well-behaved agents apart and is not a security boundary.
+
+The commands Connect runs, to do it by hand:
+
+```sh
+claude mcp add --scope user toolcrab -- /Applications/Toolcrab.app/Contents/MacOS/toolcrab mcp --agent claude_code
+codex mcp add toolcrab -- /Applications/Toolcrab.app/Contents/MacOS/toolcrab mcp --agent codex
+opencode mcp add --global toolcrab -- /Applications/Toolcrab.app/Contents/MacOS/toolcrab mcp --agent opencode
+hermes mcp add toolcrab --command /Applications/Toolcrab.app/Contents/MacOS/toolcrab --args mcp --agent hermes
+```
+
+and for Claude Desktop (and other clients that read this shape) this entry in
+`claude_desktop_config.json`:
+
+```json
+{ "mcpServers": { "toolcrab": { "command": "/Applications/Toolcrab.app/Contents/MacOS/toolcrab", "args": ["mcp", "--agent", "claude_desktop"] } } }
+```
+
+The config locations on Windows and Linux come from the agents' documentation and are not
+verified yet; if Connect fails there, use the command or entry above with the path of your
+`toolcrab` program.
+
+The MCP server offers three
 tools, so the list stays small in the agent's context: `list_commands` (the commands by group,
 as names, with the first sentence of their description and the effect of each that is not
 read-only, or with their input schemas),
@@ -300,7 +348,8 @@ then `tools/list` and `tools/call` with the protocol version in each request's `
   when it has no copy yet. In the default compact mode the hints are fixed: `list_commands` and
   `run_readonly` are read-only, `run_action` is destructive, and both run tools are open-world.
   They are hints for the agent's client, not a guard.
-- **What agents cannot do by default.** Change privacy settings, turn the island off (it shows
+- **What agents cannot do by default.** Anything until you allow them (above), and read the
+  clipboard history until you allow that for the agent. Change privacy settings, turn the island off (it shows
   what agents do) or edit the clipboard's app rules (allowed with
   `[agents] privacy_write = true`); read a likely password in full with
   `clipboard.get` and `reveal`, or put one on the clipboard with `clipboard.copy`, where any
@@ -313,7 +362,8 @@ then `tools/list` and `tools/call` with the protocol version in each request's `
   ("Agent changed", "Agent revealed", "Agent blocked"; calls
   less than 2 s apart share one notice, "Agent 3 changes") and goes into a log of the last 50
   calls, kept until the app quits: `toolcrab agents log` or the command `agents.log`. A row has
-  the time, the command, a summary and ok or refused; the summary never holds clipboard text
+  the time, the agent, the command, a summary and ok or refused (also every call of an agent you
+  have not allowed or have denied); the summary never holds clipboard text
   or the value of a privacy or agent setting. Other read-only calls (an entry the user kept,
   a masked password) and the CLI's calls are not logged.
 - **Errors.** A failed call is a tool result with `isError: true` and one text that says what

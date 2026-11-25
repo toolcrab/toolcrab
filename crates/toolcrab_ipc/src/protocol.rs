@@ -2,13 +2,15 @@
 //!
 //! Request: `{ "version": 1, "command": "clipboard.list", "args": { ... }, "caller": "cli" }`
 //! (`args` and `caller` may be left out; `caller` is `"cli"` or `"mcp"`, absent means `"cli"`,
-//! so clients older than the field count as the CLI). Response:
+//! so clients older than the field count as the CLI). An agent's request may add
+//! `"agent": "<label>"` (`toolcrab mcp --agent`); absent means an unnamed agent. Unknown fields
+//! are ignored, so an older app takes a request with `agent` as before. Response:
 //! `{ "version": 1, "ok": true, "result": ... }` or
 //! `{ "version": 1, "ok": false, "error": { "code": "...", "message": "..." } }`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use toolcrab_core::{Caller, Command, CommandError};
+use toolcrab_core::{AgentLabel, Caller, CallerId, Command, CommandError};
 
 /// Protocol version spoken by this build. A request with another version is refused.
 pub const VERSION: u32 = 1;
@@ -35,6 +37,9 @@ pub struct Request {
     /// Who sends it; `toolcrab mcp` sets `Caller::Mcp`. Self-declared, see `Caller`.
     #[serde(default)]
     pub caller: Caller,
+    /// The label of the agent an MCP session serves; cut to `AgentLabel`'s form on arrival.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 fn empty_object() -> Value {
@@ -49,6 +54,7 @@ impl Request {
             command: command.to_string(),
             args,
             caller: Caller::Cli,
+            agent: None,
         }
     }
 }
@@ -95,7 +101,7 @@ impl Response {
 /// Turns one request line into a response, calling `handler` for a valid request.
 pub fn answer(
     line: &[u8],
-    handler: &dyn Fn(Command, Caller) -> Result<Value, CommandError>,
+    handler: &dyn Fn(Command, CallerId) -> Result<Value, CommandError>,
 ) -> Response {
     let value: Value = match serde_json::from_slice(line) {
         Ok(value) => value,
@@ -133,7 +139,15 @@ pub fn answer(
         name: request.command,
         args: request.args,
     };
-    match handler(command, request.caller) {
+    let agent = match request.caller {
+        Caller::Mcp => request.agent.as_deref().and_then(AgentLabel::new),
+        Caller::Cli => None,
+    };
+    let caller = CallerId {
+        kind: request.caller,
+        agent,
+    };
+    match handler(command, caller) {
         Ok(result) => Response::success(result),
         Err(error) => Response::failure(error.code.as_str(), error.message),
     }
@@ -144,12 +158,15 @@ mod tests {
     use super::*;
     use toolcrab_core::ErrorCode;
 
-    fn echo(command: Command, caller: Caller) -> Result<Value, CommandError> {
+    fn echo(command: Command, caller: CallerId) -> Result<Value, CommandError> {
         if command.name == "fail" {
             return Err(CommandError::new(ErrorCode::Failed, "it failed"));
         }
         if command.name == "caller" {
-            return Ok(json!(caller));
+            return Ok(json!(caller.kind));
+        }
+        if command.name == "agent" {
+            return Ok(json!(caller.agent.as_ref().map(AgentLabel::as_str)));
         }
         Ok(json!({ "name": command.name, "args": command.args }))
     }
@@ -204,6 +221,51 @@ mod tests {
                 "{caller}"
             );
         }
+    }
+
+    #[test]
+    fn an_agent_label_is_passed_on_cut_and_only_for_an_agent() {
+        let agent = |line: &str| answer_text(line).result;
+        let mcp = r#"{"version":1,"command":"agent","caller":"mcp""#;
+        assert_eq!(agent(&format!("{mcp}}}")), Some(Value::Null));
+        assert_eq!(
+            agent(&format!(r#"{mcp},"agent":"codex"}}"#)),
+            Some(json!("codex"))
+        );
+        assert_eq!(
+            agent(&format!(r#"{mcp},"agent":"new agent/9"}}"#)),
+            Some(json!("newagent9"))
+        );
+        assert_eq!(
+            agent(&format!(r#"{mcp},"agent":"..."}}"#)),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            agent(r#"{"version":1,"command":"agent","agent":"codex"}"#),
+            Some(Value::Null)
+        );
+        let line = format!(r#"{mcp},"agent":7}}"#);
+        assert_eq!(error_code(&answer_text(&line)), codes::BAD_REQUEST);
+    }
+
+    /// The request as apps before the `agent` field read it.
+    #[derive(Debug, Deserialize)]
+    struct OldRequest {
+        command: String,
+        #[serde(default)]
+        caller: Caller,
+    }
+
+    #[test]
+    fn old_and_new_peers_understand_each_other() {
+        let mut request = Request::new("a.b", json!({}));
+        request.caller = Caller::Mcp;
+        request.agent = Some("codex".into());
+        let old: OldRequest = serde_json::from_value(serde_json::to_value(&request).unwrap())
+            .expect("an older app ignores the label");
+        assert_eq!((old.command.as_str(), old.caller), ("a.b", Caller::Mcp));
+        let from_old_shim = r#"{"version":1,"command":"caller","args":{},"caller":"mcp"}"#;
+        assert_eq!(answer_text(from_old_shim).result, Some(json!("mcp")));
     }
 
     #[test]

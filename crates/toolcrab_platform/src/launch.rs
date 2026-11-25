@@ -33,18 +33,18 @@ const EXIT_POLL: Duration = Duration::from_millis(10);
 
 /// Runs `command` (stdout and stderr piped, both read as they come) and gives its output once
 /// the child exits, with what its pipes gave until shortly after; past `timeout` the child is
-/// killed and reaped and this is an error. A reader of a pipe still held open by another
-/// process is left behind.
+/// killed and reaped and this is an error (a timeout too long for the clock: no limit). A reader
+/// of a pipe still held open by another process is left behind and drains it.
 pub fn output_within(mut command: Command, timeout: Duration) -> anyhow::Result<Output> {
     use anyhow::Context;
 
     let name = program_name(&command);
+    let deadline = Instant::now().checked_add(timeout);
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("cannot start `{name}`"))?;
-    let deadline = Instant::now() + timeout;
     let readers = read_in_background(child.stdout.take(), &name)
         .and_then(|stdout| Ok((stdout, read_in_background(child.stderr.take(), &name)?)));
     let mut guard = ChildGuard(child);
@@ -55,7 +55,9 @@ pub fn output_within(mut command: Command, timeout: Duration) -> anyhow::Result<
     let status = loop {
         match guard.0.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(EXIT_POLL),
+            Ok(None) if deadline.is_none_or(|deadline| Instant::now() < deadline) => {
+                std::thread::sleep(EXIT_POLL)
+            }
             Ok(None) => {
                 guard.end();
                 anyhow::bail!("`{name}` did not end within {timeout:?}");
@@ -75,7 +77,8 @@ pub fn output_within(mut command: Command, timeout: Duration) -> anyhow::Result<
 }
 
 /// A thread that sends what `pipe` gives, chunk by chunk, until end of file; the channel closes
-/// then (at once without a pipe).
+/// then (at once without a pipe). Once nobody receives, it reads on and drops the chunks: closing
+/// the pipe would kill a process left behind with SIGPIPE at its next write.
 fn read_in_background(
     pipe: Option<impl Read + Send + 'static>,
     name: &str,
@@ -90,9 +93,7 @@ fn read_in_background(
                     match pipe.read(&mut buffer) {
                         Ok(0) => break,
                         Ok(read) => {
-                            if sender.send(buffer[..read].to_vec()).is_err() {
-                                break;
-                            }
+                            let _ = sender.send(buffer[..read].to_vec());
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                         Err(_) => break,
@@ -253,6 +254,39 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(output.stdout, b"done\n");
         assert!(started.elapsed() < limit);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_left_behind_may_still_write_after_the_result() {
+        let marker = std::env::temp_dir().join(format!(
+            "toolcrab-left-behind-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&marker);
+        let script = format!(
+            "(sleep 0.5; echo late; sleep 0.3; echo again && touch '{}') & echo early",
+            marker.display()
+        );
+        let output = output_within(shell(&script), std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(output.stdout, b"early\n");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !marker.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the writer left behind died at its second write"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_file(&marker);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_too_long_for_the_clock_is_no_limit() {
+        let output = output_within(shell("echo hi"), Duration::MAX).unwrap();
+        assert_eq!(output.stdout, b"hi\n");
     }
 
     #[cfg(unix)]

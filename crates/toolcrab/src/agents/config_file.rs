@@ -10,7 +10,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::connect::{SERVER_ARG, SERVER_NAME, Status};
+use super::connect::{self, SERVER_ARG, SERVER_NAME, Status};
 use super::jsonc::{self, Json, Kind, Lookup, PathError, Splice, Value};
 use super::{AgentId, ReplaceError, System};
 
@@ -176,10 +176,7 @@ pub fn plan_add(
 ) -> Result<Option<Change>, FileError> {
     let id = AgentId::ClaudeDesktop;
     let keys = DESKTOP_PATHS[0];
-    let fields = [
-        ("command", Json::Str(cli)),
-        ("args", Json::Strs(vec![SERVER_ARG])),
-    ];
+    let fields = desktop_fields(cli);
     let entry = Json::Object(fields.to_vec());
     let root = before
         .as_deref()
@@ -218,11 +215,32 @@ pub fn plan_add(
             } else {
                 ""
             };
-            let value = Json::Object(vec![(keys[0], Json::Object(vec![(keys[1], entry)]))]);
-            format!("{bom}{}", jsonc::document(&value))
+            format!("{bom}{}", desktop_entry(cli))
         }
     };
     finish(path, before, after, cli)
+}
+
+/// Claude Desktop's config holding only Toolcrab's entry (`cli mcp --agent claude_desktop`):
+/// what `plan_add` writes into a missing or empty file, and the preview of a connection.
+pub fn desktop_entry(cli: &str) -> String {
+    let keys = DESKTOP_PATHS[0];
+    let entry = Json::Object(desktop_fields(cli).to_vec());
+    jsonc::document(&Json::Object(vec![(
+        keys[0],
+        Json::Object(vec![(keys[1], entry)]),
+    )]))
+}
+
+/// The members of Claude Desktop's entry for `cli mcp --agent claude_desktop`.
+fn desktop_fields(cli: &str) -> [(&str, Json<'_>); 2] {
+    [
+        ("command", Json::Str(cli)),
+        (
+            "args",
+            Json::Strs(connect::server_args(AgentId::ClaudeDesktop).to_vec()),
+        ),
+    ]
 }
 
 /// Claude Desktop's `text` with each of `fields` set in the existing entry object: a member
@@ -520,6 +538,12 @@ mod tests {
         let full = format!(r#"{{"command": "{CLI}", "args": ["mcp", "--full"]}}"#);
         assert_eq!(desktop_status(Some(&with(&full))), Ok(Status::Connected));
         assert_eq!(add(Some(&with(&full))), Ok(None), "kept as it is");
+        let unnamed = format!(r#"{{"command": "{CLI}", "args": ["mcp"]}}"#);
+        assert_eq!(
+            add(Some(&with(&unnamed))),
+            Ok(None),
+            "an entry from before --agent is kept"
+        );
         for stale in [
             r#"{"command": "/old/toolcrab", "args": ["mcp"]}"#.to_string(),
             format!(r#"{{"command": "{CLI}", "args": ["--full", "mcp"]}}"#),
@@ -607,7 +631,7 @@ mod tests {
     #[test]
     fn desktop_add_to_a_missing_or_empty_file_writes_a_new_document() {
         let new = format!(
-            "{{\n  \"mcpServers\": {{\n    \"toolcrab\": {{\n      \"command\": \"{CLI}\",\n      \"args\": [\"mcp\"]\n    }}\n  }}\n}}\n"
+            "{{\n  \"mcpServers\": {{\n    \"toolcrab\": {{\n      \"command\": \"{CLI}\",\n      \"args\": [\"mcp\", \"--agent\", \"claude_desktop\"]\n    }}\n  }}\n}}\n"
         );
         assert_eq!(add(None), Ok(Some(new.clone())));
         assert_eq!(add(Some("")), Ok(Some(new.clone())));
@@ -621,7 +645,7 @@ mod tests {
         assert_eq!(
             after,
             format!(
-                "{{\n  \"globalShortcut\": \"Ctrl+Space\",\n  \"mcpServers\": {{\n    \"toolcrab\": {{\n      \"command\": \"{CLI}\",\n      \"args\": [\"mcp\"]\n    }}\n  }}\n}}\n"
+                "{{\n  \"globalShortcut\": \"Ctrl+Space\",\n  \"mcpServers\": {{\n    \"toolcrab\": {{\n      \"command\": \"{CLI}\",\n      \"args\": [\"mcp\", \"--agent\", \"claude_desktop\"]\n    }}\n  }}\n}}\n"
             )
         );
         assert_eq!(add(Some(&after)), Ok(None), "already there");
@@ -663,19 +687,22 @@ mod tests {
         assert_eq!(
             corrected(before),
             format!(
-                "{{\n  \"mcpServers\": {{\n    \"toolcrab\": {{\"command\": \"{CLI}\", \"args\": [\"mcp\"]}},\n    \"b\": {{}}\n  }}\n}}"
+                "{{\n  \"mcpServers\": {{\n    \"toolcrab\": {{\"command\": \"{CLI}\", \"args\": [\"mcp\", \"--agent\", \"claude_desktop\"]}},\n    \"b\": {{}}\n  }}\n}}"
             )
         );
     }
 
     #[test]
     fn desktop_add_keeps_the_other_members_of_a_stale_entry() {
-        let entry = |command: &str| {
+        let entry = |command: &str, args: &str| {
             format!(
-                "{{\n  \"mcpServers\": {{\n    \"toolcrab\": {{\n      \"command\": \"{command}\",\n      \"args\": [ \"mcp\" ],\n      \"env\": {{ \"TOKEN\" :  \"x\" }}\n    }}\n  }}\n}}\n"
+                "{{\n  \"mcpServers\": {{\n    \"toolcrab\": {{\n      \"command\": \"{command}\",\n      \"args\": {args},\n      \"env\": {{ \"TOKEN\" :  \"x\" }}\n    }}\n  }}\n}}\n"
             )
         };
-        assert_eq!(corrected(&entry("/old/toolcrab")), entry(CLI));
+        assert_eq!(
+            corrected(&entry("/old/toolcrab", "[ \"mcp\" ]")),
+            entry(CLI, r#"["mcp", "--agent", "claude_desktop"]"#)
+        );
     }
 
     #[test]
@@ -684,7 +711,7 @@ mod tests {
         assert_eq!(
             corrected(missing),
             format!(
-                r#"{{"mcpServers": {{"toolcrab": {{"command": "{CLI}", "env": {{}}, "args": ["mcp"]}}}}}}"#
+                r#"{{"mcpServers": {{"toolcrab": {{"command": "{CLI}", "env": {{}}, "args": ["mcp", "--agent", "claude_desktop"]}}}}}}"#
             )
         );
         let wrong = format!(
@@ -692,13 +719,15 @@ mod tests {
         );
         assert_eq!(
             corrected(&wrong),
-            format!(r#"{{"mcpServers": {{"toolcrab": {{"args": ["mcp"], "command": "{CLI}"}}}}}}"#)
+            format!(
+                r#"{{"mcpServers": {{"toolcrab": {{"args": ["mcp", "--agent", "claude_desktop"], "command": "{CLI}"}}}}}}"#
+            )
         );
         let neither = r#"{"mcpServers": {"toolcrab": {}}}"#;
         assert_eq!(
             corrected(neither),
             format!(
-                "{{\"mcpServers\": {{\"toolcrab\": {{\n  \"command\": \"{CLI}\",\n  \"args\": [\"mcp\"]\n}}}}}}"
+                "{{\"mcpServers\": {{\"toolcrab\": {{\n  \"command\": \"{CLI}\",\n  \"args\": [\"mcp\", \"--agent\", \"claude_desktop\"]\n}}}}}}"
             )
         );
     }
@@ -708,7 +737,7 @@ mod tests {
         assert_eq!(
             corrected("{\"mcpServers\": {\"toolcrab\": true, \"b\": 1}}"),
             format!(
-                "{{\"mcpServers\": {{\"toolcrab\": {{\"command\": \"{CLI}\", \"args\": [\"mcp\"]}}, \"b\": 1}}}}"
+                "{{\"mcpServers\": {{\"toolcrab\": {{\"command\": \"{CLI}\", \"args\": [\"mcp\", \"--agent\", \"claude_desktop\"]}}, \"b\": 1}}}}"
             )
         );
     }

@@ -1,5 +1,6 @@
 //! Registers Toolcrab's MCP server in an agent, checks it and removes it, as `toolcrab` with the
-//! command `<Toolcrab's CLI> mcp` (further arguments, as `mcp --full`, still count as ours), by
+//! command `<Toolcrab's CLI> mcp --agent <id>` (any entry whose first argument is `mcp` counts as
+//! ours, so an older `mcp` or `mcp --full` stays as it is), by
 //! the agent's route: its own CLI (Claude Code, Codex, Hermes), its config file (Claude Desktop),
 //! or the CLI to add and the config file for the rest (OpenCode). Every run goes through `System::run` with a time limit, in the user's home folder
 //! so that no agent writes a project-level config; every file edit goes through `config_file`.
@@ -18,6 +19,11 @@ pub const SERVER_NAME: &str = "toolcrab";
 
 /// The first argument of Toolcrab's CLI that makes it the MCP server.
 pub const SERVER_ARG: &str = "mcp";
+
+/// The arguments Connect registers for `id`: the server, labelled with the agent's stable id.
+pub fn server_args(id: AgentId) -> [&'static str; 3] {
+    [SERVER_ARG, crate::mcp::AGENT_FLAG, id.as_str()]
+}
 
 /// The time limit of a status run; assumed, not verified: Claude Code's `get` also starts the
 /// server to check it.
@@ -143,32 +149,46 @@ fn args(id: AgentId, op: Op, cli: &Path) -> Option<Vec<OsString>> {
         line.extend(words(tail));
         line
     };
+    let server = server_args(id);
     Some(match (id, op) {
         (AgentId::ClaudeCode, Op::Add) => with_cli(
             &["mcp", "add", "--scope", "user", SERVER_NAME, "--"],
-            &[SERVER_ARG],
+            &server,
         ),
         (AgentId::ClaudeCode, Op::Status) => words(&["mcp", "get", SERVER_NAME]),
         (AgentId::ClaudeCode, Op::Remove) => {
             words(&["mcp", "remove", SERVER_NAME, "--scope", "user"])
         }
-        (AgentId::Codex, Op::Add) => with_cli(&["mcp", "add", SERVER_NAME, "--"], &[SERVER_ARG]),
+        (AgentId::Codex, Op::Add) => with_cli(&["mcp", "add", SERVER_NAME, "--"], &server),
         (AgentId::Codex, Op::Status) => words(&["mcp", "get", SERVER_NAME, "--json"]),
         (AgentId::Codex, Op::Remove) => words(&["mcp", "remove", SERVER_NAME]),
-        (AgentId::OpenCode, Op::Add) => with_cli(
-            &["mcp", "add", "--global", SERVER_NAME, "--"],
-            &[SERVER_ARG],
-        ),
-        (AgentId::Hermes, Op::Add) => with_cli(
-            &["mcp", "add", SERVER_NAME, "--command"],
-            &["--args", SERVER_ARG],
-        ),
+        (AgentId::OpenCode, Op::Add) => {
+            with_cli(&["mcp", "add", "--global", SERVER_NAME, "--"], &server)
+        }
+        (AgentId::Hermes, Op::Add) => {
+            with_cli(&["mcp", "add", SERVER_NAME, "--command"], &["--args"])
+                .into_iter()
+                .chain(words(&server))
+                .collect()
+        }
         (AgentId::Hermes, Op::Status) => words(&["mcp", "list"]),
         (AgentId::Hermes, Op::Remove) => words(&["mcp", "remove", SERVER_NAME]),
         (AgentId::OpenCode, Op::Status | Op::Remove) | (AgentId::ClaudeDesktop, _) => {
             return None;
         }
     })
+}
+
+/// The arguments `connect` gives `id`'s CLI to add the server with `cli` as its program; `None`
+/// for an agent whose route adds by editing its config file.
+pub fn add_args(id: AgentId, cli: &Path) -> Option<Vec<OsString>> {
+    args(id, Op::Add, cli)
+}
+
+/// The arguments `connect` and `disconnect` give `id`'s CLI to remove the server; `None` for an
+/// agent whose route removes by editing its config file.
+pub fn remove_args(id: AgentId, cli: &Path) -> Option<Vec<OsString>> {
+    args(id, Op::Remove, cli)
 }
 
 /// What a status run of `id`'s CLI says, with `cli` as Toolcrab's command; `None` when the
@@ -487,7 +507,16 @@ mod tests {
         assert_eq!(
             line(AgentId::ClaudeCode, Op::Add),
             Some(os_args(&[
-                "mcp", "add", "--scope", "user", "toolcrab", "--", CLI, "mcp"
+                "mcp",
+                "add",
+                "--scope",
+                "user",
+                "toolcrab",
+                "--",
+                CLI,
+                "mcp",
+                "--agent",
+                "claude_code"
             ]))
         );
         assert_eq!(
@@ -500,7 +529,9 @@ mod tests {
         );
         assert_eq!(
             line(AgentId::Codex, Op::Add),
-            Some(os_args(&["mcp", "add", "toolcrab", "--", CLI, "mcp"]))
+            Some(os_args(&[
+                "mcp", "add", "toolcrab", "--", CLI, "mcp", "--agent", "codex"
+            ]))
         );
         assert_eq!(
             line(AgentId::Codex, Op::Status),
@@ -513,7 +544,7 @@ mod tests {
         assert_eq!(
             line(AgentId::OpenCode, Op::Add),
             Some(os_args(&[
-                "mcp", "add", "--global", "toolcrab", "--", CLI, "mcp"
+                "mcp", "add", "--global", "toolcrab", "--", CLI, "mcp", "--agent", "opencode"
             ]))
         );
         assert_eq!(line(AgentId::OpenCode, Op::Status), None);
@@ -527,7 +558,9 @@ mod tests {
                 "--command",
                 CLI,
                 "--args",
-                "mcp"
+                "mcp",
+                "--agent",
+                "hermes"
             ]))
         );
         assert_eq!(
@@ -548,7 +581,9 @@ mod tests {
         let cli = r"C:\Program Files\Toolcrab\toolcrab.exe";
         assert_eq!(
             args(AgentId::Codex, Op::Add, Path::new(cli)),
-            Some(os_args(&["mcp", "add", "toolcrab", "--", cli, "mcp"]))
+            Some(os_args(&[
+                "mcp", "add", "toolcrab", "--", cli, "mcp", "--agent", "codex"
+            ]))
         );
     }
 

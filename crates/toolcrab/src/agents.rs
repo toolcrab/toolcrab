@@ -10,6 +10,7 @@ pub mod config_file;
 pub mod connect;
 pub mod detect;
 mod jsonc;
+pub mod permission;
 
 use std::ffi::OsString;
 use std::fs;
@@ -28,7 +29,7 @@ pub enum AgentId {
 }
 
 impl AgentId {
-    /// The stable id (`claude_code`, …).
+    /// The stable id (`claude_code`, …), also the `toolcrab mcp --agent` label Connect registers.
     pub fn as_str(self) -> &'static str {
         match self {
             AgentId::ClaudeCode => "claude_code",
@@ -37,6 +38,14 @@ impl AgentId {
             AgentId::OpenCode => "opencode",
             AgentId::Hermes => "hermes",
         }
+    }
+
+    /// The agent whose stable id is `label`; `None` for any other text.
+    pub fn from_label(label: &str) -> Option<AgentId> {
+        AGENTS
+            .iter()
+            .map(|agent| agent.id)
+            .find(|id| id.as_str() == label)
     }
 
     /// This agent's entry in `AGENTS`.
@@ -567,7 +576,16 @@ pub(crate) mod tests {
     fn the_table_has_unique_ids_and_a_program_for_every_cli_route() {
         let ids: HashSet<&str> = AGENTS.iter().map(|agent| agent.id.as_str()).collect();
         assert_eq!(ids.len(), AGENTS.len());
+        assert_eq!(AgentId::from_label("Codex"), None, "ids are exact");
         for agent in AGENTS {
+            let id = agent.id.as_str();
+            assert_eq!(AgentId::from_label(id), Some(agent.id));
+            let label = toolcrab_core::AgentLabel::new(id);
+            assert_eq!(
+                label.as_ref().map(|label| label.as_str()),
+                Some(id),
+                "a safe label"
+            );
             assert_eq!(
                 agent.program.is_some(),
                 agent.route != Route::ConfigMerge,

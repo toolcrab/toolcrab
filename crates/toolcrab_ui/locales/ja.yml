@@ -360,10 +360,57 @@ settings:
       other: "%{count}時間ごと"
   agents:
     intro: "AIエージェント（Claude Code、Claude Desktop、そのほかのMCPクライアント）は、MCPサーバを通じてToolcrabの情報を読み取り、操作できます。エージェントが変更した内容はすべて、アイランドと`toolcrab agents log`に表示されます。"
-    claude_code: "Claude Codeを接続"
-    claude_code_description: "ターミナルでこれを一度実行します。"
-    desktop: "Claude Desktopとそのほかのクライアントを接続"
-    desktop_description: "これをclaude_desktop_config.json（またはクライアントのMCP設定）に追加してから、クライアントを再起動します。"
+    connect:
+      title: "エージェントを接続"
+      description: "ToolcrabはこのアプリをコマンドとしてMCPサーバを各エージェントに「toolcrab」として登録します。確認は読み取りのみで、接続と接続解除はToolcrabのエントリだけを変更します。"
+      refresh: "更新"
+      checking: "確認中…"
+      not_installed: "未インストール"
+      not_connected: "未接続"
+      connected: "接続済み"
+      stale: "更新が必要: 別のパスで登録されています"
+      unknown: "不明"
+      connecting: "接続中…"
+      disconnecting: "接続解除中…"
+      connect: "接続"
+      update: "更新"
+      disconnect: "接続解除"
+      restart: "読み込むには%{name}を再起動してください。"
+      show: "変更内容を表示"
+      entry_in: "Toolcrabはこのエントリを%{path}に追加します。"
+      command_writes: "このコマンドは%{path}に書き込みます。"
+      removes_then_command: "Toolcrabはまず%{path}から古いエントリを削除し、その後このコマンドが新しいエントリを書き込みます。"
+      error:
+        not_installed: "エージェントのプログラムが見つかりません。"
+        cli_unknown: "接続するにはインストール済みのアプリが必要です。"
+        not_confirmed: "エージェントが接続を確認しませんでした。もう一度試すか、手動で接続してください。"
+        not_run: "%{program}を実行できませんでした: %{reason}。"
+        not_understood: "%{program}の応答を理解できませんでした。新しいバージョンの可能性があります。"
+        failed: "%{program}が終了コード%{code}で失敗しました。"
+        signal: "%{program}はシグナルで終了しました。"
+      file:
+        no_path: "設定ファイルが見つかりません: ホームフォルダが不明です。"
+        no_folder: "%{path}がありません。エージェントを一度起動してから、もう一度試してください。"
+        unreadable: "%{path}を読み取れません: %{reason}。アクセス権を確認してください。"
+        unwritable: "%{path}に書き込めません: %{reason}。アクセス権を確認してください。"
+        not_utf8: "%{path}はUTF-8テキストではありません。修正するか、手動で接続してください。"
+        syntax: "%{path}の%{line}行%{column}列に構文エラーがあります。修正するか、手動で接続してください。"
+        top_not_object: "%{path}の最上位がオブジェクトではありません。修正するか、手動で接続してください。"
+        not_object: "%{path}の%{key}がオブジェクトではありません。修正するか、手動で接続してください。"
+        duplicate: "%{path}に%{key}が複数あります。余分なものを削除するか、手動で接続してください。"
+        unsafe: "Toolcrabは%{path}の安全な変更を計画できませんでした。何も変更していません。手動で接続してください。"
+        changed: "Toolcrabの編集中に%{path}が変更されました。何も書き込んでいません。もう一度試してください。"
+    permission:
+      unnamed: "名前のないエージェント"
+      unnamed_description: "Toolcrab が知らない名前で接続されたエージェント（手動、または古い Toolcrab で登録）は、この許可を共有します。"
+      asks: "Toolcrab の使用を求めています"
+      allowed: "許可済み"
+      denied: "拒否済み"
+      allow: "許可"
+      deny: "拒否"
+      forget: "削除"
+      clipboard_reads: "クリップボード履歴の読み取りを許可"
+      clipboard_reads_description: "このエージェントはコピーした内容を一覧表示して読み取れます。「エージェントに許可すること」のスイッチも引き続き適用されます。"
     switches: "エージェントに許可すること"
     switches_description: "エージェントはMCP経由でこれらのスイッチを変更できません。CLIはすべて操作でき、シェルコマンドを実行できるエージェントもCLIを使えます。"
     switch_description: "%{description}%{restart}"
@@ -373,7 +420,10 @@ settings:
 
 agent_log:
   empty: "Toolcrabの起動後、エージェントによる変更はありません。"
-  row: "%{when} · %{outcome} · %{summary}"
+  row: "%{when} · %{agent} · %{outcome} · %{summary}"
+  agent:
+    unnamed: "名前のないエージェント"
+    unknown: "不明なエージェント（%{label}）"
   outcome:
     ok: "成功"
     refused: "拒否"
@@ -464,6 +514,9 @@ attention:
       others: "Toolcrabは%{cmd}Vを押してペーストできません"
   settings:
     config_broken: "config.toml を読み込めなかったため、既定の設定を使用しています。ファイルは %{file} として保存されました"
+  agents:
+    question: "%{agent} に Toolcrab の使用を許可しますか？"
+    question_unnamed: "名前のないエージェントに Toolcrab の使用を許可しますか？"
 
 media:
   quick:

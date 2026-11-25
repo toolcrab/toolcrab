@@ -544,8 +544,9 @@ Usage:
   toolcrab <feature> <command> [args...]    run a command in the running app
   toolcrab commands [--json]                list every command (--json: with parameter schemas)
   toolcrab capabilities [--json]            modules, commands with what they change, settings
-  toolcrab mcp [--full]                     MCP server on stdin/stdout for desktop agents
-                                            (--full: one tool per command)
+  toolcrab mcp [--full] [--agent <id>]      MCP server on stdin/stdout for desktop agents
+                                            (--full: one tool per command; --agent: the
+                                            agent it serves, e.g. claude_code, codex)
   toolcrab doctor [--json]                  what this system supports, for bug reports
   toolcrab <feature> --help                 commands of one feature
   toolcrab <feature> <command> --help       parameters of one command

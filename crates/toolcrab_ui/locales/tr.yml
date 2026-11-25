@@ -368,10 +368,57 @@ settings:
       other: "%{count} saatte bir"
   agents:
     intro: "Yapay zekâ ajanları (Claude Code, Claude Desktop, diğer MCP istemcileri) Toolcrab'ı MCP sunucusu aracılığıyla okuyabilir ve denetleyebilir. Bir ajanın değiştirdiği her şey adada ve `toolcrab agents log` içinde görünür."
-    claude_code: "Claude Code'u bağla"
-    claude_code_description: "Bunu bir terminalde bir kez çalıştırın."
-    desktop: "Claude Desktop'ı ve diğer istemcileri bağla"
-    desktop_description: "Bunu claude_desktop_config.json dosyasına (veya istemcinin MCP yapılandırmasına) ekleyin, sonra istemciyi yeniden başlatın."
+    connect:
+      title: "Ajanları bağla"
+      description: "Toolcrab, MCP sunucusunu her ajana bu uygulamayı komut olarak kullanan “toolcrab” adıyla kaydeder. Denetim yalnızca okur; Bağla ve Bağlantıyı kes yalnızca Toolcrab'ın girdisini değiştirir."
+      refresh: "Yenile"
+      checking: "Denetleniyor…"
+      not_installed: "Yüklü değil"
+      not_connected: "Bağlı değil"
+      connected: "Bağlı"
+      stale: "Güncelleme gerekli: başka bir yolla kayıtlı"
+      unknown: "Bilinmiyor"
+      connecting: "Bağlanıyor…"
+      disconnecting: "Bağlantı kesiliyor…"
+      connect: "Bağla"
+      update: "Güncelle"
+      disconnect: "Bağlantıyı kes"
+      restart: "Yüklemesi için %{name} uygulamasını yeniden başlatın."
+      show: "Neyin değişeceğini göster"
+      entry_in: "Toolcrab bu girdiyi %{path} dosyasına ekler."
+      command_writes: "Komut %{path} dosyasına yazar."
+      removes_then_command: "Toolcrab önce %{path} dosyasındaki eski girdisini kaldırır; ardından komut yenisini oraya yazar."
+      error:
+        not_installed: "Ajanın programı bulunamadı."
+        cli_unknown: "Bağlamak için yüklü uygulama gerekir."
+        not_confirmed: "Ajan bağlantıyı onaylamadı; yeniden deneyin ya da elle bağlayın."
+        not_run: "%{program} çalışmadı: %{reason}."
+        not_understood: "%{program} yanıtı anlaşılamadı; daha yeni bir sürüm olabilir."
+        failed: "%{program} %{code} çıkış koduyla başarısız oldu."
+        signal: "%{program} bir sinyalle sonlandırıldı."
+      file:
+        no_path: "Yapılandırma dosyası bulunamıyor: ana klasör bilinmiyor."
+        no_folder: "%{path} yok; ajanı bir kez başlatın, sonra yeniden deneyin."
+        unreadable: "%{path} okunamıyor: %{reason}. İzinlerini denetleyin."
+        unwritable: "%{path} yazılamıyor: %{reason}. İzinlerini denetleyin."
+        not_utf8: "%{path} UTF-8 metni değil; düzeltin ya da elle bağlayın."
+        syntax: "%{path} dosyasında %{line}. satır, %{column}. sütunda sözdizimi hatası var; düzeltin ya da elle bağlayın."
+        top_not_object: "%{path} dosyasının üst düzeyi bir nesne değil; düzeltin ya da elle bağlayın."
+        not_object: "%{path} dosyasında %{key} bir nesne değil; düzeltin ya da elle bağlayın."
+        duplicate: "%{path} dosyasında %{key} birden çok kez geçiyor; fazlasını silin ya da elle bağlayın."
+        unsafe: "Toolcrab, %{path} için güvenli bir değişiklik planlayamadı; hiçbir şey değişmedi. Elle bağlayın."
+        changed: "Toolcrab düzenlerken %{path} değişti; hiçbir şey yazılmadı, yeniden deneyin."
+    permission:
+      unnamed: "Adsız ajanlar"
+      unnamed_description: "Toolcrab'in tanıdığı bir ad olmadan bağlanan ajanlar (elle ya da eski bir Toolcrab sürümüyle) bu izni paylaşır."
+      asks: "Toolcrab'i kullanmak istiyor"
+      allowed: "İzin verildi"
+      denied: "Reddedildi"
+      allow: "İzin ver"
+      deny: "Reddet"
+      forget: "Unut"
+      clipboard_reads: "Pano geçmişini okuyabilir"
+      clipboard_reads_description: "Bu ajan kopyaladıklarını listeleyip okuyabilir. “Ajanların yapabilecekleri” altındaki anahtarlar yine geçerlidir."
     switches: "Ajanların yapabilecekleri"
     switches_description: "Ajanlar bu anahtarları MCP üzerinden değiştiremez. CLI her şeyi yapabilir ve kabuk komutları çalıştırabilen bir ajan da CLI'ı kullanabilir."
     switch_description: "%{description} %{restart}"
@@ -381,7 +428,10 @@ settings:
 
 agent_log:
   empty: "Toolcrab başladığından beri ajan değişikliği yok."
-  row: "%{when} · %{outcome} · %{summary}"
+  row: "%{when} · %{agent} · %{outcome} · %{summary}"
+  agent:
+    unnamed: "Adsız ajan"
+    unknown: "Bilinmeyen ajan (%{label})"
   outcome:
     ok: "tamam"
     refused: "reddedildi"
@@ -484,6 +534,9 @@ attention:
       others: "Toolcrab yapıştırmak için %{cmd}V tuşlarına basamıyor"
   settings:
     config_broken: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor; dosya %{file} olarak saklandı"
+  agents:
+    question: "%{agent} Toolcrab'i kullanabilsin mi?"
+    question_unnamed: "Adsız ajanlar Toolcrab'i kullanabilsin mi?"
 
 media:
   quick:

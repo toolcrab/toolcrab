@@ -67,6 +67,12 @@ pub struct Rules {
     /// The capability the command needs beyond its feature's; where the session lacks it, the
     /// command is not offered.
     pub needs: Option<toolcrab_platform::Capability>,
+    /// Its answer carries what the user copied (the clipboard history's entries), so an agent
+    /// needs its own clipboard-reads permission.
+    pub reads_content: bool,
+    /// Only the user runs it (the CLI): it is left out of agents' tool lists. The refusal of an
+    /// agent's call comes from the guard of the table setting it edits.
+    pub user_only: bool,
 }
 
 /// What an agent log row shows of a call's arguments, cut short.
@@ -234,13 +240,21 @@ impl CommandSpec {
         self
     }
 
-    /// Whether agents are offered the command under `settings`: every [`When::Always`] switch
-    /// is on.
+    /// Whether agents are offered the command under `settings`: it is not `user_only` and every
+    /// [`When::Always`] switch is on.
     pub fn offered_to_agents(&self, settings: &Settings) -> bool {
-        self.rules
-            .gates
-            .iter()
-            .all(|gate| gate.when != When::Always || (gate.on)(settings))
+        !self.rules.user_only
+            && self
+                .rules
+                .gates
+                .iter()
+                .all(|gate| gate.when != When::Always || (gate.on)(settings))
+    }
+
+    /// The same spec, run only by the user (`Rules::user_only`).
+    pub fn user_only(mut self) -> Self {
+        self.rules.user_only = true;
+        self
     }
 
     /// The same spec, offered only where the session offers `capability` (`Rules::needs`).
@@ -252,6 +266,12 @@ impl CommandSpec {
     /// Whether the session's `capabilities` offer what the command needs (`Rules::needs`).
     pub fn offered_on(&self, capabilities: &toolcrab_platform::Capabilities) -> bool {
         capabilities.offers(self.rules.needs)
+    }
+
+    /// The same spec, declared to answer with what the user copied (`Rules::reads_content`).
+    pub fn reads_content(mut self) -> Self {
+        self.rules.reads_content = true;
+        self
     }
 
     /// The same spec, declared to need a screen without the app's panels, `delay` after they
@@ -302,6 +322,38 @@ pub enum Caller {
     Mcp,
 }
 
+/// The agent a `toolcrab mcp` session says it serves (`--agent <id>`), cut to a safe form:
+/// ASCII letters, digits, `_` and `-`, at most [`AgentLabel::MAX_CHARS`]. It is a claim by the
+/// local program that started the session, not proof of who it is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AgentLabel(String);
+
+impl AgentLabel {
+    pub const MAX_CHARS: usize = 32;
+
+    /// `text` without its other characters and cut to `MAX_CHARS`; `None` when nothing is left.
+    pub fn new(text: &str) -> Option<Self> {
+        let safe: String = text
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            .take(Self::MAX_CHARS)
+            .collect();
+        (!safe.is_empty()).then_some(Self(safe))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Who sent a request: the kind of caller and, for an agent, the label its session claims
+/// (`None`: an unnamed agent, or the CLI).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallerId {
+    pub kind: Caller,
+    pub agent: Option<AgentLabel>,
+}
+
 /// Why a command did not run or failed. Stable codes, shared by the CLI and agents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -320,6 +372,10 @@ pub enum ErrorCode {
     Unavailable,
     /// What was asked needs a capability this system does not offer (`CommandError::unsupported`).
     Unsupported,
+    /// The calling agent waits for the user to allow it in Toolcrab; nothing ran.
+    AgentNotAllowed,
+    /// The user denied the calling agent in Toolcrab; nothing ran.
+    AgentDenied,
 }
 
 impl ErrorCode {
@@ -333,6 +389,8 @@ impl ErrorCode {
             ErrorCode::Failed => "failed",
             ErrorCode::Unavailable => "unavailable",
             ErrorCode::Unsupported => "unsupported",
+            ErrorCode::AgentNotAllowed => "agent_not_allowed",
+            ErrorCode::AgentDenied => "agent_denied",
         }
     }
 }
@@ -438,6 +496,17 @@ fn check_value(key: &str, schema: &Value, value: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_label_keeps_only_safe_characters_and_32_of_them() {
+        let label = |text: &str| AgentLabel::new(text).map(|label| label.as_str().to_string());
+        assert_eq!(label("claude_code"), Some("claude_code".into()));
+        assert_eq!(label("my-agent 2.0\n"), Some("my-agent20".into()));
+        assert_eq!(label(&"a".repeat(40)), Some("a".repeat(32)));
+        for nothing in ["", " ", "日本", "../;"] {
+            assert_eq!(label(nothing), None, "{nothing:?}");
+        }
+    }
 
     fn spec() -> CommandSpec {
         CommandSpec {

@@ -118,7 +118,8 @@ pub fn specs() -> Vec<CommandSpec> {
             }),
             effect: Effect::ReadOnly,
             rules: Default::default(),
-        },
+        }
+        .reads_content(),
         CommandSpec {
             name: GET.into(),
             description: "Get the content of one clipboard history entry. It is the text, the \
@@ -139,7 +140,8 @@ pub fn specs() -> Vec<CommandSpec> {
         }
         .private_when("reveal")
         .gated(REVEAL_GATE)
-        .logs(LogArgs::Safe),
+        .logs(LogArgs::Safe)
+        .reads_content(),
         CommandSpec {
             name: COPY.into(),
             description: "Copy a clipboard history entry back to the clipboard. It keeps its \

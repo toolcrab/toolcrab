@@ -3,6 +3,7 @@
 //! tools that list and run the commands; with `--full` ([`Mode::Full`]) one tool per feature
 //! command and per settings command. Either way each call runs through the same socket as the
 //! CLI, marked as coming from an agent (`Caller::Mcp`), so schemas, validation and errors match.
+//! `--agent <id>` names the agent the session serves; every request carries that label.
 //!
 //! Choices:
 //! - Two protocol eras, chosen per request: one whose `params._meta` names
@@ -25,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use serde_json::{Value, json};
-use toolcrab_core::{Command, CommandSpec, Effect, Settings};
+use toolcrab_core::{AgentLabel, Command, CommandSpec, Effect, Settings};
 use toolcrab_ipc::lines::{Line, read_line, skip_rest_of_line};
 use toolcrab_platform::Capabilities;
 
@@ -78,6 +79,9 @@ pub enum Mode {
     Full,
 }
 
+/// The flag of `toolcrab mcp` whose value labels the session's agent (`agents::AgentId`'s ids).
+pub const AGENT_FLAG: &str = "--agent";
+
 /// The end `agent_error` gives an `invalid_args` answer; compact mode tells argument errors
 /// apart by it.
 const CHECK_ARGS: &str = "Check the arguments against this tool's input schema and call it again.";
@@ -102,13 +106,17 @@ pub trait Backend {
     }
 }
 
-/// The real backend: the IPC socket of the running app and the local file system.
-struct SocketBackend;
+/// The real backend: the IPC socket of the running app and the local file system. `agent` is
+/// the session's label (`--agent`), sent with every request.
+struct SocketBackend {
+    agent: Option<AgentLabel>,
+}
 
 impl Backend for SocketBackend {
     fn run(&self, command: Command) -> Result<Value, String> {
         let endpoint = crate::ipc::endpoint().map_err(|error| unreachable_app(&error))?;
-        let response = match toolcrab_ipc::send(&endpoint, &agent_request(command)) {
+        let request = agent_request(command, self.agent.as_ref());
+        let response = match toolcrab_ipc::send(&endpoint, &request) {
             Ok(response) => response,
             Err(error) if error.is::<toolcrab_ipc::NotRunning>() => return Err(NOT_RUNNING.into()),
             Err(error) => return Err(unreachable_app(&error)),
@@ -157,17 +165,18 @@ pub fn agent_error(code: &str, message: &str) -> String {
     }
 }
 
-/// The socket request for `command`, marked as coming from an agent.
-fn agent_request(command: Command) -> toolcrab_ipc::Request {
+/// The socket request for `command`, marked as coming from an agent with the label `agent`.
+fn agent_request(command: Command, agent: Option<&AgentLabel>) -> toolcrab_ipc::Request {
     let mut request = toolcrab_ipc::Request::new(&command.name, command.args);
     request.caller = toolcrab_core::Caller::Mcp;
+    request.agent = agent.map(|agent| agent.as_str().to_string());
     request
 }
 
 /// Runs the server until stdin ends. Returns the exit code.
 pub fn run(args: &[String]) -> i32 {
-    let Some(mode) = mode(args) else {
-        eprintln!("toolcrab: `toolcrab mcp` takes only `--full`");
+    let Some((mode, agent)) = options(args) else {
+        eprintln!("toolcrab: `toolcrab mcp` takes only `--full` and `--agent <id>`");
         return crate::cli::EXIT_USAGE;
     };
     let settings = config().unwrap_or_default();
@@ -177,7 +186,7 @@ pub fn run(args: &[String]) -> i32 {
         io::stdin().lock(),
         io::stdout().lock(),
         &mut session,
-        &SocketBackend,
+        &SocketBackend { agent },
     ) {
         Ok(()) => crate::cli::EXIT_OK,
         Err(error) => {
@@ -187,13 +196,24 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// The mode `toolcrab mcp`'s arguments ask for; `None` for anything but nothing or `--full`.
-fn mode(args: &[String]) -> Option<Mode> {
-    match args {
-        [] => Some(Mode::Compact),
-        [flag] if flag == "--full" => Some(Mode::Full),
-        _ => None,
+/// The mode and agent label `toolcrab mcp`'s arguments ask for: `--full` and `--agent <id>`,
+/// each at most once, in any order. Any `<id>` is taken, cut to `AgentLabel`'s form (an id this
+/// build does not know may come from a newer app); `None` for any other argument, a repeated
+/// flag or a missing value.
+fn options(args: &[String]) -> Option<(Mode, Option<AgentLabel>)> {
+    let (mut mode, mut agent) = (None, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--full" if mode.is_none() => mode = Some(Mode::Full),
+            AGENT_FLAG if agent.is_none() => {
+                let value = args.next().filter(|value| !value.starts_with("--"))?;
+                agent = Some(AgentLabel::new(value));
+            }
+            _ => return None,
+        }
     }
+    Some((mode.unwrap_or(Mode::Compact), agent.flatten()))
 }
 
 /// Command specs of every feature and of the app (`settings_commands::app_specs`),
@@ -1326,10 +1346,15 @@ mod tests {
 
     #[test]
     fn requests_to_the_app_say_they_come_from_an_agent() {
-        let request = agent_request(Command::new("settings.set", json!({ "key": "theme" })));
+        let command = || Command::new("settings.set", json!({ "key": "theme" }));
+        let request = agent_request(command(), None);
         assert_eq!(request.caller, toolcrab_core::Caller::Mcp);
+        assert_eq!(request.agent, None);
         assert_eq!(request.command, "settings.set");
         assert_eq!(request.args, json!({ "key": "theme" }));
+        let label = AgentLabel::new("codex");
+        let named = agent_request(command(), label.as_ref());
+        assert_eq!(named.agent.as_deref(), Some("codex"));
     }
 
     #[test]
@@ -2620,7 +2645,7 @@ mod tests {
                 *full.ran.borrow(),
                 "{tool} {command}"
             );
-            let sent = |b: &FakeBackend| agent_request(b.ran.borrow()[0].clone());
+            let sent = |b: &FakeBackend| agent_request(b.ran.borrow()[0].clone(), None);
             assert_eq!(sent(&backend), sent(&full));
         }
         let backend = FakeBackend::answering("timer.list", Ok(json!([])));
@@ -2778,14 +2803,49 @@ mod tests {
     }
 
     #[test]
-    fn the_mode_comes_from_the_arguments() {
-        assert_eq!(mode(&[]), Some(Mode::Compact));
-        assert_eq!(mode(&["--full".to_string()]), Some(Mode::Full));
+    fn the_mode_and_agent_come_from_the_arguments() {
+        let parsed = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            options(&args).map(|(mode, agent)| (mode, agent.map(|a| a.as_str().to_string())))
+        };
+        let named = |mode, id: &str| Some((mode, Some(id.to_string())));
+        assert_eq!(parsed(&[]), Some((Mode::Compact, None)));
+        assert_eq!(parsed(&["--full"]), Some((Mode::Full, None)));
+        assert_eq!(parsed(&["--agent", "codex"]), named(Mode::Compact, "codex"));
+        assert_eq!(
+            parsed(&["--agent", "claude_code", "--full"]),
+            named(Mode::Full, "claude_code")
+        );
+        assert_eq!(
+            parsed(&["--full", "--agent", "hermes"]),
+            named(Mode::Full, "hermes")
+        );
+        assert_eq!(
+            parsed(&["--agent", "future agent/2"]),
+            named(Mode::Compact, "futureagent2"),
+            "an unknown id is kept, cut to the safe form"
+        );
+        assert_eq!(
+            parsed(&["--agent", &"x".repeat(40)]),
+            named(Mode::Compact, &"x".repeat(AgentLabel::MAX_CHARS))
+        );
+        assert_eq!(
+            parsed(&["--agent", "日本"]),
+            Some((Mode::Compact, None)),
+            "nothing safe left: an unnamed agent"
+        );
         for args in [
-            vec!["--compact".to_string()],
-            vec!["--full".into(), "x".into()],
+            &["--compact"][..],
+            &["--full", "x"],
+            &["--full", "--full"],
+            &["--agent"],
+            &["--agent", "--full"],
+            &["--full", "--agent"],
+            &["--agent", "codex", "--agent", "hermes"],
+            &["codex"],
         ] {
-            assert_eq!(mode(&args), None, "{args:?}");
+            assert_eq!(parsed(args), None, "{args:?}");
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
             assert_eq!(run(&args), crate::cli::EXIT_USAGE, "{args:?}");
         }
     }

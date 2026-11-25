@@ -19,6 +19,7 @@ pub const SETTINGS: &str = "settings";
 /// The places of the app's own sources among the features' (`FeatureUi::attention_rank`).
 const SETTINGS_RANK: u32 = 30;
 const ACCESSIBILITY_RANK: u32 = 40;
+const AGENTS_RANK: u32 = 50;
 /// The id of the island's quick-strip item.
 pub const QUICK_ID: &str = "attention";
 /// The popover's header row while there are items.
@@ -36,6 +37,7 @@ pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
         id: "accessibility.missing",
         count: None,
         file: None,
+        agent: None,
         severity: Severity::Warning,
         text: t!("attention.accessibility.missing"),
         target: Target::RequestAccessibility,
@@ -59,6 +61,7 @@ pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
         severity: Severity::Error,
         text: t!("attention.settings.config_broken", file = file),
         file: Some(file),
+        agent: None,
         target: Target::RevealConfigCopy,
     }]
 }
@@ -82,6 +85,11 @@ pub fn current(cx: &App) -> Attention {
             toolcrab_platform::accessibility_granted(),
             uis.iter().any(|ui| ui.needs_accessibility(cx)),
         ),
+    ));
+    sources.push((
+        AGENTS_RANK,
+        crate::agents::permission::SOURCE,
+        crate::agents::permission::attention_items(&crate::agents::permission::waiting(cx)),
     ));
     sources.sort_by_key(|(rank, _, _)| *rank);
     let mut attention = Attention::default();
@@ -131,7 +139,12 @@ pub fn observe<V: 'static>(cx: &mut Context<V>) -> Vec<Subscription> {
 pub fn text_in(item: &Item, locale: &str) -> String {
     let key = format!("attention.{}", item.id);
     let file = item.file.as_deref().unwrap_or_default();
-    let args: &[(&str, &dyn std::fmt::Display)] = &[("file", &file)];
+    let agent = item
+        .agent
+        .as_deref()
+        .map(|key| crate::agents::permission::name_in(key, locale))
+        .unwrap_or_default();
+    let args: &[(&str, &dyn std::fmt::Display)] = &[("file", &file), ("agent", &agent)];
     match item.count {
         Some(count) => i18n::plural_in(locale, &key, count, args),
         None => i18n::text_in(locale, &key, args),
@@ -183,6 +196,9 @@ pub fn run(target: Target, cx: &mut App) {
                 eprintln!("toolcrab: cannot show {}: {error:#}", copy.display());
             }
             crate::settings::forget_broken_copy(cx);
+        }
+        Target::AgentsPage => {
+            crate::main_window::show_settings(crate::settings_window::SettingsPage::AGENTS, cx);
         }
     }
 }
@@ -386,6 +402,7 @@ mod tests {
             id: "test",
             count: None,
             file: None,
+            agent: None,
             severity,
             text: text.into(),
             target: Target::Tool(source),

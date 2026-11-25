@@ -1,14 +1,19 @@
+use super::agent_rows::{self, *};
 use super::agents_page::*;
 use super::app_pages::{
     delay_label, hover_modifier_label, theme_from_value, theme_label, theme_value,
 };
 use super::*;
+use crate::agents::config_file::{self, FileError};
+use crate::agents::connect::{Error as ConnectError, Problem, Reason, RunError, Status};
+use crate::agents::detect::{Detection, Found, Source};
+use crate::agents::{AGENTS, AgentId, Os};
 use gpui::{Axis, Styled, px};
 use serde_json::json;
 use toolcrab_clipboard::service::PasswordMode;
 use toolcrab_clipboard::ui::secret_logic::password_mode_choices;
 use toolcrab_core::ThemeMode;
-use toolcrab_core::setting::{self, Place};
+use toolcrab_core::setting::{self, AgentPermission, Place};
 use toolcrab_platform::Capabilities;
 use toolcrab_platform::os_words::MACOS;
 use toolcrab_ui::capture::CaptureMode;
@@ -477,53 +482,479 @@ fn a_quoted_path_reaches_the_program_unchanged_through_a_shell() {
 }
 
 #[test]
-fn the_claude_code_command_names_the_binary_and_its_mcp_argument() {
+fn a_powershell_word_is_single_quoted_only_when_it_needs_it() {
+    let path = r"C:\Users\Bob\AppData\Roaming\npm\claude.cmd";
+    assert_eq!(powershell_quoted(path), path);
+    assert_eq!(powershell_quoted("--agent"), "--agent");
     assert_eq!(
-        claude_code_command(BUNDLE),
-        "claude mcp add --scope user toolcrab -- \
-         /Applications/Toolcrab.app/Contents/MacOS/toolcrab mcp"
+        powershell_quoted(r"C:\tools\"),
+        r"C:\tools\",
+        "a trailing backslash"
     );
     assert_eq!(
-        claude_code_command("/Volumes/My Disk/toolcrab"),
-        "claude mcp add --scope user toolcrab -- '/Volumes/My Disk/toolcrab' mcp"
+        powershell_quoted(r"C:\Program Files\Toolcrab\toolcrab.exe"),
+        r"'C:\Program Files\Toolcrab\toolcrab.exe'"
+    );
+    assert_eq!(powershell_quoted(r"C:\My Tools\"), r"'C:\My Tools\'");
+    assert_eq!(powershell_quoted(r"C:\Bob's\x.exe"), r"'C:\Bob''s\x.exe'");
+    assert_eq!(
+        powershell_quoted("C:\\Bob\u{2019}s"),
+        "'C:\\Bob\u{2019}\u{2019}s'"
     );
     assert_eq!(
-        claude_code_command("toolcrab"),
-        "claude mcp add --scope user toolcrab -- toolcrab mcp",
-        "the fallback"
+        powershell_quoted(r"C:\a$HOME"),
+        r"'C:\a$HOME'",
+        "no expansion"
+    );
+    assert_eq!(powershell_quoted("a&b"), "'a&b'");
+    assert_eq!(powershell_quoted("%APPDATA%"), "'%APPDATA%'");
+    assert_eq!(
+        powershell_quoted("--"),
+        "'--'",
+        "Windows PowerShell drops a bare --"
+    );
+    assert_eq!(powershell_quoted(""), "''");
+}
+
+#[test]
+fn a_windows_line_is_powershell_and_calls_a_quoted_program_with_an_ampersand() {
+    let line = |program: &str, args: &[&str]| {
+        let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+        command_line(Os::Windows, &program.into(), &args)
+    };
+    assert_eq!(
+        line(r"C:\tools\codex.exe", &["mcp", "remove", "toolcrab"]),
+        r"C:\tools\codex.exe mcp remove toolcrab",
+        "a plain line stays unchanged"
+    );
+    assert_eq!(
+        line(
+            r"C:\Users\Jo Doe\AppData\Roaming\npm\codex.cmd",
+            &["mcp", "get", "toolcrab"]
+        ),
+        r"& 'C:\Users\Jo Doe\AppData\Roaming\npm\codex.cmd' mcp get toolcrab"
+    );
+    assert_eq!(
+        line("codex", &["--", r"C:\Jo Doe\toolcrab.exe", "mcp"]),
+        r"codex '--' 'C:\Jo Doe\toolcrab.exe' mcp",
+        "a quoted argument needs no ampersand"
+    );
+    assert_eq!(
+        line("codex", &["a$b", "x&y", "%VAR%", r"C:\it's\"]),
+        r"codex 'a$b' 'x&y' '%VAR%' 'C:\it''s\'"
+    );
+}
+
+fn found(id: AgentId, program: Option<&str>, config: Option<&str>) -> Detection {
+    Detection {
+        id,
+        installed: true,
+        program: program.map(|path| Found {
+            path: path.into(),
+            source: Source::Path,
+        }),
+        config: config.map(Into::into),
+    }
+}
+
+/// `id` detected as installed (its program at `/bin/<program>`), with `status` read.
+fn state(id: AgentId, status: Option<Result<Status, ConnectError>>) -> AgentState {
+    let program = id.agent().program.map(|name| format!("/bin/{name}"));
+    AgentState {
+        detection: Some(found(id, program.as_deref(), Some("/home/u/agent.json"))),
+        status,
+        ..AgentState::new(id)
+    }
+}
+
+fn run_error(problem: Problem) -> RunError {
+    RunError {
+        program: "/opt/bin/claude".into(),
+        problem,
+    }
+}
+
+#[test]
+fn a_row_waits_for_detection_then_says_not_installed() {
+    let mut agent = AgentState::new(AgentId::Codex);
+    let row = agent_rows::row(&agent, Os::Mac, BUNDLE);
+    assert_eq!(row.status, "Checking…");
+    assert_eq!((row.button, row.note, row.preview), (None, None, None));
+    assert!(agent.busy());
+    agent.detection = Some(Detection {
+        installed: false,
+        ..found(AgentId::Codex, None, None)
+    });
+    let row = agent_rows::row(&agent, Os::Mac, BUNDLE);
+    assert_eq!(row.status, "Not installed");
+    assert_eq!((row.button, row.preview), (None, None));
+    assert!(!agent.busy(), "nothing to check for a missing agent");
+}
+
+#[test]
+fn each_status_gets_its_word_and_button() {
+    let cases = [
+        (None, "Checking…", None, None),
+        (
+            Some(Ok(Status::NotConnected)),
+            "Not connected",
+            Some((Action::Connect, true)),
+            None,
+        ),
+        (
+            Some(Ok(Status::Connected)),
+            "Connected",
+            Some((Action::Disconnect, true)),
+            None,
+        ),
+        (
+            Some(Ok(Status::Stale)),
+            "Needs update: registered with another path",
+            Some((Action::Update, true)),
+            None,
+        ),
+        (
+            Some(Ok(Status::Unknown(Reason::Run(run_error(
+                Problem::NotUnderstood,
+            ))))),
+            "Unknown",
+            None,
+            Some("The answer of claude was not understood; it may be a newer version."),
+        ),
+        (
+            Some(Err(ConnectError::CliUnknown)),
+            "Unknown",
+            None,
+            Some("Connecting needs the installed app."),
+        ),
+    ];
+    for (status, word, button, note) in cases {
+        let agent = state(AgentId::ClaudeCode, status.clone());
+        let row = agent_rows::row(&agent, Os::Mac, BUNDLE);
+        assert_eq!(row.status, word, "{status:?}");
+        assert_eq!(row.button, button, "{status:?}");
+        assert_eq!(row.note.as_deref(), note, "{status:?}");
+        assert_eq!(agent.busy(), status.is_none(), "{status:?}");
+    }
+}
+
+#[test]
+fn a_running_operation_shows_it_works_and_disables_its_button() {
+    for (action, word) in [
+        (Action::Connect, "Connecting…"),
+        (Action::Update, "Connecting…"),
+        (Action::Disconnect, "Disconnecting…"),
+    ] {
+        let agent = AgentState {
+            working: Some(action),
+            ..state(AgentId::Codex, Some(Ok(Status::NotConnected)))
+        };
+        let row = agent_rows::row(&agent, Os::Linux, BUNDLE);
+        assert_eq!(row.status, word);
+        assert_eq!(row.button, Some((action, false)));
+        assert!(agent.busy());
+    }
+}
+
+#[test]
+fn only_claude_desktop_asks_for_a_restart_after_a_connect() {
+    for id in AGENTS.iter().map(|agent| agent.id) {
+        for action in [Action::Connect, Action::Update] {
+            let agent = AgentState {
+                outcome: Some(Ok(action)),
+                ..state(id, Some(Ok(Status::Connected)))
+            };
+            let note = agent_rows::row(&agent, Os::Mac, BUNDLE).note;
+            if id == AgentId::ClaudeDesktop {
+                assert_eq!(note.as_deref(), Some("Restart Claude Desktop to load it."));
+            } else {
+                assert_eq!(note, None, "{id:?}");
+            }
+        }
+    }
+    let disconnected = AgentState {
+        outcome: Some(Ok(Action::Disconnect)),
+        ..state(AgentId::ClaudeDesktop, Some(Ok(Status::NotConnected)))
+    };
+    assert_eq!(agent_rows::row(&disconnected, Os::Mac, BUNDLE).note, None);
+    let rechecking = AgentState {
+        outcome: Some(Ok(Action::Connect)),
+        ..state(AgentId::ClaudeDesktop, None)
+    };
+    assert_eq!(
+        agent_rows::row(&rechecking, Os::Mac, BUNDLE).note,
+        None,
+        "said only once the entry reads back"
     );
 }
 
 #[test]
-fn the_desktop_config_is_pretty_json_that_gives_the_path_back() {
+fn a_failed_operation_shows_its_error_and_keeps_the_button() {
+    let agent = AgentState {
+        outcome: Some(Err(ConnectError::Run(run_error(Problem::Failed {
+            code: Some(2),
+            stderr: "unknown option --scope".into(),
+        })))),
+        ..state(AgentId::ClaudeCode, Some(Ok(Status::NotConnected)))
+    };
+    let row = agent_rows::row(&agent, Os::Mac, BUNDLE);
     assert_eq!(
-        desktop_config(BUNDLE),
+        row.note.as_deref(),
+        Some("claude failed with exit code 2. unknown option --scope")
+    );
+    assert_eq!(row.button, Some((Action::Connect, true)));
+}
+
+#[test]
+fn every_error_reads_as_a_sentence_that_names_no_file_content() {
+    let path = std::path::PathBuf::from("/home/u/c.json");
+    let errors = [
+        (
+            ConnectError::NotInstalled,
+            "The agent's program was not found.",
+        ),
+        (
+            ConnectError::CliUnknown,
+            "Connecting needs the installed app.",
+        ),
+        (
+            ConnectError::NotConfirmed(Status::Stale),
+            "The agent did not confirm the connection; try again or connect by hand.",
+        ),
+        (
+            ConnectError::Run(run_error(Problem::NotRun("timed out".into()))),
+            "claude did not run: timed out.",
+        ),
+        (
+            ConnectError::Run(run_error(Problem::Failed {
+                code: None,
+                stderr: String::new(),
+            })),
+            "claude was ended by a signal.",
+        ),
+        (
+            ConnectError::File(FileError::NoPath),
+            "The config file cannot be found: the home folder is unknown.",
+        ),
+        (
+            ConnectError::File(FileError::NoFolder("/home/u/.app".into())),
+            "/home/u/.app does not exist; start the agent once, then try again.",
+        ),
+        (
+            ConnectError::File(FileError::Syntax {
+                path: path.clone(),
+                line: 3,
+                column: 7,
+            }),
+            "/home/u/c.json has a syntax error at line 3, column 7; fix it or connect by hand.",
+        ),
+        (
+            ConnectError::File(FileError::NotObject {
+                path: path.clone(),
+                key: String::new(),
+            }),
+            "The top level of /home/u/c.json is not an object; fix it or connect by hand.",
+        ),
+        (
+            ConnectError::File(FileError::NotObject {
+                path: path.clone(),
+                key: "mcpServers".into(),
+            }),
+            "In /home/u/c.json, mcpServers is not an object; fix it or connect by hand.",
+        ),
+        (
+            ConnectError::File(FileError::Changed(path.clone())),
+            "/home/u/c.json changed while Toolcrab was editing it; nothing was written, try again.",
+        ),
+    ];
+    for (error, text) in errors {
+        assert_eq!(error_text(&error), text, "{error:?}");
+    }
+    for error in [
+        FileError::Unreadable {
+            path: path.clone(),
+            reason: "denied".into(),
+        },
+        FileError::Unwritable {
+            path: path.clone(),
+            reason: "denied".into(),
+        },
+        FileError::NotUtf8(path.clone()),
+        FileError::Duplicate {
+            path: path.clone(),
+            key: "mcpServers.toolcrab".into(),
+        },
+        FileError::Unsafe(path.clone()),
+    ] {
+        let text = reason_text(&Reason::File(error.clone()));
+        assert!(
+            text.contains("/home/u/c.json") && text.ends_with('.'),
+            "{error:?}: {text}"
+        );
+    }
+}
+
+#[test]
+fn the_cli_routes_show_the_command_that_connect_runs_quoted_for_the_shell() {
+    let spaced = "/Volumes/My Disk/Toolcrab.app/Contents/MacOS/toolcrab";
+    let cases = [
+        (
+            AgentId::ClaudeCode,
+            "/bin/claude mcp add --scope user toolcrab -- \
+             '/Volumes/My Disk/Toolcrab.app/Contents/MacOS/toolcrab' mcp --agent claude_code",
+        ),
+        (
+            AgentId::Codex,
+            "/bin/codex mcp add toolcrab -- \
+             '/Volumes/My Disk/Toolcrab.app/Contents/MacOS/toolcrab' mcp --agent codex",
+        ),
+        (
+            AgentId::Hermes,
+            "/bin/hermes mcp add toolcrab --command \
+             '/Volumes/My Disk/Toolcrab.app/Contents/MacOS/toolcrab' --args mcp --agent hermes",
+        ),
+    ];
+    for (id, line) in cases {
+        let preview = agent_rows::row(&state(id, None), Os::Mac, spaced).preview;
+        assert_eq!(
+            preview,
+            Some(Preview {
+                text: line.into(),
+                place: None
+            }),
+            "{id:?}"
+        );
+    }
+}
+
+#[test]
+fn opencode_shows_its_command_and_the_file_it_writes() {
+    let preview = agent_rows::row(&state(AgentId::OpenCode, None), Os::Linux, BUNDLE)
+        .preview
+        .unwrap();
+    assert_eq!(
+        preview.text,
+        format!("/bin/opencode mcp add --global toolcrab -- {BUNDLE} mcp --agent opencode")
+    );
+    assert_eq!(
+        preview.place.as_deref(),
+        Some("The command writes to /home/u/agent.json.")
+    );
+}
+
+#[test]
+fn needs_update_shows_the_removal_before_the_add() {
+    let stale = |id| {
+        agent_rows::row(&state(id, Some(Ok(Status::Stale))), Os::Linux, BUNDLE)
+            .preview
+            .unwrap()
+    };
+    let cases = [
+        (
+            AgentId::ClaudeCode,
+            "/bin/claude mcp remove toolcrab --scope user",
+            "/bin/claude mcp add --scope user toolcrab --",
+            "claude_code",
+        ),
+        (
+            AgentId::Codex,
+            "/bin/codex mcp remove toolcrab",
+            "/bin/codex mcp add toolcrab --",
+            "codex",
+        ),
+    ];
+    for (id, remove, add, label) in cases {
+        assert_eq!(
+            stale(id),
+            Preview {
+                text: format!("{remove}\n{add} {BUNDLE} mcp --agent {label}"),
+                place: None,
+            },
+            "{id:?}"
+        );
+    }
+    let hermes = stale(AgentId::Hermes);
+    assert_eq!(
+        hermes.text,
+        format!(
+            "/bin/hermes mcp remove toolcrab\n\
+             /bin/hermes mcp add toolcrab --command {BUNDLE} --args mcp --agent hermes"
+        )
+    );
+    let opencode = stale(AgentId::OpenCode);
+    assert_eq!(
+        opencode.text,
+        format!("/bin/opencode mcp add --global toolcrab -- {BUNDLE} mcp --agent opencode"),
+        "its removal is a file edit, not a command"
+    );
+    assert_eq!(
+        opencode.place.as_deref(),
+        Some(
+            "Toolcrab first removes its old entry from /home/u/agent.json; \
+             then the command writes the new one there."
+        )
+    );
+    let desktop = stale(AgentId::ClaudeDesktop);
+    let fresh = agent_rows::row(&state(AgentId::ClaudeDesktop, None), Os::Linux, BUNDLE).preview;
+    assert_eq!(Some(desktop), fresh, "the entry is what will be there");
+}
+
+#[test]
+fn claude_desktop_shows_only_its_entry_and_the_file_it_goes_in() {
+    let preview = agent_rows::row(&state(AgentId::ClaudeDesktop, None), Os::Mac, BUNDLE)
+        .preview
+        .unwrap();
+    assert_eq!(
+        preview.text,
         r#"{
   "mcpServers": {
     "toolcrab": {
       "command": "/Applications/Toolcrab.app/Contents/MacOS/toolcrab",
-      "args": [
-        "mcp"
-      ]
+      "args": ["mcp", "--agent", "claude_desktop"]
     }
   }
-}"#
+}
+"#
     );
-    assert!(
-        desktop_config(r#"/Apps/a"b\c"#).contains(r#""/Apps/a\"b\\c""#),
-        "a quote and a backslash are escaped"
+    assert_eq!(
+        preview.place.as_deref(),
+        Some("Toolcrab adds this entry to /home/u/agent.json.")
     );
+}
+
+#[test]
+fn a_program_not_found_shows_its_name_and_windows_paths_are_quoted_for_powershell() {
+    let agent = AgentState {
+        detection: Some(found(AgentId::Codex, None, None)),
+        ..AgentState::new(AgentId::Codex)
+    };
+    let cli = r"C:\Program Files\Toolcrab\toolcrab.exe";
+    assert_eq!(
+        agent_rows::row(&agent, Os::Windows, cli).preview,
+        Some(Preview {
+            text: r"codex mcp add toolcrab '--' 'C:\Program Files\Toolcrab\toolcrab.exe' mcp --agent codex"
+                .into(),
+            place: None,
+        })
+    );
+}
+
+#[test]
+fn the_desktop_entry_is_json_that_gives_the_path_back() {
     for path in [
         BUNDLE,
         "/Volumes/My Disk/toolcrab",
         "/Apps/Bob's \"tools\"/tool\\crab",
         "/tab\there/é/toolcrab",
-        "",
     ] {
-        let parsed: serde_json::Value = serde_json::from_str(&desktop_config(path)).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&config_file::desktop_entry(path)).unwrap();
         assert_eq!(
             parsed,
-            json!({ "mcpServers": { "toolcrab": { "command": path, "args": ["mcp"] } } }),
+            json!({ "mcpServers": { "toolcrab": {
+                "command": path,
+                "args": ["mcp", "--agent", "claude_desktop"]
+            } } }),
             "{path:?}"
         );
     }
@@ -595,8 +1026,8 @@ fn an_agent_switch_shows_what_the_agent_guard_reads() {
     );
     assert_eq!(
         on("[agents]\nprivacy_write = \"yes\"\nreveal_passwords = true\n"),
-        [false, false, false],
-        "a broken key turns its section's switches off for the guard, so here too"
+        [false, true, false],
+        "a broken switch is off for the guard and the others keep their value, so here too"
     );
     assert_eq!(on("[processes]\nagent_stop = 1\n"), [false, false, false]);
     assert_eq!(
@@ -1220,6 +1651,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
     assert_eq!(
         offered(&linux_like),
         [
+            "agents.permissions",
             "agents.privacy_write",
             "features.homebrew",
             "features.timer",
@@ -1473,4 +1905,167 @@ fn the_theme_lists_sit_under_the_theme_row_and_open_on_default() {
         assert_eq!(names, crate::theme::offered(mode), "{mode:?}");
         assert!(options[1..].iter().all(|(value, label)| value == label));
     }
+}
+
+#[test]
+fn an_agents_permission_shows_only_when_it_is_not_the_obvious_default() {
+    use toolcrab_core::setting::Decision;
+    let reads = AgentPermission {
+        clipboard_reads: true,
+        ..AgentPermission::ALLOWED
+    };
+    assert_eq!(
+        permission_row(AgentPermission::default(), false, false),
+        None
+    );
+    assert_eq!(
+        permission_row(AgentPermission::default(), false, true),
+        None
+    );
+    let asking = permission_row(AgentPermission::default(), true, false).unwrap();
+    assert_eq!(asking.status.as_deref(), Some("Asks to use Toolcrab"));
+    assert_eq!(asking.answers, [Answer::Allow, Answer::Deny]);
+    assert_eq!(asking.clipboard_reads, None);
+    let denied = permission_row(AgentPermission::DENIED, false, false).unwrap();
+    assert_eq!(denied.status.as_deref(), Some("Denied"));
+    assert_eq!(denied.answers, [Answer::Allow]);
+    let allowed = permission_row(AgentPermission::ALLOWED, false, false).unwrap();
+    assert_eq!((allowed.status, allowed.answers), (None, vec![]));
+    assert_eq!(allowed.clipboard_reads, Some(false));
+    assert_eq!(
+        permission_row(reads, false, false).unwrap().clipboard_reads,
+        Some(true)
+    );
+    let shared = permission_row(AgentPermission::DENIED, false, true).unwrap();
+    assert_eq!(shared.answers, [Answer::Allow, Answer::Forget]);
+    let shared = permission_row(reads, false, true).unwrap();
+    assert_eq!(shared.answers, [Answer::Forget]);
+    assert_eq!(
+        answered(Answer::Allow, AgentPermission::DENIED),
+        Some(AgentPermission::ALLOWED)
+    );
+    assert_eq!(
+        answered(Answer::Allow, reads),
+        Some(reads),
+        "an allowed agent keeps its switch"
+    );
+    assert_eq!(answered(Answer::Deny, reads), Some(AgentPermission::DENIED));
+    assert_eq!(answered(Answer::Forget, reads), None);
+    assert_eq!(AgentPermission::DENIED.decision, Some(Decision::Denied));
+}
+
+#[test]
+fn connect_allows_the_agent_first_and_puts_the_record_back_when_it_fails() {
+    let reads = AgentPermission {
+        clipboard_reads: true,
+        ..AgentPermission::ALLOWED
+    };
+    for action in [Action::Connect, Action::Update] {
+        for before in [AgentPermission::default(), AgentPermission::DENIED] {
+            let press = before_run(action, before);
+            assert_eq!(press.before, before);
+            assert_eq!(
+                press.stored,
+                Some(AgentPermission::ALLOWED),
+                "stored before it runs"
+            );
+            let restored = after_run(action, false, press, AgentPermission::ALLOWED);
+            let want = Some(before).filter(|before| *before != AgentPermission::default());
+            assert_eq!(
+                restored,
+                Some(want),
+                "{action:?} failed: as before the press"
+            );
+            assert_eq!(
+                after_run(action, true, press, AgentPermission::ALLOWED),
+                None,
+                "{action:?} done: kept allowed"
+            );
+        }
+        let press = before_run(action, reads);
+        assert_eq!(
+            press.stored,
+            Some(reads),
+            "an allowed agent keeps its switch"
+        );
+        assert_eq!(
+            after_run(action, false, press, reads),
+            None,
+            "nothing to undo"
+        );
+    }
+}
+
+#[test]
+fn a_failed_connect_keeps_a_decision_made_while_it_ran() {
+    let reads = AgentPermission {
+        clipboard_reads: true,
+        ..AgentPermission::ALLOWED
+    };
+    for before in [AgentPermission::default(), AgentPermission::DENIED] {
+        let press = before_run(Action::Connect, before);
+        for meanwhile in [reads, AgentPermission::DENIED, AgentPermission::default()] {
+            if Some(meanwhile) == press.stored {
+                continue;
+            }
+            assert_eq!(
+                after_run(Action::Connect, false, press, meanwhile),
+                None,
+                "{before:?} then {meanwhile:?}: the newer decision stays"
+            );
+        }
+    }
+}
+
+#[test]
+fn disconnect_forgets_the_record_only_when_it_is_done_and_unchanged() {
+    let reads = AgentPermission {
+        clipboard_reads: true,
+        ..AgentPermission::ALLOWED
+    };
+    let press = before_run(Action::Disconnect, reads);
+    assert_eq!(press.stored, None, "untouched before");
+    assert_eq!(after_run(Action::Disconnect, false, press, reads), None);
+    assert_eq!(
+        after_run(Action::Disconnect, true, press, reads),
+        Some(None)
+    );
+    for meanwhile in [AgentPermission::ALLOWED, AgentPermission::DENIED] {
+        assert_eq!(
+            after_run(Action::Disconnect, true, press, meanwhile),
+            None,
+            "changed to {meanwhile:?} while it ran: kept"
+        );
+    }
+    let none = before_run(Action::Disconnect, AgentPermission::default());
+    assert_eq!(
+        after_run(Action::Disconnect, true, none, AgentPermission::default()),
+        None,
+        "no record, nothing to forget"
+    );
+}
+
+#[test]
+fn the_permission_controls_stay_while_an_operation_runs() {
+    let agent = AgentState {
+        working: Some(Action::Connect),
+        ..state(AgentId::Codex, Some(Ok(Status::NotConnected)))
+    };
+    let row = agent_rows::row(&agent, Os::Mac, BUNDLE);
+    assert_eq!(row.button, Some((Action::Connect, false)));
+    let press = before_run(Action::Connect, AgentPermission::default());
+    let allowed = permission_row(press.stored.unwrap(), false, false).unwrap();
+    assert_eq!(allowed.clipboard_reads, Some(false), "the switch is there");
+    let switched = AgentPermission {
+        clipboard_reads: true,
+        ..AgentPermission::ALLOWED
+    };
+    assert_eq!(after_run(Action::Connect, false, press, switched), None);
+    let denied = permission_row(AgentPermission::DENIED, false, false).unwrap();
+    assert_eq!(denied.answers, [Answer::Allow]);
+    assert_eq!(
+        agent_rows::row(&agent, Os::Mac, BUNDLE),
+        row,
+        "the row does not read the record"
+    );
 }
