@@ -7,6 +7,8 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 mod agent_log;
+#[allow(dead_code)] // No caller yet: the Agents page will use it to connect agents.
+mod agents;
 mod attention;
 mod capture;
 mod cli;

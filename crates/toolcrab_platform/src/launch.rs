@@ -1,8 +1,11 @@
 //! The OS-neutral parts of starting helper programs: launching without waiting, guarding a
 //! child for its whole life, and what revealing a path in the file manager means.
 
+use std::io::Read;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use crate::AwakeGuard;
 
@@ -21,16 +24,18 @@ pub fn spawn_and_reap(mut command: Command) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Runs `command` (stdout and stderr piped) and gives its output once it ends; past `timeout`
-/// the child is killed and reaped and this is an error.
-#[cfg(any(test, target_os = "linux"))]
-pub(crate) fn output_within(
-    mut command: Command,
-    timeout: std::time::Duration,
-) -> anyhow::Result<std::process::Output> {
-    use std::io::Read;
-    use std::process::Stdio;
+/// How long the pipes may still be read once the child has exited: a process it left behind may
+/// hold them open.
+const READ_GRACE: Duration = Duration::from_millis(200);
 
+/// How often a running child is checked for its exit.
+const EXIT_POLL: Duration = Duration::from_millis(10);
+
+/// Runs `command` (stdout and stderr piped, both read as they come) and gives its output once
+/// the child exits, with what its pipes gave until shortly after; past `timeout` the child is
+/// killed and reaped and this is an error. A reader of a pipe still held open by another
+/// process is left behind.
+pub fn output_within(mut command: Command, timeout: Duration) -> anyhow::Result<Output> {
     use anyhow::Context;
 
     let name = program_name(&command);
@@ -39,38 +44,86 @@ pub(crate) fn output_within(
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("cannot start `{name}`"))?;
-    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let deadline = Instant::now() + timeout;
+    let readers = read_in_background(child.stdout.take(), &name)
+        .and_then(|stdout| Ok((stdout, read_in_background(child.stderr.take(), &name)?)));
     let mut guard = ChildGuard(child);
-    let (sender, output) = std::sync::mpsc::sync_channel(1);
-    let reader = std::thread::Builder::new()
-        .name(format!("toolcrab-{name}"))
-        .spawn(move || {
-            fn all(pipe: Option<impl Read>) -> Vec<u8> {
-                let mut bytes = Vec::new();
-                if let Some(mut pipe) = pipe {
-                    let _ = pipe.read_to_end(&mut bytes);
-                }
-                bytes
-            }
-            let _ = sender.send((all(stdout), all(stderr)));
-        });
-    if reader.is_err() {
+    let Ok((stdout, stderr)) = readers else {
         guard.end();
         anyhow::bail!("cannot start the reader of `{name}`");
-    }
-    let Ok((stdout, stderr)) = output.recv_timeout(timeout) else {
-        guard.end();
-        anyhow::bail!("`{name}` did not end within {timeout:?}");
     };
-    let status = guard
-        .0
-        .wait()
-        .with_context(|| format!("cannot wait for `{name}`"))?;
-    Ok(std::process::Output {
+    let status = loop {
+        match guard.0.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(EXIT_POLL),
+            Ok(None) => {
+                guard.end();
+                anyhow::bail!("`{name}` did not end within {timeout:?}");
+            }
+            Err(error) => {
+                guard.end();
+                return Err(error).with_context(|| format!("cannot wait for `{name}`"));
+            }
+        }
+    };
+    let until = Instant::now() + READ_GRACE;
+    Ok(Output {
         status,
-        stdout,
-        stderr,
+        stdout: collect(&stdout, until),
+        stderr: collect(&stderr, until),
     })
+}
+
+/// A thread that sends what `pipe` gives, chunk by chunk, until end of file; the channel closes
+/// then (at once without a pipe).
+fn read_in_background(
+    pipe: Option<impl Read + Send + 'static>,
+    name: &str,
+) -> std::io::Result<Receiver<Vec<u8>>> {
+    let (sender, chunks) = mpsc::channel();
+    if let Some(mut pipe) = pipe {
+        std::thread::Builder::new()
+            .name(format!("toolcrab-{name}"))
+            .spawn(move || {
+                let mut buffer = [0; 8192];
+                loop {
+                    match pipe.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(read) => {
+                            if sender.send(buffer[..read].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                }
+            })?;
+    }
+    Ok(chunks)
+}
+
+/// Every chunk sent until the channel closes or `until` passes.
+fn collect(chunks: &Receiver<Vec<u8>>, until: Instant) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    loop {
+        match chunks.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(chunk) => bytes.extend(chunk),
+            Err(RecvTimeoutError::Disconnected) => return bytes,
+            Err(RecvTimeoutError::Timeout) => {
+                bytes.extend(chunks.try_iter().flatten());
+                return bytes;
+            }
+        }
+    }
+}
+
+/// Makes `command` start without a console window: a GUI-subsystem parent has no console to
+/// share, so one would flash.
+#[cfg(target_os = "windows")]
+pub fn no_console_window(command: &mut Command) -> &mut Command {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(::windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
 }
 
 /// The file name of `command`'s program: `open` for `/usr/bin/open`.
@@ -186,6 +239,39 @@ mod tests {
         let late = output_within(
             shell("echo early; exec sleep 30"),
             std::time::Duration::from_millis(200),
+        );
+        assert!(late.unwrap_err().to_string().contains("did not end"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_background_process_holding_the_pipes_does_not_hold_the_result() {
+        let started = std::time::Instant::now();
+        let limit = std::time::Duration::from_secs(3);
+        let output = output_within(shell("echo done; sleep 10 &"), limit).unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"done\n");
+        assert!(started.elapsed() < limit);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stderr_beyond_a_pipe_buffer_is_read_while_stdout_is_open() {
+        let script = "head -c 200000 /dev/zero >&2; echo out";
+        let limit = std::time::Duration::from_secs(5);
+        let output = output_within(shell(script), limit).unwrap();
+        assert_eq!(output.stderr.len(), 200_000);
+        assert_eq!(output.stdout, b"out\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_closes_its_output_and_runs_on_is_killed_at_the_limit() {
+        let started = std::time::Instant::now();
+        let late = output_within(
+            shell("exec >&- 2>&-; exec sleep 30"),
+            std::time::Duration::from_millis(300),
         );
         assert!(late.unwrap_err().to_string().contains("did not end"));
         assert!(started.elapsed() < std::time::Duration::from_secs(10));

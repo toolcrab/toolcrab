@@ -1,0 +1,804 @@
+//! The AI agents Toolcrab can register its MCP server in: who each one is, how it takes a
+//! server (`Route`: its own CLI, a merge into its config file, or the CLI to add and the file to
+//! remove) and where its config file lives. `detect` finds which of them are installed; `connect`
+//! registers, checks and removes the server by that route (`config_file` edits JSON through the
+//! byte-keeping `jsonc`). Every OS access (environment, files, the login shell, program runs)
+//! goes through `System`, so the rules are tested with a fake for macOS, Linux and Windows on any
+//! machine.
+
+pub mod config_file;
+pub mod connect;
+pub mod detect;
+mod jsonc;
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// One supported agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AgentId {
+    ClaudeCode,
+    ClaudeDesktop,
+    Codex,
+    OpenCode,
+    Hermes,
+}
+
+impl AgentId {
+    /// The stable id (`claude_code`, …).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentId::ClaudeCode => "claude_code",
+            AgentId::ClaudeDesktop => "claude_desktop",
+            AgentId::Codex => "codex",
+            AgentId::OpenCode => "opencode",
+            AgentId::Hermes => "hermes",
+        }
+    }
+
+    /// This agent's entry in `AGENTS`.
+    pub fn agent(self) -> &'static Agent {
+        AGENTS
+            .iter()
+            .find(|agent| agent.id == self)
+            .expect("every id is in AGENTS")
+    }
+}
+
+/// How an agent takes Toolcrab's server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// The agent's own CLI adds and removes it.
+    Cli,
+    /// Toolcrab merges an entry into the agent's config file and removes it there.
+    ConfigMerge,
+    /// The CLI adds it; it has no remove command, so the entry is deleted from the config file.
+    CliAddFileRemove,
+}
+
+/// What Toolcrab knows of an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Agent {
+    pub id: AgentId,
+    /// English display name.
+    pub name: &'static str,
+    /// The CLI program's name without extension; `None` for an app without one.
+    pub program: Option<&'static str>,
+    pub route: Route,
+    /// The environment variable that moves the config folder, as the agent reads it.
+    pub config_env: Option<&'static str>,
+}
+
+/// Every supported agent, in the order the UI lists them.
+pub static AGENTS: [Agent; 5] = [
+    Agent {
+        id: AgentId::ClaudeCode,
+        name: "Claude Code",
+        program: Some("claude"),
+        route: Route::Cli,
+        config_env: Some("CLAUDE_CONFIG_DIR"),
+    },
+    Agent {
+        id: AgentId::ClaudeDesktop,
+        name: "Claude Desktop",
+        program: None,
+        route: Route::ConfigMerge,
+        config_env: None,
+    },
+    Agent {
+        id: AgentId::Codex,
+        name: "Codex",
+        program: Some("codex"),
+        route: Route::Cli,
+        config_env: Some("CODEX_HOME"),
+    },
+    Agent {
+        id: AgentId::OpenCode,
+        name: "OpenCode",
+        program: Some("opencode"),
+        route: Route::CliAddFileRemove,
+        config_env: Some("XDG_CONFIG_HOME"),
+    },
+    Agent {
+        id: AgentId::Hermes,
+        name: "Hermes Agent",
+        program: Some("hermes"),
+        route: Route::Cli,
+        config_env: Some("HERMES_HOME"),
+    },
+];
+
+/// The OS family whose rules apply; a parameter so every family is tested on any machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    Mac,
+    Linux,
+    Windows,
+}
+
+impl Os {
+    /// The OS this build runs on (other Unix systems follow Linux).
+    pub const CURRENT: Os = if cfg!(target_os = "macos") {
+        Os::Mac
+    } else if cfg!(windows) {
+        Os::Windows
+    } else {
+        Os::Linux
+    };
+}
+
+/// The OS as agents see it: the environment, the files, the login shell and program runs.
+pub trait System {
+    /// An environment variable; `None` when unset or not Unicode.
+    fn env(&self, name: &str) -> Option<String>;
+    /// Whether `path` is a file this user may run (on Windows: any file).
+    fn is_program(&self, path: &Path) -> bool;
+    /// Whether a file or folder is at `path`.
+    fn exists(&self, path: &Path) -> bool;
+    /// What `shell -lic script` prints on stdout, also when it exits with an error; `None` when
+    /// it cannot start or does not end within `detect::SHELL_TIMEOUT`.
+    fn login_shell(&self, shell: &Path, script: &str) -> Option<String>;
+    /// Runs `program` with `args` in `dir`: arguments as a list, no shell (on Windows a `.cmd` or
+    /// `.bat` runs through `cmd.exe` with std's argument escaping), stdin closed, environment
+    /// inherited with `PATH` led by `run_path`'s folders. `Err` with the reason when it cannot
+    /// start or does not end within `timeout`.
+    fn run(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        dir: &Path,
+        timeout: Duration,
+    ) -> Result<Ran, String>;
+    /// The bytes of the file at `path` (its target, when a link); `Ok(None)` when there is none.
+    fn read_file(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
+    /// Writes `bytes` to `path` as an owner-only file through a temp file and a rename; a link
+    /// at `path` is replaced, not followed.
+    fn write_backup(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    /// Whether the file at `path` (its target, when a link) exists and is read-only.
+    fn is_read_only(&self, path: &Path) -> bool;
+    /// Replaces the file at `path` (its target, when a link) by `bytes`: a temp file in the same
+    /// folder with the current file's permissions, then a rename. Just before the rename the
+    /// file must still hold `expected` (`None`: no file), else nothing changes. A read-only file
+    /// is refused.
+    fn replace_file(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        expected: Option<&[u8]>,
+    ) -> Result<(), ReplaceError>;
+}
+
+/// Why `System::replace_file` did not replace.
+#[derive(Debug)]
+pub enum ReplaceError {
+    /// The file no longer holds what was expected.
+    Changed,
+    Io(io::Error),
+}
+
+impl From<io::Error> for ReplaceError {
+    fn from(error: io::Error) -> Self {
+        ReplaceError::Io(error)
+    }
+}
+
+/// What a finished program gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    /// The exit code; `None` when a signal ended it.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// This machine.
+pub struct RealSystem;
+
+impl System for RealSystem {
+    fn env(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+
+    fn is_program(&self, path: &Path) -> bool {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        meta.is_file()
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn login_shell(&self, shell: &Path, script: &str) -> Option<String> {
+        let mut command = std::process::Command::new(shell);
+        // No input: a start-up file that asks a question gets end of file instead of waiting.
+        command
+            .args(["-lic", script])
+            .stdin(std::process::Stdio::null());
+        let output = toolcrab_platform::output_within(command, detect::SHELL_TIMEOUT).ok()?;
+        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    fn run(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        dir: &Path,
+        timeout: Duration,
+    ) -> Result<Ran, String> {
+        let mut command = std::process::Command::new(program);
+        command
+            .args(args)
+            .current_dir(dir)
+            .stdin(std::process::Stdio::null());
+        // A non-Unicode `PATH` is left as it is.
+        if let Some(inherited) = std::env::var_os("PATH").unwrap_or_default().to_str() {
+            let known = detect::known_dirs(Os::CURRENT, self);
+            command.env("PATH", run_path(Os::CURRENT, program, &known, inherited));
+        }
+        #[cfg(windows)]
+        toolcrab_platform::no_console_window(&mut command);
+        let output = toolcrab_platform::output_within(command, timeout)
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(Ran {
+            code: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+
+    fn read_file(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn write_backup(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        toolcrab_platform::owner_only::write_atomically(path, bytes)
+            .map_err(|error| io::Error::other(format!("{error:#}")))
+    }
+
+    fn is_read_only(&self, path: &Path) -> bool {
+        fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly())
+    }
+
+    fn replace_file(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        expected: Option<&[u8]>,
+    ) -> Result<(), ReplaceError> {
+        match toolcrab_platform::owner_only::replace_if_unchanged(path, bytes, expected)? {
+            true => Ok(()),
+            false => Err(ReplaceError::Changed),
+        }
+    }
+}
+
+/// The `PATH` of a vendor run: `program`'s folder, then `known`, then `inherited`, each folder
+/// once at its first place, empty entries dropped. A GUI app's `PATH` lacks the folders where a script's interpreter
+/// (`#!/usr/bin/env node`) usually is.
+fn run_path(os: Os, program: &Path, known: &[PathBuf], inherited: &str) -> String {
+    let separator = if os == Os::Windows { ';' } else { ':' };
+    let mut dirs: Vec<String> = Vec::new();
+    let leading = program
+        .parent()
+        .into_iter()
+        .chain(known.iter().map(PathBuf::as_path));
+    for dir in leading
+        .map(|dir| dir.to_string_lossy().into_owned())
+        .chain(inherited.split(separator).map(str::to_string))
+    {
+        if !dir.is_empty() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs.join(&separator.to_string())
+}
+
+/// Whether `path` is absolute by `os`'s rules (`/…`; on Windows `C:\…`, `C:/…` or `\\…`).
+fn is_absolute(os: Os, path: &str) -> bool {
+    match os {
+        Os::Windows => {
+            let bytes = path.as_bytes();
+            path.starts_with(r"\\")
+                || (bytes.len() >= 3
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && matches!(bytes[2], b'\\' | b'/'))
+        }
+        Os::Mac | Os::Linux => path.starts_with('/'),
+    }
+}
+
+/// The folder in the environment variable `name`; unset, empty or relative is `None`.
+fn env_dir(system: &dyn System, os: Os, name: &str) -> Option<PathBuf> {
+    system
+        .env(name)
+        .filter(|value| is_absolute(os, value))
+        .map(PathBuf::from)
+}
+
+/// The user's home folder: `HOME`, on Windows `USERPROFILE`.
+fn home(system: &dyn System, os: Os) -> Option<PathBuf> {
+    env_dir(
+        system,
+        os,
+        if os == Os::Windows {
+            "USERPROFILE"
+        } else {
+            "HOME"
+        },
+    )
+}
+
+/// `$XDG_CONFIG_HOME`, else `~/.config`.
+fn xdg_config(system: &dyn System, os: Os) -> Option<PathBuf> {
+    env_dir(system, os, "XDG_CONFIG_HOME").or_else(|| Some(home(system, os)?.join(".config")))
+}
+
+/// Claude Desktop's folder: `~/Library/Application Support/Claude` on macOS,
+/// `%APPDATA%\Claude` on Windows, `$XDG_CONFIG_HOME/Claude` (else `~/.config/Claude`) on Linux.
+fn claude_desktop_dir(system: &dyn System, os: Os) -> Option<PathBuf> {
+    match os {
+        Os::Mac => Some(
+            home(system, os)?
+                .join("Library")
+                .join("Application Support")
+                .join("Claude"),
+        ),
+        Os::Windows => Some(env_dir(system, os, "APPDATA")?.join("Claude")),
+        Os::Linux => Some(xdg_config(system, os)?.join("Claude")),
+    }
+}
+
+impl Agent {
+    /// The agent's config file with `config_env` applied; it may not exist yet. OpenCode's is
+    /// `opencode.json`, or `opencode.jsonc` when only that one exists. `None` when the home
+    /// folder (or on Windows `%APPDATA%` for Claude Desktop) is unknown.
+    pub fn config_file(&self, os: Os, system: &dyn System) -> Option<PathBuf> {
+        let moved = self.config_env.and_then(|name| env_dir(system, os, name));
+        let in_home = |folder: &str| Some(home(system, os)?.join(folder));
+        match self.id {
+            AgentId::ClaudeCode => Some(moved.or_else(|| home(system, os))?.join(".claude.json")),
+            AgentId::ClaudeDesktop => {
+                Some(claude_desktop_dir(system, os)?.join("claude_desktop_config.json"))
+            }
+            AgentId::Codex => Some(moved.or_else(|| in_home(".codex"))?.join("config.toml")),
+            AgentId::OpenCode => {
+                let folder = moved.or_else(|| in_home(".config"))?.join("opencode");
+                let (json, jsonc) = (folder.join("opencode.json"), folder.join("opencode.jsonc"));
+                Some(if !system.exists(&json) && system.exists(&jsonc) {
+                    jsonc
+                } else {
+                    json
+                })
+            }
+            AgentId::Hermes => Some(moved.or_else(|| in_home(".hermes"))?.join("config.yaml")),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::cell::RefCell;
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    use super::*;
+
+    /// One run: program, arguments, folder and time limit.
+    pub(crate) type RunCall = (PathBuf, Vec<OsString>, PathBuf, Duration);
+
+    /// Toolcrab's CLI as the tests install it, with a space in the path.
+    pub(crate) const CLI: &str = "/Applications/Tool Crab.app/Contents/MacOS/toolcrab";
+
+    /// A machine made of an environment, programs, other paths, files, a login shell's answer
+    /// and the answers of program runs.
+    #[derive(Default)]
+    pub(crate) struct FakeSystem {
+        pub env: HashMap<String, String>,
+        pub programs: HashSet<PathBuf>,
+        pub paths: HashSet<PathBuf>,
+        pub shell_output: Option<String>,
+        /// Every `(shell, script)` the login shell was asked.
+        pub shell_calls: RefCell<Vec<(PathBuf, String)>>,
+        /// The answers to `run`, in order; a run with none left panics.
+        pub replies: RefCell<VecDeque<Result<Ran, String>>>,
+        /// Every run, in order.
+        pub runs: RefCell<Vec<RunCall>>,
+        /// The files, written ones included; a link is not modelled.
+        pub files: RefCell<HashMap<PathBuf, Vec<u8>>>,
+        /// Files whose reading fails.
+        pub unreadable: HashSet<PathBuf>,
+        /// A file every run writes, as an agent CLI that changes its config.
+        pub run_writes: Option<(PathBuf, String)>,
+        /// Files that are read-only.
+        pub read_only: HashSet<PathBuf>,
+    }
+
+    impl FakeSystem {
+        pub fn env(mut self, name: &str, value: &str) -> Self {
+            self.env.insert(name.into(), value.into());
+            self
+        }
+
+        pub fn program(mut self, path: impl Into<PathBuf>) -> Self {
+            self.programs.insert(path.into());
+            self
+        }
+
+        pub fn path(mut self, path: impl Into<PathBuf>) -> Self {
+            self.paths.insert(path.into());
+            self
+        }
+
+        pub fn file(self, path: impl Into<PathBuf>, text: &str) -> Self {
+            self.files
+                .borrow_mut()
+                .insert(path.into(), text.as_bytes().to_vec());
+            self
+        }
+
+        /// The text of a file, `None` when there is none.
+        pub fn text(&self, path: &Path) -> Option<String> {
+            let files = self.files.borrow();
+            Some(String::from_utf8(files.get(path)?.clone()).unwrap())
+        }
+    }
+
+    impl System for FakeSystem {
+        fn env(&self, name: &str) -> Option<String> {
+            self.env.get(name).cloned()
+        }
+
+        fn is_program(&self, path: &Path) -> bool {
+            self.programs.contains(path)
+        }
+
+        fn exists(&self, path: &Path) -> bool {
+            self.programs.contains(path)
+                || self.paths.contains(path)
+                || self.files.borrow().contains_key(path)
+        }
+
+        fn login_shell(&self, shell: &Path, script: &str) -> Option<String> {
+            self.shell_calls
+                .borrow_mut()
+                .push((shell.to_path_buf(), script.to_string()));
+            self.shell_output.clone()
+        }
+
+        fn run(
+            &self,
+            program: &Path,
+            args: &[OsString],
+            dir: &Path,
+            timeout: Duration,
+        ) -> Result<Ran, String> {
+            self.runs.borrow_mut().push((
+                program.to_path_buf(),
+                args.to_vec(),
+                dir.to_path_buf(),
+                timeout,
+            ));
+            if let Some((path, text)) = &self.run_writes {
+                self.files
+                    .borrow_mut()
+                    .insert(path.clone(), text.as_bytes().to_vec());
+            }
+            self.replies
+                .borrow_mut()
+                .pop_front()
+                .expect("an unexpected run")
+        }
+
+        fn read_file(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+            if self.unreadable.contains(path) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(self.files.borrow().get(path).cloned())
+        }
+
+        fn write_backup(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+            self.files
+                .borrow_mut()
+                .insert(path.to_path_buf(), bytes.to_vec());
+            Ok(())
+        }
+
+        fn is_read_only(&self, path: &Path) -> bool {
+            self.read_only.contains(path)
+        }
+
+        fn replace_file(
+            &self,
+            path: &Path,
+            bytes: &[u8],
+            expected: Option<&[u8]>,
+        ) -> Result<(), ReplaceError> {
+            if self.read_only.contains(path) {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+            }
+            let mut files = self.files.borrow_mut();
+            if files.get(path).map(Vec::as_slice) != expected {
+                return Err(ReplaceError::Changed);
+            }
+            files.insert(path.to_path_buf(), bytes.to_vec());
+            Ok(())
+        }
+    }
+
+    fn config(id: AgentId, os: Os, system: &FakeSystem) -> Option<PathBuf> {
+        id.agent().config_file(os, system)
+    }
+
+    /// A Unix machine whose home is `/home/me`.
+    pub(crate) fn unix_home() -> FakeSystem {
+        FakeSystem::default().env("HOME", "/home/me")
+    }
+
+    /// A Windows machine whose profile is `C:\Users\me`, with `%APPDATA%`.
+    pub(crate) fn windows_home() -> FakeSystem {
+        FakeSystem::default()
+            .env("USERPROFILE", r"C:\Users\me")
+            .env("APPDATA", r"C:\Users\me\AppData\Roaming")
+    }
+
+    /// `base` joined with each of `parts`.
+    pub(crate) fn under(base: &str, parts: &[&str]) -> PathBuf {
+        parts
+            .iter()
+            .fold(PathBuf::from(base), |path, part| path.join(part))
+    }
+
+    #[test]
+    fn the_table_has_unique_ids_and_a_program_for_every_cli_route() {
+        let ids: HashSet<&str> = AGENTS.iter().map(|agent| agent.id.as_str()).collect();
+        assert_eq!(ids.len(), AGENTS.len());
+        for agent in AGENTS {
+            assert_eq!(
+                agent.program.is_some(),
+                agent.route != Route::ConfigMerge,
+                "{agent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_config_files_on_macos_and_linux() {
+        let home = unix_home();
+        for os in [Os::Mac, Os::Linux] {
+            assert_eq!(
+                config(AgentId::ClaudeCode, os, &home),
+                Some(under("/home/me", &[".claude.json"]))
+            );
+            assert_eq!(
+                config(AgentId::Codex, os, &home),
+                Some(under("/home/me", &[".codex", "config.toml"]))
+            );
+            assert_eq!(
+                config(AgentId::OpenCode, os, &home),
+                Some(under("/home/me", &[".config", "opencode", "opencode.json"]))
+            );
+            assert_eq!(
+                config(AgentId::Hermes, os, &home),
+                Some(under("/home/me", &[".hermes", "config.yaml"]))
+            );
+        }
+        assert_eq!(
+            config(AgentId::ClaudeDesktop, Os::Mac, &home),
+            Some(under(
+                "/home/me",
+                &[
+                    "Library",
+                    "Application Support",
+                    "Claude",
+                    "claude_desktop_config.json"
+                ]
+            ))
+        );
+        assert_eq!(
+            config(AgentId::ClaudeDesktop, Os::Linux, &home),
+            Some(under(
+                "/home/me",
+                &[".config", "Claude", "claude_desktop_config.json"]
+            ))
+        );
+    }
+
+    #[test]
+    fn default_config_files_on_windows() {
+        let home = windows_home();
+        let os = Os::Windows;
+        assert_eq!(
+            config(AgentId::ClaudeCode, os, &home),
+            Some(under(r"C:\Users\me", &[".claude.json"]))
+        );
+        assert_eq!(
+            config(AgentId::ClaudeDesktop, os, &home),
+            Some(under(
+                r"C:\Users\me\AppData\Roaming",
+                &["Claude", "claude_desktop_config.json"]
+            ))
+        );
+        assert_eq!(
+            config(AgentId::Codex, os, &home),
+            Some(under(r"C:\Users\me", &[".codex", "config.toml"]))
+        );
+        assert_eq!(
+            config(AgentId::OpenCode, os, &home),
+            Some(under(
+                r"C:\Users\me",
+                &[".config", "opencode", "opencode.json"]
+            ))
+        );
+        assert_eq!(
+            config(AgentId::Hermes, os, &home),
+            Some(under(r"C:\Users\me", &[".hermes", "config.yaml"]))
+        );
+        assert_eq!(
+            config(AgentId::ClaudeCode, os, &unix_home()),
+            None,
+            "HOME is not the Windows home"
+        );
+    }
+
+    #[test]
+    fn environment_overrides_move_the_config() {
+        let moved = unix_home()
+            .env("CLAUDE_CONFIG_DIR", "/p/claude")
+            .env("CODEX_HOME", "/p/codex")
+            .env("XDG_CONFIG_HOME", "/p/xdg")
+            .env("HERMES_HOME", "/p/hermes");
+        let os = Os::Linux;
+        assert_eq!(
+            config(AgentId::ClaudeCode, os, &moved),
+            Some(under("/p/claude", &[".claude.json"]))
+        );
+        assert_eq!(
+            config(AgentId::Codex, os, &moved),
+            Some(under("/p/codex", &["config.toml"]))
+        );
+        assert_eq!(
+            config(AgentId::OpenCode, os, &moved),
+            Some(under("/p/xdg", &["opencode", "opencode.json"]))
+        );
+        assert_eq!(
+            config(AgentId::Hermes, os, &moved),
+            Some(under("/p/hermes", &["config.yaml"]))
+        );
+        assert_eq!(
+            config(AgentId::ClaudeDesktop, os, &moved),
+            Some(under("/p/xdg", &["Claude", "claude_desktop_config.json"])),
+            "Electron follows XDG_CONFIG_HOME on Linux"
+        );
+        assert_eq!(
+            config(AgentId::ClaudeDesktop, Os::Mac, &moved),
+            Some(under(
+                "/home/me",
+                &[
+                    "Library",
+                    "Application Support",
+                    "Claude",
+                    "claude_desktop_config.json"
+                ]
+            )),
+            "but not on macOS"
+        );
+        let windows = windows_home().env("CODEX_HOME", r"D:\codex");
+        assert_eq!(
+            config(AgentId::Codex, Os::Windows, &windows),
+            Some(under(r"D:\codex", &["config.toml"]))
+        );
+    }
+
+    #[test]
+    fn empty_or_relative_overrides_are_ignored() {
+        for value in ["", "relative/dir", "~/codex"] {
+            let system = unix_home().env("CODEX_HOME", value);
+            assert_eq!(
+                config(AgentId::Codex, Os::Linux, &system),
+                Some(under("/home/me", &[".codex", "config.toml"])),
+                "{value:?}"
+            );
+        }
+        let windows = windows_home().env("CODEX_HOME", r"codex");
+        assert_eq!(
+            config(AgentId::Codex, Os::Windows, &windows),
+            Some(under(r"C:\Users\me", &[".codex", "config.toml"]))
+        );
+    }
+
+    #[test]
+    fn without_a_home_only_an_override_gives_a_config() {
+        let none = FakeSystem::default();
+        for agent in AGENTS {
+            assert_eq!(agent.config_file(Os::Linux, &none), None, "{agent:?}");
+        }
+        let moved = FakeSystem::default().env("CODEX_HOME", "/p/codex");
+        assert_eq!(
+            config(AgentId::Codex, Os::Linux, &moved),
+            Some(under("/p/codex", &["config.toml"]))
+        );
+    }
+
+    #[test]
+    fn opencode_json_wins_over_jsonc_and_jsonc_alone_is_used() {
+        let folder = under("/home/me", &[".config", "opencode"]);
+        let (json, jsonc) = (folder.join("opencode.json"), folder.join("opencode.jsonc"));
+        let both = unix_home().path(&json).path(&jsonc);
+        assert_eq!(
+            config(AgentId::OpenCode, Os::Linux, &both),
+            Some(json.clone())
+        );
+        let only_jsonc = unix_home().path(&jsonc);
+        assert_eq!(
+            config(AgentId::OpenCode, Os::Linux, &only_jsonc),
+            Some(jsonc)
+        );
+        let neither = unix_home();
+        assert_eq!(config(AgentId::OpenCode, Os::Linux, &neither), Some(json));
+    }
+
+    #[test]
+    fn a_run_path_leads_with_the_program_folder_then_the_known_folders() {
+        let known = [
+            PathBuf::from("/home/me/.local/bin"),
+            "/opt/homebrew/bin".into(),
+        ];
+        assert_eq!(
+            run_path(
+                Os::Mac,
+                Path::new("/home/me/.nvm/versions/node/v22/bin/codex"),
+                &known,
+                "/usr/bin:/bin::/opt/homebrew/bin:/usr/bin"
+            ),
+            "/home/me/.nvm/versions/node/v22/bin:/home/me/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+        );
+        assert_eq!(
+            run_path(Os::Linux, Path::new("/opt/homebrew/bin/claude"), &known, ""),
+            "/opt/homebrew/bin:/home/me/.local/bin"
+        );
+    }
+
+    #[test]
+    fn a_windows_run_path_uses_semicolons() {
+        let npm = r"C:\Users\me\AppData\Roaming\npm";
+        let known = [PathBuf::from(r"C:\Users\me\.local\bin"), PathBuf::from(npm)];
+        let program = under(npm, &["codex.cmd"]);
+        assert_eq!(
+            run_path(
+                Os::Windows,
+                &program,
+                &known,
+                r"C:\Windows;C:\Program Files\nodejs;"
+            ),
+            format!(r"{npm};C:\Users\me\.local\bin;C:\Windows;C:\Program Files\nodejs")
+        );
+    }
+
+    #[test]
+    fn absolute_paths_follow_the_os_family() {
+        assert!(is_absolute(Os::Linux, "/usr/bin"));
+        assert!(!is_absolute(Os::Linux, r"C:\bin"));
+        assert!(!is_absolute(Os::Mac, "bin"));
+        assert!(is_absolute(Os::Windows, r"C:\bin"));
+        assert!(is_absolute(Os::Windows, "c:/bin"));
+        assert!(is_absolute(Os::Windows, r"\\server\share"));
+        assert!(!is_absolute(Os::Windows, r"C:bin"));
+        assert!(!is_absolute(Os::Windows, "/usr/bin"));
+        assert!(!is_absolute(Os::Windows, ""));
+    }
+}

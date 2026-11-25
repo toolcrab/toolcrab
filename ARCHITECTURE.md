@@ -72,7 +72,7 @@ SIGTERM to the `brew` child it started.
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point (`main.rs`: menus), the one list of features (`features.rs`), tray and hotkeys (`tray.rs`), popover (`popover.rs`, `popover/`), island glue (`island.rs`), widget panels, quick strip, main window with its Home (`home.rs`) and the Settings window (`settings_window.rs`, `settings_window/`), attention indicator (`attention.rs`), the settings commands (`settings_commands.rs`), the window and widget commands (`ui_commands.rs`), CLI client, MCP server. It names no feature outside `features.rs`; the surfaces iterate the `UiRegistry` |
+| `toolcrab` | Entry point (`main.rs`: menus), the one list of features (`features.rs`), tray and hotkeys (`tray.rs`), popover (`popover.rs`, `popover/`), island glue (`island.rs`), widget panels, quick strip, main window with its Home (`home.rs`) and the Settings window (`settings_window.rs`, `settings_window/`), attention indicator (`attention.rs`), the settings commands (`settings_commands.rs`), the window and widget commands (`ui_commands.rs`), CLI client, MCP server, the agents it can be registered in (`agents.rs`). It names no feature outside `features.rs`; the surfaces iterate the `UiRegistry` |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting`), atomic file writes, a feature's versioned JSON file (`VersionedFile`), the sampler lease (`lease`), the `notice` channel; knows nothing about UI or the OS |
 | `toolcrab_platform` | Portable access to OS services; the macOS backend in `src/macos/` |
 | `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
@@ -573,10 +573,70 @@ of writing: no other crate contains `unsafe` or depends on an `objc2` crate or `
 interactions outside it are `brew` child processes in `toolcrab_homebrew` (never through a
 shell, stdin closed, `HOMEBREW_NO_AUTO_UPDATE=1` and `HOMEBREW_NO_ANALYTICS=1`, package names
 checked against brew's characters; it looks in `/opt/homebrew`, `/usr/local` and
-`/home/linuxbrew/.linuxbrew`, then `PATH`). OS paths, tools, names and settings URLs live in
+`/home/linuxbrew/.linuxbrew`, then `PATH`) and, for the agents (below), the login shell that
+detection asks, the agent CLIs it runs and the agent config files it edits. OS paths, tools, names and settings URLs live in
 the platform crate too: `keep_awake`, `open_terminal`, `open_system_settings(SystemSetting)`,
 `os_words()` (the OS's name for messages and `session_critical`, the processes Toolcrab never
 stops).
+
+**Agents** (`crates/toolcrab/src/agents.rs`, `agents/detect.rs`, `agents/connect.rs`,
+`agents/config_file.rs`, `agents/jsonc.rs`). The table `AGENTS` lists the
+AI agents Toolcrab's MCP server can be registered in (Claude Code, Claude Desktop, Codex,
+OpenCode, Hermes Agent): id, name, CLI program, route (the agent's CLI, a merge into its config
+file, or CLI add with a file-edit remove) and the environment variable that moves its config
+(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CONFIG_HOME`, `HERMES_HOME`). `Agent::config_file`
+gives the config file per OS family with that variable applied (only an absolute value counts).
+`detect::detect` says per agent whether it is installed, where its program is and how it was
+found: `PATH` (on Windows with `PATHEXT`), well-known install folders, on macOS Codex's CLI
+inside `ChatGPT.app`, then on macOS and Linux one `$SHELL -lic 'command -v …'` for all programs
+still missing (3 s limit, stdin closed; only a line that is an absolute path to a program with
+the asked name counts), since a GUI app lacks the shell's `PATH`. Claude Desktop counts as
+installed by its app (macOS) or its install or config folder. Detection runs no agent program
+and writes nothing; it blocks for up to the shell's limit, so it never runs on the UI thread. It
+lives in the binary, not in `toolcrab_platform`: it is knowledge of other vendors' apps for the
+MCP server, with no OS API of its own. Every child runs through
+`toolcrab_platform::output_within`: the limit applies to the child's exit, both pipes are read
+as they come, and the output is returned after a short grace even when a process the child left
+behind still holds a pipe. All OS access goes through the `System` trait (`RealSystem`,
+`FakeSystem` in tests) and the OS family is a parameter, so every rule is tested for macOS,
+Linux and Windows on any machine. `connect::{status, connect, disconnect}` register the server
+as `toolcrab` with the command `<Toolcrab's CLI> mcp` by the agent's route. Claude Code, Codex
+and Hermes go through their CLI (`connect::args` builds each command line; `parse_status` reads
+`claude mcp get`, `codex mcp get --json` and `hermes mcp list`); Claude Desktop through its
+config file; OpenCode adds by `opencode mcp add --global` and is checked and removed in its file
+(both `mcp.servers.toolcrab` and `mcp.toolcrab` are read and removed). Verified by hand on
+macOS: the Codex 0.172.0 formats, and that OpenCode 2.4.0's `mcp add --global` writes
+`mcp.servers.toolcrab` into `opencode.json`; the Claude Code and Hermes formats are assumed, and
+every Windows and Linux location comes from documentation. Status is not connected, connected,
+stale (the name `toolcrab` with another command or without `mcp` as the first argument; extra
+arguments such as `mcp --full` count as connected) or unknown with the reason (a run or the
+file). Connect and disconnect are idempotent; on the CLI routes connect removes a stale entry
+first and confirms the add with a status, while Claude Desktop's stale entry is corrected in
+place (only `command` and `args`; a value that is not an object is replaced). Each run goes
+through `System::run`: the detected program, arguments as a list without a shell (on Windows a
+`.cmd` or `.bat` shim runs through `cmd.exe` with std's argument escaping), stdin closed, the
+user's home as working folder (so no agent writes a project config), `PATH` made of the
+program's folder, then the known install folders, then the inherited `PATH`, the rest of the
+environment inherited, a limit of 20 s for a status and 15 s for a change. An error keeps the
+program, exit code and at most 300 characters of stderr (never stdout, which may print the
+config); an exit 0 whose answer is not understood is an error too.
+`config_file` edits JSON as text, never by parse and serialise: `jsonc` reads JSON with comments
+(a `//` comment ends at a line feed or a lone CR, as in the agents' parsers) and trailing commas,
+numbers by the JSON grammar, keeping every value's byte span, and splices one member in or out,
+copying the neighbours' indent, line ending, colon and comma style, so every other byte stays
+(every object a removal empties stays, as `{}`). `plan_add` (Claude Desktop only) and
+`plan_remove` are pure and give `Change { path, before, after }` for a preview; each plan is
+re-read before it is offered (strict JSON for Claude Desktop, the entry reads back, nothing
+outside the splices changed). It refuses, changing nothing, a file that is not UTF-8 or does not
+parse (the error names line and column, never content), a non-object on the path and a
+duplicated key. `apply` refuses a read-only config file before writing anything, copies the old
+text to `<file>.toolcrab-backup` (overwritten each time, through `write_atomically`), then
+`System::replace_file` (`toolcrab_platform::owner_only::replace_if_unchanged`, which shares
+`write_atomically`'s temp-and-rename core) writes a temp file named uniquely per process and
+call beside the target (a link's target, the link kept) with the old permissions, reads the file
+again and refuses if it changed since the plan (Claude Desktop rewrites its config while
+running), and renames. A missing file is created (owner-only) only in an existing folder; a
+blank file counts as empty. It blocks, so never on the UI thread.
 
 ### Portability
 
@@ -957,7 +1017,9 @@ only when its problem changes (or after it was read fine), not at every draw.
   `FakeSource` (audio, monitor, processes), `FakePasteboard`, `FakeSpawner`, `FakeClock`,
   `FakePicker`, `FakeStopper`, `FakeRunner` (Homebrew: every upgrade and update is tested
   only against it); the MCP server takes a `Backend` (`FakeBackend` in tests); the
-  HAL watcher's listener bookkeeping is tested against `FakeHal`. `toolcrab_core::testing`
+  HAL watcher's listener bookkeeping is tested against `FakeHal`; agent detection, the
+  agent CLI runs and the config file edits against `FakeSystem` (in-memory files; the atomic
+  write, permissions, links and backup also in a temporary folder). `toolcrab_core::testing`
   (feature `test-support`) offers a temporary directory guard to all crates.
   `toolcrab_core::lease::Lease::with_clock` takes a fake clock, so the lease's end is tested
   to the nanosecond without waiting; each versioned store pins its JSON file byte for byte.

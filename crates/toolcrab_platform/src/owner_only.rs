@@ -3,8 +3,9 @@
 //! created plainly: the app's folders live under the user profile, private by its inherited ACL.
 
 use std::fs::{self, File};
-use std::io;
-use std::path::Path;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(unix)]
 use std::fs::{DirBuilder, OpenOptions};
@@ -49,35 +50,105 @@ pub fn create_file(path: &Path) -> io::Result<File> {
 /// leaves a half-written or empty file. The file and the folders made are the owner's only.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     use anyhow::Context;
-    use std::io::Write;
 
     let dir = path.parent().context("path has no parent directory")?;
     create_dirs(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    // Same directory as the target: a rename is atomic only within one file system.
     let mut temp = path.as_os_str().to_owned();
     temp.push(".tmp");
-    let temp = Path::new(&temp);
+    let temp = PathBuf::from(temp);
     // A stale temp may be looser or a link; a new file never writes through one.
-    if fs::symlink_metadata(temp).is_ok_and(|meta| !meta.is_dir()) {
-        let _ = fs::remove_file(temp);
+    if fs::symlink_metadata(&temp).is_ok_and(|meta| !meta.is_dir()) {
+        let _ = fs::remove_file(&temp);
     }
-    // On macOS `sync_all` is F_FULLFSYNC, which also flushes the drive's cache.
-    let written = create_file(temp).and_then(|mut file| {
+    let shown = temp.display().to_string();
+    Temp::write(temp, bytes)
+        .with_context(|| format!("cannot write {shown}"))?
+        .rename_over(path)
+        .with_context(|| format!("cannot replace {}", path.display()))
+}
+
+/// Replaces the file at `path` (its target, when a link; the link stays) by `bytes` like
+/// `write_atomically`, giving the new file the old one's permissions. Just before the rename the
+/// file must still hold `expected` (`None`: no file); `Ok(false)` when it does not, and nothing
+/// changed. A read-only file is refused.
+pub fn replace_if_unchanged(
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<&[u8]>,
+) -> io::Result<bool> {
+    let target = if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) {
+        fs::canonicalize(path)?
+    } else {
+        path.to_path_buf()
+    };
+    let old = match fs::metadata(&target) {
+        Ok(meta) => Some(meta.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    // On Unix a rename would replace it anyway; the user locked it on purpose.
+    if old.as_ref().is_some_and(fs::Permissions::readonly) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the file is read-only",
+        ));
+    }
+    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(io::Error::other("the path names no file"));
+    };
+    // Unique to this process and call: two writers never share a temp file.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut temp = name.to_owned();
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    temp.push(format!(".{}-{n}.tmp", std::process::id()));
+    let temp = Temp::write(dir.join(temp), bytes)?;
+    if let Some(old) = old {
+        fs::set_permissions(&temp.0, old)?;
+    }
+    let now = match fs::read(&target) {
+        Ok(now) => Some(now),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if now.as_deref() != expected {
+        return Ok(false);
+    }
+    temp.rename_over(&target)?;
+    Ok(true)
+}
+
+/// A new owner-only temp file beside its target (a rename is atomic only within one file
+/// system), removed when dropped; after a rename nothing is left at its name to remove.
+struct Temp(PathBuf);
+
+impl Temp {
+    /// Creates the new file `path` (create-new: an existing file or link there is never written
+    /// through) holding `bytes`, flushed to the disk.
+    fn write(path: PathBuf, bytes: &[u8]) -> io::Result<Temp> {
+        let mut file = create_file(&path)?;
+        let temp = Temp(path);
         file.write_all(bytes)?;
-        file.sync_all()
-    });
-    if let Err(error) = written {
-        let _ = fs::remove_file(temp);
-        return Err(error).with_context(|| format!("cannot write {}", temp.display()));
+        // On macOS `sync_all` is F_FULLFSYNC, which also flushes the drive's cache.
+        file.sync_all()?;
+        Ok(temp)
     }
-    if let Err(error) = fs::rename(temp, path) {
-        let _ = fs::remove_file(temp);
-        return Err(error).with_context(|| format!("cannot replace {}", path.display()));
+
+    fn rename_over(self, target: &Path) -> io::Result<()> {
+        // std's rename replaces an existing file on Unix and on Windows alike.
+        fs::rename(&self.0, target)?;
+        // Makes the rename itself durable; the new content is already in place, so a file
+        // system that cannot sync a directory is not an error.
+        if let Some(dir) = target.parent() {
+            let _ = File::open(dir).and_then(|dir| dir.sync_all());
+        }
+        Ok(())
     }
-    // Makes the rename itself durable; the new content is already in place, so a file system
-    // that cannot sync a directory is not an error.
-    let _ = File::open(dir).and_then(|dir| dir.sync_all());
-    Ok(())
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 /// Makes `dir` the owner's only: creates it (0700) when missing, then takes the group's and
@@ -268,6 +339,27 @@ mod tests {
             "a linked data folder is not followed either"
         );
         assert_eq!(mode(&outside.join("file")), 0o644);
+    }
+
+    #[test]
+    fn replace_uses_its_own_temp_and_leaves_other_files_alone() {
+        let dir = test_dir("replace-own-temp");
+        let path = dir.join("config.json");
+        fs::write(&path, b"old").unwrap();
+        fs::write(dir.join("config.json.tmp"), b"another writer's").unwrap();
+        assert!(replace_if_unchanged(&path, b"one", Some(b"old")).unwrap());
+        assert!(!replace_if_unchanged(&path, b"two", Some(b"old")).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+        let mut names: Vec<_> = fs::read_dir(&*dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["config.json", "config.json.tmp"]);
+        assert_eq!(
+            fs::read(dir.join("config.json.tmp")).unwrap(),
+            b"another writer's"
+        );
     }
 
     #[test]

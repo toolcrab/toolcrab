@@ -54,7 +54,9 @@ pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,
     HotkeysStatus, Key, ModifierKey, Modifiers, bind_each, hotkeys_one_by_one, pick_key_code,
 };
-pub use launch::{ChildGuard, RevealTarget, reveal_target, spawn_and_reap};
+#[cfg(target_os = "windows")]
+pub use launch::no_console_window;
+pub use launch::{ChildGuard, RevealTarget, output_within, reveal_target, spawn_and_reap};
 pub use login_item::{LoginAction, LoginCommand, LoginEntry, LoginItem, login_action};
 pub use os_words::{OsWords, os_words};
 pub use process::{ForceNeeded, Pid, StopMode, app_label, listen_address, walk_to_app};
@@ -1064,11 +1066,7 @@ pub fn os_version() -> Option<String> {
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        let output = std::process::Command::new("cmd")
-            .args(["/c", "ver"])
-            // Without it a GUI-subsystem parent has no console to share, so one would flash.
-            .creation_flags(::windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+        let output = no_console_window(std::process::Command::new("cmd").args(["/c", "ver"]))
             .output()
             .ok()?;
         let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
