@@ -596,6 +596,26 @@ pub fn request_microphone() -> bool {
     true
 }
 
+/// Seconds east of UTC of local time at `unix_secs`: from the system's time zone rules on macOS
+/// and Linux; on Windows the offset of now, whatever `unix_secs`. 0 where unknown. Cheap enough
+/// to call for every row of a list.
+pub fn utc_offset(unix_secs: i64) -> i32 {
+    #[cfg(unix)]
+    return unix::utc_offset(unix_secs);
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = unix_secs;
+        windows::utc_offset_now()
+    }
+
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = unix_secs;
+        0
+    }
+}
+
 /// The app in front now: on macOS the active app; on Windows the app of the foreground window
 /// (`None` for Toolcrab itself); on Linux the app of X11's active window in an X11 session.
 /// `None` when unknown, and always on Wayland, which tells no client what is in front. Not for

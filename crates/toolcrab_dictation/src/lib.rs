@@ -263,6 +263,14 @@ impl Shared {
         handle.elapsed().map(|_| handle.level())
     }
 
+    /// `read` of the service's latest snapshot; `None` while it does not run. Never waits for
+    /// it; `read` must stay short.
+    pub fn read_snapshot<R>(&self, read: impl FnOnce(&service::Snapshot) -> R) -> Option<R> {
+        lock(&self.running)
+            .as_ref()
+            .map(|running| running.handle.read_snapshot(read))
+    }
+
     /// How long the recording runs; `None` while nothing records or the service does not run.
     pub fn elapsed(&self) -> Option<Duration> {
         lock(&self.running).as_ref()?.handle.elapsed()

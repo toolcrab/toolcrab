@@ -1,11 +1,14 @@
-//! What the app shows of the dictation without a section: whether it records (for the tray
-//! mark) and the chosen model's state (for the settings page), brought from the service to the
-//! main thread through a channel and a GPUI task.
+//! What the app shows of the dictation: whether it records (for the tray mark), the chosen
+//! model's state (for the settings page) and the rows of the section's list, brought from the
+//! service to the main thread through a channel and a GPUI task.
 
 pub mod contract;
 mod language_picker;
+pub mod logic;
 pub mod panel;
+mod section;
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +21,7 @@ use toolcrab_ui::{key, t};
 
 use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
-use crate::service::ModelState;
+use crate::service::{MicProblem, ModelState};
 
 /// The least time between two updates of the model: a download reports every megabyte.
 const UPDATE_GAP: Duration = Duration::from_millis(100);
@@ -140,41 +143,50 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
     }
 }
 
-/// Whether a dictation records, its phase and the chosen model's state, as the main thread
-/// last heard.
+/// Whether a dictation records, its phase, the chosen model's state and the dictations, as the
+/// main thread last heard.
 pub struct DictationModel {
     pub recording: bool,
     pub phase: panel::Phase,
     /// `None` while the service does not run.
     pub model: Option<ModelState>,
+    /// The microphone's last problem.
+    pub mic: Option<MicProblem>,
+    /// The rows of the list, rebuilt only when the service's `Snapshot::revision` changes.
+    pub items: Rc<Vec<logic::Item>>,
+    revision: u64,
+    /// Why the last start from the section did not happen; cleared by the next change of phase.
+    pub refusal: Option<String>,
 }
 
 impl DictationModel {
-    /// Creates the model and follows the service's changes; it notifies only when the
-    /// recording, the phase or the model state changes, at most once per `UPDATE_GAP`, and always with
-    /// the latest state. Create it once per app.
+    /// Creates the model and follows the service's changes; it notifies only when something it
+    /// holds changes, at most once per `UPDATE_GAP`, and always with the latest state. Create it
+    /// once per app.
     pub fn new(shared: Arc<Shared>, cx: &mut App) -> Entity<Self> {
         let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
         shared.set_on_change(Arc::new(move || {
             let _ = sender.unbounded_send(());
         }));
-        let model = cx.new(|_| Self {
-            recording: shared.recording(),
-            phase: shared.phase(),
-            model: shared.model(),
+        let model = cx.new(|_| {
+            let mut model = Self {
+                recording: false,
+                phase: panel::Phase::Idle,
+                model: None,
+                mic: None,
+                items: Rc::default(),
+                revision: 0,
+                refusal: None,
+            };
+            model.follow(&shared);
+            model
         });
         let weak = model.downgrade();
         cx.spawn(async move |cx| {
             while changes.next().await.is_some() {
                 while changes.try_recv().is_ok() {}
-                let (recording, phase, state) =
-                    (shared.recording(), shared.phase(), shared.model());
                 let alive = weak.update(cx, |model, cx| {
-                    if model.recording != recording || model.phase != phase || model.model != state
-                    {
-                        model.recording = recording;
-                        model.phase = phase;
-                        model.model = state;
+                    if model.follow(&shared) {
                         cx.notify();
                     }
                 });
@@ -186,6 +198,35 @@ impl DictationModel {
         })
         .detach();
         model
+    }
+
+    /// Takes the service's state now; whether anything changed.
+    fn follow(&mut self, shared: &Shared) -> bool {
+        let (recording, phase, state) = (shared.recording(), shared.phase(), shared.model());
+        let mic = shared.read_snapshot(|s| s.mic.clone()).flatten();
+        let revision = self.revision;
+        let rows = shared
+            .read_snapshot(|s| {
+                (s.revision != revision).then(|| (s.revision, logic::items(&s.dictations)))
+            })
+            .flatten();
+        let mut changed = false;
+        if self.phase != phase {
+            self.refusal = None;
+            changed = true;
+        }
+        if self.recording != recording || self.model != state || self.mic != mic {
+            changed = true;
+        }
+        (self.recording, self.phase, self.model, self.mic) = (recording, phase, state, mic);
+        if let Some((revision, items)) = rows {
+            self.revision = revision;
+            if *self.items != items {
+                self.items = Rc::new(items);
+                changed = true;
+            }
+        }
+        changed
     }
 }
 

@@ -39,7 +39,7 @@ pub const MARGIN: f64 = 24.0;
 /// How often the level and the time are redrawn while recording.
 const TICK: Duration = Duration::from_millis(60);
 /// Bars of the level meter.
-const BARS: usize = 5;
+pub(super) const BARS: usize = 5;
 /// Peaks this far below full scale (dB) show no bar.
 const FLOOR_DB: f32 = -60.0;
 /// A recording longer than this is discarded only after a second click.
@@ -185,7 +185,7 @@ fn open_window(
 }
 
 /// The feature's hotkey as the settings page shows it; `None` without one.
-fn hotkey(cx: &App) -> Option<String> {
+pub(super) fn hotkey(cx: &App) -> Option<String> {
     if toolcrab_ui::i18n::words().desktop_assigns_hotkeys {
         return hotkeys::assigned(hotkeys::status(cx), ID).key;
     }

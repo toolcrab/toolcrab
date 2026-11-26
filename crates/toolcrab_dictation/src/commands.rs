@@ -708,6 +708,7 @@ mod tests {
             mic: Some(MicProblem::Failed("busy".into())),
             loaded: true,
             tags: Vec::new(),
+            revision: 1,
         };
         for answer in [
             status(&snapshot, None),

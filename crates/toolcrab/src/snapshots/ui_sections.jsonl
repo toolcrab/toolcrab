@@ -4,4 +4,5 @@
 {"section":"monitor","title_key":"monitor.section.title","title":"System monitor","page":"monitor","shows_clipboard":false}
 {"section":"processes","title_key":"processes.section.title","title":"Processes","page":"processes","shows_clipboard":false}
 {"section":"homebrew","title_key":"homebrew.section.title","title":"Homebrew","page":"homebrew","shows_clipboard":false}
+{"section":"dictation","title_key":"dictation.section.title","title":"Dictation","page":"dictation","shows_clipboard":false}
 {"section":"timer","title_key":"timer.section.title","title":"Timer","page":"timer","shows_clipboard":false}

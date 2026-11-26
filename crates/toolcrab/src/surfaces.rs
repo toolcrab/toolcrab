@@ -231,13 +231,14 @@ fn an_absent_capability_hides_only_its_features_items() {
     }
 }
 
-const TABS: [&str; 7] = [
+const TABS: [&str; 8] = [
     "clipboard",
     "audio",
     "color",
     "monitor",
     "processes",
     "homebrew",
+    "dictation",
     "timer",
 ];
 const QUICK: [&str; 4] = [

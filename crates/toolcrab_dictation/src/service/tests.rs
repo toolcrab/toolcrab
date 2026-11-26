@@ -505,6 +505,33 @@ fn calls_that_do_not_apply_are_refused_and_change_nothing() {
 }
 
 #[test]
+fn the_revision_changes_with_the_dictations_only_and_never_repeats_after_a_restart() {
+    let rig = rig("revision");
+    let handle = rig.start();
+    let loaded = handle.snapshot().revision;
+    assert_ne!(loaded, 0, "published at least once");
+    handle.model_cancel().unwrap();
+    assert_eq!(handle.snapshot().revision, loaded, "nothing listed changed");
+    let id = handle.start_recording().unwrap();
+    let recording = handle.snapshot().revision;
+    assert!(recording > loaded);
+    handle.stop().unwrap();
+    let stopped = handle.snapshot().revision;
+    assert!(stopped > recording);
+    handle.delete(&id).unwrap();
+    let deleted = handle.snapshot().revision;
+    assert!(deleted > stopped);
+    assert!(handle.snapshot().dictations.is_empty());
+    handle.shutdown();
+    let again = rig.start();
+    assert!(
+        again.snapshot().revision > deleted,
+        "the same empty list of a new service still counts as new"
+    );
+    again.shutdown();
+}
+
+#[test]
 fn recording_holds_the_activity_keep_awake_and_the_live_numbers() {
     let rig = rig("span");
     let handle = rig.start();

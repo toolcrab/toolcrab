@@ -1,12 +1,13 @@
-//! The dictation's `FeatureUi`: its `[dictation]` settings and their page, the global hotkey
-//! that toggles a recording and the tray mark while one records. It declares no section, so
-//! it has no tab, tool, quick item or widget.
+//! The dictation's `FeatureUi`: its section (a tab in the popover and the island, a tool in the
+//! main window), its `[dictation]` settings and their page, the global hotkey that toggles a
+//! recording and the tray mark while one records. It has no quick item or widget.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Entity, Global, IntoElement, ParentElement, SharedString, Styled, Subscription, div,
+    App, Div, Entity, Global, IntoElement, ParentElement, SharedString, Styled, Subscription,
+    Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
@@ -17,9 +18,9 @@ use toolcrab_core::{Command, Settings};
 use toolcrab_platform::{Capability, TrayMark};
 use toolcrab_speech::models::{MODELS, SMALL_Q5, TURBO_Q5};
 use toolcrab_ui::attention::Severity;
-use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange};
+use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
-use toolcrab_ui::{Lucide, host, key, t};
+use toolcrab_ui::{Lucide, Section, host, key, t};
 
 use super::language_picker;
 use super::{DictationModel, language_name, model_view};
@@ -92,6 +93,33 @@ impl FeatureUi for DictationFeatureUi {
         apply(cx);
     }
 
+    fn section(&self) -> Option<SectionSpec> {
+        Some(SectionSpec {
+            title_key: key!("dictation.section.title"),
+            shows_clipboard: false,
+        })
+    }
+
+    fn first_height(&self, cx: &App) -> f32 {
+        super::section::wanted_height(cx)
+    }
+
+    fn build_section(
+        &self,
+        at: &SectionContext,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Section> {
+        let model = cx.try_global::<DictationUi>()?.0.clone();
+        Some(super::section::section(
+            model,
+            self.shared.clone(),
+            at.presentation,
+            at.close.clone(),
+            cx,
+        ))
+    }
+
     fn hotkey(&self, cx: &App) -> Option<String> {
         Some(dictation_settings(cx).hotkey).filter(|text| !text.trim().is_empty())
     }
@@ -142,7 +170,8 @@ impl FeatureUi for DictationFeatureUi {
     }
 }
 
-fn model_label(id: &str) -> String {
+/// The model's name and size, as the settings page offers it.
+pub(super) fn model_label(id: &str) -> String {
     let name = match id {
         TURBO_Q5 => t!("settings.dictation.model_turbo_q5"),
         SMALL_Q5 => t!("settings.dictation.model_small"),
@@ -159,49 +188,53 @@ fn model_label(id: &str) -> String {
 /// not run, as the commands need it.
 fn model_state_field() -> Control {
     Control::custom("dictation_model_state", |options, _, cx| {
-        let state = cx
-            .try_global::<DictationUi>()
-            .and_then(|ui| ui.0.read(cx).model.clone());
-        let model = dictation_settings(cx).model();
-        let view = model_view(&state.clone().unwrap_or_default(), model.bytes);
-        let mut row = capped(h_flex(), options.layout())
-            .min_h_6()
-            .gap_2()
-            .items_center()
-            .justify_end();
-        if let Some(fraction) = view.fraction {
-            row = row.child(
-                Progress::new("dictation-model-progress")
-                    .w_20()
-                    .value(fraction * 100.0),
-            );
-        }
-        let theme = cx.theme();
-        let alert = view.alert.map(|severity| match severity {
-            Severity::Warning => (IconName::TriangleAlert, theme.warning),
-            Severity::Error => (IconName::CircleAlert, theme.danger),
-        });
-        let mut text = div().text_xs().child(view.text);
-        let alerted = alert.is_some();
-        if let Some((icon, color)) = alert {
-            row = row.child(Icon::new(icon).small().text_color(color));
-            text = text.text_color(color);
-        } else if view.button.is_none() {
-            row = row.child(Icon::from(Lucide::Check).small());
-        }
-        row = row.child(text);
-        if let Some((label, command)) = view.button {
-            let button = Button::new("dictation-model-action")
-                .label(label)
-                .small()
-                .disabled(state.is_none());
-            let button = if alerted { button.primary() } else { button };
-            row = row.child(button.on_click(move |_, _, cx| {
-                host::dispatch(Command::new(command, json!({})), cx);
-            }));
-        }
-        row.into_any_element()
+        let row = capped(h_flex(), options.layout()).justify_end();
+        model_state(row, cx).into_any_element()
     })
+}
+
+/// Fills `row` with the chosen model's state: the progress of a download, a mark, the text and
+/// the button that fits (Download, Cancel, Try again). Shared by the settings page and the
+/// section.
+pub(super) fn model_state(row: Div, cx: &App) -> Div {
+    let state = cx
+        .try_global::<DictationUi>()
+        .and_then(|ui| ui.0.read(cx).model.clone());
+    let model = dictation_settings(cx).model();
+    let view = model_view(&state.clone().unwrap_or_default(), model.bytes);
+    let mut row = row.min_h_6().gap_2().items_center();
+    if let Some(fraction) = view.fraction {
+        row = row.child(
+            Progress::new("dictation-model-progress")
+                .w_20()
+                .value(fraction * 100.0),
+        );
+    }
+    let theme = cx.theme();
+    let alert = view.alert.map(|severity| match severity {
+        Severity::Warning => (IconName::TriangleAlert, theme.warning),
+        Severity::Error => (IconName::CircleAlert, theme.danger),
+    });
+    let mut text = div().text_xs().min_w_0().child(view.text);
+    let alerted = alert.is_some();
+    if let Some((icon, color)) = alert {
+        row = row.child(Icon::new(icon).small().text_color(color));
+        text = text.text_color(color);
+    } else if view.button.is_none() {
+        row = row.child(Icon::from(Lucide::Check).small());
+    }
+    row = row.child(text);
+    if let Some((label, command)) = view.button {
+        let button = Button::new("dictation-model-action")
+            .label(label)
+            .small()
+            .disabled(state.is_none());
+        let button = if alerted { button.primary() } else { button };
+        row = row.child(button.on_click(move |_, _, cx| {
+            host::dispatch(Command::new(command, json!({})), cx);
+        }));
+    }
+    row
 }
 
 fn days_label(days: AudioDays) -> String {

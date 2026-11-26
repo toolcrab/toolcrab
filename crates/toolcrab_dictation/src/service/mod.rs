@@ -260,7 +260,13 @@ pub struct Snapshot {
     pub loaded: bool,
     /// Every tag with its use count, most used first, then by name.
     pub tags: Vec<TagUse>,
+    /// Changes whenever `dictations` changes, also across restarts of the service, and only
+    /// then; so a view rebuilds its rows only when this differs.
+    pub revision: u64,
 }
+
+/// The last `Snapshot::revision` given out in this process.
+static REVISION: AtomicU64 = AtomicU64::new(0);
 
 /// Why a call changed nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -386,8 +392,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    fn publish(&self, snapshot: Snapshot) {
-        *lock(&self.snapshot) = snapshot;
+    fn publish(&self, mut snapshot: Snapshot) {
+        {
+            let mut current = lock(&self.snapshot);
+            snapshot.revision =
+                if current.dictations == snapshot.dictations && current.revision != 0 {
+                    current.revision
+                } else {
+                    REVISION.fetch_add(1, Ordering::Relaxed) + 1
+                };
+            *current = snapshot;
+        }
         let on_change = lock(&self.on_change).clone();
         if let Some(on_change) = on_change {
             on_change();
@@ -694,6 +709,7 @@ impl Controller {
             mic: self.mic.clone(),
             loaded,
             tags: tags::uses(&self.tags, &self.list),
+            revision: 0,
         }
     }
 
