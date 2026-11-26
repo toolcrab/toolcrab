@@ -189,7 +189,7 @@ pub(super) fn hotkey(cx: &App) -> Option<String> {
     if toolcrab_ui::i18n::words().desktop_assigns_hotkeys {
         return hotkeys::assigned(hotkeys::status(cx), ID).key;
     }
-    Some(dictation_settings(cx).hotkey).filter(|text| !text.trim().is_empty())
+    hotkeys::shown_text(&dictation_settings(cx).hotkey)
 }
 
 fn dispatch(name: &'static str, cx: &mut App) {
@@ -267,7 +267,7 @@ impl PanelView {
             .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
             .child(elapsed_text(self.shared.elapsed().unwrap_or_default()));
         let row = h_flex().flex_1().gap_2().items_center().child(
-            Icon::from(Lucide::Mic)
+            Icon::from(Lucide::MicAudioLines)
                 .small()
                 .text_color(cx.theme().danger),
         );

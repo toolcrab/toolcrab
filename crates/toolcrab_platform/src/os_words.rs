@@ -151,8 +151,8 @@ pub const MACOS: OsWords = OsWords {
             "dictation",
             &[
                 "f5",
-                "opt+opt",
                 "ctrl+ctrl",
+                "opt+opt",
                 "ctrl+opt+cmd+d",
                 "ctrl+opt+cmd+space",
                 "ctrl+opt+d",
@@ -327,8 +327,8 @@ mod tests {
                 "dictation",
                 &[
                     "f5",
-                    "opt+opt",
                     "ctrl+ctrl",
+                    "opt+opt",
                     "ctrl+opt+cmd+d",
                     "ctrl+opt+cmd+space",
                     "ctrl+opt+d",
@@ -337,7 +337,7 @@ mod tests {
         ];
         assert_eq!(
             MACOS.hotkey_suggestions, macos,
-            "f5 first: the microphone key"
+            "f5 first: the microphone key; Option twice after Control twice, Claude takes it"
         );
         let windows: &[(&str, &[&str])] = &[
             ("open", &["ctrl+alt+shift+t"]),

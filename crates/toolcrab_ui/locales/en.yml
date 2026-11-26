@@ -387,7 +387,7 @@ settings:
       others: "Asks the runners on this %{computer} (127.0.0.1) which models are loaded, only while the monitor is on screen. Nothing is loaded or unloaded."
   dictation:
     weaker_languages: "Weaker languages"
-    weaker_warning: "The speech model knows these languages less well: the text comes out noticeably worse than in the languages above."
+    weaker_warning: "The speech model knows the marked languages less well: the text comes out noticeably worse than in the others."
     fallback_auto: "The model's best guess"
     fallback_description: "For speech whose language the model cannot tell for sure: its best guess among the languages you chose, or always the language picked here."
     model_description: "Turns speech into text on this machine; nothing is sent anywhere. It is downloaded once."

@@ -385,7 +385,7 @@ settings:
       others: "Demande aux moteurs de votre %{computer} (127.0.0.1) quels modèles sont chargés, seulement quand le moniteur est à l’écran. Rien n’est chargé ni déchargé."
   dictation:
     weaker_languages: "Langues moins bien reconnues"
-    weaker_warning: "Le modèle connaît moins bien ces langues : le texte obtenu est nettement moins bon que dans les langues ci-dessus."
+    weaker_warning: "Le modèle connaît moins bien les langues marquées : le texte obtenu est nettement moins bon que dans les autres."
     fallback_auto: "La meilleure hypothèse du modèle"
     fallback_description: "Pour la parole dont le modèle ne reconnaît pas la langue avec certitude : sa meilleure hypothèse parmi les langues choisies, ou toujours la langue choisie ici."
     model_description: "Transforme la parole en texte sur cet appareil ; rien n’est envoyé. Il est téléchargé une fois."

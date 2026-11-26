@@ -608,6 +608,25 @@ mod tests {
     }
 
     #[test]
+    fn the_hint_and_tooltip_name_the_key_as_the_settings_row_shows_it() {
+        let shown = toolcrab_ui::hotkeys::shown_text;
+        let twice = shown("opt+opt").unwrap();
+        let line = hint(false, Delivery::Copy, Some(&twice));
+        assert!(line.contains(&format!("or {twice},")), "{line}");
+        assert!(!line.contains("opt+opt"), "{line}");
+        assert!(hint(false, Delivery::Copy, shown("f5").as_deref()).contains("or F5,"));
+        let chord = shown("ctrl+opt+cmd+d").unwrap();
+        assert_ne!(chord, "ctrl+opt+cmd+d");
+        assert!(hint(true, Delivery::Nothing, Some(&chord)).contains(&chord));
+        assert!(quick_tooltip(QuickButton::Dictate, Some(&chord)).contains(&chord));
+        assert_eq!(
+            hint(false, Delivery::Copy, shown("").as_deref()),
+            hint(false, Delivery::Copy, None),
+            "no hotkey names none"
+        );
+    }
+
+    #[test]
     fn delivery_pastes_only_when_copied_wanted_and_offered() {
         assert_eq!(delivery(false, true, true), Delivery::Nothing);
         assert_eq!(delivery(true, false, true), Delivery::Copy);

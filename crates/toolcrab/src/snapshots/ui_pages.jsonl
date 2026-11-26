@@ -7,6 +7,6 @@
 {"page":"color","title":"Colour","icon":"Pipette"}
 {"page":"monitor","title":"Monitor","icon":"Gauge"}
 {"page":"timer","title":"Timer","icon":"Timer"}
-{"page":"dictation","title":"Dictation","icon":"Mic"}
+{"page":"dictation","title":"Dictation","icon":"MicAudioLines"}
 {"page":"processes","title":"Processes","icon":"Cpu"}
 {"page":"homebrew","title":"Homebrew","icon":"Package"}

@@ -59,7 +59,7 @@ impl Render for QuickDictate {
         let key = has_hotkeys().then(|| panel::hotkey(cx)).flatten();
         let toggle = toolcrab_ui::quick_toggle(
             "quick-dictation",
-            Lucide::Mic,
+            Lucide::MicAudioLines,
             button == QuickButton::Stop,
             button == QuickButton::Stop,
             quick_tooltip(button, key.as_deref()),

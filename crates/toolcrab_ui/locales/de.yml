@@ -378,7 +378,7 @@ settings:
       others: "Fragt die Runner auf diesem %{computer} (127.0.0.1), welche Modelle geladen sind, nur solange der Monitor sichtbar ist. Nichts wird geladen oder entladen."
   dictation:
     weaker_languages: "Schwächere Sprachen"
-    weaker_warning: "Diese Sprachen kennt das Sprachmodell schlechter: Der Text wird spürbar schlechter als in den Sprachen oben."
+    weaker_warning: "Die markierten Sprachen kennt das Sprachmodell schlechter: Der Text wird spürbar schlechter als in den anderen."
     fallback_auto: "Beste Vermutung des Modells"
     fallback_description: "Für Sprache, deren Sprache das Modell nicht sicher erkennt: seine beste Vermutung unter den gewählten Sprachen oder immer die hier gewählte Sprache."
     model_description: "Wandelt Sprache auf diesem Gerät in Text um; nichts wird gesendet. Es wird einmal heruntergeladen."

@@ -31,6 +31,7 @@ mod icon;
 mod keyboard_layout;
 mod level;
 pub(crate) mod login_item;
+mod main_queue;
 mod media;
 mod modifier_taps;
 mod monitor;

@@ -1,6 +1,7 @@
 //! Pasting into the frontmost app: the Accessibility permission and a synthetic ⌘V.
 
 use std::ffi::c_void;
+use std::time::Duration;
 
 use objc2_app_kit::NSRunningApplication;
 use objc2_core_graphics::{
@@ -8,7 +9,7 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString};
 
-use crate::macos::keyboard_layout;
+use crate::macos::{keyboard_layout, main_queue};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -36,10 +37,16 @@ pub(crate) fn this_app_is_active() -> bool {
     NSRunningApplication::currentApplication().isActive()
 }
 
+/// How long a paste off the main thread waits for it to read the keyboard layout.
+const LAYOUT_WAIT: Duration = Duration::from_millis(500);
+
 /// Sends ⌘ plus the key that types `v` under ⌘ in the current layout (Dvorak moves it), which
-/// is what the app's Paste menu item matches.
+/// is what the app's Paste menu item matches. Any thread: the layout is read on the main
+/// thread, and the US key is used when the main thread is busy for longer than a moment.
 pub(crate) fn paste_into_frontmost() -> anyhow::Result<()> {
-    let key: CGKeyCode = keyboard_layout::letter_key_code(&keyboard_layout::command_layer(), 'v');
+    let layer =
+        main_queue::on_main(LAYOUT_WAIT, keyboard_layout::command_layer).unwrap_or_default();
+    let key: CGKeyCode = keyboard_layout::letter_key_code(&layer, 'v');
     let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState);
     for key_down in [true, false] {
         let event = CGEvent::new_keyboard_event(source.as_deref(), key, key_down)

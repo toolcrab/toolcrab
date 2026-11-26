@@ -385,7 +385,7 @@ settings:
       others: "Consulta a los ejecutores de esta %{computer} (127.0.0.1) qué modelos están cargados, solo mientras el monitor está en pantalla. No se carga ni se descarga nada."
   dictation:
     weaker_languages: "Idiomas más débiles"
-    weaker_warning: "El modelo conoce peor estos idiomas: el texto sale notablemente peor que en los idiomas de arriba."
+    weaker_warning: "El modelo conoce peor los idiomas marcados: el texto sale notablemente peor que en los demás."
     fallback_auto: "La mejor suposición del modelo"
     fallback_description: "Para la voz cuyo idioma el modelo no distingue con seguridad: su mejor suposición entre los idiomas elegidos, o siempre el idioma elegido aquí."
     model_description: "Convierte la voz en texto en este equipo; no se envía nada. Se descarga una vez."

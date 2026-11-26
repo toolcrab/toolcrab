@@ -95,7 +95,7 @@ pub fn section(
     Section {
         id: ID,
         title_key: toolcrab_ui::key!("dictation.section.title"),
-        icon: Lucide::Mic.into(),
+        icon: Lucide::MicAudioLines.into(),
         view: AnyView::from(view),
         height: Rc::new(wanted_height),
         focus: Rc::new(|_, _| {}),
@@ -254,7 +254,7 @@ impl DictationSection {
         let button = match state {
             MainButton::Dictate { blocked } => button
                 .primary()
-                .icon(Lucide::Mic)
+                .icon(Lucide::MicAudioLines)
                 .label(t!("dictation.section.dictate"))
                 .disabled(blocked.is_some()),
             MainButton::Stop => button

@@ -550,7 +550,7 @@ fn recording_holds_the_activity_keep_awake_and_the_live_numbers() {
         glances,
         [Glance::SetActivity(Activity {
             id: ACTIVITY,
-            glyph: Glyph::Mic,
+            glyph: Glyph::Dictation,
             text: None,
             priority: Priority::High,
             left: None,

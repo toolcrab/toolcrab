@@ -933,7 +933,7 @@ impl Controller {
         self.shared.started_at.store(now, Ordering::Release);
         self.glances.set_activity(Activity {
             id: ACTIVITY,
-            glyph: Glyph::Mic,
+            glyph: Glyph::Dictation,
             text: None,
             priority: Priority::High,
             left: None,
@@ -1392,7 +1392,7 @@ impl Controller {
     fn failed(&mut self, id: &str, error: String) {
         let why = error.clone();
         if self.change(id, |d| d.fail(why)).is_ok() {
-            let notice = Notice::new(NOTICE, Glyph::Mic, Label::key(FAILED)).detail(error);
+            let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(FAILED)).detail(error);
             self.glances.notice(notice);
         }
     }
@@ -1417,7 +1417,7 @@ impl Controller {
         if d.recovered {
             return;
         }
-        let notice = |key| Notice::new(NOTICE, Glyph::Mic, Label::key(key));
+        let notice = |key| Notice::new(NOTICE, Glyph::Dictation, Label::key(key));
         if d.text.trim().is_empty() {
             self.glances.notice(notice(EMPTY));
             return;
@@ -1448,7 +1448,7 @@ impl Controller {
         if self.paste_at.is_some_and(|at| at <= now) {
             self.paste_at = None;
             if let Err(error) = self.outlet.paste() {
-                let notice = Notice::new(NOTICE, Glyph::Mic, Label::key(PASTE_FAILED))
+                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
                     .detail(format!("{error:#}"));
                 self.glances.notice(notice);
             }

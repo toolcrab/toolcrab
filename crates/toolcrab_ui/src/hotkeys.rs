@@ -499,6 +499,16 @@ pub fn shown(hotkey: &Hotkey) -> String {
     }
 }
 
+/// Hotkey text `text` as `shown` writes it; `None` when blank, the text itself when it does not
+/// parse.
+pub fn shown_text(text: &str) -> Option<String> {
+    match Hotkey::parse(text) {
+        Ok(Some(hotkey)) => Some(shown(&hotkey)),
+        Ok(None) => None,
+        Err(_) => Some(text.trim().to_string()),
+    }
+}
+
 /// `hotkey`'s key caps; a double tap's modifier cap is followed by "twice".
 fn caps(hotkey: &Hotkey) -> AnyElement {
     let cap = Kbd::new(stroke(hotkey)).outline();
@@ -980,8 +990,8 @@ mod tests {
             written(free, &MACOS),
             [
                 "f5",
-                "opt+opt",
                 "ctrl+ctrl",
+                "opt+opt",
                 "ctrl+opt+cmd+d",
                 "ctrl+opt+cmd+space",
                 "ctrl+opt+d"
@@ -997,12 +1007,12 @@ mod tests {
                 suggestions("dictation", "ctrl+opt+d", &MACOS, &used),
                 &MACOS
             ),
-            ["f5", "opt+opt", "ctrl+ctrl", "ctrl+opt+cmd+d"],
+            ["f5", "ctrl+ctrl", "opt+opt", "ctrl+opt+cmd+d"],
             "another's however written, and its own current one"
         );
         assert_eq!(
             written(suggestions("dictation", "f5", &MACOS, &used), &MACOS),
-            ["opt+opt", "ctrl+ctrl", "ctrl+opt+cmd+d", "ctrl+opt+d"],
+            ["ctrl+ctrl", "opt+opt", "ctrl+opt+cmd+d", "ctrl+opt+d"],
             "its own registered key is not another's"
         );
         assert_eq!(
@@ -1036,8 +1046,8 @@ mod tests {
                 &MACOS
             ),
             [
-                "opt+opt",
                 "ctrl+ctrl",
+                "opt+opt",
                 "ctrl+opt+cmd+d",
                 "ctrl+opt+cmd+space",
                 "ctrl+opt+d"
@@ -1118,6 +1128,21 @@ mod tests {
         for plain in ["opt+space", "ctrl+opt+d", "f5"] {
             assert!(!twice(plain).contains("twice"), "{plain}");
         }
+    }
+
+    #[test]
+    fn hotkey_text_shows_as_key_caps_and_a_bad_one_as_written() {
+        let (option, chord) = if cfg!(target_os = "macos") {
+            ("⌥", "⌃⌥⌘D".to_string())
+        } else {
+            ("Alt", Kbd::format(&keystroke("ctrl+opt+cmd+d").unwrap()))
+        };
+        assert_eq!(shown_text("opt+opt"), Some(format!("{option} twice")));
+        assert_eq!(shown_text("f5"), Some("F5".into()));
+        assert_eq!(shown_text("ctrl+opt+cmd+d"), Some(chord));
+        assert_eq!(shown_text(""), None);
+        assert_eq!(shown_text("   "), None);
+        assert_eq!(shown_text(" ctrl+nope "), Some("ctrl+nope".into()));
     }
 
     #[test]

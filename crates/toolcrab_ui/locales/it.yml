@@ -385,7 +385,7 @@ settings:
       others: "Chiede ai runner su questo %{computer} (127.0.0.1) quali modelli sono caricati, solo mentre il monitoraggio è sullo schermo. Nulla viene caricato o scaricato."
   dictation:
     weaker_languages: "Lingue più deboli"
-    weaker_warning: "Il modello conosce peggio queste lingue: il testo risulta nettamente peggiore che nelle lingue sopra."
+    weaker_warning: "Il modello conosce peggio le lingue contrassegnate: il testo risulta nettamente peggiore che nelle altre."
     fallback_auto: "L’ipotesi migliore del modello"
     fallback_description: "Per il parlato di cui il modello non riconosce con certezza la lingua: la sua ipotesi migliore tra le lingue scelte, o sempre la lingua scelta qui."
     model_description: "Trasforma la voce in testo su questo dispositivo; non viene inviato nulla. Si scarica una volta."

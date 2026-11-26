@@ -1,7 +1,9 @@
 //! The languages row of the settings page: a one-line summary of the chosen languages that
-//! opens a filterable list of all offered ones, the weaker ones apart under their warning.
+//! opens a filterable list of all offered ones, the weaker ones last and marked, their warning
+//! under the list.
 //! Each click checks or unchecks one language and the list stays open; the last one stays.
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, SharedString, Styled,
     Subscription, Task, Window, div, px,
@@ -11,7 +13,7 @@ use gpui_component::searchable_list::{
     SearchableListChange, SearchableListDelegate, SearchableListItem,
 };
 use gpui_component::setting::RenderOptions;
-use gpui_component::{ActiveTheme, IndexPath, Sizable, StyledExt, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, IconName, IndexPath, Sizable, StyledExt, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_speech::languages::{LANGUAGES, Tier};
 use toolcrab_ui::settings_page::FIELD_MAX_W;
@@ -93,6 +95,8 @@ pub fn applied_codes(settings: &DictationSettings) -> Vec<String> {
 pub struct Language {
     code: &'static str,
     name: SharedString,
+    /// One of the weaker languages: the row carries the warning mark.
+    weak: bool,
 }
 
 impl SearchableListItem for Language {
@@ -110,6 +114,50 @@ impl SearchableListItem for Language {
         let query = query.trim().to_lowercase();
         self.name.to_lowercase().contains(&query) || self.code.starts_with(&query)
     }
+
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        h_flex()
+            .gap_1()
+            .items_center()
+            .child(div().min_w_0().truncate().child(self.name.clone()))
+            .when(self.weak, |row| row.child(weak_mark(cx)))
+    }
+}
+
+/// The mark of a weaker language, in its row and beside the warning under the list.
+fn weak_mark(cx: &App) -> Icon {
+    Icon::new(IconName::TriangleAlert)
+        .xsmall()
+        .text_color(cx.theme().warning)
+}
+
+/// The warning under the list: the virtual list gives every group heading one height, so a
+/// heading taller than one line would overlap the rows.
+fn weak_warning(cx: &App) -> AnyElement {
+    h_flex()
+        .p_1()
+        .gap_2()
+        .items_start()
+        .child(div().pt_0p5().child(weak_mark(cx)))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .child(t!(key!("settings.dictation.weaker_languages"))),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!(key!("settings.dictation.weaker_warning"))),
+                ),
+        )
+        .into_any_element()
 }
 
 /// The two groups of `offered` and, per group with a match, its matching rows.
@@ -120,15 +168,24 @@ pub struct Languages {
 
 impl Languages {
     fn new() -> Self {
-        let groups = offered().map(|codes| {
+        let [main, weaker] = offered().map(|codes| {
             codes
                 .into_iter()
                 .map(|code| Language {
                     code,
                     name: language_name(code).to_string().into(),
+                    weak: false,
                 })
                 .collect::<Vec<_>>()
         });
+        let weaker = weaker
+            .into_iter()
+            .map(|language| Language {
+                weak: true,
+                ..language
+            })
+            .collect();
+        let groups = [main, weaker];
         let matched = groups
             .iter()
             .enumerate()
@@ -183,39 +240,6 @@ impl SearchableListDelegate for Languages {
             })
             .collect();
         Task::ready(())
-    }
-
-    fn render_section_header(
-        &self,
-        section: usize,
-        _: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
-        let (group, _) = self.matched.get(section)?;
-        if *group == 0 {
-            return None;
-        }
-        let muted = cx.theme().muted_foreground;
-        Some(
-            v_flex()
-                .px_2()
-                .pt_2()
-                .pb_1()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_medium()
-                        .child(t!(key!("settings.dictation.weaker_languages"))),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(t!(key!("settings.dictation.weaker_warning"))),
-                )
-                .into_any_element(),
-        )
     }
 
     /// Applies the toggle unless it would leave no language chosen.
@@ -306,6 +330,7 @@ pub fn render(options: &RenderOptions, window: &mut Window, cx: &mut App) -> Any
         .search_placeholder(t!("settings.dictation.languages_filter"))
         .menu_width(px(280.))
         .menu_max_h(px(360.))
+        .footer(|_, cx| weak_warning(cx))
         .w_full()
         .render_trigger(|trigger, _, cx| {
             let names: Vec<&str> = trigger
@@ -401,10 +426,30 @@ mod tests {
     }
 
     #[test]
+    fn only_the_weaker_languages_carry_the_mark() {
+        let languages = Languages::new();
+        let weak = |section, rows: usize| -> Vec<bool> {
+            (0..rows)
+                .map(|row| {
+                    let index = IndexPath::default().section(section).row(row);
+                    languages.item(index).unwrap().weak
+                })
+                .collect()
+        };
+        assert!(weak(0, 32).iter().all(|weak| !weak), "no main language");
+        assert!(weak(1, 12).iter().all(|weak| *weak), "every weaker one");
+        let first = IndexPath::default().section(1);
+        let last = IndexPath::default().section(1).row(11);
+        assert!(languages.item(first).unwrap().weak && languages.item(last).unwrap().weak);
+        assert!(!languages.item(IndexPath::default().row(31)).unwrap().weak);
+    }
+
+    #[test]
     fn a_language_is_found_by_its_name_or_code() {
         let ukrainian = Language {
             code: "uk",
             name: "Українська".into(),
+            weak: false,
         };
         assert!(ukrainian.matches("укр"));
         assert!(ukrainian.matches("УКР"), "any case");

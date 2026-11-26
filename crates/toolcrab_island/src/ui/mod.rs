@@ -1735,7 +1735,7 @@ fn strip_mark_colour(glyph: Glyph) -> gpui::Hsla {
             l: 0.55,
             a: 1.0,
         },
-        Glyph::Mic => gpui::Hsla {
+        Glyph::Dictation => gpui::Hsla {
             h: 3.0 / 360.0,
             s: 1.0,
             l: 0.59,
@@ -1804,7 +1804,7 @@ fn glyph_icon(glyph: Glyph) -> Option<Lucide> {
         Glyph::Display => Some(Lucide::Monitor),
         Glyph::Lock => Some(Lucide::Lock),
         Glyph::Agent => Some(Lucide::Bot),
-        Glyph::Mic => Some(Lucide::Mic),
+        Glyph::Dictation => Some(Lucide::MicAudioLines),
         Glyph::Swatch(_) => None,
     }
 }

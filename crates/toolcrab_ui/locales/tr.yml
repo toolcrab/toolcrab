@@ -378,7 +378,7 @@ settings:
       others: "Yalnızca monitör ekrandayken bu %{computer} üzerindeki (127.0.0.1) çalıştırıcılara hangi modellerin yüklü olduğunu sorar. Hiçbir şey yüklenmez veya kaldırılmaz."
   dictation:
     weaker_languages: "Daha zayıf diller"
-    weaker_warning: "Konuşma modeli bu dilleri daha az iyi bilir: metin yukarıdaki dillere göre belirgin biçimde daha kötü çıkar."
+    weaker_warning: "Konuşma modeli işaretli dilleri daha az iyi bilir: metin diğer dillere göre belirgin biçimde daha kötü çıkar."
     fallback_auto: "Modelin en iyi tahmini"
     fallback_description: "Modelin dilini kesin olarak ayırt edemediği konuşma için: seçtiğiniz diller arasındaki en iyi tahmini ya da her zaman burada seçilen dil."
     model_description: "Konuşmayı bu cihazda metne çevirir; hiçbir şey gönderilmez. Bir kez indirilir."

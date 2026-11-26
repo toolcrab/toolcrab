@@ -98,6 +98,9 @@ pub struct ModelView {
     pub button: Option<(String, &'static str)>,
     /// Set while the model cannot be used: the row is marked and its button made primary.
     pub alert: Option<Severity>,
+    /// The text may be cut short with an ellipsis (a failure's reason has no length limit);
+    /// else it keeps its whole width on one line and the row's label gives way.
+    pub shortens: bool,
 }
 
 /// The row of a model of `size` bytes in `state`. Progress past the total counts as the total.
@@ -109,6 +112,7 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
             fraction: None,
             button: button(key!("settings.dictation.model_download"), MODEL_DOWNLOAD),
             alert: Some(Severity::Warning),
+            shortens: false,
         },
         ModelState::Downloading { done, total } => {
             let done = (*done).min(*total);
@@ -127,6 +131,7 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
                 fraction: Some(fraction as f32),
                 button: button(key!("settings.dictation.model_cancel"), MODEL_CANCEL),
                 alert: None,
+                shortens: false,
             }
         }
         ModelState::Ready => ModelView {
@@ -134,12 +139,14 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
             fraction: None,
             button: None,
             alert: None,
+            shortens: false,
         },
         ModelState::Failed(why) => ModelView {
             text: t!("settings.dictation.model_failed", reason = why),
             fraction: None,
             button: button(key!("settings.dictation.model_retry"), MODEL_DOWNLOAD),
             alert: Some(Severity::Error),
+            shortens: true,
         },
     }
 }
@@ -270,6 +277,7 @@ mod tests {
                 fraction: None,
                 button: button("Download", MODEL_DOWNLOAD),
                 alert: Some(Severity::Warning),
+                shortens: false,
             }
         );
         assert_eq!(
@@ -283,6 +291,7 @@ mod tests {
                 fraction: None,
                 button: None,
                 alert: None,
+                shortens: false,
             }
         );
         assert_eq!(
@@ -292,6 +301,7 @@ mod tests {
                 fraction: None,
                 button: button("Try again", MODEL_DOWNLOAD),
                 alert: Some(Severity::Error),
+                shortens: true,
             }
         );
     }
@@ -305,6 +315,7 @@ mod tests {
                 fraction: Some(241.0 / 574.0),
                 button: button("Cancel", MODEL_CANCEL),
                 alert: None,
+                shortens: false,
             }
         );
         let start = downloading(0, 574 * MB);

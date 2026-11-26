@@ -674,7 +674,7 @@ pub const PASTE_DELAY: Duration = Duration::from_millis(80);
 /// Sends the paste shortcut (⌘V, Ctrl+V) to the app that has keyboard focus. Needs
 /// `accessibility_granted()`; without it the keys are dropped (macOS) or not sent (Linux). On
 /// Linux it only queues the paste for the paste thread and returns; on Windows it first
-/// releases the modifiers still held.
+/// releases the modifiers still held. Any thread.
 pub fn paste_into_frontmost() -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::paste_into_frontmost();

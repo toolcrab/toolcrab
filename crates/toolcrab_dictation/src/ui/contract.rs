@@ -6,12 +6,14 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Div, Entity, Global, IntoElement, ParentElement, SharedString, Styled, Subscription,
-    Window, div,
+    App, Div, Entity, Global, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex};
 use serde_json::json;
 use toolcrab_core::setting::SettingSpec;
@@ -20,7 +22,7 @@ use toolcrab_platform::{Capability, TrayMark};
 use toolcrab_speech::models::{MODELS, SMALL_Q5, TURBO_Q5};
 use toolcrab_ui::attention::{Item, Severity, Target};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
-use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
+use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key, t};
 
 use super::language_picker;
@@ -218,7 +220,7 @@ impl FeatureUi for DictationFeatureUi {
         Some(PageSpec {
             id: ID,
             label_key: key!("settings.pages.dictation"),
-            icon: Lucide::Mic,
+            icon: Lucide::MicAudioLines,
             rank: 85,
             groups: Rc::new(|settings, _| page_groups(settings)),
         })
@@ -252,8 +254,8 @@ pub(super) fn model_label(id: &str) -> String {
 /// The chosen model's state with what can be done about it; disabled while the service does
 /// not run, as the commands need it.
 fn model_state_field() -> Control {
-    Control::custom("dictation_model_state", |options, _, cx| {
-        let row = capped(h_flex(), options.layout()).justify_end();
+    Control::custom("dictation_model_state", |_, _, cx| {
+        let row = h_flex().justify_end();
         model_state(row, cx).into_any_element()
     })
 }
@@ -280,10 +282,24 @@ pub(super) fn model_state(row: Div, cx: &App) -> Div {
         Severity::Warning => (IconName::TriangleAlert, theme.warning),
         Severity::Error => (IconName::CircleAlert, theme.danger),
     });
-    let mut text = div().text_xs().min_w_0().child(view.text);
+    let mut text = div().text_xs().whitespace_nowrap();
+    text = if view.shortens {
+        text.min_w_0().truncate()
+    } else {
+        text.flex_none()
+    };
+    let mut text = text
+        .id("dictation-model-text")
+        .when(view.shortens, |text| {
+            let full = view.text.clone();
+            text.tooltip(move |window, cx| {
+                Tooltip::new(toolcrab_ui::tooltip::text(&full)).build(window, cx)
+            })
+        })
+        .child(view.text);
     let alerted = alert.is_some();
     if let Some((icon, color)) = alert {
-        row = row.child(Icon::new(icon).small().text_color(color));
+        row = row.child(Icon::new(icon).small().flex_none().text_color(color));
         text = text.text_color(color);
     } else if view.button.is_none() {
         row = row.child(Icon::from(Lucide::Check).small());
