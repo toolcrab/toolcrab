@@ -157,6 +157,8 @@ struct EngineState {
     hold: Mutex<Option<u32>>,
     /// Decodes that reached `hold`.
     held: AtomicUsize,
+    /// Windows the VAD looked at, by length in samples.
+    windows: Mutex<Vec<usize>>,
 }
 
 #[derive(Clone)]
@@ -170,15 +172,19 @@ impl Engines for FakeEngines {
     ) -> Result<(Box<dyn Recognizer>, Box<dyn Vad>), String> {
         self.0.loads.fetch_add(1, Ordering::SeqCst);
         lock(&self.0.loaded_from).push(model.to_path_buf());
-        Ok((Box::new(FakeRec(self.0.clone())), Box::new(FakeVad)))
+        Ok((
+            Box::new(FakeRec(self.0.clone())),
+            Box::new(FakeVad(self.0.clone())),
+        ))
     }
 }
 
 /// Speech is every run of non-zero samples.
-struct FakeVad;
+struct FakeVad(Arc<EngineState>);
 
 impl Vad for FakeVad {
     fn speech(&mut self, audio: &[f32]) -> engine::Result<Vec<Span>> {
+        lock(&self.0.windows).push(audio.len());
         let mut out: Vec<Span> = Vec::new();
         for (i, &x) in audio.iter().enumerate() {
             let i = i as u32;
@@ -1271,51 +1277,205 @@ fn audio_days_apply_at_once_when_changed() {
     handle.shutdown();
 }
 
-#[test]
-fn the_worker_decodes_during_a_long_recording_once_twenty_seconds_wait() {
-    let rig = rig("live");
-    rig.install();
-    let handle = rig.start();
-    let id = handle.start_recording().unwrap();
-    let path = rig.store().audio_path(&id).unwrap();
+impl Rig {
+    /// Pushes `samples` into the recording `id` and waits until the file holds `total`.
+    fn record(&self, id: &str, samples: &[f32], total: usize) {
+        self.mic.push(samples);
+        let path = self.store().audio_path(id).unwrap();
+        wait_for("the writer", || {
+            wav::sample_count(&path).is_ok_and(|n| n as usize == total)
+        });
+    }
+
+    fn loads(&self) -> usize {
+        self.engines.loads.load(Ordering::SeqCst)
+    }
+
+    fn windows(&self) -> Vec<usize> {
+        lock(&self.engines.windows).clone()
+    }
+}
+
+/// Five 3 s pieces, ids 1..=5, each with 500 ms of silence on both sides: 20 s.
+fn five() -> Vec<f32> {
     let mut pieces = Vec::new();
     for piece in 1..=5 {
         pieces.extend(audio(&[(500, None), (3_000, Some(piece)), (500, None)]));
     }
-    // 20 s of five 4 s pieces, but the writer has flushed only 19 of them.
-    let short = &pieces[..19 * S + S / 2];
-    rig.mic.push(short);
-    wait_for("the writer", || {
-        wav::sample_count(&path).is_ok_and(|n| n as usize == short.len())
-    });
+    pieces
+}
+
+#[test]
+fn the_worker_decodes_final_chunks_during_the_recording_from_three_seconds_on() {
+    let rig = rig("live");
+    rig.install();
+    let handle = rig.start();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let pieces = five();
+    let early = LIVE_FROM.unwrap() as usize - 1;
+    rig.record(&id, &pieces[..early], early);
     for _ in 0..3 {
         rig.clock.advance(LIVE_CHECK_MS);
     }
     handle.inject(RecEvent::Silent).unwrap();
     assert_eq!(
-        rig.engines.loads.load(Ordering::SeqCst),
-        0,
-        "19 s are not enough"
+        rig.windows(),
+        [] as [usize; 0],
+        "3 s less a sample is too short"
     );
-    rig.mic.push(&pieces[short.len()..]);
-    rig.mic.push(&audio(&[(2_500, None)]));
+    let total = pieces.len() + 5 * S / 2;
+    let mut rest = pieces[early..].to_vec();
+    rest.extend(audio(&[(2_500, None)]));
+    rig.record(&id, &rest, total);
     wait_for("the live chunks", || {
         rig.clock.advance(LIVE_CHECK_MS);
         find(&handle, &id).chunks.len() >= 4
     });
+    for _ in 0..3 {
+        rig.clock.advance(LIVE_CHECK_MS);
+    }
+    handle.inject(RecEvent::Silent).unwrap();
     let live = find(&handle, &id);
     assert_eq!(live.state, State::Recording);
-    assert_eq!(texts(&live)[..4], ["w1.", "w2.", "w3.", "w4."]);
-    rig.mic.push(&one(6));
-    let total = pieces.len() + 2 * S + S / 2 + one(6).len();
-    wait_for("the writer", || {
-        wav::sample_count(&path).is_ok_and(|n| n as usize == total)
+    assert_eq!(
+        texts(&live),
+        ["w1.", "w2.", "w3.", "w4."],
+        "5 may still grow"
+    );
+    assert!(
+        handle
+            .snapshot()
+            .dictations
+            .iter()
+            .all(|d| d.state == State::Recording)
+    );
+    assert_eq!(rig.outlet.calls(), [], "nothing leaves before the stop");
+    let total = total + one(6).len();
+    rig.record(&id, &one(6), total);
+    wait_for("the fifth chunk", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        find(&handle, &id).chunks.len() == 5
     });
+    assert_eq!(rig.decoded(), [1, 2, 3, 4, 5]);
     handle.stop().unwrap();
     let d = wait_state(&handle, &id, State::Done);
     assert_eq!(texts(&d), ["w1.", "w2.", "w3.", "w4.", "w5.", "w6."]);
-    assert_eq!(rig.decoded(), [1, 2, 3, 4, 5, 6], "each piece once");
+    assert_eq!(
+        rig.decoded(),
+        [1, 2, 3, 4, 5, 6],
+        "each piece once, the stop only 6"
+    );
     assert_eq!(d.consumed as usize, total);
+    assert_eq!(rig.outlet.calls(), [Out::Copy(d.text.clone())]);
+    let windows = rig.windows();
+    assert!(
+        windows.windows(2).all(|w| w[0] <= w[1]),
+        "every window from sample 0"
+    );
+    assert_eq!(windows.last(), Some(&total));
+    assert_eq!(rig.loads(), 1, "the preload only");
+    handle.shutdown();
+}
+
+#[test]
+fn a_recording_shorter_than_the_live_start_is_one_job_at_the_stop() {
+    let rig = rig("live-short");
+    rig.install();
+    let handle = rig.start();
+    let id = handle.start_recording().unwrap();
+    let short = audio(&[(300, None), (2_000, Some(4)), (699, None)]);
+    rig.record(&id, &short, short.len());
+    for _ in 0..5 {
+        rig.clock.advance(LIVE_CHECK_MS);
+    }
+    handle.inject(RecEvent::Silent).unwrap();
+    assert_eq!(rig.windows(), [] as [usize; 0]);
+    handle.stop().unwrap();
+    assert_eq!(wait_state(&handle, &id, State::Done).text, "w4.");
+    assert_eq!(rig.windows(), [short.len()], "one window, the stop's");
+    assert_eq!(rig.decoded(), [4]);
+    handle.shutdown();
+}
+
+#[test]
+fn the_model_is_preloaded_at_the_start_only_when_it_is_there_and_not_loaded() {
+    let rig = rig("preload");
+    let handle = rig.start();
+    let id = handle.start_recording().unwrap();
+    handle.inject(RecEvent::Silent).unwrap();
+    thread::sleep(Duration::from_millis(20));
+    assert_eq!(rig.loads(), 0, "no model: as before");
+    handle.discard().unwrap();
+    assert!(!rig.store().session_dir(&id).unwrap().exists());
+    rig.install();
+    handle.apply_settings(settings()).unwrap();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    handle.discard().unwrap();
+    let id2 = rig.dictate(&handle, &one(2));
+    assert_ne!(id, id2);
+    wait_state(&handle, &id2, State::Done);
+    assert_eq!(rig.loads(), 1, "loaded already: nothing happens");
+    rig.clock.advance(IDLE.as_millis() as u64);
+    wait_for("the drop", || rig.engines.drops.load(Ordering::SeqCst) == 1);
+    let id3 = handle.start_recording().unwrap();
+    wait_for("the preload after the idle drop", || rig.loads() == 2);
+    handle.discard().unwrap();
+    assert!(!rig.store().session_dir(&id3).unwrap().exists());
+    handle.shutdown();
+}
+
+#[test]
+fn a_discard_during_a_live_job_aborts_it_and_leaves_nothing() {
+    let rig = rig("live-discard");
+    rig.install();
+    let handle = rig.start();
+    *lock(&rig.engines.hold) = Some(1);
+    let id = handle.start_recording().unwrap();
+    let mut samples = five()[..8 * S].to_vec();
+    samples.extend(audio(&[(1_500, None)]));
+    rig.record(&id, &samples, samples.len());
+    wait_for("the live decode", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        rig.engines.held.load(Ordering::SeqCst) == 1
+    });
+    handle.discard().unwrap();
+    assert!(!rig.store().session_dir(&id).unwrap().exists());
+    assert!(handle.snapshot().dictations.is_empty());
+    *lock(&rig.engines.hold) = None;
+    let next = rig.dictate(&handle, &one(3));
+    assert_eq!(wait_state(&handle, &next, State::Done).text, "w3.");
+    assert_eq!(handle.snapshot().dictations.len(), 1);
+    assert!(
+        !rig.store().session_dir(&id).unwrap().exists(),
+        "not recreated"
+    );
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w3.".into())]);
+    handle.shutdown();
+}
+
+#[test]
+fn a_stop_during_a_live_job_waits_for_it_and_sends_only_the_tail() {
+    let rig = rig("live-stop");
+    rig.install();
+    let handle = rig.start();
+    *lock(&rig.engines.hold) = Some(1);
+    let id = handle.start_recording().unwrap();
+    let mut samples = five()[..8 * S].to_vec();
+    samples.extend(audio(&[(1_500, None)]));
+    rig.record(&id, &samples, samples.len());
+    wait_for("the live decode", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        rig.engines.held.load(Ordering::SeqCst) == 1
+    });
+    handle.stop().unwrap();
+    assert_eq!(find(&handle, &id).state, State::Transcribing);
+    *lock(&rig.engines.hold) = None;
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(texts(&d), ["w1.", "w2."]);
+    assert_eq!(rig.decoded(), [1, 2], "no chunk twice");
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w1. w2.".into())]);
     handle.shutdown();
 }
 

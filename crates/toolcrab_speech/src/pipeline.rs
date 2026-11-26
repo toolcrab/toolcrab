@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use crate::cut::{SETTLE_TAIL, merge_short, settled, split_at_pauses};
+use crate::cut::final_chunks;
 use crate::engine::{Recognizer, Result, Vad};
 use crate::filter::clean;
 use crate::language::{Detection, Source, confident, resolve};
@@ -31,6 +31,9 @@ pub struct Carry {
     pub last_confident: Option<LangCode>,
     /// The first chunk of the dictation has been detected and reported.
     pub first_done: bool,
+    /// Final chunks (absolute samples) held back with their detections: no confident language
+    /// was known yet to resolve them by.
+    pub held: Vec<(Span, Option<Detection>)>,
 }
 
 /// One decoded chunk.
@@ -49,15 +52,18 @@ pub struct ChunkText {
     pub decode_ms: u32,
 }
 
-/// Decodes the final chunks of `audio`, a window that starts at absolute sample `offset` of a
-/// dictation, and reports each one with text through `on_chunk`, in order. `last`: the dictation
-/// ended, every chunk is final. Returns the absolute sample up to which the audio is consumed: the
-/// next window starts there. Once `abort` is set it returns early, the chunks reported so far
-/// consumed. An error leaves the chunks already reported.
+/// Decodes the final chunks (`cut::final_chunks`) of `audio`, a window that starts at absolute
+/// sample `offset` of a dictation, from absolute sample `from` on (the chunks before it are
+/// reported), and reports each one with text through `on_chunk`, in order. `last`: the dictation
+/// ended, every chunk is final. Without `last`, final chunks wait in `carry.held` until a
+/// confident language is known, since a weak chunk may take a later chunk's. Returns the absolute
+/// sample up to which the audio is consumed, at least `from`. Once `abort` is set it returns
+/// early, the chunks reported so far consumed. An error leaves the chunks already reported.
 #[allow(clippy::too_many_arguments)]
 pub fn transcribe_window(
     audio: &[f32],
     offset: u32,
+    from: u32,
     last: bool,
     carry: &mut Carry,
     vad: &mut dyn Vad,
@@ -66,13 +72,26 @@ pub fn transcribe_window(
     abort: &AtomicBool,
     on_chunk: &mut dyn FnMut(ChunkText),
 ) -> Result<u32> {
+    let from = from.max(offset);
     let aborted = || abort.load(Ordering::Relaxed);
     if aborted() {
-        return Ok(offset);
+        return Ok(from);
     }
     let len = u32::try_from(audio.len())?;
-    let all = merge_short(&split_at_pauses(audio, &vad.speech(audio)?));
-    let chunks = &all[..settled(&all, len, SETTLE_TAIL, last)];
+    let (all, next) = final_chunks(audio, &vad.speech(audio)?, last);
+    let skip = from - offset;
+    let chunks: Vec<Span> = all
+        .iter()
+        .filter(|c| c.end > skip)
+        .map(|c| Span {
+            start: c.start.max(skip),
+            end: c.end,
+        })
+        .collect();
+    let absolute = |c: &Span| Span {
+        start: offset + c.start,
+        end: offset + c.end,
+    };
     let samples = |s: &Span| &audio[s.start.min(len) as usize..s.end.min(len) as usize];
 
     let only = match policy.languages.as_slice() {
@@ -83,22 +102,30 @@ pub fn transcribe_window(
     if only.is_none() {
         for (i, c) in chunks.iter().enumerate() {
             if aborted() {
-                return Ok(offset);
+                return Ok(from);
             }
+            let held = carry.held.iter().find(|(s, _)| *s == absolute(c));
             let wanted = policy.detect_every_chunk || (i == 0 && !carry.first_done);
-            detections.push(if wanted {
-                rec.detect(samples(c), &policy.languages)?
-            } else {
-                None
+            detections.push(match held {
+                Some((_, d)) => d.clone(),
+                None if wanted => rec.detect(samples(c), &policy.languages)?,
+                None => None,
             });
         }
+        let known =
+            carry.last_confident.is_some() || detections.iter().any(|d| confident(d).is_some());
+        if !last && !known && !chunks.is_empty() {
+            carry.held = chunks.iter().map(absolute).zip(detections).collect();
+            return Ok(from);
+        }
     }
+    carry.held.clear();
     let langs = match only {
         Some(lang) => vec![(lang.clone(), Source::Only); chunks.len()],
         None => languages(&detections, carry, policy),
     };
 
-    let mut consumed = offset;
+    let mut consumed = from;
     for (i, (c, (lang, source))) in chunks.iter().zip(langs).enumerate() {
         if aborted() {
             return Ok(consumed);
@@ -119,10 +146,7 @@ pub fn transcribe_window(
         let (text, dropped_stock) = clean(&segments);
         if !text.is_empty() {
             on_chunk(ChunkText {
-                span: Span {
-                    start: offset + c.start,
-                    end: offset + c.end,
-                },
+                span: absolute(c),
                 lang,
                 p: detection.map(|d| d.p),
                 source,
@@ -133,12 +157,7 @@ pub fn transcribe_window(
         }
         consumed = offset + c.end.min(len);
     }
-    Ok(match chunks.last() {
-        _ if last => offset + len,
-        Some(c) => offset + c.end.min(len),
-        None if all.is_empty() => offset + len.saturating_sub(SETTLE_TAIL),
-        None => offset,
-    })
+    Ok(consumed.max(offset + next))
 }
 
 /// The language of each chunk: `resolve` over the window, with the earlier windows' last
@@ -293,10 +312,26 @@ mod tests {
         policy: &Policy,
         abort: &AtomicBool,
     ) -> Result<Run> {
+        run_from(audio, offset, offset, last, carry, rec, policy, abort)
+    }
+
+    /// `run` of a window at `offset` whose chunks before `from` are reported.
+    #[allow(clippy::too_many_arguments)]
+    fn run_from(
+        audio: &[f32],
+        offset: u32,
+        from: u32,
+        last: bool,
+        carry: &mut Carry,
+        rec: &mut FakeRec,
+        policy: &Policy,
+        abort: &AtomicBool,
+    ) -> Result<Run> {
         let mut chunks = Vec::new();
         let consumed = transcribe_window(
             audio,
             offset,
+            from,
             last,
             carry,
             &mut FakeVad,
@@ -496,18 +531,27 @@ mod tests {
             &abort,
         )
         .unwrap();
-        assert_eq!(
-            summary(&first),
-            [
-                ("uk", Source::Detected, Some(0.8), "A."),
-                ("uk", Source::Previous, None, "B.")
-            ]
-        );
+        assert_eq!(summary(&first), [("uk", Source::Detected, Some(0.8), "A.")]);
         assert_eq!(rec.detected, [0]);
         assert!(carry.first_done);
-        let rest = &audio[first.consumed as usize..];
-        let second = run(rest, first.consumed, true, &mut carry, &mut rec, &p, &abort).unwrap();
-        assert_eq!(summary(&second), [("uk", Source::Previous, None, "C.")]);
+        let second = run_from(
+            &audio,
+            0,
+            first.consumed,
+            true,
+            &mut carry,
+            &mut rec,
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!(
+            summary(&second),
+            [
+                ("uk", Source::Previous, None, "B."),
+                ("uk", Source::Previous, None, "C.")
+            ]
+        );
         assert_eq!(rec.detected, [0]);
     }
 
@@ -614,6 +658,7 @@ mod tests {
         let got = transcribe_window(
             &three(),
             0,
+            0,
             true,
             &mut Carry::default(),
             &mut FakeVad,
@@ -627,6 +672,41 @@ mod tests {
         assert_eq!(chunks[0].text, "A.");
     }
 
+    /// Runs `audio` growing by `step_ms` from sample 0, each window from the consumed sample, then
+    /// the whole as the last; the chunks, the detections made and the decodes made.
+    fn grow(scripts: &[Script], audio: &[f32], p: &Policy, step_ms: u32) -> (Run, Vec<u32>, usize) {
+        let mut rec = FakeRec {
+            scripts: scripts.to_vec(),
+            ..FakeRec::default()
+        };
+        let abort = AtomicBool::new(false);
+        let mut carry = Carry::default();
+        let (mut chunks, mut from) = (Vec::new(), 0);
+        for t in (1..)
+            .map(|k| (k * step_ms * MS) as usize)
+            .take_while(|&t| t < audio.len())
+        {
+            let got =
+                run_from(&audio[..t], 0, from, false, &mut carry, &mut rec, p, &abort).unwrap();
+            assert!(got.consumed >= from && got.consumed as usize <= t);
+            from = got.consumed;
+            chunks.extend(got.chunks);
+        }
+        let got = run_from(audio, 0, from, true, &mut carry, &mut rec, p, &abort).unwrap();
+        chunks.extend(got.chunks);
+        let run = Run {
+            chunks,
+            consumed: got.consumed,
+        };
+        (run, rec.detected, rec.decoded.len())
+    }
+
+    fn spans(c: &[ChunkText]) -> Vec<(Span, String, LangCode, Source)> {
+        c.iter()
+            .map(|c| (c.span, c.text.clone(), c.lang.clone(), c.source))
+            .collect()
+    }
+
     #[test]
     fn a_growing_window_gives_the_same_chunks_as_one_call() {
         let scripts = vec![
@@ -635,7 +715,6 @@ mod tests {
             said("en", 0.9, " C."),
         ];
         let p = policy(&["uk", "ru", "en"]);
-        let abort = AtomicBool::new(false);
         let audio = three();
         let whole = once(
             &audio,
@@ -645,29 +724,65 @@ mod tests {
             },
             &p,
         );
-        for cut_ms in [
-            2_000, 3_500, 5_000, 6_000, 7_000, 9_000, 10_500, 12_000, 14_500, 15_000,
+        for step_ms in [300, 1_000, 1_700, 3_500, 7_000, 20_000] {
+            let (got, detected, decoded) = grow(&scripts, &audio, &p, step_ms);
+            assert_eq!(spans(&got.chunks), spans(&whole.chunks), "step {step_ms}");
+            assert_eq!(got.consumed, audio.len() as u32);
+            assert_eq!((detected, decoded), (vec![0, 1, 2], 3), "each chunk once");
+        }
+    }
+
+    #[test]
+    fn weak_first_chunks_wait_for_a_confident_one_and_are_detected_once() {
+        let scripts = vec![
+            said("uk", 0.3, " A."),
+            said("en", 0.2, " B."),
+            said("en", 0.9, " C."),
+        ];
+        for p in [
+            policy(&["uk", "ru", "en"]),
+            Policy {
+                fallback: None,
+                ..policy(&["uk", "ru", "en"])
+            },
         ] {
-            let mut rec = FakeRec {
+            let whole = once(
+                &three(),
+                &mut FakeRec {
+                    scripts: scripts.clone(),
+                    ..FakeRec::default()
+                },
+                &p,
+            );
+            assert_eq!(whole.chunks[0].source, Source::Next);
+            for step_ms in [500, 1_000, 2_300] {
+                let (got, detected, decoded) = grow(&scripts, &three(), &p, step_ms);
+                assert_eq!(spans(&got.chunks), spans(&whole.chunks), "step {step_ms}");
+                assert_eq!((detected, decoded), (vec![0, 1, 2], 3), "step {step_ms}");
+            }
+        }
+    }
+
+    #[test]
+    fn all_weak_chunks_wait_for_the_stop() {
+        let scripts = vec![
+            said("uk", 0.3, " A."),
+            said("en", 0.2, " B."),
+            said("uk", 0.1, " C."),
+        ];
+        let p = policy(&["uk", "ru", "en"]);
+        let whole = once(
+            &three(),
+            &mut FakeRec {
                 scripts: scripts.clone(),
                 ..FakeRec::default()
-            };
-            let mut carry = Carry::default();
-            let cut = (cut_ms * MS) as usize;
-            let first = run(&audio[..cut], 0, false, &mut carry, &mut rec, &p, &abort).unwrap();
-            assert!(first.consumed as usize <= cut, "cut {cut_ms}");
-            let rest = &audio[first.consumed as usize..];
-            let second = run(rest, first.consumed, true, &mut carry, &mut rec, &p, &abort).unwrap();
-            let mut chunks = first.chunks;
-            chunks.extend(second.chunks);
-            let spans = |c: &[ChunkText]| {
-                c.iter()
-                    .map(|c| (c.span, c.text.clone(), c.lang.clone()))
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(spans(&chunks), spans(&whole.chunks), "cut {cut_ms}");
-            assert_eq!(second.consumed, audio.len() as u32);
-        }
+            },
+            &p,
+        );
+        let (got, detected, decoded) = grow(&scripts, &three(), &p, 1_000);
+        assert_eq!(spans(&got.chunks), spans(&whole.chunks));
+        assert!(got.chunks.iter().all(|c| c.source == Source::Fallback));
+        assert_eq!((detected, decoded), (vec![0, 1, 2], 3));
     }
 
     #[test]
@@ -688,7 +803,7 @@ mod tests {
         let audio = three();
         let mut carry = Carry::default();
         let first = run(
-            &audio[..6_500 * MS as usize],
+            &audio[..7_000 * MS as usize],
             0,
             false,
             &mut carry,
@@ -699,8 +814,9 @@ mod tests {
         .unwrap();
         assert_eq!(summary(&first), [("en", Source::Detected, Some(0.9), "A.")]);
         assert_eq!(carry.last_confident, Some(code("en")));
-        let second = run(
-            &audio[first.consumed as usize..],
+        let second = run_from(
+            &audio,
+            0,
             first.consumed,
             true,
             &mut carry,
@@ -728,102 +844,56 @@ mod tests {
             scripts: vec![said("uk", 0.9, " A."); 3],
             ..FakeRec::default()
         };
+        let go = |audio: &[f32], from_ms: u32, last: bool| {
+            let from = offset + from_ms * MS;
+            let mut carry = Carry::default();
+            let got = run_from(
+                audio,
+                offset,
+                from,
+                last,
+                &mut carry,
+                &mut rec(),
+                &p,
+                &abort,
+            );
+            let got = got.unwrap();
+            let spans: Vec<(u32, u32)> = got
+                .chunks
+                .iter()
+                .map(|c| ((c.span.start - offset) / MS, (c.span.end - offset) / MS))
+                .collect();
+            ((got.consumed - offset) / MS, spans)
+        };
         let speech_to_end = audio(&[
             (500, None),
             (3_000, Some(0)),
             (2_500, None),
             (2_000, Some(1)),
         ]);
-        let got = run(
-            &speech_to_end,
-            offset,
-            false,
-            &mut Carry::default(),
-            &mut rec(),
-            &p,
-            &abort,
-        )
-        .unwrap();
-        assert_eq!(got.consumed, offset + 3_500 * MS);
-        assert_eq!(
-            got.chunks.iter().map(|c| c.span).collect::<Vec<_>>(),
-            [Span {
-                start: offset + 500 * MS,
-                end: offset + 3_500 * MS
-            }]
-        );
-
-        let only_speech = audio(&[(3_000, Some(0))]);
-        let got = run(
-            &only_speech,
-            offset,
-            false,
-            &mut Carry::default(),
-            &mut rec(),
-            &p,
-            &abort,
-        )
-        .unwrap();
-        assert_eq!((got.consumed, got.chunks.len()), (offset, 0));
-
-        let quiet_tail = audio(&[(3_000, Some(0)), (SETTLE_TAIL / MS, None)]);
-        let got = run(
-            &quiet_tail,
-            offset,
-            false,
-            &mut Carry::default(),
-            &mut rec(),
-            &p,
-            &abort,
-        )
-        .unwrap();
-        assert_eq!((got.consumed, got.chunks.len()), (offset + 3_000 * MS, 1));
-
+        assert_eq!(go(&speech_to_end, 0, false), (6_000, vec![(500, 3_500)]));
+        assert_eq!(go(&audio(&[(3_000, Some(0))]), 0, false), (0, vec![]));
+        let quiet_tail = |ms| audio(&[(3_000, Some(0)), (ms, None)]);
+        assert_eq!(go(&quiet_tail(3_000), 0, false), (0, vec![]));
+        assert_eq!(go(&quiet_tail(3_001), 0, false), (5_001, vec![(0, 3_000)]));
         let silence = audio(&[(10_000, None)]);
-        let got = run(
-            &silence,
-            offset,
-            false,
-            &mut Carry::default(),
-            &mut rec(),
-            &p,
-            &abort,
-        )
-        .unwrap();
-        assert_eq!(got.consumed, offset + 10_000 * MS - SETTLE_TAIL);
-        let short_silence = audio(&[(1_000, None)]);
-        let got = run(
-            &short_silence,
-            offset,
-            false,
-            &mut Carry::default(),
-            &mut rec(),
-            &p,
-            &abort,
-        )
-        .unwrap();
-        assert_eq!(got.consumed, offset);
-        let got = run(
-            &silence,
-            offset,
-            true,
-            &mut Carry::default(),
-            &mut rec(),
-            &p,
-            &abort,
-        )
-        .unwrap();
-        assert_eq!(got.consumed, offset + 10_000 * MS);
-        let got = run(
-            &[],
-            offset,
-            true,
-            &mut Carry::default(),
-            &mut rec(),
-            &p,
-            &abort,
-        )
-        .unwrap();
-        assert_eq!((got.consumed, got.chunks.len()), (offset, 0));
+        assert_eq!(go(&silence, 0, false), (9_000, vec![]));
+        assert_eq!(go(&audio(&[(1_000, None)]), 0, false), (0, vec![]));
+        assert_eq!(go(&silence, 0, true), (10_000, vec![]));
+        assert_eq!(go(&[], 0, true), (0, vec![]));
+        assert_eq!(
+            go(&three(), 6_000, true),
+            (15_000, vec![(6_000, 9_000), (11_500, 14_500)])
+        );
+        assert_eq!(
+            go(&three(), 7_000, true).1[0],
+            (7_000, 9_000),
+            "cut at from"
+        );
+        assert_eq!(
+            go(&silence, 9_500, false),
+            (9_500, vec![]),
+            "never before from"
+        );
     }
 }

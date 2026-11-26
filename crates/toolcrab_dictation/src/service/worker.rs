@@ -1,7 +1,7 @@
 //! The worker thread `toolcrab-dictation-worker`: decodes the recorded audio of one job at a
-//! time and reports each chunk as it is done. It loads the engines for the first job, keeps
-//! them while jobs come, drops them after `IDLE` without one and loads others for a job with
-//! other model files.
+//! time and reports each chunk as it is done. It loads the engines for a preload or the first
+//! job, keeps them while jobs come, drops them after `IDLE` without one and loads others for a
+//! job with other model files.
 
 use std::io;
 use std::path::PathBuf;
@@ -34,6 +34,8 @@ pub struct ModelFiles {
 pub struct Job {
     pub id: String,
     pub audio: PathBuf,
+    /// Where the first window starts: the cut of a window depends on its start.
+    pub base: u32,
     pub from: u32,
     pub to: u32,
     /// The recording has ended: every chunk up to `to` is final. Otherwise the job stops at the
@@ -59,10 +61,12 @@ pub enum Report {
         id: String,
         to: u32,
     },
-    /// `carry` is what the dictation's next job would continue from.
+    /// `carry` and `base` (the start of the last window) are what the dictation's next job
+    /// would continue from.
     Done {
         id: String,
         carry: Carry,
+        base: u32,
     },
     Failed {
         id: String,
@@ -75,6 +79,8 @@ pub enum Report {
 
 enum Order {
     Job(Box<Job>),
+    /// Load the engines of these files unless they are loaded.
+    Preload(ModelFiles),
     /// The clock jumped: look at the idle time again.
     Tick,
     Stop,
@@ -108,6 +114,10 @@ impl Worker {
 
     pub(super) fn send(&self, job: Job) {
         let _ = self.orders.send(Order::Job(Box::new(job)));
+    }
+
+    pub(super) fn preload(&self, files: ModelFiles) {
+        let _ = self.orders.send(Order::Preload(files));
     }
 }
 
@@ -151,12 +161,35 @@ fn run(engines: &dyn Engines, clock: &dyn Clock, inbox: &Receiver<Order>, report
                 let _ = reports.send(Msg::Work(report));
                 last_used = clock.now_ms();
             }
+            Some(Order::Preload(files)) => {
+                if let Err(error) = load(&mut loaded, engines, files) {
+                    eprintln!("toolcrab: cannot preload the speech model: {error}");
+                }
+                last_used = clock.now_ms();
+            }
             Some(Order::Tick) | None => {}
         }
         if loaded.is_some() && clock.now_ms().saturating_sub(last_used) >= idle_ms {
             loaded = None;
         }
     }
+}
+
+fn load(
+    loaded: &mut Option<Loaded>,
+    engines: &dyn Engines,
+    files: ModelFiles,
+) -> Result<(), String> {
+    if loaded.as_ref().is_some_and(|l| l.files == files) {
+        return Ok(());
+    }
+    // The old engines go first: two models at once may not fit in memory.
+    *loaded = None;
+    let (rec, vad) = engines
+        .load(&files.model, &files.vad)
+        .map_err(|error| format!("cannot load the speech model: {error}"))?;
+    *loaded = Some(Loaded { files, rec, vad });
+    Ok(())
 }
 
 fn run_job(
@@ -168,6 +201,7 @@ fn run_job(
     let Job {
         id,
         audio,
+        base,
         from,
         to,
         last,
@@ -179,18 +213,8 @@ fn run_job(
     if abort.load(Ordering::Relaxed) {
         return Report::Aborted { id };
     }
-    if loaded.as_ref().is_none_or(|l| l.files != files) {
-        // The old engines go first: two models at once may not fit in memory.
-        *loaded = None;
-        match engines.load(&files.model, &files.vad) {
-            Ok((rec, vad)) => *loaded = Some(Loaded { files, rec, vad }),
-            Err(error) => {
-                return Report::Failed {
-                    id,
-                    error: format!("cannot load the speech model: {error}"),
-                };
-            }
-        }
+    if let Err(error) = load(loaded, engines, files) {
+        return Report::Failed { id, error };
     }
     let engines = loaded.as_mut().expect("loaded above");
     let mut on_chunk = |chunk: ChunkText| {
@@ -199,8 +223,9 @@ fn run_job(
             chunk,
         }));
     };
-    let mut pos = from;
-    while pos < to {
+    let mut pos = base.min(from);
+    let mut from = from;
+    while from < to {
         let asked = to.min(pos.saturating_add(WINDOW));
         let samples = match wav::read_range(&audio, pos, asked) {
             Ok(samples) => samples,
@@ -213,10 +238,12 @@ fn run_job(
         };
         let end = pos + samples.len() as u32;
         let final_window = last && (end == to || end < asked);
+        let full = end - pos == WINDOW;
         let mut decode = |last_window: bool, carry: &mut Carry| {
             transcribe_window(
                 &samples,
                 pos,
+                from,
                 last_window,
                 carry,
                 engines.vad.as_mut(),
@@ -228,7 +255,7 @@ fn run_job(
         };
         let mut next = decode(final_window, &mut carry);
         // A full window without a pause would never settle: take all of it as final.
-        if matches!(next, Ok(n) if n == pos) && !final_window && end - pos == WINDOW {
+        if matches!(next, Ok(n) if n <= pos) && !final_window && full {
             next = decode(true, &mut carry);
         }
         let next = match next {
@@ -243,17 +270,21 @@ fn run_job(
         if abort.load(Ordering::Relaxed) {
             return Report::Aborted { id };
         }
-        if next <= pos {
+        if next > from {
+            let _ = reports.send(Msg::Work(Report::Consumed {
+                id: id.clone(),
+                to: next,
+            }));
+            from = next;
+        }
+        if final_window || !full {
             break;
         }
-        let _ = reports.send(Msg::Work(Report::Consumed {
-            id: id.clone(),
-            to: next,
-        }));
         pos = next;
-        if final_window {
-            break;
-        }
     }
-    Report::Done { id, carry }
+    Report::Done {
+        id,
+        carry,
+        base: pos,
+    }
 }

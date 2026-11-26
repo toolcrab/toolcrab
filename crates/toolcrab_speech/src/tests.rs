@@ -101,6 +101,7 @@ fn fixture_recordings() {
         let consumed = transcribe_window(
             &audio,
             0,
+            0,
             true,
             &mut Carry::default(),
             &mut vad,

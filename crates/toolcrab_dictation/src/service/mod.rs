@@ -55,10 +55,16 @@ use recovery::Decision;
 use store::Remembered;
 use worker::{Job, ModelFiles, Report, Worker};
 
-/// While recording, the worker decodes once this many samples are recorded and not yet decoded
-/// (20 s); `None` leaves all decoding to the stop.
-pub const LIVE_AFTER: Option<u32> = Some(SAMPLE_RATE * 20);
-/// How often a recording's length is looked at for `LIVE_AFTER`, by the clock.
+/// While recording, the worker decodes the final chunks once the recording is this long (3 s):
+/// no chunk is final sooner; `None` leaves all decoding to the stop.
+pub const LIVE_FROM: Option<u32> = Some(SAMPLE_RATE * 3);
+/// ... and again each time this much more is recorded (1 s), when the worker is free; 0.5 s
+/// gained little on the saved recordings for twice the VAD work.
+pub const LIVE_STEP: u32 = SAMPLE_RATE;
+/// A longer recording waits for 1/32 of its length between jobs: each job runs the VAD over the
+/// whole window again (about 3 ms per second of audio on an M5 Max).
+pub const LIVE_STEP_SHARE: u32 = 32;
+/// How often a recording's length is looked at for `LIVE_FROM`, by the clock.
 pub const LIVE_CHECK_MS: u64 = 1_000;
 /// Retention runs at the start and this often after it, by the clock.
 pub const RETENTION_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
@@ -466,6 +472,7 @@ impl DictationHandle {
             recording: None,
             queue: VecDeque::new(),
             current: None,
+            resume: None,
             model: ModelState::Missing,
             download: None,
             download_error: None,
@@ -629,6 +636,15 @@ struct Recording {
     recorder: Recorder,
     /// A job during this recording failed: the rest waits for the stop.
     live_off: bool,
+    /// The recorded length the last job during the recording went to.
+    checked: u32,
+}
+
+/// Where the next job of dictation `id` goes on from, from its last job's `Report::Done`.
+struct Resume {
+    id: String,
+    base: u32,
+    carry: Carry,
 }
 
 /// The job the worker has.
@@ -668,6 +684,7 @@ struct Controller {
     /// Ids waiting for their final job, in order.
     queue: VecDeque<String>,
     current: Option<Current>,
+    resume: Option<Resume>,
     model: ModelState,
     download: Option<Download>,
     download_error: Option<String>,
@@ -957,7 +974,13 @@ impl Controller {
             id: id.clone(),
             recorder,
             live_off: false,
+            checked: 0,
         });
+        if self.model == ModelState::Ready
+            && let Some(worker) = &self.worker
+        {
+            worker.preload(self.files());
+        }
         Ok(id)
     }
 
@@ -1033,6 +1056,7 @@ impl Controller {
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
         self.list.retain(|d| d.id != id);
         self.queue.retain(|queued| queued != id);
+        self.resume.take_if(|r| r.id == id);
         self.dirty = true;
         Ok(())
     }
@@ -1279,15 +1303,20 @@ impl Controller {
             .audio_path(&d.id)
             .map_err(|error| format!("{error:#}"))?;
         let abort = Arc::new(AtomicBool::new(false));
+        let (base, carry) = match self.resume.take_if(|r| r.id == d.id) {
+            Some(r) => (r.base, r.carry),
+            None => (d.consumed, carry_of(d)),
+        };
         let job = Job {
             id: d.id.clone(),
             audio,
+            base,
             from: d.consumed,
             to,
             last,
             files: self.files(),
             policy: self.policy(),
-            carry: carry_of(d),
+            carry,
             abort: abort.clone(),
         };
         if let Some(worker) = &self.worker {
@@ -1336,23 +1365,27 @@ impl Controller {
         }
     }
 
-    /// A job for the recording once enough of it waits, when the worker is free.
+    /// A job for the final chunks of the recording once it grew enough, when the worker is
+    /// free.
     fn live_job(&mut self) {
-        let Some(after) = LIVE_AFTER else { return };
+        let Some(after) = LIVE_FROM else { return };
         if self.current.is_some() || self.model != ModelState::Ready {
             return;
         }
-        let Some(recording) = self.recording.as_ref().filter(|r| !r.live_off) else {
+        let Some(recording) = self.recording.as_mut().filter(|r| !r.live_off) else {
             return;
         };
         let flushed = recording.recorder.flushed();
-        let Some(i) = self.index(&recording.id) else {
+        let step = LIVE_STEP.max(recording.checked / LIVE_STEP_SHARE);
+        if flushed < after || flushed < recording.checked.saturating_add(step) {
+            return;
+        }
+        recording.checked = flushed;
+        let id = recording.id.clone();
+        let Some(i) = self.index(&id) else {
             return;
         };
         let d = self.list[i].clone();
-        if flushed.saturating_sub(d.consumed) < after {
-            return;
-        }
         if let Err(error) = self.send_job(&d, flushed, false) {
             eprintln!("toolcrab: dictation {}: {error}", d.id);
         }
@@ -1370,15 +1403,17 @@ impl Controller {
                     eprintln!("toolcrab: dictation {id}: {error}");
                 }
             }
-            Report::Done { id, carry } => {
-                if self.take_current(&id).is_some_and(|c| c.last) {
+            Report::Done { id, carry, base } => match self.take_current(&id) {
+                Some(current) if current.last => {
                     self.remember(carry);
                     match self.change(&id, Dictation::done) {
                         Ok(()) => self.deliver(&id),
                         Err(error) => eprintln!("toolcrab: dictation {id}: {error}"),
                     }
                 }
-            }
+                Some(_) => self.resume = Some(Resume { id, base, carry }),
+                None => {}
+            },
             Report::Failed { id, error } => match self.take_current(&id) {
                 Some(current) if current.last => self.failed(&id, error),
                 Some(_) => {
@@ -1632,6 +1667,7 @@ fn carry_of(d: &Dictation) -> Carry {
             .find(|c| c.p.is_some_and(|p| p >= MIN_CONFIDENCE))
             .map(|c| LangCode(c.lang.clone())),
         first_done: d.chunks.iter().any(|c| c.p.is_some()),
+        held: Vec::new(),
     }
 }
 
