@@ -676,6 +676,42 @@ fn a_model_that_arrives_by_other_means_is_taken_at_the_next_settings() {
         (handle.snapshot().model_id, handle.snapshot().model),
         (TURBO, ModelState::Missing)
     );
+    handle.apply_settings(settings()).unwrap();
+    assert_eq!(
+        (handle.snapshot().model_id, handle.snapshot().model),
+        (SMALL_Q5, ModelState::Ready),
+        "back to the installed one"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_model_chosen_during_a_download_shows_its_own_state_not_the_download() {
+    let rig = rig("switch-downloading");
+    rig.install();
+    let handle = rig.start();
+    let turbo = DictationSettings {
+        model: TURBO.into(),
+        ..settings()
+    };
+    handle.apply_settings(turbo.clone()).unwrap();
+    rig.fetch.hold.store(true, Ordering::SeqCst);
+    handle.model_download().unwrap();
+    wait_for("the download", || {
+        matches!(handle.snapshot().model, ModelState::Downloading { .. })
+    });
+    handle.apply_settings(settings()).unwrap();
+    assert_eq!(
+        (handle.snapshot().model_id, handle.snapshot().model),
+        (SMALL_Q5, ModelState::Ready),
+        "installed"
+    );
+    handle.apply_settings(turbo).unwrap();
+    assert_eq!(
+        (handle.snapshot().model_id, handle.snapshot().model),
+        (TURBO, ModelState::Missing),
+        "its download was cancelled by the switch"
+    );
     handle.shutdown();
 }
 

@@ -5,7 +5,12 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, Entity, Global, SharedString, Subscription};
+use gpui::{
+    App, Entity, Global, IntoElement, ParentElement, SharedString, Styled, Subscription, div,
+};
+use gpui_component::button::Button;
+use gpui_component::progress::Progress;
+use gpui_component::{Disableable, Icon, Sizable, h_flex};
 use serde_json::json;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
@@ -13,10 +18,10 @@ use toolcrab_platform::{Capability, TrayMark};
 use toolcrab_speech::languages::{LANGUAGES, Tier};
 use toolcrab_speech::models::{MODELS, SMALL_Q5, TURBO_Q5};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange};
-use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
+use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, host, key, t};
 
-use super::{DictationModel, language_name};
+use super::{DictationModel, language_name, model_view};
 use crate::commands::TOGGLE;
 use crate::service::AudioDays;
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
@@ -105,6 +110,11 @@ impl FeatureUi for DictationFeatureUi {
         Some(cx.observe(&model, move |_, cx| on_change(cx)))
     }
 
+    /// No attention items; the redraw it causes keeps the model row of the settings page live.
+    fn observe_attention(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
+        self.observe_quick(on_change, cx)
+    }
+
     fn settings(&self) -> Vec<SettingSpec> {
         crate::settings()
     }
@@ -178,6 +188,46 @@ fn model_label(id: &str) -> String {
         .find(|model| model.id == id)
         .map_or(0, |model| model.bytes);
     format!("{name} · {}", toolcrab_ui::i18n::bytes(bytes))
+}
+
+/// The chosen model's state with what can be done about it; disabled while the service does
+/// not run, as the commands need it.
+fn model_state_field() -> Control {
+    Control::custom("dictation_model_state", |options, _, cx| {
+        let state = cx
+            .try_global::<DictationUi>()
+            .and_then(|ui| ui.0.read(cx).model.clone());
+        let model = dictation_settings(cx).model();
+        let view = model_view(&state.clone().unwrap_or_default(), model.bytes);
+        let mut row = capped(h_flex(), options.layout())
+            .min_h_6()
+            .gap_2()
+            .items_center()
+            .justify_end();
+        if let Some(fraction) = view.fraction {
+            row = row.child(
+                Progress::new("dictation-model-progress")
+                    .w_20()
+                    .value(fraction * 100.0),
+            );
+        }
+        if view.button.is_none() {
+            row = row.child(Icon::from(Lucide::Check).small());
+        }
+        row = row.child(div().text_xs().child(view.text));
+        if let Some((label, command)) = view.button {
+            row = row.child(
+                Button::new("dictation-model-action")
+                    .label(label)
+                    .small()
+                    .disabled(state.is_none())
+                    .on_click(move |_, _, cx| {
+                        host::dispatch(Command::new(command, json!({})), cx);
+                    }),
+            );
+        }
+        row.into_any_element()
+    })
 }
 
 fn days_label(days: AudioDays) -> String {
@@ -279,6 +329,10 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                 Row::new(Text::SettingLabel("dictation.model"), model_field)
                     .description(Text::Key(key!("settings.dictation.model_description"))),
             )
+            .row(Row::new(
+                Text::Key(key!("settings.dictation.model_state")),
+                model_state_field(),
+            ))
             .row(
                 Row::new(Text::SettingLabel("dictation.audio_days"), days_field)
                     .description(Text::Key(key!("settings.dictation.audio_days_description"))),

@@ -1,15 +1,24 @@
 //! What the app shows of the dictation without a section: whether it records (for the tray
-//! mark), brought from the service to the main thread through a channel and a GPUI task.
+//! mark) and the chosen model's state (for the settings page), brought from the service to the
+//! main thread through a channel and a GPUI task.
 
 pub mod contract;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::StreamExt;
 use gpui::{App, AppContext, Entity};
 use toolcrab_platform::TrayMark;
+use toolcrab_ui::i18n::{bytes, percent};
+use toolcrab_ui::{key, t};
 
 use crate::Shared;
+use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
+use crate::service::ModelState;
+
+/// The least time between two updates of the model: a download reports every megabyte.
+const UPDATE_GAP: Duration = Duration::from_millis(100);
 
 /// The native name of each offered language, for the settings page.
 pub const LANGUAGE_NAMES: [(&str, &str); 44] = [
@@ -72,14 +81,67 @@ pub fn tray_mark(recording: bool) -> Option<TrayMark> {
     recording.then_some(TrayMark::Recording)
 }
 
-/// Whether a dictation records, as the main thread last heard.
+/// What the settings row of the chosen model shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelView {
+    pub text: String,
+    /// The share downloaded, `0.0..=1.0`; only while downloading.
+    pub fraction: Option<f32>,
+    /// The button's text and the command it dispatches.
+    pub button: Option<(String, &'static str)>,
+}
+
+/// The row of a model of `size` bytes in `state`. Progress past the total counts as the total.
+pub fn model_view(state: &ModelState, size: u64) -> ModelView {
+    let button = |key: &str, command| Some((t!(key), command));
+    match state {
+        ModelState::Missing => ModelView {
+            text: t!("settings.dictation.model_missing", size = bytes(size)),
+            fraction: None,
+            button: button(key!("settings.dictation.model_download"), MODEL_DOWNLOAD),
+        },
+        ModelState::Downloading { done, total } => {
+            let done = (*done).min(*total);
+            let fraction = if *total == 0 {
+                0.0
+            } else {
+                done as f64 / *total as f64
+            };
+            let progress = t!(
+                "settings.dictation.model_progress",
+                done = bytes(done),
+                total = bytes(*total)
+            );
+            ModelView {
+                text: format!("{} · {progress}", percent((fraction * 100.0).floor())),
+                fraction: Some(fraction as f32),
+                button: button(key!("settings.dictation.model_cancel"), MODEL_CANCEL),
+            }
+        }
+        ModelState::Ready => ModelView {
+            text: t!("settings.dictation.model_ready"),
+            fraction: None,
+            button: None,
+        },
+        ModelState::Failed(why) => ModelView {
+            text: t!("settings.dictation.model_failed", reason = why),
+            fraction: None,
+            button: button(key!("settings.dictation.model_retry"), MODEL_DOWNLOAD),
+        },
+    }
+}
+
+/// Whether a dictation records and the chosen model's state, as the main thread last heard.
 pub struct DictationModel {
     pub recording: bool,
+    /// `None` while the service does not run.
+    pub model: Option<ModelState>,
 }
 
 impl DictationModel {
     /// Creates the model and follows the service's changes; it notifies only when the
-    /// recording starts or ends. Create it once per app.
+    /// recording or the model state changes, at most once per `UPDATE_GAP`, and always with
+    /// the latest state. Create it once per app.
     pub fn new(shared: Arc<Shared>, cx: &mut App) -> Entity<Self> {
         let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
         shared.set_on_change(Arc::new(move || {
@@ -87,20 +149,24 @@ impl DictationModel {
         }));
         let model = cx.new(|_| Self {
             recording: shared.recording(),
+            model: shared.model(),
         });
         let weak = model.downgrade();
         cx.spawn(async move |cx| {
             while changes.next().await.is_some() {
-                let recording = shared.recording();
+                while changes.try_recv().is_ok() {}
+                let (recording, state) = (shared.recording(), shared.model());
                 let alive = weak.update(cx, |model, cx| {
-                    if model.recording != recording {
+                    if model.recording != recording || model.model != state {
                         model.recording = recording;
+                        model.model = state;
                         cx.notify();
                     }
                 });
                 if alive.is_err() {
                     return;
                 }
+                cx.background_executor().timer(UPDATE_GAP).await;
             }
         })
         .detach();
@@ -126,5 +192,88 @@ mod tests {
     fn the_tray_mark_follows_the_recording() {
         assert_eq!(tray_mark(true), Some(TrayMark::Recording));
         assert_eq!(tray_mark(false), None);
+    }
+
+    const MB: u64 = 1 << 20;
+
+    fn downloading(done: u64, total: u64) -> ModelView {
+        model_view(&ModelState::Downloading { done, total }, 574 * MB)
+    }
+
+    fn button(text: &str, command: &'static str) -> Option<(String, &'static str)> {
+        Some((text.to_string(), command))
+    }
+
+    #[test]
+    fn a_missing_ready_or_failed_model_says_so_and_offers_what_fits() {
+        assert_eq!(
+            model_view(&ModelState::Missing, 574 * MB),
+            ModelView {
+                text: "Not downloaded · 574 MB".into(),
+                fraction: None,
+                button: button("Download", MODEL_DOWNLOAD),
+            }
+        );
+        assert_eq!(
+            model_view(&ModelState::Missing, 0).text,
+            "Not downloaded · 0 B"
+        );
+        assert_eq!(
+            model_view(&ModelState::Ready, 574 * MB),
+            ModelView {
+                text: "Downloaded".into(),
+                fraction: None,
+                button: None,
+            }
+        );
+        assert_eq!(
+            model_view(&ModelState::Failed("server answered 404".into()), MB),
+            ModelView {
+                text: "Download failed: server answered 404".into(),
+                fraction: None,
+                button: button("Try again", MODEL_DOWNLOAD),
+            }
+        );
+    }
+
+    #[test]
+    fn a_download_shows_its_share_floored_and_can_be_cancelled() {
+        assert_eq!(
+            downloading(241 * MB, 574 * MB),
+            ModelView {
+                text: "41% · 241 MB of 574 MB".into(),
+                fraction: Some(241.0 / 574.0),
+                button: button("Cancel", MODEL_CANCEL),
+            }
+        );
+        let start = downloading(0, 574 * MB);
+        assert_eq!(
+            (start.text.as_str(), start.fraction),
+            ("0% · 0 B of 574 MB", Some(0.0))
+        );
+        let almost = downloading(574 * MB - 1, 574 * MB);
+        assert!(almost.text.starts_with("99% · "), "{}", almost.text);
+        let end = downloading(574 * MB, 574 * MB);
+        assert_eq!(
+            (end.text.as_str(), end.fraction),
+            ("100% · 574 MB of 574 MB", Some(1.0))
+        );
+    }
+
+    #[test]
+    fn progress_past_the_total_or_of_an_empty_total_stays_in_range() {
+        let past = downloading(600 * MB, 574 * MB);
+        assert_eq!(
+            (past.text.as_str(), past.fraction),
+            ("100% · 574 MB of 574 MB", Some(1.0))
+        );
+        let empty = downloading(0, 0);
+        assert_eq!(
+            (empty.text.as_str(), empty.fraction),
+            ("0% · 0 B of 0 B", Some(0.0))
+        );
+        let nothing_expected = downloading(5, 0);
+        assert_eq!(nothing_expected.fraction, Some(0.0));
+        assert_eq!(nothing_expected.button, button("Cancel", MODEL_CANCEL));
     }
 }

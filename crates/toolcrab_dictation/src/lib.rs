@@ -235,6 +235,13 @@ impl Shared {
             .is_some_and(|running| running.handle.elapsed().is_some())
     }
 
+    /// The chosen model's state; `None` while the service does not run. Never waits for it.
+    pub fn model(&self) -> Option<service::ModelState> {
+        lock(&self.running)
+            .as_ref()
+            .map(|running| running.handle.snapshot().model)
+    }
+
     fn changed(&self) {
         let on_change = lock(&self.on_change).clone();
         if let Some(on_change) = on_change {
