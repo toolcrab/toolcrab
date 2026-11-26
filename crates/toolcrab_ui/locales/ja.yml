@@ -240,6 +240,7 @@ settings:
     press_keys: "キーを押してください…"
     clear: "消去"
     suggestions: "候補"
+    twice: "2回"
     needs_modifier:
       macos: "%{cmd_key}、%{alt_key}、%{ctrl_key}のいずれかを加えてください。ないと文字・数字・スペースが通常の入力を妨げます。"
       others: "%{ctrl_key}か%{alt_key}を加えてください。ないと文字・数字・スペースが通常の入力を妨げます。"

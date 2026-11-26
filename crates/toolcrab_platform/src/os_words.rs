@@ -149,7 +149,14 @@ pub const MACOS: OsWords = OsWords {
         ("clipboard", &["ctrl+opt+cmd+v"]),
         (
             "dictation",
-            &["f5", "ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"],
+            &[
+                "f5",
+                "opt+opt",
+                "ctrl+ctrl",
+                "ctrl+opt+cmd+d",
+                "ctrl+opt+cmd+space",
+                "ctrl+opt+d",
+            ],
         ),
     ],
     tray_icon_settings: None,
@@ -198,7 +205,11 @@ pub const WINDOWS: OsWords = OsWords {
         ("open", &["ctrl+alt+shift+t"]),
         ("island", &["ctrl+alt+shift+i"]),
         ("clipboard", &["ctrl+alt+shift+v"]),
-        ("dictation", &["ctrl+alt+shift+d", "ctrl+alt+shift+space"]),
+        // Not Alt twice: a lone Alt tap opens the menu bar.
+        (
+            "dictation",
+            &["ctrl+ctrl", "ctrl+alt+shift+d", "ctrl+alt+shift+space"],
+        ),
     ],
     tray_icon_settings: Some("ms-settings:taskbar"),
     stop_signals: ["WM_CLOSE", "TerminateProcess"],
@@ -236,8 +247,8 @@ mod tests {
         assert!(!open.modifiers.option && !open.modifiers.control);
         assert_eq!(open.key, crate::Key::Letter('t'));
         assert_eq!(
-            crate::linux::shortcuts::preferred_trigger(&open),
-            "SHIFT+LOGO+t",
+            crate::linux::shortcuts::preferred_trigger(&open).as_deref(),
+            Some("SHIFT+LOGO+t"),
             "Super is the portal's LOGO"
         );
     }
@@ -314,7 +325,14 @@ mod tests {
             ("clipboard", &["ctrl+opt+cmd+v"]),
             (
                 "dictation",
-                &["f5", "ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"],
+                &[
+                    "f5",
+                    "opt+opt",
+                    "ctrl+ctrl",
+                    "ctrl+opt+cmd+d",
+                    "ctrl+opt+cmd+space",
+                    "ctrl+opt+d",
+                ],
             ),
         ];
         assert_eq!(
@@ -325,9 +343,21 @@ mod tests {
             ("open", &["ctrl+alt+shift+t"]),
             ("island", &["ctrl+alt+shift+i"]),
             ("clipboard", &["ctrl+alt+shift+v"]),
-            ("dictation", &["ctrl+alt+shift+d", "ctrl+alt+shift+space"]),
+            (
+                "dictation",
+                &["ctrl+ctrl", "ctrl+alt+shift+d", "ctrl+alt+shift+space"],
+            ),
         ];
         assert_eq!(WINDOWS.hotkey_suggestions, windows);
+        let alt_twice = crate::Hotkey::parse("alt+alt").unwrap();
+        assert!(
+            WINDOWS
+                .hotkey_suggestions
+                .iter()
+                .flat_map(|(_, texts)| texts.iter())
+                .all(|text| crate::Hotkey::parse(text).unwrap() != alt_twice),
+            "a lone Alt tap opens the menu bar"
+        );
         let bare = crate::Hotkey::parse("f5").unwrap().unwrap();
         assert_eq!(bare.modifiers, crate::Modifiers::default());
         assert_eq!(bare.key, crate::Key::Function(5));

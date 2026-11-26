@@ -252,6 +252,7 @@ settings:
     press_keys: "Pressione as teclas…"
     clear: "Limpar"
     suggestions: "Sugestões"
+    twice: "duas vezes"
     needs_modifier:
       macos: "Adicione %{cmd_key}, %{alt_key} ou %{ctrl_key}: sem elas, uma letra, um dígito ou Espaço atrapalharia a digitação."
       others: "Adicione %{ctrl_key} ou %{alt_key}: sem elas, uma letra, um dígito ou Espaço atrapalharia a digitação."

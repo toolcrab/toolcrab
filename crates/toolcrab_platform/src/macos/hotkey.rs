@@ -147,6 +147,9 @@ pub(crate) fn register_hotkey(
     hotkey: Hotkey,
     on_press: Box<dyn Fn()>,
 ) -> Result<Box<dyn HotkeyRegistration>> {
+    if let Key::Twice(key) = hotkey.key {
+        return super::modifier_taps::watch_double_tap(key, on_press);
+    }
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let callback = Box::new(Callback { id, on_press });
     let types = [EventTypeSpec {
@@ -235,6 +238,7 @@ fn key_code(key: Key, layer: &[(u16, char)]) -> u32 {
         Key::Digit(d) => DIGITS[d as usize],
         Key::Function(n) => FUNCTION[(n - 1) as usize],
         Key::Space => 49,
+        Key::Twice(_) => unreachable!("a double tap is watched, not registered"),
     }
 }
 

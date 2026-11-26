@@ -252,6 +252,7 @@ settings:
     press_keys: "Appuyez sur les touches…"
     clear: "Effacer"
     suggestions: "Suggestions"
+    twice: "deux fois"
     needs_modifier:
       macos: "Ajoutez %{cmd_key}, %{alt_key} ou %{ctrl_key} : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie."
       others: "Ajoutez %{ctrl_key} ou %{alt_key} : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie."

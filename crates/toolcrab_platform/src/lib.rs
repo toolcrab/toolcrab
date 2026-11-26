@@ -19,6 +19,7 @@ mod app_id;
 mod audio;
 mod capabilities;
 mod dirs;
+mod double_tap;
 mod geometry;
 mod hotkey;
 mod launch;
@@ -51,6 +52,7 @@ pub use capabilities::{
     Capabilities, Capability, Permission, Support, Unsupported, capabilities, is_unsupported,
 };
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
+pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput};
 pub use geometry::{Display, DisplayId, LocalRect, bottom_centre, click_anchor, display_under};
 pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,

@@ -252,6 +252,7 @@ settings:
     press_keys: "Premi i tasti…"
     clear: "Cancella"
     suggestions: "Suggerimenti"
+    twice: "due volte"
     needs_modifier:
       macos: "Aggiungi %{cmd_key}, %{alt_key} o %{ctrl_key}: senza, una lettera, una cifra o Spazio bloccherebbe la digitazione."
       others: "Aggiungi %{ctrl_key} o %{alt_key}: senza, una lettera, una cifra o Spazio bloccherebbe la digitazione."

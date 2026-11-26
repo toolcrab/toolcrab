@@ -246,6 +246,7 @@ settings:
     press_keys: "Tuşlara basın…"
     clear: "Temizle"
     suggestions: "Öneriler"
+    twice: "iki kez"
     needs_modifier:
       macos: "%{cmd_key}, %{alt_key} veya %{ctrl_key} ekleyin: bunlar olmadan bir harf, rakam veya Boşluk normal yazmayı engeller."
       others: "%{ctrl_key} veya %{alt_key} ekleyin: bunlar olmadan bir harf, rakam veya Boşluk normal yazmayı engeller."

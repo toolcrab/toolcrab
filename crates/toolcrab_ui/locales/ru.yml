@@ -258,6 +258,7 @@ settings:
     press_keys: "Нажмите клавиши…"
     clear: "Очистить"
     suggestions: "Варианты"
+    twice: "дважды"
     needs_modifier:
       macos: "Добавьте %{cmd_key}, %{alt_key} или %{ctrl_key}: без них буква, цифра или пробел мешали бы обычному вводу."
       others: "Добавьте %{ctrl_key} или %{alt_key}: без них буква, цифра или пробел мешали бы обычному вводу."

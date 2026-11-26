@@ -2,11 +2,15 @@
 //! (<https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html>),
 //! as plain Rust so they are tested on every OS.
 
-use crate::{Hotkey, HotkeyBinding, HotkeysState, Key, Support};
+use crate::{Hotkey, HotkeyBinding, HotkeyRequest, HotkeysState, Key, Support};
+
+/// Why a double-tap hotkey (`Key::Twice`) has no key here.
+pub const NO_DOUBLE_TAP: &str = "the desktop has no double-tap hotkeys";
 
 /// `hotkey` as a `preferred_trigger`: upper-case modifiers, then an xkb keysym name, joined by
-/// `+` (`CTRL+ALT+v`). The GNOME portal turns any other spelling into "disabled".
-pub fn preferred_trigger(hotkey: &Hotkey) -> String {
+/// `+` (`CTRL+ALT+v`). The GNOME portal turns any other spelling into "disabled". `None` for a
+/// double tap, which the portal cannot express.
+pub fn preferred_trigger(hotkey: &Hotkey) -> Option<String> {
     let modifiers = hotkey.modifiers;
     let mut parts: Vec<String> = [
         (modifiers.control, "CTRL"),
@@ -23,8 +27,40 @@ pub fn preferred_trigger(hotkey: &Hotkey) -> String {
         Key::Digit(digit) => digit.to_string(),
         Key::Function(number) => format!("F{number}"),
         Key::Space => "space".into(),
+        Key::Twice(_) => return None,
     });
-    parts.join("+")
+    Some(parts.join("+"))
+}
+
+/// `bindings` with each request that asks for a double tap and got no key from the desktop
+/// failed with `NO_DOUBLE_TAP`; a key the user picked in the desktop's dialog stays.
+pub fn refuse_double_taps(
+    requests: &[HotkeyRequest],
+    bindings: Vec<(&'static str, HotkeyBinding)>,
+) -> Vec<(&'static str, HotkeyBinding)> {
+    bindings
+        .into_iter()
+        .map(|(id, binding)| {
+            let twice = requests.iter().any(|request| {
+                request.id == id
+                    && request
+                        .preferred
+                        .is_some_and(|hotkey| matches!(hotkey.key, Key::Twice(_)))
+            });
+            if twice && binding == HotkeyBinding::Unassigned {
+                let message = NO_DOUBLE_TAP.to_string();
+                (
+                    id,
+                    HotkeyBinding::Failed {
+                        message,
+                        taken: false,
+                    },
+                )
+            } else {
+                (id, binding)
+            }
+        })
+        .collect()
 }
 
 /// The key a `trigger_description` names, for showing: `Press <Control><Alt>v` gives
@@ -175,7 +211,51 @@ mod tests {
     use super::*;
 
     fn trigger(text: &str) -> String {
-        preferred_trigger(&Hotkey::parse(text).unwrap().unwrap())
+        preferred_trigger(&Hotkey::parse(text).unwrap().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_double_tap_is_never_sent_and_fails_unless_the_desktop_gave_a_key() {
+        for text in ["opt+opt", "ctrl+ctrl", "shift+shift", "super+super"] {
+            let hotkey = Hotkey::parse(text).unwrap().unwrap();
+            assert_eq!(preferred_trigger(&hotkey), None, "{text}");
+        }
+        let request = |id, text: &str| HotkeyRequest {
+            id,
+            description: String::new(),
+            preferred: Hotkey::parse(text).unwrap(),
+        };
+        let requests = [
+            request("dictation", "ctrl+ctrl"),
+            request("island", "opt+opt"),
+            request("clipboard", "ctrl+alt+v"),
+            request("open", ""),
+        ];
+        let picked = HotkeyBinding::Active {
+            shown: Some("Ctrl+D".into()),
+        };
+        let bindings = vec![
+            ("dictation", HotkeyBinding::Unassigned),
+            ("island", picked.clone()),
+            ("clipboard", HotkeyBinding::Unassigned),
+            ("open", HotkeyBinding::Unassigned),
+        ];
+        assert_eq!(
+            refuse_double_taps(&requests, bindings),
+            [
+                (
+                    "dictation",
+                    HotkeyBinding::Failed {
+                        message: NO_DOUBLE_TAP.into(),
+                        taken: false
+                    }
+                ),
+                ("island", picked),
+                ("clipboard", HotkeyBinding::Unassigned),
+                ("open", HotkeyBinding::Unassigned),
+            ]
+        );
+        assert!(refuse_double_taps(&[], Vec::new()).is_empty());
     }
 
     #[test]

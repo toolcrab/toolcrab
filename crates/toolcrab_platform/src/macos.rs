@@ -32,6 +32,7 @@ mod keyboard_layout;
 mod level;
 pub(crate) mod login_item;
 mod media;
+mod modifier_taps;
 mod monitor;
 mod mute;
 mod overlay;

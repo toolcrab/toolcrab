@@ -254,6 +254,7 @@ settings:
     press_keys: "Press the keys…"
     clear: "Clear"
     suggestions: "Suggestions"
+    twice: "twice"
     needs_modifier:
       macos: "Add %{cmd_key}, %{alt_key} or %{ctrl_key}: without them a letter, digit or Space would take over typing."
       others: "Add %{ctrl_key} or %{alt_key}: without them a letter, digit or Space would take over typing."

@@ -637,6 +637,35 @@ mod tests {
     }
 
     #[test]
+    fn the_same_double_tap_on_two_owners_is_a_duplicate_and_other_ones_are_not() {
+        assert_eq!(
+            duplicates(&texts(&[
+                (ISLAND, "opt+opt"),
+                ("dictation", "alt+option"),
+                ("clipboard", "ctrl+ctrl"),
+                (OPEN, "opt+space"),
+            ])),
+            ["dictation"],
+            "Option twice however written; Control twice and Option+Space differ"
+        );
+        assert!(
+            duplicates(&texts(&[
+                (ISLAND, "opt+opt"),
+                ("dictation", "shift+shift"),
+                ("clipboard", "cmd+cmd"),
+                (OPEN, "opt+ctrl"),
+            ]))
+            .is_empty()
+        );
+        let requests = requests(
+            &texts(&[(ISLAND, "ctrl+ctrl"), ("dictation", "ctrl+ctrl")]),
+            &["dictation"],
+        );
+        assert!(requests[0].preferred.is_some());
+        assert_eq!(requests[1].preferred, None, "the duplicate asks for no key");
+    }
+
+    #[test]
     fn a_combination_an_earlier_hotkey_has_is_a_duplicate_however_it_is_written() {
         assert_eq!(
             duplicates(&texts(&[

@@ -315,7 +315,10 @@ async fn bind(
     let wanted: Vec<NewShortcut> = requests
         .iter()
         .map(|request| {
-            let trigger = request.preferred.as_ref().map(shortcuts::preferred_trigger);
+            let trigger = request
+                .preferred
+                .as_ref()
+                .and_then(shortcuts::preferred_trigger);
             NewShortcut::new(request.id, request.description.as_str())
                 .preferred_trigger(trigger.as_deref())
         })
@@ -332,7 +335,8 @@ async fn bind(
                 .map(|shortcut| (shortcut.id(), shortcut.trigger_description()))
                 .collect();
             let ids: Vec<&'static str> = requests.iter().map(|request| request.id).collect();
-            let bindings = shortcuts::bindings(&ids, &assigned);
+            let bindings =
+                shortcuts::refuse_double_taps(requests, shortcuts::bindings(&ids, &assigned));
             shared.change(|status| {
                 status.state = HotkeysState::Ready;
                 status.bindings = bindings;

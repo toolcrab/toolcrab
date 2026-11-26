@@ -82,7 +82,7 @@ pub(crate) fn modifier_held(key: ModifierKey) -> bool {
 }
 
 /// Whether `key` is down in `flags`; other keys held too do not matter.
-fn key_held(key: ModifierKey, flags: NSEventModifierFlags) -> bool {
+pub(super) fn key_held(key: ModifierKey, flags: NSEventModifierFlags) -> bool {
     let bit = match key {
         ModifierKey::Option => NSEventModifierFlags::Option,
         ModifierKey::Control => NSEventModifierFlags::Control,

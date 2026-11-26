@@ -15,7 +15,8 @@ use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use serde_json::Value;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_platform::{
-    Hotkey, HotkeyBinding, Hotkeys, HotkeysState, HotkeysStatus, Key, Modifiers, OsWords,
+    Hotkey, HotkeyBinding, Hotkeys, HotkeysState, HotkeysStatus, Key, ModifierKey, Modifiers,
+    OsWords,
 };
 
 use crate::host;
@@ -250,7 +251,7 @@ fn recorder(
         cx.defer(stop);
     }
     let id = |part: &str| SharedString::from(format!("hotkey-{part}-{owner}"));
-    let caps = keystroke(current);
+    let hotkey = Hotkey::parse(current).ok().flatten();
     let value = if listening {
         div()
             .px_2()
@@ -263,8 +264,8 @@ fn recorder(
             .child(t!("settings.hotkeys.press_keys"))
             .into_any_element()
     } else {
-        match &caps {
-            Some(stroke) => Kbd::new(stroke.clone()).outline().into_any_element(),
+        match &hotkey {
+            Some(hotkey) => caps(hotkey),
             None => div()
                 .text_sm()
                 .child(configured.to_string())
@@ -311,9 +312,9 @@ fn recorder(
         refused(cx, owner)
     } else {
         problem(cx, owner, current).map(|problem| {
-            let shown = caps
+            let shown = hotkey
                 .as_ref()
-                .map_or_else(|| current.trim().to_string(), Kbd::format);
+                .map_or_else(|| current.trim().to_string(), shown);
             format!("{shown} — {}", t!(problem.text_key()))
         })
     };
@@ -346,7 +347,7 @@ fn suggestions_button(
             offered.iter().fold(menu, |menu, hotkey| {
                 let text = hotkey.text(&crate::i18n::words());
                 menu.item(
-                    PopupMenuItem::new(Kbd::format(&stroke(hotkey))).on_click(move |_, _, cx| {
+                    PopupMenuItem::new(shown(hotkey)).on_click(move |_, _, cx| {
                         host::store(setting, Value::from(text.as_str()), cx)
                     }),
                 )
@@ -405,7 +406,7 @@ fn take(owner: &'static str, setting: &'static str, recorded: Recorded, cx: &mut
         Recorded::Text(text) => match Hotkey::parse(&text) {
             Ok(Some(hotkey)) if used_by_other(owner, &hotkey, bound(cx)) => format!(
                 "{} — {}",
-                Kbd::format(&stroke(&hotkey)),
+                shown(&hotkey),
                 t!(HotkeyProblem::Duplicate.text_key())
             ),
             _ => return save(setting, text, cx),
@@ -460,8 +461,9 @@ pub fn recorded(keystroke: &Keystroke, words: &OsWords) -> Recorded {
         "shift" | "control" | "alt" | "platform" | "function" => return Recorded::Waiting,
         _ => {}
     }
-    let Ok(Some(alone)) = Hotkey::parse(&format!("ctrl+{key}")) else {
-        return Recorded::Refused(crate::key!("settings.hotkeys.unsupported_key"));
+    let alone = match Hotkey::parse(&format!("ctrl+{key}")) {
+        Ok(Some(alone)) if !matches!(alone.key, Key::Twice(_)) => alone,
+        _ => return Recorded::Refused(crate::key!("settings.hotkeys.unsupported_key")),
     };
     let held = keystroke.modifiers;
     let hotkey = Hotkey {
@@ -488,12 +490,44 @@ pub fn keystroke(text: &str) -> Option<Keystroke> {
         .map(|hotkey| stroke(&hotkey))
 }
 
+/// `hotkey` as text: its key caps (`Kbd::format`), a double tap as the modifier and "twice".
+pub fn shown(hotkey: &Hotkey) -> String {
+    let caps = Kbd::format(&stroke(hotkey));
+    match hotkey.key {
+        Key::Twice(_) => format!("{caps} {}", t!("settings.hotkeys.twice")),
+        _ => caps,
+    }
+}
+
+/// `hotkey`'s key caps; a double tap's modifier cap is followed by "twice".
+fn caps(hotkey: &Hotkey) -> AnyElement {
+    let cap = Kbd::new(stroke(hotkey)).outline();
+    if !matches!(hotkey.key, Key::Twice(_)) {
+        return cap.into_any_element();
+    }
+    h_flex()
+        .gap_1()
+        .items_center()
+        .child(cap)
+        .child(div().text_sm().child(t!("settings.hotkeys.twice")))
+        .into_any_element()
+}
+
+/// The keystroke of `hotkey`'s caps; a double tap is its modifier alone, as the key.
 fn stroke(hotkey: &Hotkey) -> Keystroke {
     let key = match hotkey.key {
         Key::Letter(letter) => letter.to_string(),
         Key::Digit(digit) => digit.to_string(),
         Key::Function(number) => format!("f{number}"),
         Key::Space => "space".into(),
+        Key::Twice(modifier) => match modifier {
+            ModifierKey::Option => "alt",
+            ModifierKey::Control => "ctrl",
+            ModifierKey::Shift => "shift",
+            ModifierKey::Command => "cmd",
+            ModifierKey::Fn => "fn",
+        }
+        .into(),
     };
     Keystroke {
         modifiers: gpui::Modifiers {
@@ -944,7 +978,14 @@ mod tests {
         let free = suggestions("dictation", "", &MACOS, &[]);
         assert_eq!(
             written(free, &MACOS),
-            ["f5", "ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"]
+            [
+                "f5",
+                "opt+opt",
+                "ctrl+ctrl",
+                "ctrl+opt+cmd+d",
+                "ctrl+opt+cmd+space",
+                "ctrl+opt+d"
+            ]
         );
         let used = bound(&[
             ("clipboard", "ctrl+opt+cmd+v"),
@@ -956,13 +997,30 @@ mod tests {
                 suggestions("dictation", "ctrl+opt+d", &MACOS, &used),
                 &MACOS
             ),
-            ["f5", "ctrl+opt+cmd+d"],
+            ["f5", "opt+opt", "ctrl+ctrl", "ctrl+opt+cmd+d"],
             "another's however written, and its own current one"
         );
         assert_eq!(
             written(suggestions("dictation", "f5", &MACOS, &used), &MACOS),
-            ["ctrl+opt+cmd+d", "ctrl+opt+d"],
+            ["opt+opt", "ctrl+ctrl", "ctrl+opt+cmd+d", "ctrl+opt+d"],
             "its own registered key is not another's"
+        );
+        assert_eq!(
+            written(
+                suggestions(
+                    "dictation",
+                    "alt+option",
+                    &MACOS,
+                    &bound(&[("island", "control+ctrl")])
+                ),
+                &MACOS
+            ),
+            ["f5", "ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"],
+            "a double tap however written: its own and another's"
+        );
+        assert_eq!(
+            written(suggestions("dictation", "", &WINDOWS, &[]), &WINDOWS),
+            ["ctrl+ctrl", "ctrl+alt+shift+d", "ctrl+alt+shift+space"]
         );
         assert_eq!(
             written(suggestions("clipboard", "", &WINDOWS, &[]), &WINDOWS),
@@ -977,11 +1035,19 @@ mod tests {
                 suggestions("dictation", "", &MACOS, &bound(&[("island", "F5")])),
                 &MACOS
             ),
-            ["ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"],
+            [
+                "opt+opt",
+                "ctrl+ctrl",
+                "ctrl+opt+cmd+d",
+                "ctrl+opt+cmd+space",
+                "ctrl+opt+d"
+            ],
             "a bare function key another has"
         );
         let all = bound(&[
             ("island", "f5"),
+            ("open", "opt+opt"),
+            ("clipboard", "ctrl+ctrl"),
             ("open", "ctrl+opt+cmd+d"),
             ("island", "ctrl+opt+cmd+space"),
             ("clipboard", "ctrl+opt+d"),
@@ -1002,6 +1068,15 @@ mod tests {
         for words in [MACOS, LINUX, WINDOWS] {
             for (owner, texts) in words.hotkey_suggestions {
                 for text in *texts {
+                    if matches!(
+                        Hotkey::parse(text),
+                        Ok(Some(Hotkey {
+                            key: Key::Twice(_),
+                            ..
+                        }))
+                    ) {
+                        continue;
+                    }
                     let stroke = keystroke(text).unwrap();
                     assert_eq!(
                         recorded(&stroke, &words),
@@ -1015,6 +1090,47 @@ mod tests {
         let f5 = keystroke("f5").unwrap();
         assert_eq!(Kbd::format(&f5), "F5");
         assert_eq!(Kbd::format(&keystroke("f12").unwrap()), "F12");
+    }
+
+    #[test]
+    fn a_double_tap_shows_as_its_modifier_twice_and_unlike_any_other_suggestion() {
+        let twice = |text| shown(&Hotkey::parse(text).unwrap().unwrap());
+        let (option, control, shift, command) = if cfg!(target_os = "macos") {
+            ("⌥", "⌃", "⇧", "⌘")
+        } else {
+            ("Alt", "Ctrl", "Shift", "Win")
+        };
+        assert_eq!(twice("opt+opt"), format!("{option} twice"));
+        assert_eq!(twice("ctrl+ctrl"), format!("{control} twice"));
+        assert_eq!(twice("shift+shift"), format!("{shift} twice"));
+        assert_eq!(twice("cmd+cmd"), format!("{command} twice"));
+        for words in [MACOS, WINDOWS] {
+            let all: Vec<String> = words
+                .hotkey_suggestions
+                .iter()
+                .flat_map(|(_, texts)| texts.iter())
+                .map(|text| shown(&Hotkey::parse(text).unwrap().unwrap()))
+                .collect();
+            for (n, text) in all.iter().enumerate() {
+                assert!(!all[..n].contains(text), "{text} twice on {}", words.name);
+            }
+        }
+        for plain in ["opt+space", "ctrl+opt+d", "f5"] {
+            assert!(!twice(plain).contains("twice"), "{plain}");
+        }
+    }
+
+    #[test]
+    fn a_modifier_named_as_the_key_is_not_recorded_as_a_double_tap() {
+        for key in [
+            "cmd", "opt", "ctrl", "win", "super", "meta", "option", "command",
+        ] {
+            assert_eq!(
+                recorded(&press(key, NONE), &MACOS),
+                Recorded::Refused(UNSUPPORTED),
+                "{key}"
+            );
+        }
     }
 
     #[test]
@@ -1041,6 +1157,7 @@ mod tests {
             "settings.hotkeys.press_keys",
             "settings.hotkeys.clear",
             "settings.hotkeys.suggestions",
+            "settings.hotkeys.twice",
             NEEDS_MODIFIER,
             UNSUPPORTED,
         ] {
