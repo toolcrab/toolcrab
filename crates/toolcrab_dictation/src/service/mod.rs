@@ -58,9 +58,9 @@ pub const LIVE_AFTER: Option<u32> = Some(SAMPLE_RATE * 20);
 pub const LIVE_CHECK_MS: u64 = 1_000;
 /// Retention runs at the start and this often after it, by the clock.
 pub const RETENTION_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
-/// From putting the text on the pasteboard to sending the paste keys; the value of
-/// `toolcrab_ui::paste::PASTE_DELAY`, which this gpui-free crate cannot use.
-pub const PASTE_DELAY_MS: u64 = 80;
+/// From putting the text on the pasteboard to sending the paste keys: `PASTE_DELAY` in the
+/// clock's milliseconds.
+pub const PASTE_DELAY_MS: u64 = toolcrab_platform::PASTE_DELAY.as_millis() as u64;
 /// The longest the controller waits without looking at the clock: a real wait does not pass
 /// while the machine sleeps, the wall clock does.
 const MAX_WAIT: Duration = Duration::from_secs(60);

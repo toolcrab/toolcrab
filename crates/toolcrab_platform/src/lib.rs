@@ -2,6 +2,7 @@
 //! holds the OS-specific code, and all `unsafe` / FFI lives in those modules.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Result;
 
@@ -642,6 +643,11 @@ pub fn this_app_is_active() -> bool {
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     false
 }
+
+/// How long to wait after a Toolcrab surface gives up keyboard focus (or after the text is put
+/// on the pasteboard) before `paste_into_frontmost`: the window server needs a moment to give
+/// focus back to the active app, or the keys would reach no one.
+pub const PASTE_DELAY: Duration = Duration::from_millis(80);
 
 /// Sends the paste shortcut (⌘V, Ctrl+V) to the app that has keyboard focus. Needs
 /// `accessibility_granted()`; without it the keys are dropped (macOS) or not sent (Linux). On

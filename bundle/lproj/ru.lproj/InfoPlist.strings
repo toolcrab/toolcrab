@@ -1,3 +1,3 @@
 /* The usage descriptions of Info.plist in this language. */
 "NSAudioCaptureUsageDescription" = "Toolcrab считывает звук других приложений только для изменения их громкости. Он не записывает и не сохраняет звук.";
-"NSMicrophoneUsageDescription" = "Toolcrab показывает уровень микрофона на панели звука, пока включено прослушивание. Звук никогда не сохраняется и не отправляется.";
+"NSMicrophoneUsageDescription" = "Toolcrab показывает уровень микрофона на панели звука, пока включено прослушивание, и записывает ваши диктовки. Записи остаются на этом Mac и никуда не отправляются.";

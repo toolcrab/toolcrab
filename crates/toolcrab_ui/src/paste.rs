@@ -5,12 +5,7 @@
 use std::time::Duration;
 
 use gpui::App;
-use toolcrab_platform::{Capabilities, Capability, Pasteboard};
-
-/// How long after the surface closes the ⌘V is sent. The popover never activates Toolcrab, but
-/// it holds keyboard focus while open; the window server needs a moment after it closes to give
-/// focus back to the active app, or the keys would reach no one.
-pub const PASTE_DELAY: Duration = Duration::from_millis(80);
+use toolcrab_platform::{Capabilities, Capability, PASTE_DELAY, Pasteboard};
 
 /// Whether a choice is to paste: the caller's setting `wanted` is on and the session offers
 /// sending the paste keys (`synthetic_paste`); else it only copies.
