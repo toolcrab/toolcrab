@@ -27,7 +27,8 @@ pub const AUTO: &str = "auto";
 pub struct DictationSettings {
     /// Language codes of `toolcrab_speech::languages::LANGUAGES`.
     pub languages: Vec<String>,
-    /// `AUTO` or one language code.
+    /// `AUTO` or one language code. A code that is not among the applied `languages` counts as
+    /// `AUTO`.
     pub fallback_language: String,
     /// An id of `toolcrab_speech::models::MODELS`.
     pub model: String,
@@ -76,10 +77,10 @@ impl DictationSettings {
         }
     }
 
-    /// The fallback language; `None` for `AUTO` and for a code that is not offered.
+    /// The fallback language; `None` for `AUTO` and for a code outside `languages()`.
     pub fn fallback(&self) -> Option<LangCode> {
         let code = LangCode(self.fallback_language.clone());
-        languages::tier(&code).map(|_| code)
+        self.languages().contains(&code).then_some(code)
     }
 
     /// The catalog model of `model`; the default model for an unknown id.
@@ -119,7 +120,7 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::Enum([AUTO].into_iter().chain(codes).collect()),
             json!(defaults.fallback_language),
             "The language of speech whose language cannot be told: auto (the speech model picks) \
-             or a language code.",
+             or one of the chosen languages; any other code counts as auto.",
         ),
         spec(
             "model",
@@ -205,7 +206,12 @@ mod tests {
             ["en", "mk"],
             "a weaker-tier code is offered"
         );
-        assert_eq!(section.fallback(), Some(LangCode("he".into())));
+        assert_eq!(section.fallback(), None, "he is not among the languages");
+        settings.set_key(ID, "fallback_language", "mk");
+        assert_eq!(
+            read(&settings).unwrap().fallback(),
+            Some(LangCode("mk".into()))
+        );
         assert_eq!(section.model().id, "small-q5_1");
         assert_eq!(section.audio_days(), AudioDays::Forever);
         assert!(!section.copy && section.auto_paste);

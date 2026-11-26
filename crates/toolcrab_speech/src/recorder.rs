@@ -36,7 +36,8 @@ pub enum RecEvent {
     /// Audio is missing at sample `at` of the file: `ms` of it was dropped because the ring was
     /// full, or the device sent nothing for `ms` when this was sent (once per stall).
     Gap { at: u32, ms: u32 },
-    /// The device reported an error; recording goes on.
+    /// The device reported an error. The recorder does not stop on it: it keeps writing
+    /// whatever audio still arrives until `stop`.
     Failed(String),
     /// Writing the file failed; nothing more is written. Sent once.
     DiskFull,
@@ -110,12 +111,17 @@ impl Recorder {
 
     /// The peak of the last `TICK`, 0..1.
     pub fn level(&self) -> f32 {
-        f32::from_bits(self.shared.level.load(Ordering::Relaxed)).min(1.0)
+        self.meter().level()
     }
 
     /// Samples the file holds for sure; reading up to here never meets a partial write.
     pub fn flushed(&self) -> u32 {
-        self.shared.flushed.load(Ordering::Acquire)
+        self.meter().flushed()
+    }
+
+    /// `level` and `flushed` for another thread; they stay at their last values after the stop.
+    pub fn meter(&self) -> Meter {
+        Meter(self.shared.clone())
     }
 
     /// Stops the capture, writes what the ring still holds and closes the file. A write error
@@ -135,6 +141,22 @@ impl Recorder {
             Ok(done) => Ok(done?),
             Err(_) => Err("the recorder's writer thread panicked".into()),
         }
+    }
+}
+
+/// The live numbers of one recording (`Recorder::meter`), readable from any thread.
+#[derive(Clone)]
+pub struct Meter(Arc<Shared>);
+
+impl Meter {
+    /// The peak of the last `TICK`, 0..1.
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.0.level.load(Ordering::Relaxed)).min(1.0)
+    }
+
+    /// Samples the file holds for sure; reading up to here never meets a partial write.
+    pub fn flushed(&self) -> u32 {
+        self.0.flushed.load(Ordering::Acquire)
     }
 }
 

@@ -7005,6 +7005,7 @@ name = "toolcrab_dictation"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "rtrb",
  "serde",
  "serde_json",
  "toolcrab_core",

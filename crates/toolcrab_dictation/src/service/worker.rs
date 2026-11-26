@@ -1,0 +1,259 @@
+//! The worker thread `toolcrab-dictation-worker`: decodes the recorded audio of one job at a
+//! time and reports each chunk as it is done. It loads the engines for the first job, keeps
+//! them while jobs come, drops them after `IDLE` without one and loads others for a job with
+//! other model files.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use toolcrab_speech::SAMPLE_RATE;
+use toolcrab_speech::engine::{Recognizer, Vad};
+use toolcrab_speech::pipeline::{Carry, ChunkText, Policy, transcribe_window};
+use toolcrab_speech::wav;
+
+use super::{Clock, Engines, Msg};
+
+/// The engines are dropped after this long without a job. Ours.
+pub const IDLE: Duration = Duration::from_secs(5 * 60);
+/// The longest stretch of audio read and decoded at once: 5 minutes. Ours.
+pub const WINDOW: u32 = SAMPLE_RATE * 300;
+
+/// The files the engines of a job are loaded from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelFiles {
+    pub model: PathBuf,
+    pub vad: PathBuf,
+}
+
+/// Decode `from..to` of the recording `audio` of dictation `id`.
+pub struct Job {
+    pub id: String,
+    pub audio: PathBuf,
+    pub from: u32,
+    pub to: u32,
+    /// The recording has ended: every chunk up to `to` is final. Otherwise the job stops at the
+    /// last chunk that is.
+    pub last: bool,
+    pub files: ModelFiles,
+    pub policy: Policy,
+    pub carry: Carry,
+    /// Set: the job ends early with `Report::Aborted`; the chunks reported stay reported.
+    pub abort: Arc<AtomicBool>,
+}
+
+/// What the worker tells the controller, in this order for a job: chunks and consumed marks,
+/// then exactly one of `Done`, `Failed` or `Aborted`.
+#[derive(Debug)]
+pub enum Report {
+    Chunk {
+        id: String,
+        chunk: ChunkText,
+    },
+    /// The samples up to `to` are decoded.
+    Consumed {
+        id: String,
+        to: u32,
+    },
+    /// `carry` is what the dictation's next job would continue from.
+    Done {
+        id: String,
+        carry: Carry,
+    },
+    Failed {
+        id: String,
+        error: String,
+    },
+    Aborted {
+        id: String,
+    },
+}
+
+enum Order {
+    Job(Box<Job>),
+    /// The clock jumped: look at the idle time again.
+    Tick,
+    Stop,
+}
+
+/// The running worker thread; dropping it stops the thread after the job at hand.
+pub(super) struct Worker {
+    orders: Sender<Order>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    pub(super) fn start(
+        engines: Box<dyn Engines>,
+        clock: Arc<dyn Clock>,
+        reports: Sender<Msg>,
+    ) -> io::Result<Self> {
+        let (orders, inbox) = mpsc::channel();
+        let tick = orders.clone();
+        clock.on_jump(Box::new(move || {
+            let _ = tick.send(Order::Tick);
+        }));
+        let thread = thread::Builder::new()
+            .name("toolcrab-dictation-worker".into())
+            .spawn(move || run(engines.as_ref(), clock.as_ref(), &inbox, &reports))?;
+        Ok(Self {
+            orders,
+            thread: Some(thread),
+        })
+    }
+
+    pub(super) fn send(&self, job: Job) {
+        let _ = self.orders.send(Order::Job(Box::new(job)));
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.orders.send(Order::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct Loaded {
+    files: ModelFiles,
+    rec: Box<dyn Recognizer>,
+    vad: Box<dyn Vad>,
+}
+
+fn run(engines: &dyn Engines, clock: &dyn Clock, inbox: &Receiver<Order>, reports: &Sender<Msg>) {
+    let idle_ms = IDLE.as_millis() as u64;
+    let mut loaded: Option<Loaded> = None;
+    let mut last_used = clock.now_ms();
+    loop {
+        let order = if loaded.is_some() {
+            let left = idle_ms.saturating_sub(clock.now_ms().saturating_sub(last_used));
+            match inbox.recv_timeout(Duration::from_millis(left)) {
+                Ok(order) => Some(order),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match inbox.recv() {
+                Ok(order) => Some(order),
+                Err(_) => return,
+            }
+        };
+        match order {
+            Some(Order::Stop) => return,
+            Some(Order::Job(job)) => {
+                let report = run_job(&mut loaded, engines, *job, reports);
+                let _ = reports.send(Msg::Work(report));
+                last_used = clock.now_ms();
+            }
+            Some(Order::Tick) | None => {}
+        }
+        if loaded.is_some() && clock.now_ms().saturating_sub(last_used) >= idle_ms {
+            loaded = None;
+        }
+    }
+}
+
+fn run_job(
+    loaded: &mut Option<Loaded>,
+    engines: &dyn Engines,
+    job: Job,
+    reports: &Sender<Msg>,
+) -> Report {
+    let Job {
+        id,
+        audio,
+        from,
+        to,
+        last,
+        files,
+        policy,
+        mut carry,
+        abort,
+    } = job;
+    if abort.load(Ordering::Relaxed) {
+        return Report::Aborted { id };
+    }
+    if loaded.as_ref().is_none_or(|l| l.files != files) {
+        // The old engines go first: two models at once may not fit in memory.
+        *loaded = None;
+        match engines.load(&files.model, &files.vad) {
+            Ok((rec, vad)) => *loaded = Some(Loaded { files, rec, vad }),
+            Err(error) => {
+                return Report::Failed {
+                    id,
+                    error: format!("cannot load the speech model: {error}"),
+                };
+            }
+        }
+    }
+    let engines = loaded.as_mut().expect("loaded above");
+    let mut on_chunk = |chunk: ChunkText| {
+        let _ = reports.send(Msg::Work(Report::Chunk {
+            id: id.clone(),
+            chunk,
+        }));
+    };
+    let mut pos = from;
+    while pos < to {
+        let asked = to.min(pos.saturating_add(WINDOW));
+        let samples = match wav::read_range(&audio, pos, asked) {
+            Ok(samples) => samples,
+            Err(error) => {
+                return Report::Failed {
+                    id,
+                    error: format!("cannot read the recording: {error}"),
+                };
+            }
+        };
+        let end = pos + samples.len() as u32;
+        let final_window = last && (end == to || end < asked);
+        let mut decode = |last_window: bool, carry: &mut Carry| {
+            transcribe_window(
+                &samples,
+                pos,
+                last_window,
+                carry,
+                engines.vad.as_mut(),
+                engines.rec.as_mut(),
+                &policy,
+                &abort,
+                &mut on_chunk,
+            )
+        };
+        let mut next = decode(final_window, &mut carry);
+        // A full window without a pause would never settle: take all of it as final.
+        if matches!(next, Ok(n) if n == pos) && !final_window && end - pos == WINDOW {
+            next = decode(true, &mut carry);
+        }
+        let next = match next {
+            Ok(next) => next,
+            Err(error) => {
+                return Report::Failed {
+                    id,
+                    error: error.to_string(),
+                };
+            }
+        };
+        if abort.load(Ordering::Relaxed) {
+            return Report::Aborted { id };
+        }
+        if next <= pos {
+            break;
+        }
+        let _ = reports.send(Msg::Work(Report::Consumed {
+            id: id.clone(),
+            to: next,
+        }));
+        pos = next;
+        if final_window {
+            break;
+        }
+    }
+    Report::Done { id, carry }
+}

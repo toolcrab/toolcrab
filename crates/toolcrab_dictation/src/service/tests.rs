@@ -1,0 +1,1289 @@
+//! The runtime against fakes: a hand-moved clock, a capture the test feeds, engines that read
+//! a piece number from the audio, a fetch that writes sparse model files, and recording sinks.
+
+use std::collections::VecDeque;
+use std::fs::File;
+use std::sync::atomic::AtomicUsize;
+use std::time::Instant;
+
+use rtrb::Producer;
+use toolcrab_core::notice::{Detail, Glance};
+use toolcrab_core::testing::TempDir;
+use toolcrab_platform::AppId;
+use toolcrab_speech::capture::{Format, Signals};
+use toolcrab_speech::engine::Detection;
+use toolcrab_speech::models::{MODELS, SMALL_Q5};
+use toolcrab_speech::wav::WavSink;
+use toolcrab_speech::{Span, engine};
+
+use super::dictation::{Action, ChunkSource};
+use super::outlet::{Call as Out, FakeOutlet};
+use super::worker::IDLE;
+use super::*;
+
+/// 2026-11-25 14:22:33.250 UTC.
+const T0: u64 = 1_795_616_553_250;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const S: usize = SAMPLE_RATE as usize;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    super::lock(mutex)
+}
+
+#[derive(Default)]
+struct FakeClock {
+    now: AtomicU64,
+    wakers: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
+}
+
+impl FakeClock {
+    fn advance(&self, ms: u64) {
+        self.now.fetch_add(ms, Ordering::SeqCst);
+        for wake in lock(&self.wakers).iter() {
+            wake();
+        }
+    }
+}
+
+impl Clock for FakeClock {
+    fn now_ms(&self) -> u64 {
+        self.now.load(Ordering::SeqCst)
+    }
+
+    fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
+        lock(&self.wakers).push(wake);
+    }
+}
+
+/// A capture of 16 kHz mono whose ring the test fills.
+#[derive(Clone, Default)]
+struct FakeMic {
+    ring: Arc<Mutex<Option<Producer<f32>>>>,
+    signals: Arc<Mutex<Option<Arc<Signals>>>>,
+    no_device: Arc<AtomicBool>,
+}
+
+impl FakeMic {
+    /// Pushes `samples`, waiting for the writer to make room.
+    fn push(&self, samples: &[f32]) {
+        if let Some(signals) = lock(&self.signals).as_ref() {
+            let peak = samples.iter().fold(0f32, |m, v| m.max(v.abs()));
+            signals.peak.store(peak.to_bits(), Ordering::Relaxed);
+        }
+        let mut at = 0;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while at < samples.len() {
+            let pushed = {
+                let mut ring = lock(&self.ring);
+                let ring = ring.as_mut().expect("a recording runs");
+                let n = ring.slots().min(samples.len() - at);
+                for &v in &samples[at..at + n] {
+                    ring.push(v).unwrap();
+                }
+                n
+            };
+            at += pushed;
+            if pushed == 0 {
+                assert!(Instant::now() < deadline, "the writer does not drain");
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+}
+
+struct MicCapture(FakeMic);
+
+impl Capture for MicCapture {
+    fn format(&self) -> Format {
+        Format {
+            rate: SAMPLE_RATE,
+            channels: 1,
+        }
+    }
+
+    fn start(&mut self, ring: Producer<f32>, signals: Arc<Signals>) -> engine::Result<()> {
+        *lock(&self.0.ring) = Some(ring);
+        *lock(&self.0.signals) = Some(signals);
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        *lock(&self.0.ring) = None;
+    }
+}
+
+impl Microphone for FakeMic {
+    fn open(&self) -> Result<Box<dyn Capture>, CaptureError> {
+        if self.no_device.load(Ordering::SeqCst) {
+            return Err(CaptureError::NoDevice);
+        }
+        Ok(Box::new(MicCapture(self.clone())))
+    }
+}
+
+/// The level of speech piece `id`, exact in 16-bit audio.
+fn level(id: u32) -> f32 {
+    id as f32 / 32.0
+}
+
+fn piece_of(audio: &[f32]) -> u32 {
+    (audio.iter().fold(0f32, |m, v| m.max(v.abs())) * 32.0).round() as u32
+}
+
+/// Silence and speech: `(ms, Some(piece))` is speech.
+fn audio(parts: &[(usize, Option<u32>)]) -> Vec<f32> {
+    parts
+        .iter()
+        .flat_map(|&(ms, id)| std::iter::repeat_n(id.map_or(0.0, level), ms * S / 1000))
+        .collect()
+}
+
+/// One 3 s piece in silence: one chunk.
+fn one(id: u32) -> Vec<f32> {
+    audio(&[(500, None), (3_000, Some(id)), (2_500, None)])
+}
+
+/// What the fake engines do and saw; shared by every load.
+#[derive(Default)]
+struct EngineState {
+    loads: AtomicUsize,
+    drops: AtomicUsize,
+    loaded_from: Mutex<Vec<PathBuf>>,
+    /// The detection of every chunk; `None`: cannot tell.
+    detect: Mutex<Option<(&'static str, f32)>>,
+    /// Pieces decoded, in order, with their language.
+    decoded: Mutex<Vec<(u32, String)>>,
+    /// Decoding this piece waits until it is cleared or the job aborts.
+    hold: Mutex<Option<u32>>,
+    /// Decodes that reached `hold`.
+    held: AtomicUsize,
+}
+
+#[derive(Clone)]
+struct FakeEngines(Arc<EngineState>);
+
+impl Engines for FakeEngines {
+    fn load(
+        &self,
+        model: &Path,
+        _vad: &Path,
+    ) -> Result<(Box<dyn Recognizer>, Box<dyn Vad>), String> {
+        self.0.loads.fetch_add(1, Ordering::SeqCst);
+        lock(&self.0.loaded_from).push(model.to_path_buf());
+        Ok((Box::new(FakeRec(self.0.clone())), Box::new(FakeVad)))
+    }
+}
+
+/// Speech is every run of non-zero samples.
+struct FakeVad;
+
+impl Vad for FakeVad {
+    fn speech(&mut self, audio: &[f32]) -> engine::Result<Vec<Span>> {
+        let mut out: Vec<Span> = Vec::new();
+        for (i, &x) in audio.iter().enumerate() {
+            let i = i as u32;
+            match out.last_mut() {
+                Some(s) if x != 0.0 && s.end == i => s.end = i + 1,
+                _ if x != 0.0 => out.push(Span {
+                    start: i,
+                    end: i + 1,
+                }),
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+}
+
+struct FakeRec(Arc<EngineState>);
+
+impl Drop for FakeRec {
+    fn drop(&mut self) {
+        self.0.drops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Recognizer for FakeRec {
+    fn detect(&mut self, _: &[f32], among: &[LangCode]) -> engine::Result<Option<Detection>> {
+        Ok((*lock(&self.0.detect))
+            .filter(|(lang, _)| among.contains(&LangCode((*lang).into())))
+            .map(|(lang, p)| Detection {
+                lang: LangCode(lang.into()),
+                p,
+            }))
+    }
+
+    fn decode(
+        &mut self,
+        audio: &[f32],
+        lang: LangCode,
+        abort: &AtomicBool,
+    ) -> engine::Result<Vec<String>> {
+        let id = piece_of(audio);
+        if *lock(&self.0.hold) == Some(id) {
+            self.0.held.fetch_add(1, Ordering::SeqCst);
+            while *lock(&self.0.hold) == Some(id) && !abort.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        lock(&self.0.decoded).push((id, lang.0));
+        Ok(vec![format!(" w{id}.")])
+    }
+}
+
+#[derive(Default)]
+struct FetchState {
+    fetched: Mutex<Vec<&'static str>>,
+    /// Fetches wait while set, until cancelled.
+    hold: AtomicBool,
+    fail: Mutex<Option<DownloadError>>,
+}
+
+struct FakeFetch(Arc<FetchState>);
+
+/// Writes `model`'s file with its catalog size, sparse.
+fn install(dir: &Path, model: &Model) {
+    fs::create_dir_all(dir).unwrap();
+    File::create(dir.join(model.file))
+        .unwrap()
+        .set_len(model.bytes)
+        .unwrap();
+}
+
+impl Fetch for FakeFetch {
+    fn fetch(
+        &self,
+        model: &Model,
+        dir: &Path,
+        cancel: &AtomicBool,
+        progress: &dyn Fn(u64, u64),
+    ) -> Result<PathBuf, DownloadError> {
+        lock(&self.0.fetched).push(model.id);
+        progress(0, model.bytes);
+        while self.0.hold.load(Ordering::SeqCst) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(DownloadError::Cancelled);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        if let Some(error) = lock(&self.0.fail).take() {
+            return Err(error);
+        }
+        install(dir, model);
+        progress(model.bytes, model.bytes);
+        Ok(dir.join(model.file))
+    }
+}
+
+#[derive(Clone, Default)]
+struct FakeGlances(Arc<Mutex<Vec<Glance>>>);
+
+impl Glances for FakeGlances {
+    fn notice(&self, notice: Notice) {
+        lock(&self.0).push(Glance::Notice(notice));
+    }
+
+    fn set_activity(&self, activity: Activity) {
+        lock(&self.0).push(Glance::SetActivity(activity));
+    }
+
+    fn clear_activity(&self, id: &'static str) {
+        lock(&self.0).push(Glance::ClearActivity(id));
+    }
+}
+
+impl FakeGlances {
+    /// The text keys of the notices, in order.
+    fn notices(&self) -> Vec<&'static str> {
+        lock(&self.0)
+            .iter()
+            .filter_map(|glance| match glance {
+                Glance::Notice(Notice {
+                    text: Label::Key { key, .. },
+                    ..
+                }) => Some(*key),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Default)]
+struct FakeAwake(Arc<Mutex<Vec<bool>>>);
+
+impl KeepAwake for FakeAwake {
+    fn hold(&self, on: bool) {
+        lock(&self.0).push(on);
+    }
+}
+
+struct Rig {
+    dir: TempDir,
+    clock: Arc<FakeClock>,
+    mic: FakeMic,
+    engines: Arc<EngineState>,
+    fetch: Arc<FetchState>,
+    outlet: FakeOutlet,
+    glances: FakeGlances,
+    awake: FakeAwake,
+    randoms: Arc<Mutex<VecDeque<u16>>>,
+}
+
+fn rig(name: &str) -> Rig {
+    let clock = Arc::new(FakeClock::default());
+    clock.now.store(T0, Ordering::SeqCst);
+    let engines = Arc::new(EngineState::default());
+    *lock(&engines.detect) = Some(("en", 0.9));
+    Rig {
+        dir: TempDir::new(&format!("dictation-rt-{name}")),
+        clock,
+        mic: FakeMic::default(),
+        engines,
+        fetch: Arc::default(),
+        outlet: FakeOutlet::default(),
+        glances: FakeGlances::default(),
+        awake: FakeAwake::default(),
+        randoms: Arc::default(),
+    }
+}
+
+fn settings() -> DictationSettings {
+    DictationSettings {
+        languages: vec!["en".into(), "uk".into()],
+        model: SMALL_Q5.into(),
+        ..DictationSettings::default()
+    }
+}
+
+impl Rig {
+    fn root(&self) -> PathBuf {
+        self.dir.path().join("dictation")
+    }
+
+    fn models(&self) -> PathBuf {
+        self.dir.path().join("models")
+    }
+
+    fn store(&self) -> Store {
+        Store::new(self.root())
+    }
+
+    fn install(&self) {
+        install(&self.models(), settings().model());
+        install(&self.models(), &VAD);
+    }
+
+    fn start_with(&self, settings: DictationSettings) -> DictationHandle {
+        let randoms = self.randoms.clone();
+        let mut counter = 0u16;
+        let deps = Deps {
+            root: self.root(),
+            models: self.models(),
+            microphone: Box::new(self.mic.clone()),
+            engines: Box::new(FakeEngines(self.engines.clone())),
+            fetch: Arc::new(FakeFetch(self.fetch.clone())),
+            outlet: Box::new(self.outlet.clone()),
+            clock: self.clock.clone(),
+            random: Box::new(move || {
+                lock(&randoms).pop_front().unwrap_or_else(|| {
+                    counter += 1;
+                    0x1000 + counter
+                })
+            }),
+            glances: Box::new(self.glances.clone()),
+            keep_awake: Box::new(self.awake.clone()),
+        };
+        let handle = DictationHandle::start(deps, settings).unwrap();
+        wait_for("the load", || handle.snapshot().loaded);
+        handle
+    }
+
+    fn start(&self) -> DictationHandle {
+        self.start_with(settings())
+    }
+
+    /// Records `samples` and stops; the id.
+    fn dictate(&self, handle: &DictationHandle, samples: &[f32]) -> String {
+        let id = handle.start_recording().unwrap();
+        self.mic.push(samples);
+        let path = self.store().audio_path(&id).unwrap();
+        wait_for("the writer", || {
+            wav::sample_count(&path).is_ok_and(|n| n as usize == samples.len())
+        });
+        assert_eq!(handle.stop(), Ok(id.clone()));
+        id
+    }
+
+    fn decoded(&self) -> Vec<u32> {
+        lock(&self.engines.decoded).iter().map(|d| d.0).collect()
+    }
+}
+
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn find(handle: &DictationHandle, id: &str) -> Dictation {
+    handle
+        .snapshot()
+        .dictations
+        .into_iter()
+        .find(|d| d.id == id)
+        .unwrap_or_else(|| panic!("no dictation {id}"))
+}
+
+fn wait_state(handle: &DictationHandle, id: &str, state: State) -> Dictation {
+    wait_for(&format!("{id} {state:?}"), || {
+        handle
+            .snapshot()
+            .dictations
+            .iter()
+            .any(|d| d.id == id && d.state == state)
+    });
+    find(handle, id)
+}
+
+fn texts(d: &Dictation) -> Vec<&str> {
+    d.chunks.iter().map(|c| c.text.as_str()).collect()
+}
+
+#[test]
+fn calls_that_do_not_apply_are_refused_and_change_nothing() {
+    let rig = rig("refusals");
+    let handle = rig.start();
+    let empty = handle.snapshot();
+    assert_eq!(handle.stop(), Err(Error::NotRecording));
+    assert_eq!(handle.discard(), Err(Error::NotRecording));
+    let unknown = "20261125T142233-0bad";
+    assert_eq!(handle.delete(unknown), Err(Error::Unknown(unknown.into())));
+    assert_eq!(handle.retry(unknown), Err(Error::Unknown(unknown.into())));
+    assert_eq!(handle.copy(unknown), Err(Error::Unknown(unknown.into())));
+    assert_eq!(handle.delete("../x"), Err(Error::Unknown("../x".into())));
+    assert_eq!(handle.snapshot(), empty);
+
+    let id = handle.start_recording().unwrap();
+    let recording = handle.snapshot();
+    assert_eq!(recording.recording.as_deref(), Some(id.as_str()));
+    assert_eq!(
+        handle.start_recording(),
+        Err(Error::Refused(Refusal::AlreadyRecording))
+    );
+    assert_eq!(
+        handle.retry(&id),
+        Err(Error::Refused(Refusal::Wrong {
+            action: Action::Retry,
+            state: State::Recording
+        }))
+    );
+    assert_eq!(handle.copy(&id), Err(Error::NoText));
+    assert_eq!(handle.snapshot(), recording);
+    assert_eq!(handle.toggle(), Ok(Toggled::Stopped(id.clone())));
+    let pending = find(&handle, &id);
+    assert_eq!(
+        (pending.state, pending.waiting),
+        (State::Pending, Some(Waiting::NoModel)),
+        "recording never waits for the model"
+    );
+    assert_eq!(
+        handle.retry(&id),
+        Err(Error::Refused(Refusal::Wrong {
+            action: Action::Retry,
+            state: State::Pending
+        }))
+    );
+    handle.shutdown();
+    assert_eq!(handle.start_recording(), Err(Error::Stopped));
+    assert_eq!(handle.stop(), Err(Error::Stopped));
+}
+
+#[test]
+fn recording_holds_the_activity_keep_awake_and_the_live_numbers() {
+    let rig = rig("span");
+    let handle = rig.start();
+    assert_eq!((handle.level(), handle.elapsed()), (0.0, None));
+    let Ok(Toggled::Started(id)) = handle.toggle() else {
+        panic!("toggle starts")
+    };
+    assert_eq!(handle.elapsed(), Some(Duration::ZERO));
+    rig.clock.advance(1_500);
+    assert_eq!(handle.elapsed(), Some(Duration::from_millis(1_500)));
+    rig.mic.push(&audio(&[(200, Some(16))]));
+    wait_for("the level", || handle.level() == 0.5);
+    assert_eq!(*lock(&rig.awake.0), [true]);
+    let glances = lock(&rig.glances.0).clone();
+    assert_eq!(
+        glances,
+        [Glance::SetActivity(Activity {
+            id: ACTIVITY,
+            glyph: Glyph::Mic,
+            text: None,
+            priority: Priority::High,
+            left: None,
+        })]
+    );
+    handle.stop().unwrap();
+    assert_eq!((handle.level(), handle.elapsed()), (0.0, None));
+    assert_eq!(*lock(&rig.awake.0), [true, false]);
+    assert_eq!(
+        lock(&rig.glances.0).last(),
+        Some(&Glance::ClearActivity(ACTIVITY))
+    );
+    let d = find(&handle, &id);
+    assert_eq!((d.started_at, d.duration_ms), (T0, 200));
+    handle.discard().unwrap_err();
+    handle.shutdown();
+}
+
+#[test]
+fn a_start_without_a_microphone_leaves_nothing_behind() {
+    let rig = rig("no-device");
+    let handle = rig.start();
+    rig.mic.no_device.store(true, Ordering::SeqCst);
+    assert_eq!(
+        handle.start_recording(),
+        Err(Error::Mic(MicProblem::NoDevice))
+    );
+    let snapshot = handle.snapshot();
+    assert_eq!(snapshot.mic, Some(MicProblem::NoDevice));
+    assert!(snapshot.dictations.is_empty() && snapshot.recording.is_none());
+    assert!(rig.store().scan().unwrap().is_empty());
+    assert!(lock(&rig.awake.0).is_empty() && lock(&rig.glances.0).is_empty());
+    rig.mic.no_device.store(false, Ordering::SeqCst);
+    handle.start_recording().unwrap();
+    assert_eq!(handle.snapshot().mic, None, "a start clears the problem");
+    handle.shutdown();
+}
+
+#[test]
+fn a_taken_id_is_retried_with_a_new_random_part_until_the_tries_run_out() {
+    let rig = rig("ids");
+    let handle = rig.start();
+    lock(&rig.randoms).extend([1, 1, 1, 2]);
+    let first = handle.start_recording().unwrap();
+    assert_eq!(first, "20261125T142233-0001");
+    handle.discard().unwrap();
+    assert_eq!(
+        handle.start_recording().unwrap(),
+        first,
+        "discarded: free again"
+    );
+    handle.stop().unwrap();
+    let second = handle.start_recording().unwrap();
+    assert_eq!(second, "20261125T142233-0002", "0001 is taken");
+    handle.stop().unwrap();
+    // A folder alone, such as one whose file was moved aside, takes its id as well.
+    fs::create_dir_all(rig.store().session_dir("20261125T142233-0003").unwrap()).unwrap();
+    lock(&rig.randoms).extend(std::iter::repeat_n(1, ID_TRIES - 2).chain([3, 4]));
+    assert_eq!(handle.start_recording().unwrap(), "20261125T142233-0004");
+    handle.stop().unwrap();
+    lock(&rig.randoms).extend(std::iter::repeat_n(1, ID_TRIES));
+    let before = handle.snapshot();
+    assert_eq!(
+        handle.start_recording(),
+        Err(Error::Refused(Refusal::IdTaken))
+    );
+    assert_eq!(handle.snapshot(), before, "after {ID_TRIES} tries");
+    handle.shutdown();
+}
+
+#[test]
+fn the_end_of_a_download_queues_the_waiting_dictations_oldest_first() {
+    let rig = rig("download");
+    let handle = rig.start();
+    assert_eq!(handle.snapshot().model, ModelState::Missing);
+    assert_eq!(handle.snapshot().model_id, SMALL_Q5);
+    let old = rig.dictate(&handle, &one(4));
+    rig.fetch.hold.store(true, Ordering::SeqCst);
+    handle.model_download().unwrap();
+    wait_for("the progress", || {
+        handle.snapshot().model
+            == ModelState::Downloading {
+                done: 0,
+                total: VAD.bytes + settings().model().bytes,
+            }
+    });
+    assert_eq!(find(&handle, &old).waiting, Some(Waiting::Downloading));
+    rig.clock.advance(1_000);
+    let new = rig.dictate(&handle, &one(8));
+    assert_eq!(find(&handle, &new).waiting, Some(Waiting::Downloading));
+    handle.model_download().unwrap();
+    rig.fetch.hold.store(false, Ordering::SeqCst);
+    wait_state(&handle, &new, State::Done);
+    assert_eq!(handle.snapshot().model, ModelState::Ready);
+    assert_eq!(
+        *lock(&rig.fetch.fetched),
+        [VAD.id, SMALL_Q5],
+        "one download"
+    );
+    assert_eq!(rig.decoded(), [4, 8], "the oldest first");
+    assert_eq!(texts(&find(&handle, &old)), ["w4."]);
+    let new = find(&handle, &new);
+    assert_eq!((new.text.as_str(), new.waiting), ("w8.", None));
+    assert_eq!(new.model.as_deref(), Some(SMALL_Q5));
+    assert_eq!(new.consumed as usize, one(8).len(), "all of it");
+    assert_eq!(rig.engines.loads.load(Ordering::SeqCst), 1);
+    handle.shutdown();
+}
+
+#[test]
+fn a_failed_or_cancelled_download_leaves_the_dictations_waiting_for_the_model() {
+    let rig = rig("download-fail");
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &one(4));
+    *lock(&rig.fetch.fail) = Some(DownloadError::Http(404));
+    handle.model_download().unwrap();
+    wait_for("the failure", || {
+        handle.snapshot().model == ModelState::Failed("server answered 404".into())
+    });
+    assert_eq!(find(&handle, &id).waiting, Some(Waiting::NoModel));
+    rig.fetch.hold.store(true, Ordering::SeqCst);
+    handle.model_download().unwrap();
+    wait_for("the download", || {
+        matches!(handle.snapshot().model, ModelState::Downloading { .. })
+    });
+    handle.model_cancel().unwrap();
+    assert_eq!(handle.snapshot().model, ModelState::Missing);
+    assert_eq!(find(&handle, &id).waiting, Some(Waiting::NoModel));
+    handle.model_cancel().unwrap();
+    assert_eq!(rig.decoded(), Vec::<u32>::new());
+    handle.shutdown();
+}
+
+#[test]
+fn a_model_that_arrives_by_other_means_is_taken_at_the_next_settings() {
+    let rig = rig("arrives");
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &one(5));
+    rig.install();
+    handle.apply_settings(settings()).unwrap();
+    assert_eq!(wait_state(&handle, &id, State::Done).text, "w5.");
+    assert_eq!(handle.model_download(), Ok(()), "nothing to fetch");
+    assert!(lock(&rig.fetch.fetched).is_empty());
+    let other = DictationSettings {
+        model: TURBO.into(),
+        ..settings()
+    };
+    handle.apply_settings(other).unwrap();
+    assert_eq!(
+        (handle.snapshot().model_id, handle.snapshot().model),
+        (TURBO, ModelState::Missing)
+    );
+    handle.shutdown();
+}
+
+const TURBO: &str = "turbo";
+
+#[test]
+fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
+    let rig = rig("deliver");
+    rig.install();
+    let front = AppId::bundle("com.apple.TextEdit");
+    *lock(&rig.outlet.frontmost) = Some(front.clone());
+    *lock(&rig.outlet.can_paste) = true;
+    let handle = rig.start();
+    let pasted = rig.dictate(&handle, &one(1));
+    let d = wait_state(&handle, &pasted, State::Done);
+    assert_eq!(d.app, Some(front));
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())]);
+    rig.clock.advance(PASTE_DELAY_MS - 1);
+    handle.apply_settings(settings()).unwrap();
+    assert_eq!(rig.outlet.calls().len(), 1, "not before the delay");
+    rig.clock.advance(1);
+    wait_for("the paste", || rig.outlet.calls().len() == 2);
+    assert_eq!(rig.outlet.calls()[1], Out::Paste);
+    assert!(rig.glances.notices().is_empty(), "a paste says nothing");
+
+    *lock(&rig.outlet.toolcrab_active) = true;
+    let copied = rig.dictate(&handle, &one(2));
+    wait_state(&handle, &copied, State::Done);
+    wait_for("the notice", || rig.glances.notices() == [COPIED]);
+    rig.clock.advance(PASTE_DELAY_MS);
+    handle.apply_settings(settings()).unwrap();
+    assert_eq!(rig.outlet.calls()[2..], [Out::Copy("w2.".into())]);
+
+    handle
+        .apply_settings(DictationSettings {
+            copy: false,
+            ..settings()
+        })
+        .unwrap();
+    let kept = rig.dictate(&handle, &one(3));
+    wait_state(&handle, &kept, State::Done);
+    wait_for("the notice", || rig.glances.notices() == [COPIED, SAVED]);
+    assert_eq!(rig.outlet.calls().len(), 3, "copy off");
+
+    handle.apply_settings(settings()).unwrap();
+    *lock(&rig.outlet.failing) = true;
+    let failing = rig.dictate(&handle, &one(6));
+    assert_eq!(wait_state(&handle, &failing, State::Done).text, "w6.");
+    wait_for("the notice", || rig.glances.notices().len() == 3);
+    let glances = lock(&rig.glances.0).clone();
+    let Some(Glance::Notice(notice)) = glances.last() else {
+        panic!("a notice last")
+    };
+    assert_eq!(notice.text, Label::key(COPY_FAILED));
+    assert_eq!(
+        notice.detail,
+        Some(Detail::Text("the fake outlet fails".into()))
+    );
+    assert_eq!(
+        handle.paste(&failing),
+        Err(Error::Failed("the fake outlet fails".into()))
+    );
+    *lock(&rig.outlet.failing) = false;
+    *lock(&rig.outlet.toolcrab_active) = false;
+    handle.copy(&kept).unwrap();
+    handle.paste(&failing).unwrap();
+    rig.clock.advance(PASTE_DELAY_MS);
+    wait_for("the paste", || rig.outlet.calls().len() == 6);
+    assert_eq!(
+        rig.outlet.calls()[3..],
+        [Out::Copy("w3.".into()), Out::Copy("w6.".into()), Out::Paste]
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn silence_says_so_and_a_dictation_without_speech_says_it_is_empty() {
+    let rig = rig("empty");
+    rig.install();
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &audio(&[(2_000, None)]));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!((d.text.as_str(), d.chunks.len()), ("", 0));
+    wait_for("the notice", || rig.glances.notices() == [EMPTY]);
+    assert!(rig.outlet.calls().is_empty());
+    handle.start_recording().unwrap();
+    handle.inject(RecEvent::Silent).unwrap();
+    let snapshot = handle.snapshot();
+    assert_eq!(snapshot.mic, Some(MicProblem::Silent));
+    assert!(snapshot.recording.is_some(), "the recording goes on");
+    handle.shutdown();
+}
+
+#[test]
+fn a_full_disk_or_a_failing_device_stops_the_recording_and_keeps_what_it_has() {
+    let rig = rig("disk-full");
+    let handle = rig.start();
+    for (event, problem) in [
+        (RecEvent::DiskFull, MicProblem::DiskFull),
+        (
+            RecEvent::Failed("unplugged".into()),
+            MicProblem::Failed("unplugged".into()),
+        ),
+    ] {
+        let id = handle.start_recording().unwrap();
+        rig.mic.push(&one(2));
+        let path = rig.store().audio_path(&id).unwrap();
+        wait_for("the writer", || {
+            wav::sample_count(&path).is_ok_and(|n| n as usize == one(2).len())
+        });
+        handle
+            .inject(RecEvent::Gap {
+                at: 16_000,
+                ms: 300,
+            })
+            .unwrap();
+        handle.inject(event).unwrap();
+        let snapshot = handle.snapshot();
+        assert_eq!(snapshot.recording, None);
+        assert_eq!(snapshot.mic, Some(problem));
+        let d = find(&handle, &id);
+        assert_eq!(
+            (d.state, d.waiting, d.duration_ms),
+            (State::Pending, Some(Waiting::NoModel), 6_000)
+        );
+        assert_eq!(
+            d.gaps,
+            [Gap {
+                at: 16_000,
+                ms: 300
+            }]
+        );
+        assert_eq!(rig.store().load(&id).unwrap(), Some(d), "saved");
+        assert_eq!(lock(&rig.awake.0).last(), Some(&false));
+        assert_eq!(
+            lock(&rig.glances.0).last(),
+            Some(&Glance::ClearActivity(ACTIVITY))
+        );
+        assert_eq!(handle.inject(RecEvent::Silent), Err(Error::NotRecording));
+    }
+    handle.shutdown();
+}
+
+#[test]
+fn discard_and_delete_remove_the_folder() {
+    let rig = rig("discard");
+    let handle = rig.start();
+    let id = handle.start_recording().unwrap();
+    let dir = rig.store().session_dir(&id).unwrap();
+    assert!(dir.join("audio.wav").exists());
+    handle.discard().unwrap();
+    assert!(!dir.exists());
+    assert!(handle.snapshot().dictations.is_empty());
+    assert_eq!(*lock(&rig.awake.0), [true, false]);
+    let id = handle.start_recording().unwrap();
+    handle.delete(&id).unwrap();
+    assert!(
+        handle.snapshot().recording.is_none(),
+        "deleting it discards it"
+    );
+    let id = rig.dictate(&handle, &one(1));
+    handle.delete(&id).unwrap();
+    assert!(!rig.store().session_dir(&id).unwrap().exists());
+    assert_eq!(handle.delete(&id), Err(Error::Unknown(id)));
+    handle.shutdown();
+}
+
+#[test]
+fn deleting_a_dictation_being_decoded_aborts_it_and_the_next_one_goes_on() {
+    let rig = rig("delete-busy");
+    rig.install();
+    let handle = rig.start();
+    *lock(&rig.engines.hold) = Some(7);
+    let busy = rig.dictate(&handle, &one(7));
+    wait_for("the decode", || {
+        rig.engines.held.load(Ordering::SeqCst) == 1
+    });
+    rig.clock.advance(1_000);
+    let next = rig.dictate(&handle, &one(9));
+    assert_eq!(find(&handle, &busy).state, State::Transcribing);
+    assert_eq!(find(&handle, &next).state, State::Pending);
+    handle.delete(&busy).unwrap();
+    assert!(!rig.store().session_dir(&busy).unwrap().exists());
+    assert_eq!(wait_state(&handle, &next, State::Done).text, "w9.");
+    let ids: Vec<String> = handle
+        .snapshot()
+        .dictations
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(ids, std::slice::from_ref(&next));
+    assert!(
+        !rig.store().session_dir(&busy).unwrap().exists(),
+        "not recreated"
+    );
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::Copy("w9.".into())],
+        "only the next"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_shutdown_while_decoding_is_recovered_at_the_next_start_with_its_chunks() {
+    let rig = rig("shutdown");
+    rig.install();
+    let handle = rig.start();
+    *lock(&rig.engines.hold) = Some(9);
+    let two = audio(&[
+        (500, None),
+        (3_000, Some(5)),
+        (2_500, None),
+        (3_000, Some(9)),
+        (2_500, None),
+    ]);
+    let id = rig.dictate(&handle, &two);
+    wait_for("the second chunk", || {
+        rig.engines.held.load(Ordering::SeqCst) == 1
+    });
+    wait_for("the first chunk", || find(&handle, &id).chunks.len() == 1);
+    handle.shutdown();
+    assert!(!handle.snapshot().loaded);
+    let saved = rig.store().load(&id).unwrap().unwrap();
+    assert_eq!(
+        (saved.state, texts(&saved)),
+        (State::Transcribing, vec!["w5."])
+    );
+    let first_end = saved.consumed;
+    assert!(first_end > 0);
+
+    *lock(&rig.engines.hold) = None;
+    let handle = rig.start();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(texts(&d), ["w5.", "w9."]);
+    assert!(d.recovered);
+    assert!(d.chunks[1].start >= first_end, "decoding went on after it");
+    assert_eq!(
+        rig.decoded(),
+        [5, 9, 9],
+        "the first chunk is not decoded again"
+    );
+    assert!(
+        rig.outlet.calls().is_empty(),
+        "a recovered one is never delivered"
+    );
+    assert!(rig.glances.notices().is_empty());
+    handle.shutdown();
+}
+
+#[test]
+fn a_shutdown_while_recording_keeps_it_for_the_next_start() {
+    let rig = rig("shutdown-rec");
+    let handle = rig.start();
+    let id = handle.start_recording().unwrap();
+    rig.mic.push(&one(3));
+    let path = rig.store().audio_path(&id).unwrap();
+    wait_for("the writer", || {
+        wav::sample_count(&path).is_ok_and(|n| n as usize == one(3).len())
+    });
+    handle.shutdown();
+    assert_eq!(*lock(&rig.awake.0), [true, false]);
+    assert_eq!(
+        rig.store().load(&id).unwrap().unwrap().state,
+        State::Recording
+    );
+    rig.install();
+    let handle = rig.start();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(
+        (d.text.as_str(), d.recovered, d.duration_ms),
+        ("w3.", true, 6_000)
+    );
+    handle.shutdown();
+}
+
+fn write_wav(path: &Path, samples: &[f32]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut sink = WavSink::create(path).unwrap();
+    sink.write(samples).unwrap();
+    sink.finish().unwrap();
+}
+
+fn saved(store: &Store, id: &str, state: State, wav: Option<&[f32]>) -> Dictation {
+    let started_at = store::parse_id(id).unwrap();
+    let mut d = dictation::start(&[], id.into(), started_at, None).unwrap();
+    if state != State::Recording {
+        d.stop(6_000, Some(Waiting::NoModel)).unwrap();
+    }
+    if matches!(state, State::Transcribing | State::Done) {
+        d.take(SMALL_Q5).unwrap();
+    }
+    if state == State::Done {
+        d.append(dictation::tests::chunk(0, 10, "Kept.")).unwrap();
+        d.done().unwrap();
+    }
+    store.save(&d).unwrap();
+    if let Some(samples) = wav {
+        write_wav(&store.audio_path(id).unwrap(), samples);
+    }
+    d
+}
+
+#[test]
+fn each_saved_case_is_recovered_at_the_start_end_to_end() {
+    let rig = rig("recovery");
+    rig.install();
+    let store = rig.store();
+    let recording = "20261120T000000-0001";
+    saved(&store, recording, State::Recording, Some(&one(1)));
+    let transcribing = "20261120T000000-0002";
+    let mut d = saved(&store, transcribing, State::Transcribing, None);
+    let two = audio(&[
+        (500, None),
+        (3_000, Some(5)),
+        (2_500, None),
+        (3_000, Some(9)),
+        (2_500, None),
+    ]);
+    write_wav(&store.audio_path(transcribing).unwrap(), &two);
+    d.append(dictation::tests::chunk(8_000, 56_000, "Before."))
+        .unwrap();
+    store.save(&d).unwrap();
+    let wav_only = "20261120T000000-0003";
+    write_wav(&store.audio_path(wav_only).unwrap(), &one(3));
+    let empty_wav = "20261120T000000-0004";
+    write_wav(&store.audio_path(empty_wav).unwrap(), &[]);
+    let pending_lost = "20261120T000000-0005";
+    saved(&store, pending_lost, State::Pending, None);
+    let done_lost = "20261120T000000-0006";
+    saved(&store, done_lost, State::Done, None);
+    let broken = "20261120T000000-0007";
+    let broken_dir = store.session_dir(broken).unwrap();
+    fs::create_dir_all(&broken_dir).unwrap();
+    fs::write(broken_dir.join("dictation.json"), b"{").unwrap();
+    let pending = "20261120T000000-0008";
+    saved(&store, pending, State::Pending, Some(&one(8)));
+
+    let handle = rig.start();
+    let d = wait_state(&handle, recording, State::Done);
+    assert_eq!(
+        (d.text.as_str(), d.recovered, d.duration_ms),
+        ("w1.", true, 6_000)
+    );
+    let d = wait_state(&handle, transcribing, State::Done);
+    assert_eq!(
+        texts(&d),
+        ["Before.", "w9."],
+        "the kept chunk is not decoded again"
+    );
+    assert!(d.recovered);
+    let d = wait_state(&handle, wav_only, State::Done);
+    assert_eq!((d.text.as_str(), d.recovered), ("w3.", true));
+    let d = wait_state(&handle, pending, State::Done);
+    assert_eq!((d.text.as_str(), d.recovered), ("w8.", false));
+    assert!(!store.session_dir(empty_wav).unwrap().exists(), "removed");
+    let d = find(&handle, pending_lost);
+    assert_eq!((d.state, d.audio), (State::Failed, Audio::Expired));
+    assert_eq!(
+        handle.retry(pending_lost),
+        Err(Error::Refused(Refusal::NoAudio))
+    );
+    let d = find(&handle, done_lost);
+    assert_eq!(
+        (d.state, d.audio, d.text.as_str()),
+        (State::Done, Audio::Expired, "Kept.")
+    );
+    assert!(
+        broken_dir.join("dictation.json.broken").exists(),
+        "left alone"
+    );
+    let ids: Vec<String> = handle
+        .snapshot()
+        .dictations
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            pending,
+            done_lost,
+            pending_lost,
+            wav_only,
+            transcribing,
+            recording
+        ],
+        "newest first"
+    );
+    assert_eq!(rig.decoded(), [1, 9, 3, 8], "oldest first");
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::Copy("w8.".into())],
+        "only the one not recovered"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_failed_dictation_is_retried_from_where_it_stopped() {
+    let rig = rig("retry");
+    rig.install();
+    let store = rig.store();
+    let id = "20261120T000000-0001";
+    let mut d = saved(&store, id, State::Transcribing, Some(&one(4)));
+    d.fail("boom".into()).unwrap();
+    store.save(&d).unwrap();
+    let handle = rig.start();
+    assert_eq!(find(&handle, id).state, State::Failed);
+    handle.retry(id).unwrap();
+    let d = wait_state(&handle, id, State::Done);
+    assert_eq!((d.text.as_str(), d.error.clone()), ("w4.", None));
+    handle.shutdown();
+}
+
+#[test]
+fn retention_removes_old_audio_at_the_start_and_every_six_hours() {
+    let rig = rig("retention");
+    let store = rig.store();
+    // Ids hold whole seconds, so the clock stands on one.
+    let now = T0 - T0 % 1000;
+    rig.clock.now.store(now, Ordering::SeqCst);
+    let limit = now - 7 * DAY_MS;
+    let six_hours = RETENTION_EVERY_MS;
+    let seven = store::new_id(limit, 1);
+    let next_round = store::new_id(limit + six_hours, 2);
+    let later = store::new_id(limit + six_hours + 1_000, 3);
+    let waiting = store::new_id(now - 30 * DAY_MS, 4);
+    for id in [&seven, &next_round, &later] {
+        saved(&store, id, State::Done, Some(&one(1)));
+    }
+    saved(&store, &waiting, State::Pending, Some(&one(1)));
+    let handle = rig.start();
+    let audio_of = |id: &str| store.audio_path(id).unwrap().exists();
+    let kept = |handle: &DictationHandle, id: &str| find(handle, id).audio == Audio::Kept;
+    assert!(
+        !kept(&handle, &seven) && !audio_of(&seven),
+        "exactly 7 days"
+    );
+    assert_eq!(store.load(&seven).unwrap().unwrap().audio, Audio::Expired);
+    assert!(kept(&handle, &next_round) && audio_of(&next_round));
+    rig.clock.advance(six_hours - 1);
+    handle.apply_settings(settings()).unwrap();
+    assert!(kept(&handle, &next_round), "the next round is not due");
+    rig.clock.advance(1);
+    wait_for("the next round", || !kept(&handle, &next_round));
+    assert!(!audio_of(&next_round));
+    assert!(
+        kept(&handle, &later) && audio_of(&later),
+        "a second too young"
+    );
+    assert!(
+        kept(&handle, &waiting) && audio_of(&waiting),
+        "still to decode"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn audio_days_apply_at_once_when_changed() {
+    let rig = rig("retention-days");
+    let store = rig.store();
+    let day_old = store::new_id(T0 - DAY_MS - 1_000, 1);
+    saved(&store, &day_old, State::Done, Some(&one(1)));
+    let handle = rig.start();
+    assert_eq!(find(&handle, &day_old).audio, Audio::Kept);
+    handle
+        .apply_settings(DictationSettings {
+            audio_days: "1".into(),
+            ..settings()
+        })
+        .unwrap();
+    assert_eq!(find(&handle, &day_old).audio, Audio::Expired);
+    handle.shutdown();
+}
+
+#[test]
+fn the_worker_decodes_during_a_long_recording_once_twenty_seconds_wait() {
+    let rig = rig("live");
+    rig.install();
+    let handle = rig.start();
+    let id = handle.start_recording().unwrap();
+    let path = rig.store().audio_path(&id).unwrap();
+    let mut pieces = Vec::new();
+    for piece in 1..=5 {
+        pieces.extend(audio(&[(500, None), (3_000, Some(piece)), (500, None)]));
+    }
+    // 20 s of five 4 s pieces, but the writer has flushed only 19 of them.
+    let short = &pieces[..19 * S + S / 2];
+    rig.mic.push(short);
+    wait_for("the writer", || {
+        wav::sample_count(&path).is_ok_and(|n| n as usize == short.len())
+    });
+    for _ in 0..3 {
+        rig.clock.advance(LIVE_CHECK_MS);
+    }
+    handle.inject(RecEvent::Silent).unwrap();
+    assert_eq!(
+        rig.engines.loads.load(Ordering::SeqCst),
+        0,
+        "19 s are not enough"
+    );
+    rig.mic.push(&pieces[short.len()..]);
+    rig.mic.push(&audio(&[(2_500, None)]));
+    wait_for("the live chunks", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        find(&handle, &id).chunks.len() >= 4
+    });
+    let live = find(&handle, &id);
+    assert_eq!(live.state, State::Recording);
+    assert_eq!(texts(&live)[..4], ["w1.", "w2.", "w3.", "w4."]);
+    rig.mic.push(&one(6));
+    let total = pieces.len() + 2 * S + S / 2 + one(6).len();
+    wait_for("the writer", || {
+        wav::sample_count(&path).is_ok_and(|n| n as usize == total)
+    });
+    handle.stop().unwrap();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(texts(&d), ["w1.", "w2.", "w3.", "w4.", "w5.", "w6."]);
+    assert_eq!(rig.decoded(), [1, 2, 3, 4, 5, 6], "each piece once");
+    assert_eq!(d.consumed as usize, total);
+    handle.shutdown();
+}
+
+#[test]
+fn engines_are_dropped_after_five_idle_minutes_and_follow_the_model_setting() {
+    let rig = rig("idle");
+    rig.install();
+    install(
+        &rig.models(),
+        MODELS.iter().find(|m| m.id == TURBO).unwrap(),
+    );
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    let idle = IDLE.as_millis() as u64;
+    rig.clock.advance(idle - 1);
+    thread::sleep(Duration::from_millis(20));
+    assert_eq!(rig.engines.drops.load(Ordering::SeqCst), 0, "1 ms early");
+    rig.clock.advance(1);
+    wait_for("the drop", || rig.engines.drops.load(Ordering::SeqCst) == 1);
+    let id = rig.dictate(&handle, &one(2));
+    wait_state(&handle, &id, State::Done);
+    handle
+        .apply_settings(DictationSettings {
+            model: TURBO.into(),
+            ..settings()
+        })
+        .unwrap();
+    let id = rig.dictate(&handle, &one(3));
+    wait_state(&handle, &id, State::Done);
+    let files: Vec<String> = lock(&rig.engines.loaded_from)
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "ggml-small-q5_1.bin",
+            "ggml-small-q5_1.bin",
+            "ggml-large-v3-turbo.bin"
+        ]
+    );
+    assert_eq!(find(&handle, &id).model.as_deref(), Some(TURBO));
+    handle.shutdown();
+    assert_eq!(rig.engines.drops.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn weak_detection_falls_back_to_the_remembered_then_the_setting_or_the_first_language() {
+    let rig = rig("languages");
+    rig.install();
+    *lock(&rig.engines.detect) = None;
+    let langs = |rig: &Rig| -> Vec<String> {
+        lock(&rig.engines.decoded)
+            .iter()
+            .map(|d| d.1.clone())
+            .collect()
+    };
+    let handle = rig.start_with(DictationSettings {
+        fallback_language: "de".into(),
+        ..settings()
+    });
+    let id = rig.dictate(&handle, &one(1));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(
+        (d.chunks[0].lang.as_str(), d.chunks[0].source),
+        ("en", ChunkSource::Fallback),
+        "de is not among the languages: the first one"
+    );
+    handle
+        .apply_settings(DictationSettings {
+            fallback_language: "uk".into(),
+            ..settings()
+        })
+        .unwrap();
+    let id = rig.dictate(&handle, &one(2));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(langs(&rig), ["en", "uk"]);
+    *lock(&rig.engines.detect) = Some(("en", 0.9));
+    let id = rig.dictate(&handle, &one(3));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(
+        rig.store().load_state().unwrap().last_language.as_deref(),
+        Some("en")
+    );
+    *lock(&rig.engines.detect) = Some(("en", 0.2));
+    let id = rig.dictate(&handle, &one(4));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(
+        (d.chunks[0].lang.as_str(), d.chunks[0].source, d.chunks[0].p),
+        ("en", ChunkSource::Remembered, Some(0.2))
+    );
+    handle.shutdown();
+}

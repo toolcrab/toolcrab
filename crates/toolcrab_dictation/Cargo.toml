@@ -14,4 +14,5 @@ toolcrab_platform.workspace = true
 toolcrab_speech.workspace = true
 
 [dev-dependencies]
+rtrb.workspace = true
 toolcrab_core = { workspace = true, features = ["test-support"] }

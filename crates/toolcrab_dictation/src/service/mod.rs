@@ -1,5 +1,11 @@
-//! The dictation service: the record and its changes, its files, and the pure decisions taken
-//! at start (recovery, retention) and at the end of each dictation (delivery). No gpui.
+//! The dictation service: the record and its changes, its files, the pure decisions taken at
+//! start (recovery, retention) and at the end of each dictation (delivery), and the runtime
+//! behind `DictationHandle`. No gpui.
+//!
+//! The controller thread `toolcrab-dictation` owns the dictations, every store write and the
+//! `Outlet`. It takes calls from the handles, events from the recorder, reports from the
+//! worker (`worker`) and the progress of a model download, and publishes a `Snapshot` after
+//! each change. Everything from outside comes in through `Deps`.
 
 pub mod deliver;
 pub mod dictation;
@@ -7,9 +13,1398 @@ pub mod outlet;
 pub mod recovery;
 pub mod retention;
 pub mod store;
+pub mod worker;
 
 pub use deliver::{Delivery, Moment};
 pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Waiting};
 pub use outlet::{Outlet, SystemOutlet};
 pub use retention::AudioDays;
 pub use store::Store;
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use toolcrab_core::notice::{Activity, Glyph, Label, Notice, Notifier, Priority};
+use toolcrab_speech::capture::Capture;
+use toolcrab_speech::capture_cpal::{CaptureError, CpalCapture};
+use toolcrab_speech::download::{DownloadError, Http, download};
+use toolcrab_speech::engine::{Recognizer, Vad};
+use toolcrab_speech::language::MIN_CONFIDENCE;
+use toolcrab_speech::languages::{self, Tier};
+use toolcrab_speech::models::{self, Model, SMALL_Q5, VAD};
+use toolcrab_speech::pipeline::{Carry, Policy};
+use toolcrab_speech::recorder::{Meter, RecEvent, Recorder};
+use toolcrab_speech::whisper::{Whisper, WhisperVad};
+use toolcrab_speech::{LangCode, SAMPLE_RATE, wav};
+
+use crate::DictationSettings;
+use recovery::Decision;
+use store::Remembered;
+use worker::{Job, ModelFiles, Report, Worker};
+
+/// While recording, the worker decodes once this many samples are recorded and not yet decoded
+/// (20 s); `None` leaves all decoding to the stop.
+pub const LIVE_AFTER: Option<u32> = Some(SAMPLE_RATE * 20);
+/// How often a recording's length is looked at for `LIVE_AFTER`, by the clock.
+pub const LIVE_CHECK_MS: u64 = 1_000;
+/// Retention runs at the start and this often after it, by the clock.
+pub const RETENTION_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
+/// From putting the text on the pasteboard to sending the paste keys; the value of
+/// `toolcrab_ui::paste::PASTE_DELAY`, which this gpui-free crate cannot use.
+pub const PASTE_DELAY_MS: u64 = 80;
+/// The longest the controller waits without looking at the clock: a real wait does not pass
+/// while the machine sleeps, the wall clock does.
+const MAX_WAIT: Duration = Duration::from_secs(60);
+/// New random id parts tried when an id is taken.
+const ID_TRIES: usize = 16;
+
+/// The activity on the closed island while a dictation records.
+pub const ACTIVITY: &str = "dictation.recording";
+/// The kind of every dictation notice.
+pub const NOTICE: &str = "dictation.done";
+/// The UI text keys of the notices.
+pub const COPIED: &str = "dictation.notice.copied";
+pub const SAVED: &str = "dictation.notice.saved";
+pub const EMPTY: &str = "dictation.notice.empty";
+pub const FAILED: &str = "dictation.notice.failed";
+pub const COPY_FAILED: &str = "dictation.notice.copy_failed";
+pub const PASTE_FAILED: &str = "dictation.notice.paste_failed";
+
+/// The time, behind a trait so tests move it by hand.
+pub trait Clock: Send + Sync {
+    /// Unix milliseconds.
+    fn now_ms(&self) -> u64;
+    /// Calls `wake` each time the time moves other than by passing (a test clock), so waiting
+    /// threads look at it again. The real clock never calls it.
+    fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
+        drop(wake);
+    }
+}
+
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_ms(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64)
+    }
+}
+
+/// Opens the audio input for a new recording.
+pub trait Microphone: Send {
+    fn open(&self) -> Result<Box<dyn Capture>, CaptureError>;
+}
+
+/// The default input device through cpal.
+pub struct CpalMicrophone;
+
+impl Microphone for CpalMicrophone {
+    fn open(&self) -> Result<Box<dyn Capture>, CaptureError> {
+        Ok(Box::new(CpalCapture::open()?))
+    }
+}
+
+/// Loads the recognizer from a model file and the speech detector from the VAD file.
+pub trait Engines: Send {
+    #[allow(clippy::type_complexity)]
+    fn load(&self, model: &Path, vad: &Path)
+    -> Result<(Box<dyn Recognizer>, Box<dyn Vad>), String>;
+}
+
+/// Whisper and its Silero detector.
+pub struct WhisperEngines;
+
+impl Engines for WhisperEngines {
+    fn load(
+        &self,
+        model: &Path,
+        vad: &Path,
+    ) -> Result<(Box<dyn Recognizer>, Box<dyn Vad>), String> {
+        let rec = Whisper::new(model).map_err(|error| error.to_string())?;
+        let vad = WhisperVad::new(vad).map_err(|error| error.to_string())?;
+        Ok((Box::new(rec), Box::new(vad)))
+    }
+}
+
+/// Puts a catalog model into the models folder (`toolcrab_speech::download::download`).
+pub trait Fetch: Send + Sync {
+    fn fetch(
+        &self,
+        model: &Model,
+        dir: &Path,
+        cancel: &AtomicBool,
+        progress: &dyn Fn(u64, u64),
+    ) -> Result<PathBuf, DownloadError>;
+}
+
+/// `download` over an `Http`.
+pub struct HttpFetch<H>(pub H);
+
+impl<H: Http + Send + Sync> Fetch for HttpFetch<H> {
+    fn fetch(
+        &self,
+        model: &Model,
+        dir: &Path,
+        cancel: &AtomicBool,
+        progress: &dyn Fn(u64, u64),
+    ) -> Result<PathBuf, DownloadError> {
+        download(model, dir, &self.0, cancel, progress)
+    }
+}
+
+/// Where notices and the recording activity go.
+pub trait Glances: Send {
+    fn notice(&self, notice: Notice);
+    fn set_activity(&self, activity: Activity);
+    fn clear_activity(&self, id: &'static str);
+}
+
+impl Glances for Notifier {
+    fn notice(&self, notice: Notice) {
+        Notifier::notice(self, notice);
+    }
+
+    fn set_activity(&self, activity: Activity) {
+        Notifier::set_activity(self, activity);
+    }
+
+    fn clear_activity(&self, id: &'static str) {
+        Notifier::clear_activity(self, id);
+    }
+}
+
+/// Keeps the machine from sleeping while a dictation records.
+pub trait KeepAwake: Send {
+    /// `true` at the start of a recording, `false` at its end; never twice in a row the same.
+    fn hold(&self, on: bool);
+}
+
+/// A random id part from the standard library's hasher keys and the time.
+pub fn random_part() -> u16 {
+    use std::hash::BuildHasher;
+    std::collections::hash_map::RandomState::new().hash_one(SystemTime::now()) as u16
+}
+
+/// What the service takes from outside.
+pub struct Deps {
+    /// The feature's data folder (`Store`).
+    pub root: PathBuf,
+    /// Where the model files are (`toolcrab_speech::models`).
+    pub models: PathBuf,
+    pub microphone: Box<dyn Microphone>,
+    pub engines: Box<dyn Engines>,
+    pub fetch: Arc<dyn Fetch>,
+    pub outlet: Box<dyn Outlet>,
+    pub clock: Arc<dyn Clock>,
+    /// The random part of a new id (`store::new_id`).
+    pub random: Box<dyn FnMut() -> u16 + Send>,
+    pub glances: Box<dyn Glances>,
+    pub keep_awake: Box<dyn KeepAwake>,
+}
+
+/// The chosen model with the VAD file, as far as the service knows.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ModelState {
+    #[default]
+    Missing,
+    /// Bytes of both files together.
+    Downloading {
+        done: u64,
+        total: u64,
+    },
+    Ready,
+    /// The last download failed; a new one may be started.
+    Failed(String),
+}
+
+/// Why the microphone does not give what it should; cleared by the next start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MicProblem {
+    /// The opening of the recording is silent: muted, the wrong device or no permission. The
+    /// recording goes on.
+    Silent,
+    /// The system has no input device; nothing was recorded.
+    NoDevice,
+    /// The device failed; the recording, if any, stopped and keeps what it has.
+    Failed(String),
+    /// The recording could not be written further; it stopped and keeps what it has.
+    DiskFull,
+}
+
+/// What the views and the status commands show.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Snapshot {
+    /// Newest first.
+    pub dictations: Vec<Dictation>,
+    /// The id of the dictation that records.
+    pub recording: Option<String>,
+    /// The id of the chosen model.
+    pub model_id: &'static str,
+    pub model: ModelState,
+    pub mic: Option<MicProblem>,
+    /// The saved dictations are loaded; false before and after the service runs.
+    pub loaded: bool,
+}
+
+/// Why a call changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    Refused(Refusal),
+    /// Stop or discard while nothing records.
+    NotRecording,
+    /// No dictation has this id.
+    Unknown(String),
+    /// Copy or paste of a dictation without text.
+    NoText,
+    /// A recording could not start.
+    Mic(MicProblem),
+    /// The system refused (a file, the pasteboard).
+    Failed(String),
+    /// The service has shut down.
+    Stopped,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(refusal) => refusal.fmt(f),
+            Self::NotRecording => f.write_str("no dictation is recording"),
+            Self::Unknown(id) => write!(f, "no dictation {id}"),
+            Self::NoText => f.write_str("the dictation has no text"),
+            Self::Mic(MicProblem::NoDevice) => f.write_str("no microphone"),
+            Self::Mic(MicProblem::Failed(why)) => write!(f, "the microphone failed: {why}"),
+            Self::Mic(problem) => write!(f, "the microphone: {problem:?}"),
+            Self::Failed(why) => f.write_str(why),
+            Self::Stopped => f.write_str("dictation is not running"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<Refusal> for Error {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+/// What `toggle` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Toggled {
+    /// A recording started with this id.
+    Started(String),
+    /// The recording with this id stopped.
+    Stopped(String),
+}
+
+pub type OnChange = Arc<dyn Fn() + Send + Sync>;
+
+type Reply<T> = Sender<Result<T, Error>>;
+
+enum Call {
+    Start(Reply<String>),
+    Toggle(Reply<Toggled>),
+    Stop(Reply<String>),
+    Discard(Reply<()>),
+    Retry(String, Reply<()>),
+    Delete(String, Reply<()>),
+    Copy(String, Reply<()>),
+    Paste(String, Reply<()>),
+    Download(Reply<()>),
+    Cancel(Reply<()>),
+    Settings(Box<DictationSettings>, Reply<()>),
+    #[cfg(test)]
+    Inject(RecEvent, Reply<()>),
+}
+
+enum Msg {
+    Call(Call),
+    Rec {
+        id: String,
+        event: RecEvent,
+    },
+    Work(Report),
+    Progress {
+        done: u64,
+        total: u64,
+    },
+    Downloaded(Result<(), DownloadError>),
+    /// The clock jumped.
+    Tick,
+    Shutdown(Sender<()>),
+}
+
+const NOT_RECORDING: u64 = u64::MAX;
+
+struct Shared {
+    snapshot: Mutex<Snapshot>,
+    on_change: Mutex<Option<OnChange>>,
+    meter: Mutex<Option<Meter>>,
+    /// The start of the recording in unix ms; `NOT_RECORDING` without one.
+    started_at: AtomicU64,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Shared {
+    fn publish(&self, snapshot: Snapshot) {
+        *lock(&self.snapshot) = snapshot;
+        let on_change = lock(&self.on_change).clone();
+        if let Some(on_change) = on_change {
+            on_change();
+        }
+    }
+}
+
+/// Cheap-to-clone access to the running service. The changing calls wait for the controller
+/// and return what it made of them; `snapshot`, `level` and `elapsed` do not wait.
+#[derive(Clone)]
+pub struct DictationHandle {
+    calls: Sender<Msg>,
+    shared: Arc<Shared>,
+    clock: Arc<dyn Clock>,
+    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+}
+
+impl DictationHandle {
+    /// Starts the controller and the worker. The saved dictations are loaded on the controller
+    /// thread: the first snapshot with `loaded` follows soon. Runs until `shutdown`.
+    pub fn start(deps: Deps, settings: DictationSettings) -> Result<Self> {
+        let (calls, inbox) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            snapshot: Mutex::default(),
+            on_change: Mutex::new(None),
+            meter: Mutex::new(None),
+            started_at: AtomicU64::new(NOT_RECORDING),
+        });
+        let clock = deps.clock.clone();
+        let tick = calls.clone();
+        clock.on_jump(Box::new(move || {
+            let _ = tick.send(Msg::Tick);
+        }));
+        let worker = Worker::start(deps.engines, clock.clone(), calls.clone())?;
+        let mut controller = Controller {
+            store: Store::new(deps.root),
+            models: deps.models,
+            microphone: deps.microphone,
+            fetch: deps.fetch,
+            outlet: deps.outlet,
+            clock: deps.clock,
+            random: deps.random,
+            glances: deps.glances,
+            keep_awake: deps.keep_awake,
+            settings,
+            remembered: Remembered::default(),
+            list: Vec::new(),
+            recording: None,
+            queue: VecDeque::new(),
+            current: None,
+            model: ModelState::Missing,
+            download: None,
+            download_error: None,
+            mic: None,
+            paste_at: None,
+            retention_at: 0,
+            dirty: true,
+            worker: Some(worker),
+            tx: calls.clone(),
+            shared: shared.clone(),
+        };
+        let thread = thread::Builder::new()
+            .name("toolcrab-dictation".into())
+            .spawn(move || controller.run(&inbox))?;
+        Ok(Self {
+            calls,
+            shared,
+            clock,
+            thread: Arc::new(Mutex::new(Some(thread))),
+        })
+    }
+
+    fn call<T>(&self, call: impl FnOnce(Reply<T>) -> Call) -> Result<T, Error> {
+        let (reply, answer) = mpsc::channel();
+        self.calls
+            .send(Msg::Call(call(reply)))
+            .map_err(|_| Error::Stopped)?;
+        answer.recv().map_err(|_| Error::Stopped)?
+    }
+
+    /// Starts a recording when none runs, else stops it.
+    pub fn toggle(&self) -> Result<Toggled, Error> {
+        self.call(Call::Toggle)
+    }
+
+    /// Starts a recording; its id.
+    pub fn start_recording(&self) -> Result<String, Error> {
+        self.call(Call::Start)
+    }
+
+    /// Stops the recording; its id. It is decoded once the model is there.
+    pub fn stop(&self) -> Result<String, Error> {
+        self.call(Call::Stop)
+    }
+
+    /// Stops the recording and deletes it with its folder.
+    pub fn discard(&self) -> Result<(), Error> {
+        self.call(Call::Discard)
+    }
+
+    /// Queues a failed dictation again from where it stopped.
+    pub fn retry(&self, id: &str) -> Result<(), Error> {
+        self.call(|reply| Call::Retry(id.into(), reply))
+    }
+
+    /// Deletes a dictation with its folder; one that records is discarded, one being decoded is
+    /// aborted.
+    pub fn delete(&self, id: &str) -> Result<(), Error> {
+        self.call(|reply| Call::Delete(id.into(), reply))
+    }
+
+    /// Puts the text of a dictation on the pasteboard.
+    pub fn copy(&self, id: &str) -> Result<(), Error> {
+        self.call(|reply| Call::Copy(id.into(), reply))
+    }
+
+    /// Copies the text of a dictation and sends the paste keys `PASTE_DELAY_MS` later.
+    pub fn paste(&self, id: &str) -> Result<(), Error> {
+        self.call(|reply| Call::Paste(id.into(), reply))
+    }
+
+    /// Downloads what the chosen model still needs; nothing when it is there or coming.
+    pub fn model_download(&self) -> Result<(), Error> {
+        self.call(Call::Download)
+    }
+
+    /// Stops a download; the part kept on disk lets the next one resume.
+    pub fn model_cancel(&self) -> Result<(), Error> {
+        self.call(Call::Cancel)
+    }
+
+    /// Takes new settings: another model is looked for (a download of the old one stops),
+    /// another `audio_days` applies at once.
+    pub fn apply_settings(&self, settings: DictationSettings) -> Result<(), Error> {
+        self.call(|reply| Call::Settings(Box::new(settings), reply))
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        lock(&self.shared.snapshot).clone()
+    }
+
+    /// Called on the controller thread after each change of the snapshot; keep it short.
+    pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
+        *lock(&self.shared.on_change) = Some(Arc::new(callback));
+    }
+
+    /// The microphone's level, 0..1; 0 while nothing records.
+    pub fn level(&self) -> f32 {
+        lock(&self.shared.meter).as_ref().map_or(0.0, Meter::level)
+    }
+
+    /// How long the recording runs; `None` while nothing records.
+    pub fn elapsed(&self) -> Option<Duration> {
+        let started_at = self.shared.started_at.load(Ordering::Acquire);
+        (started_at != NOT_RECORDING)
+            .then(|| Duration::from_millis(self.clock.now_ms().saturating_sub(started_at)))
+    }
+
+    /// Ends the service: a recording stops and stays on disk as recording, a job is aborted
+    /// and stays transcribing, so the next start recovers both; a download stops. Waits for
+    /// the threads; later calls give `Error::Stopped`.
+    pub fn shutdown(&self) {
+        let (reply, done) = mpsc::channel();
+        if self.calls.send(Msg::Shutdown(reply)).is_ok() {
+            let _ = done.recv();
+        }
+        if let Some(thread) = lock(&self.thread).take() {
+            let _ = thread.join();
+        }
+    }
+
+    #[cfg(test)]
+    fn inject(&self, event: RecEvent) -> Result<(), Error> {
+        self.call(|reply| Call::Inject(event, reply))
+    }
+}
+
+struct Recording {
+    id: String,
+    recorder: Recorder,
+    /// A job during this recording failed: the rest waits for the stop.
+    live_off: bool,
+}
+
+/// The job the worker has.
+struct Current {
+    id: String,
+    abort: Arc<AtomicBool>,
+    last: bool,
+}
+
+struct Download {
+    model: &'static str,
+    cancel: Arc<AtomicBool>,
+    /// Asked for again after a cancel that the thread may already have taken.
+    again: bool,
+    done: u64,
+    total: u64,
+}
+
+struct Controller {
+    store: Store,
+    models: PathBuf,
+    microphone: Box<dyn Microphone>,
+    fetch: Arc<dyn Fetch>,
+    outlet: Box<dyn Outlet>,
+    clock: Arc<dyn Clock>,
+    random: Box<dyn FnMut() -> u16 + Send>,
+    glances: Box<dyn Glances>,
+    keep_awake: Box<dyn KeepAwake>,
+    settings: DictationSettings,
+    remembered: Remembered,
+    /// Oldest first.
+    list: Vec<Dictation>,
+    recording: Option<Recording>,
+    /// Ids waiting for their final job, in order.
+    queue: VecDeque<String>,
+    current: Option<Current>,
+    model: ModelState,
+    download: Option<Download>,
+    download_error: Option<String>,
+    mic: Option<MicProblem>,
+    paste_at: Option<u64>,
+    retention_at: u64,
+    dirty: bool,
+    worker: Option<Worker>,
+    tx: Sender<Msg>,
+    shared: Arc<Shared>,
+}
+
+impl Controller {
+    fn run(&mut self, inbox: &Receiver<Msg>) {
+        self.load();
+        loop {
+            self.due();
+            self.live_job();
+            self.publish();
+            let now = self.clock.now_ms();
+            let next = [
+                self.paste_at,
+                Some(self.retention_at),
+                self.recording.as_ref().map(|_| now + LIVE_CHECK_MS),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(u64::MAX);
+            let wait = Duration::from_millis(next.saturating_sub(now)).min(MAX_WAIT);
+            match inbox.recv_timeout(wait) {
+                Ok(Msg::Shutdown(reply)) => {
+                    self.shutdown();
+                    let _ = reply.send(());
+                    return;
+                }
+                Ok(msg) => self.handle(msg),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    fn snapshot(&self, loaded: bool) -> Snapshot {
+        Snapshot {
+            dictations: self.list.iter().rev().cloned().collect(),
+            recording: self.recording.as_ref().map(|r| r.id.clone()),
+            model_id: self.settings.model().id,
+            model: self.model.clone(),
+            mic: self.mic.clone(),
+            loaded,
+        }
+    }
+
+    /// Reads the saved dictations, recovers the interrupted ones, runs retention and queues
+    /// what waits for the model.
+    fn load(&mut self) {
+        self.remembered = self.store.load_state().unwrap_or_else(|error| {
+            eprintln!("toolcrab: dictation state starts empty: {error:#}");
+            Remembered::default()
+        });
+        let found = self.store.scan().unwrap_or_else(|error| {
+            eprintln!("toolcrab: cannot read the dictations: {error:#}");
+            Vec::new()
+        });
+        for found in found {
+            let id = found.id.clone();
+            match recovery::decide(found) {
+                Decision::Keep(d) => self.list.push(d),
+                Decision::Save(d) => {
+                    self.save(&d);
+                    self.list.push(d);
+                }
+                Decision::Remove => {
+                    if let Err(error) = self.store.delete(&id) {
+                        eprintln!("toolcrab: {error:#}");
+                    }
+                }
+                Decision::Skip => {}
+            }
+        }
+        self.retention();
+        self.refresh_model();
+        self.rewait();
+    }
+
+    fn save(&self, d: &Dictation) {
+        if let Err(error) = self.store.save(d) {
+            eprintln!("toolcrab: cannot save dictation {}: {error:#}", d.id);
+        }
+    }
+
+    fn index(&self, id: &str) -> Option<usize> {
+        self.list.iter().position(|d| d.id == id)
+    }
+
+    /// Applies `change` to dictation `id` and saves it.
+    fn change(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut Dictation) -> Result<(), Refusal>,
+    ) -> Result<(), Error> {
+        let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        change(&mut self.list[i])?;
+        self.save(&self.list[i]);
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn handle(&mut self, msg: Msg) {
+        self.dirty = true;
+        match msg {
+            Msg::Call(call) => self.call(call),
+            Msg::Rec { id, event } => self.recorder_event(&id, event),
+            Msg::Work(report) => self.report(report),
+            Msg::Progress { done, total } => {
+                if let Some(download) = &mut self.download
+                    && !download.cancel.load(Ordering::Relaxed)
+                {
+                    download.done = done;
+                    download.total = total;
+                }
+                self.refresh_model();
+            }
+            Msg::Downloaded(result) => self.downloaded(result),
+            Msg::Tick => self.dirty = false,
+            Msg::Shutdown(_) => unreachable!("handled by run"),
+        }
+    }
+
+    /// Runs `call`, publishes the snapshot, then answers: a caller sees its change in
+    /// `snapshot` as soon as the call returns.
+    fn call(&mut self, call: Call) {
+        let answer = match call {
+            Call::Start(reply) => answer(reply, self.start()),
+            Call::Toggle(reply) => {
+                let result = if self.recording.is_some() {
+                    self.stop().map(Toggled::Stopped)
+                } else {
+                    self.start().map(Toggled::Started)
+                };
+                answer(reply, result)
+            }
+            Call::Stop(reply) => answer(reply, self.stop()),
+            Call::Discard(reply) => answer(reply, self.discard()),
+            Call::Retry(id, reply) => {
+                let result = self.change(&id, Dictation::retry);
+                if result.is_ok() {
+                    self.rewait();
+                }
+                answer(reply, result)
+            }
+            Call::Delete(id, reply) => answer(reply, self.delete(&id)),
+            Call::Copy(id, reply) => answer(reply, self.copy(&id).map(drop)),
+            Call::Paste(id, reply) => {
+                let result = self.copy(&id).map(|_| {
+                    self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
+                });
+                answer(reply, result)
+            }
+            Call::Download(reply) => {
+                self.start_download();
+                answer(reply, Ok(()))
+            }
+            Call::Cancel(reply) => {
+                if let Some(download) = &mut self.download {
+                    download.cancel.store(true, Ordering::Relaxed);
+                    download.again = false;
+                }
+                self.refresh_model();
+                self.rewait();
+                answer(reply, Ok(()))
+            }
+            Call::Settings(settings, reply) => {
+                self.apply(*settings);
+                answer(reply, Ok(()))
+            }
+            #[cfg(test)]
+            Call::Inject(event, reply) => {
+                let id = self.recording.as_ref().map(|r| r.id.clone());
+                let result = id
+                    .map(|id| self.recorder_event(&id, event))
+                    .ok_or(Error::NotRecording);
+                answer(reply, result)
+            }
+        };
+        self.publish();
+        answer();
+    }
+
+    fn publish(&mut self) {
+        if self.dirty {
+            self.dirty = false;
+            self.shared.publish(self.snapshot(true));
+        }
+    }
+
+    fn start(&mut self) -> Result<String, Error> {
+        if self.recording.is_some() {
+            return Err(Refusal::AlreadyRecording.into());
+        }
+        let now = self.clock.now_ms();
+        let app = self.outlet.frontmost();
+        let mut tries = 0;
+        let d = loop {
+            let id = store::new_id(now, (self.random)());
+            let on_disk = self.store.session_dir(&id).is_ok_and(|dir| dir.exists());
+            let made = if on_disk {
+                Err(Refusal::IdTaken)
+            } else {
+                dictation::start(&self.list, id, now, app.clone())
+            };
+            match made {
+                Ok(d) => break d,
+                Err(Refusal::IdTaken) if tries + 1 < ID_TRIES => tries += 1,
+                Err(refusal) => return Err(refusal.into()),
+            }
+        };
+        let capture = self.microphone.open().map_err(|error| {
+            let problem = match error {
+                CaptureError::NoDevice => MicProblem::NoDevice,
+                CaptureError::Device(why) => MicProblem::Failed(why),
+            };
+            self.mic = Some(problem.clone());
+            Error::Mic(problem)
+        })?;
+        let audio = self
+            .store
+            .audio_path(&d.id)
+            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        self.store
+            .save(&d)
+            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        let (events, inbox) = mpsc::channel();
+        let recorder = match Recorder::start(&audio, capture, events) {
+            Ok(recorder) => recorder,
+            Err(error) => {
+                let _ = self.store.delete(&d.id);
+                let problem = MicProblem::Failed(error.to_string());
+                self.mic = Some(problem.clone());
+                return Err(Error::Mic(problem));
+            }
+        };
+        let tx = self.tx.clone();
+        let rec_id = d.id.clone();
+        let forward = thread::Builder::new()
+            .name("toolcrab-dictation-events".into())
+            .spawn(move || {
+                for event in inbox {
+                    let id = rec_id.clone();
+                    if tx.send(Msg::Rec { id, event }).is_err() {
+                        return;
+                    }
+                }
+            });
+        if let Err(error) = forward {
+            eprintln!("toolcrab: the recorder's events are lost: {error}");
+        }
+        *lock(&self.shared.meter) = Some(recorder.meter());
+        self.shared.started_at.store(now, Ordering::Release);
+        self.glances.set_activity(Activity {
+            id: ACTIVITY,
+            glyph: Glyph::Mic,
+            text: None,
+            priority: Priority::High,
+            left: None,
+        });
+        self.keep_awake.hold(true);
+        self.mic = None;
+        let id = d.id.clone();
+        self.list.push(d);
+        self.recording = Some(Recording {
+            id: id.clone(),
+            recorder,
+            live_off: false,
+        });
+        Ok(id)
+    }
+
+    /// Ends the recording on the recorder's side: the file is closed, the activity, the keep
+    /// awake and the live numbers go. The id and how many samples the file holds.
+    fn end_recording(&mut self) -> Option<(String, u32)> {
+        let Recording { id, recorder, .. } = self.recording.take()?;
+        let flushed = recorder.flushed();
+        let samples = match recorder.stop() {
+            Ok(recorded) => recorded.samples,
+            Err(error) => {
+                eprintln!("toolcrab: the recording of {id} ended badly: {error}");
+                self.mic.get_or_insert(MicProblem::DiskFull);
+                self.store
+                    .audio_path(&id)
+                    .ok()
+                    .and_then(|path| wav::sample_count(&path).ok())
+                    .unwrap_or(flushed)
+            }
+        };
+        *lock(&self.shared.meter) = None;
+        self.shared
+            .started_at
+            .store(NOT_RECORDING, Ordering::Release);
+        self.glances.clear_activity(ACTIVITY);
+        self.keep_awake.hold(false);
+        Some((id, samples))
+    }
+
+    fn stop(&mut self) -> Result<String, Error> {
+        let (id, samples) = self.end_recording().ok_or(Error::NotRecording)?;
+        let duration_ms = u64::from(samples) * 1000 / u64::from(SAMPLE_RATE);
+        let waiting = self.waiting();
+        let model = self.settings.model().id;
+        let live = self.current.as_ref().is_some_and(|c| c.id == id);
+        self.change(&id, |d| {
+            d.stop(duration_ms, waiting)?;
+            // The job running for it appends its chunks, which only Transcribing takes.
+            if live && waiting.is_none() {
+                d.take(model)?;
+            }
+            Ok(())
+        })?;
+        if waiting.is_none() {
+            self.queue.push_back(id.clone());
+        }
+        self.dispatch();
+        Ok(id)
+    }
+
+    fn discard(&mut self) -> Result<(), Error> {
+        let (id, _) = self.end_recording().ok_or(Error::NotRecording)?;
+        self.remove(&id)
+    }
+
+    fn delete(&mut self, id: &str) -> Result<(), Error> {
+        if self.recording.as_ref().is_some_and(|r| r.id == id) {
+            return self.discard();
+        }
+        if self.index(id).is_none() {
+            return Err(Error::Unknown(id.into()));
+        }
+        self.remove(id)
+    }
+
+    /// Aborts the job of `id`, then deletes its folder and forgets it.
+    fn remove(&mut self, id: &str) -> Result<(), Error> {
+        if let Some(current) = self.current.as_ref().filter(|c| c.id == id) {
+            current.abort.store(true, Ordering::Relaxed);
+        }
+        self.store
+            .delete(id)
+            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        self.list.retain(|d| d.id != id);
+        self.queue.retain(|queued| queued != id);
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Copies the text of `id`; the text.
+    fn copy(&mut self, id: &str) -> Result<String, Error> {
+        let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        let text = self.list[i].text.clone();
+        if text.trim().is_empty() {
+            return Err(Error::NoText);
+        }
+        self.outlet
+            .copy(&text)
+            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        Ok(text)
+    }
+
+    fn recorder_event(&mut self, id: &str, event: RecEvent) {
+        if self.recording.as_ref().is_none_or(|r| r.id != id) {
+            return;
+        }
+        match event {
+            RecEvent::Gap { at, ms } => {
+                if let Err(error) = self.change(id, |d| d.gap(Gap { at, ms })) {
+                    eprintln!("toolcrab: dictation {id}: {error}");
+                }
+            }
+            RecEvent::Silent => self.mic = Some(MicProblem::Silent),
+            RecEvent::DiskFull | RecEvent::Failed(_) => {
+                self.mic = Some(match event {
+                    RecEvent::Failed(why) => MicProblem::Failed(why),
+                    _ => MicProblem::DiskFull,
+                });
+                if let Err(error) = self.stop() {
+                    eprintln!("toolcrab: dictation {id}: {error}");
+                }
+            }
+        }
+    }
+
+    /// What a dictation that stops now waits for; `None` when the model is there.
+    fn waiting(&self) -> Option<Waiting> {
+        match self.model {
+            ModelState::Ready => None,
+            ModelState::Downloading { .. } => Some(Waiting::Downloading),
+            ModelState::Missing | ModelState::Failed(_) => Some(Waiting::NoModel),
+        }
+    }
+
+    fn files(&self) -> ModelFiles {
+        ModelFiles {
+            model: self.models.join(self.settings.model().file),
+            vad: self.models.join(VAD.file),
+        }
+    }
+
+    fn refresh_model(&mut self) {
+        let installed = models::installed(&self.models);
+        let has = |model: &Model| installed.iter().any(|m| m.id == model.id);
+        self.model = match &self.download {
+            _ if has(self.settings.model()) && has(&VAD) => ModelState::Ready,
+            Some(download) if !download.cancel.load(Ordering::Relaxed) => ModelState::Downloading {
+                done: download.done,
+                total: download.total,
+            },
+            _ => match &self.download_error {
+                Some(why) => ModelState::Failed(why.clone()),
+                None => ModelState::Missing,
+            },
+        };
+        self.dirty = true;
+    }
+
+    /// Sets what each Pending dictation waits for; with the model there, queues them oldest
+    /// first and starts the next job.
+    fn rewait(&mut self) {
+        let waiting = self.waiting();
+        let pending: Vec<String> = self
+            .list
+            .iter()
+            .filter(|d| d.state == State::Pending)
+            .map(|d| d.id.clone())
+            .collect();
+        for id in pending {
+            let i = self.index(&id).expect("listed above");
+            if self.list[i].waiting != waiting {
+                let _ = self.change(&id, |d| d.wait(waiting));
+            }
+            if waiting.is_none() && !self.queue.contains(&id) {
+                self.queue.push_back(id);
+            }
+        }
+        self.dispatch();
+    }
+
+    fn policy(&self) -> Policy {
+        let languages = self.settings.languages();
+        let fallback = self
+            .settings
+            .fallback()
+            .unwrap_or_else(|| languages[0].clone());
+        let remembered = self
+            .remembered
+            .last_language
+            .clone()
+            .map(LangCode)
+            .filter(|lang| languages.contains(lang));
+        let detect_every_chunk = self.settings.model().id != SMALL_Q5
+            && languages
+                .iter()
+                .all(|lang| languages::tier(lang) == Some(Tier::Main));
+        Policy {
+            languages,
+            fallback,
+            remembered,
+            detect_every_chunk,
+        }
+    }
+
+    fn send_job(&mut self, d: &Dictation, to: u32, last: bool) -> Result<(), String> {
+        let audio = self
+            .store
+            .audio_path(&d.id)
+            .map_err(|error| format!("{error:#}"))?;
+        let abort = Arc::new(AtomicBool::new(false));
+        let job = Job {
+            id: d.id.clone(),
+            audio,
+            from: d.consumed,
+            to,
+            last,
+            files: self.files(),
+            policy: self.policy(),
+            carry: carry_of(d),
+            abort: abort.clone(),
+        };
+        if let Some(worker) = &self.worker {
+            worker.send(job);
+        }
+        self.current = Some(Current {
+            id: d.id.clone(),
+            abort,
+            last,
+        });
+        Ok(())
+    }
+
+    /// Gives the worker the next queued dictation, when it is free and the model is there.
+    fn dispatch(&mut self) {
+        if self.current.is_some() || self.model != ModelState::Ready {
+            return;
+        }
+        let model = self.settings.model().id;
+        while let Some(id) = self.queue.pop_front() {
+            let Some(i) = self.index(&id) else { continue };
+            match self.list[i].state {
+                State::Pending => {
+                    if let Err(error) = self.change(&id, |d| d.take(model)) {
+                        eprintln!("toolcrab: dictation {id}: {error}");
+                        continue;
+                    }
+                }
+                State::Transcribing => {}
+                _ => continue,
+            }
+            let d = self.list[i].clone();
+            let sent = self
+                .store
+                .audio_path(&id)
+                .map_err(|error| format!("{error:#}"))
+                .and_then(|path| {
+                    wav::sample_count(&path)
+                        .map_err(|error| format!("the recording cannot be read: {error}"))
+                })
+                .and_then(|samples| self.send_job(&d, samples, true));
+            match sent {
+                Ok(()) => return,
+                Err(error) => self.failed(&id, error),
+            }
+        }
+    }
+
+    /// A job for the recording once enough of it waits, when the worker is free.
+    fn live_job(&mut self) {
+        let Some(after) = LIVE_AFTER else { return };
+        if self.current.is_some() || self.model != ModelState::Ready {
+            return;
+        }
+        let Some(recording) = self.recording.as_ref().filter(|r| !r.live_off) else {
+            return;
+        };
+        let flushed = recording.recorder.flushed();
+        let Some(i) = self.index(&recording.id) else {
+            return;
+        };
+        let d = self.list[i].clone();
+        if flushed.saturating_sub(d.consumed) < after {
+            return;
+        }
+        if let Err(error) = self.send_job(&d, flushed, false) {
+            eprintln!("toolcrab: dictation {}: {error}", d.id);
+        }
+    }
+
+    fn report(&mut self, report: Report) {
+        match report {
+            Report::Chunk { id, chunk } => {
+                if let Err(error) = self.change(&id, |d| d.append(chunk.into())) {
+                    eprintln!("toolcrab: dictation {id}: {error}");
+                }
+            }
+            Report::Consumed { id, to } => {
+                if let Err(error) = self.change(&id, |d| d.advance(to)) {
+                    eprintln!("toolcrab: dictation {id}: {error}");
+                }
+            }
+            Report::Done { id, carry } => {
+                if self.take_current(&id).is_some_and(|c| c.last) {
+                    self.remember(carry);
+                    match self.change(&id, Dictation::done) {
+                        Ok(()) => self.deliver(&id),
+                        Err(error) => eprintln!("toolcrab: dictation {id}: {error}"),
+                    }
+                }
+            }
+            Report::Failed { id, error } => match self.take_current(&id) {
+                Some(current) if current.last => self.failed(&id, error),
+                Some(_) => {
+                    eprintln!("toolcrab: dictation {id} waits for its stop: {error}");
+                    if let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) {
+                        recording.live_off = true;
+                    }
+                }
+                None => {}
+            },
+            Report::Aborted { id } => drop(self.take_current(&id)),
+        }
+        self.dispatch();
+    }
+
+    fn take_current(&mut self, id: &str) -> Option<Current> {
+        self.current
+            .take_if(|current| current.id == id)
+            .filter(|current| !current.abort.load(Ordering::Relaxed))
+    }
+
+    fn failed(&mut self, id: &str, error: String) {
+        let why = error.clone();
+        if self.change(id, |d| d.fail(why)).is_ok() {
+            let notice = Notice::new(NOTICE, Glyph::Mic, Label::key(FAILED)).detail(error);
+            self.glances.notice(notice);
+        }
+    }
+
+    fn remember(&mut self, carry: Carry) {
+        let Some(lang) = carry.last_confident else {
+            return;
+        };
+        if self.remembered.last_language.as_ref() != Some(&lang.0) {
+            self.remembered.last_language = Some(lang.0);
+            if let Err(error) = self.store.save_state(&self.remembered) {
+                eprintln!("toolcrab: cannot save the dictation state: {error:#}");
+            }
+        }
+    }
+
+    /// Hands the text of a dictation that just became Done to the outlet, or says why not.
+    fn deliver(&mut self, id: &str) {
+        let Some(d) = self.index(id).map(|i| &self.list[i]) else {
+            return;
+        };
+        if d.recovered {
+            return;
+        }
+        let notice = |key| Notice::new(NOTICE, Glyph::Mic, Label::key(key));
+        if d.text.trim().is_empty() {
+            self.glances.notice(notice(EMPTY));
+            return;
+        }
+        let moment = self.outlet.moment();
+        let delivery = deliver::decide(d, self.settings.copy, self.settings.auto_paste, &moment);
+        let copied = match delivery {
+            Delivery::Nothing => {
+                self.glances.notice(notice(SAVED));
+                return;
+            }
+            Delivery::Copy | Delivery::CopyAndPaste => self.outlet.copy(&d.text),
+        };
+        match (copied, delivery) {
+            (Err(error), _) => self
+                .glances
+                .notice(notice(COPY_FAILED).detail(format!("{error:#}"))),
+            (Ok(()), Delivery::CopyAndPaste) => {
+                self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
+            }
+            (Ok(()), _) => self.glances.notice(notice(COPIED)),
+        }
+    }
+
+    /// Does what the clock says is due: a delayed paste, retention.
+    fn due(&mut self) {
+        let now = self.clock.now_ms();
+        if self.paste_at.is_some_and(|at| at <= now) {
+            self.paste_at = None;
+            if let Err(error) = self.outlet.paste() {
+                let notice = Notice::new(NOTICE, Glyph::Mic, Label::key(PASTE_FAILED))
+                    .detail(format!("{error:#}"));
+                self.glances.notice(notice);
+            }
+        }
+        if self.retention_at <= now {
+            self.retention();
+        }
+    }
+
+    /// Removes the audio of the Done dictations older than `audio_days`: the file first, then
+    /// the record says so.
+    fn retention(&mut self) {
+        let now = self.clock.now_ms();
+        self.retention_at = now.saturating_add(RETENTION_EVERY_MS);
+        let expiring: Vec<String> =
+            retention::expiring(&self.list, self.settings.audio_days(), now)
+                .into_iter()
+                .map(String::from)
+                .collect();
+        for id in expiring {
+            let removed = self.store.audio_path(&id).map(fs::remove_file);
+            match removed {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) if error.kind() == ErrorKind::NotFound => {}
+                Ok(Err(error)) => {
+                    eprintln!("toolcrab: cannot remove the audio of {id}: {error}");
+                    continue;
+                }
+                Err(error) => {
+                    eprintln!("toolcrab: {error:#}");
+                    continue;
+                }
+            }
+            let _ = self.change(&id, |d| {
+                d.audio = Audio::Expired;
+                Ok(())
+            });
+        }
+    }
+
+    fn apply(&mut self, settings: DictationSettings) {
+        let model_changed = settings.model().id != self.settings.model().id;
+        let days_changed = settings.audio_days() != self.settings.audio_days();
+        self.settings = settings;
+        if model_changed {
+            if let Some(download) = &mut self.download {
+                download.cancel.store(true, Ordering::Relaxed);
+                download.again = false;
+            }
+            self.download_error = None;
+        }
+        if days_changed {
+            self.retention();
+        }
+        self.refresh_model();
+        self.rewait();
+    }
+
+    fn start_download(&mut self) {
+        if self.model == ModelState::Ready {
+            return;
+        }
+        let model = self.settings.model();
+        if let Some(download) = &mut self.download {
+            // The running thread may or may not have taken the cancel: if it did, `again`
+            // starts the next download when it reports.
+            if download.model != model.id {
+                download.cancel.store(true, Ordering::Relaxed);
+                download.again = true;
+            } else if download.cancel.swap(false, Ordering::Relaxed) {
+                download.again = true;
+            }
+            self.refresh_model();
+            self.rewait();
+            return;
+        }
+        let installed = models::installed(&self.models);
+        let missing: Vec<Model> = [VAD, *model]
+            .into_iter()
+            .filter(|m| !installed.iter().any(|i| i.id == m.id))
+            .collect();
+        let total: u64 = missing.iter().map(|m| m.bytes).sum();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = cancel.clone();
+        let fetch = self.fetch.clone();
+        let dir = self.models.clone();
+        let tx = self.tx.clone();
+        let spawned = thread::Builder::new()
+            .name("toolcrab-dictation-download".into())
+            .spawn(move || {
+                let mut before = 0;
+                for model in &missing {
+                    let progress = |done: u64, _: u64| {
+                        let _ = tx.send(Msg::Progress {
+                            done: before + done,
+                            total,
+                        });
+                    };
+                    if let Err(error) = fetch.fetch(model, &dir, &thread_cancel, &progress) {
+                        let _ = tx.send(Msg::Downloaded(Err(error)));
+                        return;
+                    }
+                    before += model.bytes;
+                }
+                let _ = tx.send(Msg::Downloaded(Ok(())));
+            });
+        if let Err(error) = spawned {
+            self.download_error = Some(format!("cannot start the download: {error}"));
+        } else {
+            self.download = Some(Download {
+                model: model.id,
+                cancel,
+                again: false,
+                done: 0,
+                total,
+            });
+            self.download_error = None;
+        }
+        self.refresh_model();
+        self.rewait();
+    }
+
+    fn downloaded(&mut self, result: Result<(), DownloadError>) {
+        let again = self.download.take().is_some_and(|d| d.again);
+        self.download_error = match result {
+            Ok(()) | Err(DownloadError::Cancelled) => None,
+            Err(error) => Some(error.to_string()),
+        };
+        self.refresh_model();
+        if again {
+            self.start_download();
+        } else {
+            self.rewait();
+        }
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(current) = &self.current {
+            current.abort.store(true, Ordering::Relaxed);
+        }
+        if let Some(download) = &self.download {
+            download.cancel.store(true, Ordering::Relaxed);
+        }
+        self.end_recording();
+        self.worker = None;
+        let mut last = self.snapshot(false);
+        last.recording = None;
+        self.shared.publish(last);
+    }
+}
+
+fn answer<T: Send + 'static>(reply: Reply<T>, result: Result<T, Error>) -> Box<dyn FnOnce()> {
+    Box::new(move || drop(reply.send(result)))
+}
+
+/// Where the language choice of `d`'s next job starts, from the chunks it already has.
+fn carry_of(d: &Dictation) -> Carry {
+    Carry {
+        last_confident: d
+            .chunks
+            .iter()
+            .rev()
+            .find(|c| c.p.is_some_and(|p| p >= MIN_CONFIDENCE))
+            .map(|c| LangCode(c.lang.clone())),
+        first_done: d.chunks.iter().any(|c| c.p.is_some()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

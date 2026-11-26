@@ -457,6 +457,7 @@ mod tests {
             b"a file, not a folder",
         )
         .unwrap();
+        #[cfg(unix)]
         toolcrab_core::testing::symlink(&broken_dir, sessions.join("20261129T000000-0005"));
 
         let found = store.scan().unwrap();
