@@ -901,6 +901,8 @@ dictation:
     change: "変更"
     change_tooltip: "設定で別のモデルを選ぶ"
     step_microphone: "マイク"
+    step_paste: "アプリにペースト"
+    paste_ask: "テキストをペーストするにはToolcrabへの許可が必要です。"
     microphone_allowed: "許可済み"
     microphone_ask: "Toolcrabが声を聞くには許可が必要です。"
     microphone_blocked: "システム設定でブロックされています"
@@ -926,6 +928,8 @@ dictation:
     failed: "音声入力に失敗しました"
     copy_failed: "音声入力をコピーできませんでした"
     paste_failed: "音声入力をペーストできませんでした"
+    not_pasted_access: "ペーストされませんでした：ペーストがまだ許可されていません"
+    not_pasted_app: "ペーストされませんでした：別のアプリが前面にあります"
   panel:
     done: "完了"
     cancel: "キャンセル"

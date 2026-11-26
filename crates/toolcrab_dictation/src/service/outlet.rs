@@ -15,6 +15,10 @@ pub trait Outlet: Send {
     fn toolcrab_active(&self) -> bool;
     /// This session offers sending the paste keys and the user allowed it.
     fn can_paste(&self) -> bool;
+    /// This session offers sending the paste keys at all, allowed or not.
+    fn paste_offered(&self) -> bool {
+        true
+    }
     /// Puts `text` on the pasteboard as plain text.
     fn copy(&self, text: &str) -> Result<()>;
     /// Sends the paste keys to the app in front.
@@ -53,8 +57,11 @@ impl Outlet for SystemOutlet {
     }
 
     fn can_paste(&self) -> bool {
+        self.paste_offered() && toolcrab_platform::accessibility_granted()
+    }
+
+    fn paste_offered(&self) -> bool {
         toolcrab_platform::capabilities().offers(Some(Capability::SyntheticPaste))
-            && toolcrab_platform::accessibility_granted()
     }
 
     fn copy(&self, text: &str) -> Result<()> {

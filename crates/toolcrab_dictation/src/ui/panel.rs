@@ -15,12 +15,13 @@ use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_platform::AppId;
 use toolcrab_ui::{Lucide, host, hotkeys, t};
 
 use super::DictationModel;
 use super::contract::dictation_settings;
 use crate::commands::{DISCARD, STOP};
-use crate::service::{Snapshot, State};
+use crate::service::{Dictation, Snapshot, State};
 use crate::{ID, Shared};
 
 /// What the panel shows.
@@ -44,6 +45,8 @@ pub(super) const BARS: usize = 5;
 const FLOOR_DB: f32 = -60.0;
 /// A recording longer than this is discarded only after a second click.
 const ASK_AFTER: Duration = Duration::from_secs(10);
+/// How often the app in front is read while a dictation is busy.
+const FRONT_POLL: Duration = Duration::from_millis(250);
 
 /// Whether Cancel asks before discarding a recording that ran for `elapsed`.
 pub fn asks_before_discard(elapsed: Duration) -> bool {
@@ -53,21 +56,50 @@ pub fn asks_before_discard(elapsed: Duration) -> bool {
 /// The phase `snapshot` shows. A dictation picked up from an earlier run is never delivered
 /// and one waiting for a model to download may wait long, so neither counts.
 pub fn phase(snapshot: &Snapshot) -> Phase {
-    let decoding = snapshot.dictations.iter().any(|dictation| {
-        !dictation.recovered
-            && match dictation.state {
-                State::Transcribing => true,
-                State::Pending => dictation.waiting.is_none(),
-                _ => false,
-            }
-    });
     if snapshot.recording.is_some() {
         Phase::Recording
-    } else if decoding {
+    } else if snapshot.dictations.iter().any(decoding) {
         Phase::Transcribing
     } else {
         Phase::Idle
     }
+}
+
+fn decoding(dictation: &Dictation) -> bool {
+    !dictation.recovered
+        && match dictation.state {
+            State::Transcribing => true,
+            State::Pending => dictation.waiting.is_none(),
+            _ => false,
+        }
+}
+
+/// The app the busy dictation of `snapshot` was started in: the recording one, else the newest
+/// one decoding; `None` when unknown or nothing is busy.
+pub fn origin(snapshot: &Snapshot) -> Option<AppId> {
+    let busy = match &snapshot.recording {
+        Some(id) => snapshot.dictations.iter().find(|d| &d.id == id),
+        None => snapshot.dictations.iter().find(|d| decoding(d)),
+    };
+    busy.and_then(|d| d.app.clone())
+}
+
+/// Whether the panel is up in `phase` for a dictation started in `origin`, with `front` the app
+/// in front and Toolcrab itself active or not: only over the app the text goes to. An unknown
+/// origin shows it always; an unknown front app hides nothing.
+pub fn panel_visible(
+    phase: Phase,
+    origin: Option<&AppId>,
+    front: Option<&AppId>,
+    toolcrab_active: bool,
+) -> bool {
+    if phase == Phase::Idle {
+        return false;
+    }
+    let Some(origin) = origin else {
+        return true;
+    };
+    !toolcrab_active && front.is_none_or(|front| front == origin)
 }
 
 /// Whether the panel is shown in `phase` where overlay windows are `usable` and the session
@@ -98,10 +130,17 @@ pub fn bars(level: f32, n: usize) -> Vec<bool> {
     (0..n).map(|i| shown > i as f32 / n as f32).collect()
 }
 
-/// The panel's window, if open; at most one.
+/// The panel while a dictation is busy; its window only while it is up.
 #[derive(Default)]
 struct Panel {
     window: Option<WindowHandle<Root>>,
+    /// Outlives a hidden window, so the question before a discard survives a switch of apps.
+    view: Option<Entity<PanelView>>,
+    origin: Option<AppId>,
+    /// The app in front, last read.
+    front: Option<AppId>,
+    /// Reads the app in front.
+    watch: Option<Task<()>>,
     /// A failure to open or place it was logged; later ones are not.
     logged: bool,
 }
@@ -118,37 +157,79 @@ pub fn install(model: Entity<DictationModel>, shared: Arc<Shared>, cx: &mut App)
 
 fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
     let phase = model.read(cx).phase;
-    if phase == Phase::Idle {
-        if let Some(window) = cx.global_mut::<Panel>().window.take() {
+    let usable = toolcrab_platform::capabilities().overlay_windows.usable();
+    if !shown(phase, usable, true) {
+        let panel = std::mem::take(cx.global_mut::<Panel>());
+        cx.global_mut::<Panel>().logged = panel.logged;
+        if let Some(window) = panel.window {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
         return;
     }
-    if cx.global::<Panel>().window.is_some() {
-        return;
+    if cx.global::<Panel>().view.is_none() {
+        let origin = shared.read_snapshot(origin).flatten();
+        let view = cx.new(|cx| PanelView::new(model.clone(), shared.clone(), cx));
+        let followed = model.clone();
+        let watch = cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(FRONT_POLL).await;
+                // Off the main thread: on X11 this asks the X server.
+                let front = cx
+                    .background_executor()
+                    .spawn(async { toolcrab_platform::frontmost_app() })
+                    .await;
+                cx.update(|cx| {
+                    cx.global_mut::<Panel>().front = front;
+                    place(followed.read(cx).phase, cx);
+                });
+            }
+        });
+        let panel = cx.global_mut::<Panel>();
+        panel.front = origin.clone();
+        (panel.view, panel.origin, panel.watch) = (Some(view), origin, Some(watch));
     }
-    let usable = toolcrab_platform::capabilities().overlay_windows.usable();
-    let display = toolcrab_platform::displays().into_iter().next();
-    if let Some(display) = display.filter(|_| shown(phase, usable, true)) {
-        match open_window(display.visible, model.clone(), shared.clone(), cx) {
-            Ok(window) => cx.global_mut::<Panel>().window = Some(window),
-            Err(error) => {
-                let panel = cx.global_mut::<Panel>();
-                if !panel.logged {
-                    panel.logged = true;
-                    eprintln!("toolcrab: cannot show the dictation panel: {error:#}");
+    place(phase, cx);
+}
+
+/// Opens or hides the panel's window as `panel_visible` says now.
+fn place(phase: Phase, cx: &mut App) {
+    let panel = cx.global::<Panel>();
+    let visible = panel_visible(
+        phase,
+        panel.origin.as_ref(),
+        panel.front.as_ref(),
+        toolcrab_platform::this_app_is_active(),
+    );
+    match (visible, panel.window.is_some(), panel.view.clone()) {
+        (false, true, _) => {
+            if let Some(window) = cx.global_mut::<Panel>().window.take() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        }
+        (true, false, Some(view)) => {
+            let Some(display) = toolcrab_platform::displays().into_iter().next() else {
+                return;
+            };
+            match open_window(display.visible, view, cx) {
+                Ok(window) => cx.global_mut::<Panel>().window = Some(window),
+                Err(error) => {
+                    let panel = cx.global_mut::<Panel>();
+                    if !panel.logged {
+                        panel.logged = true;
+                        eprintln!("toolcrab: cannot show the dictation panel: {error:#}");
+                    }
                 }
             }
         }
+        _ => {}
     }
 }
 
-/// Opens the panel at the bottom centre of `visible`; a window that cannot be placed is
-/// closed again.
+/// Opens the panel showing `view` at the bottom centre of `visible`; a window that cannot be
+/// placed is closed again.
 fn open_window(
     visible: toolcrab_platform::ScreenRect,
-    model: Entity<DictationModel>,
-    shared: Arc<Shared>,
+    view: Entity<PanelView>,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Root>> {
     let frame = toolcrab_platform::bottom_centre(visible, SIZE, MARGIN);
@@ -168,7 +249,6 @@ fn open_window(
         ..Default::default()
     };
     let window = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| PanelView::new(model, shared, cx));
         // The root paints the theme background over the whole window; the corners stay clear.
         cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
     })?;
@@ -437,6 +517,62 @@ mod tests {
             assert!(!shown(phase, true, false), "no display known");
             assert!(!shown(phase, false, false));
         }
+    }
+
+    #[test]
+    fn the_panel_is_up_only_over_the_app_the_dictation_started_in() {
+        let (a, b) = (AppId::bundle("a"), AppId::bundle("b"));
+        for phase in [Phase::Recording, Phase::Transcribing] {
+            assert!(panel_visible(phase, Some(&a), Some(&a), false), "{phase:?}");
+            assert!(
+                !panel_visible(phase, Some(&a), Some(&b), false),
+                "another app"
+            );
+            assert!(
+                !panel_visible(phase, Some(&a), Some(&a), true),
+                "Toolcrab's own window in front"
+            );
+            assert!(!panel_visible(phase, Some(&a), Some(&b), true));
+            assert!(
+                panel_visible(phase, Some(&a), None, false),
+                "an unknown front app hides nothing"
+            );
+            for front in [None, Some(&a)] {
+                for active in [false, true] {
+                    assert!(
+                        panel_visible(phase, None, front, active),
+                        "an unknown origin: always up"
+                    );
+                }
+            }
+        }
+        for origin in [None, Some(&a)] {
+            for front in [None, Some(&a), Some(&b)] {
+                for active in [false, true] {
+                    assert!(!panel_visible(Phase::Idle, origin, front, active));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_origin_is_the_recording_dictations_app_else_the_newest_decoding_one() {
+        let (a, b) = (AppId::bundle("a"), AppId::bundle("b"));
+        assert_eq!(origin(&Snapshot::default()), None);
+        let mut snapshot = with(State::Transcribing, None, false);
+        snapshot.dictations[0].app = Some(a.clone());
+        assert_eq!(origin(&snapshot), Some(a.clone()), "decoding");
+        let mut next = dictation::start(&[], "b".into(), 1, Some(b.clone())).unwrap();
+        next.state = State::Recording;
+        snapshot.dictations.insert(0, next);
+        snapshot.recording = Some("b".into());
+        assert_eq!(origin(&snapshot), Some(b), "the recording wins");
+        let mut done = with(State::Done, None, false);
+        done.dictations[0].app = Some(a);
+        assert_eq!(origin(&done), None, "nothing busy");
+        let mut unknown = with(State::Recording, None, false);
+        unknown.dictations[0].app = None;
+        assert_eq!(origin(&unknown), None);
     }
 
     #[test]

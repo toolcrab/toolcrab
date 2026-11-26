@@ -17,7 +17,7 @@ pub mod store;
 pub mod tags;
 pub mod worker;
 
-pub use deliver::{Delivery, Moment};
+pub use deliver::{Delivery, Moment, NotPasted};
 pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Waiting};
 pub use filter::Filter;
 pub use outlet::{Outlet, SystemOutlet};
@@ -82,6 +82,17 @@ pub const EMPTY: &str = "dictation.notice.empty";
 pub const FAILED: &str = "dictation.notice.failed";
 pub const COPY_FAILED: &str = "dictation.notice.copy_failed";
 pub const PASTE_FAILED: &str = "dictation.notice.paste_failed";
+/// The details of `COPIED` when a paste was wanted but did not happen.
+pub const NOT_PASTED_ACCESS: &str = "dictation.notice.not_pasted_access";
+pub const NOT_PASTED_APP: &str = "dictation.notice.not_pasted_app";
+
+/// The key of the notice detail that says why a dictation was not pasted.
+pub fn not_pasted_text(why: NotPasted) -> &'static str {
+    match why {
+        NotPasted::NoAccess => NOT_PASTED_ACCESS,
+        NotPasted::AppChanged => NOT_PASTED_APP,
+    }
+}
 
 /// The time, behind a trait so tests move it by hand.
 pub trait Clock: Send + Sync {
@@ -1438,7 +1449,14 @@ impl Controller {
             (Ok(()), Delivery::CopyAndPaste) => {
                 self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
             }
-            (Ok(()), _) => self.glances.notice(notice(COPIED)),
+            (Ok(()), _) => {
+                let wanted = self.settings.auto_paste && self.outlet.paste_offered();
+                let copied = match deliver::not_pasted(d, wanted, &moment) {
+                    None => notice(COPIED),
+                    Some(why) => notice(COPIED).detail(Label::key(not_pasted_text(why))),
+                };
+                self.glances.notice(copied);
+            }
         }
     }
 

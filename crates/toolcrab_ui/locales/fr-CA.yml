@@ -959,6 +959,8 @@ dictation:
     change: "Changer"
     change_tooltip: "Choisir un autre modèle dans les Paramètres"
     step_microphone: "Microphone"
+    step_paste: "Coller dans les apps"
+    paste_ask: "Toolcrab a besoin de votre autorisation pour coller le texte à votre place."
     microphone_allowed: "Autorisé"
     microphone_ask: "Toolcrab a besoin de votre autorisation pour vous entendre."
     microphone_blocked: "Bloqué dans les paramètres du système"
@@ -984,6 +986,8 @@ dictation:
     failed: "Échec de la dictée"
     copy_failed: "Impossible de copier la dictée"
     paste_failed: "Impossible de coller la dictée"
+    not_pasted_access: "Pas collé : coller n'est pas encore autorisé"
+    not_pasted_app: "Pas collé : une autre app est au premier plan"
   panel:
     done: "Terminé"
     cancel: "Annuler"

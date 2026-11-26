@@ -57,9 +57,14 @@ impl Render for QuickDictate {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let button = quick_button(self.model.read(cx).phase, &steps(cx));
         let key = has_hotkeys().then(|| panel::hotkey(cx)).flatten();
+        let icon = if button == QuickButton::Stop {
+            Lucide::Square
+        } else {
+            Lucide::MicAudioLines
+        };
         let toggle = toolcrab_ui::quick_toggle(
             "quick-dictation",
-            Lucide::MicAudioLines,
+            icon,
             button == QuickButton::Stop,
             button == QuickButton::Stop,
             quick_tooltip(button, key.as_deref()),

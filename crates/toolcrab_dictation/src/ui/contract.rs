@@ -33,13 +33,15 @@ use crate::service::{AudioDays, ModelState};
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
 /// The texts of the service's notices; the service names them by these keys.
-pub const NOTICE_TEXTS: [&str; 6] = [
+pub const NOTICE_TEXTS: [&str; 8] = [
     key!("dictation.notice.copied"),
     key!("dictation.notice.saved"),
     key!("dictation.notice.empty"),
     key!("dictation.notice.failed"),
     key!("dictation.notice.copy_failed"),
     key!("dictation.notice.paste_failed"),
+    key!("dictation.notice.not_pasted_access"),
+    key!("dictation.notice.not_pasted_app"),
 ];
 
 /// Whether a dictation records, as a GPUI entity.
@@ -388,6 +390,15 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
             .description(Text::Key(key!("settings.dictation.auto_paste_description")))
             .needs(Some(Capability::SyntheticPaste)),
         );
+        if current.auto_paste {
+            delivery = delivery.row(
+                Row::new(
+                    Text::Key(key!("settings.clipboard.permission")),
+                    toolcrab_ui::settings_page::paste_permission(),
+                )
+                .needs(Some(Capability::SyntheticPaste)),
+            );
+        }
     }
     vec![
         Group::new()
@@ -506,8 +517,34 @@ mod tests {
                 service::EMPTY,
                 service::FAILED,
                 service::COPY_FAILED,
-                service::PASTE_FAILED
+                service::PASTE_FAILED,
+                service::NOT_PASTED_ACCESS,
+                service::NOT_PASTED_APP
             ]
+        );
+    }
+
+    #[test]
+    fn the_paste_permission_shows_only_while_the_text_is_to_be_pasted() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let permission_rows = |copy: bool, auto_paste: bool| {
+            let mut settings = Settings::default();
+            settings.set_key(ID, "copy", copy);
+            settings.set_key(ID, "auto_paste", auto_paste);
+            (page.groups)(&settings, &Capabilities::ALL)
+                .iter()
+                .flat_map(|group| &group.rows)
+                .filter(|row| {
+                    row.setting().is_none() && row.needs == Some(Capability::SyntheticPaste)
+                })
+                .count()
+        };
+        assert_eq!(permission_rows(true, true), 1);
+        assert_eq!(permission_rows(true, false), 0, "auto paste off");
+        assert_eq!(
+            permission_rows(false, true),
+            0,
+            "copy off: nothing is pasted"
         );
     }
 
@@ -530,8 +567,10 @@ mod tests {
                 Some("dictation.hotkey"),
                 Some("dictation.copy"),
                 Some("dictation.auto_paste"),
+                None,
                 Some("dictation.audio_days"),
-            ]
+            ],
+            "the permission follows the paste switch"
         );
         assert!(groups.iter().all(|group| !group.rows.is_empty()));
         let settings: std::collections::BTreeSet<&str> = groups

@@ -988,6 +988,8 @@ dictation:
     change: "Змінити"
     change_tooltip: "Вибрати іншу модель у Налаштуваннях"
     step_microphone: "Мікрофон"
+    step_paste: "Вставлення в застосунки"
+    paste_ask: "Toolcrab потрібен ваш дозвіл, щоб вставляти текст за вас."
     microphone_allowed: "Дозволено"
     microphone_ask: "Toolcrab потрібен ваш дозвіл, щоб вас чути."
     microphone_blocked: "Заблоковано в налаштуваннях системи"
@@ -1013,6 +1015,8 @@ dictation:
     failed: "Диктування не вдалося"
     copy_failed: "Не вдалося скопіювати диктування"
     paste_failed: "Не вдалося вставити диктування"
+    not_pasted_access: "Не вставлено: вставлення ще не дозволено"
+    not_pasted_app: "Не вставлено: попереду інший застосунок"
   panel:
     done: "Готово"
     cancel: "Скасувати"

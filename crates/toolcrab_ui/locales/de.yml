@@ -930,6 +930,8 @@ dictation:
     change: "Ändern"
     change_tooltip: "Ein anderes Modell in den Einstellungen wählen"
     step_microphone: "Mikrofon"
+    step_paste: "In Apps einfügen"
+    paste_ask: "Toolcrab braucht deine Erlaubnis, den Text für dich einzufügen."
     microphone_allowed: "Erlaubt"
     microphone_ask: "Toolcrab braucht deine Erlaubnis, dich zu hören."
     microphone_blocked: "In den Systemeinstellungen blockiert"
@@ -955,6 +957,8 @@ dictation:
     failed: "Diktat fehlgeschlagen"
     copy_failed: "Diktat nicht kopiert"
     paste_failed: "Diktat nicht eingefügt"
+    not_pasted_access: "Nicht eingefügt: Einfügen ist noch nicht erlaubt"
+    not_pasted_app: "Nicht eingefügt: eine andere App ist vorne"
   panel:
     done: "Fertig"
     cancel: "Abbrechen"

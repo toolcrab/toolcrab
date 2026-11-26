@@ -4,10 +4,13 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Axis, Pixels, SharedString, Styled, Window, px};
+use gpui::prelude::*;
+use gpui::{AnyElement, App, Axis, Pixels, SharedString, Styled, Window, div, px};
+use gpui_component::button::Button;
 use gpui_component::setting::{
     NumberFieldOptions, RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
 };
+use gpui_component::{Sizable, v_flex};
 use serde_json::{Value, json};
 use toolcrab_core::Settings;
 use toolcrab_platform::{Capabilities, Capability};
@@ -37,6 +40,39 @@ pub fn capped<E: Styled>(element: E, layout: Axis) -> E {
         Axis::Horizontal => element.max_w(FIELD_MAX_W),
         Axis::Vertical => element,
     }
+}
+
+/// The paste permission (Accessibility on macOS, the Remote Desktop portal on Linux): "allowed",
+/// or why it is needed with a button that asks the system. Shown beside a paste switch.
+pub fn paste_permission() -> Control {
+    Control::custom("accessibility", |options, _, _| {
+        if toolcrab_platform::accessibility_granted() {
+            return div()
+                .text_xs()
+                .child(t!("settings.clipboard.accessibility_allowed"))
+                .into_any_element();
+        }
+        capped(v_flex(), options.layout())
+            .gap_1()
+            .items_end()
+            .child(
+                div()
+                    .text_xs()
+                    .child(t!("settings.clipboard.accessibility_why")),
+            )
+            .child(
+                capped(Button::new("allow-accessibility"), options.layout())
+                    .label(t!("settings.clipboard.allow_accessibility"))
+                    .small()
+                    .tooltip(crate::tooltip::text(t!(
+                        "settings.clipboard.allow_accessibility_tooltip"
+                    )))
+                    .on_click(|_, _, _| {
+                        toolcrab_platform::request_accessibility();
+                    }),
+            )
+            .into_any_element()
+    })
 }
 
 /// The label of registry setting `name` (`section.key`, or `theme`) in the user's language.

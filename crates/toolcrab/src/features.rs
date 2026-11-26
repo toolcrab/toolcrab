@@ -140,11 +140,15 @@ pub(crate) fn expected_width(presentation: Presentation, island: Option<f32>) ->
 }
 
 /// Closes the popover and the island, so a screen sample (the colour loupe) does not see them.
+/// Deferred: a window cannot be updated from its own event handler (a quick item's click), so
+/// an immediate close of the surface that was clicked would do nothing.
 pub fn close_panels(cx: &mut App) {
-    if popover::is_open(cx) {
-        popover::close(cx);
-    }
-    island::collapse(cx);
+    cx.defer(|cx| {
+        if popover::is_open(cx) {
+            popover::close(cx);
+        }
+        island::collapse(cx);
+    });
 }
 
 /// Registers every feature, makes their UI, starts the enabled ones and stops them all when the

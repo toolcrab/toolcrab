@@ -34,10 +34,10 @@ use crate::{ID, Shared};
 
 /// How often the level and the time are redrawn while recording.
 const TICK: Duration = Duration::from_millis(60);
-/// How often, and how long, the microphone permission is read again after Allow: the system's
-/// prompt answers without telling the app.
-const MIC_POLL: Duration = Duration::from_millis(500);
-const MIC_POLL_FOR: Duration = Duration::from_secs(60);
+/// How often, and how long, a permission is read again after Allow: the system's prompt (or
+/// System Settings) answers without telling the app.
+const PERMISSION_POLL: Duration = Duration::from_millis(500);
+const PERMISSION_POLL_FOR: Duration = Duration::from_secs(60);
 
 pub(super) fn has_hotkeys() -> bool {
     toolcrab_platform::capabilities().offers(Some(Capability::GlobalHotkeys))
@@ -50,9 +50,17 @@ pub(super) fn steps(cx: &App) -> Vec<Step> {
         .and_then(|ui| ui.0.read(cx).model.clone())
         .unwrap_or_default();
     let hotkey = has_hotkeys().then(|| panel::hotkey(cx)).flatten();
+    let settings = dictation_settings(cx);
+    let paste = logic::paste_need(
+        settings.copy,
+        settings.auto_paste,
+        toolcrab_platform::capabilities().offers(Some(Capability::SyntheticPaste)),
+        toolcrab_platform::accessibility(),
+    );
     setup(
         &state,
         toolcrab_platform::microphone(),
+        paste,
         hotkey.as_deref(),
         has_hotkeys(),
     )
@@ -160,8 +168,8 @@ pub struct DictationSection {
     /// Redraws the level and the time once; set again by each draw while recording, so nothing
     /// ticks while the section is not drawn.
     tick: Option<Task<()>>,
-    /// Reads the microphone permission again after Allow.
-    mic_watch: Option<Task<()>>,
+    /// Reads a permission again after its Allow.
+    permission_watch: Option<Task<()>>,
     _model: Subscription,
 }
 
@@ -180,7 +188,7 @@ impl DictationSection {
             presentation,
             close,
             tick: None,
-            mic_watch: None,
+            permission_watch: None,
             _model: observed,
         }
     }
@@ -188,26 +196,36 @@ impl DictationSection {
     /// The click on the main button: in the main window it toggles at once; in a panel the
     /// panel closes first.
     fn press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.presentation == Presentation::Window {
-            self.model.update(cx, |model, _| model.refusal = None);
-            toggle(&self.model, cx);
-        } else {
+        if logic::closes_surface(self.presentation) {
             let close = self.close.clone();
             toggle_from_panel(self.model.clone(), |cx| close(window, cx), cx);
+        } else {
+            self.model.update(cx, |model, _| model.refusal = None);
+            toggle(&self.model, cx);
         }
     }
 
     fn allow_microphone(&mut self, cx: &mut Context<Self>) {
         toolcrab_platform::request_microphone();
-        self.mic_watch = Some(cx.spawn(async move |view, cx| {
+        self.watch_permission(toolcrab_platform::microphone, cx);
+    }
+
+    fn allow_paste(&mut self, cx: &mut Context<Self>) {
+        toolcrab_platform::request_accessibility();
+        self.watch_permission(toolcrab_platform::accessibility, cx);
+    }
+
+    /// Redraws until `read` no longer says the permission is still to be asked for, or a while.
+    fn watch_permission(&mut self, read: fn() -> Permission, cx: &mut Context<Self>) {
+        self.permission_watch = Some(cx.spawn(async move |view, cx| {
             let mut waited = Duration::ZERO;
-            while waited < MIC_POLL_FOR {
-                cx.background_executor().timer(MIC_POLL).await;
-                waited += MIC_POLL;
+            while waited < PERMISSION_POLL_FOR {
+                cx.background_executor().timer(PERMISSION_POLL).await;
+                waited += PERMISSION_POLL;
                 if view.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
                 }
-                if toolcrab_platform::microphone() != (Permission::Missing { can_request: true }) {
+                if read() != (Permission::Missing { can_request: true }) {
                     return;
                 }
             }
@@ -313,7 +331,7 @@ impl DictationSection {
         let theme = cx.theme();
         let (icon, color) = if step.done() {
             (Lucide::CircleCheck, theme.success)
-        } else if step.required() {
+        } else if step.keeps_open() {
             (Lucide::CircleAlert, theme.warning)
         } else {
             (Lucide::CircleAlert, theme.muted_foreground)
@@ -372,6 +390,26 @@ impl DictationSection {
                                 );
                             }
                         })
+                        .into_any_element(),
+                ),
+            ),
+            Step::Paste { done: true } => (
+                t!("dictation.section.step_paste"),
+                t!("dictation.section.microphone_allowed"),
+                None,
+            ),
+            Step::Paste { done: false } => (
+                t!("dictation.section.step_paste"),
+                t!("dictation.section.paste_ask"),
+                Some(
+                    Button::new("dictation-step-paste-allow")
+                        .primary()
+                        .small()
+                        .label(t!("dictation.section.allow"))
+                        .tooltip(toolcrab_ui::tooltip::text(t!(
+                            "settings.clipboard.allow_accessibility_tooltip"
+                        )))
+                        .on_click(cx.listener(|view, _, _, cx| view.allow_paste(cx)))
                         .into_any_element(),
                 ),
             ),

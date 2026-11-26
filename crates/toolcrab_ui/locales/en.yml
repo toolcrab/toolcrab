@@ -954,6 +954,8 @@ dictation:
     change: "Change"
     change_tooltip: "Choose another model in Settings"
     step_microphone: "Microphone"
+    step_paste: "Paste into apps"
+    paste_ask: "Toolcrab needs your permission to paste the text for you."
     microphone_allowed: "Allowed"
     microphone_ask: "Toolcrab needs your permission to hear you."
     microphone_blocked: "Blocked in the system settings"
@@ -979,6 +981,8 @@ dictation:
     failed: "Dictation failed"
     copy_failed: "Could not copy the dictation"
     paste_failed: "Could not paste the dictation"
+    not_pasted_access: "Not pasted: pasting is not allowed yet"
+    not_pasted_app: "Not pasted: another app is in front"
   panel:
     done: "Done"
     cancel: "Cancel"

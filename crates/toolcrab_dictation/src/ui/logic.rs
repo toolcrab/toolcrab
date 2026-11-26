@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use toolcrab_platform::Permission;
 use toolcrab_ui::calendar::{self, Day};
-use toolcrab_ui::{t, tokens};
+use toolcrab_ui::{Presentation, t, tokens};
 
 use super::panel::{Phase, elapsed_text};
 use crate::service::{Delivery, Dictation, MicProblem, ModelState, State};
@@ -22,6 +22,9 @@ pub enum Step {
     Model { done: bool },
     /// The microphone permission; `can_request` while the system can still ask for it.
     Microphone { done: bool, can_request: bool },
+    /// The permission to send the paste keys, while a finished dictation is to be pasted;
+    /// optional (without it the text is only copied) but kept in view while missing.
+    Paste { done: bool },
     /// The global hotkey; optional. `key` is the one set, if any.
     Hotkey { key: Option<String> },
 }
@@ -29,23 +32,41 @@ pub enum Step {
 impl Step {
     pub fn done(&self) -> bool {
         match self {
-            Self::Model { done } | Self::Microphone { done, .. } => *done,
+            Self::Model { done } | Self::Microphone { done, .. } | Self::Paste { done } => *done,
             Self::Hotkey { key } => key.is_some(),
         }
     }
 
+    /// A dictation cannot start while this step is open.
     pub fn required(&self) -> bool {
+        matches!(self, Self::Model { .. } | Self::Microphone { .. })
+    }
+
+    /// While open, it keeps the setup block shown.
+    pub fn keeps_open(&self) -> bool {
         !matches!(self, Self::Hotkey { .. })
     }
 }
 
-/// The steps the setup block shows for `model`, the microphone permission `mic` and the
-/// `hotkey` set (a blank one counts as none), where the session offers global hotkeys
-/// (`has_hotkeys`); none once every required step is done. A step the system has no use for
-/// (the permission where none is asked, the hotkey without global hotkeys) is never shown.
+/// The paste permission the setup asks about: `access` while a finished dictation is to be
+/// pasted (`copy` and `auto_paste` on where the session offers pasting), else `NotNeeded`.
+pub fn paste_need(copy: bool, auto_paste: bool, offered: bool, access: Permission) -> Permission {
+    if delivery(copy, auto_paste, offered) == Delivery::CopyAndPaste {
+        access
+    } else {
+        Permission::NotNeeded
+    }
+}
+
+/// The steps the setup block shows for `model`, the microphone permission `mic`, the paste
+/// permission `paste` (from `paste_need`) and the `hotkey` set (a blank one counts as none),
+/// where the session offers global hotkeys (`has_hotkeys`); none once every step that
+/// `keeps_open` is done. A step the system has no use for (a permission where none is asked,
+/// the hotkey without global hotkeys) is never shown.
 pub fn setup(
     model: &ModelState,
     mic: Permission,
+    paste: Permission,
     hotkey: Option<&str>,
     has_hotkeys: bool,
 ) -> Vec<Step> {
@@ -60,6 +81,11 @@ pub fn setup(
             can_request,
         }),
     };
+    let paste = match paste {
+        Permission::NotNeeded => None,
+        Permission::Granted => Some(Step::Paste { done: true }),
+        Permission::Missing { .. } => Some(Step::Paste { done: false }),
+    };
     let hotkey = has_hotkeys.then(|| Step::Hotkey {
         key: hotkey
             .map(str::trim)
@@ -71,12 +97,13 @@ pub fn setup(
             done: *model == ModelState::Ready,
         }),
         microphone,
+        paste,
         hotkey,
     ]
     .into_iter()
     .flatten()
     .collect();
-    if steps.iter().all(|step| !step.required() || step.done()) {
+    if steps.iter().all(|step| !step.keeps_open() || step.done()) {
         Vec::new()
     } else {
         steps
@@ -122,6 +149,12 @@ pub fn main_button(phase: Phase, running: bool, steps: &[Step]) -> MainButton {
                 }),
         },
     }
+}
+
+/// Whether a start or stop from the section shown in `presentation` closes that surface first:
+/// the popover and the island do, the main window stays open.
+pub fn closes_surface(presentation: Presentation) -> bool {
+    presentation != Presentation::Window
 }
 
 /// What the quick-strip button is.
@@ -397,66 +430,195 @@ mod tests {
         let failed = ModelState::Failed("offline".into());
         for state in [&MISSING, &downloading, &failed] {
             assert_eq!(
-                setup(state, Permission::NotNeeded, None, false),
+                setup(
+                    state,
+                    Permission::NotNeeded,
+                    Permission::NotNeeded,
+                    None,
+                    false
+                ),
                 [model(false)],
                 "{state:?}"
             );
         }
-        assert!(setup(&READY, Permission::NotNeeded, None, false).is_empty());
+        assert!(
+            setup(
+                &READY,
+                Permission::NotNeeded,
+                Permission::NotNeeded,
+                None,
+                false
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn the_microphone_step_shows_only_where_the_system_asks() {
         assert_eq!(
-            setup(&MISSING, Permission::NotNeeded, None, false),
+            setup(
+                &MISSING,
+                Permission::NotNeeded,
+                Permission::NotNeeded,
+                None,
+                false
+            ),
             [model(false)],
             "no permission to show"
         );
         assert_eq!(
-            setup(&MISSING, Permission::Granted, None, false),
+            setup(
+                &MISSING,
+                Permission::Granted,
+                Permission::NotNeeded,
+                None,
+                false
+            ),
             [model(false), mic(true, false)],
             "granted: done, shown beside the open model"
         );
         assert_eq!(
-            setup(&READY, ASK, None, false),
+            setup(&READY, ASK, Permission::NotNeeded, None, false),
             [model(true), mic(false, true)]
         );
         assert_eq!(
-            setup(&READY, BLOCKED, None, false),
+            setup(&READY, BLOCKED, Permission::NotNeeded, None, false),
             [model(true), mic(false, false)]
         );
-        assert!(setup(&READY, Permission::Granted, None, false).is_empty());
+        assert!(
+            setup(
+                &READY,
+                Permission::Granted,
+                Permission::NotNeeded,
+                None,
+                false
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn the_hotkey_is_optional_and_hidden_without_global_hotkeys() {
         assert_eq!(
-            setup(&MISSING, Permission::NotNeeded, None, true),
+            setup(
+                &MISSING,
+                Permission::NotNeeded,
+                Permission::NotNeeded,
+                None,
+                true
+            ),
             [model(false), hotkey(None)]
         );
         assert_eq!(
-            setup(&MISSING, Permission::NotNeeded, Some("  "), true),
+            setup(
+                &MISSING,
+                Permission::NotNeeded,
+                Permission::NotNeeded,
+                Some("  "),
+                true
+            ),
             [model(false), hotkey(None)],
             "a blank key is none"
         );
         assert_eq!(
-            setup(&MISSING, Permission::NotNeeded, Some(" cmd-shift-d "), true),
+            setup(
+                &MISSING,
+                Permission::NotNeeded,
+                Permission::NotNeeded,
+                Some(" cmd-shift-d "),
+                true
+            ),
             [model(false), hotkey(Some("cmd-shift-d"))]
         );
         assert_eq!(
-            setup(&MISSING, Permission::NotNeeded, Some("cmd-shift-d"), false),
+            setup(
+                &MISSING,
+                Permission::NotNeeded,
+                Permission::NotNeeded,
+                Some("cmd-shift-d"),
+                false
+            ),
             [model(false)],
             "no capability: never mentioned"
         );
         assert!(
-            setup(&READY, Permission::Granted, None, true).is_empty(),
+            setup(
+                &READY,
+                Permission::Granted,
+                Permission::NotNeeded,
+                None,
+                true
+            )
+            .is_empty(),
             "an unset hotkey alone keeps nothing open"
         );
         assert_eq!(
-            setup(&READY, ASK, Some("f5"), true),
+            setup(&READY, ASK, Permission::NotNeeded, Some("f5"), true),
             [model(true), mic(false, true), hotkey(Some("f5"))],
             "everything, in order"
         );
+    }
+
+    #[test]
+    fn the_paste_step_shows_only_while_a_paste_is_wanted_and_the_system_asks() {
+        const OFF: Permission = Permission::NotNeeded;
+        let paste = |done| Step::Paste { done };
+        assert_eq!(paste_need(true, true, true, ASK), ASK, "pasting is wanted");
+        assert_eq!(
+            paste_need(true, true, true, Permission::Granted),
+            Permission::Granted
+        );
+        assert_eq!(paste_need(true, false, true, ASK), OFF, "auto paste off");
+        assert_eq!(
+            paste_need(false, true, true, ASK),
+            OFF,
+            "copy off: nothing pasted"
+        );
+        assert_eq!(
+            paste_need(true, true, false, ASK),
+            OFF,
+            "the session cannot paste"
+        );
+        assert_eq!(
+            paste_need(true, true, true, OFF),
+            OFF,
+            "no permission asked (Windows)"
+        );
+
+        assert_eq!(
+            setup(&READY, Permission::Granted, ASK, None, false),
+            [model(true), mic(true, false), paste(false)],
+            "missing access alone keeps the setup open"
+        );
+        assert_eq!(
+            setup(&READY, Permission::NotNeeded, ASK, Some("f5"), true),
+            [model(true), paste(false), hotkey(Some("f5"))]
+        );
+        assert!(setup(&READY, Permission::Granted, Permission::Granted, None, true).is_empty());
+        assert!(setup(&READY, Permission::Granted, OFF, None, false).is_empty());
+        assert_eq!(
+            setup(&MISSING, ASK, Permission::Granted, None, true),
+            [model(false), mic(false, true), paste(true), hotkey(None)],
+            "granted: done, beside the open steps, in order"
+        );
+        assert!(!paste(false).required() && paste(false).keeps_open());
+        assert!(!hotkey(None).keeps_open());
+        assert_eq!(
+            main_button(Phase::Idle, true, &[model(true), paste(false)]),
+            MainButton::Dictate { blocked: None },
+            "a dictation without access is only copied, never blocked"
+        );
+        assert_eq!(
+            quick_button(Phase::Idle, &[model(true), paste(false)]),
+            QuickButton::Dictate
+        );
+    }
+
+    #[test]
+    fn a_panel_closes_before_the_toggle_and_the_main_window_stays() {
+        assert!(closes_surface(Presentation::Popover));
+        assert!(closes_surface(Presentation::Island));
+        assert!(!closes_surface(Presentation::Window));
     }
 
     #[test]

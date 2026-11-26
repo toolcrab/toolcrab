@@ -745,6 +745,62 @@ fn a_model_chosen_during_a_download_shows_its_own_state_not_the_download() {
 const TURBO: &str = "turbo";
 
 #[test]
+fn a_paste_that_did_not_happen_says_why_beside_copied() {
+    let rig = rig("not-pasted");
+    rig.install();
+    let editor = AppId::bundle("com.apple.TextEdit");
+    *lock(&rig.outlet.frontmost) = Some(editor.clone());
+    let handle = rig.start();
+    let last_detail = || {
+        let glances = lock(&rig.glances.0).clone();
+        match glances.last() {
+            Some(Glance::Notice(notice)) => (notice.text.clone(), notice.detail.clone()),
+            other => panic!("a notice last, not {other:?}"),
+        }
+    };
+    let why = |key: &'static str| Some(Detail::Text(Label::key(key)));
+
+    let no_access = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &no_access, State::Done);
+    wait_for("the notice", || rig.glances.notices().len() == 1);
+    assert_eq!(last_detail(), (Label::key(COPIED), why(NOT_PASTED_ACCESS)));
+
+    *lock(&rig.outlet.can_paste) = true;
+    let switched = handle.start_recording().unwrap();
+    *lock(&rig.outlet.frontmost) = Some(AppId::bundle("com.apple.Safari"));
+    let samples = one(2);
+    rig.mic.push(&samples);
+    let path = rig.store().audio_path(&switched).unwrap();
+    wait_for("the writer", || {
+        wav::sample_count(&path).is_ok_and(|n| n as usize == samples.len())
+    });
+    assert_eq!(handle.stop(), Ok(switched.clone()));
+    wait_state(&handle, &switched, State::Done);
+    wait_for("the notice", || rig.glances.notices().len() == 2);
+    assert_eq!(last_detail(), (Label::key(COPIED), why(NOT_PASTED_APP)));
+
+    handle
+        .apply_settings(DictationSettings {
+            auto_paste: false,
+            ..settings()
+        })
+        .unwrap();
+    let copy_only = rig.dictate(&handle, &one(3));
+    wait_state(&handle, &copy_only, State::Done);
+    wait_for("the notice", || rig.glances.notices().len() == 3);
+    assert_eq!(
+        last_detail(),
+        (Label::key(COPIED), None),
+        "no paste wanted: a plain copy"
+    );
+    assert!(
+        rig.outlet.calls().iter().all(|call| *call != Out::Paste),
+        "never pasted"
+    );
+    handle.shutdown();
+}
+
+#[test]
 fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
     let rig = rig("deliver");
     rig.install();

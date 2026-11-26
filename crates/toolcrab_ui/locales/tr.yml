@@ -930,6 +930,8 @@ dictation:
     change: "Değiştir"
     change_tooltip: "Ayarlar'da başka bir model seçin"
     step_microphone: "Mikrofon"
+    step_paste: "Uygulamalara yapıştır"
+    paste_ask: "Toolcrab'ın metni sizin için yapıştırması için izniniz gerekiyor."
     microphone_allowed: "İzin verildi"
     microphone_ask: "Toolcrab'ın sizi duyması için izniniz gerekiyor."
     microphone_blocked: "Sistem ayarlarında engellendi"
@@ -955,6 +957,8 @@ dictation:
     failed: "Dikte başarısız oldu"
     copy_failed: "Dikte kopyalanamadı"
     paste_failed: "Dikte yapıştırılamadı"
+    not_pasted_access: "Yapıştırılmadı: yapıştırmaya henüz izin verilmedi"
+    not_pasted_app: "Yapıştırılmadı: önde başka bir uygulama var"
   panel:
     done: "Bitti"
     cancel: "İptal"
