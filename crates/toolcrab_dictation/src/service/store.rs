@@ -1,0 +1,529 @@
+//! The dictations on disk under `<root>` (the feature's data folder): one folder per dictation,
+//! `sessions/<id>/dictation.json` (rewritten atomically after each change) beside its
+//! `audio.wav`, and `state.json` with what outlives a dictation. There is no index: the list is
+//! a scan of the folders.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use toolcrab_core::VersionedFile;
+use toolcrab_speech::wav;
+
+use super::dictation::Dictation;
+
+const DICTATION: VersionedFile = VersionedFile {
+    version: 1,
+    not_this_file: "not a dictation file",
+    unknown_version: "unknown dictation version",
+    invalid: "invalid dictation",
+};
+
+const STATE: VersionedFile = VersionedFile {
+    version: 1,
+    not_this_file: "not a dictation state file",
+    unknown_version: "unknown dictation state version",
+    invalid: "invalid dictation state",
+};
+
+const SESSIONS: &str = "sessions";
+const JSON: &str = "dictation.json";
+const AUDIO: &str = "audio.wav";
+
+#[derive(Serialize, Deserialize)]
+struct DictationFile {
+    version: u32,
+    #[serde(flatten)]
+    dictation: Dictation,
+}
+
+/// What outlives a single dictation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remembered {
+    /// The last language detected with confidence, for the next dictation's start.
+    pub last_language: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StateFile {
+    version: u32,
+    #[serde(flatten)]
+    remembered: Remembered,
+}
+
+/// The audio file of a session folder, as the scan found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wav {
+    Missing,
+    /// Samples at `toolcrab_speech::SAMPLE_RATE`.
+    Samples(u32),
+    /// There, but not a wav this app writes.
+    Broken(String),
+}
+
+/// One session folder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    /// The folder's name, a valid id.
+    pub id: String,
+    /// `None` when `dictation.json` is missing or was broken.
+    pub dictation: Option<Dictation>,
+    /// Why `dictation.json` could not be read (it was moved aside).
+    pub error: Option<String>,
+    pub wav: Wav,
+}
+
+#[derive(Debug, Clone)]
+pub struct Store {
+    root: PathBuf,
+}
+
+impl Store {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.root.join("state.json")
+    }
+
+    /// The session folder of `id`; refused for a text that is not an id, so no path leaves
+    /// `sessions/`.
+    pub fn session_dir(&self, id: &str) -> Result<PathBuf> {
+        if parse_id(id).is_none() {
+            bail!("not a dictation id: {id:?}");
+        }
+        Ok(self.root.join(SESSIONS).join(id))
+    }
+
+    /// Where the recording of `id` is written.
+    pub fn audio_path(&self, id: &str) -> Result<PathBuf> {
+        Ok(self.session_dir(id)?.join(AUDIO))
+    }
+
+    /// Writes `dictation` into its folder, making the folder when needed.
+    pub fn save(&self, dictation: &Dictation) -> Result<()> {
+        let file = DictationFile {
+            version: DICTATION.version,
+            dictation: dictation.clone(),
+        };
+        DICTATION.save(&self.session_dir(&dictation.id)?.join(JSON), &file)
+    }
+
+    /// The saved dictation `id`; `None` without a file. A broken file is moved aside to
+    /// `dictation.json.broken` (`.broken.1`, … when taken) and the error says so.
+    pub fn load(&self, id: &str) -> Result<Option<Dictation>> {
+        let path = self.session_dir(id)?.join(JSON);
+        DICTATION.load(&path, |file: DictationFile| Ok(file.dictation))
+    }
+
+    /// Every session folder, oldest first. Entries whose name is not an id, and links, are
+    /// skipped; no `sessions/` folder gives none.
+    pub fn scan(&self) -> Result<Vec<Found>> {
+        let dir = self.root.join(SESSIONS);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", dir.display()));
+            }
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let entry = entry.with_context(|| format!("cannot read {}", dir.display()))?;
+            let Ok(id) = entry.file_name().into_string() else {
+                continue;
+            };
+            if parse_id(&id).is_none() || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let (dictation, error) = match self.load(&id) {
+                Ok(dictation) => (dictation, None),
+                Err(error) => (None, Some(format!("{error:#}"))),
+            };
+            found.push(Found {
+                wav: read_wav(&entry.path().join(AUDIO)),
+                id,
+                dictation,
+                error,
+            });
+        }
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(found)
+    }
+
+    /// Removes the folder of `id` with everything in it; a missing folder is fine.
+    pub fn delete(&self, id: &str) -> Result<()> {
+        let dir = self.session_dir(id)?;
+        match fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                Err(error).with_context(|| format!("cannot remove {}", dir.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The saved `state.json`; the defaults without one. A broken one is moved aside like a
+    /// broken `dictation.json`.
+    pub fn load_state(&self) -> Result<Remembered> {
+        let state = STATE.load(&self.state_path(), |file: StateFile| Ok(file.remembered))?;
+        Ok(state.unwrap_or_default())
+    }
+
+    pub fn save_state(&self, remembered: &Remembered) -> Result<()> {
+        let file = StateFile {
+            version: STATE.version,
+            remembered: remembered.clone(),
+        };
+        STATE.save(&self.state_path(), &file)
+    }
+}
+
+fn read_wav(path: &Path) -> Wav {
+    match wav::sample_count(path) {
+        Ok(samples) => Wav::Samples(samples),
+        Err(error) if error.kind() == ErrorKind::NotFound => Wav::Missing,
+        Err(error) => Wav::Broken(error.to_string()),
+    }
+}
+
+const DAY_SECONDS: i64 = 86_400;
+
+/// The id of a dictation started at `started_at` (unix ms): its UTC second as
+/// `YYYYMMDDTHHMMSS` and `random` as 4 hex digits, such as `20261125T142233-7f3a`.
+pub fn new_id(started_at: u64, random: u16) -> String {
+    let seconds = (started_at / 1000) as i64;
+    let (year, month, day) = civil_from_days(seconds.div_euclid(DAY_SECONDS));
+    let time = seconds.rem_euclid(DAY_SECONDS);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}-{random:04x}",
+        time / 3600,
+        time / 60 % 60,
+        time % 60
+    )
+}
+
+/// The start of `id`'s second in unix ms; `None` when `id` is not exactly what `new_id` makes.
+pub fn parse_id(id: &str) -> Option<u64> {
+    let bytes = id.as_bytes();
+    let digits = |range: std::ops::Range<usize>| -> Option<i64> {
+        let part = bytes.get(range)?;
+        part.iter()
+            .all(u8::is_ascii_digit)
+            .then(|| part.iter().fold(0, |n, b| n * 10 + i64::from(b - b'0')))
+    };
+    if bytes.len() != 20 || bytes[8] != b'T' || bytes[15] != b'-' {
+        return None;
+    }
+    let random = u16::from_str_radix(id.get(16..)?, 16).ok()?;
+    let days = days_from_civil(digits(0..4)?, digits(4..6)?, digits(6..8)?);
+    let seconds =
+        days * DAY_SECONDS + digits(9..11)? * 3600 + digits(11..13)? * 60 + digits(13..15)?;
+    let millis = u64::try_from(seconds).ok()?.checked_mul(1000)?;
+    // Out-of-range fields (month 13, 25 h) and upper-case hex do not survive the round trip.
+    (new_id(millis, random) == id).then_some(millis)
+}
+
+/// Year, month, day of a day count since 1970-01-01 (Howard Hinnant's algorithm).
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    (year_of_era + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// The day count since 1970-01-01 of a date; the inverse of `civil_from_days` for real dates.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let month_index = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::dictation::tests::chunk;
+    use crate::service::dictation::{self, Gap, Waiting};
+    use toolcrab_core::testing::{TempDir, assert_mode};
+    use toolcrab_platform::AppId;
+    use toolcrab_speech::wav::WavSink;
+
+    /// 2026-11-25 14:22:33.250 UTC.
+    const STARTED: u64 = 1_795_616_553_250;
+    const ID: &str = "20261125T142233-7f3a";
+
+    pub(crate) fn write_wav(path: &Path, samples: usize) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut sink = WavSink::create(path).unwrap();
+        sink.write(&vec![0.25; samples]).unwrap();
+        sink.finish().unwrap();
+    }
+
+    #[test]
+    fn ids_are_the_utc_second_and_four_hex_digits() {
+        assert_eq!(new_id(STARTED, 0x7f3a), ID);
+        assert_eq!(new_id(0, 0), "19700101T000000-0000");
+        assert_eq!(
+            new_id(999, 0xffff),
+            "19700101T000000-ffff",
+            "milliseconds are cut"
+        );
+        assert_eq!(
+            new_id(951_782_400_000, 1),
+            "20000229T000000-0001",
+            "a leap day"
+        );
+        assert_eq!(new_id(4_102_444_799_000, 0xa), "20991231T235959-000a");
+        assert_eq!(parse_id(ID), Some(STARTED - 250));
+        assert_eq!(parse_id("19700101T000000-0000"), Some(0));
+        assert_eq!(parse_id("20000229T000000-0001"), Some(951_782_400_000));
+    }
+
+    #[test]
+    fn only_exact_ids_parse() {
+        for wrong in [
+            "",
+            "20261125T142233-7f3",
+            "20261125T142233-7f3a0",
+            "20261125T142233-7F3A",
+            "20261125T142233_7f3a",
+            "20261125t142233-7f3a",
+            "20261325T142233-7f3a",
+            "20261131T142233-7f3a",
+            "20260229T142233-7f3a",
+            "20261125T242233-7f3a",
+            "20261125T146033-7f3a",
+            "20261125T142260-7f3a",
+            "2026112xT142233-7f3a",
+            "20261125T142233-+f3a",
+            "../../../../etc-7f3a",
+            "20261125T142233-7f3ä",
+        ] {
+            assert_eq!(parse_id(wrong), None, "{wrong:?}");
+        }
+    }
+
+    fn fixture() -> Dictation {
+        let mut d = dictation::start(
+            &[],
+            ID.into(),
+            STARTED,
+            Some(AppId::bundle("com.apple.TextEdit")),
+        )
+        .unwrap();
+        d.append(chunk(0, 16_000, "Привіт.")).unwrap();
+        d.gap(Gap {
+            at: 16_000,
+            ms: 120,
+        })
+        .unwrap();
+        d.stop(2_500, Some(Waiting::NoModel)).unwrap();
+        d
+    }
+
+    const FIXTURE: &str = r#"{
+  "version": 1,
+  "id": "20261125T142233-7f3a",
+  "started_at": 1795616553250,
+  "duration_ms": 2500,
+  "state": "pending",
+  "waiting": "no_model",
+  "recovered": false,
+  "consumed": 16000,
+  "chunks": [
+    {
+      "start": 0,
+      "end": 16000,
+      "lang": "en",
+      "p": 0.5,
+      "source": "detected",
+      "text": "Привіт.",
+      "dropped_stock": false,
+      "decode_ms": 10
+    }
+  ],
+  "text": "Привіт.",
+  "model": null,
+  "app": "com.apple.TextEdit",
+  "labels": [],
+  "audio": "kept",
+  "gaps": [
+    {
+      "at": 16000,
+      "ms": 120
+    }
+  ],
+  "error": null
+}"#;
+
+    #[test]
+    fn the_file_is_written_byte_for_byte_and_is_the_owners_only() {
+        let dir = TempDir::new("dictation-fixture");
+        let store = Store::new(dir.path().join("dictation"));
+        store.save(&fixture()).unwrap();
+        let path = store.session_dir(ID).unwrap().join(JSON);
+        assert_eq!(fs::read_to_string(&path).unwrap(), FIXTURE);
+        assert_mode(&path, 0o600);
+        assert_mode(&store.session_dir(ID).unwrap(), 0o700);
+        assert_mode(&dir.path().join("dictation").join(SESSIONS), 0o700);
+        fs::write(&path, FIXTURE).unwrap();
+        assert_eq!(store.load(ID).unwrap(), Some(fixture()));
+    }
+
+    #[test]
+    fn every_state_round_trips() {
+        use dictation::State;
+        let dir = TempDir::new("dictation-states");
+        let store = Store::new(dir.path().to_path_buf());
+        assert_eq!(store.load(ID).unwrap(), None, "no file yet");
+        for state in [
+            State::Recording,
+            State::Pending,
+            State::Transcribing,
+            State::Done,
+            State::Failed,
+        ] {
+            let d = dictation::tests::in_state(state);
+            store.save(&d).unwrap();
+            assert_eq!(store.load(&d.id).unwrap(), Some(d));
+        }
+    }
+
+    #[test]
+    fn a_broken_or_newer_file_is_moved_aside_with_the_whole_message() {
+        let dir = TempDir::new("dictation-broken");
+        let store = Store::new(dir.path().to_path_buf());
+        let session = store.session_dir(ID).unwrap();
+        fs::create_dir_all(&session).unwrap();
+        let path = session.join(JSON);
+        let shown = path.display().to_string();
+        let newer = FIXTURE.replace("\"version\": 1", "\"version\": 2");
+        fs::write(&path, &newer).unwrap();
+        assert_eq!(
+            format!("{:#}", store.load(ID).unwrap_err()),
+            format!("moved to {shown}.broken: broken {shown}: unknown dictation version 2")
+        );
+        assert_eq!(
+            fs::read_to_string(session.join("dictation.json.broken")).unwrap(),
+            newer
+        );
+        fs::write(&path, br#"{"version":1}"#).unwrap();
+        assert!(
+            format!("{:#}", store.load(ID).unwrap_err()).starts_with(&format!(
+                "moved to {shown}.broken.1: broken {shown}: invalid dictation: "
+            ))
+        );
+        assert_eq!(store.load(ID).unwrap(), None);
+    }
+
+    #[test]
+    fn the_scan_finds_each_folder_oldest_first_and_skips_what_is_not_a_session() {
+        let dir = TempDir::new("dictation-scan");
+        let store = Store::new(dir.path().to_path_buf());
+        assert!(store.scan().unwrap().is_empty(), "no sessions folder");
+        let older = "20261124T000000-0001";
+        let mut first = fixture();
+        first.id = older.into();
+        store.save(&first).unwrap();
+        write_wav(&store.audio_path(older).unwrap(), 1_600);
+        store.save(&fixture()).unwrap();
+        let wav_only = "20261126T000000-0002";
+        write_wav(&store.audio_path(wav_only).unwrap(), 0);
+        let broken = "20261127T000000-0003";
+        let broken_dir = store.session_dir(broken).unwrap();
+        fs::create_dir_all(&broken_dir).unwrap();
+        fs::write(broken_dir.join(JSON), b"{").unwrap();
+        fs::write(broken_dir.join(AUDIO), b"not a wav").unwrap();
+        let sessions = dir.path().join(SESSIONS);
+        fs::create_dir_all(sessions.join("notes")).unwrap();
+        fs::write(
+            sessions.join("20261128T000000-0004"),
+            b"a file, not a folder",
+        )
+        .unwrap();
+        toolcrab_core::testing::symlink(&broken_dir, sessions.join("20261129T000000-0005"));
+
+        let found = store.scan().unwrap();
+        let ids: Vec<&str> = found.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, [older, ID, wav_only, broken]);
+        assert_eq!(
+            (found[0].wav.clone(), found[0].dictation.as_ref()),
+            (Wav::Samples(1_600), Some(&first))
+        );
+        assert_eq!(
+            (found[1].wav.clone(), found[1].error.clone()),
+            (Wav::Missing, None)
+        );
+        assert_eq!(
+            (found[2].wav.clone(), found[2].dictation.clone()),
+            (Wav::Samples(0), None)
+        );
+        assert!(found[3].dictation.is_none());
+        assert!(
+            found[3]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("not a dictation file"),
+            "{:?}",
+            found[3].error
+        );
+        assert!(matches!(found[3].wav, Wav::Broken(_)));
+        assert!(broken_dir.join("dictation.json.broken").exists());
+    }
+
+    #[test]
+    fn delete_removes_the_whole_folder_and_refuses_what_is_not_an_id() {
+        let dir = TempDir::new("dictation-delete");
+        let store = Store::new(dir.path().to_path_buf());
+        store.save(&fixture()).unwrap();
+        write_wav(&store.audio_path(ID).unwrap(), 10);
+        store.delete(ID).unwrap();
+        assert!(!store.session_dir(ID).unwrap().exists());
+        store.delete(ID).unwrap();
+        fs::write(dir.path().join("keep"), b"x").unwrap();
+        for wrong in ["..", "", "../keep", "20261125T142233-7f3a/.."] {
+            assert!(store.delete(wrong).is_err(), "{wrong:?}");
+            assert!(store.audio_path(wrong).is_err());
+        }
+        assert!(dir.path().join("keep").exists());
+        let mut odd = fixture();
+        odd.id = "../escape".into();
+        assert!(store.save(&odd).is_err());
+    }
+
+    #[test]
+    fn the_state_file_round_trips_and_starts_empty() {
+        let dir = TempDir::new("dictation-state");
+        let store = Store::new(dir.path().to_path_buf());
+        assert_eq!(store.load_state().unwrap(), Remembered::default());
+        let remembered = Remembered {
+            last_language: Some("uk".into()),
+        };
+        store.save_state(&remembered).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("state.json")).unwrap(),
+            "{\n  \"version\": 1,\n  \"last_language\": \"uk\"\n}"
+        );
+        assert_eq!(store.load_state().unwrap(), remembered);
+        fs::write(dir.path().join("state.json"), b"[]").unwrap();
+        assert!(format!("{:#}", store.load_state().unwrap_err()).contains("moved to"));
+        assert_eq!(store.load_state().unwrap(), Remembered::default());
+    }
+}

@@ -15,12 +15,14 @@ toolcrab_awake = { path = "crates/toolcrab_awake" }
 toolcrab_clipboard = { path = "crates/toolcrab_clipboard" }
 toolcrab_color = { path = "crates/toolcrab_color" }
 toolcrab_core = { path = "crates/toolcrab_core" }
+toolcrab_dictation = { path = "crates/toolcrab_dictation" }
 toolcrab_homebrew = { path = "crates/toolcrab_homebrew" }
 toolcrab_ipc = { path = "crates/toolcrab_ipc" }
 toolcrab_monitor = { path = "crates/toolcrab_monitor" }
 toolcrab_platform = { path = "crates/toolcrab_platform" }
 toolcrab_processes = { path = "crates/toolcrab_processes" }
 toolcrab_secret = { path = "crates/toolcrab_secret" }
+toolcrab_speech = { path = "crates/toolcrab_speech" }
 toolcrab_timer = { path = "crates/toolcrab_timer" }
 toolcrab_island = { path = "crates/toolcrab_island" }
 toolcrab_media = { path = "crates/toolcrab_media" }

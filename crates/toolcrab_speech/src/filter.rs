@@ -1,4 +1,5 @@
-//! Removes the stock phrases Whisper invents on silence and joins the rest into a chunk's text.
+//! Removes the stock phrases Whisper invents on silence and joins the rest into a chunk's text;
+//! `join` also puts a dictation's chunk texts together.
 
 /// Whisper's stock outputs on silence or noise, in `normalize` form.
 const STOCK_PHRASES: [&str; 9] = [
@@ -14,27 +15,31 @@ const STOCK_PHRASES: [&str; 9] = [
 ];
 
 /// The text of decoded `segments` without those that are, as a whole, a stock phrase (case,
-/// punctuation, `ё` / `е` and apostrophe forms ignored). The kept segments are joined as Whisper
-/// gave them, with one space added where neither side has whitespace, and the result is trimmed. The flag is `true`
-/// when a segment was dropped.
+/// punctuation, `ё` / `е` and apostrophe forms ignored), the rest put together by `join`. The
+/// flag is `true` when a segment was dropped.
 pub fn clean<S: AsRef<str>>(segments: &[S]) -> (String, bool) {
-    let mut dropped = false;
+    let kept: Vec<&str> = segments
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|s| !is_stock_phrase(s))
+        .collect();
+    (join(&kept), kept.len() < segments.len())
+}
+
+/// `parts` joined as given, with one space added where neither side has whitespace, trimmed.
+pub fn join<S: AsRef<str>>(parts: &[S]) -> String {
     let mut out = String::new();
-    for s in segments {
+    for s in parts {
         let s = s.as_ref();
-        if is_stock_phrase(s) {
-            dropped = true;
-        } else {
-            let glued = !s.starts_with(char::is_whitespace)
-                && !out.is_empty()
-                && !out.ends_with(char::is_whitespace);
-            if glued {
-                out.push(' ');
-            }
-            out.push_str(s);
+        let glued = !s.starts_with(char::is_whitespace)
+            && !out.is_empty()
+            && !out.ends_with(char::is_whitespace);
+        if glued {
+            out.push(' ');
         }
+        out.push_str(s);
     }
-    (out.trim().to_string(), dropped)
+    out.trim().to_string()
 }
 
 fn is_stock_phrase(text: &str) -> bool {
@@ -142,5 +147,16 @@ mod tests {
             (String::new(), true)
         );
         assert_eq!(clean(&["   "]), (String::new(), false));
+    }
+
+    #[test]
+    fn join_keeps_stock_phrases_and_glues_like_clean() {
+        assert_eq!(
+            join(&["Thanks for watching", "One."]),
+            "Thanks for watching One."
+        );
+        assert_eq!(join(&["One.", " Two. ", "Three."]), "One. Two. Three.");
+        assert_eq!(join::<&str>(&[]), "");
+        assert_eq!(join(&["", "One."]), "One.");
     }
 }

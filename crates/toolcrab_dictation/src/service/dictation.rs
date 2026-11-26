@@ -1,0 +1,655 @@
+//! One dictation and every change to it. Pure: the caller passes ids, times and results, and
+//! writes the record after each change.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use toolcrab_platform::AppId;
+use toolcrab_speech::filter;
+use toolcrab_speech::language::Source;
+use toolcrab_speech::pipeline::ChunkText;
+
+/// Where a dictation is. `Dictation::recovered` is a flag beside it, not a state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    /// The microphone is on; chunks may already be decoded.
+    Recording,
+    /// Recorded, waiting for the worker.
+    Pending,
+    /// The worker decodes it.
+    Transcribing,
+    Done,
+    /// Decoding failed; the audio is kept and `retry` queues it again.
+    Failed,
+}
+
+/// Why a Pending dictation is not being decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Waiting {
+    NoModel,
+    Downloading,
+}
+
+/// Whether `audio.wav` is still there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Audio {
+    Kept,
+    /// Removed by retention, or found missing.
+    Expired,
+}
+
+/// How a chunk's language was chosen (`toolcrab_speech::language::Source`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChunkSource {
+    Detected,
+    Previous,
+    Next,
+    Remembered,
+    Fallback,
+    Only,
+}
+
+impl From<Source> for ChunkSource {
+    fn from(source: Source) -> Self {
+        match source {
+            Source::Detected => Self::Detected,
+            Source::Previous => Self::Previous,
+            Source::Next => Self::Next,
+            Source::Remembered => Self::Remembered,
+            Source::Fallback => Self::Fallback,
+            Source::Only => Self::Only,
+        }
+    }
+}
+
+/// One decoded chunk, as `toolcrab_speech::pipeline::ChunkText` gave it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Chunk {
+    /// First sample of the dictation's audio, at `toolcrab_speech::SAMPLE_RATE`.
+    pub start: u32,
+    /// The sample after the last one.
+    pub end: u32,
+    /// A Whisper language code.
+    pub lang: String,
+    /// The raw probability of the chunk's own detection; `None` when it was not detected.
+    pub p: Option<f32>,
+    pub source: ChunkSource,
+    /// Never empty.
+    pub text: String,
+    /// A stock phrase was dropped from the text.
+    pub dropped_stock: bool,
+    pub decode_ms: u32,
+}
+
+impl From<ChunkText> for Chunk {
+    fn from(chunk: ChunkText) -> Self {
+        Self {
+            start: chunk.span.start,
+            end: chunk.span.end,
+            lang: chunk.lang.0,
+            p: chunk.p,
+            source: chunk.source.into(),
+            text: chunk.text,
+            dropped_stock: chunk.dropped_stock,
+            decode_ms: chunk.decode_ms,
+        }
+    }
+}
+
+/// Audio missing from the file: the recorder's `RecEvent::Gap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gap {
+    /// The sample of the file where it is missing.
+    pub at: u32,
+    pub ms: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Dictation {
+    /// The session folder's name (`store::new_id`).
+    pub id: String,
+    /// Unix milliseconds.
+    pub started_at: u64,
+    /// Length of the recording; set at `stop`.
+    pub duration_ms: u64,
+    pub state: State,
+    /// Only with `State::Pending`.
+    pub waiting: Option<Waiting>,
+    /// Interrupted by a quit or a crash and picked up at the next start: never delivered.
+    pub recovered: bool,
+    /// Samples already decoded; the next job starts here.
+    pub consumed: u32,
+    pub chunks: Vec<Chunk>,
+    /// The chunk texts joined (`toolcrab_speech::filter::join`); what copy and paste use.
+    pub text: String,
+    /// The id of the model that decoded it, from its first `take`.
+    pub model: Option<String>,
+    /// The app in front at the start; `None` when unknown.
+    pub app: Option<AppId>,
+    /// Always empty for now.
+    pub labels: Vec<String>,
+    pub audio: Audio,
+    pub gaps: Vec<Gap>,
+    /// Why it failed.
+    pub error: Option<String>,
+}
+
+/// A change that does not apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// Another dictation is recording.
+    AlreadyRecording,
+    /// A dictation with this id exists.
+    IdTaken,
+    /// `action` does not apply to a dictation in `state`.
+    Wrong { action: Action, state: State },
+    /// A chunk starts, or `advance` goes, before the samples already consumed.
+    Backwards { consumed: u32, at: u32 },
+    /// A chunk that ends before it starts or has no text.
+    BadChunk,
+    /// A retry of a dictation whose audio is gone.
+    NoAudio,
+}
+
+/// The changes `Refusal::Wrong` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Stop,
+    Wait,
+    Take,
+    Append,
+    Advance,
+    Gap,
+    Done,
+    Fail,
+    Retry,
+    Recover,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyRecording => write!(f, "a dictation is already recording"),
+            Self::IdTaken => write!(f, "a dictation with this id exists"),
+            Self::Wrong { action, state } => {
+                let action = format!("{action:?}").to_lowercase();
+                let state = format!("{state:?}").to_lowercase();
+                write!(f, "cannot {action} a dictation that is {state}")
+            }
+            Self::Backwards { consumed, at } => {
+                write!(f, "sample {at} is before the {consumed} already decoded")
+            }
+            Self::BadChunk => write!(f, "a chunk needs text and an end after its start"),
+            Self::NoAudio => write!(f, "the recording of this dictation is gone"),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// A new dictation `id` that starts recording at `started_at` with `app` in front; refused
+/// while one of `existing` records or has the same id.
+pub fn start(
+    existing: &[Dictation],
+    id: String,
+    started_at: u64,
+    app: Option<AppId>,
+) -> Result<Dictation, Refusal> {
+    if existing.iter().any(|d| d.state == State::Recording) {
+        return Err(Refusal::AlreadyRecording);
+    }
+    if existing.iter().any(|d| d.id == id) {
+        return Err(Refusal::IdTaken);
+    }
+    Ok(Dictation {
+        id,
+        started_at,
+        duration_ms: 0,
+        state: State::Recording,
+        waiting: None,
+        recovered: false,
+        consumed: 0,
+        chunks: Vec::new(),
+        text: String::new(),
+        model: None,
+        app,
+        labels: Vec::new(),
+        audio: Audio::Kept,
+        gaps: Vec::new(),
+        error: None,
+    })
+}
+
+impl Dictation {
+    fn only_in(&self, action: Action, states: &[State]) -> Result<(), Refusal> {
+        if states.contains(&self.state) {
+            Ok(())
+        } else {
+            Err(Refusal::Wrong {
+                action,
+                state: self.state,
+            })
+        }
+    }
+
+    /// Recording → Pending, `duration_ms` long, waiting for `waiting` (`None`: the model is
+    /// there).
+    pub fn stop(&mut self, duration_ms: u64, waiting: Option<Waiting>) -> Result<(), Refusal> {
+        self.only_in(Action::Stop, &[State::Recording])?;
+        self.state = State::Pending;
+        self.duration_ms = duration_ms;
+        self.waiting = waiting;
+        Ok(())
+    }
+
+    /// Sets what a Pending dictation waits for.
+    pub fn wait(&mut self, waiting: Option<Waiting>) -> Result<(), Refusal> {
+        self.only_in(Action::Wait, &[State::Pending])?;
+        self.waiting = waiting;
+        Ok(())
+    }
+
+    /// Pending → Transcribing by `model`; the model of the first take is kept.
+    pub fn take(&mut self, model: &str) -> Result<(), Refusal> {
+        self.only_in(Action::Take, &[State::Pending])?;
+        self.state = State::Transcribing;
+        self.waiting = None;
+        self.model.get_or_insert_with(|| model.to_string());
+        Ok(())
+    }
+
+    /// Adds a decoded chunk (while recording or transcribing) and moves `consumed` to its end.
+    pub fn append(&mut self, chunk: Chunk) -> Result<(), Refusal> {
+        self.only_in(Action::Append, &[State::Recording, State::Transcribing])?;
+        if chunk.end <= chunk.start || chunk.text.trim().is_empty() {
+            return Err(Refusal::BadChunk);
+        }
+        if chunk.start < self.consumed {
+            return Err(Refusal::Backwards {
+                consumed: self.consumed,
+                at: chunk.start,
+            });
+        }
+        self.consumed = chunk.end;
+        self.chunks.push(chunk);
+        let texts: Vec<&str> = self.chunks.iter().map(|c| c.text.as_str()).collect();
+        self.text = filter::join(&texts);
+        Ok(())
+    }
+
+    /// Marks the samples up to `to` as decoded, for the end of a job's window that had no
+    /// further chunk; the same `to` again changes nothing.
+    pub fn advance(&mut self, to: u32) -> Result<(), Refusal> {
+        self.only_in(Action::Advance, &[State::Recording, State::Transcribing])?;
+        if to < self.consumed {
+            return Err(Refusal::Backwards {
+                consumed: self.consumed,
+                at: to,
+            });
+        }
+        self.consumed = to;
+        Ok(())
+    }
+
+    /// Notes audio missing from the file while recording.
+    pub fn gap(&mut self, gap: Gap) -> Result<(), Refusal> {
+        self.only_in(Action::Gap, &[State::Recording])?;
+        self.gaps.push(gap);
+        Ok(())
+    }
+
+    /// Transcribing → Done.
+    pub fn done(&mut self) -> Result<(), Refusal> {
+        self.only_in(Action::Done, &[State::Transcribing])?;
+        self.state = State::Done;
+        self.error = None;
+        Ok(())
+    }
+
+    /// Transcribing → Failed with `error`; the chunks so far stay.
+    pub fn fail(&mut self, error: String) -> Result<(), Refusal> {
+        self.only_in(Action::Fail, &[State::Transcribing])?;
+        self.state = State::Failed;
+        self.error = Some(error);
+        Ok(())
+    }
+
+    /// Failed → Pending, to decode again from `consumed`; refused without audio.
+    pub fn retry(&mut self) -> Result<(), Refusal> {
+        self.only_in(Action::Retry, &[State::Failed])?;
+        if self.audio == Audio::Expired {
+            return Err(Refusal::NoAudio);
+        }
+        self.state = State::Pending;
+        self.waiting = None;
+        self.error = None;
+        Ok(())
+    }
+
+    /// At start: an interrupted dictation (Recording or Transcribing) → Pending and
+    /// `recovered`, its chunks kept.
+    pub fn recover(&mut self) -> Result<(), Refusal> {
+        self.only_in(Action::Recover, &[State::Recording, State::Transcribing])?;
+        self.state = State::Pending;
+        self.waiting = None;
+        self.recovered = true;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use toolcrab_speech::{LangCode, Span};
+
+    pub(crate) fn chunk(start: u32, end: u32, text: &str) -> Chunk {
+        Chunk {
+            start,
+            end,
+            lang: "en".into(),
+            p: Some(0.5),
+            source: ChunkSource::Detected,
+            text: text.into(),
+            dropped_stock: false,
+            decode_ms: 10,
+        }
+    }
+
+    pub(crate) fn recording(id: &str) -> Dictation {
+        start(
+            &[],
+            id.into(),
+            1_000,
+            Some(AppId::bundle("com.apple.TextEdit")),
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn in_state(state: State) -> Dictation {
+        let mut d = recording("20261125T142233-7f3a");
+        match state {
+            State::Recording => {}
+            State::Pending => d.stop(5_000, None).unwrap(),
+            State::Transcribing => {
+                d.stop(5_000, None).unwrap();
+                d.take("turbo-q5_0").unwrap();
+            }
+            State::Done => {
+                d.stop(5_000, None).unwrap();
+                d.take("turbo-q5_0").unwrap();
+                d.done().unwrap();
+            }
+            State::Failed => {
+                d.stop(5_000, None).unwrap();
+                d.take("turbo-q5_0").unwrap();
+                d.fail("boom".into()).unwrap();
+            }
+        }
+        d
+    }
+
+    const ALL: [State; 5] = [
+        State::Recording,
+        State::Pending,
+        State::Transcribing,
+        State::Done,
+        State::Failed,
+    ];
+
+    /// Each action applies in exactly `allowed`; elsewhere it is refused and changes nothing.
+    fn only_in(
+        action: Action,
+        allowed: &[State],
+        run: impl Fn(&mut Dictation) -> Result<(), Refusal>,
+    ) {
+        for state in ALL {
+            let mut d = in_state(state);
+            let before = d.clone();
+            let result = run(&mut d);
+            if allowed.contains(&state) {
+                assert_eq!(result, Ok(()), "{action:?} in {state:?}");
+            } else {
+                assert_eq!(result, Err(Refusal::Wrong { action, state }), "{action:?}");
+                assert_eq!(d, before, "{action:?} refused in {state:?} changed it");
+            }
+        }
+    }
+
+    #[test]
+    fn each_change_applies_only_in_its_states() {
+        use State::*;
+        only_in(Action::Stop, &[Recording], |d| d.stop(1, None));
+        only_in(Action::Wait, &[Pending], |d| d.wait(Some(Waiting::NoModel)));
+        only_in(Action::Take, &[Pending], |d| d.take("turbo"));
+        only_in(Action::Append, &[Recording, Transcribing], |d| {
+            d.append(chunk(0, 10, "Hi."))
+        });
+        only_in(Action::Advance, &[Recording, Transcribing], |d| {
+            d.advance(5)
+        });
+        only_in(Action::Gap, &[Recording], |d| d.gap(Gap { at: 1, ms: 2 }));
+        only_in(Action::Done, &[Transcribing], |d| d.done());
+        only_in(Action::Fail, &[Transcribing], |d| d.fail("x".into()));
+        only_in(Action::Retry, &[Failed], |d| d.retry());
+        only_in(Action::Recover, &[Recording, Transcribing], |d| d.recover());
+    }
+
+    #[test]
+    fn a_dictation_walks_from_recording_to_done() {
+        let mut d = recording("a");
+        assert_eq!(
+            (d.state, d.audio, d.recovered),
+            (State::Recording, Audio::Kept, false)
+        );
+        assert!(d.labels.is_empty() && d.chunks.is_empty() && d.text.is_empty());
+        d.append(chunk(0, 16_000, " One.")).unwrap();
+        d.gap(Gap {
+            at: 16_000,
+            ms: 300,
+        })
+        .unwrap();
+        d.stop(4_000, Some(Waiting::Downloading)).unwrap();
+        assert_eq!(
+            (d.state, d.duration_ms, d.waiting),
+            (State::Pending, 4_000, Some(Waiting::Downloading))
+        );
+        d.wait(Some(Waiting::NoModel)).unwrap();
+        assert_eq!(d.waiting, Some(Waiting::NoModel));
+        d.take("turbo-q5_0").unwrap();
+        assert_eq!((d.state, d.waiting), (State::Transcribing, None));
+        assert_eq!(d.model.as_deref(), Some("turbo-q5_0"));
+        d.append(chunk(16_000, 48_000, "Two.")).unwrap();
+        d.advance(64_000).unwrap();
+        d.done().unwrap();
+        assert_eq!(d.state, State::Done);
+        assert_eq!(d.text, "One. Two.");
+        assert_eq!(d.consumed, 64_000);
+        assert_eq!(
+            d.gaps,
+            [Gap {
+                at: 16_000,
+                ms: 300
+            }]
+        );
+    }
+
+    #[test]
+    fn start_is_refused_while_another_records_or_the_id_is_taken() {
+        let a = recording("a");
+        assert_eq!(
+            start(std::slice::from_ref(&a), "b".into(), 2, None),
+            Err(Refusal::AlreadyRecording)
+        );
+        let mut stopped = a.clone();
+        stopped.stop(1, None).unwrap();
+        assert_eq!(
+            start(&[stopped.clone()], "a".into(), 2, None),
+            Err(Refusal::IdTaken)
+        );
+        let b = start(&[stopped], "b".into(), 2, None).unwrap();
+        assert_eq!((b.id.as_str(), b.started_at, b.app), ("b", 2, None));
+        assert!(
+            start(&[], "c".into(), 0, None).is_ok(),
+            "nothing else exists"
+        );
+    }
+
+    #[test]
+    fn chunks_go_forward_only_and_need_text_and_length() {
+        let mut d = recording("a");
+        d.append(chunk(100, 200, "One.")).unwrap();
+        assert_eq!(d.consumed, 200);
+        assert_eq!(
+            d.append(chunk(199, 300, "Back.")),
+            Err(Refusal::Backwards {
+                consumed: 200,
+                at: 199
+            })
+        );
+        assert_eq!(
+            d.append(chunk(300, 300, "Empty span.")),
+            Err(Refusal::BadChunk)
+        );
+        assert_eq!(
+            d.append(chunk(300, 299, "Reversed.")),
+            Err(Refusal::BadChunk)
+        );
+        assert_eq!(d.append(chunk(300, 400, "  ")), Err(Refusal::BadChunk));
+        assert_eq!(d.chunks.len(), 1, "refused chunks are not kept");
+        d.append(chunk(200, 300, "Right after.")).unwrap();
+        assert_eq!(d.text, "One. Right after.");
+        assert_eq!(
+            d.advance(299),
+            Err(Refusal::Backwards {
+                consumed: 300,
+                at: 299
+            })
+        );
+        d.advance(300).unwrap();
+        d.advance(u32::MAX).unwrap();
+        assert_eq!(d.consumed, u32::MAX);
+    }
+
+    #[test]
+    fn the_text_is_joined_like_the_engine_joins_segments() {
+        let mut d = recording("a");
+        for (i, text) in ["Привіт.", " Hello. ", "Thanks for watching", "Ещё."]
+            .iter()
+            .enumerate()
+        {
+            let i = i as u32;
+            d.append(chunk(i * 10, i * 10 + 10, text)).unwrap();
+        }
+        assert_eq!(
+            d.text, "Привіт. Hello. Thanks for watching Ещё.",
+            "nothing is dropped here"
+        );
+    }
+
+    #[test]
+    fn a_failed_dictation_keeps_its_chunks_and_retries_from_where_it_stopped() {
+        let mut d = in_state(State::Transcribing);
+        d.append(chunk(0, 10, "Kept.")).unwrap();
+        d.fail("whisper: out of memory".into()).unwrap();
+        assert_eq!(
+            (d.state, d.error.as_deref()),
+            (State::Failed, Some("whisper: out of memory"))
+        );
+        assert_eq!((d.text.as_str(), d.consumed), ("Kept.", 10));
+        d.retry().unwrap();
+        assert_eq!(
+            (d.state, d.error.clone(), d.waiting),
+            (State::Pending, None, None)
+        );
+        d.take("turbo").unwrap();
+        assert_eq!(
+            d.model.as_deref(),
+            Some("turbo-q5_0"),
+            "the first model is kept"
+        );
+        d.done().unwrap();
+        assert_eq!(d.error, None);
+    }
+
+    #[test]
+    fn a_retry_without_audio_is_refused() {
+        let mut d = in_state(State::Failed);
+        d.audio = Audio::Expired;
+        let before = d.clone();
+        assert_eq!(d.retry(), Err(Refusal::NoAudio));
+        assert_eq!(d, before);
+    }
+
+    #[test]
+    fn recover_turns_an_interrupted_dictation_pending_and_keeps_its_chunks() {
+        for state in [State::Recording, State::Transcribing] {
+            let mut d = in_state(state);
+            d.append(chunk(0, 10, "Kept.")).unwrap();
+            d.recover().unwrap();
+            assert_eq!(
+                (d.state, d.recovered, d.waiting),
+                (State::Pending, true, None)
+            );
+            assert_eq!((d.text.as_str(), d.consumed), ("Kept.", 10));
+            d.take("turbo").unwrap();
+            d.done().unwrap();
+            assert!(d.recovered, "the flag stays after Done");
+        }
+    }
+
+    #[test]
+    fn a_chunk_maps_one_to_one_from_the_engine() {
+        let text = ChunkText {
+            span: Span { start: 3, end: 9 },
+            lang: LangCode("uk".into()),
+            p: None,
+            source: Source::Remembered,
+            text: "Так.".into(),
+            dropped_stock: true,
+            decode_ms: 42,
+        };
+        assert_eq!(
+            Chunk::from(text),
+            Chunk {
+                start: 3,
+                end: 9,
+                lang: "uk".into(),
+                p: None,
+                source: ChunkSource::Remembered,
+                text: "Так.".into(),
+                dropped_stock: true,
+                decode_ms: 42,
+            }
+        );
+        for (source, mapped) in [
+            (Source::Detected, ChunkSource::Detected),
+            (Source::Previous, ChunkSource::Previous),
+            (Source::Next, ChunkSource::Next),
+            (Source::Remembered, ChunkSource::Remembered),
+            (Source::Fallback, ChunkSource::Fallback),
+            (Source::Only, ChunkSource::Only),
+        ] {
+            assert_eq!(ChunkSource::from(source), mapped);
+        }
+    }
+
+    #[test]
+    fn refusals_read_as_one_line() {
+        assert_eq!(
+            Refusal::Wrong {
+                action: Action::Stop,
+                state: State::Done
+            }
+            .to_string(),
+            "cannot stop a dictation that is done"
+        );
+        assert_eq!(
+            Refusal::Backwards { consumed: 5, at: 3 }.to_string(),
+            "sample 3 is before the 5 already decoded"
+        );
+    }
+}

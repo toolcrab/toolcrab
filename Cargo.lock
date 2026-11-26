@@ -7001,6 +7001,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "toolcrab_dictation"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "toolcrab_core",
+ "toolcrab_platform",
+ "toolcrab_speech",
+]
+
+[[package]]
 name = "toolcrab_homebrew"
 version = "0.1.0"
 dependencies = [
