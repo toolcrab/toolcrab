@@ -2,17 +2,20 @@
 //! hotkey (`[general] hotkey`) toggles the popover on the section shown last, a feature's
 //! hotkey (`FeatureUi::hotkey`) on its section, the island's hotkey opens the island. All
 //! hotkeys are registered at once (`register_hotkeys`): those of what this session can run,
-//! then "open". Their handle and latest status live in `toolcrab_ui::hotkeys`.
+//! then "open". Their handle and latest status live in `toolcrab_ui::hotkeys`. The icon shows
+//! the first feature's mark (`FeatureUi::tray_mark`).
+
+use std::rc::Rc;
 
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui::{App, Global};
+use gpui::{App, Global, Subscription};
 use serde_json::json;
 use toolcrab_core::Settings;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_platform::{
     Capability, Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeysState, HotkeysStatus,
-    ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMenuItem,
+    ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem,
 };
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::t;
@@ -126,7 +129,7 @@ fn open_key(status: Option<&HotkeysStatus>, configured: &str) -> Option<String> 
 /// "open" hotkey as it works now.
 pub fn retitle(cx: &App) {
     if let Some(tray) = cx.try_global::<TrayIcon>()
-        && let Err(error) = tray.0.retitle(&this_tray_menu(cx))
+        && let Err(error) = tray.tray.retitle(&this_tray_menu(cx))
     {
         eprintln!("toolcrab: {error:#}");
     }
@@ -134,8 +137,9 @@ pub fn retitle(cx: &App) {
 
 /// Registers the hotkeys, creates the tray icon (with its menu) where the session has one and
 /// starts a foreground task that toggles the popover on a left click or the "open" hotkey
-/// (last section shown) or a feature's hotkey press (its section). A tray that cannot be
-/// created is reported in one line and the app runs with its main window.
+/// (last section shown) or a feature's hotkey press (its section, unless the feature handles
+/// the press itself: `FeatureUi::hotkey_action`). A tray that cannot be created is reported in
+/// one line and the app runs with its main window.
 pub fn start(cx: &mut App) {
     // The tray and hotkey callbacks run inside OS event handling (or the tray's own thread),
     // where GPUI's `cx` is not available, so they travel to a GPUI task through a channel.
@@ -184,7 +188,14 @@ pub fn start(cx: &mut App) {
             }),
         );
         match created {
-            Ok(tray) => cx.set_global(TrayIcon(tray)),
+            Ok(tray) => {
+                cx.set_global(TrayIcon {
+                    tray,
+                    mark: None,
+                    _follow: Vec::new(),
+                });
+                follow_marks(cx);
+            }
             Err(error) => eprintln!("toolcrab: no tray icon: {error:#}"),
         }
     }
@@ -227,6 +238,9 @@ pub fn start(cx: &mut App) {
                     (cx.update(|cx| tray_anchor(cx)), None)
                 }
                 AppEvent::Hotkeys(HotkeyEvent::Pressed(section)) => {
+                    if cx.update(|cx| feature_hotkey(section, cx)) {
+                        continue;
+                    }
                     (cx.update(|cx| tray_anchor(cx)), Some(section))
                 }
             };
@@ -246,15 +260,61 @@ fn click_frame(click: TrayClick) -> Option<ScreenRect> {
     })
 }
 
-/// The tray icon, for placing the popover under it without a click.
-struct TrayIcon(Box<dyn toolcrab_platform::Tray>);
+/// Lets the feature of hotkey `id` handle its press (`FeatureUi::hotkey_action`); `false` when
+/// it did not, or no feature has that id.
+fn feature_hotkey(id: &str, cx: &mut App) -> bool {
+    let ui = cx.global::<UiRegistry>().get(id).cloned();
+    ui.is_some_and(|ui| ui.hotkey_action(cx))
+}
+
+/// The tray icon, for placing the popover under it without a click, with the mark it shows.
+struct TrayIcon {
+    tray: Box<dyn toolcrab_platform::Tray>,
+    mark: Option<TrayMark>,
+    /// Re-reads the mark when a feature's may have changed (`follow_marks`).
+    _follow: Vec<Subscription>,
+}
 
 impl Global for TrayIcon {}
+
+/// Shows the features' mark now (`shown_mark`) on the tray icon, when it changed; nothing
+/// without a tray.
+fn update_mark(cx: &mut App) {
+    let Some(shown) = cx.try_global::<TrayIcon>().map(|tray| tray.mark) else {
+        return;
+    };
+    let uis = cx.global::<UiRegistry>().clone();
+    let mark = shown_mark(uis.iter().map(|ui| ui.tray_mark(cx)));
+    if mark != shown {
+        let tray = cx.global_mut::<TrayIcon>();
+        tray.mark = mark;
+        tray.tray.set_mark(mark);
+    }
+}
+
+/// Updates the tray mark now and on every feature's `observe_quick` change.
+fn follow_marks(cx: &mut App) {
+    let uis = cx.global::<UiRegistry>().clone();
+    let follow = uis
+        .iter()
+        .filter_map(|ui| ui.observe_quick(Rc::new(update_mark), cx))
+        .collect();
+    if cx.has_global::<TrayIcon>() {
+        cx.global_mut::<TrayIcon>()._follow = follow;
+    }
+    update_mark(cx);
+}
+
+/// The mark the tray icon shows: the first of `marks`, the features' in registration order.
+fn shown_mark<T>(marks: impl IntoIterator<Item = Option<T>>) -> Option<T> {
+    marks.into_iter().flatten().next()
+}
 
 /// The tray icon's frame, for placing a popover opened without a click under it; `None` with
 /// the icon hidden (full menu bar), no tray, or a system that gives no position.
 pub fn tray_anchor(cx: &App) -> Option<ScreenRect> {
-    cx.try_global::<TrayIcon>().and_then(|tray| tray.0.anchor())
+    cx.try_global::<TrayIcon>()
+        .and_then(|tray| tray.tray.anchor())
 }
 
 /// The app's hotkeys with the texts the settings give: the island's and each feature's that has
@@ -686,6 +746,37 @@ mod tests {
         );
         let ready = status(HotkeysState::Ready, HotkeyBinding::Active { shown: None });
         assert!(new_problems(Some(&taken), &ready, &texts).is_empty());
+    }
+
+    #[test]
+    fn the_tray_shows_the_first_mark_in_registration_order() {
+        assert_eq!(
+            shown_mark(Vec::<Option<TrayMark>>::new()),
+            None,
+            "no features"
+        );
+        assert_eq!(
+            shown_mark([None::<TrayMark>, None, None]),
+            None,
+            "none wants one"
+        );
+        assert_eq!(
+            shown_mark([None, Some(TrayMark::Recording)]),
+            Some(TrayMark::Recording),
+            "the last one alone"
+        );
+        assert_eq!(
+            shown_mark([Some(TrayMark::Recording), None]),
+            Some(TrayMark::Recording),
+            "the first one alone"
+        );
+        assert_eq!(
+            shown_mark([None, Some(2), None, Some(1)]),
+            Some(2),
+            "the earlier wins"
+        );
+        assert_eq!(shown_mark([Some(1), Some(2)]), Some(1));
+        assert_eq!(shown_mark([Some(2), Some(1)]), Some(2), "order, not value");
     }
 
     #[test]

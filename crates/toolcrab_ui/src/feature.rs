@@ -90,6 +90,18 @@ pub trait FeatureUi {
         None
     }
 
+    /// Called when that hotkey is pressed: `true` when the feature handled the press itself, so
+    /// the panel is not opened; `false` opens it on the feature's section.
+    fn hotkey_action(&self, _cx: &mut App) -> bool {
+        false
+    }
+
+    /// The mark the feature wants on the tray icon now (`None`: none). The icon shows the first
+    /// mark in registration order; `observe_quick` tells when it may have changed.
+    fn tray_mark(&self, _cx: &App) -> Option<toolcrab_platform::TrayMark> {
+        None
+    }
+
     /// Creates the feature's models and applies its saved settings; once, at app start,
     /// before any window and before the features start.
     fn install(&self, _cx: &mut App) {}
@@ -176,7 +188,8 @@ pub trait FeatureUi {
         None
     }
 
-    /// Calls `on_change` when its automatic quick items or their shapes may have changed.
+    /// Calls `on_change` when its automatic quick items, their shapes or its tray mark may have
+    /// changed.
     fn observe_quick(&self, _on_change: OnChange, _cx: &mut App) -> Option<Subscription> {
         None
     }

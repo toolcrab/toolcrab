@@ -36,6 +36,7 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::AppId;
 
+use toolcrab_ui::paste::{effective_paste, paste_after_close};
 use toolcrab_ui::{
     CloseSection, DebugLog, Lucide, Presentation, QuickItem, QuickShape, Section, icon_button, t,
     tokens,
@@ -50,10 +51,7 @@ use apps_logic::{
 use cards_logic::placeholder_bars;
 use cards_logic::{OpenTarget, open_target, open_tooltip, target_missing};
 use clear_logic::{CONFIRM_WINDOW, ClearArm, ClearClick};
-use paste::{
-    FOCUS_POLL, PASTE_DELAY, PasteStep, effective_paste, paste_step, plain_tooltip, row_tooltip,
-    shows_plain_button,
-};
+use paste::{plain_tooltip, row_tooltip, shows_plain_button};
 use row::{Row, RowContent};
 use secret_logic::{
     ContentLook, EntryActions, HeldBar, content_look, deletes_in, entry_actions, held_bar,
@@ -184,7 +182,8 @@ pub struct AppLook {
 pub struct ClipboardModel {
     handle: ClipboardHandle,
     entries: Vec<Entry>,
-    /// Whether choosing an entry pastes it (`paste::wants_paste`), kept here by the app.
+    /// Whether choosing an entry pastes it (`toolcrab_ui::paste::wants_paste`), kept here by
+    /// the app.
     paste_on_select: bool,
     /// By bundle id, fetched once (off the main thread) for the entries' and the rules' apps.
     looks: HashMap<AppId, AppLook>,
@@ -1212,33 +1211,7 @@ fn choose(
     let (true, Some(pasteboard), Some(before)) = (paste, pasteboard, before) else {
         return;
     };
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(PASTE_DELAY).await;
-        let mut waited = std::time::Duration::ZERO;
-        loop {
-            let step = paste_step(
-                before,
-                pasteboard.change_count(),
-                toolcrab_platform::this_app_is_active(),
-                closes,
-                waited,
-            );
-            match step {
-                PasteStep::Paste => {
-                    if let Err(error) = toolcrab_platform::paste_into_frontmost() {
-                        eprintln!("toolcrab: cannot paste: {error:#}");
-                    }
-                    return;
-                }
-                PasteStep::Skip => return,
-                PasteStep::Wait => {
-                    cx.background_executor().timer(FOCUS_POLL).await;
-                    waited += FOCUS_POLL;
-                }
-            }
-        }
-    })
-    .detach();
+    paste_after_close(pasteboard, before, closes, cx);
 }
 
 fn ids(entries: &[Entry]) -> Vec<&str> {

@@ -56,9 +56,9 @@ fn model(cx: &App) -> Entity<ClipboardModel> {
     cx.global::<ClipboardUi>().0.clone()
 }
 
-/// Whether choosing an entry pastes it here (`paste::wants_paste`).
+/// Whether choosing an entry pastes it here (`toolcrab_ui::paste::wants_paste`).
 fn pastes_on_select(cx: &App) -> bool {
-    super::paste::wants_paste(
+    toolcrab_ui::paste::wants_paste(
         clipboard_settings(cx).paste_on_select,
         &toolcrab_platform::capabilities(),
     )
