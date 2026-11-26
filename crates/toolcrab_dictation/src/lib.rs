@@ -1,17 +1,36 @@
 //! Dictation: speech recorded from the microphone, turned into text on this machine and copied
 //! or pasted into the app in front. Every dictation keeps its text; its audio is kept for
-//! `audio_days`. Stored under `<app data>/dictation/`. `service` holds the logic and must not
-//! import gpui.
+//! `audio_days`. Stored under `<app data>/dictation/`, the speech models under
+//! `<app data>/models/`, which is kept out of backups. `service` holds the logic and must not
+//! import gpui; `ui` holds what the app shows (no section yet: the hotkey, the tray mark and the
+//! settings page).
 
+mod calls;
+pub mod commands;
 pub mod service;
+pub mod ui;
 
-use serde_json::json;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use anyhow::{Result, anyhow, bail};
+use serde_json::{Value, json};
+use toolcrab_core::notice::Notifier;
 use toolcrab_core::setting::{Kind, SettingSpec};
+use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_platform::{BackupExclusionError, Capability, Permission};
 use toolcrab_speech::LangCode;
+use toolcrab_speech::download::UreqHttp;
 use toolcrab_speech::languages::{self, LANGUAGES};
 use toolcrab_speech::models::{MODELS, Model, TURBO_Q5};
 
+use calls::{Answer, Calls};
+use commands::*;
 use service::retention::AudioDays;
+use service::{
+    CpalMicrophone, Deps, DictationHandle, HttpFetch, KeepAwake, SystemClock, SystemOutlet,
+    WhisperEngines,
+};
 
 pub const ID: &str = "dictation";
 
@@ -159,10 +178,547 @@ pub fn settings() -> Vec<SettingSpec> {
                 check: Some(|text| toolcrab_platform::Hotkey::parse(text).map(|_| ())),
             },
             json!(defaults.hotkey),
-            "Starts and stops a dictation from any app, such as \"ctrl+opt+cmd+d\"; empty for none.",
+            toolcrab_ui::hotkey_setting_description!(
+                "Starts and stops a dictation from any app, such as \"ctrl+opt+cmd+d\"; empty for none."
+            ),
         )
         .restart("after Toolcrab restarts"),
     ]
+}
+
+/// Called after each change of the service, on the service's thread; keep it short.
+pub type OnChange = Arc<dyn Fn() + Send + Sync>;
+
+/// The running service with its call thread.
+struct Running {
+    handle: DictationHandle,
+    calls: Calls,
+}
+
+/// What the feature and its UI share: the settings, the running service, the UI's hook.
+#[derive(Default)]
+pub struct Shared {
+    settings: Mutex<DictationSettings>,
+    running: Mutex<Option<Running>>,
+    on_change: Mutex<Option<OnChange>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Shared {
+    /// Takes `[dictation]`; a running service gets it on the call thread.
+    pub fn set_settings(&self, settings: DictationSettings) {
+        *lock(&self.settings) = settings.clone();
+        if let Some(running) = lock(&self.running).as_ref() {
+            let handle = running.handle.clone();
+            running.calls.run(move || {
+                if let Err(error) = handle.apply_settings(settings) {
+                    eprintln!("toolcrab: the dictation settings: {error}");
+                }
+            });
+        }
+    }
+
+    /// Calls `on_change` after each change of the service, also its start and its stop.
+    pub fn set_on_change(&self, on_change: OnChange) {
+        *lock(&self.on_change) = Some(on_change);
+    }
+
+    /// Whether a dictation records now; never waits for the service.
+    pub fn recording(&self) -> bool {
+        lock(&self.running)
+            .as_ref()
+            .is_some_and(|running| running.handle.elapsed().is_some())
+    }
+
+    fn changed(&self) {
+        let on_change = lock(&self.on_change).clone();
+        if let Some(on_change) = on_change {
+            on_change();
+        }
+    }
+}
+
+/// The keep-awake of a recording: its own inhibition, apart from the user's keep-awake switch;
+/// nothing where this session cannot keep the machine awake.
+#[derive(Default)]
+struct SystemAwake(Mutex<Option<Box<dyn toolcrab_platform::AwakeGuard>>>);
+
+impl KeepAwake for SystemAwake {
+    fn hold(&self, on: bool) {
+        let mut guard = lock(&self.0);
+        if let Some(mut held) = guard.take() {
+            held.end();
+        }
+        if on && toolcrab_platform::capabilities().offers(Some(Capability::KeepAwake)) {
+            match toolcrab_platform::keep_awake() {
+                Ok(held) => *guard = Some(held),
+                Err(error) => eprintln!("toolcrab: a dictation cannot keep awake: {error:#}"),
+            }
+        }
+    }
+}
+
+/// Makes `dir` and keeps it out of backups; a failure is logged and changes nothing else.
+fn keep_out_of_backups(dir: &Path) {
+    let result = toolcrab_platform::owner_only::create_dirs(dir)
+        .map_err(|error| BackupExclusionError::Failed(format!("{}: {error}", dir.display())))
+        .and_then(|()| toolcrab_platform::exclude_from_backup(dir));
+    if let Err(BackupExclusionError::Failed(why)) = result {
+        eprintln!("toolcrab: the speech models are not excluded from backups: {why}");
+    }
+}
+
+/// The real parts, the folders under the app's data folder.
+fn system_deps(notifier: Notifier) -> Result<Deps> {
+    let data = toolcrab_platform::app_dirs()?.data;
+    let models = data.join("models");
+    keep_out_of_backups(&models);
+    Ok(Deps {
+        root: data.join(ID),
+        models,
+        microphone: Box::new(CpalMicrophone),
+        engines: Box::new(WhisperEngines),
+        fetch: Arc::new(HttpFetch(UreqHttp::new())),
+        outlet: Box::new(SystemOutlet::new()?),
+        clock: Arc::new(SystemClock),
+        random: Box::new(service::random_part),
+        glances: Box::new(notifier),
+        keep_awake: Box::new(SystemAwake::default()),
+    })
+}
+
+pub struct DictationFeature {
+    shared: Arc<Shared>,
+    notifier: Notifier,
+    /// The microphone permission and the request of the system's prompt.
+    permission: fn() -> Permission,
+    request: fn() -> bool,
+    /// Builds the service's parts at each start.
+    deps: Box<dyn Fn(Notifier) -> Result<Deps>>,
+}
+
+impl Default for DictationFeature {
+    fn default() -> Self {
+        Self {
+            shared: Arc::default(),
+            notifier: Notifier::default(),
+            permission: toolcrab_platform::microphone,
+            request: toolcrab_platform::request_microphone,
+            deps: Box::new(system_deps),
+        }
+    }
+}
+
+impl DictationFeature {
+    pub fn with_notifier(mut self, notifier: Notifier) -> Self {
+        self.notifier = notifier;
+        self
+    }
+
+    pub fn shared(&self) -> Arc<Shared> {
+        self.shared.clone()
+    }
+
+    /// Refuses a start the microphone permission does not allow; shows the system's prompt
+    /// when it can.
+    fn check_microphone(&self) -> Result<()> {
+        let access = match mic_access((self.permission)()) {
+            MicAccess::Ask if (self.request)() => MicAccess::Go,
+            access => access,
+        };
+        match mic_refusal(access) {
+            Some(refusal) => Err(anyhow!(refusal)),
+            None => Ok(()),
+        }
+    }
+}
+
+fn id_arg(command: &Command) -> String {
+    command.args["id"].as_str().unwrap_or_default().to_string()
+}
+
+impl Feature for DictationFeature {
+    fn id(&self) -> &'static str {
+        ID
+    }
+
+    fn name(&self) -> &'static str {
+        "Dictation"
+    }
+
+    fn description(&self) -> &'static str {
+        "Speech to text on this machine, copied or pasted into the app in front."
+    }
+
+    fn start(&mut self) -> Result<()> {
+        let deps = (self.deps)(self.notifier.clone())?;
+        let settings = lock(&self.shared.settings).clone();
+        let handle = DictationHandle::start(deps, settings)?;
+        let calls = match Calls::start() {
+            Ok(calls) => calls,
+            Err(error) => {
+                handle.shutdown();
+                return Err(error);
+            }
+        };
+        let shared = Arc::downgrade(&self.shared);
+        handle.on_change(move || {
+            if let Some(shared) = shared.upgrade() {
+                shared.changed();
+            }
+        });
+        *lock(&self.shared.running) = Some(Running { handle, calls });
+        self.shared.changed();
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        let running = lock(&self.shared.running).take();
+        if let Some(Running { handle, calls }) = running {
+            handle.shutdown();
+            drop(calls);
+            self.shared.changed();
+        }
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        specs()
+    }
+
+    fn handle(&mut self, command: Command) -> Result<Value> {
+        let running = lock(&self.shared.running);
+        let Some(Running { handle, calls }) = running.as_ref() else {
+            bail!("{}", commands::reason(&service::Error::Stopped));
+        };
+        let handle = handle.clone();
+        let answer = |result: Result<Value, service::Error>| {
+            result.map_err(|error| commands::reason(&error))
+        };
+        let id = id_arg(&command);
+        let number = match command.name.as_str() {
+            STATUS => {
+                let Some(number) = command.args["call"].as_u64() else {
+                    return Ok(commands::status(&handle.snapshot(), handle.elapsed()));
+                };
+                return match calls.answer(number) {
+                    Answer::Ready(answer) => answer.map_err(|reason| anyhow!(reason)),
+                    Answer::Running => Ok(poll(number)),
+                    Answer::Unknown => {
+                        bail!("Call {number} has no answer: it was answered already or is too old.")
+                    }
+                };
+            }
+            LIST => return Ok(commands::list(&handle.snapshot())),
+            GET => {
+                return commands::text(&handle.snapshot(), &id).map_err(|reason| anyhow!(reason));
+            }
+            TOGGLE | START => {
+                self.check_microphone()?;
+                let toggle = command.name == TOGGLE;
+                calls.submit(move || {
+                    answer(if toggle {
+                        handle.toggle().map(|toggled| match toggled {
+                            service::Toggled::Started(id) => json!({ "started": id }),
+                            service::Toggled::Stopped(id) => json!({ "stopped": id }),
+                        })
+                    } else {
+                        handle.start_recording().map(|id| json!({ "started": id }))
+                    })
+                })
+            }
+            STOP => calls.submit(move || answer(handle.stop().map(|id| json!({ "stopped": id })))),
+            DISCARD => calls
+                .submit(move || answer(handle.discard().map(|()| json!({ "discarded": true })))),
+            COPY => calls.submit(move || {
+                answer(
+                    handle
+                        .copy(&id)
+                        .map(|()| json!({ "id": id, "copied": true })),
+                )
+            }),
+            PASTE => calls.submit(move || {
+                answer(
+                    handle
+                        .paste(&id)
+                        .map(|()| json!({ "id": id, "pasted": true })),
+                )
+            }),
+            RETRY => calls.submit(move || {
+                answer(
+                    handle
+                        .retry(&id)
+                        .map(|()| json!({ "id": id, "queued": true })),
+                )
+            }),
+            DELETE => calls.submit(move || {
+                answer(
+                    handle
+                        .delete(&id)
+                        .map(|()| json!({ "id": id, "deleted": true })),
+                )
+            }),
+            MODEL_DOWNLOAD => calls.submit(move || {
+                answer(
+                    handle
+                        .model_download()
+                        .map(|()| json!({ "downloading": true })),
+                )
+            }),
+            MODEL_CANCEL => calls.submit(move || {
+                answer(handle.model_cancel().map(|()| json!({ "cancelled": true })))
+            }),
+            other => bail!("unknown command `{other}`"),
+        };
+        Ok(poll(number))
+    }
+}
+
+#[cfg(test)]
+mod feature_tests {
+    use super::*;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use toolcrab_core::{CommandError, ErrorCode, Registry};
+
+    use service::tests::{Rig, one, rig, settings, wait_for};
+
+    fn feature(rig: &Rc<Rig>, permission: fn() -> Permission, request: fn() -> bool) -> Registry {
+        let rig = rig.clone();
+        let feature = DictationFeature {
+            shared: Arc::default(),
+            notifier: Notifier::default(),
+            permission,
+            request,
+            deps: Box::new(move |_| Ok(rig.deps())),
+        };
+        feature.shared.set_settings(settings());
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        assert!(registry.sync(&|_| true).is_empty());
+        registry
+    }
+
+    fn granted() -> Permission {
+        Permission::Granted
+    }
+
+    fn run(registry: &mut Registry, name: &str, args: Value) -> Result<Value, CommandError> {
+        registry.dispatch(Command::new(name, args))
+    }
+
+    /// Runs `name` and follows its poll like the CLI.
+    fn call(registry: &mut Registry, name: &str, args: Value) -> Result<Value, CommandError> {
+        let mut answer = run(registry, name, args)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while let Some(poll) = answer.get("poll").cloned() {
+            assert!(std::time::Instant::now() < deadline, "polling too long");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            answer = run(
+                registry,
+                poll["command"].as_str().unwrap(),
+                poll["args"].clone(),
+            )?;
+        }
+        Ok(answer)
+    }
+
+    fn state(registry: &mut Registry, id: &str) -> String {
+        let list = run(registry, LIST, json!({})).unwrap();
+        list["dictations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == id)
+            .map_or_else(String::new, |d| d["state"].as_str().unwrap().to_string())
+    }
+
+    #[test]
+    fn a_dictation_through_the_commands_records_transcribes_and_reads_back() {
+        let rig = Rc::new(rig("feature-commands"));
+        rig.install();
+        let mut registry = feature(&rig, granted, || false);
+        let first = run(&mut registry, TOGGLE, json!({})).unwrap();
+        assert_eq!(
+            first["poll"]["command"], STATUS,
+            "the call runs off the main thread"
+        );
+        let mut answer = first;
+        while answer.get("poll").is_some() {
+            answer = run(&mut registry, STATUS, answer["poll"]["args"].clone()).unwrap();
+        }
+        let id = answer["started"].as_str().unwrap().to_string();
+        let status = run(&mut registry, STATUS, json!({})).unwrap();
+        assert_eq!(status["recording"], json!(id));
+        rig.mic.push(&one(1));
+        let path = rig.store().audio_path(&id).unwrap();
+        wait_for("the writer", || {
+            toolcrab_speech::wav::sample_count(&path).is_ok_and(|n| n as usize == one(1).len())
+        });
+        assert_eq!(
+            call(&mut registry, TOGGLE, json!({})).unwrap(),
+            json!({ "stopped": id })
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while state(&mut registry, &id) != "done" {
+            assert!(std::time::Instant::now() < deadline, "not transcribed");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let got = run(&mut registry, GET, json!({ "id": id })).unwrap();
+        let text = got["text"].as_str().unwrap().to_string();
+        assert!(!text.is_empty());
+        for name in [STATUS, LIST] {
+            let answer = run(&mut registry, name, json!({})).unwrap().to_string();
+            assert!(!answer.contains(&text), "{name} leaks the text: {answer}");
+        }
+        let copied = call(&mut registry, COPY, json!({ "id": id })).unwrap();
+        assert_eq!(copied, json!({ "id": id, "copied": true }));
+        let error = call(&mut registry, COPY, json!({ "id": "nope" })).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Failed);
+        assert!(error.message.contains("nope"), "{}", error.message);
+        assert_eq!(
+            call(&mut registry, DELETE, json!({ "id": id })).unwrap(),
+            json!({ "id": id, "deleted": true })
+        );
+        assert_eq!(state(&mut registry, &id), "", "gone");
+        let error = call(&mut registry, STOP, json!({})).unwrap_err();
+        assert!(
+            error.message.contains("No dictation is recording"),
+            "{}",
+            error.message
+        );
+        registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn an_answer_is_handed_out_once_and_unknown_calls_say_so() {
+        let rig = Rc::new(rig("feature-calls"));
+        let mut registry = feature(&rig, granted, || false);
+        let first = run(&mut registry, MODEL_CANCEL, json!({})).unwrap();
+        let number = first["call"].as_u64().unwrap();
+        let args = json!({ "call": number });
+        let mut answer = first;
+        while answer.get("poll").is_some() {
+            answer = run(&mut registry, STATUS, args.clone()).unwrap();
+        }
+        assert_eq!(answer, json!({ "cancelled": true }));
+        let again = run(&mut registry, STATUS, args).unwrap_err();
+        assert!(
+            again.message.contains("answered already"),
+            "{}",
+            again.message
+        );
+        let never = run(&mut registry, STATUS, json!({ "call": 999 })).unwrap_err();
+        assert_eq!(never.code, ErrorCode::Failed);
+        assert_eq!(
+            run(&mut registry, STATUS, json!({ "call": 0 }))
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidArgs
+        );
+        registry.sync(&|_| false);
+        let stopped = run(&mut registry, STATUS, json!({})).unwrap_err();
+        assert_eq!(stopped.code, ErrorCode::FeatureNotRunning);
+    }
+
+    static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+
+    fn count_request() -> bool {
+        REQUESTS.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+
+    #[test]
+    fn a_start_without_microphone_access_is_refused_and_asks_only_when_it_can() {
+        let rig = Rc::new(rig("feature-mic"));
+        let mut asking = feature(
+            &rig,
+            || Permission::Missing { can_request: true },
+            count_request,
+        );
+        for name in [TOGGLE, START] {
+            let error = run(&mut asking, name, json!({})).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Failed);
+            assert_eq!(error.message, mic_refusal(MicAccess::Ask).unwrap());
+        }
+        assert_eq!(
+            REQUESTS.load(Ordering::SeqCst),
+            2,
+            "the prompt at each start"
+        );
+        let status = run(&mut asking, STATUS, json!({})).unwrap();
+        assert_eq!(status["recording"], Value::Null, "nothing started");
+        asking.sync(&|_| false);
+        let blocked_rig = Rc::new(service::tests::rig("feature-mic-blocked"));
+        let mut blocked = feature(
+            &blocked_rig,
+            || Permission::Missing { can_request: false },
+            count_request,
+        );
+        let error = run(&mut blocked, TOGGLE, json!({})).unwrap_err();
+        assert_eq!(error.message, mic_refusal(MicAccess::Blocked).unwrap());
+        assert_eq!(REQUESTS.load(Ordering::SeqCst), 2, "no prompt when blocked");
+        blocked.sync(&|_| false);
+        let granted_rig = Rc::new(service::tests::rig("feature-mic-now"));
+        let mut now = feature(
+            &granted_rig,
+            || Permission::Missing { can_request: true },
+            || true,
+        );
+        let started = call(&mut now, START, json!({})).unwrap();
+        assert!(
+            started["started"].is_string(),
+            "granted at the prompt: {started}"
+        );
+        now.sync(&|_| false);
+    }
+
+    #[test]
+    fn the_shared_state_tells_the_ui_when_recording_starts_and_ends() {
+        let rig = Rc::new(rig("feature-mark"));
+        let rig2 = rig.clone();
+        let feature = DictationFeature {
+            shared: Arc::default(),
+            notifier: Notifier::default(),
+            permission: granted,
+            request: || false,
+            deps: Box::new(move |_| Ok(rig2.deps())),
+        };
+        let shared = feature.shared();
+        let changes = Arc::new(AtomicUsize::new(0));
+        let counted = changes.clone();
+        shared.set_on_change(Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        assert!(!shared.recording(), "not running");
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        assert!(registry.sync(&|_| true).is_empty());
+        assert!(changes.load(Ordering::SeqCst) >= 1, "the start");
+        assert_eq!(ui::tray_mark(shared.recording()), None);
+        call(&mut registry, START, json!({})).unwrap();
+        assert_eq!(
+            ui::tray_mark(shared.recording()),
+            Some(toolcrab_platform::TrayMark::Recording)
+        );
+        call(&mut registry, DISCARD, json!({})).unwrap();
+        assert_eq!(ui::tray_mark(shared.recording()), None);
+        let before = changes.load(Ordering::SeqCst);
+        registry.sync(&|_| false);
+        assert!(changes.load(Ordering::SeqCst) > before, "the stop");
+        assert!(!shared.recording());
+    }
+
+    #[test]
+    fn the_feature_is_available_everywhere_and_offers_its_commands() {
+        let feature = DictationFeature::default();
+        assert!(feature.available() && feature.needs().is_none());
+        assert_eq!(feature.commands(), specs());
+    }
 }
 
 #[cfg(test)]

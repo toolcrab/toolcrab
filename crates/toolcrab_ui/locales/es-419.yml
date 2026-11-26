@@ -59,6 +59,9 @@ features:
   color:
     name: "Selector de color"
     description: "Toma un color de la pantalla, lo copia en varios formatos y revisa su contraste."
+  dictation:
+    name: "Dictado"
+    description: "Voz a texto en este equipo, copiado o pegado en la app que está delante."
   homebrew:
     name: "Homebrew"
     description: "Paquetes de Homebrew desactualizados, con Actualizar y Actualizar Homebrew."
@@ -197,6 +200,21 @@ settings:
     monitor:
       models:
         label: "Mostrar los modelos locales cargados (Ollama, LM Studio)"
+    dictation:
+      languages:
+        label: "Idiomas"
+      fallback_language:
+        label: "Cuando el idioma no está claro"
+      model:
+        label: "Modelo de voz"
+      audio_days:
+        label: "Conservar grabaciones"
+      copy:
+        label: "Copiar el texto"
+      auto_paste:
+        label: "Pegar automáticamente"
+      hotkey:
+        label: "Atajo global"
     timer:
       sound:
         label: "Sonido al terminar"
@@ -239,6 +257,7 @@ settings:
     island: "Isla"
     color: "Color"
     monitor: "Monitor"
+    dictation: "Dictado"
     timer: "Temporizador"
     processes: "Procesos"
     homebrew: "Homebrew"
@@ -355,6 +374,24 @@ settings:
     models_description:
       macos: "Consulta a los ejecutores de esta Mac (127.0.0.1) qué modelos están cargados, solo mientras el monitor está en pantalla. No se carga ni se descarga nada."
       others: "Consulta a los ejecutores de esta %{computer} (127.0.0.1) qué modelos están cargados, solo mientras el monitor está en pantalla. No se carga ni se descarga nada."
+  dictation:
+    weaker_languages: "Idiomas más débiles"
+    weaker_warning: "El modelo conoce peor estos idiomas: el texto sale notablemente peor que en los idiomas de arriba."
+    fallback_auto: "La mejor suposición del modelo"
+    fallback_description: "Para la voz cuyo idioma el modelo no distingue con seguridad: su mejor suposición entre los idiomas elegidos, o siempre el idioma elegido aquí."
+    model_description: "Convierte la voz en texto en este equipo; no se envía nada. Se descarga una vez."
+    model_turbo_q5: "Turbo, compacto (recomendado)"
+    model_turbo: "Turbo, tamaño completo"
+    model_small: "Small, para equipos sin una GPU rápida"
+    audio_days_description: "Cuánto se conserva el audio de un dictado transcrito. Su texto se conserva siempre."
+    keep_one: "1 día"
+    keep_seven: "7 días"
+    keep_thirty: "30 días"
+    keep_forever: "Siempre"
+    copy_description: "Un dictado terminado pone su texto en el portapapeles."
+    auto_paste_description: "También lo pega si la app que estaba delante al empezar el dictado sigue estándolo."
+    hotkey_invalid: "Sección [dictation] no válida"
+    hotkey_description: "Inicia y detiene un dictado desde cualquier app. Se cambia como `[dictation] hotkey` en el archivo de configuración; luego hay que reiniciar Toolcrab."
   timer:
     sound_description: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."
@@ -870,6 +907,20 @@ color:
   quick:
     pick:
       title: "Tomar un color"
+
+dictation:
+  notice:
+    copied: "Dictado copiado"
+    saved: "Dictado guardado"
+    empty: "No se oyó nada"
+    failed: "El dictado falló"
+    copy_failed: "No se pudo copiar el dictado"
+    paste_failed: "No se pudo pegar el dictado"
+  refusal:
+    mic_asked: "El sistema pide ahora acceso al micrófono. Permítelo para Toolcrab y vuelve a iniciar el dictado."
+    mic_blocked:
+      macos: "El acceso al micrófono está desactivado para Toolcrab. Permítelo en Configuración del Sistema → Privacidad y seguridad → Micrófono y vuelve a iniciar el dictado."
+      others: "El acceso al micrófono está desactivado para Toolcrab. Permítelo en %{settings_app} y vuelve a iniciar el dictado."
 
 homebrew:
   section:

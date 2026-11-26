@@ -59,6 +59,9 @@ features:
   color:
     name: Colour picker
     description: Pick a colour from the screen, copy it in several formats and check its contrast.
+  dictation:
+    name: "Dictation"
+    description: "Speech to text on this machine, copied or pasted into the app in front."
   homebrew:
     name: Homebrew
     description: Outdated Homebrew packages, with Upgrade and Update Homebrew.
@@ -199,6 +202,21 @@ settings:
     monitor:
       models:
         label: "Show loaded local models (Ollama, LM Studio)"
+    dictation:
+      languages:
+        label: "Languages"
+      fallback_language:
+        label: "When the language is unclear"
+      model:
+        label: "Speech model"
+      audio_days:
+        label: "Keep recordings"
+      copy:
+        label: "Copy the text"
+      auto_paste:
+        label: "Paste automatically"
+      hotkey:
+        label: "Global hotkey"
     timer:
       sound:
         label: "Sound at the end"
@@ -241,6 +259,7 @@ settings:
     island: Island
     color: Colour
     monitor: Monitor
+    dictation: "Dictation"
     timer: Timer
     processes: Processes
     homebrew: Homebrew
@@ -357,6 +376,24 @@ settings:
     models_description:
       macos: Asks the runners on this Mac (127.0.0.1) which models are loaded, only while the monitor is on screen. Nothing is loaded or unloaded.
       others: "Asks the runners on this %{computer} (127.0.0.1) which models are loaded, only while the monitor is on screen. Nothing is loaded or unloaded."
+  dictation:
+    weaker_languages: "Weaker languages"
+    weaker_warning: "The speech model knows these languages less well: the text comes out noticeably worse than in the languages above."
+    fallback_auto: "The model's best guess"
+    fallback_description: "For speech whose language the model cannot tell for sure: its best guess among the languages you chose, or always the language picked here."
+    model_description: "Turns speech into text on this machine; nothing is sent anywhere. It is downloaded once."
+    model_turbo_q5: "Turbo, compact (recommended)"
+    model_turbo: "Turbo, full size"
+    model_small: "Small, for machines without a fast GPU"
+    audio_days_description: "How long the audio of a transcribed dictation is kept. Its text is always kept."
+    keep_one: "1 day"
+    keep_seven: "7 days"
+    keep_thirty: "30 days"
+    keep_forever: "Forever"
+    copy_description: "A finished dictation puts its text on the clipboard."
+    auto_paste_description: "Also pastes it, if the app that was in front when the dictation started still is."
+    hotkey_invalid: "Invalid [dictation] section"
+    hotkey_description: "Starts and stops a dictation from any app. Change it as `[dictation] hotkey` in the config file, then restart Toolcrab."
   timer:
     sound_description: Plays the system sound “Glass” once, at the system volume.
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.
@@ -865,6 +902,20 @@ color:
   quick:
     pick:
       title: Pick a colour
+
+dictation:
+  notice:
+    copied: "Dictation copied"
+    saved: "Dictation saved"
+    empty: "Nothing heard"
+    failed: "Dictation failed"
+    copy_failed: "Could not copy the dictation"
+    paste_failed: "Could not paste the dictation"
+  refusal:
+    mic_asked: "The system asks for microphone access now. Allow it for Toolcrab, then start the dictation again."
+    mic_blocked:
+      macos: "Microphone access is off for Toolcrab. Allow it in System Settings → Privacy & Security → Microphone, then start the dictation again."
+      others: "Microphone access is off for Toolcrab. Allow it in %{settings_app}, then start the dictation again."
 
 homebrew:
   section:

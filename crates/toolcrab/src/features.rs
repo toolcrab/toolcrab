@@ -53,6 +53,7 @@ pub fn all_features() -> AppFeatures {
     app.add(toolcrab_monitor::MonitorFeature::default());
     app.add(toolcrab_processes::ProcessesFeature::default());
     app.add(toolcrab_homebrew::HomebrewFeature::default());
+    app.add(toolcrab_dictation::DictationFeature::default().with_notifier(notifier.clone()));
     app.add(toolcrab_timer::TimerFeature::default().with_notifier(notifier));
     app.add(toolcrab_media::MediaFeature::default());
     app

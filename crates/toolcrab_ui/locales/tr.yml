@@ -53,6 +53,9 @@ features:
   color:
     name: "Renk seçici"
     description: "Ekrandan bir renk seçin, birkaç biçimde kopyalayın ve kontrastını denetleyin."
+  dictation:
+    name: "Dikte"
+    description: "Bu cihazda konuşmayı metne çevirir; metni kopyalar ya da öndeki uygulamaya yapıştırır."
   homebrew:
     name: "Homebrew"
     description: "Eski Homebrew paketleri; Yükselt ve Homebrew'u Güncelle komutlarıyla."
@@ -191,6 +194,21 @@ settings:
     monitor:
       models:
         label: "Yüklü yerel modelleri göster (Ollama, LM Studio)"
+    dictation:
+      languages:
+        label: "Diller"
+      fallback_language:
+        label: "Dil belirsiz olduğunda"
+      model:
+        label: "Konuşma modeli"
+      audio_days:
+        label: "Kayıtları sakla"
+      copy:
+        label: "Metni kopyala"
+      auto_paste:
+        label: "Otomatik yapıştır"
+      hotkey:
+        label: "Genel kısayol"
     timer:
       sound:
         label: "Sonunda ses çal"
@@ -233,6 +251,7 @@ settings:
     island: "Ada"
     color: "Renk"
     monitor: "Monitör"
+    dictation: "Dikte"
     timer: "Zamanlayıcı"
     processes: "İşlemler"
     homebrew: "Homebrew"
@@ -348,6 +367,24 @@ settings:
     models_description:
       macos: "Yalnızca monitör ekrandayken bu Mac'teki (127.0.0.1) çalıştırıcılara hangi modellerin yüklü olduğunu sorar. Hiçbir şey yüklenmez veya kaldırılmaz."
       others: "Yalnızca monitör ekrandayken bu %{computer} üzerindeki (127.0.0.1) çalıştırıcılara hangi modellerin yüklü olduğunu sorar. Hiçbir şey yüklenmez veya kaldırılmaz."
+  dictation:
+    weaker_languages: "Daha zayıf diller"
+    weaker_warning: "Konuşma modeli bu dilleri daha az iyi bilir: metin yukarıdaki dillere göre belirgin biçimde daha kötü çıkar."
+    fallback_auto: "Modelin en iyi tahmini"
+    fallback_description: "Modelin dilini kesin olarak ayırt edemediği konuşma için: seçtiğiniz diller arasındaki en iyi tahmini ya da her zaman burada seçilen dil."
+    model_description: "Konuşmayı bu cihazda metne çevirir; hiçbir şey gönderilmez. Bir kez indirilir."
+    model_turbo_q5: "Turbo, sıkıştırılmış (önerilen)"
+    model_turbo: "Turbo, tam boyut"
+    model_small: "Small, hızlı GPU'su olmayan cihazlar için"
+    audio_days_description: "Metne çevrilmiş bir dikte sesinin ne kadar saklanacağı. Metni her zaman saklanır."
+    keep_one: "1 gün"
+    keep_seven: "7 gün"
+    keep_thirty: "30 gün"
+    keep_forever: "Süresiz"
+    copy_description: "Biten bir dikte metnini panoya koyar."
+    auto_paste_description: "Dikte başladığında öndeki uygulama hâlâ öndeyse metni yapıştırır da."
+    hotkey_invalid: "Geçersiz [dictation] bölümü"
+    hotkey_description: "Herhangi bir uygulamadan dikteyi başlatır ve durdurur. Yapılandırma dosyasında `[dictation] hotkey` olarak değiştirin, sonra Toolcrab'ı yeniden başlatın."
   timer:
     sound_description: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."
@@ -841,6 +878,20 @@ color:
   quick:
     pick:
       title: "Renk seç"
+
+dictation:
+  notice:
+    copied: "Dikte kopyalandı"
+    saved: "Dikte kaydedildi"
+    empty: "Hiçbir şey duyulmadı"
+    failed: "Dikte başarısız oldu"
+    copy_failed: "Dikte kopyalanamadı"
+    paste_failed: "Dikte yapıştırılamadı"
+  refusal:
+    mic_asked: "Sistem şimdi mikrofon erişimi istiyor. Toolcrab'a izin verin, sonra dikteyi yeniden başlatın."
+    mic_blocked:
+      macos: "Toolcrab için mikrofon erişimi kapalı. Sistem Ayarları → Gizlilik ve Güvenlik → Mikrofon bölümünde izin verin, sonra dikteyi yeniden başlatın."
+      others: "Toolcrab için mikrofon erişimi kapalı. %{settings_app} uygulamasında izin verin, sonra dikteyi yeniden başlatın."
 
 homebrew:
   section:

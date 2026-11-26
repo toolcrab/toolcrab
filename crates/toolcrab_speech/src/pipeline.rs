@@ -12,10 +12,12 @@ use crate::{LangCode, Span};
 /// What languages a dictation may be in and how they are chosen.
 #[derive(Debug, Clone)]
 pub struct Policy {
-    /// The languages detection chooses among; with exactly one there is no detection.
+    /// The languages detection chooses among; with exactly one there is no detection. Never
+    /// empty.
     pub languages: Vec<LangCode>,
-    /// The language when nothing better is known.
-    pub fallback: LangCode,
+    /// The language when nothing better is known; `None`: the weak detection of the chunk
+    /// (`language::resolve`).
+    pub fallback: Option<LangCode>,
     /// The last confident language of an earlier dictation.
     pub remembered: Option<LangCode>,
     /// `false`: only the first chunk of the dictation is detected, the rest follow it.
@@ -156,11 +158,18 @@ fn languages(
         .map(Some)
         .chain(detections.iter().cloned())
         .collect();
-    resolve(&batch, policy.remembered.as_ref(), &policy.fallback)
-        .chunks
-        .into_iter()
-        .skip(usize::from(earlier.is_some()))
-        .collect()
+    let english = LangCode("en".into());
+    let first = policy.languages.first().unwrap_or(&english);
+    resolve(
+        &batch,
+        policy.remembered.as_ref(),
+        policy.fallback.as_ref(),
+        first,
+    )
+    .chunks
+    .into_iter()
+    .skip(usize::from(earlier.is_some()))
+    .collect()
 }
 
 #[cfg(test)]
@@ -264,7 +273,7 @@ mod tests {
     fn policy(languages: &[&str]) -> Policy {
         Policy {
             languages: languages.iter().map(|l| code(l)).collect(),
-            fallback: code("ru"),
+            fallback: Some(code("ru")),
             remembered: None,
             detect_every_chunk: true,
         }
@@ -392,6 +401,36 @@ mod tests {
             got.chunks
                 .iter()
                 .all(|c| c.lang == code("en") && c.source == Source::Remembered)
+        );
+    }
+
+    #[test]
+    fn all_weak_without_a_fallback_keeps_each_chunks_own_detection() {
+        let mut rec = FakeRec {
+            scripts: vec![
+                said("uk", 0.2, " A."),
+                said("en", 0.1, " B."),
+                said("uk", 0.4, " C."),
+            ],
+            ..FakeRec::default()
+        };
+        let auto = Policy {
+            fallback: None,
+            ..policy(&["uk", "ru", "en"])
+        };
+        let got = once(&three(), &mut rec, &auto);
+        let langs: Vec<(&str, Source)> = got
+            .chunks
+            .iter()
+            .map(|c| (c.lang.0.as_str(), c.source))
+            .collect();
+        assert_eq!(
+            langs,
+            [
+                ("uk", Source::Weak),
+                ("en", Source::Weak),
+                ("uk", Source::Weak)
+            ]
         );
     }
 

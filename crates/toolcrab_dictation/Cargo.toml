@@ -7,11 +7,14 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+futures.workspace = true
+gpui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toolcrab_core.workspace = true
 toolcrab_platform.workspace = true
 toolcrab_speech.workspace = true
+toolcrab_ui.workspace = true
 
 [dev-dependencies]
 rtrb.workspace = true

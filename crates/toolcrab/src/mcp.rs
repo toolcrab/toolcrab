@@ -285,6 +285,7 @@ fn module_phrase(id: &str) -> Option<&'static str> {
         "monitor" => "a CPU and memory monitor",
         "processes" => "processes and ports",
         "homebrew" => "outdated Homebrew packages",
+        "dictation" => "dictations (agents never start one)",
         "timer" => "timers",
         "media" => "media play, pause and next",
         _ => return None,
@@ -1101,7 +1102,7 @@ mod tests {
             modules(&settings)
                 .iter()
                 .map(|(_, name, _)| *name)
-                .filter(|name| *name == "Timer")
+                .filter(|name| ["Dictation", "Timer"].contains(name))
                 .collect::<Vec<_>>()
         );
         let linux_like = Capabilities::NONE
@@ -1110,13 +1111,14 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            27,
+            38,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
             tray_only.iter().all(|name| {
                 [
                     "homebrew.",
+                    "dictation.",
                     "timer.",
                     "settings.",
                     "toolcrab.",
@@ -1340,7 +1342,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (69, 70));
+        assert_eq!((off.len(), on.len()), (80, 81));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1433,7 +1435,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            69
+            80
         );
     }
 
@@ -1648,6 +1650,17 @@ mod tests {
                 "processes_ports",
                 "homebrew_outdated",
                 "homebrew_refresh",
+                "dictation_stop",
+                "dictation_discard",
+                "dictation_status",
+                "dictation_list",
+                "dictation_get",
+                "dictation_copy",
+                "dictation_paste",
+                "dictation_retry",
+                "dictation_delete",
+                "dictation_model_download",
+                "dictation_model_cancel",
                 "timer_start",
                 "timer_list",
                 "timer_pause",
@@ -2169,7 +2182,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 70] = {
+    const EFFECTS: [(&str, Effect); 81] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2211,6 +2224,17 @@ mod tests {
             ("processes_stop", Destructive),
             ("homebrew_outdated", ReadOnly),
             ("homebrew_refresh", ReadOnly),
+            ("dictation_stop", Changes),
+            ("dictation_discard", Changes),
+            ("dictation_status", ReadOnly),
+            ("dictation_list", ReadOnly),
+            ("dictation_get", ReadOnly),
+            ("dictation_copy", Changes),
+            ("dictation_paste", Changes),
+            ("dictation_retry", Changes),
+            ("dictation_delete", Destructive),
+            ("dictation_model_download", Changes),
+            ("dictation_model_cancel", Changes),
             ("timer_start", Changes),
             ("timer_list", ReadOnly),
             ("timer_pause", Idempotent),
@@ -2245,8 +2269,13 @@ mod tests {
         ]
     };
 
-    /// The tools that may reach outside this Mac: Homebrew's reads may download its index.
-    const OPEN_WORLD: [&str; 2] = ["homebrew_outdated", "homebrew_refresh"];
+    /// The tools that may reach outside this Mac: Homebrew's reads may download its index, the
+    /// dictation downloads its speech model.
+    const OPEN_WORLD: [&str; 3] = [
+        "homebrew_outdated",
+        "homebrew_refresh",
+        "dictation_model_download",
+    ];
 
     #[test]
     fn every_tool_is_annotated_as_reviewed() {
@@ -2987,8 +3016,8 @@ mod tests {
             "Toolcrab is a desktop app on the user's own computer; these tools act in the running \
              app. It covers clipboard history, per-app volume and mute, the output device, \
              microphone mute, keeping the computer awake, a colour picker, a CPU and memory \
-             monitor, processes and ports, outdated Homebrew packages, timers, media play, pause \
-             and next, and its own windows and settings. Each command is a tool: its name with _ \
+             monitor, processes and ports, outdated Homebrew packages, dictations (agents never \
+             start one), timers, media play, pause and next, and its own windows and settings. Each command is a tool: its name with _ \
              for the dot (clipboard.list is clipboard_list). Modules on: M. The user turns \
              modules on and off in Settings → Modules. Call settings_list to see every option \
              and its allowed values, or toolcrab_capabilities for everything at once. By default \

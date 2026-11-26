@@ -59,6 +59,9 @@ features:
   color:
     name: Selettore colore
     description: Preleva un colore dallo schermo, copialo in vari formati e verificane il contrasto.
+  dictation:
+    name: "Dettatura"
+    description: "Dalla voce al testo su questo dispositivo, copiato o incollato nell’app in primo piano."
   homebrew:
     name: Homebrew
     description: Pacchetti di Homebrew obsoleti, con Aggiorna e Aggiorna Homebrew.
@@ -197,6 +200,21 @@ settings:
     monitor:
       models:
         label: "Mostra i modelli locali caricati (Ollama, LM Studio)"
+    dictation:
+      languages:
+        label: "Lingue"
+      fallback_language:
+        label: "Quando la lingua non è chiara"
+      model:
+        label: "Modello vocale"
+      audio_days:
+        label: "Conserva le registrazioni"
+      copy:
+        label: "Copia il testo"
+      auto_paste:
+        label: "Incolla automaticamente"
+      hotkey:
+        label: "Scorciatoia globale"
     timer:
       sound:
         label: "Suono alla fine"
@@ -239,6 +257,7 @@ settings:
     island: Isola
     color: Colore
     monitor: Monitoraggio
+    dictation: "Dettatura"
     timer: Timer
     processes: Processi
     homebrew: Homebrew
@@ -355,6 +374,24 @@ settings:
     models_description:
       macos: Chiede ai runner su questo Mac (127.0.0.1) quali modelli sono caricati, solo mentre il monitoraggio è sullo schermo. Nulla viene caricato o scaricato.
       others: "Chiede ai runner su questo %{computer} (127.0.0.1) quali modelli sono caricati, solo mentre il monitoraggio è sullo schermo. Nulla viene caricato o scaricato."
+  dictation:
+    weaker_languages: "Lingue più deboli"
+    weaker_warning: "Il modello conosce peggio queste lingue: il testo risulta nettamente peggiore che nelle lingue sopra."
+    fallback_auto: "L’ipotesi migliore del modello"
+    fallback_description: "Per il parlato di cui il modello non riconosce con certezza la lingua: la sua ipotesi migliore tra le lingue scelte, o sempre la lingua scelta qui."
+    model_description: "Trasforma la voce in testo su questo dispositivo; non viene inviato nulla. Si scarica una volta."
+    model_turbo_q5: "Turbo, compatto (consigliato)"
+    model_turbo: "Turbo, completo"
+    model_small: "Small, per dispositivi senza una GPU veloce"
+    audio_days_description: "Per quanto si conserva l’audio di una dettatura trascritta. Il suo testo si conserva sempre."
+    keep_one: "1 giorno"
+    keep_seven: "7 giorni"
+    keep_thirty: "30 giorni"
+    keep_forever: "Per sempre"
+    copy_description: "Una dettatura finita mette il suo testo negli appunti."
+    auto_paste_description: "Lo incolla anche se l’app in primo piano all’inizio della dettatura lo è ancora."
+    hotkey_invalid: "Sezione [dictation] non valida"
+    hotkey_description: "Avvia e ferma una dettatura da qualsiasi app. Modificala come `[dictation] hotkey` nel file di configurazione, poi riavvia Toolcrab."
   timer:
     sound_description: Riproduce una volta il suono di sistema “Vetro”, al volume di sistema.
     default_minutes_description: Minuti; il pulsante della barra rapida avvia questo valore quando non c'è nessun timer attivo.
@@ -873,6 +910,20 @@ color:
   quick:
     pick:
       title: Preleva un colore
+
+dictation:
+  notice:
+    copied: "Dettatura copiata"
+    saved: "Dettatura salvata"
+    empty: "Nessun suono"
+    failed: "Dettatura non riuscita"
+    copy_failed: "Impossibile copiare la dettatura"
+    paste_failed: "Impossibile incollare la dettatura"
+  refusal:
+    mic_asked: "Il sistema chiede ora l’accesso al microfono. Consentilo per Toolcrab, poi avvia di nuovo la dettatura."
+    mic_blocked:
+      macos: "L’accesso al microfono è disattivato per Toolcrab. Consentilo in Impostazioni di Sistema → Privacy e sicurezza → Microfono, poi avvia di nuovo la dettatura."
+      others: "L’accesso al microfono è disattivato per Toolcrab. Consentilo in %{settings_app}, poi avvia di nuovo la dettatura."
 
 homebrew:
   section:

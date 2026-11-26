@@ -83,7 +83,7 @@ fn fixture_recordings() {
     let code = |s: &str| LangCode(s.to_string());
     let policy = Policy {
         languages: vec![code("uk"), code("ru"), code("en")],
-        fallback: code("ru"),
+        fallback: Some(code("ru")),
         remembered: None,
         detect_every_chunk: true,
     };

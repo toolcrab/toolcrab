@@ -161,7 +161,7 @@ fn every_page_has_its_own_sidebar_position_in_order() {
         .into_iter()
         .map(|page| page.index(&all))
         .collect::<Vec<_>>();
-    assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     assert_eq!(SettingsPage::GENERAL.index(&all), 0, "the first page");
     assert_eq!(SettingsPage::MODULES.index(&all), 1);
     assert_eq!(
@@ -169,8 +169,9 @@ fn every_page_has_its_own_sidebar_position_in_order() {
         2,
         "with the app-wide pages"
     );
-    assert_eq!(SettingsPage("processes").index(&all), 9);
-    assert_eq!(SettingsPage("homebrew").index(&all), 10, "the last page");
+    assert_eq!(SettingsPage("dictation").index(&all), 9);
+    assert_eq!(SettingsPage("processes").index(&all), 10);
+    assert_eq!(SettingsPage("homebrew").index(&all), 11, "the last page");
     let none = listed(
         &crate::features::uis(),
         &Config::default(),
@@ -197,6 +198,7 @@ fn variants() -> [Config; 2] {
     flipped.set_key("clipboard", "passwords", "off");
     flipped.set_key("island", "open_on_hover", !island.open_on_hover);
     flipped.set_key("island", "close_on_leave", !island.close_on_leave);
+    flipped.set_key("dictation", "copy", false);
     [Config::default(), flipped]
 }
 
@@ -288,7 +290,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
         counts,
         [
             ("general", 17),
-            ("modules", 10),
+            ("modules", 11),
             ("agents", 3),
             ("clipboard", 9),
             ("audio", 6),
@@ -296,6 +298,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("color", 12),
             ("monitor", 1),
             ("timer", 3),
+            ("dictation", 50),
             ("processes", 1),
             ("homebrew", 2),
         ]
@@ -315,7 +318,7 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
     let none = outline(&settings, &Capabilities::NONE);
     assert_eq!(
         none.iter().map(|page| page.id).collect::<Vec<_>>(),
-        ["general", "modules", "agents", "timer"],
+        ["general", "modules", "agents", "timer", "dictation"],
         "only what works without any capability"
     );
     let modules = &none[1].items;
@@ -324,7 +327,7 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
             .iter()
             .map(|(item, _)| item.as_str())
             .collect::<Vec<_>>(),
-        ["module timer"]
+        ["module dictation", "module timer"]
     );
     let agents = &none[2].items;
     assert_eq!(
@@ -382,6 +385,7 @@ fn each_feature_with_settings_reaches_its_page() {
         ("color", SettingsPage("color")),
         ("monitor", SettingsPage("monitor")),
         ("timer", SettingsPage("timer")),
+        ("dictation", SettingsPage("dictation")),
         ("processes", SettingsPage("processes")),
         ("homebrew", SettingsPage("homebrew")),
     ];
@@ -1568,7 +1572,10 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
     };
     assert_eq!(
         hidden(Capability::SyntheticPaste),
-        BTreeSet::from(["clipboard.paste_on_select".to_string()])
+        BTreeSet::from([
+            "clipboard.paste_on_select".to_string(),
+            "dictation.auto_paste".to_string()
+        ])
     );
     assert_eq!(
         hidden(Capability::CaptureHiding),
@@ -1653,6 +1660,12 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         [
             "agents.permissions",
             "agents.privacy_write",
+            "dictation.audio_days",
+            "dictation.copy",
+            "dictation.fallback_language",
+            "dictation.languages",
+            "dictation.model",
+            "features.dictation",
             "features.homebrew",
             "features.timer",
             "general.language",
@@ -1679,8 +1692,9 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         with_hotkeys
             .difference(&offered(&linux_like))
             .collect::<Vec<_>>(),
-        ["general.hotkey"],
-        "the open hotkey needs nothing more; the island's and the clipboard's need their features"
+        ["dictation.hotkey", "general.hotkey"],
+        "the open and the dictation hotkeys need nothing more; the island's and the clipboard's \
+         need their features"
     );
 }
 

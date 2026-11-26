@@ -704,7 +704,7 @@ mod tests {
         assert_eq!(
             open_page("nope", &Capabilities::ALL).unwrap_err().message,
             "`page` must be one of: general, modules, agents, clipboard, audio, island, color, \
-             monitor, timer, processes, homebrew"
+             monitor, timer, dictation, processes, homebrew"
         );
     }
 

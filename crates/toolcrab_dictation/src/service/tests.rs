@@ -57,7 +57,7 @@ impl Clock for FakeClock {
 
 /// A capture of 16 kHz mono whose ring the test fills.
 #[derive(Clone, Default)]
-struct FakeMic {
+pub(crate) struct FakeMic {
     ring: Arc<Mutex<Option<Producer<f32>>>>,
     signals: Arc<Mutex<Option<Arc<Signals>>>>,
     no_device: Arc<AtomicBool>,
@@ -65,7 +65,7 @@ struct FakeMic {
 
 impl FakeMic {
     /// Pushes `samples`, waiting for the writer to make room.
-    fn push(&self, samples: &[f32]) {
+    pub(crate) fn push(&self, samples: &[f32]) {
         if let Some(signals) = lock(&self.signals).as_ref() {
             let peak = samples.iter().fold(0f32, |m, v| m.max(v.abs()));
             signals.peak.store(peak.to_bits(), Ordering::Relaxed);
@@ -139,7 +139,7 @@ fn audio(parts: &[(usize, Option<u32>)]) -> Vec<f32> {
 }
 
 /// One 3 s piece in silence: one chunk.
-fn one(id: u32) -> Vec<f32> {
+pub(crate) fn one(id: u32) -> Vec<f32> {
     audio(&[(500, None), (3_000, Some(id)), (2_500, None)])
 }
 
@@ -317,10 +317,10 @@ impl KeepAwake for FakeAwake {
     }
 }
 
-struct Rig {
+pub(crate) struct Rig {
     dir: TempDir,
     clock: Arc<FakeClock>,
-    mic: FakeMic,
+    pub(crate) mic: FakeMic,
     engines: Arc<EngineState>,
     fetch: Arc<FetchState>,
     outlet: FakeOutlet,
@@ -329,7 +329,7 @@ struct Rig {
     randoms: Arc<Mutex<VecDeque<u16>>>,
 }
 
-fn rig(name: &str) -> Rig {
+pub(crate) fn rig(name: &str) -> Rig {
     let clock = Arc::new(FakeClock::default());
     clock.now.store(T0, Ordering::SeqCst);
     let engines = Arc::new(EngineState::default());
@@ -347,7 +347,7 @@ fn rig(name: &str) -> Rig {
     }
 }
 
-fn settings() -> DictationSettings {
+pub(crate) fn settings() -> DictationSettings {
     DictationSettings {
         languages: vec!["en".into(), "uk".into()],
         model: SMALL_Q5.into(),
@@ -364,19 +364,26 @@ impl Rig {
         self.dir.path().join("models")
     }
 
-    fn store(&self) -> Store {
+    pub(crate) fn store(&self) -> Store {
         Store::new(self.root())
     }
 
-    fn install(&self) {
+    pub(crate) fn install(&self) {
         install(&self.models(), settings().model());
         install(&self.models(), &VAD);
     }
 
     fn start_with(&self, settings: DictationSettings) -> DictationHandle {
+        let handle = DictationHandle::start(self.deps(), settings).unwrap();
+        wait_for("the load", || handle.snapshot().loaded);
+        handle
+    }
+
+    /// The fakes as the service's parts.
+    pub(crate) fn deps(&self) -> Deps {
         let randoms = self.randoms.clone();
         let mut counter = 0u16;
-        let deps = Deps {
+        Deps {
             root: self.root(),
             models: self.models(),
             microphone: Box::new(self.mic.clone()),
@@ -392,10 +399,7 @@ impl Rig {
             }),
             glances: Box::new(self.glances.clone()),
             keep_awake: Box::new(self.awake.clone()),
-        };
-        let handle = DictationHandle::start(deps, settings).unwrap();
-        wait_for("the load", || handle.snapshot().loaded);
-        handle
+        }
     }
 
     fn start(&self) -> DictationHandle {
@@ -419,7 +423,7 @@ impl Rig {
     }
 }
 
-fn wait_for(what: &str, done: impl Fn() -> bool) {
+pub(crate) fn wait_for(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -1284,6 +1288,34 @@ fn weak_detection_falls_back_to_the_remembered_then_the_setting_or_the_first_lan
     assert_eq!(
         (d.chunks[0].lang.as_str(), d.chunks[0].source, d.chunks[0].p),
         ("en", ChunkSource::Remembered, Some(0.2))
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn with_fallback_auto_a_weak_detection_keeps_its_language_and_a_set_one_wins() {
+    let rig = rig("auto-fallback");
+    rig.install();
+    *lock(&rig.engines.detect) = Some(("uk", 0.2));
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &one(1));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(
+        (d.chunks[0].lang.as_str(), d.chunks[0].source),
+        ("uk", ChunkSource::Weak),
+        "auto: the chunk's own weak detection, not the first language"
+    );
+    handle
+        .apply_settings(DictationSettings {
+            fallback_language: "en".into(),
+            ..settings()
+        })
+        .unwrap();
+    let id = rig.dictate(&handle, &one(2));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(
+        (d.chunks[0].lang.as_str(), d.chunks[0].source),
+        ("en", ChunkSource::Fallback)
     );
     handle.shutdown();
 }

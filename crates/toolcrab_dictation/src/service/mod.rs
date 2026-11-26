@@ -1029,10 +1029,7 @@ impl Controller {
 
     fn policy(&self) -> Policy {
         let languages = self.settings.languages();
-        let fallback = self
-            .settings
-            .fallback()
-            .unwrap_or_else(|| languages[0].clone());
+        let fallback = self.settings.fallback();
         let remembered = self
             .remembered
             .last_language
@@ -1407,4 +1404,4 @@ fn carry_of(d: &Dictation) -> Carry {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

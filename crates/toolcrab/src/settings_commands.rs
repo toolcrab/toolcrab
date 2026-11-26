@@ -421,6 +421,9 @@ fn check_agent_command(
     if caller == Caller::Cli {
         return Ok(());
     }
+    if let Some(refusal) = user_only_refusal(spec) {
+        return Err(refusal);
+    }
     if let Some((_, refusal)) = refused_gates(specs, spec, command, settings, names_private)
         .into_iter()
         .next()
@@ -433,6 +436,17 @@ fn check_agent_command(
         Caller::Mcp,
         setting::privacy_write(settings),
     )
+}
+
+/// The refusal of an agent's call of a `user_only` feature command (`dictation.start`): no
+/// switch and no grant lets it run.
+fn user_only_refusal(spec: Option<&CommandSpec>) -> Option<String> {
+    let spec = spec.filter(|spec| spec.rules.user_only)?;
+    Some(format!(
+        "Refused: only the user runs `{}`, never an agent. Tell the user what you need and let \
+         them do it.",
+        spec.name
+    ))
 }
 
 /// The switches of `spec`'s gates the agent's `command` needs and finds off, each with its
@@ -485,6 +499,9 @@ fn check_agent_call(
     asking: Asking,
     once: &mut Once,
 ) -> Result<Option<Value>, CommandError> {
+    if let Some(refusal) = user_only_refusal(spec) {
+        return Err(failed(refusal));
+    }
     let gates = refused_gates(specs, spec, command, settings, names_private);
     let table = check_table_command(
         specs,
@@ -1010,7 +1027,7 @@ pub(crate) mod tests {
 
     /// Every key a settings struct of a section reads.
     fn struct_keys() -> BTreeSet<String> {
-        let sections: [(&str, &[&str]); 10] = [
+        let sections: [(&str, &[&str]); 11] = [
             (
                 "clipboard",
                 field_names::<toolcrab_clipboard::ClipboardSettings>(),
@@ -1018,6 +1035,10 @@ pub(crate) mod tests {
             ("audio", field_names::<toolcrab_audio::AudioSettings>()),
             ("island", field_names::<toolcrab_island::IslandSettings>()),
             ("timer", field_names::<toolcrab_timer::TimerSettings>()),
+            (
+                toolcrab_dictation::ID,
+                field_names::<toolcrab_dictation::DictationSettings>(),
+            ),
             ("color", field_names::<toolcrab_color::ColorSettings>()),
             (
                 "monitor",
@@ -1340,6 +1361,29 @@ pub(crate) mod tests {
                     "color.copy_format" => Format::from_name(word).map(|f| f.name().into()),
                     "processes.view" => Some(View::parse(Some(word)).name().into()),
                     "processes.sort" => Sort::parse(word).map(|sort| sort.name().into()),
+                    "dictation.fallback_language" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            languages: vec![word.to_string()],
+                            fallback_language: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(
+                            settings
+                                .fallback()
+                                .map_or(toolcrab_dictation::AUTO.into(), |code| code.0),
+                        )
+                    }
+                    "dictation.model" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            model: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.model().id.into())
+                    }
+                    "dictation.audio_days" => {
+                        toolcrab_dictation::service::AudioDays::from_config(word)
+                            .map(|days| days.as_config().into())
+                    }
                     other => panic!("no parser known for the enum `{other}`; add it here"),
                 };
                 assert_eq!(back.as_deref(), Some(*word), "{name}: {word}");
@@ -1377,6 +1421,17 @@ pub(crate) mod tests {
                     }
                     "color.formats" => {
                         Format::from_name(member).is_some_and(|format| format.name() == *member)
+                    }
+                    "dictation.languages" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            languages: vec![member.to_string()],
+                            ..Default::default()
+                        };
+                        settings
+                            .languages()
+                            .iter()
+                            .map(|code| code.0.as_str())
+                            .eq([*member])
                     }
                     other => panic!("no parser known for the list `{other}`; add it here"),
                 };
@@ -1672,7 +1727,14 @@ pub(crate) mod tests {
             .map(|spec| spec.name)
             .collect();
         reads.sort();
-        assert_eq!(reads, [toolcrab_clipboard::GET, toolcrab_clipboard::LIST]);
+        assert_eq!(
+            reads,
+            [
+                toolcrab_clipboard::GET,
+                toolcrab_clipboard::LIST,
+                toolcrab_dictation::commands::GET
+            ]
+        );
     }
 
     #[test]
@@ -1946,9 +2008,11 @@ pub(crate) mod tests {
                 .collect()
         };
         let everything = names(list(&specs, None, &settings, &lacks, &session).unwrap());
-        assert_eq!(everything.len(), specs.len() - 10, "{everything:?}");
+        assert_eq!(everything.len(), specs.len() - 11, "{everything:?}");
         assert!(!everything.iter().any(|name| name.starts_with("audio.")));
         assert!(!everything.contains(&"clipboard.paste_on_select".to_string()));
+        assert!(!everything.contains(&"dictation.auto_paste".to_string()));
+        assert!(everything.contains(&"dictation.copy".to_string()));
         assert!(everything.contains(&"clipboard.privacy".to_string()));
         let clipboard =
             names(list(&specs, Some("clipboard"), &settings, &lacks, &session).unwrap());
@@ -3135,6 +3199,45 @@ pub(crate) mod tests {
 
     const NO_READS: toolcrab_core::setting::AgentPermission =
         toolcrab_core::setting::AgentPermission::ALLOWED;
+
+    #[test]
+    fn an_agent_never_starts_a_dictation_whatever_its_record_and_switches_say() {
+        use toolcrab_dictation::commands::{START, STOP, TOGGLE};
+        let all_on = "[agents]\nprivacy_write = true\nreveal_passwords = true\n";
+        let reads = toolcrab_core::setting::AgentPermission {
+            clipboard_reads: true,
+            ..NO_READS
+        };
+        for name in [TOGGLE, START] {
+            for config in ["", all_on] {
+                let refused = guard(name, json!({}), Caller::Mcp, config).unwrap_err();
+                assert!(refused.starts_with("Refused: only the user"), "{refused}");
+                assert!(refused.contains(name), "{refused}");
+                assert_eq!(guard(name, json!({}), Caller::Cli, config), Ok(()));
+            }
+            let mut once = Once::default();
+            for permission in [NO_READS, reads] {
+                let error = agent_call(
+                    &mut once,
+                    Instant::now(),
+                    permission,
+                    name,
+                    json!({}),
+                    all_on,
+                    &[],
+                )
+                .unwrap_err();
+                assert_eq!(error.code, ErrorCode::Failed, "never allowed once");
+                assert!(error.message.starts_with("Refused: only the user"));
+            }
+            assert_eq!(once.recorded(), 0, "nothing to ask the user");
+        }
+        assert_eq!(
+            guard(STOP, json!({}), Caller::Mcp, ""),
+            Ok(()),
+            "a stop is allowed"
+        );
+    }
 
     #[test]
     fn a_clipboard_read_refused_by_the_agents_record_may_be_allowed_once() {

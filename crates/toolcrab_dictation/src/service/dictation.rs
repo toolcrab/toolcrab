@@ -51,6 +51,7 @@ pub enum ChunkSource {
     Remembered,
     Fallback,
     Only,
+    Weak,
 }
 
 impl From<Source> for ChunkSource {
@@ -62,6 +63,7 @@ impl From<Source> for ChunkSource {
             Source::Remembered => Self::Remembered,
             Source::Fallback => Self::Fallback,
             Source::Only => Self::Only,
+            Source::Weak => Self::Weak,
         }
     }
 }
@@ -632,6 +634,7 @@ pub(crate) mod tests {
             (Source::Remembered, ChunkSource::Remembered),
             (Source::Fallback, ChunkSource::Fallback),
             (Source::Only, ChunkSource::Only),
+            (Source::Weak, ChunkSource::Weak),
         ] {
             assert_eq!(ChunkSource::from(source), mapped);
         }

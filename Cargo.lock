@@ -6913,6 +6913,7 @@ dependencies = [
  "toolcrab_clipboard",
  "toolcrab_color",
  "toolcrab_core",
+ "toolcrab_dictation",
  "toolcrab_homebrew",
  "toolcrab_ipc",
  "toolcrab_island",
@@ -7005,12 +7006,15 @@ name = "toolcrab_dictation"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures",
+ "gpui-pre",
  "rtrb",
  "serde",
  "serde_json",
  "toolcrab_core",
  "toolcrab_platform",
  "toolcrab_speech",
+ "toolcrab_ui",
 ]
 
 [[package]]

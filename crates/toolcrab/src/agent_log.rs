@@ -1656,6 +1656,26 @@ color.copy: changed | color.copy format=hex
 color.copy odd: color.copy format=<format> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 processes.stop: changed | processes.stop pid=2 port=0 force=true
 processes.stop odd: processes.stop pid=<pid> port=<port> force=<force> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.toggle: changed | dictation.toggle
+dictation.toggle odd: dictation.toggle x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.start: changed | dictation.start
+dictation.start odd: dictation.start x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.stop: changed | dictation.stop
+dictation.stop odd: dictation.stop x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.discard: changed | dictation.discard
+dictation.discard odd: dictation.discard x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.copy: changed | dictation.copy id=<id>
+dictation.copy odd: dictation.copy id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.paste: changed | dictation.paste id=<id>
+dictation.paste odd: dictation.paste id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.retry: changed | dictation.retry id=<id>
+dictation.retry odd: dictation.retry id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.delete: changed | dictation.delete id=<id>
+dictation.delete odd: dictation.delete id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.model_download: changed | dictation.model_download
+dictation.model_download odd: dictation.model_download x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.model_cancel: changed | dictation.model_cancel
+dictation.model_cancel odd: dictation.model_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.start: changed | timer.start duration=<duration> label=<label>
 timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.pause: changed | timer.pause id=1

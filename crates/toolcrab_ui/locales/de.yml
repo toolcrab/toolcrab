@@ -53,6 +53,9 @@ features:
   color:
     name: "Farbwähler"
     description: "Eine Farbe vom Bildschirm aufnehmen, in mehreren Formaten kopieren und ihren Kontrast prüfen."
+  dictation:
+    name: "Diktat"
+    description: "Sprache zu Text auf diesem Gerät, kopiert oder in die App im Vordergrund eingefügt."
   homebrew:
     name: "Homebrew"
     description: "Veraltete Homebrew-Pakete, mit „Aktualisieren“ und „Homebrew updaten“."
@@ -191,6 +194,21 @@ settings:
     monitor:
       models:
         label: "Geladene lokale Modelle zeigen (Ollama, LM Studio)"
+    dictation:
+      languages:
+        label: "Sprachen"
+      fallback_language:
+        label: "Wenn die Sprache unklar ist"
+      model:
+        label: "Sprachmodell"
+      audio_days:
+        label: "Aufnahmen behalten"
+      copy:
+        label: "Text kopieren"
+      auto_paste:
+        label: "Automatisch einfügen"
+      hotkey:
+        label: "Globales Tastenkürzel"
     timer:
       sound:
         label: "Ton am Ende"
@@ -233,6 +251,7 @@ settings:
     island: "Island"
     color: "Farbe"
     monitor: "Monitor"
+    dictation: "Diktat"
     timer: "Timer"
     processes: "Prozesse"
     homebrew: "Homebrew"
@@ -348,6 +367,24 @@ settings:
     models_description:
       macos: "Fragt die Runner auf diesem Mac (127.0.0.1), welche Modelle geladen sind, nur solange der Monitor sichtbar ist. Nichts wird geladen oder entladen."
       others: "Fragt die Runner auf diesem %{computer} (127.0.0.1), welche Modelle geladen sind, nur solange der Monitor sichtbar ist. Nichts wird geladen oder entladen."
+  dictation:
+    weaker_languages: "Schwächere Sprachen"
+    weaker_warning: "Diese Sprachen kennt das Sprachmodell schlechter: Der Text wird spürbar schlechter als in den Sprachen oben."
+    fallback_auto: "Beste Vermutung des Modells"
+    fallback_description: "Für Sprache, deren Sprache das Modell nicht sicher erkennt: seine beste Vermutung unter den gewählten Sprachen oder immer die hier gewählte Sprache."
+    model_description: "Wandelt Sprache auf diesem Gerät in Text um; nichts wird gesendet. Es wird einmal heruntergeladen."
+    model_turbo_q5: "Turbo, kompakt (empfohlen)"
+    model_turbo: "Turbo, volle Größe"
+    model_small: "Small, für Geräte ohne schnelle GPU"
+    audio_days_description: "Wie lange der Ton eines erkannten Diktats bleibt. Sein Text bleibt immer."
+    keep_one: "1 Tag"
+    keep_seven: "7 Tage"
+    keep_thirty: "30 Tage"
+    keep_forever: "Immer"
+    copy_description: "Ein fertiges Diktat legt seinen Text in die Zwischenablage."
+    auto_paste_description: "Fügt ihn auch ein, wenn die App, die beim Start des Diktats vorne war, es noch ist."
+    hotkey_invalid: "Ungültiger Abschnitt [dictation]"
+    hotkey_description: "Startet und stoppt ein Diktat aus jeder App. Als `[dictation] hotkey` in der Konfigurationsdatei ändern, dann Toolcrab neu starten."
   timer:
     sound_description: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
     default_minutes_description: "Minuten; die Taste der Schnellleiste startet diese Dauer, wenn kein Timer läuft."
@@ -841,6 +878,20 @@ color:
   quick:
     pick:
       title: "Farbe aufnehmen"
+
+dictation:
+  notice:
+    copied: "Diktat kopiert"
+    saved: "Diktat gesichert"
+    empty: "Nichts gehört"
+    failed: "Diktat fehlgeschlagen"
+    copy_failed: "Diktat nicht kopiert"
+    paste_failed: "Diktat nicht eingefügt"
+  refusal:
+    mic_asked: "Das System fragt jetzt nach dem Mikrofonzugriff. Erlaube ihn für Toolcrab und starte das Diktat dann erneut."
+    mic_blocked:
+      macos: "Der Mikrofonzugriff ist für Toolcrab aus. In Systemeinstellungen → Datenschutz & Sicherheit → Mikrofon erlauben, dann das Diktat erneut starten."
+      others: "Der Mikrofonzugriff ist für Toolcrab aus. In %{settings_app} erlauben, dann das Diktat erneut starten."
 
 homebrew:
   section:

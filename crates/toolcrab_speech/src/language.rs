@@ -24,8 +24,10 @@ pub enum Source {
     Next,
     /// The last confident language of an earlier dictation.
     Remembered,
-    /// The language from settings.
+    /// The language from settings, or the first chosen language when nothing else tells.
     Fallback,
+    /// A weak detection, the chunk's own or else the nearest one, without a fallback language.
+    Weak,
     /// The only language allowed; nothing was detected. `resolve` never gives it.
     Only,
 }
@@ -67,13 +69,20 @@ pub fn confident(d: &Option<Detection>) -> Option<&LangCode> {
         .map(|d| &d.lang)
 }
 
+/// The language of `d`, however weak; `None` and a NaN probability tell nothing.
+fn detected(d: &Option<Detection>) -> Option<&LangCode> {
+    d.as_ref().filter(|d| !d.p.is_nan()).map(|d| &d.lang)
+}
+
 /// The language of each chunk of one dictation, from its detection (`None`: cannot tell). A
 /// confident chunk keeps its own; a weak one takes the previous confident chunk's, else the next
-/// one's, else `remembered`, else `fallback`.
+/// one's, else `remembered`, else `fallback`. Without a `fallback` it takes its own weak
+/// detection, else the nearest weak one before it, else after it, else `first`.
 pub fn resolve(
     chunks: &[Option<Detection>],
     remembered: Option<&LangCode>,
-    fallback: &LangCode,
+    fallback: Option<&LangCode>,
+    first: &LangCode,
 ) -> Resolved {
     let resolved = chunks
         .iter()
@@ -87,8 +96,15 @@ pub fn resolve(
                 (l, Source::Next)
             } else if let Some(l) = remembered {
                 (l, Source::Remembered)
+            } else if let Some(l) = fallback {
+                (l, Source::Fallback)
+            } else if let Some(l) = detected(d)
+                .or_else(|| chunks[..i].iter().rev().find_map(detected))
+                .or_else(|| chunks[i + 1..].iter().find_map(detected))
+            {
+                (l, Source::Weak)
             } else {
-                (fallback, Source::Fallback)
+                (first, Source::Fallback)
             };
             (lang.clone(), source)
         })
@@ -121,7 +137,17 @@ mod tests {
     }
 
     fn run(chunks: &[Option<Detection>], remembered: Option<&str>, fallback: &str) -> Resolved {
-        resolve(chunks, remembered.map(code).as_ref(), &code(fallback))
+        resolve(
+            chunks,
+            remembered.map(code).as_ref(),
+            Some(&code(fallback)),
+            &code("de"),
+        )
+    }
+
+    /// `resolve` without a fallback language; `de` is the first chosen language.
+    fn run_auto(chunks: &[Option<Detection>], remembered: Option<&str>) -> Resolved {
+        resolve(chunks, remembered.map(code).as_ref(), None, &code("de"))
     }
 
     fn langs(r: &Resolved) -> Vec<(&str, Source)> {
@@ -310,5 +336,61 @@ mod tests {
         assert!(got.chunks.is_empty());
         assert_eq!(got.remember, Some(code("ru")));
         assert_eq!(run(&[], None, "uk").remember, None);
+    }
+
+    #[test]
+    fn without_a_fallback_a_weak_chunk_keeps_its_own_weak_detection() {
+        let o = [det("ru", 0.1), det("uk", 0.4999), det("en", 0.0)];
+        let got = run_auto(&o, None);
+        assert_eq!(
+            langs(&got),
+            [
+                ("ru", Source::Weak),
+                ("uk", Source::Weak),
+                ("en", Source::Weak)
+            ]
+        );
+        assert_eq!(got.remember, None, "a weak detection is never remembered");
+    }
+
+    #[test]
+    fn without_a_fallback_an_undetected_chunk_takes_the_nearest_weak_one_before_then_after() {
+        let o = [None, det("uk", 0.2), None, None, det("ru", 0.3), None];
+        let got = run_auto(&o, None);
+        assert_eq!(
+            langs(&got),
+            [
+                ("uk", Source::Weak),
+                ("uk", Source::Weak),
+                ("uk", Source::Weak),
+                ("uk", Source::Weak),
+                ("ru", Source::Weak),
+                ("ru", Source::Weak),
+            ]
+        );
+    }
+
+    #[test]
+    fn without_a_fallback_nothing_detected_or_only_nan_takes_the_first_language() {
+        let none = run_auto(&[None, None], None);
+        assert_eq!(langs(&none), [("de", Source::Fallback); 2]);
+        let nan = run_auto(&[det("uk", f32::NAN)], None);
+        assert_eq!(langs(&nan), [("de", Source::Fallback)]);
+    }
+
+    #[test]
+    fn without_a_fallback_confident_neighbours_and_the_remembered_language_still_come_first() {
+        let o = [det("uk", 0.2), det("en", 0.5), det("ru", 0.1)];
+        let got = run_auto(&o, Some("ru"));
+        assert_eq!(
+            langs(&got),
+            [
+                ("en", Source::Next),
+                ("en", Source::Detected),
+                ("en", Source::Previous)
+            ]
+        );
+        let remembered = run_auto(&[det("uk", 0.2)], Some("ru"));
+        assert_eq!(langs(&remembered), [("ru", Source::Remembered)]);
     }
 }

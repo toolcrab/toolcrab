@@ -59,6 +59,9 @@ features:
   color:
     name: "Seletor de cores"
     description: "Captura uma cor da tela, copia-a em vários formatos e verifica o contraste."
+  dictation:
+    name: "Ditado"
+    description: "Fala em texto neste dispositivo, copiada ou colada no app em primeiro plano."
   homebrew:
     name: "Homebrew"
     description: "Pacotes desatualizados do Homebrew, com Atualizar e Atualizar Homebrew."
@@ -197,6 +200,21 @@ settings:
     monitor:
       models:
         label: "Mostrar modelos locais carregados (Ollama, LM Studio)"
+    dictation:
+      languages:
+        label: "Idiomas"
+      fallback_language:
+        label: "Quando o idioma não está claro"
+      model:
+        label: "Modelo de fala"
+      audio_days:
+        label: "Manter gravações"
+      copy:
+        label: "Copiar o texto"
+      auto_paste:
+        label: "Colar automaticamente"
+      hotkey:
+        label: "Atalho global"
     timer:
       sound:
         label: "Som no final"
@@ -239,6 +257,7 @@ settings:
     island: "Ilha"
     color: "Cor"
     monitor: "Monitor"
+    dictation: "Ditado"
     timer: "Timer"
     processes: "Processos"
     homebrew: "Homebrew"
@@ -355,6 +374,24 @@ settings:
     models_description:
       macos: "Pergunta aos executores neste Mac (127.0.0.1) quais modelos estão carregados, apenas enquanto o monitor está na tela. Nada é carregado nem descarregado."
       others: "Pergunta aos executores neste %{computer} (127.0.0.1) quais modelos estão carregados, apenas enquanto o monitor está na tela. Nada é carregado nem descarregado."
+  dictation:
+    weaker_languages: "Idiomas mais fracos"
+    weaker_warning: "O modelo conhece pior estes idiomas: o texto sai visivelmente pior do que nos idiomas acima."
+    fallback_auto: "O melhor palpite do modelo"
+    fallback_description: "Para a fala cujo idioma o modelo não identifica com certeza: o melhor palpite dele entre os idiomas escolhidos, ou sempre o idioma escolhido aqui."
+    model_description: "Transforma a fala em texto neste dispositivo; nada é enviado. É baixado uma vez."
+    model_turbo_q5: "Turbo, compacto (recomendado)"
+    model_turbo: "Turbo, tamanho completo"
+    model_small: "Small, para dispositivos sem GPU rápida"
+    audio_days_description: "Por quanto tempo o áudio de um ditado transcrito é mantido. O texto é sempre mantido."
+    keep_one: "1 dia"
+    keep_seven: "7 dias"
+    keep_thirty: "30 dias"
+    keep_forever: "Para sempre"
+    copy_description: "Um ditado terminado coloca o texto na Área de Transferência."
+    auto_paste_description: "Também cola o texto, se o app em primeiro plano no início do ditado ainda estiver."
+    hotkey_invalid: "Seção [dictation] inválida"
+    hotkey_description: "Inicia e para um ditado em qualquer app. Altere-o como `[dictation] hotkey` no arquivo de configuração e reinicie o Toolcrab."
   timer:
     sound_description: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
     default_minutes_description: "Minutos; o botão da barra rápida inicia este tempo quando nenhum timer está em andamento."
@@ -870,6 +907,20 @@ color:
   quick:
     pick:
       title: "Capturar uma cor"
+
+dictation:
+  notice:
+    copied: "Ditado copiado"
+    saved: "Ditado salvo"
+    empty: "Nada foi ouvido"
+    failed: "O ditado falhou"
+    copy_failed: "Não foi possível copiar o ditado"
+    paste_failed: "Não foi possível colar o ditado"
+  refusal:
+    mic_asked: "O sistema está pedindo acesso ao microfone agora. Permita para o Toolcrab e inicie o ditado de novo."
+    mic_blocked:
+      macos: "O acesso ao microfone está desativado para o Toolcrab. Permita em Ajustes do Sistema → Privacidade e Segurança → Microfone e inicie o ditado de novo."
+      others: "O acesso ao microfone está desativado para o Toolcrab. Permita em %{settings_app} e inicie o ditado de novo."
 
 homebrew:
   section:

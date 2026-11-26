@@ -47,6 +47,9 @@ features:
   color:
     name: "カラーピッカー"
     description: "画面上から色を取得し、複数の形式でコピーして、コントラストを確認します。"
+  dictation:
+    name: "音声入力"
+    description: "この機器上で音声をテキストにし、コピーするか手前のアプリにペーストします。"
   homebrew:
     name: "Homebrew"
     description: "古くなったHomebrewのパッケージ。アップグレードとHomebrewのアップデートも行えます。"
@@ -185,6 +188,21 @@ settings:
     monitor:
       models:
         label: "読み込まれたローカルモデルを表示（Ollama、LM Studio）"
+    dictation:
+      languages:
+        label: "言語"
+      fallback_language:
+        label: "言語がはっきりしないとき"
+      model:
+        label: "音声モデル"
+      audio_days:
+        label: "録音の保存期間"
+      copy:
+        label: "テキストをコピー"
+      auto_paste:
+        label: "自動でペースト"
+      hotkey:
+        label: "グローバルホットキー"
     timer:
       sound:
         label: "終了時のサウンド"
@@ -227,6 +245,7 @@ settings:
     island: "アイランド"
     color: "カラー"
     monitor: "モニタ"
+    dictation: "音声入力"
     timer: "タイマー"
     processes: "プロセス"
     homebrew: "Homebrew"
@@ -341,6 +360,24 @@ settings:
     models_description:
       macos: "モニタが画面に表示されている間だけ、このMac（127.0.0.1）上のランナーにどのモデルが読み込まれているかを問い合わせます。モデルの読み込みや解放は行いません。"
       others: "モニタが画面に表示されている間だけ、この%{computer}（127.0.0.1）上のランナーにどのモデルが読み込まれているかを問い合わせます。モデルの読み込みや解放は行いません。"
+  dictation:
+    weaker_languages: "認識が弱い言語"
+    weaker_warning: "音声モデルはこれらの言語をあまり得意としません。上の言語より結果が明らかに悪くなります。"
+    fallback_auto: "モデルの推定"
+    fallback_description: "モデルが言語を確実に判別できない音声の扱い：選んだ言語の中でのモデルの推定か、ここで選んだ言語を常に使います。"
+    model_description: "この機器上で音声をテキストにします。どこにも送信されません。ダウンロードは一度だけです。"
+    model_turbo_q5: "Turbo、軽量版（推奨）"
+    model_turbo: "Turbo、フルサイズ"
+    model_small: "Small、高速なGPUのない機器向け"
+    audio_days_description: "文字起こし済みの音声入力の音声を保存する期間です。テキストは常に保存されます。"
+    keep_one: "1日"
+    keep_seven: "7日"
+    keep_thirty: "30日"
+    keep_forever: "無期限"
+    copy_description: "終わった音声入力のテキストをクリップボードにコピーします。"
+    auto_paste_description: "開始時に手前にあったアプリがまだ手前にあれば、ペーストもします。"
+    hotkey_invalid: "[dictation]セクションが無効です"
+    hotkey_description: "どのアプリからでも音声入力を開始・停止します。設定ファイルの`[dictation] hotkey`で変更してから、Toolcrabを再起動してください。"
   timer:
     sound_description: "システムサウンド「Glass」を、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"
@@ -812,6 +849,20 @@ color:
   quick:
     pick:
       title: "色を取得"
+
+dictation:
+  notice:
+    copied: "音声入力をコピーしました"
+    saved: "音声入力を保存しました"
+    empty: "何も聞こえませんでした"
+    failed: "音声入力に失敗しました"
+    copy_failed: "音声入力をコピーできませんでした"
+    paste_failed: "音声入力をペーストできませんでした"
+  refusal:
+    mic_asked: "システムがいまマイクへのアクセスを求めています。Toolcrabに許可してから、もう一度音声入力を開始してください。"
+    mic_blocked:
+      macos: "Toolcrabのマイクへのアクセスがオフです。「システム設定」→「プライバシーとセキュリティ」→「マイク」で許可してから、もう一度音声入力を開始してください。"
+      others: "Toolcrabのマイクへのアクセスがオフです。%{settings_app}で許可してから、もう一度音声入力を開始してください。"
 
 homebrew:
   section:

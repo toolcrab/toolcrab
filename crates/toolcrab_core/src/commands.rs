@@ -70,8 +70,8 @@ pub struct Rules {
     /// Its answer carries what the user copied (the clipboard history's entries), so an agent
     /// needs its own clipboard-reads permission.
     pub reads_content: bool,
-    /// Only the user runs it (the CLI): it is left out of agents' tool lists. The refusal of an
-    /// agent's call comes from the guard of the table setting it edits.
+    /// Only the user runs it (the CLI): it is left out of agents' tool lists, and the app
+    /// refuses an agent's call (`agents.permit` by the guard of the table setting it edits).
     pub user_only: bool,
 }
 
