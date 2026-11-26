@@ -384,6 +384,8 @@ settings:
     model_download: "Laden"
     model_cancel: "Abbrechen"
     model_retry: "Erneut versuchen"
+    languages_more: "+%{count}"
+    languages_filter: "Sprache suchen"
     audio_days_description: "Wie lange der Ton eines erkannten Diktats bleibt. Sein Text bleibt immer."
     keep_one: "1 Tag"
     keep_seven: "7 Tage"
@@ -905,6 +907,9 @@ dictation:
     done_tooltip: "Beenden und den Text einfügen"
     cancel_tooltip: "Diese Aufnahme verwerfen"
     transcribing: "Wird transkribiert…"
+    delete_question: "Aufnahme verwerfen?"
+    delete: "Verwerfen"
+    keep: "Behalten"
   refusal:
     mic_asked: "Das System fragt jetzt nach dem Mikrofonzugriff. Erlaube ihn für Toolcrab und starte das Diktat dann erneut."
     mic_blocked:

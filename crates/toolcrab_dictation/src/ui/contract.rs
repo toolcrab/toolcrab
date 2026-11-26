@@ -8,19 +8,20 @@ use std::sync::Arc;
 use gpui::{
     App, Entity, Global, IntoElement, ParentElement, SharedString, Styled, Subscription, div,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
-use gpui_component::{Disableable, Icon, Sizable, h_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex};
 use serde_json::json;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_platform::{Capability, TrayMark};
-use toolcrab_speech::languages::{LANGUAGES, Tier};
 use toolcrab_speech::models::{MODELS, SMALL_Q5, TURBO_Q5};
+use toolcrab_ui::attention::Severity;
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, host, key, t};
 
+use super::language_picker;
 use super::{DictationModel, language_name, model_view};
 use crate::commands::TOGGLE;
 use crate::service::AudioDays;
@@ -141,43 +142,6 @@ impl FeatureUi for DictationFeatureUi {
     }
 }
 
-/// `languages` with `code` turned `on` or off, in the applied order; the last one stays.
-fn toggled(languages: Vec<String>, code: &str, on: bool) -> Vec<String> {
-    let mut list = languages;
-    if on && !list.iter().any(|known| known == code) {
-        list.push(code.into());
-    } else if !on && list.len() > 1 {
-        list.retain(|known| known != code);
-    }
-    list
-}
-
-fn applied_codes(settings: &DictationSettings) -> Vec<String> {
-    settings
-        .languages()
-        .into_iter()
-        .map(|code| code.0)
-        .collect()
-}
-
-fn language_row(code: &'static str) -> Row {
-    let read = move |cx: &App| {
-        applied_codes(&dictation_settings(cx))
-            .iter()
-            .any(|c| c == code)
-    };
-    let write =
-        move |on: bool, cx: &App| json!(toggled(applied_codes(&dictation_settings(cx)), code, on));
-    Row::new(
-        Text::Plain(language_name(code).to_string()),
-        Control::Checkbox {
-            setting: "dictation.languages",
-            read: Rc::new(read),
-            write: Rc::new(write),
-        },
-    )
-}
-
 fn model_label(id: &str) -> String {
     let name = match id {
         TURBO_Q5 => t!("settings.dictation.model_turbo_q5"),
@@ -212,20 +176,29 @@ fn model_state_field() -> Control {
                     .value(fraction * 100.0),
             );
         }
-        if view.button.is_none() {
+        let theme = cx.theme();
+        let alert = view.alert.map(|severity| match severity {
+            Severity::Warning => (IconName::TriangleAlert, theme.warning),
+            Severity::Error => (IconName::CircleAlert, theme.danger),
+        });
+        let mut text = div().text_xs().child(view.text);
+        let alerted = alert.is_some();
+        if let Some((icon, color)) = alert {
+            row = row.child(Icon::new(icon).small().text_color(color));
+            text = text.text_color(color);
+        } else if view.button.is_none() {
             row = row.child(Icon::from(Lucide::Check).small());
         }
-        row = row.child(div().text_xs().child(view.text));
+        row = row.child(text);
         if let Some((label, command)) = view.button {
-            row = row.child(
-                Button::new("dictation-model-action")
-                    .label(label)
-                    .small()
-                    .disabled(state.is_none())
-                    .on_click(move |_, _, cx| {
-                        host::dispatch(Command::new(command, json!({})), cx);
-                    }),
-            );
+            let button = Button::new("dictation-model-action")
+                .label(label)
+                .small()
+                .disabled(state.is_none());
+            let button = if alerted { button.primary() } else { button };
+            row = row.child(button.on_click(move |_, _, cx| {
+                host::dispatch(Command::new(command, json!({})), cx);
+            }));
         }
         row.into_any_element()
     })
@@ -240,17 +213,11 @@ fn days_label(days: AudioDays) -> String {
     }
 }
 
-/// The languages in two groups, the weaker ones under their warning; then the language of
-/// unclear speech, the model, the audio kept, the delivery and the hotkey.
+/// The model and its file first, as nothing works without them; then the languages, the
+/// language of unclear speech, the hotkey, the delivery and the audio kept.
 fn page_groups(settings: &Settings) -> Vec<Group> {
     let section = settings.section::<DictationSettings>(ID);
     let current = section.as_ref().cloned().unwrap_or_default();
-    let tier = |wanted: Tier| {
-        LANGUAGES
-            .iter()
-            .filter(move |language| language.tier == wanted)
-            .map(|language| language_row(language.code))
-    };
     let fallback_options = std::iter::once((
         SharedString::from(AUTO),
         SharedString::from(t!("settings.dictation.fallback_auto")),
@@ -310,22 +277,6 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
     }
     vec![
         Group::new()
-            .title(Text::SettingLabel("dictation.languages"))
-            .rows(tier(Tier::Main)),
-        Group {
-            description: Some(Text::Key(key!("settings.dictation.weaker_warning"))),
-            ..Group::new()
-                .title(Text::Key(key!("settings.dictation.weaker_languages")))
-                .rows(tier(Tier::Weaker))
-        },
-        Group::new()
-            .row(
-                Row::new(
-                    Text::SettingLabel("dictation.fallback_language"),
-                    fallback_field,
-                )
-                .description(Text::Key(key!("settings.dictation.fallback_description"))),
-            )
             .row(
                 Row::new(Text::SettingLabel("dictation.model"), model_field)
                     .description(Text::Key(key!("settings.dictation.model_description"))),
@@ -333,18 +284,30 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
             .row(Row::new(
                 Text::Key(key!("settings.dictation.model_state")),
                 model_state_field(),
+            )),
+        Group::new()
+            .row(Row::new(
+                Text::SettingLabel("dictation.languages"),
+                Control::custom("dictation_languages", language_picker::render),
             ))
             .row(
-                Row::new(Text::SettingLabel("dictation.audio_days"), days_field)
-                    .description(Text::Key(key!("settings.dictation.audio_days_description"))),
+                Row::new(
+                    Text::SettingLabel("dictation.fallback_language"),
+                    fallback_field,
+                )
+                .description(Text::Key(key!("settings.dictation.fallback_description"))),
             ),
-        delivery,
         Group::new().row(
             Row::new(Text::SettingLabel("dictation.hotkey"), hotkey_field)
                 .description(toolcrab_ui::hotkeys::description(key!(
                     "settings.dictation.hotkey_description"
                 )))
                 .needs(Some(Capability::GlobalHotkeys)),
+        ),
+        delivery,
+        Group::new().row(
+            Row::new(Text::SettingLabel("dictation.audio_days"), days_field)
+                .description(Text::Key(key!("settings.dictation.audio_days_description"))),
         ),
     ]
 }
@@ -353,6 +316,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
 mod tests {
     use super::*;
     use crate::service;
+    use toolcrab_platform::Capabilities;
 
     #[test]
     fn the_hotkey_dispatches_the_toggle_and_is_always_handled() {
@@ -380,31 +344,28 @@ mod tests {
     }
 
     #[test]
-    fn a_language_box_adds_at_the_end_removes_and_keeps_the_last_one() {
-        let list = |codes: &[&str]| codes.iter().map(|c| c.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            toggled(list(&["uk", "ru"]), "en", true),
-            list(&["uk", "ru", "en"])
-        );
-        assert_eq!(
-            toggled(list(&["uk", "ru"]), "uk", true),
-            list(&["uk", "ru"])
-        );
-        assert_eq!(toggled(list(&["uk", "ru"]), "uk", false), list(&["ru"]));
-        assert_eq!(
-            toggled(list(&["ru"]), "ru", false),
-            list(&["ru"]),
-            "the last stays"
-        );
-        assert_eq!(toggled(list(&["ru"]), "en", false), list(&["ru"]));
-    }
-
-    #[test]
-    fn the_page_offers_every_language_the_weaker_ones_apart_and_every_setting() {
+    fn the_page_puts_the_model_first_and_offers_every_setting_once() {
         let page = DictationFeature::default().ui().settings_page().unwrap();
-        let groups = (page.groups)(&Settings::default(), &toolcrab_platform::capabilities());
-        let boxes = |group: &Group| group.rows.len();
-        assert_eq!((boxes(&groups[0]), boxes(&groups[1])), (32, 12));
+        let groups = (page.groups)(&Settings::default(), &Capabilities::ALL);
+        let order: Vec<Option<&str>> = groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(Row::setting)
+            .collect();
+        assert_eq!(
+            order,
+            [
+                Some("dictation.model"),
+                None,
+                Some("dictation.languages"),
+                Some("dictation.fallback_language"),
+                Some("dictation.hotkey"),
+                Some("dictation.copy"),
+                Some("dictation.auto_paste"),
+                Some("dictation.audio_days"),
+            ]
+        );
+        assert!(groups.iter().all(|group| !group.rows.is_empty()));
         let settings: std::collections::BTreeSet<&str> = groups
             .iter()
             .flat_map(|group| &group.rows)

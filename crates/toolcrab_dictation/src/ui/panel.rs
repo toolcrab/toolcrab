@@ -32,8 +32,8 @@ pub enum Phase {
     Transcribing,
 }
 
-/// The panel's size in points.
-pub const SIZE: (f64, f64) = (300.0, 40.0);
+/// The panel's size in points; wide enough for the time beside the question before a discard.
+pub const SIZE: (f64, f64) = (400.0, 40.0);
 /// Space between the panel and the bottom of the visible screen (above the Dock or taskbar).
 pub const MARGIN: f64 = 24.0;
 /// How often the level and the time are redrawn while recording.
@@ -42,6 +42,13 @@ const TICK: Duration = Duration::from_millis(60);
 const BARS: usize = 5;
 /// Peaks this far below full scale (dB) show no bar.
 const FLOOR_DB: f32 = -60.0;
+/// A recording longer than this is discarded only after a second click.
+const ASK_AFTER: Duration = Duration::from_secs(10);
+
+/// Whether Cancel asks before discarding a recording that ran for `elapsed`.
+pub fn asks_before_discard(elapsed: Duration) -> bool {
+    elapsed > ASK_AFTER
+}
 
 /// The phase `snapshot` shows. A dictation picked up from an earlier run is never delivered
 /// and one waiting for a model to download may wait long, so neither counts.
@@ -194,6 +201,10 @@ struct PanelView {
     shared: Arc<Shared>,
     /// Redraws the level and the time; only while recording.
     tick: Option<Task<()>>,
+    /// The phase last followed, to drop `confirming` when it changes.
+    phase: Phase,
+    /// Cancel was clicked on a long recording: the panel asks before discarding it.
+    confirming: bool,
     _model: Subscription,
 }
 
@@ -203,10 +214,13 @@ impl PanelView {
             view.follow(cx);
             cx.notify();
         });
+        let phase = model.read(cx).phase;
         let mut view = Self {
             model,
             shared,
             tick: None,
+            phase,
+            confirming: false,
             _model: observed,
         };
         view.follow(cx);
@@ -214,7 +228,12 @@ impl PanelView {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
-        if self.model.read(cx).phase != Phase::Recording {
+        let phase = self.model.read(cx).phase;
+        if phase != self.phase {
+            self.phase = phase;
+            self.confirming = false;
+        }
+        if phase != Phase::Recording {
             self.tick = None;
         } else if self.tick.is_none() {
             self.tick = Some(cx.spawn(async move |view, cx| {
@@ -247,20 +266,44 @@ impl PanelView {
             .w(px(52.0))
             .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
             .child(elapsed_text(self.shared.elapsed().unwrap_or_default()));
+        let row = h_flex().flex_1().gap_2().items_center().child(
+            Icon::from(Lucide::Mic)
+                .small()
+                .text_color(cx.theme().danger),
+        );
+        if self.confirming {
+            return row
+                .child(time)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(t!("dictation.panel.delete_question")),
+                )
+                .child(
+                    Button::new("dictation-panel-delete")
+                        .danger()
+                        .small()
+                        .label(t!("dictation.panel.delete"))
+                        .on_click(|_, _, cx| dispatch(DISCARD, cx)),
+                )
+                .child(
+                    Button::new("dictation-panel-keep")
+                        .ghost()
+                        .small()
+                        .label(t!("dictation.panel.keep"))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.confirming = false;
+                            cx.notify();
+                        })),
+                );
+        }
         let done_tooltip = match hotkey(cx) {
             Some(keys) => format!("{} ({keys})", t!("dictation.panel.done_tooltip")),
             None => t!("dictation.panel.done_tooltip"),
         };
-        h_flex()
-            .flex_1()
-            .gap_2()
-            .items_center()
-            .child(
-                Icon::from(Lucide::Mic)
-                    .small()
-                    .text_color(cx.theme().danger),
-            )
-            .child(meter)
+        row.child(meter)
             .child(time)
             .child(div().flex_1())
             .child(
@@ -279,7 +322,14 @@ impl PanelView {
                     .tooltip(toolcrab_ui::tooltip::text(t!(
                         "dictation.panel.cancel_tooltip"
                     )))
-                    .on_click(|_, _, cx| dispatch(DISCARD, cx)),
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if asks_before_discard(view.shared.elapsed().unwrap_or_default()) {
+                            view.confirming = true;
+                            cx.notify();
+                        } else {
+                            dispatch(DISCARD, cx);
+                        }
+                    })),
             )
     }
 
@@ -431,6 +481,15 @@ mod tests {
     }
 
     #[test]
+    fn cancel_asks_only_after_ten_seconds() {
+        assert!(!asks_before_discard(Duration::ZERO));
+        assert!(!asks_before_discard(Duration::from_millis(9_999)));
+        assert!(!asks_before_discard(Duration::from_secs(10)), "exactly ten");
+        assert!(asks_before_discard(Duration::from_millis(10_001)));
+        assert!(asks_before_discard(Duration::from_secs(3_600)));
+    }
+
+    #[test]
     fn the_panel_fits_a_small_screen_above_its_bottom() {
         let visible = toolcrab_platform::ScreenRect {
             x: 0.0,
@@ -440,7 +499,7 @@ mod tests {
         };
         let frame = toolcrab_platform::bottom_centre(visible, SIZE, MARGIN);
         assert_eq!((frame.width, frame.height), SIZE);
-        assert_eq!(frame.x, 490.0);
+        assert_eq!(frame.x, 440.0);
         assert_eq!(frame.y + frame.height, 800.0 - MARGIN);
         assert!((36.0..=40.0).contains(&SIZE.1));
     }

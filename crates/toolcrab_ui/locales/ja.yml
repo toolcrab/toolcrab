@@ -377,6 +377,8 @@ settings:
     model_download: "ダウンロード"
     model_cancel: "キャンセル"
     model_retry: "再試行"
+    languages_more: "+%{count}"
+    languages_filter: "言語を検索"
     audio_days_description: "文字起こし済みの音声入力の音声を保存する期間です。テキストは常に保存されます。"
     keep_one: "1日"
     keep_seven: "7日"
@@ -876,6 +878,9 @@ dictation:
     done_tooltip: "停止してテキストを入力"
     cancel_tooltip: "この録音を破棄"
     transcribing: "文字起こし中…"
+    delete_question: "録音を破棄しますか？"
+    delete: "破棄"
+    keep: "残す"
   refusal:
     mic_asked: "システムがいまマイクへのアクセスを求めています。Toolcrabに許可してから、もう一度音声入力を開始してください。"
     mic_blocked:

@@ -391,6 +391,8 @@ settings:
     model_download: "Télécharger"
     model_cancel: "Annuler"
     model_retry: "Réessayer"
+    languages_more: "+%{count}"
+    languages_filter: "Chercher une langue"
     audio_days_description: "Durée de conservation de l’audio d’une dictée transcrite. Son texte est toujours gardé."
     keep_one: "1 jour"
     keep_seven: "7 jours"
@@ -934,6 +936,9 @@ dictation:
     done_tooltip: "Arrêter et insérer le texte"
     cancel_tooltip: "Supprimer cet enregistrement"
     transcribing: "Transcription…"
+    delete_question: "Supprimer l’enregistrement?"
+    delete: "Supprimer"
+    keep: "Garder"
   refusal:
     mic_asked: "Le système demande maintenant l’accès au microphone. Autorisez-le pour Toolcrab, puis relancez la dictée."
     mic_blocked:

@@ -3,6 +3,7 @@
 //! main thread through a channel and a GPUI task.
 
 pub mod contract;
+mod language_picker;
 pub mod panel;
 
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use gpui::{App, AppContext, Entity};
 use toolcrab_platform::TrayMark;
+use toolcrab_ui::attention::Severity;
 use toolcrab_ui::i18n::{bytes, percent};
 use toolcrab_ui::{key, t};
 
@@ -90,6 +92,8 @@ pub struct ModelView {
     pub fraction: Option<f32>,
     /// The button's text and the command it dispatches.
     pub button: Option<(String, &'static str)>,
+    /// Set while the model cannot be used: the row is marked and its button made primary.
+    pub alert: Option<Severity>,
 }
 
 /// The row of a model of `size` bytes in `state`. Progress past the total counts as the total.
@@ -100,6 +104,7 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
             text: t!("settings.dictation.model_missing", size = bytes(size)),
             fraction: None,
             button: button(key!("settings.dictation.model_download"), MODEL_DOWNLOAD),
+            alert: Some(Severity::Warning),
         },
         ModelState::Downloading { done, total } => {
             let done = (*done).min(*total);
@@ -117,17 +122,20 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
                 text: format!("{} · {progress}", percent((fraction * 100.0).floor())),
                 fraction: Some(fraction as f32),
                 button: button(key!("settings.dictation.model_cancel"), MODEL_CANCEL),
+                alert: None,
             }
         }
         ModelState::Ready => ModelView {
             text: t!("settings.dictation.model_ready"),
             fraction: None,
             button: None,
+            alert: None,
         },
         ModelState::Failed(why) => ModelView {
             text: t!("settings.dictation.model_failed", reason = why),
             fraction: None,
             button: button(key!("settings.dictation.model_retry"), MODEL_DOWNLOAD),
+            alert: Some(Severity::Error),
         },
     }
 }
@@ -219,6 +227,7 @@ mod tests {
                 text: "Not downloaded · 574 MB".into(),
                 fraction: None,
                 button: button("Download", MODEL_DOWNLOAD),
+                alert: Some(Severity::Warning),
             }
         );
         assert_eq!(
@@ -231,6 +240,7 @@ mod tests {
                 text: "Downloaded".into(),
                 fraction: None,
                 button: None,
+                alert: None,
             }
         );
         assert_eq!(
@@ -239,6 +249,7 @@ mod tests {
                 text: "Download failed: server answered 404".into(),
                 fraction: None,
                 button: button("Try again", MODEL_DOWNLOAD),
+                alert: Some(Severity::Error),
             }
         );
     }
@@ -251,6 +262,7 @@ mod tests {
                 text: "41% · 241 MB of 574 MB".into(),
                 fraction: Some(241.0 / 574.0),
                 button: button("Cancel", MODEL_CANCEL),
+                alert: None,
             }
         );
         let start = downloading(0, 574 * MB);
@@ -282,5 +294,9 @@ mod tests {
         let nothing_expected = downloading(5, 0);
         assert_eq!(nothing_expected.fraction, Some(0.0));
         assert_eq!(nothing_expected.button, button("Cancel", MODEL_CANCEL));
+        assert_eq!(
+            nothing_expected.alert, None,
+            "a download under way is no alert"
+        );
     }
 }

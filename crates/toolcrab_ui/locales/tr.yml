@@ -384,6 +384,8 @@ settings:
     model_download: "İndir"
     model_cancel: "İptal"
     model_retry: "Yeniden dene"
+    languages_more: "+%{count}"
+    languages_filter: "Dil ara"
     audio_days_description: "Metne çevrilmiş bir dikte sesinin ne kadar saklanacağı. Metni her zaman saklanır."
     keep_one: "1 gün"
     keep_seven: "7 gün"
@@ -905,6 +907,9 @@ dictation:
     done_tooltip: "Durdur ve metni ekle"
     cancel_tooltip: "Bu kaydı sil"
     transcribing: "Yazıya dökülüyor…"
+    delete_question: "Kayıt silinsin mi?"
+    delete: "Sil"
+    keep: "Sakla"
   refusal:
     mic_asked: "Sistem şimdi mikrofon erişimi istiyor. Toolcrab'a izin verin, sonra dikteyi yeniden başlatın."
     mic_blocked:

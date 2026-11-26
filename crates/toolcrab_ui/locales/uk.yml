@@ -398,6 +398,8 @@ settings:
     model_download: "Завантажити"
     model_cancel: "Скасувати"
     model_retry: "Спробувати знову"
+    languages_more: "+%{count}"
+    languages_filter: "Знайти мову"
     audio_days_description: "Скільки зберігається аудіо розпізнаного диктування. Текст зберігається завжди."
     keep_one: "1 день"
     keep_seven: "7 днів"
@@ -963,6 +965,9 @@ dictation:
     done_tooltip: "Зупинити й вставити текст"
     cancel_tooltip: "Видалити цей запис"
     transcribing: "Розпізнавання…"
+    delete_question: "Видалити запис?"
+    delete: "Видалити"
+    keep: "Залишити"
   refusal:
     mic_asked: "Система зараз запитує доступ до мікрофона. Дозвольте його для Toolcrab, потім почніть диктування знову."
     mic_blocked:
