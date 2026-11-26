@@ -12,7 +12,7 @@ use objc2::rc::Retained;
 use std::ffi::CString;
 
 use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
-use objc2::{Encode, sel};
+use objc2::{Encode, msg_send, sel};
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSEventModifierFlags,
     NSEventType, NSScreen, NSStatusWindowLevel, NSView, NSWindow, NSWindowCollectionBehavior,
@@ -165,15 +165,33 @@ fn allow_top_edge(window: &NSWindow) {
 /// settings, since GPUI sets its own level and Spaces behaviour when it opens a window.
 pub(crate) fn set_window_frame(window: &dyn HasWindowHandle, frame: ScreenRect) -> Result<()> {
     let ns_window = overlay_window(window)?;
+    place_overlay(&ns_window, frame)
+}
+
+fn place_overlay(ns_window: &NSWindow, frame: ScreenRect) -> Result<()> {
     let mtm = MainThreadMarker::new().context("main thread")?;
-    configure_overlay(&ns_window);
-    allow_top_edge(&ns_window);
+    configure_overlay(ns_window);
+    allow_top_edge(ns_window);
     let bottom = primary_height(mtm) - (frame.y + frame.height);
     let rect = NSRect::new(
         NSPoint::new(frame.x, bottom),
         NSSize::new(frame.width, frame.height),
     );
     ns_window.setFrame_display(rect, true);
+    Ok(())
+}
+
+/// Places the window like the overlay and, when it is a panel, keeps a click on it from making
+/// it the key window (a view that needs the keyboard, such as a text field, still does).
+pub(crate) fn set_panel_frame(window: &dyn HasWindowHandle, frame: ScreenRect) -> Result<()> {
+    let ns_window = overlay_window(window)?;
+    place_overlay(&ns_window, frame)?;
+    let set_only_if_needed = sel!(setBecomesKeyOnlyIfNeeded:);
+    if ns_window.respondsToSelector(set_only_if_needed) {
+        // SAFETY: the window answers `setBecomesKeyOnlyIfNeeded:`, `NSPanel`'s setter that takes
+        // one `BOOL` and returns nothing; we are on the main thread.
+        let _: () = unsafe { msg_send![&*ns_window, setBecomesKeyOnlyIfNeeded: true] };
+    }
     Ok(())
 }
 

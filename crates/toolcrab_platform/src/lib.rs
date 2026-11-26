@@ -51,7 +51,7 @@ pub use capabilities::{
     Capabilities, Capability, Permission, Support, Unsupported, capabilities, is_unsupported,
 };
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
-pub use geometry::{Display, DisplayId, LocalRect, click_anchor, display_under};
+pub use geometry::{Display, DisplayId, LocalRect, bottom_centre, click_anchor, display_under};
 pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,
     HotkeysStatus, Key, ModifierKey, Modifiers, bind_each, hotkeys_one_by_one, pick_key_code,
@@ -904,6 +904,31 @@ pub fn set_overlay_frame(
 
     #[cfg(target_os = "windows")]
     return windows::overlay::set_overlay_frame(window, frame);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (window, frame);
+        Err(Unsupported("overlay windows").into())
+    }
+}
+
+/// Places a small always-on-top window at `frame` (top-left coordinates) at the overlay's level
+/// and on every Space, which never activates the app and never becomes the key window by a
+/// click, so the keyboard stays with the app that had it. Unlike `set_overlay_frame` it does
+/// not make the window the island overlay. Available where `overlay_windows` is usable. Main
+/// thread only.
+pub fn set_panel_frame(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    frame: ScreenRect,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_panel_frame(window, frame);
+
+    #[cfg(target_os = "linux")]
+    return linux::set_overlay_frame(window, frame);
+
+    #[cfg(target_os = "windows")]
+    return windows::overlay::set_panel_frame(window, frame);
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {

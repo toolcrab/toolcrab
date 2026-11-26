@@ -99,9 +99,98 @@ pub fn click_anchor(x: f64, y: f64, displays: &[Display]) -> Option<ScreenRect> 
     })
 }
 
+/// A `(width, height)` rect centred horizontally in `visible` with its bottom edge `margin`
+/// above `visible`'s bottom edge (global points, y down, so the bottom edge is the larger y).
+/// Stays inside `visible`: the margin gives way first, then the size shrinks to `visible`'s.
+/// A negative margin counts as zero.
+pub fn bottom_centre(visible: ScreenRect, size: (f64, f64), margin: f64) -> ScreenRect {
+    let width = size.0.clamp(0.0, visible.width.max(0.0));
+    let height = size.1.clamp(0.0, visible.height.max(0.0));
+    let bottom = visible.y + visible.height - margin.max(0.0);
+    ScreenRect {
+        x: visible.x + (visible.width - width) / 2.0,
+        y: (bottom - height).max(visible.y),
+        width,
+        height,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
+        ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn bottom_centre_sits_centred_a_margin_above_the_bottom_edge() {
+        let visible = rect(0.0, 24.0, 1512.0, 900.0);
+        assert_eq!(
+            bottom_centre(visible, (300.0, 60.0), 16.0),
+            rect(606.0, 848.0, 300.0, 60.0)
+        );
+        assert_eq!(
+            bottom_centre(visible, (300.0, 60.0), 0.0),
+            rect(606.0, 864.0, 300.0, 60.0),
+            "zero margin: on the bottom edge"
+        );
+        assert_eq!(
+            bottom_centre(visible, (300.0, 60.0), -10.0),
+            bottom_centre(visible, (300.0, 60.0), 0.0),
+            "a negative margin counts as zero"
+        );
+    }
+
+    #[test]
+    fn bottom_centre_follows_a_display_left_of_and_above_the_primary() {
+        let visible = rect(-1920.0, -200.0, 1920.0, 1040.0);
+        assert_eq!(
+            bottom_centre(visible, (320.0, 64.0), 20.0),
+            rect(-1120.0, 756.0, 320.0, 64.0)
+        );
+    }
+
+    #[test]
+    fn bottom_centre_keeps_fractional_sizes() {
+        let placed = bottom_centre(rect(0.0, 0.0, 1000.0, 800.0), (300.5, 60.25), 12.5);
+        assert_eq!(placed, rect(349.75, 727.25, 300.5, 60.25));
+    }
+
+    #[test]
+    fn bottom_centre_stays_inside_a_visible_area_too_small_for_it() {
+        let visible = rect(100.0, 50.0, 200.0, 70.0);
+        assert_eq!(
+            bottom_centre(visible, (150.0, 60.0), 16.0),
+            rect(125.0, 50.0, 150.0, 60.0),
+            "the margin gives way first"
+        );
+        assert_eq!(
+            bottom_centre(visible, (150.0, 60.0), 10.0),
+            rect(125.0, 50.0, 150.0, 60.0),
+            "exactly enough room"
+        );
+        assert_eq!(
+            bottom_centre(visible, (300.0, 100.0), 16.0),
+            visible,
+            "then the size"
+        );
+        assert_eq!(
+            bottom_centre(visible, (300.0, 40.0), 16.0),
+            rect(100.0, 64.0, 200.0, 40.0),
+            "only the side that does not fit shrinks"
+        );
+        let empty = rect(10.0, 20.0, 0.0, 0.0);
+        assert_eq!(
+            bottom_centre(empty, (300.0, 60.0), 16.0),
+            rect(10.0, 20.0, 0.0, 0.0)
+        );
+    }
 
     fn display(id: u64, x: f64, y: f64, width: f64, height: f64, scale: f64) -> Display {
         let frame = ScreenRect {

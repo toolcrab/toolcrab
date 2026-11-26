@@ -31,11 +31,16 @@ pub const REST: Duration = Duration::from_secs(1);
 /// never activated by a click, layered (a layered window can let clicks through), and without
 /// the 3D edges of a frame.
 pub fn overlay_style(exstyle: u32) -> u32 {
+    panel_style(exstyle) | WS_EX_LAYERED
+}
+
+/// `exstyle` as a panel needs it: the overlay's styles without `WS_EX_LAYERED`, since a panel
+/// always takes the pointer.
+pub fn panel_style(exstyle: u32) -> u32 {
     (exstyle & !(WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME))
         | WS_EX_TOPMOST
         | WS_EX_TOOLWINDOW
         | WS_EX_NOACTIVATE
-        | WS_EX_LAYERED
 }
 
 /// `exstyle` taking the pointer (`takes_pointer`) or letting every click through to the windows
@@ -200,6 +205,31 @@ mod tests {
             "click-through is left as it was"
         );
         assert_eq!(overlay_style(style), style);
+    }
+
+    #[test]
+    fn a_panel_is_the_overlay_without_layering_and_keeps_what_it_had() {
+        for before in [
+            0,
+            WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+        ] {
+            let style = panel_style(before);
+            assert_eq!(style, overlay_style(before) & !WS_EX_LAYERED, "{before:#x}");
+            assert_eq!(style & WS_EX_LAYERED, 0, "{before:#x}");
+            assert_eq!(panel_style(style), style, "{before:#x}");
+        }
+        let foreign = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+        assert_eq!(
+            panel_style(foreign) & foreign,
+            foreign,
+            "bits it does not own are left as they were"
+        );
+        assert_eq!(
+            panel_style(WS_EX_LAYERED),
+            overlay_style(0),
+            "a layered window stays layered"
+        );
     }
 
     #[test]
