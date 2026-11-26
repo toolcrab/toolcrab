@@ -1,6 +1,7 @@
 //! The dictation's `FeatureUi`: its section (a tab in the popover and the island, a tool in the
-//! main window), its `[dictation]` settings and their page, the global hotkey that toggles a
-//! recording and the tray mark while one records. It has no quick item or widget.
+//! main window), its quick-strip button, the attention item while the speech model is missing,
+//! its `[dictation]` settings and their page, the global hotkey that toggles a recording and the
+//! tray mark while one records. It has no widget.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,15 +18,16 @@ use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_platform::{Capability, TrayMark};
 use toolcrab_speech::models::{MODELS, SMALL_Q5, TURBO_Q5};
-use toolcrab_ui::attention::Severity;
-use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SectionContext, SectionSpec};
+use toolcrab_ui::attention::{Item, Severity, Target};
+use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
-use toolcrab_ui::{Lucide, Section, host, key, t};
+use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key, t};
 
 use super::language_picker;
+use super::quick::{QUICK_ID, quick_item};
 use super::{DictationModel, language_name, model_view};
 use crate::commands::TOGGLE;
-use crate::service::AudioDays;
+use crate::service::{AudioDays, ModelState};
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
 /// The texts of the service's notices; the service names them by these keys.
@@ -58,6 +60,34 @@ impl HasUi for DictationFeature {
             shared: self.shared(),
         })
     }
+}
+
+/// The attention item for the chosen model in `state` (`None`: the service does not run, as
+/// while the feature is off): one while it is missing or its download failed.
+pub fn model_attention(state: Option<&ModelState>) -> Vec<Item> {
+    let (id, severity, text) = match state {
+        Some(ModelState::Missing) => (
+            "dictation.model_missing",
+            Severity::Warning,
+            t!("attention.dictation.model_missing"),
+        ),
+        Some(ModelState::Failed(_)) => (
+            "dictation.model_failed",
+            Severity::Error,
+            t!("attention.dictation.model_failed"),
+        ),
+        _ => return Vec::new(),
+    };
+    vec![Item {
+        source: ID,
+        id,
+        count: None,
+        file: None,
+        agent: None,
+        severity,
+        text,
+        target: Target::Tool(ID),
+    }]
 }
 
 /// What the hotkey does: `dispatch` the toggle. Always handled, so no panel opens.
@@ -118,6 +148,31 @@ impl FeatureUi for DictationFeatureUi {
         ))
     }
 
+    fn quick_items(&self) -> Vec<QuickSpec> {
+        vec![QuickSpec {
+            id: QUICK_ID,
+            title_key: key!("dictation.quick.title"),
+            rank: 45,
+            default: true,
+            actions: &[TOGGLE],
+            needs: None,
+        }]
+    }
+
+    fn build_quick(
+        &self,
+        ids: &[&str],
+        show_section: &ShowSection,
+        cx: &mut App,
+    ) -> Vec<QuickItem> {
+        match cx.try_global::<DictationUi>() {
+            Some(ui) if ids.contains(&QUICK_ID) => {
+                vec![quick_item(ui.0.clone(), show_section.clone(), cx)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn hotkey(&self, cx: &App) -> Option<String> {
         Some(dictation_settings(cx).hotkey).filter(|text| !text.trim().is_empty())
     }
@@ -138,7 +193,19 @@ impl FeatureUi for DictationFeatureUi {
         Some(cx.observe(&model, move |_, cx| on_change(cx)))
     }
 
-    /// No attention items; the redraw it causes keeps the model row of the settings page live.
+    /// After the clipboard's (20), before the app's settings item (30).
+    fn attention_rank(&self) -> u32 {
+        25
+    }
+
+    fn attention(&self, cx: &App) -> Vec<Item> {
+        let state = cx
+            .try_global::<DictationUi>()
+            .and_then(|ui| ui.0.read(cx).model.clone());
+        model_attention(state.as_ref())
+    }
+
+    /// Also keeps the model row of the settings page live.
     fn observe_attention(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
         self.observe_quick(on_change, cx)
     }
@@ -357,6 +424,60 @@ mod tests {
             false
         }));
         assert_eq!(sent, [Command::new(TOGGLE, json!({}))]);
+    }
+
+    #[test]
+    fn a_missing_or_failed_model_needs_attention_and_leads_to_the_section() {
+        let missing = model_attention(Some(&ModelState::Missing));
+        assert_eq!(
+            missing,
+            [Item {
+                source: ID,
+                id: "dictation.model_missing",
+                count: None,
+                file: None,
+                agent: None,
+                severity: Severity::Warning,
+                text: "Dictation: download the speech model".into(),
+                target: Target::Tool(ID),
+            }]
+        );
+        let failed = model_attention(Some(&ModelState::Failed("server answered 404".into())));
+        assert_eq!(failed.len(), 1);
+        assert_eq!(
+            (failed[0].id, failed[0].severity, failed[0].target),
+            ("dictation.model_failed", Severity::Error, Target::Tool(ID))
+        );
+        assert_eq!(failed[0].text, "Dictation: the model download failed");
+        assert_eq!(
+            model_attention(Some(&ModelState::Failed(String::new()))).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_downloading_or_ready_model_or_a_stopped_service_needs_no_attention() {
+        for done in [0, 1, 99] {
+            let state = ModelState::Downloading { done, total: 100 };
+            assert_eq!(model_attention(Some(&state)), [], "{done}");
+        }
+        assert_eq!(model_attention(Some(&ModelState::Ready)), []);
+        assert_eq!(model_attention(None), [], "the service does not run");
+    }
+
+    #[test]
+    fn the_quick_item_is_a_default_that_toggles_and_its_attention_follows_the_clipboards() {
+        let ui = DictationFeature::default().ui();
+        let items = ui.quick_items();
+        assert_eq!(items.len(), 1);
+        let item = items[0];
+        assert_eq!((item.id, item.default, item.needs), (QUICK_ID, true, None));
+        assert_eq!(item.actions, [TOGGLE]);
+        assert!(
+            item.rank > 40,
+            "after the earlier defaults, so their order stays"
+        );
+        assert!((20..30).contains(&ui.attention_rank()));
     }
 
     #[test]

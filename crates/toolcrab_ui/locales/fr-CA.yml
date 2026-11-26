@@ -622,6 +622,9 @@ attention:
         one: "%{agent} a supprimé %{count} entrée du presse-papiers — vous pouvez la récupérer"
         many: "%{agent} a supprimé %{count} entrées du presse-papiers — vous pouvez les récupérer"
         other: "%{agent} a supprimé %{count} entrées du presse-papiers — vous pouvez les récupérer"
+  dictation:
+    model_missing: "Dictée : téléchargez le modèle vocal"
+    model_failed: "Dictée : le téléchargement du modèle a échoué"
   accessibility:
     missing:
       macos: "L’autorisation d’Accessibilité manque (collage et touches multimédias)"
@@ -927,6 +930,11 @@ color:
       title: "Prélever une couleur"
 
 dictation:
+  quick:
+    title: "Dictée"
+    dictate_key: "Dicter (%{key})"
+    stop: "Arrêter la dictée"
+    setup: "Configurer la dictée"
   section:
     title: "Dictée"
     dictate: "Dicter"

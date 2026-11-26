@@ -578,6 +578,9 @@ attention:
       other: "エージェントがクリップボードの項目%{count}件を削除しました — 元に戻せます"
       agent:
         other: "%{agent} がクリップボードの項目%{count}件を削除しました — 元に戻せます"
+  dictation:
+    model_missing: "音声入力: 音声モデルをダウンロードしてください"
+    model_failed: "音声入力: モデルのダウンロードに失敗しました"
   accessibility:
     missing:
       macos: "アクセシビリティの許可がありません（ペーストとメディアキー）"
@@ -869,6 +872,11 @@ color:
       title: "色を取得"
 
 dictation:
+  quick:
+    title: "音声入力"
+    dictate_key: "音声入力 (%{key})"
+    stop: "音声入力を停止"
+    setup: "音声入力を設定"
   section:
     title: "音声入力"
     dictate: "音声入力"

@@ -241,11 +241,12 @@ const TABS: [&str; 8] = [
     "dictation",
     "timer",
 ];
-const QUICK: [&str; 4] = [
+const QUICK: [&str; 5] = [
     "audio.output_mute",
     "audio.mic_mute",
     "awake.keep",
     "clipboard.privacy",
+    "dictation.dictate",
 ];
 
 #[test]

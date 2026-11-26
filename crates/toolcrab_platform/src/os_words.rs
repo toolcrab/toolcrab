@@ -198,10 +198,7 @@ pub const WINDOWS: OsWords = OsWords {
         ("open", &["ctrl+alt+shift+t"]),
         ("island", &["ctrl+alt+shift+i"]),
         ("clipboard", &["ctrl+alt+shift+v"]),
-        (
-            "dictation",
-            &["ctrl+alt+d", "ctrl+alt+space", "ctrl+alt+shift+d"],
-        ),
+        ("dictation", &["ctrl+alt+shift+d", "ctrl+alt+shift+space"]),
     ],
     tray_icon_settings: Some("ms-settings:taskbar"),
     stop_signals: ["WM_CLOSE", "TerminateProcess"],
@@ -303,6 +300,21 @@ mod tests {
                 assert_eq!(clipboard, [os.clipboard_hotkey], "its default");
             }
         }
+        for (owner, texts) in WINDOWS.hotkey_suggestions {
+            for text in *texts {
+                assert!(
+                    !text.starts_with("ctrl+alt+") || text.starts_with("ctrl+alt+shift+"),
+                    "{owner}: {text} is AltGr on Windows"
+                );
+            }
+        }
+        assert_eq!(
+            WINDOWS.hotkey_suggestions[3],
+            (
+                "dictation",
+                &["ctrl+alt+shift+d", "ctrl+alt+shift+space"][..]
+            )
+        );
         assert_eq!((MACOS.hotkey_command, MACOS.hotkey_option), ("cmd", "opt"));
         assert_eq!(
             (WINDOWS.hotkey_command, WINDOWS.hotkey_option),

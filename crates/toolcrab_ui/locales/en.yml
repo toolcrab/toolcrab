@@ -619,6 +619,9 @@ attention:
       agent:
         one: "%{agent} deleted %{count} clipboard entry — you can bring it back"
         other: "%{agent} deleted %{count} clipboard entries — you can bring them back"
+  dictation:
+    model_missing: "Dictation: download the speech model"
+    model_failed: "Dictation: the model download failed"
   accessibility:
     missing:
       macos: Accessibility permission is missing (paste and media keys)
@@ -922,6 +925,11 @@ color:
       title: Pick a colour
 
 dictation:
+  quick:
+    title: "Dictation"
+    dictate_key: "Dictate (%{key})"
+    stop: "Stop dictation"
+    setup: "Set up dictation"
   section:
     title: "Dictation"
     dictate: "Dictate"

@@ -622,6 +622,9 @@ attention:
         one: "%{agent} ha eliminato %{count} voce degli appunti: puoi recuperarla"
         many: "%{agent} ha eliminato %{count} voci degli appunti: puoi recuperarle"
         other: "%{agent} ha eliminato %{count} voci degli appunti: puoi recuperarle"
+  dictation:
+    model_missing: "Dettatura: scarica il modello vocale"
+    model_failed: "Dettatura: il download del modello non è riuscito"
   accessibility:
     missing:
       macos: Manca il permesso di Accessibilità (incolla e tasti multimediali)
@@ -930,6 +933,11 @@ color:
       title: Preleva un colore
 
 dictation:
+  quick:
+    title: "Dettatura"
+    dictate_key: "Detta (%{key})"
+    stop: "Ferma la dettatura"
+    setup: "Configura la dettatura"
   section:
     title: "Dettatura"
     dictate: "Detta"

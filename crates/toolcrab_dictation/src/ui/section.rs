@@ -39,12 +39,12 @@ const TICK: Duration = Duration::from_millis(60);
 const MIC_POLL: Duration = Duration::from_millis(500);
 const MIC_POLL_FOR: Duration = Duration::from_secs(60);
 
-fn has_hotkeys() -> bool {
+pub(super) fn has_hotkeys() -> bool {
     toolcrab_platform::capabilities().offers(Some(Capability::GlobalHotkeys))
 }
 
 /// The setup steps open now.
-fn steps(cx: &App) -> Vec<Step> {
+pub(super) fn steps(cx: &App) -> Vec<Step> {
     let state = cx
         .try_global::<DictationUi>()
         .and_then(|ui| ui.0.read(cx).model.clone())
@@ -124,10 +124,16 @@ fn toggle(model: &Entity<DictationModel>, cx: &mut App) {
     }
 }
 
-/// Toggles once the panel closed and the focus left Toolcrab, so the app the user dictates
-/// into is in front when the recording starts (it is the one pasted into) or stops (the paste
-/// needs it in front again).
-fn toggle_after_closing(model: Entity<DictationModel>, cx: &mut App) {
+/// A start or stop from a panel (the section's button, the quick item): `close` the panel, then
+/// toggle once the focus left Toolcrab, so the app the user dictates into is in front when the
+/// recording starts (it is the one pasted into) or stops (the paste needs it in front again).
+pub(super) fn toggle_from_panel(
+    model: Entity<DictationModel>,
+    close: impl FnOnce(&mut App),
+    cx: &mut App,
+) {
+    model.update(cx, |model, _| model.refusal = None);
+    close(cx);
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(toolcrab_platform::PASTE_DELAY)
@@ -182,12 +188,12 @@ impl DictationSection {
     /// The click on the main button: in the main window it toggles at once; in a panel the
     /// panel closes first.
     fn press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.model.update(cx, |model, _| model.refusal = None);
         if self.presentation == Presentation::Window {
+            self.model.update(cx, |model, _| model.refusal = None);
             toggle(&self.model, cx);
         } else {
-            (self.close)(window, cx);
-            toggle_after_closing(self.model.clone(), cx);
+            let close = self.close.clone();
+            toggle_from_panel(self.model.clone(), |cx| close(window, cx), cx);
         }
     }
 

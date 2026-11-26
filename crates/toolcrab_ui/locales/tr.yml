@@ -600,6 +600,9 @@ attention:
       agent:
         one: "%{agent} panodan %{count} öğeyi sildi — geri getirebilirsin"
         other: "%{agent} panodan %{count} öğeyi sildi — geri getirebilirsin"
+  dictation:
+    model_missing: "Dikte: konuşma modelini indirin"
+    model_failed: "Dikte: model indirilemedi"
   accessibility:
     missing:
       macos: "Erişilebilirlik izni eksik (yapıştırma ve medya tuşları)"
@@ -898,6 +901,11 @@ color:
       title: "Renk seç"
 
 dictation:
+  quick:
+    title: "Dikte"
+    dictate_key: "Dikte et (%{key})"
+    stop: "Dikteyi durdur"
+    setup: "Dikteyi ayarla"
   section:
     title: "Dikte"
     dictate: "Dikte et"

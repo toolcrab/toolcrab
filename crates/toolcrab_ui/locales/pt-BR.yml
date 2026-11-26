@@ -622,6 +622,9 @@ attention:
         one: "%{agent} apagou %{count} item da área de transferência — você pode recuperá-lo"
         many: "%{agent} apagou %{count} itens da área de transferência — você pode recuperá-los"
         other: "%{agent} apagou %{count} itens da área de transferência — você pode recuperá-los"
+  dictation:
+    model_missing: "Ditado: baixe o modelo de voz"
+    model_failed: "Ditado: o download do modelo falhou"
   accessibility:
     missing:
       macos: "Falta a permissão de Acessibilidade (colar e teclas de mídia)"
@@ -927,6 +930,11 @@ color:
       title: "Capturar uma cor"
 
 dictation:
+  quick:
+    title: "Ditado"
+    dictate_key: "Ditar (%{key})"
+    stop: "Parar o ditado"
+    setup: "Configurar o ditado"
   section:
     title: "Ditado"
     dictate: "Ditar"

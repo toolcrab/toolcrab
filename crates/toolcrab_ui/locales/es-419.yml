@@ -622,6 +622,9 @@ attention:
         one: "%{agent} eliminó %{count} entrada del portapapeles: puedes recuperarla"
         many: "%{agent} eliminó %{count} entradas del portapapeles: puedes recuperarlas"
         other: "%{agent} eliminó %{count} entradas del portapapeles: puedes recuperarlas"
+  dictation:
+    model_missing: "Dictado: descarga el modelo de voz"
+    model_failed: "Dictado: falló la descarga del modelo"
   accessibility:
     missing:
       macos: "Falta el permiso de Accesibilidad (pegar y teclas multimedia)"
@@ -927,6 +930,11 @@ color:
       title: "Tomar un color"
 
 dictation:
+  quick:
+    title: "Dictado"
+    dictate_key: "Dictar (%{key})"
+    stop: "Detener el dictado"
+    setup: "Configurar el dictado"
   section:
     title: "Dictado"
     dictate: "Dictar"

@@ -600,6 +600,9 @@ attention:
       agent:
         one: "%{agent} hat %{count} Eintrag aus der Zwischenablage gelöscht – du kannst ihn zurückholen"
         other: "%{agent} hat %{count} Einträge aus der Zwischenablage gelöscht – du kannst sie zurückholen"
+  dictation:
+    model_missing: "Diktat: Lade das Sprachmodell herunter"
+    model_failed: "Diktat: Der Download des Modells ist fehlgeschlagen"
   accessibility:
     missing:
       macos: "Berechtigung für Bedienungshilfen fehlt (Einsetzen und Medientasten)"
@@ -898,6 +901,11 @@ color:
       title: "Farbe aufnehmen"
 
 dictation:
+  quick:
+    title: "Diktat"
+    dictate_key: "Diktieren (%{key})"
+    stop: "Diktat beenden"
+    setup: "Diktat einrichten"
   section:
     title: "Diktat"
     dictate: "Diktieren"

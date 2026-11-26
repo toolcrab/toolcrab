@@ -124,6 +124,42 @@ pub fn main_button(phase: Phase, running: bool, steps: &[Step]) -> MainButton {
     }
 }
 
+/// What the quick-strip button is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickButton {
+    /// Starts a dictation.
+    Dictate,
+    /// Stops the recording; shown active in the danger colour.
+    Stop,
+    /// Disabled while a dictation of this session awaits its text.
+    Transcribing,
+    /// A required step of the setup is open: marked, and a click opens the section.
+    Setup,
+}
+
+/// The quick-strip button in `phase` with the open setup `steps`.
+pub fn quick_button(phase: Phase, steps: &[Step]) -> QuickButton {
+    match phase {
+        Phase::Recording => QuickButton::Stop,
+        Phase::Transcribing => QuickButton::Transcribing,
+        Phase::Idle if steps.iter().any(|step| step.required() && !step.done()) => {
+            QuickButton::Setup
+        }
+        Phase::Idle => QuickButton::Dictate,
+    }
+}
+
+/// The quick-strip button's tooltip; `key` is the hotkey to name, if any.
+pub fn quick_tooltip(button: QuickButton, key: Option<&str>) -> String {
+    match (button, key) {
+        (QuickButton::Dictate, None) => t!("dictation.section.dictate"),
+        (QuickButton::Dictate, Some(key)) => t!("dictation.quick.dictate_key", key = key),
+        (QuickButton::Stop, _) => t!("dictation.quick.stop"),
+        (QuickButton::Transcribing, _) => t!("dictation.panel.transcribing"),
+        (QuickButton::Setup, _) => t!("dictation.quick.setup"),
+    }
+}
+
 /// The line that says why the button is disabled.
 pub fn blocker_text(blocker: Blocker) -> String {
     match blocker {
@@ -473,6 +509,59 @@ mod tests {
             blocker_text(Blocker::Microphone),
             "Allow the microphone first."
         );
+    }
+
+    #[test]
+    fn the_quick_button_follows_the_phase_and_an_open_required_step() {
+        assert_eq!(quick_button(Phase::Idle, &[]), QuickButton::Dictate);
+        assert_eq!(
+            quick_button(Phase::Idle, &[model(true), mic(true, false), hotkey(None)]),
+            QuickButton::Dictate,
+            "only the optional hotkey open"
+        );
+        assert_eq!(
+            quick_button(Phase::Idle, &[model(false), mic(true, false)]),
+            QuickButton::Setup
+        );
+        assert_eq!(
+            quick_button(Phase::Idle, &[model(true), mic(false, true)]),
+            QuickButton::Setup
+        );
+        assert_eq!(
+            quick_button(
+                Phase::Idle,
+                &[model(false), mic(false, false), hotkey(None)]
+            ),
+            QuickButton::Setup
+        );
+        for steps in [vec![], vec![model(false)], vec![mic(false, true)]] {
+            assert_eq!(
+                quick_button(Phase::Recording, &steps),
+                QuickButton::Stop,
+                "a recording can always be stopped"
+            );
+            assert_eq!(
+                quick_button(Phase::Transcribing, &steps),
+                QuickButton::Transcribing
+            );
+        }
+    }
+
+    #[test]
+    fn the_quick_tooltip_names_the_hotkey_only_where_it_starts_one() {
+        assert_eq!(quick_tooltip(QuickButton::Dictate, None), "Dictate");
+        assert_eq!(
+            quick_tooltip(QuickButton::Dictate, Some("ctrl+alt+shift+d")),
+            "Dictate (ctrl+alt+shift+d)"
+        );
+        for key in [None, Some("cmd+shift+d")] {
+            assert_eq!(quick_tooltip(QuickButton::Stop, key), "Stop dictation");
+            assert_eq!(
+                quick_tooltip(QuickButton::Transcribing, key),
+                "Transcribing…"
+            );
+            assert_eq!(quick_tooltip(QuickButton::Setup, key), "Set up dictation");
+        }
     }
 
     #[test]

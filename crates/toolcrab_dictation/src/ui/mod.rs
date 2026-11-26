@@ -6,6 +6,7 @@ pub mod contract;
 mod language_picker;
 pub mod logic;
 pub mod panel;
+mod quick;
 mod section;
 
 use std::rc::Rc;

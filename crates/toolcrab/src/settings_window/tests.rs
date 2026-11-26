@@ -289,12 +289,12 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
     assert_eq!(
         counts,
         [
-            ("general", 17),
+            ("general", 18),
             ("modules", 11),
             ("agents", 3),
             ("clipboard", 9),
             ("audio", 6),
-            ("island", 28),
+            ("island", 29),
             ("color", 12),
             ("monitor", 1),
             ("timer", 3),

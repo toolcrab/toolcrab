@@ -2,6 +2,7 @@
 {"item":"audio.mic_mute","title_key":"audio.quick.mic_mute.title","title":"Mute the microphone","default":1,"shape":{"kind":"Toggle","width":26.0},"shape_with_timers":{"kind":"Toggle","width":26.0}}
 {"item":"awake.keep","title_key":"awake.quick.title","title":"Keep the Mac awake","default":2,"shape":{"kind":"Toggle","width":26.0},"shape_with_timers":{"kind":"Toggle","width":26.0}}
 {"item":"clipboard.privacy","title_key":"clipboard.quick.privacy.title","title":"Privacy mode","default":3,"shape":{"kind":"Toggle","width":26.0},"shape_with_timers":{"kind":"Toggle","width":26.0}}
+{"item":"dictation.dictate","title_key":"dictation.quick.title","title":"Dictation","default":4,"shape":{"kind":"Toggle","width":26.0},"shape_with_timers":{"kind":"Toggle","width":26.0}}
 {"item":"color.pick","title_key":"color.quick.pick.title","title":"Pick a colour","default":null,"shape":{"kind":"Toggle","width":26.0},"shape_with_timers":{"kind":"Toggle","width":26.0}}
 {"item":"monitor.gpu","title_key":"monitor.quick.gpu.title","title":"GPU load","default":null,"shape":{"kind":"Indicator","width":86.0},"shape_with_timers":{"kind":"Indicator","width":86.0}}
 {"item":"monitor.memory","title_key":"monitor.quick.memory.title","title":"Memory use","default":null,"shape":{"kind":"Indicator","width":86.0},"shape_with_timers":{"kind":"Indicator","width":86.0}}
