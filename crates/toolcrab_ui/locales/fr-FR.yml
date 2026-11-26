@@ -248,6 +248,14 @@ settings:
     desktop_file_missing: "l’environnement de bureau n’attribue des touches qu’à un Toolcrab installé."
     unsupported: "l’environnement de bureau n’offre aucun raccourci global."
     failed: "l’environnement de bureau n’a pas pu configurer les touches ; le journal indique pourquoi."
+    record: "Enregistrer"
+    press_keys: "Appuyez sur les touches…"
+    clear: "Effacer"
+    suggestions: "Suggestions"
+    needs_modifier:
+      macos: "Ajoutez %{cmd_key}, %{alt_key} ou %{ctrl_key} : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie."
+      others: "Ajoutez %{ctrl_key} ou %{alt_key} : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie."
+    unsupported_key: "Utilisez comme touche une lettre, un chiffre, Espace ou F1–F20."
   pages:
     general: "Général"
     modules: "Modules"
@@ -263,7 +271,7 @@ settings:
     homebrew: "Homebrew"
   general:
     hotkey_none: "Aucun"
-    hotkey_description: "Ouvre ou ferme le panneau de Toolcrab depuis n’importe quelle app, comme un clic sur son icône. Définissez-le avec `[general] hotkey` dans le fichier de configuration (par exemple « ctrl+opt+cmd+t »), puis redémarrez Toolcrab."
+    hotkey_description: "Ouvre ou ferme le panneau de Toolcrab depuis n’importe quelle app, comme un clic sur son icône."
     theme:
       system: "Système"
       light: "Clair"
@@ -309,7 +317,7 @@ settings:
       others: "Affiche la demande d’autorisation du système pour Toolcrab"
     hotkey_none: "Aucun"
     hotkey_invalid: "Section [clipboard] non valide"
-    hotkey_description: "Ouvre le presse-papiers depuis n’importe quelle app. Modifiez-le avec `[clipboard] hotkey` dans le fichier de configuration, puis redémarrez Toolcrab."
+    hotkey_description: "Ouvre le presse-papiers depuis n’importe quelle app."
     config_file: "Fichier de configuration"
     config_file_description: "Les réglages qui n’ont pas encore de commande ici se trouvent dans ce fichier."
     config_unknown: "Inconnu (HOME n’est pas défini)"
@@ -362,7 +370,7 @@ settings:
     show_activities_description: "De petites icônes qui restent tant qu’une activité est en cours, comme Garder éveillé."
     strip_thickness_description: "Épaisseur de la fine ligne en haut de l’écran tant que l’îlot est fermé. Un mince bord sombre s’ajoute à l’extérieur."
     hotkey_none: "Aucun"
-    hotkey_description: "Ouvre l’îlot depuis n’importe quelle app. Définissez-le avec `[island] hotkey` dans le fichier de configuration (par exemple « ctrl+opt+cmd+i »), puis redémarrez Toolcrab."
+    hotkey_description: "Ouvre l’îlot depuis n’importe quelle app."
     delay: "%{seconds} s"
     points: "%{points} pt"
   color:
@@ -401,7 +409,7 @@ settings:
     copy_description: "Une dictée terminée met son texte dans le presse-papiers."
     auto_paste_description: "La colle aussi si l’app au premier plan au début de la dictée l’est toujours."
     hotkey_invalid: "Section [dictation] non valide"
-    hotkey_description: "Démarre et arrête une dictée depuis n’importe quelle app. Modifiez-le avec `[dictation] hotkey` dans le fichier de configuration, puis redémarrez Toolcrab."
+    hotkey_description: "Démarre et arrête une dictée depuis n’importe quelle app."
   timer:
     sound_description: "Joue une fois le son système « Verre », au volume du système."
     default_minutes_description: "En minutes ; le bouton de la barre rapide démarre cette durée quand aucun minuteur n’est en cours."

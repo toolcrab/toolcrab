@@ -45,7 +45,8 @@
     "homebrew.card.terminal_tooltip": "It needs your password. Copies “%{command}” and opens Terminal: paste it there.",
     "homebrew.refusal.pinned": "%{name} is pinned. Unpin it in Terminal first.",
     "menus.window.minimize": "Minimize",
-    "settings.island.sections_description": "The tray menu shows every section; the island only the ones turned on here, in the order you turned them on."
+    "settings.island.sections_description": "The tray menu shows every section; the island only the ones turned on here, in the order you turned them on.",
+    "settings.hotkeys.needs_modifier": "Add ⌘, ⌥ or ⌃: without them a letter, digit or Space would take over typing."
   },
   "uk": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ — наступна; перетягніть, щоб змінити порядок, або ⌥⇧← / ⌥⇧→)",
@@ -93,7 +94,8 @@
     "homebrew.card.terminal_tooltip": "Потрібен пароль. Копіює «%{command}» і відкриває Термінал: вставте команду там.",
     "homebrew.refusal.pinned": "%{name} закріплено. Спершу відкріпіть його в Терміналі.",
     "menus.window.minimize": "Згорнути",
-    "settings.island.sections_description": "Меню в смузі меню показує всі розділи; острів — лише ввімкнені тут, у порядку ввімкнення."
+    "settings.island.sections_description": "Меню в смузі меню показує всі розділи; острів — лише ввімкнені тут, у порядку ввімкнення.",
+    "settings.hotkeys.needs_modifier": "Додайте ⌘, ⌥ або ⌃: без них літера, цифра чи пробіл заважали б звичайному введенню."
   },
   "ru": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ — следующая; перетащите, чтобы изменить порядок, или ⌥⇧← / ⌥⇧→)",
@@ -141,7 +143,8 @@
     "homebrew.card.terminal_tooltip": "Нужен пароль. Копирует «%{command}» и открывает Терминал: вставьте команду там.",
     "homebrew.refusal.pinned": "%{name} закреплён. Сначала открепите его в Терминале.",
     "menus.window.minimize": "Свернуть",
-    "settings.island.sections_description": "Меню в строке меню показывает все разделы; остров — только включённые здесь, в порядке включения."
+    "settings.island.sections_description": "Меню в строке меню показывает все разделы; остров — только включённые здесь, в порядке включения.",
+    "settings.hotkeys.needs_modifier": "Добавьте ⌘, ⌥ или ⌃: без них буква, цифра или пробел мешали бы обычному вводу."
   },
   "de": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ nächster; zum Sortieren ziehen oder ⌥⇧← / ⌥⇧→)",
@@ -189,7 +192,8 @@
     "homebrew.card.terminal_tooltip": "Erfordert Ihr Passwort. Kopiert „%{command}“ und öffnet Terminal: dort einsetzen.",
     "homebrew.refusal.pinned": "%{name} ist angeheftet. Zuerst im Terminal lösen.",
     "menus.window.minimize": "Im Dock ablegen",
-    "settings.island.sections_description": "Das Menü in der Menüleiste zeigt jeden Abschnitt, die Island nur die hier eingeschalteten, in der Reihenfolge des Einschaltens."
+    "settings.island.sections_description": "Das Menü in der Menüleiste zeigt jeden Abschnitt, die Island nur die hier eingeschalteten, in der Reihenfolge des Einschaltens.",
+    "settings.hotkeys.needs_modifier": "Mit ⌘, ⌥ oder ⌃ kombinieren: sonst würden ein Buchstabe, eine Ziffer oder die Leertaste das Tippen blockieren."
   },
   "es-419": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)",
@@ -237,7 +241,8 @@
     "homebrew.card.terminal_tooltip": "Requiere tu contraseña. Copia “%{command}” y abre Terminal: pégalo ahí.",
     "homebrew.refusal.pinned": "%{name} está fijado. Primero hay que liberarlo en Terminal.",
     "menus.window.minimize": "Minimizar",
-    "settings.island.sections_description": "El menú de la barra de menús muestra todas las secciones; la isla, solo las activadas aquí, en el orden en que se activaron."
+    "settings.island.sections_description": "El menú de la barra de menús muestra todas las secciones; la isla, solo las activadas aquí, en el orden en que se activaron.",
+    "settings.hotkeys.needs_modifier": "Agrega ⌘, ⌥ o ⌃: sin ellas, una letra, un dígito o Espacio interferiría con la escritura."
   },
   "es-ES": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)",
@@ -285,7 +290,8 @@
     "homebrew.card.terminal_tooltip": "Requiere tu contraseña. Copia “%{command}” y abre Terminal: pégalo allí.",
     "homebrew.refusal.pinned": "%{name} está fijado. Primero hay que liberarlo en Terminal.",
     "menus.window.minimize": "Minimizar",
-    "settings.island.sections_description": "El menú de la barra de menús muestra todas las secciones; la isla, solo las activadas aquí, en el orden en que se activaron."
+    "settings.island.sections_description": "El menú de la barra de menús muestra todas las secciones; la isla, solo las activadas aquí, en el orden en que se activaron.",
+    "settings.hotkeys.needs_modifier": "Añade ⌘, ⌥ o ⌃: sin ellas, una letra, un dígito o Espacio interferiría con la escritura."
   },
   "fr-CA": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ suivant; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)",
@@ -333,7 +339,8 @@
     "homebrew.card.terminal_tooltip": "Votre mot de passe est requis. Copie « %{command} » et ouvre Terminal : collez-la à cet endroit.",
     "homebrew.refusal.pinned": "%{name} est épinglé. Désépinglez-le d’abord dans Terminal.",
     "menus.window.minimize": "Placer dans le Dock",
-    "settings.island.sections_description": "Le menu de la barre des menus affiche toutes les sections; l’îlot seulement celles activées ici, dans l’ordre où vous les avez activées."
+    "settings.island.sections_description": "Le menu de la barre des menus affiche toutes les sections; l’îlot seulement celles activées ici, dans l’ordre où vous les avez activées.",
+    "settings.hotkeys.needs_modifier": "Ajoutez ⌘, ⌥ ou ⌃ : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie."
   },
   "fr-FR": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ suivant ; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)",
@@ -381,7 +388,8 @@
     "homebrew.card.terminal_tooltip": "Votre mot de passe est requis. Copie « %{command} » et ouvre Terminal : collez-la à cet endroit.",
     "homebrew.refusal.pinned": "%{name} est épinglé. Désépinglez-le d’abord dans Terminal.",
     "menus.window.minimize": "Placer dans le Dock",
-    "settings.island.sections_description": "Le menu de la barre des menus affiche toutes les sections ; l’îlot seulement celles activées ici, dans l’ordre où vous les avez activées."
+    "settings.island.sections_description": "Le menu de la barre des menus affiche toutes les sections ; l’îlot seulement celles activées ici, dans l’ordre où vous les avez activées.",
+    "settings.hotkeys.needs_modifier": "Ajoutez ⌘, ⌥ ou ⌃ : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie."
   },
   "it": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ successivo; trascina per riordinare, o ⌥⇧← / ⌥⇧→)",
@@ -429,7 +437,8 @@
     "homebrew.card.terminal_tooltip": "Serve la tua password. Copia “%{command}” e apre Terminale: incollalo lì.",
     "homebrew.refusal.pinned": "%{name} è bloccato. Prima sbloccalo nel Terminale.",
     "menus.window.minimize": "Contrai",
-    "settings.island.sections_description": "Il menu della barra mostra tutte le sezioni; l'isola solo quelle attivate qui, nell'ordine in cui le hai attivate."
+    "settings.island.sections_description": "Il menu della barra mostra tutte le sezioni; l'isola solo quelle attivate qui, nell'ordine in cui le hai attivate.",
+    "settings.hotkeys.needs_modifier": "Aggiungi ⌘, ⌥ o ⌃: senza, una lettera, una cifra o Spazio bloccherebbe la digitazione."
   },
   "ja": {
     "ui.tabs.tooltip": "%{title}（⌃⇥で次へ。ドラッグ、または⌥⇧← / ⌥⇧→で並べ替え）",
@@ -477,7 +486,8 @@
     "homebrew.card.terminal_tooltip": "パスワードが必要です。「%{command}」をコピーしてターミナルを開きます。そこにペーストしてください。",
     "homebrew.refusal.pinned": "%{name}はピン留めされています。先にターミナルでピン留めを解除してください。",
     "menus.window.minimize": "しまう",
-    "settings.island.sections_description": "メニューバーのメニューにはすべてのセクションが表示されます。アイランドには、ここでオンにしたものだけが、オンにした順に表示されます。"
+    "settings.island.sections_description": "メニューバーのメニューにはすべてのセクションが表示されます。アイランドには、ここでオンにしたものだけが、オンにした順に表示されます。",
+    "settings.hotkeys.needs_modifier": "⌘、⌥、⌃のいずれかを加えてください。ないと文字・数字・スペースが通常の入力を妨げます。"
   },
   "pt-BR": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ próxima; arraste para reordenar ou ⌥⇧← / ⌥⇧→)",
@@ -525,7 +535,8 @@
     "homebrew.card.terminal_tooltip": "Requer sua senha. Copia “%{command}” e abre o Terminal: cole lá.",
     "homebrew.refusal.pinned": "%{name} está fixado. Desafixe-o primeiro no Terminal.",
     "menus.window.minimize": "Minimizar",
-    "settings.island.sections_description": "O menu na barra de menus mostra todas as seções; a ilha, só as ativadas aqui, na ordem em que você as ativou."
+    "settings.island.sections_description": "O menu na barra de menus mostra todas as seções; a ilha, só as ativadas aqui, na ordem em que você as ativou.",
+    "settings.hotkeys.needs_modifier": "Adicione ⌘, ⌥ ou ⌃: sem elas, uma letra, um dígito ou Espaço atrapalharia a digitação."
   },
   "tr": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ sonraki; yeniden sıralamak için sürükleyin veya ⌥⇧← / ⌥⇧→)",
@@ -573,6 +584,7 @@
     "homebrew.card.terminal_tooltip": "Parolanız gerekiyor. “%{command}” komutunu kopyalar ve Terminal'i açar: oraya yapıştırın.",
     "homebrew.refusal.pinned": "%{name} sabitlenmiş. Önce Terminal'de sabitlemesini kaldırın.",
     "menus.window.minimize": "Küçült",
-    "settings.island.sections_description": "Menü çubuğu menüsü her bölümü gösterir; ada yalnızca burada açılanları, açtığınız sırayla gösterir."
+    "settings.island.sections_description": "Menü çubuğu menüsü her bölümü gösterir; ada yalnızca burada açılanları, açtığınız sırayla gösterir.",
+    "settings.hotkeys.needs_modifier": "⌘, ⌥ veya ⌃ ekleyin: bunlar olmadan bir harf, rakam veya Boşluk normal yazmayı engeller."
   }
 }

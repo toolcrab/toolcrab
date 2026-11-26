@@ -242,6 +242,14 @@ settings:
     desktop_file_missing: "masaüstü yalnızca yüklü bir Toolcrab'a tuş atar."
     unsupported: "masaüstü genel kısayol sunmuyor."
     failed: "masaüstü tuşları ayarlayamadı; nedeni günlükte yazıyor."
+    record: "Yakala"
+    press_keys: "Tuşlara basın…"
+    clear: "Temizle"
+    suggestions: "Öneriler"
+    needs_modifier:
+      macos: "%{cmd_key}, %{alt_key} veya %{ctrl_key} ekleyin: bunlar olmadan bir harf, rakam veya Boşluk normal yazmayı engeller."
+      others: "%{ctrl_key} veya %{alt_key} ekleyin: bunlar olmadan bir harf, rakam veya Boşluk normal yazmayı engeller."
+    unsupported_key: "Tuş olarak bir harf, rakam, Boşluk veya F1–F20 kullanın."
   pages:
     general: "Genel"
     modules: "Modüller"
@@ -257,7 +265,7 @@ settings:
     homebrew: "Homebrew"
   general:
     hotkey_none: "Yok"
-    hotkey_description: "Toolcrab panelini herhangi bir uygulamadan açar veya kapatır, simgesine tıklamak gibi. Yapılandırma dosyasında `[general] hotkey` olarak ayarlayın (örneğin “ctrl+opt+cmd+t”), sonra Toolcrab'ı yeniden başlatın."
+    hotkey_description: "Toolcrab panelini herhangi bir uygulamadan açar veya kapatır, simgesine tıklamak gibi."
     theme:
       system: "Sistem"
       light: "Açık"
@@ -303,7 +311,7 @@ settings:
       others: "Toolcrab için sistemin izin istemini gösterir"
     hotkey_none: "Yok"
     hotkey_invalid: "Geçersiz [clipboard] bölümü"
-    hotkey_description: "Panoyu herhangi bir uygulamadan açar. Yapılandırma dosyasında `[clipboard] hotkey` olarak değiştirin, sonra Toolcrab'ı yeniden başlatın."
+    hotkey_description: "Panoyu herhangi bir uygulamadan açar."
     config_file: "Yapılandırma dosyası"
     config_file_description: "Burada henüz denetimi olmayan ayarlar bu dosyadadır."
     config_unknown: "Bilinmiyor (HOME ayarlanmamış)"
@@ -355,7 +363,7 @@ settings:
     show_activities_description: "Bir şey çalışırken duran küçük simgeler; örneğin uyanık tutma."
     strip_thickness_description: "Ada kapalıyken ekranın üstündeki ince çizginin kalınlığı. Dışına ince, koyu bir kenar eklenir."
     hotkey_none: "Yok"
-    hotkey_description: "Adayı herhangi bir uygulamadan açar. Yapılandırma dosyasında `[island] hotkey` olarak ayarlayın (örneğin “ctrl+opt+cmd+i”), sonra Toolcrab'ı yeniden başlatın."
+    hotkey_description: "Adayı herhangi bir uygulamadan açar."
     delay: "%{seconds} sn"
     points: "%{points} pt"
   color:
@@ -394,7 +402,7 @@ settings:
     copy_description: "Biten bir dikte metnini panoya koyar."
     auto_paste_description: "Dikte başladığında öndeki uygulama hâlâ öndeyse metni yapıştırır da."
     hotkey_invalid: "Geçersiz [dictation] bölümü"
-    hotkey_description: "Herhangi bir uygulamadan dikteyi başlatır ve durdurur. Yapılandırma dosyasında `[dictation] hotkey` olarak değiştirin, sonra Toolcrab'ı yeniden başlatın."
+    hotkey_description: "Herhangi bir uygulamadan dikteyi başlatır ve durdurur."
   timer:
     sound_description: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."

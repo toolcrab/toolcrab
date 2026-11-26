@@ -96,8 +96,6 @@ fn apply_secret_settings(cx: &mut App) {
     cx.refresh_windows();
 }
 
-fn nothing(_: &mut App) {}
-
 /// Saves each change of a clipboard app rule (from the UI or a command) to
 /// `[clipboard.apps]`, then fetches the app's look and redraws.
 fn watch_app_rules(clipboard: &ClipboardHandle, cx: &mut App) {
@@ -286,7 +284,7 @@ impl FeatureUi for ClipboardFeatureUi {
 
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
         Some(match key {
-            "hotkey" => nothing,
+            "hotkey" => toolcrab_ui::hotkeys::rebind,
             "paste_on_select" => apply_paste_on_select,
             "passwords" | "password_signal" => apply_secret_settings,
             "privacy" => apply_privacy,

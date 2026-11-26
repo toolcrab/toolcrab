@@ -38,6 +38,8 @@ pub struct Host {
     /// A section's width before it is first measured, at `presentation`; `island` is the
     /// width it asks for in the island (`None`: the island's usual width).
     pub expected_width: fn(Presentation, Option<f32>) -> f32,
+    /// Registers the app's global hotkeys again as the settings give them now.
+    pub rebind_hotkeys: fn(&mut App),
 }
 
 impl Global for Host {}
@@ -138,6 +140,10 @@ pub fn close_panels(cx: &mut App) {
 
 pub fn config_path(cx: &App) -> Option<PathBuf> {
     (host(cx).config_path)(cx)
+}
+
+pub fn rebind_hotkeys(cx: &mut App) {
+    (host(cx).rebind_hotkeys)(cx)
 }
 
 pub fn expected_width(cx: &App, presentation: Presentation, island: Option<f32>) -> f32 {

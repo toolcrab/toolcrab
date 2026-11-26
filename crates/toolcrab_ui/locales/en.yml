@@ -250,6 +250,14 @@ settings:
     desktop_file_missing: "the desktop assigns keys only to an installed Toolcrab."
     unsupported: "the desktop offers no global shortcuts."
     failed: "the desktop could not set up the keys; the log says why."
+    record: "Record"
+    press_keys: "Press the keys…"
+    clear: "Clear"
+    suggestions: "Suggestions"
+    needs_modifier:
+      macos: "Add %{cmd_key}, %{alt_key} or %{ctrl_key}: without them a letter, digit or Space would take over typing."
+      others: "Add %{ctrl_key} or %{alt_key}: without them a letter, digit or Space would take over typing."
+    unsupported_key: "Use a letter, a digit, Space or F1–F20 as the key."
   pages:
     general: General
     modules: Modules
@@ -265,7 +273,7 @@ settings:
     homebrew: Homebrew
   general:
     hotkey_none: None
-    hotkey_description: "Opens or closes the Toolcrab panel from any app, like a click on its icon. Set it as `[general] hotkey` in the config file (for example \"ctrl+opt+cmd+t\"), then restart Toolcrab."
+    hotkey_description: "Opens or closes the Toolcrab panel from any app, like a click on its icon."
     theme:
       system: System
       light: Light
@@ -311,7 +319,7 @@ settings:
       others: "Shows the system's permission prompt for Toolcrab"
     hotkey_none: None
     hotkey_invalid: Invalid [clipboard] section
-    hotkey_description: Opens the clipboard from any app. Change it as `[clipboard] hotkey` in the config file, then restart Toolcrab.
+    hotkey_description: "Opens the clipboard from any app."
     config_file: Config file
     config_file_description: Settings that have no control here yet live in this file.
     config_unknown: Unknown (HOME is not set)
@@ -363,7 +371,7 @@ settings:
     show_activities_description: Small icons that stay while something runs, like keep awake.
     strip_thickness_description: "How thick the thin line at the top of the screen is while the island is closed. A thin dark edge is added around it, outside this size."
     hotkey_none: None
-    hotkey_description: Opens the island from any app. Set it as `[island] hotkey` in the config file (for example "ctrl+opt+cmd+i"), then restart Toolcrab.
+    hotkey_description: "Opens the island from any app."
     # A delay in seconds, written with up to two decimals ("0.3", "1").
     delay: "%{seconds} s"
     points: "%{points} pt"
@@ -403,7 +411,7 @@ settings:
     copy_description: "A finished dictation puts its text on the clipboard."
     auto_paste_description: "Also pastes it, if the app that was in front when the dictation started still is."
     hotkey_invalid: "Invalid [dictation] section"
-    hotkey_description: "Starts and stops a dictation from any app. Change it as `[dictation] hotkey` in the config file, then restart Toolcrab."
+    hotkey_description: "Starts and stops a dictation from any app."
   timer:
     sound_description: Plays the system sound “Glass” once, at the system volume.
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.

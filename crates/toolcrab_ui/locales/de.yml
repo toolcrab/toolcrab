@@ -242,6 +242,14 @@ settings:
     desktop_file_missing: "die Arbeitsumgebung weist Tasten nur einem installierten Toolcrab zu."
     unsupported: "die Arbeitsumgebung bietet keine globalen Tastenkürzel."
     failed: "die Arbeitsumgebung konnte die Tasten nicht einrichten; das Protokoll nennt den Grund."
+    record: "Aufnehmen"
+    press_keys: "Tasten drücken …"
+    clear: "Entfernen"
+    suggestions: "Vorschläge"
+    needs_modifier:
+      macos: "Mit %{cmd_key}, %{alt_key} oder %{ctrl_key} kombinieren: sonst würden ein Buchstabe, eine Ziffer oder die Leertaste das Tippen blockieren."
+      others: "Mit %{ctrl_key} oder %{alt_key} kombinieren: sonst würden ein Buchstabe, eine Ziffer oder die Leertaste das Tippen blockieren."
+    unsupported_key: "Als Taste einen Buchstaben, eine Ziffer, die Leertaste oder F1–F20 verwenden."
   pages:
     general: "Allgemein"
     modules: "Module"
@@ -257,7 +265,7 @@ settings:
     homebrew: "Homebrew"
   general:
     hotkey_none: "Keiner"
-    hotkey_description: "Öffnet oder schließt das Toolcrab-Panel aus jeder App, wie ein Klick auf sein Symbol. Als `[general] hotkey` in der Konfigurationsdatei festlegen (zum Beispiel „ctrl+opt+cmd+t“), dann Toolcrab neu starten."
+    hotkey_description: "Öffnet oder schließt das Toolcrab-Panel aus jeder App, wie ein Klick auf sein Symbol."
     theme:
       system: "System"
       light: "Hell"
@@ -303,7 +311,7 @@ settings:
       others: "Zeigt die Berechtigungsabfrage des Systems für Toolcrab"
     hotkey_none: "Keiner"
     hotkey_invalid: "Ungültiger Abschnitt [clipboard]"
-    hotkey_description: "Öffnet die Zwischenablage aus jeder App. Als `[clipboard] hotkey` in der Konfigurationsdatei ändern, dann Toolcrab neu starten."
+    hotkey_description: "Öffnet die Zwischenablage aus jeder App."
     config_file: "Konfigurationsdatei"
     config_file_description: "Einstellungen, die hier noch kein Bedienelement haben, stehen in dieser Datei."
     config_unknown: "Unbekannt (HOME ist nicht gesetzt)"
@@ -355,7 +363,7 @@ settings:
     show_activities_description: "Kleine Symbole, die bleiben, solange etwas läuft, etwa „Wach halten“."
     strip_thickness_description: "Wie dick die dünne Linie am oberen Bildschirmrand ist, solange die Island geschlossen ist. Ein dünner dunkler Rand kommt außen dazu."
     hotkey_none: "Keiner"
-    hotkey_description: "Öffnet die Island aus jeder App. Als `[island] hotkey` in der Konfigurationsdatei festlegen (zum Beispiel „ctrl+opt+cmd+i“), dann Toolcrab neu starten."
+    hotkey_description: "Öffnet die Island aus jeder App."
     delay: "%{seconds} s"
     points: "%{points} pt"
   color:
@@ -394,7 +402,7 @@ settings:
     copy_description: "Ein fertiges Diktat legt seinen Text in die Zwischenablage."
     auto_paste_description: "Fügt ihn auch ein, wenn die App, die beim Start des Diktats vorne war, es noch ist."
     hotkey_invalid: "Ungültiger Abschnitt [dictation]"
-    hotkey_description: "Startet und stoppt ein Diktat aus jeder App. Als `[dictation] hotkey` in der Konfigurationsdatei ändern, dann Toolcrab neu starten."
+    hotkey_description: "Startet und stoppt ein Diktat aus jeder App."
   timer:
     sound_description: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
     default_minutes_description: "Minuten; die Taste der Schnellleiste startet diese Dauer, wenn kein Timer läuft."

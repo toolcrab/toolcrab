@@ -236,6 +236,14 @@ settings:
     desktop_file_missing: "デスクトップはインストール済みのToolcrabにだけキーを割り当てます。"
     unsupported: "デスクトップにグローバルショートカットがありません。"
     failed: "デスクトップがキーを設定できませんでした。理由はログにあります。"
+    record: "記録"
+    press_keys: "キーを押してください…"
+    clear: "消去"
+    suggestions: "候補"
+    needs_modifier:
+      macos: "%{cmd_key}、%{alt_key}、%{ctrl_key}のいずれかを加えてください。ないと文字・数字・スペースが通常の入力を妨げます。"
+      others: "%{ctrl_key}か%{alt_key}を加えてください。ないと文字・数字・スペースが通常の入力を妨げます。"
+    unsupported_key: "キーには文字、数字、スペース、F1〜F20のいずれかを使ってください。"
   pages:
     general: "一般"
     modules: "モジュール"
@@ -251,7 +259,7 @@ settings:
     homebrew: "Homebrew"
   general:
     hotkey_none: "なし"
-    hotkey_description: "どのアプリからでもToolcrabのパネルを開閉します（アイコンのクリックと同じ）。設定ファイルの`[general] hotkey`で設定してから（例：「ctrl+opt+cmd+t」）、Toolcrabを再起動してください。"
+    hotkey_description: "どのアプリからでもToolcrabのパネルを開閉します（アイコンのクリックと同じ）。"
     theme:
       system: "システム"
       light: "ライト"
@@ -297,7 +305,7 @@ settings:
       others: "Toolcrabに対するシステムの許可の確認画面を表示します"
     hotkey_none: "なし"
     hotkey_invalid: "[clipboard]セクションが無効です"
-    hotkey_description: "どのアプリからでもクリップボードを開きます。設定ファイルの`[clipboard] hotkey`で変更してから、Toolcrabを再起動してください。"
+    hotkey_description: "どのアプリからでもクリップボードを開きます。"
     config_file: "設定ファイル"
     config_file_description: "ここにまだ項目がない設定は、このファイルにあります。"
     config_unknown: "不明（HOMEが設定されていません）"
@@ -348,7 +356,7 @@ settings:
     show_activities_description: "何かが動作している間表示される小さなアイコンです（「スリープさせない」など）。"
     strip_thickness_description: "アイランドが閉じている間、画面の上端に表示される細い線の太さです。外側に細い暗い縁が加わります。"
     hotkey_none: "なし"
-    hotkey_description: "どのアプリからでもアイランドを開きます。設定ファイルの`[island] hotkey`で設定してから（例：「ctrl+opt+cmd+i」）、Toolcrabを再起動してください。"
+    hotkey_description: "どのアプリからでもアイランドを開きます。"
     delay: "%{seconds}秒"
     points: "%{points} pt"
   color:
@@ -387,7 +395,7 @@ settings:
     copy_description: "終わった音声入力のテキストをクリップボードにコピーします。"
     auto_paste_description: "開始時に手前にあったアプリがまだ手前にあれば、ペーストもします。"
     hotkey_invalid: "[dictation]セクションが無効です"
-    hotkey_description: "どのアプリからでも音声入力を開始・停止します。設定ファイルの`[dictation] hotkey`で変更してから、Toolcrabを再起動してください。"
+    hotkey_description: "どのアプリからでも音声入力を開始・停止します。"
   timer:
     sound_description: "システムサウンド「Glass」を、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"

@@ -163,7 +163,7 @@ pub fn settings(section_ids: &[&'static str]) -> Vec<SettingSpec> {
             json!(defaults.hover_modifier),
             "A key that must be held for hover to open the island; none for no key. Fn cannot be read on Windows and acts as none there.",
         ),
-        spec(
+        toolcrab_ui::hotkeys::when_applied(spec(
             "hotkey",
             "Hotkey",
             Kind::Text {
@@ -173,8 +173,7 @@ pub fn settings(section_ids: &[&'static str]) -> Vec<SettingSpec> {
             toolcrab_ui::hotkey_setting_description!(
                 "Opens the island from any app, such as \"ctrl+opt+cmd+i\"; empty for none."
             ),
-        )
-        .restart("after Toolcrab restarts"),
+        )),
         spec(
             "close_on_leave",
             "Close when the pointer leaves the island",

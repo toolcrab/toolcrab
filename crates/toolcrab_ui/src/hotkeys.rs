@@ -1,18 +1,42 @@
 //! The global hotkeys as the Settings rows and the tray show them: why one from the settings
 //! did not register (the log alone is not seen), and the app's registered set with its latest
 //! status, which says the keys where the desktop assigns them. Keyed by the owner: `"open"`,
-//! `"island"` or a feature id.
+//! `"island"` or a feature id. Where Toolcrab registers the keys itself, a row records a new
+//! combination from a key press and stores it in the owner's setting (`SETTINGS`).
 
 use std::collections::BTreeMap;
 
 use gpui::prelude::*;
-use gpui::{App, Div, Global, SharedString, div};
-use gpui_component::button::Button;
-use gpui_component::{Sizable, h_flex};
-use toolcrab_platform::{HotkeyBinding, Hotkeys, HotkeysState, HotkeysStatus};
+use gpui::{AnyElement, App, Div, Global, Keystroke, SharedString, Subscription, Window, div};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::kbd::Kbd;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use serde_json::Value;
+use toolcrab_core::setting::SettingSpec;
+use toolcrab_platform::{
+    Hotkey, HotkeyBinding, Hotkeys, HotkeysState, HotkeysStatus, Key, Modifiers, OsWords,
+};
 
+use crate::host;
 use crate::settings_page::{Control, Text};
 use crate::t;
+
+/// Per owner, the registry setting (`section.key`) its row stores the combination in.
+pub const SETTINGS: [(&str, &str); 4] = [
+    ("open", "general.hotkey"),
+    ("island", "island.hotkey"),
+    ("clipboard", "clipboard.hotkey"),
+    ("dictation", "dictation.hotkey"),
+];
+
+/// The setting of `owner`'s hotkey; `None` for an owner `SETTINGS` does not name.
+pub fn setting(owner: &str) -> Option<&'static str> {
+    SETTINGS
+        .iter()
+        .find(|(known, _)| *known == owner)
+        .map(|(_, setting)| *setting)
+}
 
 /// What went wrong with a hotkey.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +116,35 @@ pub fn status(cx: &App) -> Option<&HotkeysStatus> {
         .map(|registered| &registered.status)
 }
 
+/// Unregisters the app's hotkeys (their handle is dropped) until `set_registered`.
+pub fn unregister(cx: &mut App) {
+    if cx.has_global::<Registered>() {
+        drop(cx.remove_global::<Registered>());
+    }
+}
+
+/// Registers the app's hotkeys again as the settings give them now (the app does it): the
+/// `FeatureUi::live` of a hotkey setting.
+pub fn rebind(cx: &mut App) {
+    host::rebind_hotkeys(cx);
+}
+
+/// The owners' hotkey texts as the app registered them last.
+#[derive(Default)]
+struct Bound(Vec<(&'static str, String)>);
+
+impl Global for Bound {}
+
+/// Keeps `texts`, the hotkey text of each owner just registered.
+pub fn set_bound(cx: &mut App, texts: Vec<(&'static str, String)>) {
+    cx.set_global(Bound(texts));
+}
+
+/// The hotkey text of each owner as registered last; empty before the first registration.
+pub fn bound(cx: &App) -> &[(&'static str, String)] {
+    cx.try_global::<Bound>().map_or(&[], |bound| &bound.0)
+}
+
 /// Asks the desktop for the keys again (its dialog shows once more).
 pub fn ask_again(cx: &App) {
     if let Some(registered) = cx.try_global::<Registered>() {
@@ -141,35 +194,354 @@ pub fn assigned(status: Option<&HotkeysStatus>, owner: &str) -> Assigned {
     }
 }
 
-/// The read-only value of `owner`'s hotkey row. Where the desktop assigns the keys it is the
-/// key the desktop gave (with the way to ask again or what went wrong); elsewhere `configured`,
-/// the setting's text as shown, and why `current`, the text tried, did not register.
+/// The value of `owner`'s hotkey row. Where the desktop assigns the keys it is the key the
+/// desktop gave (with the way to ask again or what went wrong). Elsewhere it records a
+/// combination into the owner's setting: `current`, the setting's text, shows as key caps
+/// (else `configured`, the page's text for it: none, invalid), with why it did not register.
 pub fn field(owner: &'static str, configured: String, current: String) -> Control {
-    Control::custom("hotkey", move |_, _, cx| {
-        if !crate::i18n::words().desktop_assigns_hotkeys {
-            return configured_text(&configured, problem(cx, owner, &current)).into_any_element();
+    Control::custom("hotkey", move |_, window, cx| {
+        if crate::i18n::words().desktop_assigns_hotkeys {
+            return assigned_field(owner, cx);
         }
-        let shown = assigned(status(cx), owner);
-        let key = shown.key.unwrap_or_else(|| t!("settings.hotkeys.none"));
-        let text = match shown.problem {
-            Some(problem) => format!("{key} — {}", t!(problem)),
-            None => key,
-        };
-        let row = h_flex()
-            .gap_2()
-            .items_center()
-            .child(div().text_sm().child(text));
-        if !shown.ask {
-            return row.into_any_element();
+        match setting(owner) {
+            Some(setting) => recorder(owner, setting, &configured, &current, window, cx),
+            None => configured_text(&configured, problem(cx, owner, &current)).into_any_element(),
         }
-        row.child(
-            Button::new(SharedString::from(format!("hotkeys-ask-{owner}")))
-                .label(t!("settings.hotkeys.assign"))
-                .small()
-                .on_click(|_, _, cx| ask_again(cx)),
-        )
-        .into_any_element()
     })
+}
+
+/// The key the desktop gave `owner`, with the way to ask again or what went wrong.
+fn assigned_field(owner: &'static str, cx: &App) -> AnyElement {
+    let shown = assigned(status(cx), owner);
+    let key = shown.key.unwrap_or_else(|| t!("settings.hotkeys.none"));
+    let text = match shown.problem {
+        Some(problem) => format!("{key} — {}", t!(problem)),
+        None => key,
+    };
+    let row = h_flex()
+        .gap_2()
+        .items_center()
+        .child(div().text_sm().child(text));
+    if !shown.ask {
+        return row.into_any_element();
+    }
+    row.child(
+        Button::new(SharedString::from(format!("hotkeys-ask-{owner}")))
+            .label(t!("settings.hotkeys.assign"))
+            .small()
+            .on_click(|_, _, cx| ask_again(cx)),
+    )
+    .into_any_element()
+}
+
+/// The recording row: from the edge in, Record, the key caps (a click records too), Clear
+/// while a key is set, the suggestions; under them why the key does not work, or while
+/// listening why a press was refused.
+fn recorder(
+    owner: &'static str,
+    setting: &'static str,
+    configured: &str,
+    current: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let listening = is_listening(cx, owner);
+    if listening && !window.is_window_active() {
+        cx.defer(stop);
+    }
+    let id = |part: &str| SharedString::from(format!("hotkey-{part}-{owner}"));
+    let caps = keystroke(current);
+    let value = if listening {
+        div()
+            .px_2()
+            .py_0p5()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().ring)
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(t!("settings.hotkeys.press_keys"))
+            .into_any_element()
+    } else {
+        match &caps {
+            Some(stroke) => Kbd::new(stroke.clone()).outline().into_any_element(),
+            None => div()
+                .text_sm()
+                .child(configured.to_string())
+                .into_any_element(),
+        }
+    };
+    let value = div()
+        .id(id("value"))
+        .cursor_pointer()
+        .child(value)
+        .on_click(move |_, window, cx| {
+            if !is_listening(cx, owner) {
+                listen(owner, setting, window, cx);
+            }
+        });
+    let record = Button::new(id("record"))
+        .label(t!("settings.hotkeys.record"))
+        .small()
+        .selected(listening)
+        .on_click(move |_, window, cx| {
+            if is_listening(cx, owner) {
+                stop(cx);
+            } else {
+                listen(owner, setting, window, cx);
+            }
+        });
+    let mut controls = h_flex().gap_2().items_center();
+    if !listening {
+        let offered = suggestions(owner, current, &crate::i18n::words(), bound(cx));
+        if !offered.is_empty() {
+            controls = controls.child(suggestions_button(owner, setting, offered));
+        }
+        if !current.trim().is_empty() {
+            controls = controls.child(
+                Button::new(id("clear"))
+                    .label(t!("settings.hotkeys.clear"))
+                    .small()
+                    .ghost()
+                    .on_click(move |_, _, cx| host::store(setting, Value::from(""), cx)),
+            );
+        }
+    }
+    let line = if listening {
+        refused(cx, owner)
+    } else {
+        problem(cx, owner, current).map(|problem| {
+            let shown = caps
+                .as_ref()
+                .map_or_else(|| current.trim().to_string(), Kbd::format);
+            format!("{shown} — {}", t!(problem.text_key()))
+        })
+    };
+    let danger = cx.theme().danger;
+    v_flex()
+        .id(id("recorder"))
+        .items_end()
+        .gap_1()
+        .on_mouse_down_out(move |_, _, cx| {
+            if is_listening(cx, owner) {
+                stop(cx);
+            }
+        })
+        .child(controls.child(value).child(record))
+        .children(line.map(|line| div().text_xs().text_color(danger).child(line)))
+        .into_any_element()
+}
+
+/// The menu of `offered` combinations; choosing one stores it in `setting`.
+fn suggestions_button(
+    owner: &'static str,
+    setting: &'static str,
+    offered: Vec<Hotkey>,
+) -> impl IntoElement {
+    Button::new(SharedString::from(format!("hotkey-suggestions-{owner}")))
+        .label(t!("settings.hotkeys.suggestions"))
+        .small()
+        .ghost()
+        .dropdown_menu(move |menu, _, _| {
+            offered.iter().fold(menu, |menu, hotkey| {
+                let text = hotkey.text(&crate::i18n::words());
+                menu.item(
+                    PopupMenuItem::new(Kbd::format(&stroke(hotkey))).on_click(move |_, _, cx| {
+                        host::store(setting, Value::from(text.as_str()), cx)
+                    }),
+                )
+            })
+        })
+}
+
+/// The row that listens for a combination, with the interceptor that takes every key press
+/// meanwhile, and the row whose last press was refused, with the line that says why.
+#[derive(Default)]
+struct Recorder {
+    listening: Option<(&'static str, Subscription)>,
+    refused: Option<(&'static str, String)>,
+}
+
+impl Global for Recorder {}
+
+fn is_listening(cx: &App, owner: &str) -> bool {
+    cx.try_global::<Recorder>()
+        .and_then(|recorder| recorder.listening.as_ref())
+        .is_some_and(|(listening, _)| *listening == owner)
+}
+
+fn refused(cx: &App, owner: &str) -> Option<String> {
+    let (refused, line) = cx.try_global::<Recorder>()?.refused.as_ref()?;
+    (*refused == owner).then(|| line.clone())
+}
+
+/// Makes `owner`'s row listen: each key press of the app goes to it (no key binding, no text
+/// field gets it) until a valid combination is stored in `setting`, Escape or a click elsewhere.
+fn listen(owner: &'static str, setting: &'static str, window: &mut Window, cx: &mut App) {
+    // A registered combination never reaches the window, so the app's keys are off meanwhile.
+    unregister(cx);
+    window.blur(cx);
+    let intercept = cx.intercept_keystrokes(move |event, _, cx| {
+        cx.stop_propagation();
+        let recorded = recorded(&event.keystroke, &crate::i18n::words());
+        // Taking it may drop this interceptor, which must not happen while it runs.
+        cx.defer(move |cx| take(owner, setting, recorded, cx));
+    });
+    let recorder = cx.default_global::<Recorder>();
+    recorder.listening = Some((owner, intercept));
+    recorder.refused = None;
+    cx.refresh_windows();
+}
+
+/// What `owner`'s listening row does with a press: a refused one keeps it listening.
+fn take(owner: &'static str, setting: &'static str, recorded: Recorded, cx: &mut App) {
+    if !is_listening(cx, owner) {
+        return;
+    }
+    let line = match recorded {
+        Recorded::Waiting => return,
+        Recorded::Cancel => return stop(cx),
+        Recorded::Refused(reason) => t!(reason),
+        Recorded::Text(text) => match Hotkey::parse(&text) {
+            Ok(Some(hotkey)) if used_by_other(owner, &hotkey, bound(cx)) => format!(
+                "{} — {}",
+                Kbd::format(&stroke(&hotkey)),
+                t!(HotkeyProblem::Duplicate.text_key())
+            ),
+            _ => return save(setting, text, cx),
+        },
+    };
+    cx.default_global::<Recorder>().refused = Some((owner, line));
+    cx.refresh_windows();
+}
+
+/// Ends listening without a change and registers the app's keys again.
+fn stop(cx: &mut App) {
+    let was_listening = cx
+        .try_global::<Recorder>()
+        .is_some_and(|recorder| recorder.listening.is_some());
+    cx.set_global(Recorder::default());
+    if was_listening {
+        rebind(cx);
+    }
+    cx.refresh_windows();
+}
+
+/// Ends listening and stores `text` in `setting`, whose `live` registers the keys again.
+fn save(setting: &'static str, text: String, cx: &mut App) {
+    cx.set_global(Recorder::default());
+    host::store(setting, Value::from(text), cx);
+    if !cx.has_global::<Registered>() {
+        // The store was refused (logged), so nothing registered the keys.
+        rebind(cx);
+    }
+    cx.refresh_windows();
+}
+
+/// What a key press means to a listening row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recorded {
+    /// A modifier alone: keep listening.
+    Waiting,
+    /// Escape: stop without a change.
+    Cancel,
+    /// Not a hotkey; the key of the text that says why.
+    Refused(&'static str),
+    /// The setting's text of the combination (`Hotkey::text`).
+    Text(String),
+}
+
+/// What `keystroke` records, written with `words`; what `Hotkey::parse` refuses is refused.
+/// The Fn modifier is left out: macOS sets it for every function and arrow key.
+pub fn recorded(keystroke: &Keystroke, words: &OsWords) -> Recorded {
+    let key = keystroke.key.to_lowercase();
+    match key.as_str() {
+        "escape" => return Recorded::Cancel,
+        "shift" | "control" | "alt" | "platform" | "function" => return Recorded::Waiting,
+        _ => {}
+    }
+    let Ok(Some(alone)) = Hotkey::parse(&format!("ctrl+{key}")) else {
+        return Recorded::Refused(crate::key!("settings.hotkeys.unsupported_key"));
+    };
+    let held = keystroke.modifiers;
+    let hotkey = Hotkey {
+        modifiers: Modifiers {
+            command: held.platform,
+            shift: held.shift,
+            option: held.alt,
+            control: held.control,
+        },
+        key: alone.key,
+    };
+    let text = hotkey.text(words);
+    match Hotkey::parse(&text) {
+        Ok(Some(_)) => Recorded::Text(text),
+        _ => Recorded::Refused(crate::key!("settings.hotkeys.needs_modifier")),
+    }
+}
+
+/// The keystroke of hotkey text `text`, for key caps; `None` for no hotkey or a bad text.
+pub fn keystroke(text: &str) -> Option<Keystroke> {
+    Hotkey::parse(text)
+        .ok()
+        .flatten()
+        .map(|hotkey| stroke(&hotkey))
+}
+
+fn stroke(hotkey: &Hotkey) -> Keystroke {
+    let key = match hotkey.key {
+        Key::Letter(letter) => letter.to_string(),
+        Key::Digit(digit) => digit.to_string(),
+        Key::Function(number) => format!("f{number}"),
+        Key::Space => "space".into(),
+    };
+    Keystroke {
+        modifiers: gpui::Modifiers {
+            control: hotkey.modifiers.control,
+            alt: hotkey.modifiers.option,
+            shift: hotkey.modifiers.shift,
+            platform: hotkey.modifiers.command,
+            function: false,
+        },
+        key,
+        key_char: None,
+    }
+}
+
+/// Whether an owner in `bound` other than `owner` has `hotkey`'s combination.
+fn used_by_other(owner: &str, hotkey: &Hotkey, bound: &[(&'static str, String)]) -> bool {
+    bound.iter().any(|(other, text)| {
+        *other != owner && Hotkey::parse(text).ok().flatten().as_ref() == Some(hotkey)
+    })
+}
+
+/// `owner`'s suggestions in `words`, without the one `current` is and those another owner in
+/// `bound` has.
+pub fn suggestions(
+    owner: &str,
+    current: &str,
+    words: &OsWords,
+    bound: &[(&'static str, String)],
+) -> Vec<Hotkey> {
+    let current = Hotkey::parse(current).ok().flatten();
+    words
+        .hotkey_suggestions
+        .iter()
+        .filter(|(known, _)| *known == owner)
+        .flat_map(|(_, texts)| texts.iter())
+        .filter_map(|text| Hotkey::parse(text).ok().flatten())
+        .filter(|hotkey| Some(*hotkey) != current && !used_by_other(owner, hotkey, bound))
+        .collect()
+}
+
+/// A hotkey setting as the registry keeps it: applied at once where Toolcrab registers the
+/// keys; where the desktop assigns them, proposed to it at the next start.
+pub fn when_applied(spec: SettingSpec) -> SettingSpec {
+    if crate::i18n::words().desktop_assigns_hotkeys {
+        spec.restart("after Toolcrab restarts")
+    } else {
+        spec
+    }
 }
 
 /// `text`, with what kept it from registering.
@@ -182,12 +554,12 @@ fn configured_text(text: &str, problem: Option<HotkeyProblem>) -> Div {
 }
 
 /// The description of a hotkey row: where the desktop assigns the keys, where to change them;
-/// elsewhere `in_config`, the key of the text that names the setting in the config file.
-pub fn description(in_config: &'static str) -> Text {
+/// elsewhere `own`, the key of the text that says what the hotkey does.
+pub fn description(own: &'static str) -> Text {
     if crate::i18n::words().desktop_assigns_hotkeys {
         Text::Key(crate::key!("settings.hotkeys.desktop_description"))
     } else {
-        Text::Key(in_config)
+        Text::Key(own)
     }
 }
 
@@ -368,6 +740,317 @@ mod tests {
                 );
             }
         }
+    }
+
+    use toolcrab_platform::os_words::{LINUX, MACOS, WINDOWS};
+
+    fn press(key: &str, [control, alt, shift, platform]: [bool; 4]) -> Keystroke {
+        Keystroke {
+            modifiers: gpui::Modifiers {
+                control,
+                alt,
+                shift,
+                platform,
+                function: false,
+            },
+            key: key.into(),
+            key_char: None,
+        }
+    }
+
+    const NONE: [bool; 4] = [false; 4];
+    const CTRL_OPT: [bool; 4] = [true, true, false, false];
+    const NEEDS_MODIFIER: &str = "settings.hotkeys.needs_modifier";
+    const UNSUPPORTED: &str = "settings.hotkeys.unsupported_key";
+
+    fn text(text: &str) -> Recorded {
+        Recorded::Text(text.into())
+    }
+
+    #[test]
+    fn a_press_records_every_modifier_set_with_every_kind_of_key() {
+        for words in [MACOS, WINDOWS, LINUX] {
+            for bits in 0..16_u8 {
+                let held = [bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0];
+                let [control, alt, _, platform] = held;
+                for key in ["a", "z", "0", "9", "space", "f1", "f20"] {
+                    let recorded = recorded(&press(key, held), &words);
+                    if control || alt || platform || key.starts_with('f') {
+                        let Recorded::Text(written) = &recorded else {
+                            panic!("{key} {held:?}: {recorded:?}");
+                        };
+                        let hotkey = Hotkey::parse(written).unwrap().unwrap();
+                        assert_eq!(hotkey.text(&words), *written, "in the OS's form");
+                        assert_eq!(keystroke(written), Some(press(key, held)), "and back");
+                    } else {
+                        assert_eq!(
+                            recorded,
+                            Recorded::Refused(NEEDS_MODIFIER),
+                            "{key} {held:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            recorded(&press("d", [true, true, false, true]), &MACOS),
+            text("ctrl+opt+cmd+d")
+        );
+        assert_eq!(
+            recorded(&press("d", [true, true, true, false]), &WINDOWS),
+            text("ctrl+alt+shift+d")
+        );
+        assert_eq!(
+            recorded(&press("space", CTRL_OPT), &WINDOWS),
+            text("ctrl+alt+space")
+        );
+        assert_eq!(
+            recorded(&press("t", [false, false, true, true]), &LINUX),
+            text("shift+super+t")
+        );
+    }
+
+    #[test]
+    fn a_letter_digit_or_space_without_cmd_opt_or_ctrl_is_refused_a_function_key_is_not() {
+        for key in ["a", "5", "space"] {
+            assert_eq!(
+                recorded(&press(key, NONE), &MACOS),
+                Recorded::Refused(NEEDS_MODIFIER),
+                "{key} alone"
+            );
+            assert_eq!(
+                recorded(&press(key, [false, false, true, false]), &MACOS),
+                Recorded::Refused(NEEDS_MODIFIER),
+                "shift+{key}"
+            );
+        }
+        assert_eq!(recorded(&press("f5", NONE), &MACOS), text("f5"));
+        assert_eq!(
+            recorded(&press("f12", [false, false, true, false]), &MACOS),
+            text("shift+f12")
+        );
+    }
+
+    #[test]
+    fn a_modifier_alone_keeps_listening_and_escape_cancels() {
+        for key in ["shift", "control", "alt", "platform", "function"] {
+            assert_eq!(
+                recorded(&press(key, NONE), &MACOS),
+                Recorded::Waiting,
+                "{key}"
+            );
+            assert_eq!(
+                recorded(&press(key, [true, true, true, true]), &MACOS),
+                Recorded::Waiting,
+                "{key} with the others held"
+            );
+        }
+        assert_eq!(recorded(&press("escape", NONE), &MACOS), Recorded::Cancel);
+        assert_eq!(
+            recorded(&press("escape", CTRL_OPT), &WINDOWS),
+            Recorded::Cancel,
+            "with modifiers too"
+        );
+    }
+
+    #[test]
+    fn keys_a_hotkey_cannot_have_are_refused_whatever_is_held() {
+        for key in [
+            "left",
+            "up",
+            "enter",
+            "tab",
+            "backspace",
+            "delete",
+            "home",
+            ";",
+            "-",
+            "+",
+            "=",
+            ",",
+            "f0",
+            "f21",
+            "é",
+            "ж",
+            "",
+            "capslock",
+        ] {
+            assert_eq!(
+                recorded(&press(key, CTRL_OPT), &MACOS),
+                Recorded::Refused(UNSUPPORTED),
+                "{key:?}"
+            );
+            assert_eq!(
+                recorded(&press(key, NONE), &WINDOWS),
+                Recorded::Refused(UNSUPPORTED),
+                "{key:?} alone"
+            );
+        }
+    }
+
+    #[test]
+    fn an_upper_case_key_and_the_fn_flag_record_as_the_plain_key() {
+        assert_eq!(recorded(&press("D", CTRL_OPT), &MACOS), text("ctrl+opt+d"));
+        assert_eq!(recorded(&press("F5", NONE), &MACOS), text("f5"));
+        assert_eq!(
+            recorded(&press("SPACE", CTRL_OPT), &MACOS),
+            text("ctrl+opt+space")
+        );
+        let mut with_fn = press("f5", NONE);
+        with_fn.modifiers.function = true;
+        assert_eq!(
+            recorded(&with_fn, &MACOS),
+            text("f5"),
+            "macOS sets Fn for F-keys"
+        );
+        let mut typed = press("s", CTRL_OPT);
+        typed.key_char = Some("ß".into());
+        assert_eq!(
+            recorded(&typed, &MACOS),
+            text("ctrl+opt+s"),
+            "the key, not what it types"
+        );
+    }
+
+    #[test]
+    fn a_text_shows_as_its_keystroke_and_no_or_a_bad_text_as_none() {
+        assert_eq!(
+            keystroke("ctrl+opt+cmd+v"),
+            Some(press("v", [true, true, false, true]))
+        );
+        assert_eq!(
+            keystroke(" Shift+Super+T "),
+            Some(press("t", [false, false, true, true])),
+            "any way the parser reads"
+        );
+        assert_eq!(keystroke("f20"), Some(press("f20", NONE)));
+        for text in ["", "  ", "shift+v", "cmd+", "cmd+enter", "cmd+v+b"] {
+            assert_eq!(keystroke(text), None, "{text:?}");
+        }
+    }
+
+    fn bound(set: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+        set.iter()
+            .map(|(id, text)| (*id, text.to_string()))
+            .collect()
+    }
+
+    fn written(hotkeys: Vec<Hotkey>, words: &OsWords) -> Vec<String> {
+        hotkeys.iter().map(|hotkey| hotkey.text(words)).collect()
+    }
+
+    #[test]
+    fn suggestions_leave_out_what_another_owner_has_and_the_current_key() {
+        let free = suggestions("dictation", "", &MACOS, &[]);
+        assert_eq!(
+            written(free, &MACOS),
+            ["ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"]
+        );
+        let used = bound(&[
+            ("clipboard", "ctrl+opt+cmd+v"),
+            ("island", "cmd+opt+ctrl+SPACE"),
+            ("dictation", "ctrl+opt+d"),
+        ]);
+        assert_eq!(
+            written(
+                suggestions("dictation", "ctrl+opt+d", &MACOS, &used),
+                &MACOS
+            ),
+            ["ctrl+opt+cmd+d"],
+            "another's however written, and its own current one"
+        );
+        assert_eq!(
+            written(suggestions("dictation", "f5", &MACOS, &used), &MACOS),
+            ["ctrl+opt+cmd+d", "ctrl+opt+d"],
+            "its own registered key is not another's"
+        );
+        assert_eq!(
+            written(suggestions("clipboard", "", &WINDOWS, &[]), &WINDOWS),
+            ["ctrl+alt+shift+v"]
+        );
+        assert!(
+            suggestions("clipboard", "ctrl+opt+cmd+v", &MACOS, &[]).is_empty(),
+            "its only one is its key already: no menu"
+        );
+        let all = bound(&[
+            ("open", "ctrl+opt+cmd+d"),
+            ("island", "ctrl+opt+cmd+space"),
+            ("clipboard", "ctrl+opt+d"),
+        ]);
+        assert!(
+            suggestions("dictation", "", &MACOS, &all).is_empty(),
+            "all taken"
+        );
+        assert!(suggestions("stranger", "", &MACOS, &[]).is_empty());
+        assert!(
+            suggestions("dictation", "", &LINUX, &[]).is_empty(),
+            "the desktop picks the keys"
+        );
+    }
+
+    #[test]
+    fn every_owner_names_its_setting() {
+        assert_eq!(setting("open"), Some("general.hotkey"));
+        assert_eq!(setting("island"), Some("island.hotkey"));
+        assert_eq!(setting("clipboard"), Some("clipboard.hotkey"));
+        assert_eq!(setting("dictation"), Some("dictation.hotkey"));
+        assert_eq!(setting("audio"), None);
+        assert_eq!(setting(""), None);
+        for (owner, _) in MACOS
+            .hotkey_suggestions
+            .iter()
+            .chain(WINDOWS.hotkey_suggestions)
+        {
+            assert!(setting(owner).is_some(), "{owner}");
+        }
+    }
+
+    #[test]
+    fn the_recorder_texts_are_in_every_language() {
+        for key in [
+            "settings.hotkeys.record",
+            "settings.hotkeys.press_keys",
+            "settings.hotkeys.clear",
+            "settings.hotkeys.suggestions",
+            NEEDS_MODIFIER,
+            UNSUPPORTED,
+        ] {
+            for os in [MACOS, WINDOWS] {
+                for language in crate::i18n::LANGUAGES {
+                    let text = crate::i18n::text_for(language.code, &os, key, &[]);
+                    assert!(
+                        !text.is_empty() && !text.contains("settings.") && !text.contains("%{"),
+                        "{key} in {} on {}: {text}",
+                        language.code,
+                        os.name
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            crate::i18n::text_for("en", &MACOS, NEEDS_MODIFIER, &[]),
+            "Add ⌘, ⌥ or ⌃: without them a letter, digit or Space would take over typing."
+        );
+        assert_eq!(
+            crate::i18n::text_for("en", &WINDOWS, NEEDS_MODIFIER, &[]),
+            "Add Ctrl or Alt: without them a letter, digit or Space would take over typing."
+        );
+    }
+
+    #[test]
+    fn a_hotkey_setting_applies_at_once_unless_the_desktop_assigns_the_keys() {
+        let spec = when_applied(SettingSpec::new(
+            "island",
+            "hotkey",
+            "Hotkey",
+            toolcrab_core::setting::Kind::Bool,
+            serde_json::json!(""),
+            "x",
+        ));
+        let restart = crate::i18n::words()
+            .desktop_assigns_hotkeys
+            .then_some("after Toolcrab restarts");
+        assert_eq!(spec.restart, restart);
     }
 
     #[test]

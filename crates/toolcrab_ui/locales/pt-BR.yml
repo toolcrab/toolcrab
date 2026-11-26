@@ -248,6 +248,14 @@ settings:
     desktop_file_missing: "o ambiente de trabalho só atribui teclas a um Toolcrab instalado."
     unsupported: "o ambiente de trabalho não oferece atalhos globais."
     failed: "o ambiente de trabalho não conseguiu configurar as teclas; o log diz por quê."
+    record: "Gravar"
+    press_keys: "Pressione as teclas…"
+    clear: "Limpar"
+    suggestions: "Sugestões"
+    needs_modifier:
+      macos: "Adicione %{cmd_key}, %{alt_key} ou %{ctrl_key}: sem elas, uma letra, um dígito ou Espaço atrapalharia a digitação."
+      others: "Adicione %{ctrl_key} ou %{alt_key}: sem elas, uma letra, um dígito ou Espaço atrapalharia a digitação."
+    unsupported_key: "Use como tecla uma letra, um dígito, Espaço ou F1–F20."
   pages:
     general: "Geral"
     modules: "Módulos"
@@ -263,7 +271,7 @@ settings:
     homebrew: "Homebrew"
   general:
     hotkey_none: "Nenhum"
-    hotkey_description: "Abre ou fecha o painel do Toolcrab em qualquer app, como um clique no seu ícone. Defina-o como `[general] hotkey` no arquivo de configuração (por exemplo \"ctrl+opt+cmd+t\") e reinicie o Toolcrab."
+    hotkey_description: "Abre ou fecha o painel do Toolcrab em qualquer app, como um clique no seu ícone."
     theme:
       system: "Sistema"
       light: "Claro"
@@ -309,7 +317,7 @@ settings:
       others: "Mostra a solicitação de permissão do sistema para o Toolcrab"
     hotkey_none: "Nenhum"
     hotkey_invalid: "Seção [clipboard] inválida"
-    hotkey_description: "Abre a Área de Transferência em qualquer app. Altere-o como `[clipboard] hotkey` no arquivo de configuração e reinicie o Toolcrab."
+    hotkey_description: "Abre a Área de Transferência em qualquer app."
     config_file: "Arquivo de configuração"
     config_file_description: "Os ajustes que ainda não têm controle aqui ficam neste arquivo."
     config_unknown: "Desconhecido (HOME não está definido)"
@@ -362,7 +370,7 @@ settings:
     show_activities_description: "Pequenos ícones que ficam enquanto algo está em andamento, como Manter ativo."
     strip_thickness_description: "Qual a espessura da linha fina no alto da tela enquanto a ilha está fechada. Uma borda escura e fina é acrescentada por fora."
     hotkey_none: "Nenhum"
-    hotkey_description: "Abre a ilha em qualquer app. Defina-o como `[island] hotkey` no arquivo de configuração (por exemplo \"ctrl+opt+cmd+i\") e reinicie o Toolcrab."
+    hotkey_description: "Abre a ilha em qualquer app."
     delay: "%{seconds} s"
     points: "%{points} pt"
   color:
@@ -401,7 +409,7 @@ settings:
     copy_description: "Um ditado terminado coloca o texto na Área de Transferência."
     auto_paste_description: "Também cola o texto, se o app em primeiro plano no início do ditado ainda estiver."
     hotkey_invalid: "Seção [dictation] inválida"
-    hotkey_description: "Inicia e para um ditado em qualquer app. Altere-o como `[dictation] hotkey` no arquivo de configuração e reinicie o Toolcrab."
+    hotkey_description: "Inicia e para um ditado em qualquer app."
   timer:
     sound_description: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
     default_minutes_description: "Minutos; o botão da barra rápida inicia este tempo quando nenhum timer está em andamento."

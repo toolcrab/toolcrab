@@ -925,9 +925,9 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("", "theme") | ("general", "hide_from_capture" | "tab_order") => nothing,
         // Read when the popover opens, at each notice, at each request, or at a (MCP) start.
         ("popover", "quick" | "section")
-        | ("general", "hotkey")
-        | ("island", "notify_copy" | "notify_volume" | "hotkey")
+        | ("island", "notify_copy" | "notify_volume")
         | ("agents", _) => nothing,
+        ("general" | "island", "hotkey") => crate::tray::rebind_hotkeys,
         ("general", "language") => crate::language::apply,
         ("general", "launch_at_login") => crate::login_item::apply,
         ("general", "theme_light" | "theme_dark") => crate::theme::apply,

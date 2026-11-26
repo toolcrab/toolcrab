@@ -123,6 +123,7 @@ fn install_host(cx: &mut App) {
         close_panels,
         config_path: settings::config_path,
         expected_width,
+        rebind_hotkeys: crate::tray::rebind_hotkeys,
     });
 }
 

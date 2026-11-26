@@ -172,7 +172,7 @@ pub fn settings() -> Vec<SettingSpec> {
             "Also paste the copied text when the app that was in front at the start still is \
              (needs Accessibility).",
         ),
-        spec(
+        toolcrab_ui::hotkeys::when_applied(spec(
             "hotkey",
             "Global hotkey",
             Kind::Text {
@@ -182,8 +182,7 @@ pub fn settings() -> Vec<SettingSpec> {
             toolcrab_ui::hotkey_setting_description!(
                 "Starts and stops a dictation from any app, such as \"ctrl+opt+cmd+d\"; empty for none."
             ),
-        )
-        .restart("after Toolcrab restarts"),
+        )),
     ]
 }
 
@@ -984,6 +983,10 @@ mod tests {
         assert!(ok("hotkey", json!("")));
         assert!(ok("hotkey", json!("ctrl+opt+cmd+d")));
         assert!(!ok("hotkey", json!("ctrl++d")));
-        assert!(spec("hotkey").restart.is_some());
+        assert_eq!(
+            spec("hotkey").restart.is_some(),
+            toolcrab_ui::i18n::words().desktop_assigns_hotkeys,
+            "applied at once where Toolcrab registers the keys"
+        );
     }
 }

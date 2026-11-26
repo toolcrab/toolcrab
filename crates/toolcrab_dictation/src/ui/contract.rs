@@ -48,8 +48,6 @@ pub fn dictation_settings(cx: &App) -> DictationSettings {
     host::section(cx, ID)
 }
 
-fn nothing(_: &mut App) {}
-
 pub struct DictationFeatureUi {
     shared: Arc<Shared>,
 }
@@ -161,7 +159,7 @@ impl FeatureUi for DictationFeatureUi {
 
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
         Some(match key {
-            "hotkey" => nothing,
+            "hotkey" => toolcrab_ui::hotkeys::rebind,
             "languages" | "fallback_language" | "model" | "audio_days" | "copy" | "auto_paste" => {
                 apply
             }

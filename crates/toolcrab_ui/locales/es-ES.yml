@@ -248,6 +248,14 @@ settings:
     desktop_file_missing: "el escritorio asigna teclas solo a un Toolcrab instalado."
     unsupported: "el escritorio no ofrece atajos globales."
     failed: "el escritorio no ha podido configurar las teclas; el registro indica el motivo."
+    record: "Grabar"
+    press_keys: "Pulsa las teclas…"
+    clear: "Borrar"
+    suggestions: "Sugerencias"
+    needs_modifier:
+      macos: "Añade %{cmd_key}, %{alt_key} o %{ctrl_key}: sin ellas, una letra, un dígito o Espacio interferiría con la escritura."
+      others: "Añade %{ctrl_key} o %{alt_key}: sin ellas, una letra, un dígito o Espacio interferiría con la escritura."
+    unsupported_key: "Usa como tecla una letra, un dígito, Espacio o F1–F20."
   pages:
     general: "General"
     modules: "Módulos"
@@ -263,7 +271,7 @@ settings:
     homebrew: "Homebrew"
   general:
     hotkey_none: "Ninguna"
-    hotkey_description: "Abre o cierra el panel de Toolcrab desde cualquier aplicación, como un clic en su icono. Se define como `[general] hotkey` en el archivo de configuración (por ejemplo, “ctrl+opt+cmd+t”); luego hay que reiniciar Toolcrab."
+    hotkey_description: "Abre o cierra el panel de Toolcrab desde cualquier aplicación, como un clic en su icono."
     theme:
       system: "Sistema"
       light: "Claro"
@@ -309,7 +317,7 @@ settings:
       others: "Muestra la solicitud de permiso del sistema para Toolcrab"
     hotkey_none: "Ninguna"
     hotkey_invalid: "Sección [clipboard] no válida"
-    hotkey_description: "Abre el portapapeles desde cualquier app. Se cambia como `[clipboard] hotkey` en el archivo de configuración; luego hay que reiniciar Toolcrab."
+    hotkey_description: "Abre el portapapeles desde cualquier app."
     config_file: "Archivo de configuración"
     config_file_description: "Los ajustes que aún no tienen control aquí están en este archivo."
     config_unknown: "Desconocido (HOME no está definido)"
@@ -362,7 +370,7 @@ settings:
     show_activities_description: "Iconos pequeños que permanecen mientras algo está en curso, como Mantener activo."
     strip_thickness_description: "Qué grosor tiene la línea fina en la parte superior de la pantalla mientras la isla está cerrada. Un borde oscuro y delgado se suma por fuera."
     hotkey_none: "Ninguna"
-    hotkey_description: "Abre la isla desde cualquier app. Se define como `[island] hotkey` en el archivo de configuración (por ejemplo, “ctrl+opt+cmd+i”); luego hay que reiniciar Toolcrab."
+    hotkey_description: "Abre la isla desde cualquier app."
     delay: "%{seconds} s"
     points: "%{points} pt"
   color:
@@ -401,7 +409,7 @@ settings:
     copy_description: "Un dictado terminado pone su texto en el portapapeles."
     auto_paste_description: "También lo pega si la app que estaba delante al empezar el dictado sigue estándolo."
     hotkey_invalid: "Sección [dictation] no válida"
-    hotkey_description: "Inicia y detiene un dictado desde cualquier app. Se cambia como `[dictation] hotkey` en el archivo de configuración; luego hay que reiniciar Toolcrab."
+    hotkey_description: "Inicia y detiene un dictado desde cualquier app."
   timer:
     sound_description: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."

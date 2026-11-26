@@ -93,6 +93,31 @@ impl Hotkey {
         }
         Ok(Some(Hotkey { modifiers, key }))
     }
+
+    /// The text `parse` reads back as this hotkey, in the form the OS's defaults use:
+    /// `ctrl`, the option word, `shift`, the command word (`words.hotkey_option`,
+    /// `words.hotkey_command`), then the key, joined by `+`.
+    pub fn text(&self, words: &crate::OsWords) -> String {
+        let modifiers = [
+            (self.modifiers.control, "ctrl"),
+            (self.modifiers.option, words.hotkey_option),
+            (self.modifiers.shift, "shift"),
+            (self.modifiers.command, words.hotkey_command),
+        ];
+        let key = match self.key {
+            Key::Letter(letter) => letter.to_string(),
+            Key::Digit(digit) => digit.to_string(),
+            Key::Function(number) => format!("f{number}"),
+            Key::Space => "space".into(),
+        };
+        modifiers
+            .into_iter()
+            .filter(|(held, _)| *held)
+            .map(|(_, word)| word.to_string())
+            .chain([key])
+            .collect::<Vec<_>>()
+            .join("+")
+    }
 }
 
 /// The system refused a hotkey because another app (or the system) holds the combination.
@@ -401,6 +426,54 @@ mod tests {
         ] {
             assert_eq!(parsed(text).key, key, "{text}");
         }
+    }
+
+    #[test]
+    fn a_hotkey_text_reads_back_as_the_same_hotkey_in_each_os_form() {
+        use crate::os_words::{LINUX, MACOS, WINDOWS};
+        let keys = [
+            Key::Letter('a'),
+            Key::Letter('z'),
+            Key::Digit(0),
+            Key::Digit(9),
+            Key::Space,
+            Key::Function(1),
+            Key::Function(20),
+        ];
+        for words in [MACOS, LINUX, WINDOWS] {
+            for bits in 0..16_u8 {
+                let modifiers = mods(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+                for key in keys {
+                    let hotkey = Hotkey { modifiers, key };
+                    let text = hotkey.text(&words);
+                    let strong = modifiers.command || modifiers.option || modifiers.control;
+                    match Hotkey::parse(&text) {
+                        Ok(read) => assert_eq!(read, Some(hotkey), "{text}"),
+                        Err(_) => assert!(
+                            !strong && !matches!(key, Key::Function(_)),
+                            "{text} is refused only for being too weak"
+                        ),
+                    }
+                }
+            }
+        }
+        assert_eq!(parsed("cmd+opt+ctrl+v").text(&MACOS), "ctrl+opt+cmd+v");
+        assert_eq!(
+            parsed("ctrl+opt+cmd+v").text(&MACOS),
+            MACOS.clipboard_hotkey
+        );
+        assert_eq!(
+            parsed("shift+alt+ctrl+v").text(&WINDOWS),
+            WINDOWS.clipboard_hotkey
+        );
+        assert_eq!(parsed("win+shift+f20").text(&WINDOWS), "shift+win+f20");
+        assert_eq!(parsed("cmd+alt+space").text(&LINUX), "alt+super+space");
+        assert_eq!(parsed("f1").text(&MACOS), "f1", "a function key alone");
+        assert_eq!(
+            parsed("CTRL+OPT+Q").text(&MACOS),
+            "ctrl+opt+q",
+            "lower case"
+        );
     }
 
     #[test]

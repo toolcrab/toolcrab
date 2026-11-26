@@ -2,8 +2,9 @@
 //! hotkey (`[general] hotkey`) toggles the popover on the section shown last, a feature's
 //! hotkey (`FeatureUi::hotkey`) on its section, the island's hotkey opens the island. All
 //! hotkeys are registered at once (`register_hotkeys`): those of what this session can run,
-//! then "open". Their handle and latest status live in `toolcrab_ui::hotkeys`. The icon shows
-//! the first feature's mark (`FeatureUi::tray_mark`).
+//! then "open"; again after a change of one (`rebind_hotkeys`). Their handle, texts and latest
+//! status live in `toolcrab_ui::hotkeys`. The icon shows the first feature's mark
+//! (`FeatureUi::tray_mark`).
 
 use std::rc::Rc;
 
@@ -45,7 +46,7 @@ const MENU_QUIT: &str = "quit";
 /// `[general] hotkey` for the settings registry; read at start. The default is the OS's
 /// (`OsWords::open_hotkey`).
 pub fn setting() -> SettingSpec {
-    SettingSpec::new(
+    toolcrab_ui::hotkeys::when_applied(SettingSpec::new(
         SECTION,
         KEY,
         "Hotkey",
@@ -58,8 +59,7 @@ pub fn setting() -> SettingSpec {
              such as \"ctrl+opt+cmd+t\"; empty for none."
         ),
     )
-    .page("General")
-    .restart("after Toolcrab restarts")
+    .page("General"))
 }
 
 /// `[general] hotkey`; missing or not text, the OS's default.
@@ -144,40 +144,8 @@ pub fn start(cx: &mut App) {
     // The tray and hotkey callbacks run inside OS event handling (or the tray's own thread),
     // where GPUI's `cx` is not available, so they travel to a GPUI task through a channel.
     let (sender, mut events) = mpsc::unbounded::<AppEvent>();
-    let texts = hotkey_set(
-        open_hotkey(settings::get(cx)),
-        island::island_settings(cx).hotkey,
-        cx.global::<UiRegistry>()
-            .iter()
-            .filter_map(|ui| ui.hotkey(cx).map(|text| (ui.id(), text)))
-            .collect(),
-        |id| toolcrab_platform::capabilities().offers(crate::features::needs(id)),
-    );
-    let duplicates = duplicates(&texts);
-    for (id, text) in &texts {
-        let duplicate = duplicates.contains(id);
-        if duplicate {
-            eprintln!("toolcrab: no {id} hotkey `{text}`: another Toolcrab hotkey has it");
-        }
-        let problem = duplicate.then_some(toolcrab_ui::hotkeys::HotkeyProblem::Duplicate);
-        toolcrab_ui::hotkeys::set_problem(cx, id, text, problem);
-    }
-    if toolcrab_platform::capabilities().offers(Some(Capability::GlobalHotkeys)) {
-        let hotkey_sender = sender.clone();
-        let hotkeys = toolcrab_platform::register_hotkeys(
-            crate::APP_ID,
-            texts
-                .iter()
-                .map(|(id, text)| request(id, if duplicates.contains(id) { "" } else { text }))
-                .collect(),
-            Box::new(move |event| {
-                let _ = hotkey_sender.unbounded_send(AppEvent::Hotkeys(event));
-            }),
-        );
-        let status = hotkeys.status();
-        report(None, &status, &texts, cx);
-        toolcrab_ui::hotkeys::set_registered(cx, hotkeys, status);
-    }
+    cx.set_global(HotkeyEvents(sender.clone()));
+    bind_hotkeys(cx);
     // Without a tray the app runs with its main window (which every start opens) and hotkeys.
     if toolcrab_platform::capabilities().tray.usable() {
         let tray_sender = sender.clone();
@@ -218,6 +186,7 @@ pub fn start(cx: &mut App) {
                 AppEvent::Hotkeys(HotkeyEvent::Changed(status)) => {
                     cx.update(|cx| {
                         let previous = toolcrab_ui::hotkeys::status(cx).cloned();
+                        let texts = toolcrab_ui::hotkeys::bound(cx).to_vec();
                         report(previous.as_ref(), &status, &texts, cx);
                         toolcrab_ui::hotkeys::set_status(cx, status);
                         retitle(cx);
@@ -248,6 +217,71 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Where the hotkeys report their events, for each registration.
+struct HotkeyEvents(mpsc::UnboundedSender<AppEvent>);
+
+impl Global for HotkeyEvents {}
+
+/// Registers the app's hotkeys again as the settings give them now, after a change of a
+/// hotkey setting (`Host::rebind_hotkeys`). Where the desktop assigns the keys, only at start:
+/// a new desktop session would ask the user again.
+pub fn rebind_hotkeys(cx: &mut App) {
+    if toolcrab_ui::i18n::words().desktop_assigns_hotkeys || !cx.has_global::<HotkeyEvents>() {
+        return;
+    }
+    bind_hotkeys(cx);
+    retitle(cx);
+}
+
+/// Registers the hotkeys the settings give, in place of those registered before, and records
+/// for each one what kept it from registering: a duplicate at once, a taken one by the status.
+fn bind_hotkeys(cx: &mut App) {
+    let texts = hotkey_set(
+        open_hotkey(settings::get(cx)),
+        island::island_settings(cx).hotkey,
+        cx.global::<UiRegistry>()
+            .iter()
+            .filter_map(|ui| ui.hotkey(cx).map(|text| (ui.id(), text)))
+            .collect(),
+        |id| toolcrab_platform::capabilities().offers(crate::features::needs(id)),
+    );
+    let duplicates = duplicates(&texts);
+    for (id, text) in &texts {
+        let duplicate = duplicates.contains(id);
+        if duplicate {
+            eprintln!("toolcrab: no {id} hotkey `{text}`: another Toolcrab hotkey has it");
+        }
+        let problem = duplicate.then_some(toolcrab_ui::hotkeys::HotkeyProblem::Duplicate);
+        toolcrab_ui::hotkeys::set_problem(cx, id, text, problem);
+    }
+    toolcrab_ui::hotkeys::set_bound(cx, texts.clone());
+    if !toolcrab_platform::capabilities().offers(Some(Capability::GlobalHotkeys)) {
+        return;
+    }
+    let previous = toolcrab_ui::hotkeys::status(cx).cloned();
+    // The OS refuses a combination still registered, even by this app: the old keys go first.
+    toolcrab_ui::hotkeys::unregister(cx);
+    let sender = cx.global::<HotkeyEvents>().0.clone();
+    let hotkeys = toolcrab_platform::register_hotkeys(
+        crate::APP_ID,
+        requests(&texts, &duplicates),
+        Box::new(move |event| {
+            let _ = sender.unbounded_send(AppEvent::Hotkeys(event));
+        }),
+    );
+    let status = hotkeys.status();
+    report(previous.as_ref(), &status, &texts, cx);
+    toolcrab_ui::hotkeys::set_registered(cx, hotkeys, status);
+}
+
+/// The requests for `texts`, a duplicate asking for no key.
+fn requests(texts: &[(&'static str, String)], duplicates: &[&'static str]) -> Vec<HotkeyRequest> {
+    texts
+        .iter()
+        .map(|(id, text)| request(id, if duplicates.contains(id) { "" } else { text }))
+        .collect()
 }
 
 /// Where a popover opened by `click` goes under: the icon's frame, else the reported point
@@ -654,6 +688,122 @@ mod tests {
             [] as [&str; 0],
             "different modifiers differ"
         );
+    }
+
+    fn requested(texts: &[(&'static str, String)]) -> Vec<HotkeyRequest> {
+        requests(texts, &duplicates(texts))
+    }
+
+    #[test]
+    fn a_changed_hotkey_setting_changes_only_its_own_request() {
+        let before = texts(&[
+            (ISLAND, "ctrl+opt+cmd+i"),
+            ("clipboard", "ctrl+opt+cmd+v"),
+            ("dictation", "ctrl+opt+cmd+d"),
+            (OPEN, ""),
+        ]);
+        let mut after = before.clone();
+        after[2].1 = "ctrl+opt+d".into();
+        let (old, new) = (requested(&before), requested(&after));
+        assert_eq!(old.len(), 4);
+        for (old, new) in old.iter().zip(&new) {
+            assert_eq!(old.id, new.id, "the same order");
+            if new.id == "dictation" {
+                assert_eq!(new.preferred, Hotkey::parse("ctrl+opt+d").unwrap());
+            } else {
+                assert_eq!(old, new, "{}", new.id);
+            }
+        }
+        after[3].1 = "f6".into();
+        let opened = requested(&after);
+        assert_eq!(
+            opened[3].preferred,
+            Hotkey::parse("f6").unwrap(),
+            "the last one"
+        );
+        assert_eq!(opened[..3], new[..3]);
+    }
+
+    #[test]
+    fn a_cleared_hotkey_asks_for_no_key_or_leaves_the_set() {
+        let cleared = hotkey_set(
+            String::new(),
+            "ctrl+opt+cmd+i".into(),
+            vec![("clipboard", String::new())],
+            |_| true,
+        );
+        let requests = requested(&cleared);
+        let ids: Vec<_> = requests.iter().map(|request| request.id).collect();
+        assert_eq!(
+            ids,
+            [ISLAND, "clipboard", OPEN],
+            "a feature without a hotkey (dictation's empty text) is not in the set"
+        );
+        assert!(requests[0].preferred.is_some());
+        assert_eq!(requests[1].preferred, None, "an empty text: no key");
+        assert_eq!(requests[2].preferred, None);
+        assert!(
+            requested(&texts(&[(ISLAND, "  "), (OPEN, "")]))
+                .iter()
+                .all(|request| request.preferred.is_none()),
+            "everything cleared registers nothing"
+        );
+    }
+
+    #[test]
+    fn a_recorded_duplicate_keeps_the_start_rule_the_earlier_hotkey_keeps_it() {
+        let clash = texts(&[
+            (ISLAND, ""),
+            ("clipboard", "ctrl+opt+cmd+v"),
+            ("dictation", "cmd+ctrl+opt+V"),
+            (OPEN, "ctrl+opt+cmd+v"),
+        ]);
+        assert_eq!(duplicates(&clash), ["dictation", OPEN]);
+        let requests = requested(&clash);
+        assert_eq!(
+            requests[1].preferred,
+            Hotkey::parse("ctrl+opt+cmd+v").unwrap(),
+            "the first keeps it"
+        );
+        assert_eq!(requests[2].preferred, None, "a later one asks for none");
+        assert_eq!(requests[3].preferred, None);
+        let mut moved = clash.clone();
+        moved[1].1 = "ctrl+opt+cmd+c".into();
+        assert_eq!(
+            duplicates(&moved),
+            [OPEN],
+            "the first free one wins it next"
+        );
+        assert_eq!(
+            requested(&moved)[2].preferred,
+            Hotkey::parse("ctrl+opt+cmd+v").unwrap()
+        );
+    }
+
+    #[test]
+    fn each_hotkey_owner_names_a_text_setting_that_applies_at_once() {
+        let registry = crate::settings_commands::tests::registry();
+        let owners: Vec<_> = toolcrab_ui::hotkeys::SETTINGS
+            .iter()
+            .map(|(owner, _)| *owner)
+            .collect();
+        assert_eq!(owners, [OPEN, ISLAND, "clipboard", "dictation"]);
+        for (owner, name) in toolcrab_ui::hotkeys::SETTINGS {
+            let spec = toolcrab_core::setting::find(&registry, name)
+                .unwrap_or_else(|error| panic!("{owner}: {error}"));
+            assert_eq!(spec.key, KEY, "{name}");
+            assert!(matches!(spec.kind, Kind::Text { check: Some(_) }), "{name}");
+            let restart = toolcrab_ui::i18n::words()
+                .desktop_assigns_hotkeys
+                .then_some("after Toolcrab restarts");
+            assert_eq!(spec.restart, restart, "{name}");
+        }
+        for id in ["clipboard", "dictation"] {
+            assert!(
+                crate::features::uis().get(id).is_some(),
+                "{id} is a feature"
+            );
+        }
     }
 
     #[test]
