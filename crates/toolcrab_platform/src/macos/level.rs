@@ -30,6 +30,7 @@ use objc2_core_audio_types::{
 use objc2_foundation::NSString;
 
 use super::audio::default_input;
+use crate::Permission;
 use crate::audio::{SampleFormat, TapError, TapMeter, VolumeTap, peak_of_bytes};
 
 #[link(name = "AVFoundation", kind = "framework")]
@@ -60,8 +61,30 @@ fn mic_start(status: isize, asked: bool) -> MicStart {
     }
 }
 
+/// The permission an `AVAuthorizationStatus` means: only "not determined" can still be asked.
+fn permission_of(status: isize) -> Permission {
+    match status {
+        3 => Permission::Granted,
+        0 => Permission::Missing { can_request: true },
+        _ => Permission::Missing { can_request: false },
+    }
+}
+
 /// The prompt was shown in this process (it is asked for once; the caller polls the answer).
 static ASKED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn microphone() -> Permission {
+    permission_of(microphone_status())
+}
+
+/// Shows the prompt unless it was shown in this process; whether access is granted now.
+pub(crate) fn request_microphone() -> bool {
+    let status = microphone_status();
+    if status == 0 && !ASKED.swap(true, Ordering::Relaxed) {
+        show_microphone_prompt();
+    }
+    status == 3
+}
 
 /// The sample format of a stream, if the level can read it.
 fn sample_format(format: &AudioStreamBasicDescription) -> Option<SampleFormat> {
@@ -116,7 +139,7 @@ pub(crate) fn start_input() -> Result<Box<dyn VolumeTap>, TapError> {
             MicStart::Start => {}
             MicStart::Ask => {
                 ASKED.store(true, Ordering::Relaxed);
-                request_microphone();
+                show_microphone_prompt();
                 return Err(TapError::MicrophoneAccessPending);
             }
             MicStart::Wait => return Err(TapError::MicrophoneAccessPending),
@@ -178,7 +201,7 @@ fn microphone_status() -> isize {
 }
 
 /// Shows the system's microphone prompt; the answer is read at a later start.
-fn request_microphone() {
+fn show_microphone_prompt() {
     let done = RcBlock::new(|_granted: Bool| {});
     // SAFETY: a class method of AVCaptureDevice; it copies the completion block.
     unsafe {
@@ -272,6 +295,26 @@ mod tests {
             mChannelsPerFrame: 2,
             mBitsPerChannel: bits,
             mReserved: 0,
+        }
+    }
+
+    #[test]
+    fn only_an_undetermined_status_can_still_be_asked_and_only_authorized_is_granted() {
+        assert_eq!(permission_of(3), Permission::Granted);
+        assert_eq!(permission_of(0), Permission::Missing { can_request: true });
+        for refused in [1, 2] {
+            assert_eq!(
+                permission_of(refused),
+                Permission::Missing { can_request: false },
+                "restricted or denied: only System Settings can change it"
+            );
+        }
+        for unknown in [-1, 4, isize::MIN, isize::MAX] {
+            assert_eq!(
+                permission_of(unknown),
+                Permission::Missing { can_request: false },
+                "an unknown status {unknown} is no grant"
+            );
         }
     }
 

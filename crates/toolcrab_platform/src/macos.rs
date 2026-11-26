@@ -15,7 +15,8 @@ use objc2_foundation::{NSRect, NSString, ns_string};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::{
-    RevealTarget, ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMenuItem, menu_choice,
+    RevealTarget, ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem,
+    menu_choice,
 };
 
 mod about;
@@ -52,6 +53,7 @@ pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{
     app_icon_png, frontmost_app, installed_app, open_file, open_url, reveal_files, running_apps,
 };
+pub(crate) use level::{microphone, request_microphone};
 pub(crate) use media::send_media_key;
 pub(crate) use monitor::system_sample;
 pub(crate) use mute::{Side as MuteSide, current_mute};
@@ -170,6 +172,40 @@ impl Tray for MacTray {
         }
         Ok(())
     }
+
+    fn set_mark(&self, mark: Option<TrayMark>) {
+        if let Some(mtm) = MainThreadMarker::new()
+            && let Some(button) = self.item.button(mtm)
+        {
+            show_icon(&button, mark);
+        }
+    }
+}
+
+/// The SF Symbol the status item shows for `mark`, and the title shown where it is missing.
+fn tray_symbol(mark: Option<TrayMark>) -> (&'static NSString, &'static NSString) {
+    match mark {
+        None => (ns_string!("wrench.and.screwdriver"), ns_string!("TC")),
+        Some(TrayMark::Recording) => (ns_string!("mic.fill"), ns_string!("REC")),
+    }
+}
+
+fn show_icon(button: &NSStatusBarButton, mark: Option<TrayMark>) {
+    let (name, fallback) = tray_symbol(mark);
+    match NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        name,
+        Some(ns_string!("Toolcrab")),
+    ) {
+        Some(image) => {
+            image.setTemplate(true);
+            button.setTitle(ns_string!(""));
+            button.setImage(Some(&image));
+        }
+        None => {
+            button.setImage(None);
+            button.setTitle(fallback);
+        }
+    }
 }
 
 impl Drop for MacTray {
@@ -220,17 +256,7 @@ pub(crate) fn create_tray(
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     let button = item.button(mtm).context("status item has no button")?;
 
-    let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        ns_string!("wrench.and.screwdriver"),
-        Some(ns_string!("Toolcrab")),
-    );
-    match symbol {
-        Some(image) => {
-            image.setTemplate(true);
-            button.setImage(Some(&image));
-        }
-        None => button.setTitle(ns_string!("TC")),
-    }
+    show_icon(&button, None);
 
     let menu = build_menu(&menu_items, mtm);
     let target = ClickTarget::new(

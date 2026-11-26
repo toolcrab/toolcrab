@@ -33,11 +33,14 @@ use super::glyph::{self, Rgb};
 use super::menu::{self, Entry};
 use super::monitors::{pixel_rect, primary_dpi};
 use super::screens::{self, point_from_word};
-use crate::{ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMenuItem};
+use crate::tray_mark::{self, PixelOrder};
+use crate::{ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem};
 
 const CLASS: PCWSTR = w!("ToolcrabTray");
 /// The message the shell sends the window about the icon.
 const CALLBACK: u32 = WM_APP + 1;
+/// Posted to the window with the new mark in `WPARAM` (`mark_word`).
+const SET_MARK: u32 = WM_APP + 2;
 const ICON_ID: u32 = 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const TIP: &str = "Toolcrab";
@@ -105,6 +108,32 @@ impl Tray for WindowsTray {
         }
         *items = menu.to_vec();
         Ok(())
+    }
+
+    fn set_mark(&self, mark: Option<TrayMark>) {
+        // SAFETY: posting to a window that may already be gone only fails.
+        let _ = unsafe {
+            PostMessageW(
+                Some(self.window.hwnd()),
+                SET_MARK,
+                WPARAM(mark_word(mark)),
+                LPARAM(0),
+            )
+        };
+    }
+}
+
+fn mark_word(mark: Option<TrayMark>) -> usize {
+    match mark {
+        None => 0,
+        Some(TrayMark::Recording) => 1,
+    }
+}
+
+fn mark_of_word(word: usize) -> Option<TrayMark> {
+    match word {
+        1 => Some(TrayMark::Recording),
+        _ => None,
     }
 }
 
@@ -177,6 +206,7 @@ fn run(
         taskbar_created,
         icon: RefCell::new(None),
         added: Cell::new(false),
+        mark: Cell::new(None),
     });
     STATE.with_borrow_mut(|slot| *slot = Some(state.clone()));
     state.add();
@@ -206,10 +236,11 @@ thread_local! {
 struct Look {
     colour: Rgb,
     side: u32,
+    mark: Option<TrayMark>,
 }
 
 impl Look {
-    fn now() -> Self {
+    fn now(mark: Option<TrayMark>) -> Self {
         let dpi = primary_dpi();
         // SAFETY: a plain query.
         let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) };
@@ -219,6 +250,7 @@ impl Look {
                 .ok()
                 .filter(|&side| side > 0)
                 .unwrap_or_else(|| glyph::icon_side(dpi)),
+            mark,
         }
     }
 }
@@ -250,6 +282,7 @@ struct State {
     icon: RefCell<Option<(Look, OwnedIcon)>>,
     /// Whether the shell has the icon.
     added: Cell<bool>,
+    mark: Cell<Option<TrayMark>>,
 }
 
 impl State {
@@ -269,10 +302,10 @@ impl State {
         self.notify(NIM_SETVERSION, &data);
     }
 
-    /// Draws the icon again when the taskbar's theme or scale changed.
+    /// Draws the icon again when the taskbar's theme or scale or the mark changed.
     fn restyle(&self) {
         let before = self.icon.borrow().as_ref().map(|(look, _)| *look);
-        if before == Some(Look::now()) {
+        if before == Some(Look::now(self.mark.get())) {
             return;
         }
         if let Some(icon) = self.refreshed_icon()
@@ -284,7 +317,7 @@ impl State {
 
     /// The icon for the look now, drawn anew when the look changed.
     fn refreshed_icon(&self) -> Option<HICON> {
-        let look = Look::now();
+        let look = Look::now(self.mark.get());
         let mut slot = self.icon.borrow_mut();
         if slot.as_ref().is_none_or(|(drawn, _)| *drawn != look) {
             *slot = OwnedIcon::draw(look).map(|icon| (look, icon));
@@ -392,6 +425,11 @@ unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => state.restyle(),
+            SET_MARK => {
+                state.mark.set(mark_of_word(wparam.0));
+                state.restyle();
+                return LRESULT(0);
+            }
             WM_DESTROY => {
                 state.remove();
                 // SAFETY: ends this thread's message loop.
@@ -485,7 +523,12 @@ struct OwnedIcon(HICON);
 impl OwnedIcon {
     fn draw(look: Look) -> Option<Self> {
         let side = look.side;
-        let colour = glyph::bgra(&glyph::mask(side), look.colour);
+        let colour = tray_mark::marked(
+            &glyph::bgra(&glyph::mask(side), look.colour),
+            side,
+            PixelOrder::Bgra,
+            look.mark,
+        );
         // A clear AND mask: the colour bitmap's alpha says what shows.
         let mask = vec![0u8; (side.div_ceil(16) * 2 * side) as usize];
         let side = i32::try_from(side).ok()?;
@@ -529,5 +572,19 @@ impl Drop for OwnedMenu {
     fn drop(&mut self) {
         // SAFETY: the menu is closed by the time it is dropped.
         let _ = unsafe { DestroyMenu(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mark_survives_the_trip_through_the_message_word() {
+        for mark in [None, Some(TrayMark::Recording)] {
+            assert_eq!(mark_of_word(mark_word(mark)), mark);
+        }
+        assert_eq!(mark_of_word(2), None, "an unknown word shows no mark");
+        assert_eq!(mark_of_word(usize::MAX), None);
     }
 }

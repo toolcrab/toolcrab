@@ -9,7 +9,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use ksni::blocking::TrayMethods;
 
-use crate::{ScreenRect, Support, Tray, TrayButton, TrayClick, TrayEvent, TrayMenuItem};
+use crate::tray_mark::{self, PixelOrder};
+use crate::{ScreenRect, Support, Tray, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem};
 
 /// The well-known bus name of the watcher that shows StatusNotifierItems.
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -62,6 +63,7 @@ fn watcher_present(connection: &zbus::blocking::Connection) -> zbus::Result<bool
 struct Item {
     menu: Vec<TrayMenuItem>,
     on_event: Box<dyn Fn(TrayEvent) + Send>,
+    mark: Option<TrayMark>,
 }
 
 impl ksni::Tray for Item {
@@ -79,7 +81,7 @@ impl ksni::Tray for Item {
             .map(|(size, data)| ksni::Icon {
                 width: size,
                 height: size,
-                data: data.to_vec(),
+                data: tray_mark::marked(data, size as u32, PixelOrder::Argb, self.mark),
             })
             .collect()
     }
@@ -174,6 +176,11 @@ impl Tray for LinuxTray {
         });
         applied.context("the tray icon is gone")?
     }
+
+    fn set_mark(&self, mark: Option<TrayMark>) {
+        // ksni sends `NewIcon` when the pixmap differs after the update.
+        let _ = self.handle.update(|item| item.mark = mark);
+    }
 }
 
 impl Drop for LinuxTray {
@@ -193,9 +200,13 @@ pub(crate) fn create_tray(
     menu: Vec<TrayMenuItem>,
     on_event: Box<dyn Fn(TrayEvent) + Send>,
 ) -> Result<Box<dyn Tray>> {
-    let handle = Item { menu, on_event }
-        .spawn()
-        .map_err(|error| anyhow::anyhow!("cannot show the tray icon: {error}"))?;
+    let handle = Item {
+        menu,
+        on_event,
+        mark: None,
+    }
+    .spawn()
+    .map_err(|error| anyhow::anyhow!("cannot show the tray icon: {error}"))?;
     Ok(Box::new(LinuxTray { handle }))
 }
 
@@ -211,8 +222,30 @@ mod tests {
         let item = Item {
             menu,
             on_event: Box::new(move |event| sink.lock().unwrap().push(event)),
+            mark: None,
         };
         (item, events)
+    }
+
+    #[test]
+    fn the_pixmaps_carry_the_mark_and_lose_it_again() {
+        let (mut item, _) = recording_item(Vec::new());
+        let plain: Vec<Vec<u8>> = ksni::Tray::icon_pixmap(&item)
+            .into_iter()
+            .map(|icon| icon.data)
+            .collect();
+        assert_eq!(plain, [ICON_32.to_vec(), ICON_64.to_vec()]);
+        item.mark = Some(TrayMark::Recording);
+        for (icon, original) in ksni::Tray::icon_pixmap(&item).iter().zip(&plain) {
+            assert_eq!(icon.data.len(), original.len(), "{} px", icon.width);
+            assert_ne!(&icon.data, original, "{} px", icon.width);
+        }
+        item.mark = None;
+        let again: Vec<Vec<u8>> = ksni::Tray::icon_pixmap(&item)
+            .into_iter()
+            .map(|icon| icon.data)
+            .collect();
+        assert_eq!(again, plain);
     }
 
     fn action(id: &str, title: &str) -> TrayMenuItem {

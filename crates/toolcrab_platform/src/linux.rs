@@ -254,6 +254,17 @@ pub(crate) fn source_app_support(pasteboard: crate::Support) -> crate::Support {
     })
 }
 
+/// The app of X11's active window in an X11 session; `None` on Wayland (also under XWayland,
+/// where a Wayland app in front names no X window).
+#[cfg(target_os = "linux")]
+pub(crate) fn frontmost_app() -> Option<crate::AppId> {
+    if session::current().is_none_or(|session| session.protocol != Protocol::X11) {
+        return None;
+    }
+    let pid = x11::active_window_pid().ok()??;
+    app_system::owning_app(crate::Pid(pid))?.app_id
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) use clipboard::system_pasteboard;
 #[cfg(target_os = "linux")]

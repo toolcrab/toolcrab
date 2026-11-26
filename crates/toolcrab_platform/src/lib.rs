@@ -31,6 +31,7 @@ pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
 pub mod sizes;
+pub mod tray_mark;
 #[cfg(unix)]
 mod unix;
 pub mod windows;
@@ -143,6 +144,16 @@ pub trait Tray {
     /// Gives the right-click menu's items the titles of `menu` (after a language change).
     /// `menu` must have the layout the tray was created with (`same_menu_layout`). Main thread.
     fn retitle(&self, menu: &[TrayMenuItem]) -> Result<()>;
+
+    /// Shows `mark` on the icon, or the plain icon for `None`. Main thread.
+    fn set_mark(&self, mark: Option<TrayMark>);
+}
+
+/// A state the tray icon shows on top of the app's glyph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayMark {
+    /// The microphone is recording.
+    Recording,
 }
 
 /// Whether a click on the tray icon reaches the app as `TrayEvent::Click`. Where it does not
@@ -559,6 +570,47 @@ pub fn request_accessibility() -> bool {
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     false
+}
+
+/// Whether this app may record from the microphone: Microphone in Privacy & Security on macOS.
+/// Windows and Linux ask nothing (`NotNeeded`); a microphone the system's privacy settings
+/// block shows up as an error of the input stream. Cheap enough to call on every redraw.
+pub fn microphone() -> Permission {
+    #[cfg(target_os = "macos")]
+    return macos::microphone();
+
+    #[cfg(not(target_os = "macos"))]
+    Permission::NotNeeded
+}
+
+/// Asks the system to show its microphone prompt (macOS, once per process and only while the
+/// user has not answered); the answer is read by a later `microphone`. Call only on an explicit
+/// user action; never blocks. Returns whether access is granted now; where `microphone` is
+/// `NotNeeded` nothing is asked and it returns true.
+pub fn request_microphone() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::request_microphone();
+
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+/// The app in front now: on macOS the active app; on Windows the app of the foreground window
+/// (`None` for Toolcrab itself); on Linux the app of X11's active window in an X11 session.
+/// `None` when unknown, and always on Wayland, which tells no client what is in front. Not for
+/// the main thread on Linux (it connects to the X server).
+pub fn frontmost_app() -> Option<AppId> {
+    #[cfg(target_os = "macos")]
+    return macos::frontmost_app();
+
+    #[cfg(target_os = "windows")]
+    return windows::apps::frontmost_app();
+
+    #[cfg(target_os = "linux")]
+    return linux::frontmost_app();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    None
 }
 
 /// Starts what pasting needs where it is offered and is not ready at once (the Linux paste

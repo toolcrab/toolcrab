@@ -25,6 +25,8 @@ pub enum Glyph {
     Lock,
     /// An agent (an MCP client) did something.
     Agent,
+    /// The microphone is recording.
+    Mic,
     /// A small square of the colour `0xRRGGBB`.
     Swatch(u32),
 }
