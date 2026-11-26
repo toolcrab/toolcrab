@@ -149,7 +149,7 @@ pub const MACOS: OsWords = OsWords {
         ("clipboard", &["ctrl+opt+cmd+v"]),
         (
             "dictation",
-            &["ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"],
+            &["f5", "ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"],
         ),
     ],
     tray_icon_settings: None,
@@ -308,13 +308,29 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            WINDOWS.hotkey_suggestions[3],
+        let macos: &[(&str, &[&str])] = &[
+            ("open", &["ctrl+opt+cmd+t"]),
+            ("island", &["ctrl+opt+cmd+i"]),
+            ("clipboard", &["ctrl+opt+cmd+v"]),
             (
                 "dictation",
-                &["ctrl+alt+shift+d", "ctrl+alt+shift+space"][..]
-            )
+                &["f5", "ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"],
+            ),
+        ];
+        assert_eq!(
+            MACOS.hotkey_suggestions, macos,
+            "f5 first: the microphone key"
         );
+        let windows: &[(&str, &[&str])] = &[
+            ("open", &["ctrl+alt+shift+t"]),
+            ("island", &["ctrl+alt+shift+i"]),
+            ("clipboard", &["ctrl+alt+shift+v"]),
+            ("dictation", &["ctrl+alt+shift+d", "ctrl+alt+shift+space"]),
+        ];
+        assert_eq!(WINDOWS.hotkey_suggestions, windows);
+        let bare = crate::Hotkey::parse("f5").unwrap().unwrap();
+        assert_eq!(bare.modifiers, crate::Modifiers::default());
+        assert_eq!(bare.key, crate::Key::Function(5));
         assert_eq!((MACOS.hotkey_command, MACOS.hotkey_option), ("cmd", "opt"));
         assert_eq!(
             (WINDOWS.hotkey_command, WINDOWS.hotkey_option),

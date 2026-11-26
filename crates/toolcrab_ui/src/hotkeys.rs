@@ -944,7 +944,7 @@ mod tests {
         let free = suggestions("dictation", "", &MACOS, &[]);
         assert_eq!(
             written(free, &MACOS),
-            ["ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"]
+            ["f5", "ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"]
         );
         let used = bound(&[
             ("clipboard", "ctrl+opt+cmd+v"),
@@ -956,7 +956,7 @@ mod tests {
                 suggestions("dictation", "ctrl+opt+d", &MACOS, &used),
                 &MACOS
             ),
-            ["ctrl+opt+cmd+d"],
+            ["f5", "ctrl+opt+cmd+d"],
             "another's however written, and its own current one"
         );
         assert_eq!(
@@ -972,7 +972,16 @@ mod tests {
             suggestions("clipboard", "ctrl+opt+cmd+v", &MACOS, &[]).is_empty(),
             "its only one is its key already: no menu"
         );
+        assert_eq!(
+            written(
+                suggestions("dictation", "", &MACOS, &bound(&[("island", "F5")])),
+                &MACOS
+            ),
+            ["ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"],
+            "a bare function key another has"
+        );
         let all = bound(&[
+            ("island", "f5"),
             ("open", "ctrl+opt+cmd+d"),
             ("island", "ctrl+opt+cmd+space"),
             ("clipboard", "ctrl+opt+d"),
@@ -986,6 +995,26 @@ mod tests {
             suggestions("dictation", "", &LINUX, &[]).is_empty(),
             "the desktop picks the keys"
         );
+    }
+
+    #[test]
+    fn every_suggestion_records_as_itself_and_shows_as_its_key_caps() {
+        for words in [MACOS, LINUX, WINDOWS] {
+            for (owner, texts) in words.hotkey_suggestions {
+                for text in *texts {
+                    let stroke = keystroke(text).unwrap();
+                    assert_eq!(
+                        recorded(&stroke, &words),
+                        Recorded::Text(text.to_string()),
+                        "{owner} on {}: the recorder takes {text}",
+                        words.name
+                    );
+                }
+            }
+        }
+        let f5 = keystroke("f5").unwrap();
+        assert_eq!(Kbd::format(&f5), "F5");
+        assert_eq!(Kbd::format(&keystroke("f12").unwrap()), "F12");
     }
 
     #[test]
