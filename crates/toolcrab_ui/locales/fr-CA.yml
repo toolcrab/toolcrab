@@ -917,6 +917,10 @@ color:
       title: "Prélever une couleur"
 
 dictation:
+  tag:
+    empty: "Une étiquette doit avoir un nom."
+    too_long: "Le nom d’une étiquette compte au plus %{max} caractères."
+    taken: "L’étiquette « %{name} » existe déjà."
   notice:
     copied: "Dictée copiée"
     saved: "Dictée enregistrée"

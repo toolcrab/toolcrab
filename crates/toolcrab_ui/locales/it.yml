@@ -920,6 +920,10 @@ color:
       title: Preleva un colore
 
 dictation:
+  tag:
+    empty: "Un’etichetta deve avere un nome."
+    too_long: "Il nome di un’etichetta ha al massimo %{max} caratteri."
+    taken: "L’etichetta «%{name}» esiste già."
   notice:
     copied: "Dettatura copiata"
     saved: "Dettatura salvata"

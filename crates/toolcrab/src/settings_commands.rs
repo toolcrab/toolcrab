@@ -1738,6 +1738,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_dictation_search_needs_the_permission_dictation_get_needs() {
+        use crate::agents::permission::{Verdict, decide};
+        use toolcrab_core::setting::AgentPermission;
+        use toolcrab_dictation::commands::{GET, LIST};
+        let (list, get) = (declared(LIST).unwrap(), declared(GET).unwrap());
+        for clipboard_reads in [false, true] {
+            let permission = AgentPermission {
+                clipboard_reads,
+                ..AgentPermission::ALLOWED
+            };
+            let verdict =
+                |reads: bool| decide(Caller::Mcp, "codex", permission, reads) == Verdict::Run;
+            let get_runs = verdict(get.reads_content_in(&json!({ "id": "x" })));
+            assert_eq!(get_runs, clipboard_reads);
+            let search = json!({ "query": "milk", "tag": "work" });
+            assert_eq!(
+                verdict(list.reads_content_in(&search)),
+                get_runs,
+                "{clipboard_reads}"
+            );
+            let plain = json!({ "tag": "work", "since": "2026-11-26" });
+            assert!(
+                verdict(list.reads_content_in(&plain)),
+                "no text, no permission"
+            );
+        }
+    }
+
+    #[test]
     fn an_allowed_agent_still_meets_the_agent_switches() {
         use crate::agents::permission::{Verdict, decide};
         use toolcrab_core::setting::AgentPermission;

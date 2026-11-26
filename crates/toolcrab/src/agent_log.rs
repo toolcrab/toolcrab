@@ -351,7 +351,7 @@ pub fn dispatch(command: Command, caller: CallerId, cx: &mut App) -> Result<Valu
     let (name, args) = (command.name.clone(), command.args.clone());
     let spec = command_spec(&name, cx);
     let key = permission::key(caller.agent.as_ref());
-    let result = match verdict(&name, &caller, cx) {
+    let result = match verdict(&name, &args, &caller, cx) {
         Verdict::Run => settings_commands::dispatch_agent(command, Call { key, reads: None }, cx),
         Verdict::Confirm(error) => {
             let call = Call {
@@ -380,10 +380,10 @@ pub fn dispatch(command: Command, caller: CallerId, cx: &mut App) -> Result<Valu
     result
 }
 
-/// Whether the agent's permission lets a call of `name` by `caller` run now, counting a grant
-/// to allow it once (`once::has_grant`, which uses nothing up).
-pub fn permitted(name: &str, caller: &CallerId, cx: &App) -> bool {
-    match verdict(name, caller, cx) {
+/// Whether the agent's permission lets a call of `name` with `args` by `caller` run now,
+/// counting a grant to allow it once (`once::has_grant`, which uses nothing up).
+pub fn permitted(name: &str, args: &Value, caller: &CallerId, cx: &App) -> bool {
+    match verdict(name, args, caller, cx) {
         Verdict::Run => true,
         Verdict::Confirm(_) => once::has_grant(permission::key(caller.agent.as_ref()), name, cx),
         Verdict::Refuse(_) | Verdict::Ask(_) => false,
@@ -403,10 +403,10 @@ pub(crate) fn call_summary(name: &str, args: &Value, cx: &App) -> String {
     )
 }
 
-fn verdict(name: &str, caller: &CallerId, cx: &App) -> Verdict {
+fn verdict(name: &str, args: &Value, caller: &CallerId, cx: &App) -> Verdict {
     let key = permission::key(caller.agent.as_ref());
     let reads_content =
-        settings_commands::declared(name).is_some_and(|spec| spec.rules.reads_content);
+        settings_commands::declared(name).is_some_and(|spec| spec.reads_content_in(args));
     let permission = setting::agent_permission(crate::settings::get(cx), key);
     permission::decide(caller.kind, key, permission, reads_content)
 }
@@ -1676,6 +1676,14 @@ dictation.model_download: changed | dictation.model_download
 dictation.model_download odd: dictation.model_download x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.model_cancel: changed | dictation.model_cancel
 dictation.model_cancel odd: dictation.model_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.tag_add: changed | dictation.tag_add id=<id> tag=<tag>
+dictation.tag_add odd: dictation.tag_add id=<id> tag=<tag> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.tag_remove: changed | dictation.tag_remove id=<id> tag=<tag>
+dictation.tag_remove odd: dictation.tag_remove id=<id> tag=<tag> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.tag_rename: changed | dictation.tag_rename tag=<tag> name=<name>
+dictation.tag_rename odd: dictation.tag_rename tag=<tag> name=<name> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.tag_delete: changed | dictation.tag_delete tag=<tag>
+dictation.tag_delete odd: dictation.tag_delete tag=<tag> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.start: changed | timer.start duration=<duration> label=<label>
 timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.pause: changed | timer.pause id=1

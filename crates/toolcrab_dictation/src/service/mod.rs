@@ -9,17 +9,21 @@
 
 pub mod deliver;
 pub mod dictation;
+pub mod filter;
 pub mod outlet;
 pub mod recovery;
 pub mod retention;
 pub mod store;
+pub mod tags;
 pub mod worker;
 
 pub use deliver::{Delivery, Moment};
 pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Waiting};
+pub use filter::Filter;
 pub use outlet::{Outlet, SystemOutlet};
 pub use retention::AudioDays;
 pub use store::Store;
+pub use tags::{NameError, Tag, TagUse};
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -254,6 +258,8 @@ pub struct Snapshot {
     pub mic: Option<MicProblem>,
     /// The saved dictations are loaded; false before and after the service runs.
     pub loaded: bool,
+    /// Every tag with its use count, most used first, then by name.
+    pub tags: Vec<TagUse>,
 }
 
 /// Why a call changed nothing.
@@ -264,6 +270,12 @@ pub enum Error {
     NotRecording,
     /// No dictation has this id.
     Unknown(String),
+    /// No tag has this name or id.
+    UnknownTag(String),
+    /// A tag name that cannot be used.
+    TagName(NameError),
+    /// A filter for untagged dictations that also names tags.
+    UntaggedWithTags,
     /// Copy or paste of a dictation without text.
     NoText,
     /// A recording could not start.
@@ -280,6 +292,15 @@ impl fmt::Display for Error {
             Self::Refused(refusal) => refusal.fmt(f),
             Self::NotRecording => f.write_str("no dictation is recording"),
             Self::Unknown(id) => write!(f, "no dictation {id}"),
+            Self::UnknownTag(tag) => write!(f, "no tag {tag}"),
+            Self::TagName(NameError::Empty) => f.write_str("the tag name is empty"),
+            Self::TagName(NameError::TooLong) => write!(
+                f,
+                "the tag name is longer than {} characters",
+                tags::MAX_CHARS
+            ),
+            Self::TagName(NameError::Taken(name)) => write!(f, "a tag {name} exists"),
+            Self::UntaggedWithTags => f.write_str("untagged dictations have no tags to match"),
             Self::NoText => f.write_str("the dictation has no text"),
             Self::Mic(MicProblem::NoDevice) => f.write_str("no microphone"),
             Self::Mic(MicProblem::Failed(why)) => write!(f, "the microphone failed: {why}"),
@@ -320,6 +341,10 @@ enum Call {
     Delete(String, Reply<()>),
     Copy(String, Reply<()>),
     Paste(String, Reply<()>),
+    TagAdd(String, String, Reply<Tag>),
+    TagRemove(String, String, Reply<()>),
+    TagRename(String, String, Reply<Tag>),
+    TagDelete(String, Reply<Tag>),
     Download(Reply<()>),
     Cancel(Reply<()>),
     Settings(Box<DictationSettings>, Reply<()>),
@@ -410,6 +435,8 @@ impl DictationHandle {
             settings,
             remembered: Remembered::default(),
             list: Vec::new(),
+            tags: Vec::new(),
+            stale: Vec::new(),
             recording: None,
             queue: VecDeque::new(),
             current: None,
@@ -482,6 +509,32 @@ impl DictationHandle {
     /// Copies the text of a dictation and sends the paste keys `PASTE_DELAY_MS` later.
     pub fn paste(&self, id: &str) -> Result<(), Error> {
         self.call(|reply| Call::Paste(id.into(), reply))
+    }
+
+    /// Every tag with its use count, as `Snapshot::tags`.
+    pub fn tags(&self) -> Vec<TagUse> {
+        self.read_snapshot(|snapshot| snapshot.tags.clone())
+    }
+
+    /// Puts the tag `name` (found ignoring case, else made) on dictation `id`; the tag. Nothing
+    /// changes when it is there already.
+    pub fn tag_add(&self, id: &str, name: &str) -> Result<Tag, Error> {
+        self.call(|reply| Call::TagAdd(id.into(), name.into(), reply))
+    }
+
+    /// Takes the tag `name_or_id` off dictation `id`, when it has it; the tag stays.
+    pub fn tag_remove(&self, id: &str, name_or_id: &str) -> Result<(), Error> {
+        self.call(|reply| Call::TagRemove(id.into(), name_or_id.into(), reply))
+    }
+
+    /// Gives the tag `name_or_id` the name `name`, refused when another tag has it; the tag.
+    pub fn tag_rename(&self, name_or_id: &str, name: &str) -> Result<Tag, Error> {
+        self.call(|reply| Call::TagRename(name_or_id.into(), name.into(), reply))
+    }
+
+    /// Deletes the tag `name_or_id` and takes it off every dictation; the tag it was.
+    pub fn tag_delete(&self, name_or_id: &str) -> Result<Tag, Error> {
+        self.call(|reply| Call::TagDelete(name_or_id.into(), reply))
     }
 
     /// Downloads what the chosen model still needs; nothing when it is there or coming.
@@ -582,6 +635,9 @@ struct Controller {
     remembered: Remembered,
     /// Oldest first.
     list: Vec<Dictation>,
+    tags: Vec<Tag>,
+    /// Tag ids that dictation files may still name though no tag has them (`tags::id_free`).
+    stale: Vec<String>,
     recording: Option<Recording>,
     /// Ids waiting for their final job, in order.
     queue: VecDeque<String>,
@@ -637,6 +693,7 @@ impl Controller {
             model: self.model.clone(),
             mic: self.mic.clone(),
             loaded,
+            tags: tags::uses(&self.tags, &self.list),
         }
     }
 
@@ -646,6 +703,10 @@ impl Controller {
         self.remembered = self.store.load_state().unwrap_or_else(|error| {
             eprintln!("toolcrab: dictation state starts empty: {error:#}");
             Remembered::default()
+        });
+        self.tags = self.store.load_tags().unwrap_or_else(|error| {
+            eprintln!("toolcrab: dictation tags start empty: {error:#}");
+            Vec::new()
         });
         let found = self.store.scan().unwrap_or_else(|error| {
             eprintln!("toolcrab: cannot read the dictations: {error:#}");
@@ -666,6 +727,10 @@ impl Controller {
                 }
                 Decision::Skip => {}
             }
+        }
+        // Ids no tag has are dropped from the file at its next write.
+        for d in &mut self.list {
+            self.stale.extend(tags::prune(&self.tags, d));
         }
         self.retention();
         self.refresh_model();
@@ -746,6 +811,10 @@ impl Controller {
                 });
                 answer(reply, result)
             }
+            Call::TagAdd(id, name, reply) => answer(reply, self.tag_add(&id, &name)),
+            Call::TagRemove(id, tag, reply) => answer(reply, self.tag_remove(&id, &tag)),
+            Call::TagRename(tag, name, reply) => answer(reply, self.tag_rename(&tag, &name)),
+            Call::TagDelete(tag, reply) => answer(reply, self.tag_delete(&tag)),
             Call::Download(reply) => {
                 self.start_download();
                 answer(reply, Ok(()))
@@ -952,6 +1021,130 @@ impl Controller {
             .copy(&text)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
         Ok(text)
+    }
+
+    fn tag(&self, name_or_id: &str) -> Result<Tag, Error> {
+        tags::resolve(&self.tags, name_or_id)
+            .cloned()
+            .ok_or_else(|| Error::UnknownTag(name_or_id.into()))
+    }
+
+    /// Writes the tags file, then takes `tags`.
+    fn save_tags(&mut self, tags: Vec<Tag>) -> Result<(), Error> {
+        self.store
+            .save_tags(&tags)
+            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        self.tags = tags;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Writes dictation `i` with `labels`, then takes them.
+    fn set_labels(&mut self, i: usize, labels: Vec<String>) -> Result<(), Error> {
+        let mut d = self.list[i].clone();
+        d.labels = labels;
+        tags::prune(&self.tags, &mut d);
+        self.store
+            .save(&d)
+            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        self.list[i] = d;
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn new_tag_id(&mut self) -> Result<String, Error> {
+        for _ in 0..ID_TRIES {
+            let id = tags::new_id((self.random)());
+            if tags::id_free(&self.tags, &self.stale, &id) {
+                return Ok(id);
+            }
+        }
+        Err(Error::Failed("no free tag id; try again".into()))
+    }
+
+    /// The tags file is written before the dictation, so a crash between them leaves at most
+    /// an unused tag.
+    fn tag_add(&mut self, id: &str, name: &str) -> Result<Tag, Error> {
+        let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        let tag = match tags::by_name(&self.tags, name) {
+            Some(tag) => tag.clone(),
+            None => {
+                let name = tags::clean(name).map_err(Error::TagName)?;
+                let tag = Tag {
+                    id: self.new_tag_id()?,
+                    name,
+                    created_at: self.clock.now_ms(),
+                };
+                let mut next = self.tags.clone();
+                next.push(tag.clone());
+                self.save_tags(next)?;
+                tag
+            }
+        };
+        if !self.list[i].labels.contains(&tag.id) {
+            let mut labels = self.list[i].labels.clone();
+            labels.push(tag.id.clone());
+            self.set_labels(i, labels)?;
+        }
+        Ok(tag)
+    }
+
+    fn tag_remove(&mut self, id: &str, name_or_id: &str) -> Result<(), Error> {
+        let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        let tag = self.tag(name_or_id)?;
+        if self.list[i].labels.contains(&tag.id) {
+            let mut labels = self.list[i].labels.clone();
+            labels.retain(|label| *label != tag.id);
+            self.set_labels(i, labels)?;
+        }
+        Ok(())
+    }
+
+    fn tag_rename(&mut self, name_or_id: &str, name: &str) -> Result<Tag, Error> {
+        let tag = self.tag(name_or_id)?;
+        let name = tags::clean(name).map_err(Error::TagName)?;
+        if let Some(other) = tags::by_name(&self.tags, &name).filter(|other| other.id != tag.id) {
+            return Err(Error::TagName(NameError::Taken(other.name.clone())));
+        }
+        let renamed = Tag { name, ..tag };
+        let next = self
+            .tags
+            .iter()
+            .map(|t| {
+                if t.id == renamed.id {
+                    renamed.clone()
+                } else {
+                    t.clone()
+                }
+            })
+            .collect();
+        self.save_tags(next)?;
+        Ok(renamed)
+    }
+
+    /// The tags file goes first: once it is written the tag is gone, and the dictations that
+    /// still name it after a crash read as without it (`tags::prune`).
+    fn tag_delete(&mut self, name_or_id: &str) -> Result<Tag, Error> {
+        let tag = self.tag(name_or_id)?;
+        let next = self
+            .tags
+            .iter()
+            .filter(|t| t.id != tag.id)
+            .cloned()
+            .collect();
+        self.save_tags(next)?;
+        for i in 0..self.list.len() {
+            if self.list[i].labels.contains(&tag.id) {
+                let mut labels = self.list[i].labels.clone();
+                labels.retain(|label| *label != tag.id);
+                if let Err(error) = self.set_labels(i, labels) {
+                    eprintln!("toolcrab: dictation {}: {error}", self.list[i].id);
+                    self.list[i].labels.retain(|label| *label != tag.id);
+                    self.stale.push(tag.id.clone());
+                }
+            }
+        }
+        Ok(tag)
     }
 
     fn recorder_event(&mut self, id: &str, event: RecEvent) {

@@ -1,7 +1,7 @@
 //! The dictations on disk under `<root>` (the feature's data folder): one folder per dictation,
 //! `sessions/<id>/dictation.json` (rewritten atomically after each change) beside its
-//! `audio.wav`, and `state.json` with what outlives a dictation. There is no index: the list is
-//! a scan of the folders.
+//! `audio.wav`, `state.json` with what outlives a dictation and `tags.json` with the tags. There
+//! is no index: the list is a scan of the folders.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -13,6 +13,7 @@ use toolcrab_core::VersionedFile;
 use toolcrab_speech::wav;
 
 use super::dictation::Dictation;
+use super::tags::Tag;
 
 const DICTATION: VersionedFile = VersionedFile {
     version: 1,
@@ -26,6 +27,13 @@ const STATE: VersionedFile = VersionedFile {
     not_this_file: "not a dictation state file",
     unknown_version: "unknown dictation state version",
     invalid: "invalid dictation state",
+};
+
+const TAGS: VersionedFile = VersionedFile {
+    version: 1,
+    not_this_file: "not a dictation tags file",
+    unknown_version: "unknown dictation tags version",
+    invalid: "invalid dictation tags",
 };
 
 const SESSIONS: &str = "sessions";
@@ -44,6 +52,12 @@ struct DictationFile {
 pub struct Remembered {
     /// The last language detected with confidence, for the next dictation's start.
     pub last_language: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TagsFile {
+    version: u32,
+    tags: Vec<Tag>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -179,6 +193,26 @@ impl Store {
         };
         STATE.save(&self.state_path(), &file)
     }
+
+    fn tags_path(&self) -> PathBuf {
+        self.root.join("tags.json")
+    }
+
+    /// The saved `tags.json`; none without one. A broken one is moved aside like a broken
+    /// `dictation.json`: the caller starts without tags and the dictations keep their ids until
+    /// they are written again.
+    pub fn load_tags(&self) -> Result<Vec<Tag>> {
+        let tags = TAGS.load(&self.tags_path(), |file: TagsFile| Ok(file.tags))?;
+        Ok(tags.unwrap_or_default())
+    }
+
+    pub fn save_tags(&self, tags: &[Tag]) -> Result<()> {
+        let file = TagsFile {
+            version: TAGS.version,
+            tags: tags.to_vec(),
+        };
+        TAGS.save(&self.tags_path(), &file)
+    }
 }
 
 fn read_wav(path: &Path) -> Wav {
@@ -227,7 +261,7 @@ pub fn parse_id(id: &str) -> Option<u64> {
 }
 
 /// Year, month, day of a day count since 1970-01-01 (Howard Hinnant's algorithm).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let days = days + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days.rem_euclid(146_097);
@@ -245,7 +279,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 /// The day count since 1970-01-01 of a date; the inverse of `civil_from_days` for real dates.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let year_of_era = year.rem_euclid(400);
@@ -526,5 +560,71 @@ mod tests {
         fs::write(dir.path().join("state.json"), b"[]").unwrap();
         assert!(format!("{:#}", store.load_state().unwrap_err()).contains("moved to"));
         assert_eq!(store.load_state().unwrap(), Remembered::default());
+    }
+
+    #[test]
+    fn the_tags_file_round_trips_and_is_none_without_one() {
+        let dir = TempDir::new("dictation-tags");
+        let store = Store::new(dir.path().to_path_buf());
+        assert_eq!(store.load_tags().unwrap(), []);
+        let tags = vec![
+            Tag {
+                id: "t7f3a".into(),
+                name: "Работа".into(),
+                created_at: STARTED,
+            },
+            Tag {
+                id: "t0001".into(),
+                name: "ideas".into(),
+                created_at: 1,
+            },
+        ];
+        store.save_tags(&tags).unwrap();
+        let path = dir.path().join("tags.json");
+        assert_mode(&path, 0o600);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("{\n  \"version\": 1,\n  \"tags\": ["),
+            "{text}"
+        );
+        assert_eq!(store.load_tags().unwrap(), tags);
+        store.save_tags(&[]).unwrap();
+        assert_eq!(store.load_tags().unwrap(), []);
+    }
+
+    #[test]
+    fn a_broken_tags_file_is_moved_aside_and_the_dictations_stay() {
+        let dir = TempDir::new("dictation-tags-broken");
+        let store = Store::new(dir.path().to_path_buf());
+        let mut d = fixture();
+        d.labels = vec!["t7f3a".into()];
+        store.save(&d).unwrap();
+        let path = dir.path().join("tags.json");
+        fs::write(&path, b"{\"version\":1,\"tags\":7}").unwrap();
+        let error = format!("{:#}", store.load_tags().unwrap_err());
+        assert!(
+            error.contains("moved to") && error.contains("invalid dictation tags"),
+            "{error}"
+        );
+        assert!(dir.path().join("tags.json.broken").exists(), "kept aside");
+        assert!(!path.exists());
+        assert_eq!(store.load_tags().unwrap(), [], "starts empty");
+        assert_eq!(
+            store.load(ID).unwrap(),
+            Some(d),
+            "the dictation keeps its ids"
+        );
+    }
+
+    #[test]
+    fn a_dictation_file_without_labels_loads_with_none() {
+        let dir = TempDir::new("dictation-no-labels");
+        let store = Store::new(dir.path().to_path_buf());
+        let session = store.session_dir(ID).unwrap();
+        fs::create_dir_all(&session).unwrap();
+        let old = FIXTURE.replace("  \"labels\": [],\n", "");
+        assert!(!old.contains("labels"));
+        fs::write(session.join(JSON), old).unwrap();
+        assert_eq!(store.load(ID).unwrap(), Some(fixture()));
     }
 }

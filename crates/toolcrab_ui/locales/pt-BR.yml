@@ -917,6 +917,10 @@ color:
       title: "Capturar uma cor"
 
 dictation:
+  tag:
+    empty: "Uma tag precisa de um nome."
+    too_long: "O nome de uma tag tem no máximo %{max} caracteres."
+    taken: "A tag “%{name}” já existe."
   notice:
     copied: "Ditado copiado"
     saved: "Ditado salvo"

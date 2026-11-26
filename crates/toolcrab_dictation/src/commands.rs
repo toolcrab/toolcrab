@@ -1,5 +1,7 @@
 //! The dictation's commands: their specs, the answers of the reads (metadata only, except
-//! `get`), the microphone-permission decision of a start and the reasons a call failed. Agents
+//! `get` and a `list` with a `query`), the microphone-permission decision of a start and the
+//! reasons a call failed. An agent finds dictations with `tags`, then `list` with filters,
+//! then reads one with `get`. Agents
 //! never start a recording: `toggle` and `start` are `user_only`, which the app refuses to
 //! agents. Every call that changes something runs on the feature's call thread
 //! (`calls::Calls`) and answers through `status --call`.
@@ -11,7 +13,9 @@ use toolcrab_core::{CommandSpec, Effect, LogArgs};
 use toolcrab_platform::Permission;
 use toolcrab_ui::key;
 
-use crate::service::{Dictation, Error, MicProblem, ModelState, Refusal, Snapshot};
+use crate::service::filter::{self, Filter};
+use crate::service::store::{civil_from_days, days_from_civil};
+use crate::service::{Dictation, Error, MicProblem, ModelState, NameError, Refusal, Snapshot, Tag};
 
 pub const TOGGLE: &str = "dictation.toggle";
 pub const START: &str = "dictation.start";
@@ -26,6 +30,16 @@ pub const RETRY: &str = "dictation.retry";
 pub const DELETE: &str = "dictation.delete";
 pub const MODEL_DOWNLOAD: &str = "dictation.model_download";
 pub const MODEL_CANCEL: &str = "dictation.model_cancel";
+pub const TAGS: &str = "dictation.tags";
+pub const TAG_ADD: &str = "dictation.tag_add";
+pub const TAG_REMOVE: &str = "dictation.tag_remove";
+pub const TAG_RENAME: &str = "dictation.tag_rename";
+pub const TAG_DELETE: &str = "dictation.tag_delete";
+
+/// The UI texts of a refused tag name (`NameError`).
+pub const TAG_EMPTY: &str = key!("dictation.tag.empty");
+pub const TAG_TOO_LONG: &str = key!("dictation.tag.too_long");
+pub const TAG_TAKEN: &str = key!("dictation.tag.taken");
 
 /// The UI text of a start refused while the system asks for microphone access.
 pub const MIC_ASKED: &str = key!("dictation.refusal.mic_asked");
@@ -68,6 +82,96 @@ fn id_spec(name: &str, description: &str, effect: Effect) -> CommandSpec {
         rules: Default::default(),
     }
     .logs(LogArgs::All)
+}
+
+/// A spec whose string parameters `names` are all required and positional, in order.
+fn words_spec(
+    name: &str,
+    description: &str,
+    effect: Effect,
+    names: &[(&str, &str)],
+) -> CommandSpec {
+    let properties: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|(name, about)| {
+            (
+                name.to_string(),
+                json!({ "type": "string", "description": about }),
+            )
+        })
+        .collect();
+    let order: Vec<&str> = names.iter().map(|(name, _)| *name).collect();
+    CommandSpec {
+        name: name.into(),
+        description: description.into(),
+        params: json!({
+            "type": "object",
+            "properties": properties,
+            "required": order,
+            "x-positional": order,
+        }),
+        effect,
+        rules: Default::default(),
+    }
+    .logs(LogArgs::All)
+}
+
+const DICTATION_ID: (&str, &str) = ("id", "The dictation's id (see dictation.list).");
+const TAG: (&str, &str) = ("tag", "A tag's name (any case) or id (see dictation.tags).");
+
+fn list_spec() -> CommandSpec {
+    let date = "An RFC 3339 date-time such as 2026-11-26T09:30:00+02:00, or YYYY-MM-DD for its \
+                midnight UTC.";
+    CommandSpec {
+        name: LIST.into(),
+        description: "List the dictations newest first, with their tag names and no text. \
+                      Narrow it with the tags from dictation.tags, a time, the app or a query, \
+                      then read one with dictation.get."
+            .into(),
+        params: json!({
+            "type": "object",
+            "properties": {
+                "tag": {
+                    "anyOf": [
+                        { "type": "string" },
+                        { "type": "array", "items": { "type": "string" } },
+                    ],
+                    "description": "A tag's name (any case) or id, or a list of them: only the \
+                                    dictations that have all of them.",
+                },
+                "untagged": {
+                    "type": "boolean",
+                    "description": "Only the dictations without tags; not with `tag`.",
+                },
+                "since": {
+                    "type": "string",
+                    "description": format!("Started at or after this. {date}"),
+                },
+                "until": {
+                    "type": "string",
+                    "description": format!("Started before this. {date}"),
+                },
+                "app": {
+                    "type": "string",
+                    "description": "The id of the app that was in front at the start, any case.",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Words that must all be in the text or a tag name, any case. \
+                                    Each row then has a snippet of the text, so it needs the \
+                                    permission dictation.get needs.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "At most this many rows.",
+                },
+            },
+        }),
+        effect: Effect::ReadOnly,
+        rules: Default::default(),
+    }
+    .reads_content_with("query")
 }
 
 fn plain(name: &str, description: &str, effect: Effect) -> CommandSpec {
@@ -117,11 +221,7 @@ pub fn specs() -> Vec<CommandSpec> {
             effect: Effect::ReadOnly,
             rules: Default::default(),
         },
-        CommandSpec::without_params(
-            LIST,
-            "List the dictations, newest first: ids, states, times and lengths, no text.",
-            Effect::ReadOnly,
-        ),
+        list_spec(),
         CommandSpec {
             effect: Effect::ReadOnly,
             ..id_spec(GET, "Get the text of one dictation.", Effect::ReadOnly)
@@ -158,6 +258,49 @@ pub fn specs() -> Vec<CommandSpec> {
             "Stop the download of the speech model; the next one resumes it.",
             Effect::Changes,
         ),
+        CommandSpec::without_params(
+            TAGS,
+            "List the tags with their ids and how many dictations have each, most used first. \
+             Pass one to dictation.list as `tag` to find its dictations.",
+            Effect::ReadOnly,
+        ),
+        words_spec(
+            TAG_ADD,
+            "Put a tag on a dictation; a name no tag has makes a new tag. Nothing changes when \
+             the dictation has it already.",
+            Effect::Idempotent,
+            &[
+                DICTATION_ID,
+                (
+                    "tag",
+                    "A tag's name (any case) or a new name, at most 40 characters.",
+                ),
+            ],
+        ),
+        words_spec(
+            TAG_REMOVE,
+            "Take a tag off a dictation; the tag stays for the others.",
+            Effect::Idempotent,
+            &[DICTATION_ID, TAG],
+        ),
+        words_spec(
+            TAG_RENAME,
+            "Rename a tag; its id and its dictations stay.",
+            Effect::Idempotent,
+            &[
+                TAG,
+                (
+                    "name",
+                    "The new name, at most 40 characters; no other tag's name.",
+                ),
+            ],
+        ),
+        words_spec(
+            TAG_DELETE,
+            "Delete a tag and take it off every dictation; the dictations stay.",
+            Effect::Destructive,
+            &[TAG],
+        ),
     ]
 }
 
@@ -170,8 +313,12 @@ fn word<T: serde::Serialize>(value: T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
-/// One dictation without its text or its chunks' texts.
-pub fn describe(d: &Dictation) -> Value {
+/// One dictation without its text or its chunks' texts; `tags` names its tags.
+pub fn describe(d: &Dictation, tags: &[Tag]) -> Value {
+    let names: Vec<&str> = crate::service::tags::of(tags, d)
+        .iter()
+        .map(|tag| tag.name.as_str())
+        .collect();
     json!({
         "id": d.id,
         "state": word(d.state),
@@ -185,12 +332,163 @@ pub fn describe(d: &Dictation) -> Value {
         "app": d.app.as_ref().map(ToString::to_string),
         "audio": word(d.audio),
         "error": d.error,
+        "tags": names,
     })
 }
 
-/// `list`: every dictation, newest first.
-pub fn list(snapshot: &Snapshot) -> Value {
-    json!({ "dictations": snapshot.dictations.iter().map(describe).collect::<Vec<_>>() })
+/// Unix ms of `text`: an RFC 3339 date-time (a fraction of a second is cut to milliseconds) or
+/// `YYYY-MM-DD`, taken as its midnight UTC.
+pub fn moment(text: &str) -> Result<u64, String> {
+    parse_moment(text).ok_or_else(|| {
+        format!(
+            "`{text}` is not a date: give YYYY-MM-DD or an RFC 3339 date-time such as \
+             2026-11-26T09:30:00+02:00."
+        )
+    })
+}
+
+fn parse_moment(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    let number = |range: std::ops::Range<usize>| -> Option<i64> {
+        let part = bytes.get(range)?;
+        part.iter()
+            .all(u8::is_ascii_digit)
+            .then(|| part.iter().fold(0, |n, b| n * 10 + i64::from(b - b'0')))
+    };
+    if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+        return None;
+    }
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let days = days_from_civil(year, month, day);
+    if !(1..=12).contains(&month) || civil_from_days(days) != (year, month, day) {
+        return None;
+    }
+    let mut ms = days * 86_400_000;
+    if bytes.len() > 10 {
+        if !matches!(bytes[10], b'T' | b't' | b' ')
+            || bytes.get(13) != Some(&b':')
+            || bytes.get(16) != Some(&b':')
+        {
+            return None;
+        }
+        let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+        if hour > 23 || minute > 59 || second > 59 {
+            return None;
+        }
+        ms += ((hour * 60 + minute) * 60 + second) * 1000;
+        let mut rest = &text[19..];
+        if let Some(fraction) = rest.strip_prefix('.') {
+            let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                return None;
+            }
+            let millis = format!("{:0<3}", &fraction[..digits.min(3)]);
+            ms += millis.parse::<i64>().ok()?;
+            rest = &fraction[digits..];
+        }
+        ms -= match rest {
+            "Z" | "z" => 0,
+            _ => {
+                let sign = match rest.as_bytes().first()? {
+                    b'+' => 1,
+                    b'-' => -1,
+                    _ => return None,
+                };
+                let zone = rest.as_bytes();
+                let digits = |range: std::ops::Range<usize>| -> Option<i64> {
+                    let part = zone.get(range)?;
+                    part.iter()
+                        .all(u8::is_ascii_digit)
+                        .then(|| part.iter().fold(0, |n, b| n * 10 + i64::from(b - b'0')))
+                };
+                let (hours, minutes) = (digits(1..3)?, digits(4..6)?);
+                if zone.len() != 6 || zone[3] != b':' || hours > 23 || minutes > 59 {
+                    return None;
+                }
+                sign * (hours * 60 + minutes) * 60_000
+            }
+        };
+    }
+    u64::try_from(ms).ok()
+}
+
+fn tag_words(value: &Value) -> Result<Vec<String>, String> {
+    let wrong = || "`tag` must be a tag's name or id, or a list of them.".to_string();
+    match value {
+        Value::Null => Ok(Vec::new()),
+        Value::String(tag) => Ok(vec![tag.clone()]),
+        Value::Array(tags) => tags
+            .iter()
+            .map(|tag| tag.as_str().map(str::to_string).ok_or_else(wrong))
+            .collect(),
+        _ => Err(wrong()),
+    }
+}
+
+/// The `Filter` of `list`'s arguments.
+pub fn filter_of(args: &Value) -> Result<Filter, String> {
+    let text = |key: &str| args[key].as_str().map(str::to_string);
+    let at = |key: &str| text(key).map(|text| moment(&text)).transpose();
+    Ok(Filter {
+        tags: tag_words(&args["tag"])?,
+        untagged: args["untagged"].as_bool().unwrap_or(false),
+        since: at("since")?,
+        until: at("until")?,
+        app: text("app"),
+        query: text("query"),
+        limit: args["limit"]
+            .as_u64()
+            .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
+    })
+}
+
+/// `list`: the dictations `args` (`filter_of`) let through, newest first. With a query each row
+/// has a `snippet` of its text.
+pub fn list(snapshot: &Snapshot, args: &Value) -> Result<Value, String> {
+    let filter = filter_of(args)?;
+    let tags: Vec<Tag> = snapshot.tags.iter().map(|u| u.tag.clone()).collect();
+    let found = filter::filter(&snapshot.dictations, &tags, &filter).map_err(|e| reason(&e))?;
+    let rows: Vec<Value> = found
+        .into_iter()
+        .map(|d| {
+            let mut row = describe(d, &tags);
+            if let Some(query) = &filter.query {
+                row["snippet"] = json!(filter::snippet(&d.text, query));
+            }
+            row
+        })
+        .collect();
+    Ok(json!({ "dictations": rows }))
+}
+
+/// The answer of a tag call that names `tag`.
+pub fn tag_answer(tag: &Tag) -> Value {
+    json!({ "id": tag.id, "name": tag.name })
+}
+
+/// `tags`: every tag with its id and use count, most used first.
+pub fn tags(snapshot: &Snapshot) -> Value {
+    let tags: Vec<Value> = snapshot
+        .tags
+        .iter()
+        .map(|u| {
+            let mut tag = tag_answer(&u.tag);
+            tag["count"] = json!(u.count);
+            tag["created_at_ms"] = json!(u.tag.created_at);
+            tag
+        })
+        .collect();
+    json!({ "tags": tags })
+}
+
+/// The sentence for a refused tag name, in `locale`.
+pub fn name_refusal(locale: &str, error: &NameError) -> String {
+    let max = crate::service::tags::MAX_CHARS;
+    match error {
+        NameError::Empty => toolcrab_ui::i18n::text_in(locale, TAG_EMPTY, &[]),
+        NameError::TooLong => toolcrab_ui::i18n::text_in(locale, TAG_TOO_LONG, &[("max", &max)]),
+        NameError::Taken(name) => toolcrab_ui::i18n::text_in(locale, TAG_TAKEN, &[("name", name)]),
+    }
 }
 
 fn mic_word(problem: &MicProblem) -> Value {
@@ -243,6 +541,9 @@ pub fn reason(error: &Error) -> String {
         Error::Refused(refusal) => format!("Refused: {refusal}."),
         Error::NotRecording => "No dictation is recording.".into(),
         Error::Unknown(id) => format!("No dictation `{id}`; see dictation.list for the ids."),
+        Error::UnknownTag(tag) => format!("No tag `{tag}`; see dictation.tags for the tags."),
+        Error::TagName(error) => name_refusal("en", error),
+        Error::UntaggedWithTags => "Give `untagged` or `tag`, not both.".into(),
         Error::NoText => "The dictation has no text (yet).".into(),
         Error::Mic(MicProblem::NoDevice) => {
             "No microphone: connect one or choose an input device in the system's sound \
@@ -303,6 +604,11 @@ mod tests {
             (DELETE, Effect::Destructive, false, false, false),
             (MODEL_DOWNLOAD, Effect::Changes, false, false, true),
             (MODEL_CANCEL, Effect::Changes, false, false, false),
+            (TAGS, Effect::ReadOnly, false, false, false),
+            (TAG_ADD, Effect::Idempotent, false, false, false),
+            (TAG_REMOVE, Effect::Idempotent, false, false, false),
+            (TAG_RENAME, Effect::Idempotent, false, false, false),
+            (TAG_DELETE, Effect::Destructive, false, false, false),
         ]
         .map(|(name, effect, user, reads, open)| (name.to_string(), effect, user, reads, open));
         assert_eq!(table, want);
@@ -401,15 +707,19 @@ mod tests {
             model: ModelState::Ready,
             mic: Some(MicProblem::Failed("busy".into())),
             loaded: true,
+            tags: Vec::new(),
         };
-        for answer in [status(&snapshot, None), list(&snapshot)] {
+        for answer in [
+            status(&snapshot, None),
+            list(&snapshot, &json!({})).unwrap(),
+        ] {
             let text = answer.to_string();
             assert!(
                 !text.contains("secret") && !text.contains("chunk words"),
                 "{text}"
             );
         }
-        let listed = &list(&snapshot)["dictations"][0];
+        let listed = &list(&snapshot, &json!({})).unwrap()["dictations"][0];
         assert_eq!(listed["has_text"], true);
         assert_eq!(listed["chunks"], 1);
         assert_eq!(listed["state"], "done");
@@ -439,6 +749,11 @@ mod tests {
             Error::Mic(MicProblem::Silent),
             Error::Failed("disk".into()),
             Error::Stopped,
+            Error::UnknownTag("x".into()),
+            Error::TagName(NameError::Empty),
+            Error::TagName(NameError::TooLong),
+            Error::TagName(NameError::Taken("Work".into())),
+            Error::UntaggedWithTags,
         ];
         for error in errors {
             let reason = reason(&error);
@@ -446,6 +761,232 @@ mod tests {
             assert!(reason.chars().next().unwrap().is_uppercase() || reason == "disk");
         }
         assert!(reason(&Error::Mic(MicProblem::Failed("gone".into()))).contains("gone"));
+    }
+
+    fn tagged_snapshot() -> Snapshot {
+        use crate::service::tags;
+        let work = Tag {
+            id: "t0001".into(),
+            name: "Работа".into(),
+            created_at: 5,
+        };
+        let mut secret = secret_dictation();
+        secret.labels = vec!["t0001".into(), "t9999".into()];
+        let mut plain = secret_dictation();
+        plain.id = "20261126T101400-0002".into();
+        plain.started_at = 0;
+        plain.text = "nothing to hide".into();
+        let dictations = vec![secret, plain];
+        Snapshot {
+            tags: tags::uses(&[work], &dictations),
+            dictations,
+            loaded: true,
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn list_without_arguments_is_every_row_with_its_tag_names_and_no_text() {
+        let snapshot = tagged_snapshot();
+        let listed = list(&snapshot, &json!({})).unwrap();
+        let rows = listed["dictations"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0]["tags"],
+            json!(["Работа"]),
+            "the unknown id is left out"
+        );
+        assert_eq!(rows[1]["tags"], json!([]));
+        let mut keys: Vec<&String> = rows[0].as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "app",
+                "audio",
+                "chunks",
+                "duration_ms",
+                "error",
+                "has_text",
+                "id",
+                "model",
+                "recovered",
+                "started_at_ms",
+                "state",
+                "tags",
+                "waiting"
+            ],
+            "today's fields plus tags, no snippet"
+        );
+        assert!(!listed.to_string().contains("secret"));
+        assert_eq!(
+            tags(&snapshot),
+            json!({ "tags": [{ "id": "t0001", "name": "Работа", "count": 1, "created_at_ms": 5 }] })
+        );
+    }
+
+    #[test]
+    fn list_filters_and_a_query_adds_a_snippet() {
+        let snapshot = tagged_snapshot();
+        let ids = |args: Value| -> Vec<String> {
+            list(&snapshot, &args).unwrap()["dictations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(ids(json!({ "tag": "работа" })), ["20261126-101500-1a2b"]);
+        assert_eq!(ids(json!({ "tag": ["t0001"] })), ["20261126-101500-1a2b"]);
+        assert_eq!(ids(json!({ "untagged": true })), ["20261126T101400-0002"]);
+        assert_eq!(ids(json!({ "limit": 0 })), Vec::<String>::new());
+        assert_eq!(
+            ids(json!({ "since": "1970-01-01T00:00:00.001Z" })),
+            ["20261126-101500-1a2b"]
+        );
+        assert_eq!(
+            ids(json!({ "until": "1970-01-01T00:00:00.001Z" })),
+            ["20261126T101400-0002"]
+        );
+        let found = list(&snapshot, &json!({ "query": "SECRET" })).unwrap();
+        assert_eq!(found["dictations"].as_array().unwrap().len(), 1);
+        assert_eq!(found["dictations"][0]["snippet"], "the secret words");
+        let unknown = list(&snapshot, &json!({ "tag": "nope" })).unwrap_err();
+        assert!(
+            unknown.contains("nope") && unknown.contains(TAGS),
+            "{unknown}"
+        );
+        let both = list(&snapshot, &json!({ "tag": "t0001", "untagged": true })).unwrap_err();
+        assert!(both.contains("not both"), "{both}");
+        for wrong in [json!({ "tag": 7 }), json!({ "tag": ["a", 1] })] {
+            assert!(list(&snapshot, &wrong).unwrap_err().contains("`tag`"));
+        }
+        let bad = list(&snapshot, &json!({ "since": "yesterday" })).unwrap_err();
+        assert!(
+            bad.contains("yesterday") && bad.contains("YYYY-MM-DD"),
+            "{bad}"
+        );
+    }
+
+    #[test]
+    fn only_a_list_with_a_query_reads_content_like_get() {
+        let list = spec(LIST);
+        assert!(!list.rules.reads_content);
+        assert!(!list.reads_content_in(&json!({})));
+        assert!(!list.reads_content_in(&json!({ "tag": "work", "limit": 3 })));
+        assert!(!list.reads_content_in(&json!({ "query": null })));
+        assert!(list.reads_content_in(&json!({ "query": "milk" })));
+        assert!(
+            list.reads_content_in(&json!({ "query": "" })),
+            "even an empty one"
+        );
+        assert!(spec(GET).reads_content_in(&json!({ "id": "x" })));
+        for name in [TAGS, TAG_ADD, TAG_REMOVE, TAG_RENAME, TAG_DELETE] {
+            assert!(
+                !spec(name).reads_content_in(&json!({ "query": "x" })),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_new_parameters_fit_their_specs() {
+        use toolcrab_core::validate_args;
+        let ok = [
+            (LIST, json!({})),
+            (
+                LIST,
+                json!({ "tag": "a", "untagged": false, "since": "2026-11-26", "limit": 0 }),
+            ),
+            (
+                LIST,
+                json!({ "tag": ["a", "b"], "until": "x", "app": "y", "query": "z" }),
+            ),
+            (TAGS, json!({})),
+            (TAG_ADD, json!({ "id": "x", "tag": "work" })),
+            (TAG_REMOVE, json!({ "id": "x", "tag": "work" })),
+            (TAG_RENAME, json!({ "tag": "work", "name": "job" })),
+            (TAG_DELETE, json!({ "tag": "work" })),
+        ];
+        for (name, args) in ok {
+            assert_eq!(validate_args(&spec(name), &args), Ok(()), "{name} {args}");
+        }
+        let wrong = [
+            (LIST, json!({ "limit": -1 })),
+            (LIST, json!({ "untagged": "yes" })),
+            (TAG_ADD, json!({ "id": "x" })),
+            (TAG_RENAME, json!({ "tag": "work" })),
+            (TAG_DELETE, json!({})),
+        ];
+        for (name, args) in wrong {
+            assert!(validate_args(&spec(name), &args).is_err(), "{name} {args}");
+        }
+        assert_eq!(spec(TAG_ADD).positional(), ["id", "tag"]);
+        assert_eq!(spec(TAG_RENAME).positional(), ["tag", "name"]);
+        assert_eq!(spec(TAG_DELETE).positional(), ["tag"]);
+    }
+
+    #[test]
+    fn dates_and_date_times_parse_to_unix_milliseconds() {
+        /// 2026-11-26 00:00:00 UTC.
+        const DAY: u64 = 1_795_651_200_000;
+        assert_eq!(moment("2026-11-26"), Ok(DAY), "midnight UTC");
+        assert_eq!(moment("2026-11-26T00:00:00Z"), Ok(DAY));
+        assert_eq!(moment("2026-11-26t00:00:00z"), Ok(DAY));
+        assert_eq!(moment("2026-11-26 00:00:00Z"), Ok(DAY));
+        assert_eq!(moment("2026-11-26T09:30:15Z"), Ok(DAY + 34_215_000));
+        assert_eq!(moment("2026-11-26T02:00:00+02:00"), Ok(DAY));
+        assert_eq!(moment("2026-11-25T19:00:00-05:00"), Ok(DAY));
+        assert_eq!(moment("2026-11-26T00:00:00.5Z"), Ok(DAY + 500));
+        assert_eq!(moment("2026-11-26T00:00:00.123456Z"), Ok(DAY + 123));
+        assert_eq!(moment("1970-01-01"), Ok(0));
+        assert_eq!(moment("2024-02-29"), Ok(1_709_164_800_000), "a leap day");
+        for wrong in [
+            "",
+            "yesterday",
+            "2026-11-26T",
+            "2026-11-26T09:30",
+            "2026-11-26T09:30:00",
+            "2026-11-26T09:30:00+0200",
+            "2026-11-26T09:30:00+02",
+            "2026-11-26T09:30:00.Z",
+            "2026-11-26T24:00:00Z",
+            "2026-11-26T09:60:00Z",
+            "2026-11-26T09:30:60Z",
+            "2026-11-26T09:30:00+24:00",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-02-29",
+            "2026-04-31",
+            "2026-11-26x",
+            "26-11-2026",
+            "2026/11/26",
+            "1969-12-31",
+            "1970-01-01T00:00:00+00:01",
+            "２０２６-11-26",
+        ] {
+            let error = moment(wrong).unwrap_err();
+            assert!(error.contains("YYYY-MM-DD"), "{wrong:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_refused_tag_name_reads_in_every_language() {
+        for locale in ["en", "ru", "uk", "ja"] {
+            for error in [
+                NameError::Empty,
+                NameError::TooLong,
+                NameError::Taken("Работа".into()),
+            ] {
+                let text = name_refusal(locale, &error);
+                assert!(
+                    !text.contains("%{") && !text.starts_with("dictation."),
+                    "{locale} {text}"
+                );
+            }
+            assert!(name_refusal(locale, &NameError::TooLong).contains("40"));
+            assert!(name_refusal(locale, &NameError::Taken("Работа".into())).contains("Работа"));
+        }
     }
 
     #[test]

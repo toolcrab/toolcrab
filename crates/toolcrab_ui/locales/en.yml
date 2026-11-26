@@ -912,6 +912,10 @@ color:
       title: Pick a colour
 
 dictation:
+  tag:
+    empty: "A tag needs a name."
+    too_long: "A tag name has at most %{max} characters."
+    taken: "A tag “%{name}” exists already."
   notice:
     copied: "Dictation copied"
     saved: "Dictation saved"

@@ -132,7 +132,8 @@ pub struct Dictation {
     pub model: Option<String>,
     /// The app in front at the start; `None` when unknown.
     pub app: Option<AppId>,
-    /// Always empty for now.
+    /// The ids of its tags (`tags::Tag::id`), each once, in the order they were added.
+    #[serde(default)]
     pub labels: Vec<String>,
     pub audio: Audio,
     pub gaps: Vec<Gap>,

@@ -70,6 +70,9 @@ pub struct Rules {
     /// Its answer carries what the user copied (the clipboard history's entries), so an agent
     /// needs its own clipboard-reads permission.
     pub reads_content: bool,
+    /// A call that gives this property reads like `reads_content` (a search whose answer
+    /// quotes what the user wrote); `CommandSpec::reads_content_in`.
+    pub reads_content_with: Option<&'static str>,
     /// Only the user runs it (the CLI): it is left out of agents' tool lists, and the app
     /// refuses an agent's call (`agents.permit` by the guard of the table setting it edits).
     pub user_only: bool,
@@ -272,6 +275,23 @@ impl CommandSpec {
     pub fn reads_content(mut self) -> Self {
         self.rules.reads_content = true;
         self
+    }
+
+    /// The same spec, declared to read content when a call gives `property`
+    /// (`Rules::reads_content_with`).
+    pub fn reads_content_with(mut self, property: &'static str) -> Self {
+        self.rules.reads_content_with = Some(property);
+        self
+    }
+
+    /// Whether a call with `args` answers with content: always for `Rules::reads_content`,
+    /// else when it gives the `Rules::reads_content_with` property (not null).
+    pub fn reads_content_in(&self, args: &Value) -> bool {
+        self.rules.reads_content
+            || self
+                .rules
+                .reads_content_with
+                .is_some_and(|property| !args[property].is_null())
     }
 
     /// The same spec, declared to need a screen without the app's panels, `delay` after they

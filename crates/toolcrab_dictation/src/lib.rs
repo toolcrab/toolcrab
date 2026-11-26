@@ -446,7 +446,12 @@ impl Feature for DictationFeature {
                     }
                 };
             }
-            LIST => return Ok(commands::list(&handle.snapshot())),
+            LIST => {
+                return handle
+                    .read_snapshot(|snapshot| commands::list(snapshot, &command.args))
+                    .map_err(|reason| anyhow!(reason));
+            }
+            TAGS => return Ok(handle.read_snapshot(commands::tags)),
             GET => {
                 return commands::text(&handle.snapshot(), &id).map_err(|reason| anyhow!(reason));
             }
@@ -495,6 +500,27 @@ impl Feature for DictationFeature {
                         .map(|()| json!({ "id": id, "deleted": true })),
                 )
             }),
+            TAG_ADD | TAG_REMOVE | TAG_RENAME | TAG_DELETE => {
+                let word = |key: &str| command.args[key].as_str().unwrap_or_default().to_string();
+                let (tag, name) = (word("tag"), word("name"));
+                let which = command.name.clone();
+                calls.submit(move || {
+                    answer(match which.as_str() {
+                        TAG_ADD => handle
+                            .tag_add(&id, &tag)
+                            .map(|tag| json!({ "id": id, "tag": tag_answer(&tag) })),
+                        TAG_REMOVE => handle
+                            .tag_remove(&id, &tag)
+                            .map(|()| json!({ "id": id, "removed": tag })),
+                        TAG_RENAME => handle
+                            .tag_rename(&tag, &name)
+                            .map(|tag| json!({ "renamed": tag_answer(&tag) })),
+                        _ => handle
+                            .tag_delete(&tag)
+                            .map(|tag| json!({ "deleted": tag_answer(&tag) })),
+                    })
+                })
+            }
             MODEL_DOWNLOAD => calls.submit(move || {
                 answer(
                     handle
@@ -518,7 +544,7 @@ mod feature_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use toolcrab_core::{CommandError, ErrorCode, Registry};
 
-    use service::tests::{Rig, one, rig, settings, wait_for};
+    use service::tests::{Rig, one, rig, saved, settings, wait_for};
 
     fn feature(rig: &Rc<Rig>, permission: fn() -> Permission, request: fn() -> bool) -> Registry {
         let rig = rig.clone();
@@ -624,6 +650,91 @@ mod feature_tests {
             "{}",
             error.message
         );
+        registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn tags_through_the_commands_find_and_change_dictations() {
+        let rig = Rc::new(rig("feature-tags"));
+        let (a, b) = ("20261120T000000-0001", "20261121T000000-0002");
+        for id in [a, b] {
+            saved(&rig.store(), id, service::State::Done, Some(&one(1)));
+        }
+        let mut registry = feature(&rig, granted, || false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
+            assert!(std::time::Instant::now() < deadline, "not loaded");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let added = call(&mut registry, TAG_ADD, json!({ "id": a, "tag": " Work " })).unwrap();
+        let work = added["tag"]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            added,
+            json!({ "id": a, "tag": { "id": work, "name": "Work" } })
+        );
+        call(&mut registry, TAG_ADD, json!({ "id": b, "tag": "work" })).unwrap();
+        call(&mut registry, TAG_ADD, json!({ "id": b, "tag": "ideas" })).unwrap();
+        let tags = run(&mut registry, TAGS, json!({})).unwrap();
+        let names: Vec<(&str, u64)> = tags["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["name"].as_str().unwrap(), t["count"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(names, [("Work", 2), ("ideas", 1)]);
+        let rows = |registry: &mut Registry, args: Value| -> Vec<String> {
+            run(registry, LIST, args).unwrap()["dictations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(
+            rows(&mut registry, json!({ "tag": ["work", "IDEAS"] })),
+            [b]
+        );
+        assert_eq!(rows(&mut registry, json!({ "tag": work.clone() })), [b, a]);
+        let renamed = call(
+            &mut registry,
+            TAG_RENAME,
+            json!({ "tag": work, "name": "Job" }),
+        );
+        assert_eq!(
+            renamed.unwrap(),
+            json!({ "renamed": { "id": work, "name": "Job" } })
+        );
+        let taken = call(
+            &mut registry,
+            TAG_RENAME,
+            json!({ "tag": "job", "name": "Ideas" }),
+        );
+        assert!(
+            taken.unwrap_err().message.contains("“ideas”"),
+            "names the tag there"
+        );
+        call(&mut registry, TAG_REMOVE, json!({ "id": a, "tag": "job" })).unwrap();
+        call(&mut registry, TAG_REMOVE, json!({ "id": a, "tag": "job" })).unwrap();
+        assert_eq!(rows(&mut registry, json!({ "untagged": true })), [a]);
+        let deleted = call(&mut registry, TAG_DELETE, json!({ "tag": "Job" })).unwrap();
+        assert_eq!(deleted["deleted"]["id"], json!(work));
+        let unknown = call(&mut registry, TAG_DELETE, json!({ "tag": "Job" })).unwrap_err();
+        assert_eq!(unknown.code, ErrorCode::Failed);
+        assert!(
+            unknown.message.contains("dictation.tags"),
+            "{}",
+            unknown.message
+        );
+        let nope = call(&mut registry, TAG_ADD, json!({ "id": "nope", "tag": "x" })).unwrap_err();
+        assert!(nope.message.contains("dictation.list"), "{}", nope.message);
+        let long = call(
+            &mut registry,
+            TAG_ADD,
+            json!({ "id": a, "tag": "ж".repeat(41) }),
+        );
+        assert!(long.unwrap_err().message.contains("40"));
+        let bad = run(&mut registry, LIST, json!({ "since": "2026-02-30" })).unwrap_err();
+        assert!(bad.message.contains("2026-02-30"), "{}", bad.message);
         registry.sync(&|_| false);
     }
 

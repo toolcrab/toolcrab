@@ -1111,7 +1111,7 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            38,
+            43,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
@@ -1342,7 +1342,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (80, 81));
+        assert_eq!((off.len(), on.len()), (85, 86));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1435,7 +1435,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            80
+            85
         );
     }
 
@@ -1661,6 +1661,11 @@ mod tests {
                 "dictation_delete",
                 "dictation_model_download",
                 "dictation_model_cancel",
+                "dictation_tags",
+                "dictation_tag_add",
+                "dictation_tag_remove",
+                "dictation_tag_rename",
+                "dictation_tag_delete",
                 "timer_start",
                 "timer_list",
                 "timer_pause",
@@ -2182,7 +2187,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 81] = {
+    const EFFECTS: [(&str, Effect); 86] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2235,6 +2240,11 @@ mod tests {
             ("dictation_delete", Destructive),
             ("dictation_model_download", Changes),
             ("dictation_model_cancel", Changes),
+            ("dictation_tags", ReadOnly),
+            ("dictation_tag_add", Idempotent),
+            ("dictation_tag_remove", Idempotent),
+            ("dictation_tag_rename", Idempotent),
+            ("dictation_tag_delete", Destructive),
             ("timer_start", Changes),
             ("timer_list", ReadOnly),
             ("timer_pause", Idempotent),

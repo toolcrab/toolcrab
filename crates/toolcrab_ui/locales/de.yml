@@ -888,6 +888,10 @@ color:
       title: "Farbe aufnehmen"
 
 dictation:
+  tag:
+    empty: "Ein Tag braucht einen Namen."
+    too_long: "Ein Tag-Name hat höchstens %{max} Zeichen."
+    taken: "Den Tag „%{name}“ gibt es schon."
   notice:
     copied: "Diktat kopiert"
     saved: "Diktat gesichert"

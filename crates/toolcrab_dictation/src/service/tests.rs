@@ -995,7 +995,7 @@ fn write_wav(path: &Path, samples: &[f32]) {
     sink.finish().unwrap();
 }
 
-fn saved(store: &Store, id: &str, state: State, wav: Option<&[f32]>) -> Dictation {
+pub(crate) fn saved(store: &Store, id: &str, state: State, wav: Option<&[f32]>) -> Dictation {
     let started_at = store::parse_id(id).unwrap();
     let mut d = dictation::start(&[], id.into(), started_at, None).unwrap();
     if state != State::Recording {
@@ -1353,5 +1353,245 @@ fn with_fallback_auto_a_weak_detection_keeps_its_language_and_a_set_one_wins() {
         (d.chunks[0].lang.as_str(), d.chunks[0].source),
         ("en", ChunkSource::Fallback)
     );
+    handle.shutdown();
+}
+
+/// Two Done dictations saved before the service starts; their ids, oldest first.
+fn tagged_rig(name: &str) -> (Rig, DictationHandle, [&'static str; 2]) {
+    let rig = rig(name);
+    let ids = ["20261120T000000-0001", "20261121T000000-0002"];
+    for id in ids {
+        saved(&rig.store(), id, State::Done, Some(&one(1)));
+    }
+    let handle = rig.start();
+    (rig, handle, ids)
+}
+
+fn uses(handle: &DictationHandle) -> Vec<(String, usize)> {
+    handle
+        .tags()
+        .into_iter()
+        .map(|u| (u.tag.name, u.count))
+        .collect()
+}
+
+fn labels(handle: &DictationHandle, id: &str) -> Vec<String> {
+    find(handle, id).labels
+}
+
+#[test]
+fn adding_a_tag_makes_it_once_and_then_reuses_it_ignoring_case() {
+    let (rig, handle, [a, b]) = tagged_rig("tag-add");
+    let changes = Arc::new(AtomicUsize::new(0));
+    let seen = changes.clone();
+    handle.on_change(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+    });
+    let work = handle.tag_add(a, "  Работа ").unwrap();
+    assert_eq!(work.name, "Работа");
+    assert_eq!(work.created_at, T0);
+    assert!(changes.load(Ordering::SeqCst) > 0, "on_change fires");
+    let again = handle.tag_add(b, "работа").unwrap();
+    assert_eq!(again, work, "the first spelling stays");
+    assert_eq!(handle.tag_add(a, "РАБОТА").unwrap(), work, "twice is once");
+    assert_eq!(labels(&handle, a), std::slice::from_ref(&work.id));
+    assert_eq!(uses(&handle), [("Работа".to_string(), 2)]);
+    assert_eq!(handle.snapshot().tags, handle.tags());
+    assert_eq!(
+        rig.store().load_tags().unwrap(),
+        std::slice::from_ref(&work)
+    );
+    assert_eq!(rig.store().load(a).unwrap().unwrap().labels, [work.id]);
+    handle.shutdown();
+}
+
+#[test]
+fn a_bad_name_or_id_is_refused_and_changes_nothing() {
+    let (rig, handle, [a, _]) = tagged_rig("tag-refused");
+    assert_eq!(
+        handle.tag_add(a, " \t "),
+        Err(Error::TagName(NameError::Empty))
+    );
+    assert_eq!(
+        handle.tag_add(a, &"я".repeat(41)),
+        Err(Error::TagName(NameError::TooLong))
+    );
+    assert!(handle.tag_add(a, &"я".repeat(40)).is_ok());
+    let nope = "20261122T000000-0009";
+    assert_eq!(
+        handle.tag_add(nope, "work"),
+        Err(Error::Unknown(nope.into()))
+    );
+    assert_eq!(
+        handle.tag_add("../x", "work"),
+        Err(Error::Unknown("../x".into()))
+    );
+    assert_eq!(
+        handle.tags().len(),
+        1,
+        "no tag made for an unknown dictation"
+    );
+    assert_eq!(
+        handle.tag_remove(a, "nope"),
+        Err(Error::UnknownTag("nope".into()))
+    );
+    assert_eq!(
+        handle.tag_remove(nope, "work"),
+        Err(Error::Unknown(nope.into()))
+    );
+    assert_eq!(
+        handle.tag_rename("nope", "x"),
+        Err(Error::UnknownTag("nope".into()))
+    );
+    assert_eq!(
+        handle.tag_delete("nope"),
+        Err(Error::UnknownTag("nope".into()))
+    );
+    assert_eq!(rig.store().load_tags().unwrap().len(), 1);
+    handle.shutdown();
+}
+
+#[test]
+fn removing_a_tag_twice_is_fine_and_the_tag_stays_unused() {
+    let (_rig, handle, [a, b]) = tagged_rig("tag-remove");
+    let work = handle.tag_add(a, "work").unwrap();
+    handle.tag_add(a, "ideas").unwrap();
+    handle.tag_remove(a, "WORK").unwrap();
+    handle.tag_remove(a, &work.id).unwrap();
+    handle.tag_remove(b, "work").unwrap();
+    assert_eq!(labels(&handle, a).len(), 1);
+    assert_eq!(
+        uses(&handle),
+        [("ideas".to_string(), 1), ("work".to_string(), 0)]
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_rename_keeps_the_id_and_refuses_another_tags_name() {
+    let (rig, handle, [a, b]) = tagged_rig("tag-rename");
+    let work = handle.tag_add(a, "work").unwrap();
+    let ideas = handle.tag_add(b, "Ideas").unwrap();
+    let shouted = handle.tag_rename("work", "WORK").unwrap();
+    assert_eq!(
+        (shouted.id.as_str(), shouted.name.as_str()),
+        (work.id.as_str(), "WORK")
+    );
+    assert_eq!(
+        handle.tag_rename(&work.id, " ideas "),
+        Err(Error::TagName(NameError::Taken("Ideas".into())))
+    );
+    assert_eq!(
+        handle.tag_rename(&work.id, ""),
+        Err(Error::TagName(NameError::Empty))
+    );
+    let renamed = handle.tag_rename(&ideas.id, "Новые  идеи").unwrap();
+    assert_eq!(renamed.name, "Новые идеи");
+    assert_eq!(
+        labels(&handle, b),
+        [ideas.id],
+        "the dictation follows by id"
+    );
+    let saved: Vec<String> = rig
+        .store()
+        .load_tags()
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert_eq!(saved, ["WORK", "Новые идеи"]);
+    handle.shutdown();
+}
+
+#[test]
+fn deleting_a_tag_takes_it_off_every_dictation() {
+    let (rig, handle, [a, b]) = tagged_rig("tag-delete");
+    let work = handle.tag_add(a, "work").unwrap();
+    handle.tag_add(b, "work").unwrap();
+    let ideas = handle.tag_add(b, "ideas").unwrap();
+    assert_eq!(handle.tag_delete("Work").unwrap(), work);
+    assert!(labels(&handle, a).is_empty());
+    assert_eq!(labels(&handle, b), std::slice::from_ref(&ideas.id));
+    assert_eq!(uses(&handle), [("ideas".to_string(), 1)]);
+    assert!(rig.store().load(a).unwrap().unwrap().labels.is_empty());
+    assert_eq!(rig.store().load(b).unwrap().unwrap().labels, [ideas.id]);
+    assert_eq!(handle.tag_delete(&work.id), Err(Error::UnknownTag(work.id)));
+    handle.shutdown();
+}
+
+#[test]
+fn deleting_a_tagged_dictation_leaves_its_tags() {
+    let (_rig, handle, [a, b]) = tagged_rig("tag-dictation-deleted");
+    handle.tag_add(a, "work").unwrap();
+    handle.tag_add(b, "work").unwrap();
+    handle.delete(a).unwrap();
+    assert_eq!(uses(&handle), [("work".to_string(), 1)]);
+    handle.delete(b).unwrap();
+    assert_eq!(uses(&handle), [("work".to_string(), 0)]);
+    handle.shutdown();
+}
+
+#[test]
+fn tags_survive_a_restart_and_unknown_ids_are_dropped_at_the_next_write() {
+    let (rig, handle, [a, b]) = tagged_rig("tag-restart");
+    let work = handle.tag_add(a, "work").unwrap();
+    handle.tag_add(b, "work").unwrap();
+    handle.tag_add(b, "ideas").unwrap();
+    handle.shutdown();
+    let mut d = rig.store().load(a).unwrap().unwrap();
+    d.labels.push("t9999".into());
+    rig.store().save(&d).unwrap();
+
+    let handle = rig.start();
+    assert_eq!(
+        uses(&handle),
+        [("work".to_string(), 2), ("ideas".to_string(), 1)]
+    );
+    assert_eq!(
+        labels(&handle, a),
+        std::slice::from_ref(&work.id),
+        "the unknown id is not shown"
+    );
+    assert_eq!(
+        rig.store().load(a).unwrap().unwrap().labels.len(),
+        2,
+        "nor written at the start"
+    );
+    handle.tag_add(a, "later").unwrap();
+    let written = rig.store().load(a).unwrap().unwrap().labels;
+    assert!(!written.contains(&"t9999".to_string()), "{written:?}");
+    assert_eq!(written.len(), 2);
+    handle.shutdown();
+}
+
+#[test]
+fn a_new_tag_never_takes_an_id_a_dictation_still_names() {
+    let rig = rig("tag-id-left");
+    let id = "20261120T000000-0001";
+    let mut d = saved(&rig.store(), id, State::Done, Some(&one(1)));
+    d.labels = vec![tags::new_id(0x1001)];
+    rig.store().save(&d).unwrap();
+    lock(&rig.randoms).extend([0x1001, 0x1001, 0x2002]);
+    let handle = rig.start();
+    let tag = handle.tag_add(id, "work").unwrap();
+    assert_eq!(tag.id, tags::new_id(0x2002));
+    assert_eq!(labels(&handle, id), [tag.id]);
+    handle.shutdown();
+}
+
+#[test]
+fn a_broken_tags_file_starts_without_tags_and_keeps_the_dictations() {
+    let rig = rig("tag-broken");
+    let id = "20261120T000000-0001";
+    let mut d = saved(&rig.store(), id, State::Done, Some(&one(1)));
+    d.labels = vec!["t0001".into()];
+    rig.store().save(&d).unwrap();
+    fs::create_dir_all(rig.root()).unwrap();
+    fs::write(rig.root().join("tags.json"), b"not json").unwrap();
+    let handle = rig.start();
+    assert!(handle.tags().is_empty());
+    assert_eq!(handle.snapshot().dictations.len(), 1);
+    assert!(labels(&handle, id).is_empty());
+    assert!(rig.root().join("tags.json.broken").exists());
     handle.shutdown();
 }

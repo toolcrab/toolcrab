@@ -859,6 +859,10 @@ color:
       title: "色を取得"
 
 dictation:
+  tag:
+    empty: "タグには名前が必要です。"
+    too_long: "タグ名は%{max}文字までです。"
+    taken: "タグ「%{name}」はすでにあります。"
   notice:
     copied: "音声入力をコピーしました"
     saved: "音声入力を保存しました"

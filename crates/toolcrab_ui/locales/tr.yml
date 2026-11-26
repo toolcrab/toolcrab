@@ -888,6 +888,10 @@ color:
       title: "Renk seç"
 
 dictation:
+  tag:
+    empty: "Bir etiketin adı olmalı."
+    too_long: "Etiket adı en fazla %{max} karakter olabilir."
+    taken: "“%{name}” etiketi zaten var."
   notice:
     copied: "Dikte kopyalandı"
     saved: "Dikte kaydedildi"
