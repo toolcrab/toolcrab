@@ -793,6 +793,72 @@ fn narrowed(spec: &SettingSpec, capabilities: &toolcrab_platform::Capabilities) 
     spec
 }
 
+/// The defaults that came with the `<key>_offered` records: a saved list without a record was
+/// offered every other default.
+const NEW_WITH_THE_RECORDS: [&str; 2] = ["dictation", "dictation.dictate"];
+
+/// Adds to each saved list whose new defaults are offered once (`[island] sections`,
+/// `[island] quick`, `[popover] quick`) the defaults `capabilities` offers that it was not
+/// offered yet (`choice::with_new_defaults`), and records them in `<key>_offered` beside it.
+/// Whether a saved list changed.
+pub(crate) fn offer_new_defaults(
+    settings: &mut Settings,
+    capabilities: &toolcrab_platform::Capabilities,
+) -> bool {
+    use crate::quick::{Place, setting as quick_setting};
+    let island_sections = toolcrab_island::settings(&crate::popover::section_ids())
+        .into_iter()
+        .find(|spec| spec.key == "sections");
+    let specs = [
+        Some(quick_setting(Place::Popover)),
+        Some(quick_setting(Place::Island)),
+    ];
+    let mut changed = false;
+    for spec in specs.into_iter().chain([island_sections]).flatten() {
+        let spec = narrowed(&spec, capabilities);
+        let record_key = format!("{}_offered", spec.key);
+        let stored = |key: &str| {
+            let list = settings.other.get(spec.section)?.get(key)?.as_array()?;
+            Some(
+                list.iter()
+                    .filter_map(|id| id.as_str().map(str::to_string))
+                    .collect::<Vec<String>>(),
+            )
+        };
+        let (saved, record) = (stored(spec.key), stored(&record_key));
+        let defaults: Vec<&str> = spec
+            .default
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let order = match &spec.kind {
+            Kind::List {
+                members: Some(members),
+            } => members.clone(),
+            _ => Vec::new(),
+        };
+        let offered = record.clone().unwrap_or_else(|| {
+            defaults
+                .iter()
+                .filter(|id| !NEW_WITH_THE_RECORDS.contains(id))
+                .map(|id| id.to_string())
+                .collect()
+        });
+        let (list, offered) =
+            toolcrab_core::choice::with_new_defaults(saved.as_deref(), &offered, &defaults, &order);
+        if let Some(list) = list.filter(|list| Some(list) != saved.as_ref()) {
+            settings.set_key(spec.section, spec.key, list);
+            changed = true;
+        }
+        if record.as_ref() != Some(&offered) {
+            settings.set_key(spec.section, &record_key, offered);
+        }
+    }
+    changed
+}
+
 /// What `settings.list` and `settings.get` show of `spec` with `settings`: a stored list
 /// without the words of what `capabilities` lacks (they stay in the file, for a system that
 /// has them).
@@ -3569,5 +3635,209 @@ pub(crate) mod tests {
         assert_eq!(error.code, ErrorCode::Failed);
         assert!(!error.message.contains("Toolcrab asked the user"));
         assert!(once.waiting(now).is_empty());
+    }
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|id| id.to_string()).collect()
+    }
+
+    /// `[section] key` of `settings` as words; `None` when absent.
+    fn stored(settings: &Settings, section: &str, key: &str) -> Option<Vec<String>> {
+        let list = settings.other.get(section)?.get(key)?.as_array()?;
+        Some(
+            list.iter()
+                .filter_map(|id| id.as_str().map(str::to_string))
+                .collect(),
+        )
+    }
+
+    /// A config saved before the records: the lists of a real one.
+    fn saved_before_the_records() -> Settings {
+        let mut settings = Settings::default();
+        settings.set_key(
+            "island",
+            "quick",
+            words(&[
+                "audio.output_mute",
+                "audio.mic_mute",
+                "awake.keep",
+                "color.pick",
+                "monitor.gpu",
+                "monitor.memory",
+            ]),
+        );
+        settings.set_key(
+            "island",
+            "sections",
+            words(&["audio", "clipboard", "monitor", "color"]),
+        );
+        settings.set_key(
+            "popover",
+            "quick",
+            words(&[
+                "audio.output_mute",
+                "awake.keep",
+                "audio.mic_mute",
+                "monitor.gpu",
+                "monitor.memory",
+                "clipboard.privacy",
+            ]),
+        );
+        settings
+    }
+
+    #[test]
+    fn a_list_saved_before_the_records_gets_dictation_once_at_its_rank() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        let mut settings = saved_before_the_records();
+        assert!(offer_new_defaults(&mut settings, &all));
+        assert_eq!(
+            stored(&settings, "popover", "quick").unwrap(),
+            words(&[
+                "audio.output_mute",
+                "awake.keep",
+                "audio.mic_mute",
+                "dictation.dictate",
+                "monitor.gpu",
+                "monitor.memory",
+                "clipboard.privacy",
+            ]),
+            "before the first saved item ranked after it"
+        );
+        assert_eq!(
+            stored(&settings, "island", "quick").unwrap(),
+            words(&[
+                "audio.output_mute",
+                "audio.mic_mute",
+                "awake.keep",
+                "dictation.dictate",
+                "color.pick",
+                "monitor.gpu",
+                "monitor.memory",
+            ])
+        );
+        assert_eq!(
+            stored(&settings, "island", "sections").unwrap(),
+            words(&["audio", "clipboard", "monitor", "color", "dictation"])
+        );
+        assert_eq!(
+            stored(&settings, "island", "sections_offered").unwrap(),
+            words(&["audio", "dictation"])
+        );
+        assert_eq!(
+            stored(&settings, "popover", "quick_offered"),
+            Some(
+                crate::quick::defaults()
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            )
+        );
+        let once = settings.clone();
+        assert!(!offer_new_defaults(&mut settings, &all), "the next load");
+        assert_eq!(settings, once);
+    }
+
+    #[test]
+    fn dictation_removed_after_the_add_stays_removed() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        let mut settings = saved_before_the_records();
+        offer_new_defaults(&mut settings, &all);
+        settings.set_key("island", "sections", words(&["audio"]));
+        settings.set_key("popover", "quick", Vec::<String>::new());
+        let removed = settings.clone();
+        for _ in 0..2 {
+            assert!(!offer_new_defaults(&mut settings, &all));
+            assert_eq!(settings, removed);
+        }
+    }
+
+    #[test]
+    fn a_list_that_has_dictation_or_is_absent_is_left_as_it_is() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        let mut settings = Settings::default();
+        settings.set_key("island", "sections", words(&["dictation", "audio"]));
+        assert!(!offer_new_defaults(&mut settings, &all));
+        assert_eq!(
+            stored(&settings, "island", "sections").unwrap(),
+            words(&["dictation", "audio"]),
+            "not duplicated"
+        );
+        assert_eq!(
+            stored(&settings, "popover", "quick"),
+            None,
+            "absent stays absent"
+        );
+        assert_eq!(stored(&settings, "island", "quick"), None);
+        let island = Settings::default()
+            .section::<toolcrab_island::IslandSettings>("island")
+            .unwrap();
+        assert_eq!(
+            toolcrab_island::shown_sections(
+                island.sections.as_deref(),
+                &crate::popover::section_ids()
+            ),
+            ["audio", "dictation"],
+            "the defaults, dictation in the island too"
+        );
+        assert!(crate::quick::defaults().contains(&"dictation.dictate"));
+    }
+
+    #[test]
+    fn a_default_of_a_feature_this_system_lacks_is_neither_added_nor_recorded() {
+        use toolcrab_platform::{Capabilities, Support};
+        let mut settings = Settings::default();
+        let recorded: Vec<String> = crate::quick::defaults()
+            .into_iter()
+            .filter(|id| *id != "audio.output_mute")
+            .map(String::from)
+            .collect();
+        settings.set_key("popover", "quick", words(&["x.unknown"]));
+        settings.set_key("popover", "quick_offered", recorded.clone());
+        let without = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
+        assert!(!offer_new_defaults(&mut settings, &without));
+        assert_eq!(
+            stored(&settings, "popover", "quick").unwrap(),
+            words(&["x.unknown"]),
+            "an unknown id stays, nothing is added"
+        );
+        assert_eq!(
+            stored(&settings, "popover", "quick_offered").unwrap(),
+            recorded
+        );
+        assert!(
+            offer_new_defaults(&mut settings, &Capabilities::ALL),
+            "once it has it"
+        );
+        assert_eq!(
+            stored(&settings, "popover", "quick").unwrap(),
+            words(&["x.unknown", "audio.output_mute"]),
+            "an unknown id has no rank: the end"
+        );
+    }
+
+    #[test]
+    fn an_emptied_list_with_a_record_stays_empty() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        let mut settings = saved_before_the_records();
+        offer_new_defaults(&mut settings, &all);
+        for (section, key) in [
+            ("island", "sections"),
+            ("island", "quick"),
+            ("popover", "quick"),
+        ] {
+            settings.set_key(section, key, Vec::<String>::new());
+        }
+        assert!(!offer_new_defaults(&mut settings, &all));
+        for (section, key) in [
+            ("island", "sections"),
+            ("island", "quick"),
+            ("popover", "quick"),
+        ] {
+            assert_eq!(
+                stored(&settings, section, key),
+                Some(Vec::new()),
+                "{section}.{key}"
+            );
+        }
     }
 }

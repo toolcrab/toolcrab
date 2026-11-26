@@ -9,7 +9,7 @@ use toolcrab_core::Settings;
 use toolcrab_core::notice::Notifier;
 use toolcrab_island::ui::{BuildSections, CaptureHidden, Island, OpenSettings};
 use toolcrab_island::{
-    ID, IslandSettings, default_enabled, default_section, shown_sections, toggle_section,
+    ID, IslandSettings, default_enabled, default_sections, shown_sections, toggle_section,
 };
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::{Presentation, QuickShape};
@@ -271,7 +271,7 @@ pub fn hotkey(cx: &mut App) {
 pub fn shows_section(id: &str, cx: &App) -> bool {
     match island_settings(cx).sections {
         Some(configured) => configured.iter().any(|chosen| chosen == id),
-        None => default_section(&popover::running_section_ids(cx)) == Some(id),
+        None => default_sections(&popover::running_section_ids(cx)).contains(&id),
     }
 }
 

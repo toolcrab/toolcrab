@@ -259,7 +259,7 @@ fn with_every_capability_the_surfaces_are_as_before() {
             tools: [&["home"][..], &TABS].concat(),
             popover_quick: QUICK.to_vec(),
             island_quick: QUICK.to_vec(),
-            island_sections: vec!["audio"],
+            island_sections: vec!["audio", "dictation"],
             island_widgets: vec![],
             home_widgets: vec!["cpu", "gpu", "memory"],
         }
@@ -355,12 +355,12 @@ fn an_island_without_audio_still_shows_a_section_by_default() {
     let no_audio = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
     assert_eq!(
         shown(&Settings::default(), &no_audio, false).island_sections,
-        ["clipboard"]
+        ["clipboard", "dictation"]
     );
     let neither = no_audio.with(Capability::PasteboardWatch, Support::Absent);
     assert_eq!(
         shown(&Settings::default(), &neither, false).island_sections,
-        ["color"],
+        ["color", "dictation"],
         "the first running tab"
     );
     let mut empty = Settings::default();

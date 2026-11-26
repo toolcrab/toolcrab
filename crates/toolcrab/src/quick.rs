@@ -21,8 +21,8 @@ pub fn items() -> Vec<QuickSpec> {
     crate::features::uis().quick_items()
 }
 
-/// Shown when the config does not say, in this order. A saved list is kept as it is: an item
-/// made a default later is ticked by hand there.
+/// Shown when the config does not say, in this order. A saved list gets an item made a default
+/// later once, at load (`settings_commands::offer_new_defaults`).
 pub fn defaults() -> Vec<&'static str> {
     items()
         .into_iter()
@@ -358,7 +358,7 @@ mod tests {
         assert_eq!(
             decided(Some(&list(&[MUTE, "awake.keep"])), &all(), &[]),
             [MUTE, "awake.keep"],
-            "a saved list stays as saved: no migration"
+            "a saved list stays as saved when shown"
         );
         assert_eq!(
             decided(Some(&list(&[PRIVACY, MUTE])), &all(), &[]),
