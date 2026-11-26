@@ -1,0 +1,790 @@
+//! Turns a window of recorded audio into chunk texts through a Vad and a Recognizer.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use crate::cut::{SETTLE_TAIL, merge_short, settled, split_at_pauses};
+use crate::engine::{Recognizer, Result, Vad};
+use crate::filter::clean;
+use crate::language::{Detection, Source, confident, resolve};
+use crate::{LangCode, Span};
+
+/// What languages a dictation may be in and how they are chosen.
+#[derive(Debug, Clone)]
+pub struct Policy {
+    /// The languages detection chooses among; with exactly one there is no detection.
+    pub languages: Vec<LangCode>,
+    /// The language when nothing better is known.
+    pub fallback: LangCode,
+    /// The last confident language of an earlier dictation.
+    pub remembered: Option<LangCode>,
+    /// `false`: only the first chunk of the dictation is detected, the rest follow it.
+    pub detect_every_chunk: bool,
+}
+
+/// What one window of a dictation leaves for the next one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Carry {
+    /// The language of the last confident chunk reported so far.
+    pub last_confident: Option<LangCode>,
+    /// The first chunk of the dictation has been detected and reported.
+    pub first_done: bool,
+}
+
+/// One decoded chunk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChunkText {
+    /// Absolute samples of the dictation.
+    pub span: Span,
+    pub lang: LangCode,
+    /// The raw probability of the chunk's own detection; `None` when it was not detected.
+    pub p: Option<f32>,
+    pub source: Source,
+    /// Never empty.
+    pub text: String,
+    /// A stock phrase was dropped from the text.
+    pub dropped_stock: bool,
+    pub decode_ms: u32,
+}
+
+/// Decodes the final chunks of `audio`, a window that starts at absolute sample `offset` of a
+/// dictation, and reports each one with text through `on_chunk`, in order. `last`: the dictation
+/// ended, every chunk is final. Returns the absolute sample up to which the audio is consumed: the
+/// next window starts there. Once `abort` is set it returns early, the chunks reported so far
+/// consumed. An error leaves the chunks already reported.
+#[allow(clippy::too_many_arguments)]
+pub fn transcribe_window(
+    audio: &[f32],
+    offset: u32,
+    last: bool,
+    carry: &mut Carry,
+    vad: &mut dyn Vad,
+    rec: &mut dyn Recognizer,
+    policy: &Policy,
+    abort: &AtomicBool,
+    on_chunk: &mut dyn FnMut(ChunkText),
+) -> Result<u32> {
+    let aborted = || abort.load(Ordering::Relaxed);
+    if aborted() {
+        return Ok(offset);
+    }
+    let len = u32::try_from(audio.len())?;
+    let all = merge_short(&split_at_pauses(audio, &vad.speech(audio)?));
+    let chunks = &all[..settled(&all, len, SETTLE_TAIL, last)];
+    let samples = |s: &Span| &audio[s.start.min(len) as usize..s.end.min(len) as usize];
+
+    let only = match policy.languages.as_slice() {
+        [one] => Some(one),
+        _ => None,
+    };
+    let mut detections = Vec::with_capacity(chunks.len());
+    if only.is_none() {
+        for (i, c) in chunks.iter().enumerate() {
+            if aborted() {
+                return Ok(offset);
+            }
+            let wanted = policy.detect_every_chunk || (i == 0 && !carry.first_done);
+            detections.push(if wanted {
+                rec.detect(samples(c), &policy.languages)?
+            } else {
+                None
+            });
+        }
+    }
+    let langs = match only {
+        Some(lang) => vec![(lang.clone(), Source::Only); chunks.len()],
+        None => languages(&detections, carry, policy),
+    };
+
+    let mut consumed = offset;
+    for (i, (c, (lang, source))) in chunks.iter().zip(langs).enumerate() {
+        if aborted() {
+            return Ok(consumed);
+        }
+        let started = Instant::now();
+        let segments = rec.decode(samples(c), lang.clone(), abort)?;
+        if aborted() {
+            return Ok(consumed);
+        }
+        let decode_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let detection = detections.get(i).and_then(Option::as_ref);
+        if let Some(l) = detections.get(i).and_then(confident) {
+            carry.last_confident = Some(l.clone());
+        }
+        if i == 0 && detection.is_some() {
+            carry.first_done = true;
+        }
+        let (text, dropped_stock) = clean(&segments);
+        if !text.is_empty() {
+            on_chunk(ChunkText {
+                span: Span {
+                    start: offset + c.start,
+                    end: offset + c.end,
+                },
+                lang,
+                p: detection.map(|d| d.p),
+                source,
+                text,
+                dropped_stock,
+                decode_ms,
+            });
+        }
+        consumed = offset + c.end.min(len);
+    }
+    Ok(match chunks.last() {
+        _ if last => offset + len,
+        Some(c) => offset + c.end.min(len),
+        None if all.is_empty() => offset + len.saturating_sub(SETTLE_TAIL),
+        None => offset,
+    })
+}
+
+/// The language of each chunk: `resolve` over the window, with the earlier windows' last
+/// confident language standing as a confident chunk before the first.
+fn languages(
+    detections: &[Option<Detection>],
+    carry: &Carry,
+    policy: &Policy,
+) -> Vec<(LangCode, Source)> {
+    let earlier = carry
+        .last_confident
+        .clone()
+        .map(|lang| Detection { lang, p: 1.0 });
+    let batch: Vec<Option<Detection>> = earlier
+        .iter()
+        .cloned()
+        .map(Some)
+        .chain(detections.iter().cloned())
+        .collect();
+    resolve(&batch, policy.remembered.as_ref(), &policy.fallback)
+        .chunks
+        .into_iter()
+        .skip(usize::from(earlier.is_some()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SAMPLE_RATE;
+
+    const MS: u32 = SAMPLE_RATE / 1000;
+
+    fn code(s: &str) -> LangCode {
+        LangCode(s.to_string())
+    }
+
+    /// The sample value of speech piece `id`; the fakes tell pieces apart by it.
+    fn level(id: u32) -> f32 {
+        0.1 + id as f32 * 0.01
+    }
+
+    /// Silence and speech pieces of the given lengths in ms; `Some(id)` is speech.
+    fn audio(parts: &[(u32, Option<u32>)]) -> Vec<f32> {
+        parts
+            .iter()
+            .flat_map(|&(ms, id)| std::iter::repeat_n(id.map_or(0.0, level), (ms * MS) as usize))
+            .collect()
+    }
+
+    /// Speech is every run of non-zero samples.
+    struct FakeVad;
+
+    impl Vad for FakeVad {
+        fn speech(&mut self, audio: &[f32]) -> Result<Vec<Span>> {
+            let mut out: Vec<Span> = Vec::new();
+            for (i, &x) in audio.iter().enumerate() {
+                let i = i as u32;
+                match out.last_mut() {
+                    Some(s) if x != 0.0 && s.end == i => s.end = i + 1,
+                    _ if x != 0.0 => out.push(Span {
+                        start: i,
+                        end: i + 1,
+                    }),
+                    _ => {}
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    #[derive(Default, Clone)]
+    struct Script {
+        detection: Option<(&'static str, f32)>,
+        segments: Vec<&'static str>,
+        fail: bool,
+        abort_during: bool,
+    }
+
+    /// Answers per piece id, the id read from a chunk's first sample.
+    #[derive(Default)]
+    struct FakeRec {
+        scripts: Vec<Script>,
+        detected: Vec<u32>,
+        decoded: Vec<(u32, String)>,
+        abort: Option<std::sync::Arc<AtomicBool>>,
+    }
+
+    fn id_of(audio: &[f32]) -> u32 {
+        ((audio[0] - 0.1) * 100.0).round() as u32
+    }
+
+    impl Recognizer for FakeRec {
+        fn detect(&mut self, audio: &[f32], among: &[LangCode]) -> Result<Option<Detection>> {
+            let id = id_of(audio);
+            self.detected.push(id);
+            Ok(self.scripts[id as usize]
+                .detection
+                .filter(|(l, _)| among.contains(&code(l)))
+                .map(|(l, p)| Detection { lang: code(l), p }))
+        }
+
+        fn decode(&mut self, audio: &[f32], lang: LangCode, _: &AtomicBool) -> Result<Vec<String>> {
+            let id = id_of(audio);
+            self.decoded.push((id, lang.0));
+            let s = &self.scripts[id as usize];
+            if s.abort_during {
+                self.abort.as_ref().unwrap().store(true, Ordering::Relaxed);
+            }
+            if s.fail {
+                return Err("decode failed".into());
+            }
+            Ok(s.segments.iter().map(|t| t.to_string()).collect())
+        }
+    }
+
+    fn said(lang: &'static str, p: f32, text: &'static str) -> Script {
+        Script {
+            detection: Some((lang, p)),
+            segments: vec![text],
+            ..Script::default()
+        }
+    }
+
+    fn policy(languages: &[&str]) -> Policy {
+        Policy {
+            languages: languages.iter().map(|l| code(l)).collect(),
+            fallback: code("ru"),
+            remembered: None,
+            detect_every_chunk: true,
+        }
+    }
+
+    struct Run {
+        chunks: Vec<ChunkText>,
+        consumed: u32,
+    }
+
+    fn run(
+        audio: &[f32],
+        offset: u32,
+        last: bool,
+        carry: &mut Carry,
+        rec: &mut FakeRec,
+        policy: &Policy,
+        abort: &AtomicBool,
+    ) -> Result<Run> {
+        let mut chunks = Vec::new();
+        let consumed = transcribe_window(
+            audio,
+            offset,
+            last,
+            carry,
+            &mut FakeVad,
+            rec,
+            policy,
+            abort,
+            &mut |c| chunks.push(c),
+        )?;
+        Ok(Run { chunks, consumed })
+    }
+
+    fn once(audio: &[f32], rec: &mut FakeRec, policy: &Policy) -> Run {
+        run(
+            audio,
+            0,
+            true,
+            &mut Carry::default(),
+            rec,
+            policy,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    }
+
+    fn summary(r: &Run) -> Vec<(&str, Source, Option<f32>, &str)> {
+        r.chunks
+            .iter()
+            .map(|c| (c.lang.0.as_str(), c.source, c.p, c.text.as_str()))
+            .collect()
+    }
+
+    /// Three 3 s pieces, ids 0..3, with 2.5 s of silence between and around them.
+    fn three() -> Vec<f32> {
+        audio(&[
+            (500, None),
+            (3_000, Some(0)),
+            (2_500, None),
+            (3_000, Some(1)),
+            (2_500, None),
+            (3_000, Some(2)),
+            (500, None),
+        ])
+    }
+
+    #[test]
+    fn weak_chunks_take_their_language_through_resolve() {
+        let mut rec = FakeRec {
+            scripts: vec![
+                said("uk", 0.3, " Один."),
+                said("en", 0.9, " Two."),
+                Script {
+                    detection: None,
+                    segments: vec![" Три."],
+                    ..Script::default()
+                },
+            ],
+            ..FakeRec::default()
+        };
+        let got = once(&three(), &mut rec, &policy(&["uk", "ru", "en"]));
+        assert_eq!(
+            summary(&got),
+            [
+                ("en", Source::Next, Some(0.3), "Один."),
+                ("en", Source::Detected, Some(0.9), "Two."),
+                ("en", Source::Previous, None, "Три."),
+            ]
+        );
+        assert_eq!(rec.detected, [0, 1, 2]);
+        assert_eq!(
+            rec.decoded.iter().map(|d| d.1.as_str()).collect::<Vec<_>>(),
+            ["en"; 3]
+        );
+    }
+
+    #[test]
+    fn all_weak_uses_remembered_then_fallback() {
+        let scripts = vec![
+            said("uk", 0.2, " A."),
+            said("en", 0.1, " B."),
+            said("uk", 0.4, " C."),
+        ];
+        let mut rec = FakeRec {
+            scripts: scripts.clone(),
+            ..FakeRec::default()
+        };
+        let got = once(&three(), &mut rec, &policy(&["uk", "ru", "en"]));
+        assert!(
+            got.chunks
+                .iter()
+                .all(|c| c.lang == code("ru") && c.source == Source::Fallback)
+        );
+        let mut rec = FakeRec {
+            scripts,
+            ..FakeRec::default()
+        };
+        let remembered = Policy {
+            remembered: Some(code("en")),
+            ..policy(&["uk", "ru", "en"])
+        };
+        let got = once(&three(), &mut rec, &remembered);
+        assert!(
+            got.chunks
+                .iter()
+                .all(|c| c.lang == code("en") && c.source == Source::Remembered)
+        );
+    }
+
+    #[test]
+    fn one_language_skips_detection() {
+        let mut rec = FakeRec {
+            scripts: vec![
+                said("en", 0.9, " A."),
+                said("en", 0.9, " B."),
+                said("en", 0.9, " C."),
+            ],
+            ..FakeRec::default()
+        };
+        let mut carry = Carry::default();
+        let got = run(
+            &three(),
+            0,
+            true,
+            &mut carry,
+            &mut rec,
+            &policy(&["uk"]),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(rec.detected.is_empty());
+        assert_eq!(
+            summary(&got),
+            [
+                ("uk", Source::Only, None, "A."),
+                ("uk", Source::Only, None, "B."),
+                ("uk", Source::Only, None, "C.")
+            ]
+        );
+        assert_eq!(carry, Carry::default());
+    }
+
+    #[test]
+    fn first_chunk_only_detection_follows_the_first_across_windows() {
+        let scripts = vec![
+            said("uk", 0.8, " A."),
+            said("en", 0.9, " B."),
+            said("en", 0.9, " C."),
+        ];
+        let mut rec = FakeRec {
+            scripts,
+            ..FakeRec::default()
+        };
+        let p = Policy {
+            detect_every_chunk: false,
+            ..policy(&["uk", "ru", "en"])
+        };
+        let abort = AtomicBool::new(false);
+        let audio = three();
+        let mut carry = Carry::default();
+        let split = 12_000 * MS;
+        let first = run(
+            &audio[..split as usize],
+            0,
+            false,
+            &mut carry,
+            &mut rec,
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!(
+            summary(&first),
+            [
+                ("uk", Source::Detected, Some(0.8), "A."),
+                ("uk", Source::Previous, None, "B.")
+            ]
+        );
+        assert_eq!(rec.detected, [0]);
+        assert!(carry.first_done);
+        let rest = &audio[first.consumed as usize..];
+        let second = run(rest, first.consumed, true, &mut carry, &mut rec, &p, &abort).unwrap();
+        assert_eq!(summary(&second), [("uk", Source::Previous, None, "C.")]);
+        assert_eq!(rec.detected, [0]);
+    }
+
+    #[test]
+    fn stock_phrases_are_dropped_and_an_empty_chunk_is_not_reported() {
+        let mut rec = FakeRec {
+            scripts: vec![
+                Script {
+                    detection: Some(("ru", 0.9)),
+                    segments: vec![" Привет.", " Продолжение следует..."],
+                    ..Script::default()
+                },
+                Script {
+                    detection: Some(("ru", 0.9)),
+                    segments: vec![" Субтитры создавал DimaTorzok"],
+                    ..Script::default()
+                },
+                said("ru", 0.9, " Пока."),
+            ],
+            ..FakeRec::default()
+        };
+        let got = once(&three(), &mut rec, &policy(&["uk", "ru", "en"]));
+        let flags: Vec<_> = got
+            .chunks
+            .iter()
+            .map(|c| (c.text.as_str(), c.dropped_stock))
+            .collect();
+        assert_eq!(flags, [("Привет.", true), ("Пока.", false)]);
+        assert_eq!(rec.decoded.len(), 3);
+        assert_eq!(got.consumed, three().len() as u32);
+    }
+
+    #[test]
+    fn abort_before_does_nothing() {
+        let mut rec = FakeRec {
+            scripts: vec![said("uk", 0.9, " A."); 3],
+            ..FakeRec::default()
+        };
+        let mut carry = Carry::default();
+        let abort = AtomicBool::new(true);
+        let got = run(
+            &three(),
+            4_000,
+            true,
+            &mut carry,
+            &mut rec,
+            &policy(&["uk", "en"]),
+            &abort,
+        )
+        .unwrap();
+        assert!(got.chunks.is_empty());
+        assert_eq!(got.consumed, 4_000);
+        assert!(rec.detected.is_empty() && rec.decoded.is_empty());
+        assert_eq!(carry, Carry::default());
+    }
+
+    #[test]
+    fn abort_during_a_decode_keeps_the_chunks_before_it() {
+        let abort = std::sync::Arc::new(AtomicBool::new(false));
+        let mut rec = FakeRec {
+            scripts: vec![
+                said("uk", 0.9, " A."),
+                Script {
+                    abort_during: true,
+                    ..said("en", 0.9, " B.")
+                },
+                said("en", 0.9, " C."),
+            ],
+            abort: Some(abort.clone()),
+            ..FakeRec::default()
+        };
+        let mut carry = Carry::default();
+        let offset = 16_000;
+        let got = run(
+            &three(),
+            offset,
+            true,
+            &mut carry,
+            &mut rec,
+            &policy(&["uk", "en"]),
+            &abort,
+        )
+        .unwrap();
+        assert_eq!(summary(&got), [("uk", Source::Detected, Some(0.9), "A.")]);
+        assert_eq!(got.consumed, offset + 3_500 * MS);
+        assert_eq!(rec.decoded.len(), 2);
+        assert_eq!(carry.last_confident, Some(code("uk")));
+    }
+
+    #[test]
+    fn a_decode_error_keeps_the_chunks_before_it() {
+        let mut rec = FakeRec {
+            scripts: vec![
+                said("uk", 0.9, " A."),
+                Script {
+                    fail: true,
+                    ..said("uk", 0.9, " B.")
+                },
+                said("uk", 0.9, " C."),
+            ],
+            ..FakeRec::default()
+        };
+        let mut chunks = Vec::new();
+        let got = transcribe_window(
+            &three(),
+            0,
+            true,
+            &mut Carry::default(),
+            &mut FakeVad,
+            &mut rec,
+            &policy(&["uk", "en"]),
+            &AtomicBool::new(false),
+            &mut |c| chunks.push(c),
+        );
+        assert!(got.is_err());
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].text, "A.");
+    }
+
+    #[test]
+    fn a_growing_window_gives_the_same_chunks_as_one_call() {
+        let scripts = vec![
+            said("uk", 0.9, " A."),
+            said("en", 0.3, " B."),
+            said("en", 0.9, " C."),
+        ];
+        let p = policy(&["uk", "ru", "en"]);
+        let abort = AtomicBool::new(false);
+        let audio = three();
+        let whole = once(
+            &audio,
+            &mut FakeRec {
+                scripts: scripts.clone(),
+                ..FakeRec::default()
+            },
+            &p,
+        );
+        for cut_ms in [
+            2_000, 3_500, 5_000, 6_000, 7_000, 9_000, 10_500, 12_000, 14_500, 15_000,
+        ] {
+            let mut rec = FakeRec {
+                scripts: scripts.clone(),
+                ..FakeRec::default()
+            };
+            let mut carry = Carry::default();
+            let cut = (cut_ms * MS) as usize;
+            let first = run(&audio[..cut], 0, false, &mut carry, &mut rec, &p, &abort).unwrap();
+            assert!(first.consumed as usize <= cut, "cut {cut_ms}");
+            let rest = &audio[first.consumed as usize..];
+            let second = run(rest, first.consumed, true, &mut carry, &mut rec, &p, &abort).unwrap();
+            let mut chunks = first.chunks;
+            chunks.extend(second.chunks);
+            let spans = |c: &[ChunkText]| {
+                c.iter()
+                    .map(|c| (c.span, c.text.clone(), c.lang.clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(spans(&chunks), spans(&whole.chunks), "cut {cut_ms}");
+            assert_eq!(second.consumed, audio.len() as u32);
+        }
+    }
+
+    #[test]
+    fn carry_brings_the_last_confident_language_into_the_next_window() {
+        let mut rec = FakeRec {
+            scripts: vec![
+                said("en", 0.9, " A."),
+                said("uk", 0.2, " B."),
+                said("uk", 0.9, " C."),
+            ],
+            ..FakeRec::default()
+        };
+        let p = Policy {
+            remembered: Some(code("ru")),
+            ..policy(&["uk", "ru", "en"])
+        };
+        let abort = AtomicBool::new(false);
+        let audio = three();
+        let mut carry = Carry::default();
+        let first = run(
+            &audio[..6_500 * MS as usize],
+            0,
+            false,
+            &mut carry,
+            &mut rec,
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!(summary(&first), [("en", Source::Detected, Some(0.9), "A.")]);
+        assert_eq!(carry.last_confident, Some(code("en")));
+        let second = run(
+            &audio[first.consumed as usize..],
+            first.consumed,
+            true,
+            &mut carry,
+            &mut rec,
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!(
+            summary(&second),
+            [
+                ("en", Source::Previous, Some(0.2), "B."),
+                ("uk", Source::Detected, Some(0.9), "C.")
+            ]
+        );
+        assert_eq!(carry.last_confident, Some(code("uk")));
+    }
+
+    #[test]
+    fn consumed_offset_arithmetic() {
+        let offset = 10 * 60 * SAMPLE_RATE;
+        let p = policy(&["uk", "en"]);
+        let abort = AtomicBool::new(false);
+        let rec = || FakeRec {
+            scripts: vec![said("uk", 0.9, " A."); 3],
+            ..FakeRec::default()
+        };
+        let speech_to_end = audio(&[
+            (500, None),
+            (3_000, Some(0)),
+            (2_500, None),
+            (2_000, Some(1)),
+        ]);
+        let got = run(
+            &speech_to_end,
+            offset,
+            false,
+            &mut Carry::default(),
+            &mut rec(),
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!(got.consumed, offset + 3_500 * MS);
+        assert_eq!(
+            got.chunks.iter().map(|c| c.span).collect::<Vec<_>>(),
+            [Span {
+                start: offset + 500 * MS,
+                end: offset + 3_500 * MS
+            }]
+        );
+
+        let only_speech = audio(&[(3_000, Some(0))]);
+        let got = run(
+            &only_speech,
+            offset,
+            false,
+            &mut Carry::default(),
+            &mut rec(),
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!((got.consumed, got.chunks.len()), (offset, 0));
+
+        let quiet_tail = audio(&[(3_000, Some(0)), (SETTLE_TAIL / MS, None)]);
+        let got = run(
+            &quiet_tail,
+            offset,
+            false,
+            &mut Carry::default(),
+            &mut rec(),
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!((got.consumed, got.chunks.len()), (offset + 3_000 * MS, 1));
+
+        let silence = audio(&[(10_000, None)]);
+        let got = run(
+            &silence,
+            offset,
+            false,
+            &mut Carry::default(),
+            &mut rec(),
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!(got.consumed, offset + 10_000 * MS - SETTLE_TAIL);
+        let short_silence = audio(&[(1_000, None)]);
+        let got = run(
+            &short_silence,
+            offset,
+            false,
+            &mut Carry::default(),
+            &mut rec(),
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!(got.consumed, offset);
+        let got = run(
+            &silence,
+            offset,
+            true,
+            &mut Carry::default(),
+            &mut rec(),
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!(got.consumed, offset + 10_000 * MS);
+        let got = run(
+            &[],
+            offset,
+            true,
+            &mut Carry::default(),
+            &mut rec(),
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!((got.consumed, got.chunks.len()), (offset, 0));
+    }
+}

@@ -26,6 +26,10 @@ toolcrab_island = { path = "crates/toolcrab_island" }
 toolcrab_media = { path = "crates/toolcrab_media" }
 toolcrab_ui = { path = "crates/toolcrab_ui" }
 anyhow = "1"
+# Microphone input for dictation.
+cpal = "=0.18.2"
+# Lock-free ring from the audio callback to the dictation writer thread.
+rtrb = "=0.4.1"
 base64 = "0.22"
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui-component = "=0.9.1"
@@ -44,6 +48,11 @@ serde_json = "1"
 sys-locale = "=0.3.2"
 sha2 = "0.11"
 toml = "1"
+# Model downloads for dictation. rustls with ring, both already linked; no gzip (the models are binary).
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+# whisper.cpp for dictation; bindgen generates the bindings at build time, so libclang is needed.
+# GPU features are set per OS by toolcrab_speech.
+whisper-rs = "=0.16.0"
 uuid = { version = "1", features = ["v4"] }
 # Password strength estimate for the clipboard's "likely password" check; no builder API needed.
 zxcvbn = { version = "=3.1.1", default-features = false }

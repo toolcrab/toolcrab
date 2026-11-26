@@ -1,0 +1,244 @@
+//! Downmixes device audio and resamples it to 16 kHz, across buffer borders.
+//!
+//! Downsampling averages the input samples that fall into each output sample (a box filter);
+//! upsampling interpolates linearly. The output does not depend on how the input is split.
+
+use crate::SAMPLE_RATE;
+
+/// Converts interleaved `f32` audio of any rate and channel count to mono at `SAMPLE_RATE`.
+#[derive(Debug, Clone)]
+pub struct Resampler {
+    rate: u64,
+    channels: usize,
+    frame_sum: f32,
+    frame_len: usize,
+    /// Mono input samples taken so far.
+    seen: u64,
+    /// Output samples produced so far.
+    made: u64,
+    box_sum: f32,
+    box_len: u32,
+    last: f32,
+}
+
+impl Resampler {
+    /// `rate` in Hz and `channels` of the interleaved input; both at least 1.
+    pub fn new(rate: u32, channels: u16) -> Self {
+        assert!(
+            rate > 0 && channels > 0,
+            "rate and channels must be positive"
+        );
+        Self {
+            rate: u64::from(rate),
+            channels: usize::from(channels),
+            frame_sum: 0.0,
+            frame_len: 0,
+            seen: 0,
+            made: 0,
+            box_sum: 0.0,
+            box_len: 0,
+            last: 0.0,
+        }
+    }
+
+    /// Appends to `out` every output sample that `input` completes. A frame split between two
+    /// calls is joined.
+    pub fn push(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        for &sample in input {
+            self.frame_sum += sample;
+            self.frame_len += 1;
+            if self.frame_len == self.channels {
+                let mono = self.frame_sum / self.channels as f32;
+                self.frame_sum = 0.0;
+                self.frame_len = 0;
+                self.mono(mono, out);
+            }
+        }
+    }
+
+    /// Appends the output samples that wait for input that will not come: when upsampling, the
+    /// tail after the last input sample repeats it. Downsampling drops a partial last box.
+    pub fn finish(&mut self, out: &mut Vec<f32>) {
+        if self.rate < u64::from(SAMPLE_RATE) && self.seen > 0 {
+            while self.source(self.made) == self.seen - 1 {
+                out.push(self.last);
+                self.made += 1;
+            }
+        }
+    }
+
+    /// The input index output sample `i` starts at.
+    fn source(&self, i: u64) -> u64 {
+        i * self.rate / u64::from(SAMPLE_RATE)
+    }
+
+    fn mono(&mut self, sample: f32, out: &mut Vec<f32>) {
+        let n = self.seen;
+        self.seen += 1;
+        if self.rate >= u64::from(SAMPLE_RATE) {
+            self.box_sum += sample;
+            self.box_len += 1;
+            if self.seen == self.source(self.made + 1) {
+                out.push(self.box_sum / self.box_len as f32);
+                self.made += 1;
+                self.box_sum = 0.0;
+                self.box_len = 0;
+            }
+        } else {
+            if n > 0 {
+                while self.source(self.made) == n - 1 {
+                    let rest = self.made * self.rate % u64::from(SAMPLE_RATE);
+                    let f = rest as f32 / SAMPLE_RATE as f32;
+                    out.push(self.last * (1.0 - f) + sample * f);
+                    self.made += 1;
+                }
+            }
+            self.last = sample;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn convert(input: &[f32], rate: u32, channels: u16) -> Vec<f32> {
+        let mut r = Resampler::new(rate, channels);
+        let mut out = Vec::new();
+        r.push(input, &mut out);
+        r.finish(&mut out);
+        out
+    }
+
+    fn sine(hz: f32, rate: u32, seconds: f32, amp: f32) -> Vec<f32> {
+        let n = (rate as f32 * seconds) as usize;
+        (0..n)
+            .map(|i| amp * (std::f32::consts::TAU * hz * i as f32 / rate as f32).sin())
+            .collect()
+    }
+
+    /// A tiny fixed-seed LCG, enough to pick piece sizes.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % n
+        }
+    }
+
+    #[test]
+    fn lengths_follow_the_ratio() {
+        for rate in [48_000u32, 44_100, 22_050, 16_000, 11_025, 8_000] {
+            let n = rate as usize * 10;
+            let out = convert(&vec![0.25; n], rate, 1);
+            let exact = n as f64 * f64::from(SAMPLE_RATE) / f64::from(rate);
+            assert!(
+                (out.len() as f64 - exact).abs() <= 1.0,
+                "{rate}: {} vs {exact}",
+                out.len()
+            );
+        }
+        assert_eq!(convert(&[0.0; 7], 48_000, 1).len(), 2);
+        assert_eq!(convert(&[0.0; 5], 8_000, 1).len(), 10);
+    }
+
+    #[test]
+    fn constant_level_is_kept() {
+        for rate in [48_000, 44_100, 8_000] {
+            assert!(
+                convert(&vec![0.5; rate as usize], rate, 1)
+                    .iter()
+                    .all(|v| (v - 0.5).abs() < 1e-6)
+            );
+        }
+    }
+
+    #[test]
+    fn sixteen_k_passes_through() {
+        let input = sine(440.0, 16_000, 0.5, 0.7);
+        assert_eq!(convert(&input, 16_000, 1), input);
+    }
+
+    #[test]
+    fn upsampling_interpolates_between_samples() {
+        assert_eq!(
+            convert(&[0.0, 1.0, 0.0], 8_000, 1),
+            [0.0, 0.5, 1.0, 0.5, 0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn channels_are_averaged() {
+        let stereo: Vec<f32> = (0..32_000).flat_map(|_| [1.0, 0.0]).collect();
+        let out = convert(&stereo, 16_000, 2);
+        assert_eq!(out.len(), 32_000);
+        assert!(out.iter().all(|&v| v == 0.5));
+        let quad = [0.4, 0.4, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        assert_eq!(convert(&quad, 16_000, 4), [0.2, 1.0]);
+        let mono = sine(300.0, 16_000, 0.1, 0.5);
+        assert_eq!(convert(&mono, 16_000, 1), mono);
+    }
+
+    #[test]
+    fn output_does_not_depend_on_the_split() {
+        let mut lcg = Lcg(7);
+        for (rate, channels) in [
+            (48_000, 2),
+            (44_100, 1),
+            (16_000, 3),
+            (8_000, 2),
+            (22_050, 1),
+        ] {
+            let input = sine(523.0, rate, 0.7, 0.6)
+                .into_iter()
+                .flat_map(|v| (0..channels).map(move |c| v * (1.0 - 0.1 * f32::from(c))))
+                .collect::<Vec<_>>();
+            let whole = convert(&input, rate, channels);
+            for max in [1, 7, 64, 1000] {
+                let mut r = Resampler::new(rate, channels);
+                let mut out = Vec::new();
+                let mut at = 0;
+                while at < input.len() {
+                    let len = (1 + lcg.below(max) as usize).min(input.len() - at);
+                    r.push(&input[at..at + len], &mut out);
+                    at += len;
+                }
+                r.finish(&mut out);
+                assert_eq!(out, whole, "{rate} Hz, {channels} ch, pieces up to {max}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sine_keeps_its_frequency_and_level() {
+        for rate in [48_000, 44_100, 8_000] {
+            let out = convert(&sine(1_000.0, rate, 1.0, 0.8), rate, 1);
+            let crossings = out
+                .windows(2)
+                .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+                .count();
+            assert!(
+                (1_990..=2_010).contains(&crossings),
+                "{rate}: {crossings} crossings"
+            );
+            let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!((0.72..=0.81).contains(&peak), "{rate}: peak {peak}");
+        }
+    }
+
+    #[test]
+    fn empty_input_gives_nothing() {
+        for rate in [48_000, 16_000, 8_000] {
+            assert!(convert(&[], rate, 2).is_empty());
+        }
+        let mut r = Resampler::new(48_000, 2);
+        let mut out = Vec::new();
+        r.push(&[0.5], &mut out);
+        r.finish(&mut out);
+        assert!(out.is_empty());
+    }
+}

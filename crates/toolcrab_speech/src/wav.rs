@@ -1,0 +1,381 @@
+//! Writes the recording to a wav file and reads sample ranges back from it.
+//!
+//! The format is fixed: 16 kHz mono 16-bit PCM with the data chunk last. Readers take the
+//! sample count from the file size, so a file whose header was not fixed before a crash still
+//! reads up to its last write.
+
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+use crate::SAMPLE_RATE;
+
+/// Samples written between two header fixes: one second of audio.
+pub const FLUSH_EVERY: u32 = SAMPLE_RATE;
+
+/// A growing wav file. Every `FLUSH_EVERY` samples it hands the data to the OS and fixes the
+/// header, so the file survives the process dying; it is not synced for a power loss.
+pub struct WavSink<W: Write + Seek = File> {
+    out: W,
+    written: u32,
+    flushed: u32,
+    bytes: Vec<u8>,
+}
+
+impl WavSink<File> {
+    /// Creates or truncates `path` and writes the header.
+    pub fn create(path: &Path) -> io::Result<Self> {
+        Self::new(File::create(path)?)
+    }
+}
+
+impl<W: Write + Seek> WavSink<W> {
+    /// Writes the header at the current position of `out`, which must be its start.
+    pub fn new(mut out: W) -> io::Result<Self> {
+        out.write_all(&header(0))?;
+        out.flush()?;
+        Ok(Self {
+            out,
+            written: 0,
+            flushed: 0,
+            bytes: Vec::new(),
+        })
+    }
+
+    /// Appends samples in -1..1; values outside are clipped.
+    pub fn write(&mut self, samples: &[f32]) -> io::Result<()> {
+        self.bytes.clear();
+        for &v in samples {
+            let s = (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            self.bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        self.out.write_all(&self.bytes)?;
+        self.written += samples.len() as u32;
+        if self.written - self.flushed >= FLUSH_EVERY {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Hands everything written to the OS and fixes the header.
+    pub fn flush(&mut self) -> io::Result<()> {
+        let h = header(self.written);
+        self.out.seek(SeekFrom::Start(4))?;
+        self.out.write_all(&h[4..8])?;
+        self.out.seek(SeekFrom::Start(40))?;
+        self.out.write_all(&h[40..44])?;
+        self.out.seek(SeekFrom::End(0))?;
+        self.out.flush()?;
+        self.flushed = self.written;
+        Ok(())
+    }
+
+    /// Samples written so far.
+    pub fn written(&self) -> u32 {
+        self.written
+    }
+
+    /// Samples that were in the file at the last flush.
+    pub fn flushed(&self) -> u32 {
+        self.flushed
+    }
+
+    /// Flushes and returns the writer.
+    pub fn finish(mut self) -> io::Result<W> {
+        self.flush()?;
+        Ok(self.out)
+    }
+}
+
+fn header(samples: u32) -> [u8; 44] {
+    let data = samples * 2;
+    let mut h = [0u8; 44];
+    h[0..4].copy_from_slice(b"RIFF");
+    h[4..8].copy_from_slice(&(36 + data).to_le_bytes());
+    h[8..12].copy_from_slice(b"WAVE");
+    h[12..16].copy_from_slice(b"fmt ");
+    h[16..20].copy_from_slice(&16u32.to_le_bytes());
+    h[20..22].copy_from_slice(&1u16.to_le_bytes());
+    h[22..24].copy_from_slice(&1u16.to_le_bytes());
+    h[24..28].copy_from_slice(&SAMPLE_RATE.to_le_bytes());
+    h[28..32].copy_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
+    h[32..34].copy_from_slice(&2u16.to_le_bytes());
+    h[34..36].copy_from_slice(&16u16.to_le_bytes());
+    h[36..40].copy_from_slice(b"data");
+    h[40..44].copy_from_slice(&data.to_le_bytes());
+    h
+}
+
+fn invalid(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("not a 16 kHz mono 16-bit wav: {what}"),
+    )
+}
+
+/// The open file, the offset of its first sample and its sample count; an empty file has none.
+fn open(path: &Path) -> io::Result<(File, u64, u32)> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok((file, 0, 0));
+    }
+    let mut riff = [0u8; 12];
+    file.read_exact(&mut riff)
+        .map_err(|_| invalid("too short"))?;
+    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
+        return Err(invalid("no RIFF/WAVE"));
+    }
+    let mut at = 12u64;
+    let mut format_ok = false;
+    loop {
+        let mut chunk = [0u8; 8];
+        file.read_exact(&mut chunk)
+            .map_err(|_| invalid("no data chunk"))?;
+        let size = u64::from(u32::from_le_bytes(chunk[4..8].try_into().unwrap()));
+        let body = at + 8;
+        match &chunk[0..4] {
+            b"fmt " => {
+                let mut fmt = [0u8; 16];
+                file.read_exact(&mut fmt)
+                    .map_err(|_| invalid("short fmt chunk"))?;
+                let u16_at = |i: usize| u16::from_le_bytes([fmt[i], fmt[i + 1]]);
+                let rate = u32::from_le_bytes(fmt[4..8].try_into().unwrap());
+                if size < 16
+                    || u16_at(0) != 1
+                    || u16_at(2) != 1
+                    || rate != SAMPLE_RATE
+                    || u16_at(14) != 16
+                {
+                    return Err(invalid("other format"));
+                }
+                format_ok = true;
+            }
+            b"data" if format_ok => {
+                let count = ((len - body) / 2).min(u64::from(u32::MAX)) as u32;
+                return Ok((file, body, count));
+            }
+            b"data" => return Err(invalid("data before fmt")),
+            _ => {}
+        }
+        at = body + size + size % 2;
+        file.seek(SeekFrom::Start(at))?;
+    }
+}
+
+/// Samples in the file, from its size; a trailing odd byte is ignored.
+pub fn sample_count(path: &Path) -> io::Result<u32> {
+    Ok(open(path)?.2)
+}
+
+/// Samples `from..to` in -1..1, cut to what the file holds.
+pub fn read_range(path: &Path, from: u32, to: u32) -> io::Result<Vec<f32>> {
+    let (mut file, start, count) = open(path)?;
+    let to = to.min(count);
+    if from >= to {
+        return Ok(Vec::new());
+    }
+    file.seek(SeekFrom::Start(start + u64::from(from) * 2))?;
+    let mut bytes = vec![0u8; (to - from) as usize * 2];
+    file.read_exact(&mut bytes)?;
+    Ok(bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&s| f32::from(i16::from_le_bytes(s)) / 32768.0)
+        .collect())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A fresh directory under the system temp dir, removed on drop.
+    pub(crate) struct TempDir(pub PathBuf);
+
+    impl TempDir {
+        pub(crate) fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("toolcrab-speech-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        pub(crate) fn file(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const STEP: f32 = 1.0 / 32767.0;
+
+    fn ramp(n: usize) -> Vec<f32> {
+        (0..n).map(|i| (i as f32 / n as f32) * 1.8 - 0.9).collect()
+    }
+
+    fn header_data_len(path: &Path) -> u32 {
+        let bytes = std::fs::read(path).unwrap();
+        u32::from_le_bytes(bytes[40..44].try_into().unwrap())
+    }
+
+    #[test]
+    fn round_trip() {
+        let dir = TempDir::new("wav-round-trip");
+        let path = dir.file("a.wav");
+        let audio = ramp(40_000);
+        let mut sink = WavSink::create(&path).unwrap();
+        sink.write(&audio[..123]).unwrap();
+        sink.write(&audio[123..]).unwrap();
+        assert_eq!(sink.written(), 40_000);
+        sink.finish().unwrap();
+        assert_eq!(header_data_len(&path), 80_000);
+        assert_eq!(sample_count(&path).unwrap(), 40_000);
+        let back = read_range(&path, 0, u32::MAX).unwrap();
+        assert_eq!(back.len(), audio.len());
+        assert!(
+            back.iter()
+                .zip(&audio)
+                .all(|(a, b)| (a - b).abs() <= 2.0 * STEP)
+        );
+        let mid = read_range(&path, 10_000, 10_003).unwrap();
+        assert_eq!(mid, back[10_000..10_003]);
+    }
+
+    #[test]
+    fn header_is_fixed_every_second() {
+        let dir = TempDir::new("wav-flush");
+        let path = dir.file("a.wav");
+        let mut sink = WavSink::create(&path).unwrap();
+        sink.write(&vec![0.1; FLUSH_EVERY as usize - 1]).unwrap();
+        assert_eq!((sink.flushed(), header_data_len(&path)), (0, 0));
+        sink.write(&[0.1]).unwrap();
+        assert_eq!(sink.flushed(), FLUSH_EVERY);
+        assert_eq!(header_data_len(&path), FLUSH_EVERY * 2);
+        sink.write(&[0.1; 10]).unwrap();
+        assert_eq!(sink.flushed(), FLUSH_EVERY);
+        drop(sink);
+        assert_eq!(header_data_len(&path), FLUSH_EVERY * 2);
+        assert_eq!(sample_count(&path).unwrap(), FLUSH_EVERY + 10);
+    }
+
+    #[test]
+    fn stale_header_reads_by_size() {
+        let dir = TempDir::new("wav-stale");
+        let path = dir.file("a.wav");
+        let mut bytes = header(0).to_vec();
+        for s in [1000i16, -1000, 32767] {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(sample_count(&path).unwrap(), 3);
+        assert_eq!(
+            read_range(&path, 0, 3).unwrap(),
+            [1000.0 / 32768.0, -1000.0 / 32768.0, 32767.0 / 32768.0]
+        );
+    }
+
+    #[test]
+    fn odd_trailing_byte_is_ignored() {
+        let dir = TempDir::new("wav-odd");
+        let path = dir.file("a.wav");
+        let mut bytes = header(2).to_vec();
+        bytes.extend_from_slice(&[0, 64, 0, 192, 7]);
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(sample_count(&path).unwrap(), 2);
+        assert_eq!(read_range(&path, 0, 10).unwrap(), [0.5, -0.5]);
+    }
+
+    #[test]
+    fn ranges_are_cut_to_the_file() {
+        let dir = TempDir::new("wav-range");
+        let path = dir.file("a.wav");
+        let mut sink = WavSink::create(&path).unwrap();
+        sink.write(&[0.5; 100]).unwrap();
+        sink.finish().unwrap();
+        assert_eq!(read_range(&path, 90, 200).unwrap().len(), 10);
+        assert!(read_range(&path, 100, 200).unwrap().is_empty());
+        assert!(read_range(&path, 150, 200).unwrap().is_empty());
+        assert!(read_range(&path, 50, 50).unwrap().is_empty());
+        assert!(read_range(&path, 60, 40).unwrap().is_empty());
+    }
+
+    #[test]
+    fn empty_file_and_header_only_hold_nothing() {
+        let dir = TempDir::new("wav-empty");
+        let empty = dir.file("empty.wav");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(sample_count(&empty).unwrap(), 0);
+        assert!(read_range(&empty, 0, 10).unwrap().is_empty());
+        let header_only = dir.file("header.wav");
+        WavSink::create(&header_only).unwrap();
+        assert_eq!(std::fs::metadata(&header_only).unwrap().len(), 44);
+        assert_eq!(sample_count(&header_only).unwrap(), 0);
+        assert!(read_range(&header_only, 0, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn other_files_are_refused() {
+        let dir = TempDir::new("wav-refused");
+        let check = |name: &str, bytes: &[u8]| {
+            let path = dir.file(name);
+            std::fs::write(&path, bytes).unwrap();
+            let e = sample_count(&path).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{name}");
+            assert!(read_range(&path, 0, 1).is_err(), "{name}");
+        };
+        check(
+            "text.wav",
+            b"hello, this is not a wav file at all, just text",
+        );
+        check("short.wav", b"RIF");
+        check("no-data.wav", &header(0)[..36]);
+        let mut stereo = header(0);
+        stereo[22] = 2;
+        check("stereo.wav", &stereo);
+        let mut rate = header(0);
+        rate[24..28].copy_from_slice(&44_100u32.to_le_bytes());
+        check("rate.wav", &rate);
+        let mut float = header(0);
+        float[20] = 3;
+        check("float.wav", &float);
+        assert_eq!(
+            sample_count(&dir.file("missing.wav")).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn chunks_before_data_are_skipped() {
+        let dir = TempDir::new("wav-chunks");
+        let path = dir.file("a.wav");
+        let h = header(1);
+        let mut bytes = h[..36].to_vec();
+        bytes.extend_from_slice(b"LIST");
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&[1, 2, 3, 0]);
+        bytes.extend_from_slice(&h[36..]);
+        bytes.extend_from_slice(&16384i16.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_range(&path, 0, 5).unwrap(), [0.5]);
+    }
+
+    #[test]
+    fn values_outside_the_range_are_clipped() {
+        let dir = TempDir::new("wav-clip");
+        let path = dir.file("a.wav");
+        let mut sink = WavSink::create(&path).unwrap();
+        sink.write(&[1.5, -3.0, 1.0, -1.0, f32::INFINITY, 0.0])
+            .unwrap();
+        sink.finish().unwrap();
+        let back = read_range(&path, 0, 6).unwrap();
+        let top = 32767.0 / 32768.0;
+        assert_eq!(back, [top, -top, top, -top, top, 0.0]);
+    }
+}
