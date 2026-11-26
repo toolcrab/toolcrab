@@ -895,6 +895,12 @@ dictation:
     failed: "Dikte başarısız oldu"
     copy_failed: "Dikte kopyalanamadı"
     paste_failed: "Dikte yapıştırılamadı"
+  panel:
+    done: "Bitti"
+    cancel: "İptal"
+    done_tooltip: "Durdur ve metni ekle"
+    cancel_tooltip: "Bu kaydı sil"
+    transcribing: "Yazıya dökülüyor…"
   refusal:
     mic_asked: "Sistem şimdi mikrofon erişimi istiyor. Toolcrab'a izin verin, sonra dikteyi yeniden başlatın."
     mic_blocked:

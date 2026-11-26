@@ -919,6 +919,12 @@ dictation:
     failed: "Dictation failed"
     copy_failed: "Could not copy the dictation"
     paste_failed: "Could not paste the dictation"
+  panel:
+    done: "Done"
+    cancel: "Cancel"
+    done_tooltip: "Stop and insert the text"
+    cancel_tooltip: "Discard this recording"
+    transcribing: "Transcribing…"
   refusal:
     mic_asked: "The system asks for microphone access now. Allow it for Toolcrab, then start the dictation again."
     mic_blocked:

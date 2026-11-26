@@ -85,6 +85,7 @@ impl FeatureUi for DictationFeatureUi {
 
     fn install(&self, cx: &mut App) {
         let model = DictationModel::new(self.shared.clone(), cx);
+        super::panel::install(model.clone(), self.shared.clone(), cx);
         cx.set_global(DictationUi(model));
         cx.set_global(SharedGlobal(self.shared.clone()));
         apply(cx);

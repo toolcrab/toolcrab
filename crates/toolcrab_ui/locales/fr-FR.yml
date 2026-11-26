@@ -924,6 +924,12 @@ dictation:
     failed: "Échec de la dictée"
     copy_failed: "Impossible de copier la dictée"
     paste_failed: "Impossible de coller la dictée"
+  panel:
+    done: "Terminé"
+    cancel: "Annuler"
+    done_tooltip: "Arrêter et insérer le texte"
+    cancel_tooltip: "Supprimer cet enregistrement"
+    transcribing: "Transcription…"
   refusal:
     mic_asked: "Le système demande maintenant l’accès au micro. Autorisez-le pour Toolcrab, puis relancez la dictée."
     mic_blocked:

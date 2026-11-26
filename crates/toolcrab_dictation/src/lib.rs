@@ -12,6 +12,7 @@ pub mod ui;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -237,9 +238,34 @@ impl Shared {
 
     /// The chosen model's state; `None` while the service does not run. Never waits for it.
     pub fn model(&self) -> Option<service::ModelState> {
+        lock(&self.running).as_ref().map(|running| {
+            running
+                .handle
+                .read_snapshot(|snapshot| snapshot.model.clone())
+        })
+    }
+
+    /// Whether a dictation records or one of this session awaits its text; `Idle` while the
+    /// service does not run. Never waits for it.
+    pub fn phase(&self) -> ui::panel::Phase {
         lock(&self.running)
             .as_ref()
-            .map(|running| running.handle.snapshot().model)
+            .map_or(ui::panel::Phase::Idle, |running| {
+                running.handle.read_snapshot(ui::panel::phase)
+            })
+    }
+
+    /// The microphone's peak, `0.0..=1.0`; `None` while nothing records or the service does
+    /// not run.
+    pub fn level(&self) -> Option<f32> {
+        let running = lock(&self.running);
+        let handle = &running.as_ref()?.handle;
+        handle.elapsed().map(|_| handle.level())
+    }
+
+    /// How long the recording runs; `None` while nothing records or the service does not run.
+    pub fn elapsed(&self) -> Option<Duration> {
+        lock(&self.running).as_ref()?.handle.elapsed()
     }
 
     fn changed(&self) {

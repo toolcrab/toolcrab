@@ -866,6 +866,12 @@ dictation:
     failed: "音声入力に失敗しました"
     copy_failed: "音声入力をコピーできませんでした"
     paste_failed: "音声入力をペーストできませんでした"
+  panel:
+    done: "完了"
+    cancel: "キャンセル"
+    done_tooltip: "停止してテキストを入力"
+    cancel_tooltip: "この録音を破棄"
+    transcribing: "文字起こし中…"
   refusal:
     mic_asked: "システムがいまマイクへのアクセスを求めています。Toolcrabに許可してから、もう一度音声入力を開始してください。"
     mic_blocked:

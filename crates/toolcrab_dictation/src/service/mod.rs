@@ -504,6 +504,11 @@ impl DictationHandle {
         lock(&self.shared.snapshot).clone()
     }
 
+    /// `read` of the latest snapshot without copying it; `read` must not call the handle.
+    pub fn read_snapshot<R>(&self, read: impl FnOnce(&Snapshot) -> R) -> R {
+        read(&lock(&self.shared.snapshot))
+    }
+
     /// Called on the controller thread after each change of the snapshot; keep it short.
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         *lock(&self.shared.on_change) = Some(Arc::new(callback));

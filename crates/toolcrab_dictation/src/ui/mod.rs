@@ -3,6 +3,7 @@
 //! main thread through a channel and a GPUI task.
 
 pub mod contract;
+pub mod panel;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -131,16 +132,18 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
     }
 }
 
-/// Whether a dictation records and the chosen model's state, as the main thread last heard.
+/// Whether a dictation records, its phase and the chosen model's state, as the main thread
+/// last heard.
 pub struct DictationModel {
     pub recording: bool,
+    pub phase: panel::Phase,
     /// `None` while the service does not run.
     pub model: Option<ModelState>,
 }
 
 impl DictationModel {
     /// Creates the model and follows the service's changes; it notifies only when the
-    /// recording or the model state changes, at most once per `UPDATE_GAP`, and always with
+    /// recording, the phase or the model state changes, at most once per `UPDATE_GAP`, and always with
     /// the latest state. Create it once per app.
     pub fn new(shared: Arc<Shared>, cx: &mut App) -> Entity<Self> {
         let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
@@ -149,16 +152,20 @@ impl DictationModel {
         }));
         let model = cx.new(|_| Self {
             recording: shared.recording(),
+            phase: shared.phase(),
             model: shared.model(),
         });
         let weak = model.downgrade();
         cx.spawn(async move |cx| {
             while changes.next().await.is_some() {
                 while changes.try_recv().is_ok() {}
-                let (recording, state) = (shared.recording(), shared.model());
+                let (recording, phase, state) =
+                    (shared.recording(), shared.phase(), shared.model());
                 let alive = weak.update(cx, |model, cx| {
-                    if model.recording != recording || model.model != state {
+                    if model.recording != recording || model.phase != phase || model.model != state
+                    {
                         model.recording = recording;
+                        model.phase = phase;
                         model.model = state;
                         cx.notify();
                     }
