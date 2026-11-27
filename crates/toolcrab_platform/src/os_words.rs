@@ -61,6 +61,9 @@ pub struct OsWords {
     /// The combinations the Settings offer per hotkey owner (`"open"`, `"island"`, a feature
     /// id), in `Hotkey::text` form; none where the desktop assigns the keys.
     pub hotkey_suggestions: &'static [(&'static str, &'static [&'static str])],
+    /// Whether the keyboard's F1–F12 are media keys by default, so a bare function key arrives
+    /// only with Fn held unless the user changed the system setting (macOS).
+    pub function_keys_need_fn: bool,
     /// The system settings page (a URL for `open_url`) where the user keeps the tray icon from
     /// being hidden; `None` where the tray shows every app's icon.
     pub tray_icon_settings: Option<&'static str>,
@@ -159,6 +162,7 @@ pub const MACOS: OsWords = OsWords {
             ],
         ),
     ],
+    function_keys_need_fn: true,
     tray_icon_settings: None,
     stop_signals: ["SIGTERM", "SIGKILL"],
     stop_sent: ["Sent SIGTERM to", "Sent SIGKILL to"],
@@ -186,6 +190,7 @@ pub const LINUX: OsWords = OsWords {
     hotkey_command: "super",
     hotkey_option: "alt",
     hotkey_suggestions: &[],
+    function_keys_need_fn: false,
     tray_icon_settings: None,
     stop_signals: ["SIGTERM", "SIGKILL"],
     stop_sent: ["Sent SIGTERM to", "Sent SIGKILL to"],

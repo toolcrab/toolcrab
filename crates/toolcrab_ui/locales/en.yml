@@ -257,6 +257,7 @@ settings:
     clear: "Clear"
     suggestions: "Suggestions"
     twice: "twice"
+    with_fn: "press with Fn"
     needs_modifier:
       macos: "Add %{cmd_key}, %{alt_key} or %{ctrl_key}: without them a letter, digit or Space would take over typing."
       others: "Add %{ctrl_key} or %{alt_key}: without them a letter, digit or Space would take over typing."
@@ -314,6 +315,8 @@ settings:
     accessibility_why:
       macos: Pasting needs Accessibility, so Toolcrab may press ⌘V for you in the active app.
       others: "To paste, Toolcrab presses %{cmd}V for you in the active app. The system asks once: Remote Desktop → turn on Allow Remote Interaction → Share. After each paste, a sharing indicator shows at the top of the screen for a few seconds."
+    accessibility_why_caret: "Showing the panel at the caret needs Accessibility, so Toolcrab may read where the caret is in the active app."
+    accessibility_why_both: "Pasting and showing the panel at the caret need Accessibility, so Toolcrab may paste for you and read where the caret is in the active app."
     allow_accessibility:
       macos: Allow in System Settings…
       others: "Allow…"
@@ -401,6 +404,13 @@ settings:
     model_progress: "%{done} of %{total}"
     model_ready: "Downloaded"
     model_failed: "Download failed: %{reason}"
+    download_failure:
+      network: "no internet connection, or it broke"
+      server: "the server answered with error %{status}"
+      disk_full: "the disk is full"
+      disk: "the models folder cannot be read or written"
+      corrupt: "the downloaded file was damaged and was removed"
+      unexpected: "something unexpected went wrong"
     model_download: "Download"
     model_cancel: "Cancel"
     model_retry: "Try again"

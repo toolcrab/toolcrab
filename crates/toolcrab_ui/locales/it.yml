@@ -255,6 +255,7 @@ settings:
     clear: "Cancella"
     suggestions: "Suggerimenti"
     twice: "due volte"
+    with_fn: "da premere con Fn"
     needs_modifier:
       macos: "Aggiungi %{cmd_key}, %{alt_key} o %{ctrl_key}: senza, una lettera, una cifra o Spazio bloccherebbe la digitazione."
       others: "Aggiungi %{ctrl_key} o %{alt_key}: senza, una lettera, una cifra o Spazio bloccherebbe la digitazione."
@@ -312,6 +313,8 @@ settings:
     accessibility_why:
       macos: Per incollare serve Accessibilità, così Toolcrab può premere ⌘V al posto tuo nell'app attiva.
       others: "Per incollare, Toolcrab preme %{cmd}V al posto tuo nell'app attiva. Il sistema lo chiede una volta: attiva l'interazione remota e condividi. Dopo ogni incolla, in alto sullo schermo compare per qualche secondo un indicatore di condivisione."
+    accessibility_why_caret: "Per mostrare il pannello vicino al cursore serve Accessibilità, così Toolcrab può sapere dov'è il cursore nell'app attiva."
+    accessibility_why_both: "Per incollare e mostrare il pannello vicino al cursore serve Accessibilità, così Toolcrab può incollare al posto tuo e sapere dov'è il cursore nell'app attiva."
     allow_accessibility:
       macos: Consenti in Impostazioni di Sistema…
       others: "Consenti…"
@@ -399,6 +402,13 @@ settings:
     model_progress: "%{done} di %{total}"
     model_ready: "Scaricato"
     model_failed: "Download non riuscito: %{reason}"
+    download_failure:
+      network: "nessuna connessione a Internet, oppure si è interrotta"
+      server: "il server ha risposto con l'errore %{status}"
+      disk_full: "il disco è pieno"
+      disk: "impossibile leggere o scrivere la cartella dei modelli"
+      corrupt: "il file scaricato era danneggiato ed è stato rimosso"
+      unexpected: "si è verificato un errore imprevisto"
     model_download: "Scarica"
     model_cancel: "Annulla"
     model_retry: "Riprova"

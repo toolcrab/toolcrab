@@ -255,6 +255,7 @@ settings:
     clear: "Limpar"
     suggestions: "Sugestões"
     twice: "duas vezes"
+    with_fn: "pressione junto com Fn"
     needs_modifier:
       macos: "Adicione %{cmd_key}, %{alt_key} ou %{ctrl_key}: sem elas, uma letra, um dígito ou Espaço atrapalharia a digitação."
       others: "Adicione %{ctrl_key} ou %{alt_key}: sem elas, uma letra, um dígito ou Espaço atrapalharia a digitação."
@@ -312,6 +313,8 @@ settings:
     accessibility_why:
       macos: "Colar requer Acessibilidade, para que o Toolcrab possa pressionar ⌘V por você no app ativo."
       others: "Para colar, o Toolcrab pressiona %{cmd}V por você no app ativo. O sistema pergunta uma vez: ative a interação remota e compartilhe. Depois de cada colagem, um indicador de compartilhamento aparece no alto da tela por alguns segundos."
+    accessibility_why_caret: "Mostrar o painel junto ao cursor requer Acessibilidade, para que o Toolcrab possa saber onde está o cursor no app ativo."
+    accessibility_why_both: "Colar e mostrar o painel junto ao cursor requerem Acessibilidade, para que o Toolcrab possa colar por você e saber onde está o cursor no app ativo."
     allow_accessibility:
       macos: "Permitir em Ajustes do Sistema…"
       others: "Permitir…"
@@ -399,6 +402,13 @@ settings:
     model_progress: "%{done} de %{total}"
     model_ready: "Baixado"
     model_failed: "Falha no download: %{reason}"
+    download_failure:
+      network: "sem conexão com a internet, ou ela caiu"
+      server: "o servidor respondeu com o erro %{status}"
+      disk_full: "o disco está cheio"
+      disk: "não é possível ler nem gravar a pasta de modelos"
+      corrupt: "o arquivo baixado estava corrompido e foi removido"
+      unexpected: "ocorreu um erro inesperado"
     model_download: "Baixar"
     model_cancel: "Cancelar"
     model_retry: "Tentar de novo"

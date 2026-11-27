@@ -42,10 +42,41 @@ pub fn capped<E: Styled>(element: E, layout: Axis) -> E {
     }
 }
 
+/// What a page asks the paste permission for; it picks the text that says why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionNeed {
+    Paste,
+    /// Finding the caret (Accessibility on macOS).
+    Caret,
+    PasteAndCaret,
+}
+
+impl PermissionNeed {
+    /// The need of a page that pastes for the user (`paste`) and finds the caret with the
+    /// permission (`caret`); `None` when it needs no permission row.
+    pub fn of(paste: bool, caret: bool) -> Option<Self> {
+        match (paste, caret) {
+            (true, true) => Some(Self::PasteAndCaret),
+            (true, false) => Some(Self::Paste),
+            (false, true) => Some(Self::Caret),
+            (false, false) => None,
+        }
+    }
+
+    /// The key of the text that says why the permission is needed.
+    pub fn why_key(self) -> &'static str {
+        match self {
+            Self::Paste => crate::key!("settings.clipboard.accessibility_why"),
+            Self::Caret => crate::key!("settings.clipboard.accessibility_why_caret"),
+            Self::PasteAndCaret => crate::key!("settings.clipboard.accessibility_why_both"),
+        }
+    }
+}
+
 /// The paste permission (Accessibility on macOS, the Remote Desktop portal on Linux): "allowed",
-/// or why it is needed with a button that asks the system. Shown beside a paste switch.
-pub fn paste_permission() -> Control {
-    Control::custom("accessibility", |options, _, _| {
+/// or why `need` needs it with a button that asks the system. Shown beside a paste switch.
+pub fn paste_permission(need: PermissionNeed) -> Control {
+    Control::custom("accessibility", move |options, _, _| {
         if toolcrab_platform::accessibility_granted() {
             return div()
                 .text_xs()
@@ -55,11 +86,7 @@ pub fn paste_permission() -> Control {
         capped(v_flex(), options.layout())
             .gap_1()
             .items_end()
-            .child(
-                div()
-                    .text_xs()
-                    .child(t!("settings.clipboard.accessibility_why")),
-            )
+            .child(div().text_xs().child(t!(need.why_key())))
             .child(
                 capped(Button::new("allow-accessibility"), options.layout())
                     .label(t!("settings.clipboard.allow_accessibility"))
@@ -536,4 +563,57 @@ fn render_row(row: Row, layout: Axis) -> SettingItem {
         item = item.description(description.text());
     }
     item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{LANGUAGES, text_in};
+
+    #[test]
+    fn the_permission_says_what_it_is_needed_for_and_no_need_has_no_row() {
+        let need = |paste, caret| PermissionNeed::of(paste, caret).map(PermissionNeed::why_key);
+        assert_eq!(need(false, false), None);
+        assert_eq!(
+            need(true, false),
+            Some("settings.clipboard.accessibility_why")
+        );
+        assert_eq!(
+            need(false, true),
+            Some("settings.clipboard.accessibility_why_caret")
+        );
+        assert_eq!(
+            need(true, true),
+            Some("settings.clipboard.accessibility_why_both")
+        );
+        let [paste, caret, both] = [
+            PermissionNeed::Paste,
+            PermissionNeed::Caret,
+            PermissionNeed::PasteAndCaret,
+        ]
+        .map(|need| text_in("en", need.why_key(), &[]));
+        assert!(
+            paste.to_lowercase().contains("past") && !paste.contains("caret"),
+            "{paste}"
+        );
+        assert!(
+            caret.contains("caret") && !caret.to_lowercase().contains("past"),
+            "{caret}"
+        );
+        assert!(both.contains("caret") && both.contains("Pasting"), "{both}");
+        for language in LANGUAGES {
+            for need in [PermissionNeed::Caret, PermissionNeed::PasteAndCaret] {
+                let key = need.why_key();
+                let text = text_in(language.code, key, &[]);
+                assert!(
+                    !text.is_empty() && text != key,
+                    "{key} in {}",
+                    language.code
+                );
+                if language.code != "en" {
+                    assert_ne!(text, text_in("en", key, &[]), "{key} in {}", language.code);
+                }
+            }
+        }
+    }
 }

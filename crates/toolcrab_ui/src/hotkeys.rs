@@ -333,7 +333,8 @@ fn recorder(
         .into_any_element()
 }
 
-/// The menu of `offered` combinations; choosing one stores it in `setting`.
+/// The menu of `offered` combinations, each with its `suggestion_hint` muted after it;
+/// choosing one stores it in `setting`.
 fn suggestions_button(
     owner: &'static str,
     setting: &'static str,
@@ -344,15 +345,36 @@ fn suggestions_button(
         .small()
         .ghost()
         .dropdown_menu(move |menu, _, _| {
+            let words = crate::i18n::words();
             offered.iter().fold(menu, |menu, hotkey| {
-                let text = hotkey.text(&crate::i18n::words());
+                let text = hotkey.text(&words);
+                let label = shown(hotkey);
+                let item = match suggestion_hint(hotkey, &words) {
+                    Some(hint) => PopupMenuItem::element(move |_, cx| {
+                        h_flex().gap_2().child(label.clone()).child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(t!(hint)),
+                        )
+                    }),
+                    None => PopupMenuItem::new(label),
+                };
                 menu.item(
-                    PopupMenuItem::new(shown(hotkey)).on_click(move |_, _, cx| {
+                    item.on_click(move |_, _, cx| {
                         host::store(setting, Value::from(text.as_str()), cx)
                     }),
                 )
             })
         })
+}
+
+/// The key of the short hint shown with suggestion `hotkey` in `words`: a bare function key
+/// where the keyboard sends it only with Fn held.
+pub fn suggestion_hint(hotkey: &Hotkey, words: &OsWords) -> Option<&'static str> {
+    let bare_function_key =
+        matches!(hotkey.key, Key::Function(_)) && hotkey.modifiers == Modifiers::default();
+    (bare_function_key && words.function_keys_need_fn)
+        .then_some(crate::key!("settings.hotkeys.with_fn"))
 }
 
 /// The row that listens for a combination, with the interceptor that takes every key press
@@ -1070,6 +1092,45 @@ mod tests {
         assert!(
             suggestions("dictation", "", &LINUX, &[]).is_empty(),
             "the desktop picks the keys"
+        );
+    }
+
+    #[test]
+    fn only_a_bare_function_key_on_macos_gets_the_fn_hint() {
+        let hint = |text: &str, words: &OsWords| {
+            suggestion_hint(&Hotkey::parse(text).unwrap().unwrap(), words)
+        };
+        for bare in ["f1", "f5", "f12", "f20"] {
+            assert_eq!(
+                hint(bare, &MACOS),
+                Some("settings.hotkeys.with_fn"),
+                "{bare}"
+            );
+            assert_eq!(hint(bare, &WINDOWS), None, "{bare} on Windows");
+            assert_eq!(hint(bare, &LINUX), None, "{bare} on Linux");
+        }
+        for held in ["shift+f5", "ctrl+f5", "opt+f5", "cmd+f5", "ctrl+opt+cmd+f5"] {
+            assert_eq!(hint(held, &MACOS), None, "{held}: a modifier");
+        }
+        for other in [
+            "ctrl+ctrl",
+            "opt+opt",
+            "ctrl+opt+d",
+            "ctrl+opt+cmd+space",
+            "ctrl+opt+5",
+        ] {
+            assert_eq!(hint(other, &MACOS), None, "{other}");
+        }
+        let hinted: Vec<&str> = MACOS
+            .hotkey_suggestions
+            .iter()
+            .flat_map(|(_, texts)| texts.iter().copied())
+            .filter(|text| hint(text, &MACOS).is_some())
+            .collect();
+        assert_eq!(hinted, ["f5"], "of the offered ones");
+        assert_eq!(
+            crate::i18n::text_in("en", "settings.hotkeys.with_fn", &[]),
+            "press with Fn"
         );
     }
 

@@ -508,7 +508,7 @@ pub fn status(snapshot: &Snapshot, elapsed: Option<Duration>) -> Value {
             json!({ "state": "downloading", "done_bytes": done, "total_bytes": total })
         }
         ModelState::Ready => json!({ "state": "ready" }),
-        ModelState::Failed(why) => json!({ "state": "failed", "reason": why }),
+        ModelState::Failed(why) => json!({ "state": "failed", "reason": why.detail }),
     };
     let mut model = model;
     model["id"] = json!(snapshot.model_id);

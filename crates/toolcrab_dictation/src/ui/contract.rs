@@ -22,7 +22,7 @@ use toolcrab_platform::{Capability, TrayMark};
 use toolcrab_speech::models::{MODELS, SMALL_Q5, TURBO_Q5};
 use toolcrab_ui::attention::{Item, Severity, Target};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
-use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
+use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text};
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key, t};
 
 use super::language_picker;
@@ -30,7 +30,7 @@ use super::panel::PanelPlace;
 use super::quick::{QUICK_ID, quick_item};
 use super::{DictationModel, language_name, model_view};
 use crate::commands::TOGGLE;
-use crate::service::{AudioDays, ModelState};
+use crate::service::{AudioDays, DownloadFailure, FailureCause, ModelState};
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
 /// The texts of the service's notices; the service names them by these keys.
@@ -93,6 +93,24 @@ pub fn model_attention(state: Option<&ModelState>) -> Vec<Item> {
         text,
         target: Target::Tool(ID),
     }]
+}
+
+/// Why a model download failed, in the user's language, for the `%{reason}` of
+/// `settings.dictation.model_failed`; `failure.detail` is the raw text to show beside it.
+pub fn failure_reason(failure: &DownloadFailure) -> String {
+    match failure.cause {
+        FailureCause::Network => t!("settings.dictation.download_failure.network"),
+        FailureCause::Server(status) => {
+            t!(
+                "settings.dictation.download_failure.server",
+                status = status
+            )
+        }
+        FailureCause::DiskFull => t!("settings.dictation.download_failure.disk_full"),
+        FailureCause::Disk => t!("settings.dictation.download_failure.disk"),
+        FailureCause::Corrupt => t!("settings.dictation.download_failure.corrupt"),
+        FailureCause::Unexpected => t!("settings.dictation.download_failure.unexpected"),
+    }
 }
 
 /// What the hotkey does: `dispatch` the toggle. Always handled, so no panel opens.
@@ -327,8 +345,17 @@ fn place_label(place: PanelPlace) -> String {
     }
 }
 
-/// The panel's place, and where finding the caret needs a permission (macOS) and the delivery
-/// rows above do not ask for it already, that permission.
+/// What the page's one permission row is for: pasting the text, finding the caret (macOS), both.
+fn permission_need(current: &DictationSettings) -> Option<PermissionNeed> {
+    PermissionNeed::of(
+        current.copy && current.auto_paste,
+        current.panel_place() == PanelPlace::Caret
+            && toolcrab_platform::caret_needs_accessibility(),
+    )
+}
+
+/// The panel's place, and the permission row when only the caret needs it; with pasting on, the
+/// delivery rows above have it.
 fn panel_group(current: &DictationSettings) -> Group {
     let options = PanelPlace::ALL
         .into_iter()
@@ -349,20 +376,16 @@ fn panel_group(current: &DictationSettings) -> Group {
             )))
             .needs(Some(Capability::CaretPosition)),
     );
-    let asked_above = current.copy && current.auto_paste;
-    if current.panel_place() == PanelPlace::Caret
-        && toolcrab_platform::caret_needs_accessibility()
-        && !asked_above
-    {
-        return group.row(
+    match permission_need(current) {
+        Some(need @ PermissionNeed::Caret) => group.row(
             Row::new(
                 Text::Key(key!("settings.clipboard.permission")),
-                toolcrab_ui::settings_page::paste_permission(),
+                toolcrab_ui::settings_page::paste_permission(need),
             )
             .needs(Some(Capability::CaretPosition)),
-        );
+        ),
+        _ => group,
     }
-    group
 }
 
 fn days_label(days: AudioDays) -> String {
@@ -435,11 +458,12 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
             .description(Text::Key(key!("settings.dictation.auto_paste_description")))
             .needs(Some(Capability::SyntheticPaste)),
         );
-        if current.auto_paste {
+        if let Some(need) = permission_need(&current).filter(|need| *need != PermissionNeed::Caret)
+        {
             delivery = delivery.row(
                 Row::new(
                     Text::Key(key!("settings.clipboard.permission")),
-                    toolcrab_ui::settings_page::paste_permission(),
+                    toolcrab_ui::settings_page::paste_permission(need),
                 )
                 .needs(Some(Capability::SyntheticPaste)),
             );
@@ -523,9 +547,82 @@ mod tests {
         );
         assert_eq!(failed[0].text, "Dictation: the model download failed");
         assert_eq!(
-            model_attention(Some(&ModelState::Failed(String::new()))).len(),
+            model_attention(Some(&ModelState::Failed("".into()))).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_failed_download_says_its_cause_in_words_and_keeps_the_raw_text_apart() {
+        let reason = |cause| {
+            failure_reason(&DownloadFailure {
+                cause,
+                detail: "raw: os error 28".into(),
+            })
+        };
+        assert_eq!(
+            reason(FailureCause::Network),
+            "no internet connection, or it broke"
+        );
+        for status in [404, 500, 503] {
+            assert_eq!(
+                reason(FailureCause::Server(status)),
+                format!("the server answered with error {status}")
+            );
+        }
+        assert_eq!(reason(FailureCause::DiskFull), "the disk is full");
+        assert_eq!(
+            reason(FailureCause::Disk),
+            "the models folder cannot be read or written"
+        );
+        assert_eq!(
+            reason(FailureCause::Corrupt),
+            "the downloaded file was damaged and was removed"
+        );
+        assert_eq!(
+            reason(FailureCause::Unexpected),
+            "something unexpected went wrong"
+        );
+        let causes = [
+            FailureCause::Network,
+            FailureCause::Server(404),
+            FailureCause::DiskFull,
+            FailureCause::Disk,
+            FailureCause::Corrupt,
+            FailureCause::Unexpected,
+        ];
+        let texts: Vec<String> = causes.into_iter().map(reason).collect();
+        for (n, text) in texts.iter().enumerate() {
+            assert!(!text.contains("raw"), "the detail is not in {text}");
+            assert!(!texts[..n].contains(text), "{text} twice");
+        }
+        for key in [
+            "network",
+            "server",
+            "disk_full",
+            "disk",
+            "corrupt",
+            "unexpected",
+        ] {
+            let key = format!("settings.dictation.download_failure.{key}");
+            let english = toolcrab_ui::i18n::text_in("en", &key, &[("status", &404)]);
+            for language in toolcrab_ui::i18n::LANGUAGES {
+                let text = toolcrab_ui::i18n::text_in(language.code, &key, &[("status", &404)]);
+                assert!(
+                    !text.is_empty() && text != key,
+                    "{key} in {}",
+                    language.code
+                );
+                assert!(
+                    language.code == "en" || text != english,
+                    "{key} untranslated in {}",
+                    language.code
+                );
+                if key.ends_with("server") {
+                    assert!(text.contains("404"), "{key} in {}", language.code);
+                }
+            }
+        }
     }
 
     #[test]
@@ -592,6 +689,41 @@ mod tests {
             0,
             "copy off: nothing is pasted"
         );
+    }
+
+    #[test]
+    fn the_one_permission_row_says_whether_it_is_for_pasting_the_caret_or_both() {
+        let need = |copy: bool, auto_paste: bool, place: PanelPlace| {
+            let mut settings = Settings::default();
+            settings.set_key(ID, "copy", copy);
+            settings.set_key(ID, "auto_paste", auto_paste);
+            settings.set_key(ID, "panel_place", place.as_config());
+            permission_need(&settings.section::<DictationSettings>(ID).unwrap())
+        };
+        let caret = toolcrab_platform::caret_needs_accessibility();
+        let (caret_only, both) = if caret {
+            (Some(PermissionNeed::Caret), PermissionNeed::PasteAndCaret)
+        } else {
+            (None, PermissionNeed::Paste)
+        };
+        assert_eq!(
+            need(true, true, PanelPlace::BottomCentre),
+            Some(PermissionNeed::Paste)
+        );
+        assert_eq!(need(true, true, PanelPlace::Caret), Some(both));
+        for (copy, auto_paste) in [(false, false), (false, true), (true, false)] {
+            assert_eq!(need(copy, auto_paste, PanelPlace::Caret), caret_only);
+            assert_eq!(need(copy, auto_paste, PanelPlace::BottomCentre), None);
+        }
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let mut settings = Settings::default();
+        settings.set_key(ID, "panel_place", "caret");
+        let rows = (page.groups)(&settings, &Capabilities::ALL)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .filter(|row| row.setting().is_none() && row.needs.is_some())
+            .count();
+        assert_eq!(rows, 1, "pasting and the caret share one row");
     }
 
     #[test]

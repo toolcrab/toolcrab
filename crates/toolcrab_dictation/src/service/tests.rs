@@ -667,6 +667,61 @@ fn the_end_of_a_download_queues_the_waiting_dictations_oldest_first() {
 }
 
 #[test]
+fn a_download_error_keeps_its_cause_and_its_text_and_a_cancel_is_no_failure() {
+    let of = |error: DownloadError| DownloadFailure::of(&error).map(|f| (f.cause, f.detail));
+    let disk = |kind: ErrorKind| DownloadError::Disk(std::io::Error::new(kind, "no"));
+    assert_eq!(of(DownloadError::Cancelled), None);
+    assert_eq!(
+        of(DownloadError::Network("connection refused".into())),
+        Some((
+            FailureCause::Network,
+            "network error: connection refused".into()
+        ))
+    );
+    for status in [301, 404, 416, 500, 503] {
+        assert_eq!(
+            of(DownloadError::Http(status)),
+            Some((
+                FailureCause::Server(status),
+                format!("server answered {status}")
+            ))
+        );
+    }
+    assert_eq!(
+        of(disk(ErrorKind::StorageFull)),
+        Some((FailureCause::DiskFull, "disk error: no".into()))
+    );
+    assert_eq!(
+        of(disk(ErrorKind::QuotaExceeded)).map(|f| f.0),
+        Some(FailureCause::DiskFull)
+    );
+    for kind in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::NotFound,
+        ErrorKind::Other,
+    ] {
+        assert_eq!(
+            of(disk(kind)).map(|f| f.0),
+            Some(FailureCause::Disk),
+            "{kind}"
+        );
+    }
+    assert_eq!(
+        of(DownloadError::Corrupt),
+        Some((
+            FailureCause::Corrupt,
+            "the downloaded file is damaged".into()
+        ))
+    );
+    let failure = DownloadFailure::of(&DownloadError::Http(404)).unwrap();
+    assert_eq!(
+        failure.to_string(),
+        "server answered 404",
+        "shows as its detail"
+    );
+}
+
+#[test]
 fn a_failed_or_cancelled_download_leaves_the_dictations_waiting_for_the_model() {
     let rig = rig("download-fail");
     let handle = rig.start();
@@ -674,7 +729,11 @@ fn a_failed_or_cancelled_download_leaves_the_dictations_waiting_for_the_model() 
     *lock(&rig.fetch.fail) = Some(DownloadError::Http(404));
     handle.model_download().unwrap();
     wait_for("the failure", || {
-        handle.snapshot().model == ModelState::Failed("server answered 404".into())
+        handle.snapshot().model
+            == ModelState::Failed(DownloadFailure {
+                cause: FailureCause::Server(404),
+                detail: "server answered 404".into(),
+            })
     });
     assert_eq!(find(&handle, &id).waiting, Some(Waiting::NoModel));
     rig.fetch.hold.store(true, Ordering::SeqCst);

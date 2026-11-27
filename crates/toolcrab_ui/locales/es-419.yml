@@ -255,6 +255,7 @@ settings:
     clear: "Borrar"
     suggestions: "Sugerencias"
     twice: "dos veces"
+    with_fn: "presiónala junto con Fn"
     needs_modifier:
       macos: "Agrega %{cmd_key}, %{alt_key} o %{ctrl_key}: sin ellas, una letra, un dígito o Espacio interferiría con la escritura."
       others: "Agrega %{ctrl_key} o %{alt_key}: sin ellas, una letra, un dígito o Espacio interferiría con la escritura."
@@ -312,6 +313,8 @@ settings:
     accessibility_why:
       macos: "Pegar requiere Accesibilidad, para que Toolcrab pueda presionar ⌘V en la app activa."
       others: "Para pegar, Toolcrab presiona %{cmd}V por ti en la app activa. El sistema lo pregunta una vez: activa la interacción remota y comparte. Después de cada pegado, aparece unos segundos un indicador de uso compartido en la parte superior de la pantalla."
+    accessibility_why_caret: "Mostrar el panel junto al cursor requiere Accesibilidad, para que Toolcrab pueda saber dónde está el cursor en la app activa."
+    accessibility_why_both: "Pegar y mostrar el panel junto al cursor requieren Accesibilidad, para que Toolcrab pueda pegar por ti y saber dónde está el cursor en la app activa."
     allow_accessibility:
       macos: "Permitir en Configuración del Sistema…"
       others: "Permitir…"
@@ -399,6 +402,13 @@ settings:
     model_progress: "%{done} de %{total}"
     model_ready: "Descargado"
     model_failed: "No se pudo descargar: %{reason}"
+    download_failure:
+      network: "no hay conexión a internet, o se cortó"
+      server: "el servidor respondió con el error %{status}"
+      disk_full: "el disco está lleno"
+      disk: "no se puede leer ni escribir la carpeta de modelos"
+      corrupt: "el archivo descargado estaba dañado y se eliminó"
+      unexpected: "ocurrió un error inesperado"
     model_download: "Descargar"
     model_cancel: "Cancelar"
     model_retry: "Reintentar"

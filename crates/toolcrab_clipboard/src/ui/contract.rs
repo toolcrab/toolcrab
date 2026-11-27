@@ -336,7 +336,9 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
     let paste_field = Control::switch("clipboard.paste_on_select", |cx| {
         clipboard_settings(cx).paste_on_select
     });
-    let access_field = toolcrab_ui::settings_page::paste_permission();
+    let access_field = toolcrab_ui::settings_page::paste_permission(
+        toolcrab_ui::settings_page::PermissionNeed::Paste,
+    );
     let mode = host::read_section_by_key::<ClipboardSettings>(settings, ID)
         .0
         .password_mode();

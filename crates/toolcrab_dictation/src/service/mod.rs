@@ -245,7 +245,68 @@ pub enum ModelState {
     },
     Ready,
     /// The last download failed; a new one may be started.
-    Failed(String),
+    Failed(DownloadFailure),
+}
+
+/// Why the last download failed: the cause the window translates, and the error as written
+/// (English, for the CLI, MCP and as the window's detail). Shows as `detail`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadFailure {
+    pub cause: FailureCause,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureCause {
+    /// No connection, or it broke.
+    Network,
+    /// The server answered with this HTTP status.
+    Server(u16),
+    /// The models folder's disk has no room left.
+    DiskFull,
+    /// Reading or writing the models folder failed otherwise.
+    Disk,
+    /// The file had the wrong size or sha256 and was removed.
+    Corrupt,
+    /// Anything else, such as the download thread not starting.
+    Unexpected,
+}
+
+impl DownloadFailure {
+    /// The failure `error` is; `None` for a cancel, which is no failure.
+    pub fn of(error: &DownloadError) -> Option<Self> {
+        let cause = match error {
+            DownloadError::Network(_) => FailureCause::Network,
+            DownloadError::Http(status) => FailureCause::Server(*status),
+            DownloadError::Disk(e) => match e.kind() {
+                ErrorKind::StorageFull | ErrorKind::QuotaExceeded => FailureCause::DiskFull,
+                _ => FailureCause::Disk,
+            },
+            DownloadError::Corrupt => FailureCause::Corrupt,
+            DownloadError::Cancelled => return None,
+        };
+        Some(Self {
+            cause,
+            detail: error.to_string(),
+        })
+    }
+}
+
+impl std::fmt::Display for DownloadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+/// Test shorthand: a network failure written `detail`.
+#[cfg(test)]
+impl From<&str> for DownloadFailure {
+    fn from(detail: &str) -> Self {
+        Self {
+            cause: FailureCause::Network,
+            detail: detail.to_string(),
+        }
+    }
 }
 
 /// Why the microphone does not give what it should; cleared by the next start.
@@ -687,7 +748,7 @@ struct Controller {
     resume: Option<Resume>,
     model: ModelState,
     download: Option<Download>,
-    download_error: Option<String>,
+    download_error: Option<DownloadFailure>,
     mic: Option<MicProblem>,
     paste_at: Option<u64>,
     retention_at: u64,
@@ -1609,7 +1670,10 @@ impl Controller {
                 let _ = tx.send(Msg::Downloaded(Ok(())));
             });
         if let Err(error) = spawned {
-            self.download_error = Some(format!("cannot start the download: {error}"));
+            self.download_error = Some(DownloadFailure {
+                cause: FailureCause::Unexpected,
+                detail: format!("cannot start the download: {error}"),
+            });
         } else {
             self.download = Some(Download {
                 model: model.id,
@@ -1626,10 +1690,7 @@ impl Controller {
 
     fn downloaded(&mut self, result: Result<(), DownloadError>) {
         let again = self.download.take().is_some_and(|d| d.again);
-        self.download_error = match result {
-            Ok(()) | Err(DownloadError::Cancelled) => None,
-            Err(error) => Some(error.to_string()),
-        };
+        self.download_error = result.err().as_ref().and_then(DownloadFailure::of);
         self.refresh_model();
         if again {
             self.start_download();

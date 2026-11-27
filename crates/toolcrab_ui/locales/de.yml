@@ -249,6 +249,7 @@ settings:
     clear: "Entfernen"
     suggestions: "Vorschläge"
     twice: "zweimal"
+    with_fn: "zusammen mit Fn drücken"
     needs_modifier:
       macos: "Mit %{cmd_key}, %{alt_key} oder %{ctrl_key} kombinieren: sonst würden ein Buchstabe, eine Ziffer oder die Leertaste das Tippen blockieren."
       others: "Mit %{ctrl_key} oder %{alt_key} kombinieren: sonst würden ein Buchstabe, eine Ziffer oder die Leertaste das Tippen blockieren."
@@ -306,6 +307,8 @@ settings:
     accessibility_why:
       macos: "Einsetzen erfordert Bedienungshilfen, damit Toolcrab in der aktiven App ⌘V drücken darf."
       others: "Zum Einsetzen drückt Toolcrab in der aktiven App %{cmd}V. Das System fragt einmal: Fernsteuerung einschalten und teilen. Nach jedem Einsetzen erscheint oben am Bildschirm einige Sekunden lang eine Freigabe-Anzeige."
+    accessibility_why_caret: "Das Panel am Textcursor erfordert Bedienungshilfen, damit Toolcrab in der aktiven App lesen darf, wo der Textcursor steht."
+    accessibility_why_both: "Einsetzen und das Panel am Textcursor erfordern Bedienungshilfen, damit Toolcrab in der aktiven App einsetzen und lesen darf, wo der Textcursor steht."
     allow_accessibility:
       macos: "In Systemeinstellungen erlauben …"
       others: "Erlauben …"
@@ -392,6 +395,13 @@ settings:
     model_progress: "%{done} von %{total}"
     model_ready: "Geladen"
     model_failed: "Laden fehlgeschlagen: %{reason}"
+    download_failure:
+      network: "keine Internetverbindung, oder sie ist abgebrochen"
+      server: "der Server antwortete mit Fehler %{status}"
+      disk_full: "der Datenträger ist voll"
+      disk: "der Modellordner lässt sich nicht lesen oder schreiben"
+      corrupt: "die geladene Datei war beschädigt und wurde entfernt"
+      unexpected: "ein unerwarteter Fehler ist aufgetreten"
     model_download: "Laden"
     model_cancel: "Abbrechen"
     model_retry: "Erneut versuchen"

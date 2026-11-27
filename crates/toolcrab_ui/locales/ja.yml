@@ -243,6 +243,7 @@ settings:
     clear: "消去"
     suggestions: "候補"
     twice: "2回"
+    with_fn: "Fnと一緒に押す"
     needs_modifier:
       macos: "%{cmd_key}、%{alt_key}、%{ctrl_key}のいずれかを加えてください。ないと文字・数字・スペースが通常の入力を妨げます。"
       others: "%{ctrl_key}か%{alt_key}を加えてください。ないと文字・数字・スペースが通常の入力を妨げます。"
@@ -300,6 +301,8 @@ settings:
     accessibility_why:
       macos: "ペーストにはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリで代わりに⌘Vを押せるようになります。"
       others: "ペーストするため、Toolcrabが作業中のアプリで代わりに%{cmd}Vを押します。システムが一度だけ確認するので、リモート操作をオンにして共有してください。ペーストのたびに、画面上部に共有中の表示が数秒間出ます。"
+    accessibility_why_caret: "パネルをカーソルの位置に表示するにはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリでカーソルの位置を読み取れるようになります。"
+    accessibility_why_both: "ペーストとカーソルの位置へのパネル表示にはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリで代わりにペーストし、カーソルの位置を読み取れるようになります。"
     allow_accessibility:
       macos: "システム設定で許可…"
       others: "許可…"
@@ -385,6 +388,13 @@ settings:
     model_progress: "%{done} / %{total}"
     model_ready: "ダウンロード済み"
     model_failed: "ダウンロードに失敗しました: %{reason}"
+    download_failure:
+      network: "インターネットに接続されていないか、接続が切れました"
+      server: "サーバーがエラー %{status} を返しました"
+      disk_full: "ディスクがいっぱいです"
+      disk: "モデルのフォルダを読み書きできません"
+      corrupt: "ダウンロードしたファイルが壊れていたため、削除しました"
+      unexpected: "予期しないエラーが発生しました"
     model_download: "ダウンロード"
     model_cancel: "キャンセル"
     model_retry: "再試行"

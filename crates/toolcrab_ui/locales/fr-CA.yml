@@ -255,6 +255,7 @@ settings:
     clear: "Effacer"
     suggestions: "Suggestions"
     twice: "deux fois"
+    with_fn: "à presser avec Fn"
     needs_modifier:
       macos: "Ajoutez %{cmd_key}, %{alt_key} ou %{ctrl_key} : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie."
       others: "Ajoutez %{ctrl_key} ou %{alt_key} : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie."
@@ -312,6 +313,8 @@ settings:
     accessibility_why:
       macos: "Le collage nécessite l’Accessibilité, afin que Toolcrab puisse appuyer sur ⌘V pour vous dans l’app active."
       others: "Pour coller, Toolcrab appuie sur %{cmd}V pour vous dans l’app active. Le système le demande une fois : activez l’interaction à distance, puis partagez. Après chaque collage, un indicateur de partage s’affiche quelques secondes en haut de l’écran."
+    accessibility_why_caret: "Afficher le panneau au curseur nécessite l’Accessibilité, afin que Toolcrab puisse savoir où se trouve le curseur dans l’app active."
+    accessibility_why_both: "Le collage et le panneau au curseur nécessitent l’Accessibilité, afin que Toolcrab puisse coller pour vous et savoir où se trouve le curseur dans l’app active."
     allow_accessibility:
       macos: "Autoriser dans Réglages Système…"
       others: "Autoriser…"
@@ -399,6 +402,13 @@ settings:
     model_progress: "%{done} sur %{total}"
     model_ready: "Téléchargé"
     model_failed: "Échec du téléchargement : %{reason}"
+    download_failure:
+      network: "pas de connexion Internet, ou elle a été coupée"
+      server: "le serveur a répondu par l’erreur %{status}"
+      disk_full: "le disque est plein"
+      disk: "impossible de lire ou d’écrire le dossier des modèles"
+      corrupt: "le fichier téléchargé était endommagé et a été supprimé"
+      unexpected: "une erreur inattendue s’est produite"
     model_download: "Télécharger"
     model_cancel: "Annuler"
     model_retry: "Réessayer"

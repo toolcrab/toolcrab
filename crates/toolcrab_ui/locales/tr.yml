@@ -249,6 +249,7 @@ settings:
     clear: "Temizle"
     suggestions: "Öneriler"
     twice: "iki kez"
+    with_fn: "Fn ile birlikte basın"
     needs_modifier:
       macos: "%{cmd_key}, %{alt_key} veya %{ctrl_key} ekleyin: bunlar olmadan bir harf, rakam veya Boşluk normal yazmayı engeller."
       others: "%{ctrl_key} veya %{alt_key} ekleyin: bunlar olmadan bir harf, rakam veya Boşluk normal yazmayı engeller."
@@ -306,6 +307,8 @@ settings:
     accessibility_why:
       macos: "Yapıştırma için Erişilebilirlik gerekir; böylece Toolcrab etkin uygulamada sizin için ⌘V'ye basabilir."
       others: "Yapıştırmak için Toolcrab etkin uygulamada sizin için %{cmd}V tuşlarına basar. Sistem bir kez sorar: uzaktan etkileşimi açın ve paylaşın. Her yapıştırmadan sonra ekranın üstünde birkaç saniye bir paylaşım göstergesi görünür."
+    accessibility_why_caret: "Paneli imlecin yanında göstermek için Erişilebilirlik gerekir; böylece Toolcrab etkin uygulamada imlecin nerede olduğunu okuyabilir."
+    accessibility_why_both: "Yapıştırma ve paneli imlecin yanında gösterme için Erişilebilirlik gerekir; böylece Toolcrab sizin için yapıştırabilir ve etkin uygulamada imlecin nerede olduğunu okuyabilir."
     allow_accessibility:
       macos: "Sistem Ayarları'nda izin ver…"
       others: "İzin ver…"
@@ -392,6 +395,13 @@ settings:
     model_progress: "%{done} / %{total}"
     model_ready: "İndirildi"
     model_failed: "İndirilemedi: %{reason}"
+    download_failure:
+      network: "internet bağlantısı yok veya kesildi"
+      server: "sunucu %{status} hatasıyla yanıt verdi"
+      disk_full: "disk dolu"
+      disk: "modeller klasörü okunamıyor veya yazılamıyor"
+      corrupt: "indirilen dosya bozuktu ve silindi"
+      unexpected: "beklenmeyen bir hata oluştu"
     model_download: "İndir"
     model_cancel: "İptal"
     model_retry: "Yeniden dene"
