@@ -215,6 +215,8 @@ settings:
         label: "Konuşurken metni göster"
       language_hint:
         label: "Başka diller öner"
+      voice_commands:
+        label: "Sesli komutlar"
       hotkey:
         label: "Genel kısayol"
     timer:
@@ -394,8 +396,15 @@ settings:
     fallback_auto: "Modelin en iyi tahmini"
     fallback_description: "Modelin dilini kesin olarak ayırt edemediği konuşma için: seçtiğiniz diller arasındaki en iyi tahmini ya da her zaman burada seçilen dil."
     language_hint_description: "Seçmediğiniz bir dilde dikte ettiğinizde onu eklemeyi önerir."
+    voice_commands_description: "Bir komutu kısa bir duraklamadan sonra tek başına söyleyin; yazılmak yerine uygulanır."
+    voice_phrases: "Ne söylenir"
+    voice_commands_elsewhere: "Sesli komutlar İngilizce, Rusça ve Ukraynaca çalışır."
+    voice_stop: "Kaydı durdur"
+    voice_new_line: "Yeni satır"
+    voice_new_paragraph: "Yeni paragraf"
+    voice_delete_last: "Son parçayı sil"
     model_description: "Konuşmayı bu cihazda metne çevirir; hiçbir şey gönderilmez. Bir kez indirilir."
-    model_turbo_q5: "Turbo, sıkıştırılmış (önerilen)"
+    model_turbo_q5: "Turbo, sıkıştırılmış"
     model_turbo: "Turbo, tam boyut"
     model_small: "Small, hızlı GPU'su olmayan cihazlar için"
     model_state: "Model dosyası"

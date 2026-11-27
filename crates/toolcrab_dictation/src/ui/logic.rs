@@ -20,6 +20,7 @@ use crate::commands::{DISMISS_LANGUAGE_HINT, replacement_refusal};
 use crate::service::filter::{self, Filter};
 use crate::service::replacements::{self, Replacement};
 use crate::service::tags::{self, NameError, Tag, TagUse};
+use crate::service::voice;
 use crate::service::{Audio, Delivery, Dictation, MicProblem, ModelState, Playing, State};
 use toolcrab_speech::models::Suggestion;
 
@@ -284,6 +285,49 @@ pub fn language_hint(heard: Option<&str>, chosen: &[String]) -> Option<LanguageH
 /// What the suggestion's × sends.
 pub fn dismiss_hint() -> Command {
     Command::new(DISMISS_LANGUAGE_HINT, json!({}))
+}
+
+/// What the settings page lists under the voice commands switch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VoicePhrases {
+    /// Each command's name with the phrases of the chosen languages, in their order.
+    ByCommand(Vec<(String, Vec<&'static str>)>),
+    /// None of the chosen languages has phrases: the line that names those that do.
+    Elsewhere(String),
+}
+
+/// The phrases of the `chosen` languages (`voice::phrases`); `None` while voice commands are off.
+pub fn voice_phrases(on: bool, chosen: &[String]) -> Option<VoicePhrases> {
+    if !on {
+        return None;
+    }
+    let mut by_command: Vec<(voice::Command, Vec<&'static str>)> = Vec::new();
+    for (command, phrases) in chosen.iter().flat_map(|lang| voice::phrases(lang)) {
+        match by_command.iter_mut().find(|(known, _)| known == command) {
+            Some((_, all)) => all.extend_from_slice(phrases),
+            None => by_command.push((*command, phrases.to_vec())),
+        }
+    }
+    if by_command.is_empty() {
+        return Some(VoicePhrases::Elsewhere(t!(
+            "settings.dictation.voice_commands_elsewhere"
+        )));
+    }
+    Some(VoicePhrases::ByCommand(
+        by_command
+            .into_iter()
+            .map(|(command, phrases)| (voice_command_name(command), phrases))
+            .collect(),
+    ))
+}
+
+fn voice_command_name(command: voice::Command) -> String {
+    match command {
+        voice::Command::Stop => t!("settings.dictation.voice_stop"),
+        voice::Command::NewLine => t!("settings.dictation.voice_new_line"),
+        voice::Command::NewParagraph => t!("settings.dictation.voice_new_paragraph"),
+        voice::Command::DeleteLast => t!("settings.dictation.voice_delete_last"),
+    }
 }
 
 /// What the microphone's last problem says.
@@ -1500,6 +1544,83 @@ mod tests {
             toolcrab_core::Effect::Idempotent,
             "a second click changes nothing"
         );
+    }
+
+    fn by_command(phrases: Option<VoicePhrases>) -> Vec<(String, Vec<&'static str>)> {
+        match phrases {
+            Some(VoicePhrases::ByCommand(by_command)) => by_command,
+            other => panic!("a list, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn voice_phrases_of_english_alone_name_each_command_once() {
+        let by_command = by_command(voice_phrases(true, &chosen(&["en"])));
+        let names: Vec<&str> = by_command.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Stop recording",
+                "New line",
+                "New paragraph",
+                "Delete the last part"
+            ]
+        );
+        assert_eq!(
+            by_command[0].1,
+            ["stop recording", "stop dictation", "end recording"]
+        );
+        assert_eq!(by_command[1].1, ["new line"]);
+    }
+
+    #[test]
+    fn voice_phrases_keep_the_order_of_the_chosen_languages() {
+        let ru_uk = by_command(voice_phrases(true, &chosen(&["ru", "uk"])));
+        assert_eq!(ru_uk.len(), 4, "the commands merge, not repeat");
+        assert_eq!(
+            ru_uk[1].1,
+            [
+                "новая строка",
+                "с новой строки",
+                "новий рядок",
+                "з нового рядка"
+            ]
+        );
+        let uk_ru = by_command(voice_phrases(true, &chosen(&["uk", "ru"])));
+        assert_eq!(
+            uk_ru[1].1,
+            [
+                "новий рядок",
+                "з нового рядка",
+                "новая строка",
+                "с новой строки"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_language_without_voice_phrases_adds_nothing() {
+        assert_eq!(
+            voice_phrases(true, &chosen(&["de", "uk", "ja"])),
+            voice_phrases(true, &chosen(&["uk"])),
+        );
+        let de_en = by_command(voice_phrases(true, &chosen(&["de", "en"])));
+        assert_eq!(de_en[3].1, ["delete last", "delete that", "scratch that"]);
+    }
+
+    #[test]
+    fn without_a_language_with_voice_phrases_one_line_names_those_that_have_them() {
+        let elsewhere = Some(VoicePhrases::Elsewhere(
+            "Voice commands work in English, Russian and Ukrainian.".into(),
+        ));
+        assert_eq!(voice_phrases(true, &chosen(&["de", "fr"])), elsewhere);
+        assert_eq!(voice_phrases(true, &[]), elsewhere, "nothing applied yet");
+    }
+
+    #[test]
+    fn voice_phrases_are_not_shown_while_the_switch_is_off() {
+        assert_eq!(voice_phrases(false, &chosen(&["en", "ru"])), None);
+        assert_eq!(voice_phrases(false, &chosen(&["de"])), None);
     }
 
     #[test]

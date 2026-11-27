@@ -215,6 +215,8 @@ settings:
         label: "Text beim Sprechen zeigen"
       language_hint:
         label: "Andere Sprachen vorschlagen"
+      voice_commands:
+        label: "Sprachbefehle"
       hotkey:
         label: "Globales Tastenkürzel"
     timer:
@@ -394,8 +396,15 @@ settings:
     fallback_auto: "Beste Vermutung des Modells"
     fallback_description: "Für Sprache, deren Sprache das Modell nicht sicher erkennt: seine beste Vermutung unter den gewählten Sprachen oder immer die hier gewählte Sprache."
     language_hint_description: "Wenn du in einer Sprache diktierst, die du nicht gewählt hast, wird angeboten, sie hinzuzufügen."
+    voice_commands_description: "Sag einen Befehl für sich allein, nach einer kurzen Pause: Er wird ausgeführt statt geschrieben."
+    voice_phrases: "Was du sagen kannst"
+    voice_commands_elsewhere: "Sprachbefehle gibt es auf Englisch, Russisch und Ukrainisch."
+    voice_stop: "Aufnahme beenden"
+    voice_new_line: "Neue Zeile"
+    voice_new_paragraph: "Neuer Absatz"
+    voice_delete_last: "Letzten Teil löschen"
     model_description: "Wandelt Sprache auf diesem Gerät in Text um; nichts wird gesendet. Es wird einmal heruntergeladen."
-    model_turbo_q5: "Turbo, kompakt (empfohlen)"
+    model_turbo_q5: "Turbo, kompakt"
     model_turbo: "Turbo, volle Größe"
     model_small: "Small, für Geräte ohne schnelle GPU"
     model_state: "Modelldatei"

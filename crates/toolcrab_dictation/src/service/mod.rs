@@ -39,9 +39,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use toolcrab_core::notice::{Activity, Glyph, Label, Notice, Notifier, Priority};
@@ -89,8 +89,6 @@ pub const PASTE_DELAY_MS: u64 = toolcrab_platform::PASTE_DELAY.as_millis() as u6
 const MAX_WAIT: Duration = Duration::from_secs(60);
 /// New random id parts tried when an id is taken.
 const ID_TRIES: usize = 16;
-/// Final chunks and drafts are checked for voice commands (`voice`).
-const VOICE_COMMANDS: bool = true;
 
 /// The activity on the closed island while a dictation records.
 pub const ACTIVITY: &str = "dictation.recording";
@@ -119,6 +117,9 @@ pub fn not_pasted_text(why: NotPasted) -> &'static str {
 pub trait Clock: Send + Sync {
     /// Unix milliseconds.
     fn now_ms(&self) -> u64;
+    /// Milliseconds that only move forward, to measure how long work takes; the real clock's
+    /// do not follow changes of the wall clock.
+    fn steady_ms(&self) -> u64;
     /// Calls `wake` each time the time moves other than by passing (a test clock), so waiting
     /// threads look at it again. The real clock never calls it.
     fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
@@ -133,6 +134,11 @@ impl Clock for SystemClock {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as u64)
+    }
+
+    fn steady_ms(&self) -> u64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -1944,7 +1950,8 @@ impl Controller {
         } else if let Some(draft) = draft {
             recording.drafts.decoded(draft.speech_to);
             // A command is done only from its final chunk; its draft shows nothing.
-            if draft.text.as_deref().and_then(command).is_some() {
+            let on = self.settings.voice_commands;
+            if draft.text.as_deref().and_then(|t| command(t, on)).is_some() {
                 recording.preview.clear();
                 return;
             }
@@ -1964,7 +1971,7 @@ impl Controller {
                     recording.preview.clear();
                     recording.drafts.cleared();
                 }
-                let said = command(&chunk.text);
+                let said = command(&chunk.text, self.settings.voice_commands);
                 let result = if let Some(said) = said {
                     self.change(&id, |d| d.command(chunk.into(), said))
                 } else {
@@ -2324,9 +2331,9 @@ fn answer<T: Send + 'static>(reply: Reply<T>, result: Result<T, Error>) -> Box<d
     Box::new(move || drop(reply.send(result)))
 }
 
-/// The voice command `text` says (`voice::command`) while they are on.
-fn command(text: &str) -> Option<Command> {
-    VOICE_COMMANDS.then(|| voice::command(text)).flatten()
+/// The voice command `text` says (`voice::command`) while they are `on`.
+fn command(text: &str, on: bool) -> Option<Command> {
+    on.then(|| voice::command(text)).flatten()
 }
 
 /// Where the language choice of `d`'s next job starts, from the chunks it already has; it

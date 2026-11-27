@@ -37,6 +37,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 struct FakeClock {
     now: AtomicU64,
+    /// `Clock::steady_ms`, moved only by a fake draft (`EngineState::preview_took_ms`).
+    steady: Arc<AtomicU64>,
     wakers: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
 }
 
@@ -52,6 +54,10 @@ impl FakeClock {
 impl Clock for FakeClock {
     fn now_ms(&self) -> u64 {
         self.now.load(Ordering::SeqCst)
+    }
+
+    fn steady_ms(&self) -> u64 {
+        self.steady.load(Ordering::SeqCst)
     }
 
     fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
@@ -251,6 +257,10 @@ struct EngineState {
     previewed: Mutex<Vec<(u32, usize)>>,
     /// A draft waits this long, or until it is aborted.
     preview_ms: Mutex<u64>,
+    /// A finished draft moves the clock's steady time this far, as if it took that long.
+    preview_took_ms: Mutex<u64>,
+    /// The clock's steady time (`FakeClock::steady`).
+    steady: Arc<AtomicU64>,
     /// Drafts begun, and those aborted while they waited.
     preview_starts: AtomicUsize,
     preview_aborts: AtomicUsize,
@@ -362,6 +372,9 @@ impl Recognizer for FakeRec {
             }
             thread::sleep(Duration::from_millis(1));
         }
+        self.0
+            .steady
+            .fetch_add(*lock(&self.0.preview_took_ms), Ordering::SeqCst);
         lock(&self.0.previewed).push((id, audio.len()));
         let text = self.0.words(id).unwrap_or_else(|| format!(" d{id}"));
         Ok(vec![Segment::sure(text, whole(audio))])
@@ -477,7 +490,10 @@ pub(crate) struct Rig {
 pub(crate) fn rig(name: &str) -> Rig {
     let clock = Arc::new(FakeClock::default());
     clock.now.store(T0, Ordering::SeqCst);
-    let engines = Arc::new(EngineState::default());
+    let engines = Arc::new(EngineState {
+        steady: clock.steady.clone(),
+        ..EngineState::default()
+    });
     *lock(&engines.detect) = Some(("en", 0.9));
     Rig {
         dir: TempDir::new(&format!("dictation-rt-{name}")),
@@ -2984,7 +3000,7 @@ fn drafts_too_slow_for_the_speech_turn_off_for_the_model_until_another_is_chosen
     let handle = rig.with_drafts();
     let id = handle.start_recording().unwrap();
     wait_for("the preload", || rig.loads() == 1);
-    *lock(&rig.engines.preview_ms) = DRAFT_TOO_SLOW_MS + 100;
+    *lock(&rig.engines.preview_took_ms) = DRAFT_TOO_SLOW_MS + 100;
     let mut total = 0;
     for k in 1..=2 {
         // The first draft is due after 1 s; the second only after twice the first took.
@@ -2999,7 +3015,7 @@ fn drafts_too_slow_for_the_speech_turn_off_for_the_model_until_another_is_chosen
         let shown = if k == 1 { "d1" } else { "" };
         wait_for("the second turns them off", || preview_of(&handle) == shown);
     }
-    *lock(&rig.engines.preview_ms) = 0;
+    *lock(&rig.engines.preview_took_ms) = 0;
     let more = audio(&[(3_000, Some(1))]);
     total += more.len();
     rig.record(&id, &more, total);
@@ -3455,5 +3471,98 @@ fn a_draft_that_is_a_command_shows_nothing() {
         "nothing done"
     );
     handle.discard().unwrap();
+    handle.shutdown();
+}
+
+fn no_voice_commands() -> DictationSettings {
+    DictationSettings {
+        voice_commands: false,
+        ..settings()
+    }
+}
+
+#[test]
+fn with_voice_commands_off_every_phrase_is_written_as_words() {
+    let rig = rig("voice-off");
+    rig.install();
+    rig.say(&[
+        (2, " Новая строка."),
+        (3, " Delete that."),
+        (4, " Stop recording."),
+    ]);
+    let handle = rig.start_with(no_voice_commands());
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = pieces(&[1, 2, 3, 4, 5]);
+    rig.record(&id, &speech, speech.len());
+    wait_for("the stop phrase decoded", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        find(&handle, &id).chunks.len() >= 4
+    });
+    assert_eq!(
+        find(&handle, &id).state,
+        State::Recording,
+        "the stop phrase does not stop"
+    );
+    handle.stop().unwrap();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "w1. Новая строка. Delete that. Stop recording. w5.");
+    assert_eq!(marks(&d), [None; 5]);
+    handle.shutdown();
+}
+
+#[test]
+fn with_voice_commands_off_a_draft_of_a_phrase_shows_it() {
+    let rig = rig("voice-off-draft");
+    rig.install();
+    rig.say(&[(2, " Новая строка.")]);
+    let handle = rig.start_with(DictationSettings {
+        live_draft: true,
+        ..no_voice_commands()
+    });
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let first = audio(&[(300, None), (1_200, Some(1))]);
+    rig.record(&id, &first, first.len());
+    wait_for("the draft", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        preview_of(&handle) == "d1"
+    });
+    let second = audio(&[(1_200, Some(2))]);
+    rig.record(&id, &second, first.len() + second.len());
+    wait_for("the phrase as a draft", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        preview_of(&handle).contains("Новая строка.")
+    });
+    handle.discard().unwrap();
+    handle.shutdown();
+}
+
+#[test]
+fn turning_voice_commands_off_while_recording_applies_from_the_next_chunk() {
+    let rig = rig("voice-switch");
+    rig.install();
+    rig.say(&[(2, " New line."), (3, " New line.")]);
+    let handle = rig.start();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    // Piece 4 only follows the phrase, so that the phrase's chunk is decoded while recording.
+    let first = pieces(&[1, 2, 4]);
+    rig.record(&id, &first, first.len());
+    wait_for("the phrase decoded", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        find(&handle, &id).chunks.len() >= 2
+    });
+    handle.apply_settings(no_voice_commands()).unwrap();
+    let second = pieces(&[3]);
+    rig.record(&id, &second, first.len() + second.len());
+    handle.stop().unwrap();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "w1.\nw4. New line.");
+    assert_eq!(
+        marks(&d),
+        [None, Some(Mark::Command(Command::NewLine)), None, None],
+        "the chunk before the change stays a command"
+    );
     handle.shutdown();
 }

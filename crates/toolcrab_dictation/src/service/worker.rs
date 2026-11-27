@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use toolcrab_speech::SAMPLE_RATE;
 use toolcrab_speech::cut::MAX_CHUNK;
@@ -175,7 +175,7 @@ fn run(engines: &dyn Engines, clock: &dyn Clock, inbox: &Receiver<Order>, report
         match order {
             Some(Order::Stop) => return,
             Some(Order::Job(job)) => {
-                let report = run_job(&mut loaded, engines, *job, reports);
+                let report = run_job(&mut loaded, engines, clock, *job, reports);
                 let _ = reports.send(Msg::Work(report));
                 last_used = clock.now_ms();
             }
@@ -213,6 +213,7 @@ fn load(
 fn run_job(
     loaded: &mut Option<Loaded>,
     engines: &dyn Engines,
+    clock: &dyn Clock,
     job: Job,
     reports: &Sender<Msg>,
 ) -> Report {
@@ -307,7 +308,7 @@ fn run_job(
     }
     // A draft ended before it began is no slow one.
     if let Some(stop) = draft.filter(|stop| !last && !stop.load(Ordering::Relaxed)) {
-        let started = Instant::now();
+        let started = clock.steady_ms();
         // A chunk report cleared the draft shown: its words need a draft again.
         let after = if reported { 0 } else { drafted_to };
         let start = from.max(to.saturating_sub(MAX_CHUNK));
@@ -318,7 +319,7 @@ fn run_job(
                 preview(&samples, start, after, &carry, vad, rec, &policy, &stop)
                     .map_err(|e| e.to_string())
             });
-        let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let took_ms = clock.steady_ms().saturating_sub(started);
         let ended = stop.load(Ordering::Relaxed);
         match made {
             Ok(draft) if draft.is_some() || ended => {

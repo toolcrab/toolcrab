@@ -209,6 +209,8 @@ settings:
         label: "話している間に文字を表示"
       language_hint:
         label: "ほかの言語を提案"
+      voice_commands:
+        label: "音声コマンド"
       hotkey:
         label: "グローバルホットキー"
     timer:
@@ -387,8 +389,15 @@ settings:
     fallback_auto: "モデルの推定"
     fallback_description: "モデルが言語を確実に判別できない音声の扱い：選んだ言語の中でのモデルの推定か、ここで選んだ言語を常に使います。"
     language_hint_description: "選んでいない言語で口述すると、その言語の追加を提案します。"
+    voice_commands_description: "短い間を置いてからコマンドだけを話すと、文字にせずに実行します。"
+    voice_phrases: "話す言葉"
+    voice_commands_elsewhere: "音声コマンドは英語、ロシア語、ウクライナ語で使えます。"
+    voice_stop: "録音を停止"
+    voice_new_line: "改行"
+    voice_new_paragraph: "新しい段落"
+    voice_delete_last: "最後の部分を削除"
     model_description: "この機器上で音声をテキストにします。どこにも送信されません。ダウンロードは一度だけです。"
-    model_turbo_q5: "Turbo、軽量版（推奨）"
+    model_turbo_q5: "Turbo、軽量版"
     model_turbo: "Turbo、フルサイズ"
     model_small: "Small、高速なGPUのない機器向け"
     model_state: "モデルファイル"

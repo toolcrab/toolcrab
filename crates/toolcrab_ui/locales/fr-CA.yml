@@ -221,6 +221,8 @@ settings:
         label: "Afficher le texte pendant que vous parlez"
       language_hint:
         label: "Suggérer d'autres langues"
+      voice_commands:
+        label: "Commandes vocales"
       hotkey:
         label: "Raccourci global"
     timer:
@@ -401,8 +403,15 @@ settings:
     fallback_auto: "La meilleure hypothèse du modèle"
     fallback_description: "Pour la parole dont le modèle ne reconnaît pas la langue avec certitude : sa meilleure hypothèse parmi les langues choisies, ou toujours la langue choisie ici."
     language_hint_description: "Si vous dictez dans une langue que vous n'avez pas choisie, propose de l'ajouter."
+    voice_commands_description: "Dites une commande seule, après une courte pause : elle est exécutée au lieu d'être écrite."
+    voice_phrases: "Quoi dire"
+    voice_commands_elsewhere: "Les commandes vocales fonctionnent en anglais, en russe et en ukrainien."
+    voice_stop: "Arrêter l'enregistrement"
+    voice_new_line: "Nouvelle ligne"
+    voice_new_paragraph: "Nouveau paragraphe"
+    voice_delete_last: "Supprimer le dernier passage"
     model_description: "Transforme la parole en texte sur cet appareil ; rien n’est envoyé. Il est téléchargé une fois."
-    model_turbo_q5: "Turbo, compact (recommandé)"
+    model_turbo_q5: "Turbo, compact"
     model_turbo: "Turbo, taille complète"
     model_small: "Small, pour les appareils sans GPU rapide"
     model_state: "Fichier du modèle"

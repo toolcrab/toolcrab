@@ -221,6 +221,8 @@ settings:
         label: "Mostrar o texto enquanto você fala"
       language_hint:
         label: "Sugerir outros idiomas"
+      voice_commands:
+        label: "Comandos de voz"
       hotkey:
         label: "Atalho global"
     timer:
@@ -401,8 +403,15 @@ settings:
     fallback_auto: "O melhor palpite do modelo"
     fallback_description: "Para a fala cujo idioma o modelo não identifica com certeza: o melhor palpite dele entre os idiomas escolhidos, ou sempre o idioma escolhido aqui."
     language_hint_description: "Se você ditar em um idioma que não escolheu, oferece adicioná-lo."
+    voice_commands_description: "Diga um comando sozinho, após uma breve pausa, e ele é executado em vez de escrito."
+    voice_phrases: "O que dizer"
+    voice_commands_elsewhere: "Os comandos de voz funcionam em inglês, russo e ucraniano."
+    voice_stop: "Parar a gravação"
+    voice_new_line: "Nova linha"
+    voice_new_paragraph: "Novo parágrafo"
+    voice_delete_last: "Apagar a última parte"
     model_description: "Transforma a fala em texto neste dispositivo; nada é enviado. É baixado uma vez."
-    model_turbo_q5: "Turbo, compacto (recomendado)"
+    model_turbo_q5: "Turbo, compacto"
     model_turbo: "Turbo, tamanho completo"
     model_small: "Small, para dispositivos sem GPU rápida"
     model_state: "Arquivo do modelo"

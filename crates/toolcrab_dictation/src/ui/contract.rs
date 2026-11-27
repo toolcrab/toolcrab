@@ -25,8 +25,8 @@ use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text};
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, icon_button, key, t};
 
-use super::language_picker;
-use super::logic::{Advice, LanguageHint, advice, removable};
+use super::language_picker::{self, applied_codes};
+use super::logic::{Advice, LanguageHint, VoicePhrases, advice, removable, voice_phrases};
 use super::panel::PanelPlace;
 use super::quick::{QUICK_ID, quick_item};
 use super::replacements;
@@ -286,7 +286,9 @@ impl FeatureUi for DictationFeatureUi {
         Some(match key {
             "hotkey" => toolcrab_ui::hotkeys::rebind,
             "languages" | "fallback_language" | "model" | "audio_days" | "prompt_days" | "copy"
-            | "auto_paste" | "panel_place" | "live_draft" | "language_hint" => apply,
+            | "auto_paste" | "panel_place" | "live_draft" | "language_hint" | "voice_commands" => {
+                apply
+            }
             _ => return None,
         })
     }
@@ -541,6 +543,42 @@ fn panel_group(current: &DictationSettings) -> Group {
     }
 }
 
+/// The read-only lines of `phrases`: each command's name with what to say for it.
+fn voice_phrases_field(phrases: VoicePhrases) -> Control {
+    let lines: Vec<(Option<String>, String)> = match phrases {
+        VoicePhrases::ByCommand(by_command) => by_command
+            .into_iter()
+            .map(|(name, said)| (Some(name), said.join(" · ")))
+            .collect(),
+        VoicePhrases::Elsewhere(text) => vec![(None, text)],
+    };
+    Control::custom("dictation_voice_phrases", move |_, _, cx| {
+        let muted = cx.theme().muted_foreground;
+        let lines = lines.iter().map(|(name, said)| {
+            h_flex()
+                .w_full()
+                .gap_3()
+                .items_start()
+                .when_some(name.clone(), |line, name| {
+                    line.child(div().w_40().flex_none().child(name))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(muted)
+                        .child(said.clone()),
+                )
+        });
+        v_flex()
+            .w_full()
+            .gap_1()
+            .text_sm()
+            .children(lines)
+            .into_any_element()
+    })
+}
+
 fn days_label(days: AudioDays) -> String {
     match days {
         AudioDays::One => t!("settings.dictation.keep_one"),
@@ -647,25 +685,46 @@ fn page_groups(settings: &Settings, others: &[&'static str]) -> Vec<Group> {
             .vertical(),
         );
     }
+    let mut languages = Group::new()
+        .row(Row::new(
+            Text::SettingLabel("dictation.languages"),
+            Control::custom("dictation_languages", language_picker::render),
+        ))
+        .row(
+            Row::new(
+                Text::SettingLabel("dictation.fallback_language"),
+                fallback_field,
+            )
+            .description(Text::Key(key!("settings.dictation.fallback_description"))),
+        )
+        .row(
+            Row::new(Text::SettingLabel("dictation.language_hint"), hint_field).description(
+                Text::Key(key!("settings.dictation.language_hint_description")),
+            ),
+        )
+        .row(
+            Row::new(
+                Text::SettingLabel("dictation.voice_commands"),
+                Control::switch("dictation.voice_commands", |cx| {
+                    dictation_settings(cx).voice_commands
+                }),
+            )
+            .description(Text::Key(key!(
+                "settings.dictation.voice_commands_description"
+            ))),
+        );
+    if let Some(phrases) = voice_phrases(current.voice_commands, &applied_codes(&current)) {
+        languages = languages.row(
+            Row::new(
+                Text::Key(key!("settings.dictation.voice_phrases")),
+                voice_phrases_field(phrases),
+            )
+            .vertical(),
+        );
+    }
     vec![
         model,
-        Group::new()
-            .row(Row::new(
-                Text::SettingLabel("dictation.languages"),
-                Control::custom("dictation_languages", language_picker::render),
-            ))
-            .row(
-                Row::new(
-                    Text::SettingLabel("dictation.fallback_language"),
-                    fallback_field,
-                )
-                .description(Text::Key(key!("settings.dictation.fallback_description"))),
-            )
-            .row(
-                Row::new(Text::SettingLabel("dictation.language_hint"), hint_field).description(
-                    Text::Key(key!("settings.dictation.language_hint_description")),
-                ),
-            ),
+        languages,
         Group::new().row(
             Row::new(
                 Text::Key(key!("settings.dictation.replacements")),
@@ -1055,6 +1114,22 @@ mod tests {
     }
 
     #[test]
+    fn the_voice_phrases_follow_their_switch() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let phrases_rows = |settings: &Settings| {
+            (page.groups)(settings, &Capabilities::ALL)
+                .iter()
+                .flat_map(|group| &group.rows)
+                .filter(|row| row.describe()["control"]["custom"] == "dictation_voice_phrases")
+                .count()
+        };
+        let mut settings = Settings::default();
+        assert_eq!(phrases_rows(&settings), 1);
+        settings.set_key(ID, "voice_commands", false);
+        assert_eq!(phrases_rows(&settings), 0, "hidden, not empty");
+    }
+
+    #[test]
     fn the_page_puts_the_model_first_and_offers_every_setting_once() {
         let page = DictationFeature::default().ui().settings_page().unwrap();
         let groups = (page.groups)(&Settings::default(), &Capabilities::ALL);
@@ -1071,6 +1146,8 @@ mod tests {
                 Some("dictation.languages"),
                 Some("dictation.fallback_language"),
                 Some("dictation.language_hint"),
+                Some("dictation.voice_commands"),
+                None,
                 None,
                 Some("dictation.hotkey"),
                 Some("dictation.copy"),

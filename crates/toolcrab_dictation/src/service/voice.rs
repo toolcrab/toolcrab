@@ -16,46 +16,83 @@ pub enum Command {
     DeleteLast,
 }
 
-/// The phrases, normalised (`normalize`), in English, Russian and Ukrainian.
-const PHRASES: &[(&str, Command)] = &[
-    ("stop recording", Command::Stop),
-    ("stop dictation", Command::Stop),
-    ("end recording", Command::Stop),
-    ("new line", Command::NewLine),
-    ("new paragraph", Command::NewParagraph),
-    ("delete last", Command::DeleteLast),
-    ("delete that", Command::DeleteLast),
-    ("scratch that", Command::DeleteLast),
-    ("закончить запись", Command::Stop),
-    ("закончи запись", Command::Stop),
-    ("стоп запись", Command::Stop),
-    ("останови запись", Command::Stop),
-    ("новая строка", Command::NewLine),
-    ("с новой строки", Command::NewLine),
-    ("новый абзац", Command::NewParagraph),
-    ("с нового абзаца", Command::NewParagraph),
-    ("удали последнее", Command::DeleteLast),
-    ("удалить последнее", Command::DeleteLast),
-    ("закінчити запис", Command::Stop),
-    ("закінчи запис", Command::Stop),
-    ("стоп запис", Command::Stop),
-    ("зупини запис", Command::Stop),
-    ("новий рядок", Command::NewLine),
-    ("з нового рядка", Command::NewLine),
-    ("новий абзац", Command::NewParagraph),
-    ("з нового абзацу", Command::NewParagraph),
-    ("видали останнє", Command::DeleteLast),
-    ("видалити останнє", Command::DeleteLast),
+/// One language's phrases: each command with what says it, normalised (`normalize`).
+pub type Phrases = &'static [(Command, &'static [&'static str])];
+
+/// The phrases by language code.
+const PHRASES: &[(&str, Phrases)] = &[
+    (
+        "en",
+        &[
+            (
+                Command::Stop,
+                &["stop recording", "stop dictation", "end recording"],
+            ),
+            (Command::NewLine, &["new line"]),
+            (Command::NewParagraph, &["new paragraph"]),
+            (
+                Command::DeleteLast,
+                &["delete last", "delete that", "scratch that"],
+            ),
+        ],
+    ),
+    (
+        "ru",
+        &[
+            (
+                Command::Stop,
+                &[
+                    "закончить запись",
+                    "закончи запись",
+                    "стоп запись",
+                    "останови запись",
+                ],
+            ),
+            (Command::NewLine, &["новая строка", "с новой строки"]),
+            (Command::NewParagraph, &["новый абзац", "с нового абзаца"]),
+            (
+                Command::DeleteLast,
+                &["удали последнее", "удалить последнее"],
+            ),
+        ],
+    ),
+    (
+        "uk",
+        &[
+            (
+                Command::Stop,
+                &[
+                    "закінчити запис",
+                    "закінчи запис",
+                    "стоп запис",
+                    "зупини запис",
+                ],
+            ),
+            (Command::NewLine, &["новий рядок", "з нового рядка"]),
+            (Command::NewParagraph, &["новий абзац", "з нового абзацу"]),
+            (Command::DeleteLast, &["видали останнє", "видалити останнє"]),
+        ],
+    ),
 ];
 
-/// The command `text` says as a whole, ignoring case, punctuation and spacing; `None` for any
-/// other text, a phrase with more words around it included.
+/// The phrases of language `lang` by command, in `Command` order; empty for a language
+/// without phrases.
+pub fn phrases(lang: &str) -> Phrases {
+    PHRASES
+        .iter()
+        .find(|(code, _)| *code == lang)
+        .map_or(&[], |&(_, by_command)| by_command)
+}
+
+/// The command `text` says as a whole in any language, ignoring case, punctuation and
+/// spacing; `None` for any other text, a phrase with more words around it included.
 pub fn command(text: &str) -> Option<Command> {
     let text = normalize(text);
     PHRASES
         .iter()
-        .find(|(phrase, _)| *phrase == text)
-        .map(|&(_, command)| command)
+        .flat_map(|(_, by_command)| by_command.iter())
+        .find(|(_, phrases)| phrases.contains(&text.as_str()))
+        .map(|&(command, _)| command)
 }
 
 /// Lowercase, `ё` → `е` (Whisper writes either), every non-alphanumeric a space, words joined
@@ -136,7 +173,35 @@ mod tests {
                 count += 1;
             }
         }
-        assert_eq!(count, PHRASES.len(), "each phrase is checked");
+        let listed: usize = PHRASES
+            .iter()
+            .flat_map(|(_, by_command)| by_command.iter())
+            .map(|(_, phrases)| phrases.len())
+            .sum();
+        assert_eq!(count, listed, "each phrase is checked");
+    }
+
+    #[test]
+    fn each_language_with_phrases_has_every_command_once_in_order() {
+        let order = [
+            Command::Stop,
+            Command::NewLine,
+            Command::NewParagraph,
+            Command::DeleteLast,
+        ];
+        for lang in ["en", "ru", "uk"] {
+            let commands: Vec<Command> = phrases(lang).iter().map(|&(c, _)| c).collect();
+            assert_eq!(commands, order, "{lang}");
+            assert!(phrases(lang).iter().all(|(_, p)| !p.is_empty()), "{lang}");
+        }
+        assert_eq!(phrases("en")[1], (Command::NewLine, &["new line"][..]));
+    }
+
+    #[test]
+    fn a_language_without_phrases_or_an_unknown_code_has_none() {
+        for lang in ["de", "ja", "", "EN", "xx"] {
+            assert!(phrases(lang).is_empty(), "{lang:?}");
+        }
     }
 
     #[test]

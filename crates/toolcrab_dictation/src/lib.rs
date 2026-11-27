@@ -70,6 +70,9 @@ pub struct DictationSettings {
     /// Suggest adding a language heard in a dictation outside `languages`
     /// (`service::Snapshot::language_hint`); off: never detected for it, never suggested.
     pub language_hint: bool,
+    /// A final chunk that is a phrase of `service::voice` alone is done instead of written;
+    /// off: it is ordinary text, in drafts too.
+    pub voice_commands: bool,
 }
 
 impl Default for DictationSettings {
@@ -86,6 +89,7 @@ impl Default for DictationSettings {
             panel_place: PanelPlace::default().as_config().into(),
             live_draft: true,
             language_hint: true,
+            voice_commands: true,
         }
     }
 }
@@ -229,6 +233,15 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.language_hint),
             "After a dictation clearly in a language that is not among the chosen ones, suggest \
              adding it. Off: the language is never looked for.",
+        ),
+        spec(
+            "voice_commands",
+            "Voice commands",
+            Kind::Bool,
+            json!(defaults.voice_commands),
+            "A phrase such as \"new line\" or \"stop recording\", said alone after a short pause, \
+             is done instead of written (English, Russian and Ukrainian). Off: it is written as \
+             words.",
         ),
         toolcrab_ui::hotkeys::when_applied(spec(
             "hotkey",
@@ -1149,7 +1162,7 @@ mod tests {
         assert!(defaults.copy && defaults.auto_paste);
         assert_eq!(defaults.hotkey, "");
         assert_eq!(defaults.panel_place(), PanelPlace::BottomCentre);
-        assert!(defaults.live_draft && defaults.language_hint);
+        assert!(defaults.live_draft && defaults.language_hint && defaults.voice_commands);
     }
 
     #[test]
@@ -1197,6 +1210,8 @@ mod tests {
         assert!(!read(&settings).unwrap().live_draft);
         settings.set_key(ID, "language_hint", false);
         assert!(!read(&settings).unwrap().language_hint);
+        settings.set_key(ID, "voice_commands", false);
+        assert!(!read(&settings).unwrap().voice_commands);
         settings.set_key(ID, "audio_days", 7);
         assert!(read(&settings).is_err(), "a number is not an enum word");
     }
@@ -1243,7 +1258,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 11);
+        assert_eq!(specs.len(), 12);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -1277,6 +1292,8 @@ mod tests {
         assert!(!ok("live_draft", json!("off")), "a switch");
         assert!(ok("language_hint", json!(false)));
         assert!(!ok("language_hint", json!("off")), "a switch");
+        assert!(ok("voice_commands", json!(false)));
+        assert!(!ok("voice_commands", json!(0)), "a switch");
         assert!(ok("hotkey", json!("")));
         assert!(ok("hotkey", json!("ctrl+opt+cmd+d")));
         assert!(!ok("hotkey", json!("ctrl++d")));
