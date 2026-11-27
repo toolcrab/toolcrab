@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::spinner::Spinner;
-use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex};
+use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::AppId;
@@ -33,8 +33,18 @@ pub enum Phase {
     Transcribing,
 }
 
-/// The panel's size in points; wide enough for the time beside the question before a discard.
+/// The panel's size in points without a draft; wide enough for the time beside the question
+/// before a discard.
 pub const SIZE: (f64, f64) = (400.0, 40.0);
+/// Lines of the draft shown; older ones are cut off at the top.
+pub const TEXT_LINES: usize = 3;
+/// Height of one line of the draft, in points.
+const LINE_HEIGHT: f64 = 20.0;
+/// Space above the draft, in points.
+const TEXT_GAP: f64 = 10.0;
+/// Characters of the draft's end handed to the view: more than `TEXT_LINES` hold, so the box
+/// is full, yet a long dictation is not laid out whole on every tick.
+pub const TAIL_CHARS: usize = 400;
 /// Space between the panel and the bottom of the visible screen (above the Dock or taskbar).
 pub const MARGIN: f64 = 24.0;
 /// How often the level and the time are redrawn while recording.
@@ -74,14 +84,57 @@ fn decoding(dictation: &Dictation) -> bool {
         }
 }
 
-/// The app the busy dictation of `snapshot` was started in: the recording one, else the newest
-/// one decoding; `None` when unknown or nothing is busy.
-pub fn origin(snapshot: &Snapshot) -> Option<AppId> {
-    let busy = match &snapshot.recording {
+/// The dictation the panel is about: the recording one, else the newest one decoding.
+fn busy(snapshot: &Snapshot) -> Option<&Dictation> {
+    match &snapshot.recording {
         Some(id) => snapshot.dictations.iter().find(|d| &d.id == id),
         None => snapshot.dictations.iter().find(|d| decoding(d)),
+    }
+}
+
+/// The app the busy dictation of `snapshot` was started in; `None` when unknown or nothing is
+/// busy.
+pub fn origin(snapshot: &Snapshot) -> Option<AppId> {
+    busy(snapshot).and_then(|d| d.app.clone())
+}
+
+/// The text decoded so far of the busy dictation of `snapshot`; `None` while nothing is busy or
+/// it has no words yet.
+pub fn draft(snapshot: &Snapshot) -> Option<&str> {
+    busy(snapshot)
+        .map(|d| d.text.as_str())
+        .filter(|text| !text.trim().is_empty())
+}
+
+/// The end of `text` in at most `max` characters, trimmed; a word cut by the limit is dropped
+/// unless the end holds no space to start at (a script without spaces, one long word).
+pub fn tail(text: &str, max: usize) -> &str {
+    let text = text.trim();
+    if max == 0 {
+        return "";
+    }
+    let start = match text.char_indices().rev().nth(max - 1) {
+        Some((start, _)) if start > 0 => start,
+        _ => return text,
     };
-    busy.and_then(|d| d.app.clone())
+    let (before, end) = text.split_at(start);
+    if before.ends_with(char::is_whitespace) || end.starts_with(char::is_whitespace) {
+        return end.trim_start();
+    }
+    match end.find(char::is_whitespace) {
+        Some(space) => end[space..].trim_start(),
+        None => end,
+    }
+}
+
+/// The window's size in points with or without the draft above the control row; one width, so
+/// the row never moves sideways.
+pub fn panel_size(with_text: bool) -> (f64, f64) {
+    if with_text {
+        (SIZE.0, SIZE.1 + TEXT_GAP + LINE_HEIGHT * TEXT_LINES as f64)
+    } else {
+        SIZE
+    }
 }
 
 /// Whether the panel is up in `phase` for a dictation started in `origin`, with `front` the app
@@ -141,6 +194,8 @@ struct Panel {
     front: Option<AppId>,
     /// Reads the app in front.
     watch: Option<Task<()>>,
+    /// The open window is sized for a draft (`panel_size`).
+    with_text: bool,
     /// A failure to open or place it was logged; later ones are not.
     logged: bool,
 }
@@ -180,7 +235,7 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
                     .await;
                 cx.update(|cx| {
                     cx.global_mut::<Panel>().front = front;
-                    place(followed.read(cx).phase, cx);
+                    place(&followed, cx);
                 });
             }
         });
@@ -188,11 +243,13 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
         panel.front = origin.clone();
         (panel.view, panel.origin, panel.watch) = (Some(view), origin, Some(watch));
     }
-    place(phase, cx);
+    place(model, cx);
 }
 
-/// Opens or hides the panel's window as `panel_visible` says now.
-fn place(phase: Phase, cx: &mut App) {
+/// Opens, hides or resizes the panel's window as `panel_visible` and the draft say now.
+fn place(model: &Entity<DictationModel>, cx: &mut App) {
+    let model = model.read(cx);
+    let (phase, with_text) = (model.phase, model.draft.is_some());
     let panel = cx.global::<Panel>();
     let visible = panel_visible(
         phase,
@@ -200,39 +257,65 @@ fn place(phase: Phase, cx: &mut App) {
         panel.front.as_ref(),
         toolcrab_platform::this_app_is_active(),
     );
-    match (visible, panel.window.is_some(), panel.view.clone()) {
-        (false, true, _) => {
+    match (visible, panel.window, panel.view.clone()) {
+        (false, Some(_), _) => {
             if let Some(window) = cx.global_mut::<Panel>().window.take() {
                 let _ = window.update(cx, |_, window, _| window.remove_window());
             }
         }
-        (true, false, Some(view)) => {
+        (true, None, Some(view)) => {
             let Some(display) = toolcrab_platform::displays().into_iter().next() else {
                 return;
             };
-            match open_window(display.visible, view, cx) {
-                Ok(window) => cx.global_mut::<Panel>().window = Some(window),
-                Err(error) => {
+            match open_window(display.visible, with_text, view, cx) {
+                Ok(window) => {
                     let panel = cx.global_mut::<Panel>();
-                    if !panel.logged {
-                        panel.logged = true;
-                        eprintln!("toolcrab: cannot show the dictation panel: {error:#}");
-                    }
+                    (panel.window, panel.with_text) = (Some(window), with_text);
                 }
+                Err(error) => log_once(&error, cx),
+            }
+        }
+        (true, Some(window), _) if panel.with_text != with_text => {
+            let Some(display) = toolcrab_platform::displays().into_iter().next() else {
+                return;
+            };
+            let frame = frame(display.visible, with_text);
+            let placed = window
+                .update(cx, |_, window, _| {
+                    toolcrab_platform::set_panel_frame(window, frame)
+                })
+                .and_then(|placed| placed);
+            match placed {
+                Ok(()) => cx.global_mut::<Panel>().with_text = with_text,
+                Err(error) => log_once(&error, cx),
             }
         }
         _ => {}
     }
 }
 
-/// Opens the panel showing `view` at the bottom centre of `visible`; a window that cannot be
-/// placed is closed again.
+fn log_once(error: &anyhow::Error, cx: &mut App) {
+    let panel = cx.global_mut::<Panel>();
+    if !panel.logged {
+        panel.logged = true;
+        eprintln!("toolcrab: cannot show the dictation panel: {error:#}");
+    }
+}
+
+/// Where the panel sits in `visible`: its bottom edge and centre stay put whatever its height.
+fn frame(visible: toolcrab_platform::ScreenRect, with_text: bool) -> toolcrab_platform::ScreenRect {
+    toolcrab_platform::bottom_centre(visible, panel_size(with_text), MARGIN)
+}
+
+/// Opens the panel showing `view` at the bottom centre of `visible`, sized for a draft or not;
+/// a window that cannot be placed is closed again.
 fn open_window(
     visible: toolcrab_platform::ScreenRect,
+    with_text: bool,
     view: Entity<PanelView>,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Root>> {
-    let frame = toolcrab_platform::bottom_centre(visible, SIZE, MARGIN);
+    let frame = frame(visible, with_text);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(frame.x as f32), px(frame.y as f32)),
@@ -430,22 +513,42 @@ impl PanelView {
 
 impl Render for PanelView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match self.model.read(cx).phase {
+        let model = self.model.read(cx);
+        let draft = model.draft.clone();
+        let content = match model.phase {
             Phase::Recording => self.recording(cx),
             Phase::Transcribing | Phase::Idle => self.transcribing(cx),
         };
         let theme = cx.theme();
-        h_flex()
+        // Anchored to the bottom of a box that clips: the newest words stay in view.
+        let text = draft.map(|draft| {
+            div()
+                .relative()
+                .flex_none()
+                .mt(px(TEXT_GAP as f32))
+                .mx_3()
+                .h(px((LINE_HEIGHT * TEXT_LINES as f64) as f32))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .line_height(px(LINE_HEIGHT as f32))
+                        .child(draft),
+                )
+        });
+        v_flex()
             .size_full()
-            .px_3()
-            .items_center()
             .rounded(px(12.0))
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
             .text_sm()
-            .child(content)
+            .children(text)
+            .child(h_flex().flex_1().px_3().items_center().child(content))
     }
 }
 
@@ -573,6 +676,121 @@ mod tests {
         let mut unknown = with(State::Recording, None, false);
         unknown.dictations[0].app = None;
         assert_eq!(origin(&unknown), None);
+    }
+
+    fn with_text(state: State, recovered: bool, text: &str) -> Snapshot {
+        let mut snapshot = with(state, None, recovered);
+        snapshot.dictations[0].text = text.into();
+        snapshot
+    }
+
+    #[test]
+    fn the_draft_is_the_text_of_the_dictation_the_panel_is_about() {
+        assert_eq!(draft(&Snapshot::default()), None, "no dictation");
+        assert_eq!(
+            draft(&with_text(State::Recording, false, "")),
+            None,
+            "no words yet"
+        );
+        assert_eq!(
+            draft(&with_text(State::Recording, false, " \n ")),
+            None,
+            "only spaces"
+        );
+        assert_eq!(
+            draft(&with_text(State::Recording, false, "Hello")),
+            Some("Hello"),
+            "the first chunk arrived"
+        );
+        assert_eq!(
+            draft(&with_text(State::Transcribing, false, "Hello there")),
+            Some("Hello there"),
+            "after Done, while the rest is decoded"
+        );
+        assert_eq!(
+            draft(&with_text(State::Pending, false, "Hello")),
+            Some("Hello")
+        );
+        assert_eq!(
+            draft(&with_text(State::Done, false, "Hello")),
+            None,
+            "delivered"
+        );
+        assert_eq!(draft(&with_text(State::Failed, false, "Hello")), None);
+        assert_eq!(
+            draft(&with_text(State::Transcribing, true, "Hello")),
+            None,
+            "from an earlier run"
+        );
+        let mut waiting = with_text(State::Pending, false, "Hello");
+        waiting.dictations[0].waiting = Some(Waiting::NoModel);
+        assert_eq!(draft(&waiting), None, "waits for a model");
+    }
+
+    #[test]
+    fn a_new_recording_shows_its_own_text_not_that_of_an_earlier_one_still_decoding() {
+        let mut snapshot = with_text(State::Transcribing, false, "earlier words");
+        let mut next = dictation::start(&[], "b".into(), 1, None).unwrap();
+        next.state = State::Recording;
+        snapshot.dictations.insert(0, next);
+        snapshot.recording = Some("b".into());
+        assert_eq!(draft(&snapshot), None);
+        snapshot.dictations[0].text = "new words".into();
+        assert_eq!(draft(&snapshot), Some("new words"));
+    }
+
+    #[test]
+    fn the_tail_keeps_the_newest_whole_words() {
+        assert_eq!(tail("abc def", 7), "abc def", "exactly at the limit");
+        assert_eq!(tail("abc defg", 7), "defg", "one over: the cut word goes");
+        assert_eq!(
+            tail("abc def ghi", 7),
+            "def ghi",
+            "the cut falls on a space"
+        );
+        assert_eq!(tail("abc def ghi", 8), "def ghi", "the cut keeps a space");
+        assert_eq!(tail("abc def", 100), "abc def", "far under");
+        assert_eq!(tail("  abc def \n", 7), "abc def", "trimmed first");
+        assert_eq!(tail("abcdefgh", 3), "fgh", "one long word: cut inside it");
+        assert_eq!(
+            tail("こんにちは世界", 3),
+            "は世界",
+            "no spaces, several bytes a char"
+        );
+        assert_eq!(tail("ab cdéf", 3), "déf");
+        assert_eq!(tail("", 5), "");
+        assert_eq!(tail("abc", 0), "");
+    }
+
+    #[test]
+    fn the_long_draft_still_fills_its_lines() {
+        let words = "word ".repeat(1_000);
+        let end = tail(&words, TAIL_CHARS);
+        assert!(end.chars().count() <= TAIL_CHARS);
+        assert!(end.chars().count() > TAIL_CHARS - "word ".len());
+        assert!(end.starts_with("word") && end.ends_with("word"), "{end:?}");
+    }
+
+    #[test]
+    fn a_draft_grows_the_panel_upward_only() {
+        assert_eq!(panel_size(false), SIZE, "no text: as before");
+        let (width, height) = panel_size(true);
+        assert_eq!(width, SIZE.0, "the control row keeps its place sideways");
+        assert_eq!(height, SIZE.1 + TEXT_GAP + LINE_HEIGHT * TEXT_LINES as f64);
+        let visible = toolcrab_platform::ScreenRect {
+            x: 0.0,
+            y: 25.0,
+            width: 1280.0,
+            height: 775.0,
+        };
+        let (short, tall) = (frame(visible, false), frame(visible, true));
+        assert_eq!(
+            short.y + short.height,
+            tall.y + tall.height,
+            "same bottom edge"
+        );
+        assert_eq!(short.x, tall.x, "same centre");
+        assert!(tall.y < short.y);
     }
 
     #[test]

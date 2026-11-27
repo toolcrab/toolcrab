@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use gpui::{App, AppContext, Entity};
+use gpui::{App, AppContext, Entity, SharedString};
 use toolcrab_platform::TrayMark;
 use toolcrab_ui::attention::Severity;
 use toolcrab_ui::i18n::{bytes, percent};
@@ -160,6 +160,8 @@ pub struct DictationModel {
     pub model: Option<ModelState>,
     /// The microphone's last problem.
     pub mic: Option<MicProblem>,
+    /// The end of the panel's dictation decoded so far (`panel::draft`, `panel::tail`).
+    pub draft: Option<SharedString>,
     /// The rows of the list, rebuilt only when the service's `Snapshot::revision` changes.
     pub items: Rc<Vec<logic::Item>>,
     revision: u64,
@@ -182,6 +184,7 @@ impl DictationModel {
                 phase: panel::Phase::Idle,
                 model: None,
                 mic: None,
+                draft: None,
                 items: Rc::default(),
                 revision: 0,
                 refusal: None,
@@ -212,6 +215,12 @@ impl DictationModel {
     fn follow(&mut self, shared: &Shared) -> bool {
         let (recording, phase, state) = (shared.recording(), shared.phase(), shared.model());
         let mic = shared.read_snapshot(|s| s.mic.clone()).flatten();
+        let draft = shared
+            .read_snapshot(|s| {
+                panel::draft(s)
+                    .map(|text| SharedString::from(panel::tail(text, panel::TAIL_CHARS).to_owned()))
+            })
+            .flatten();
         let revision = self.revision;
         let rows = shared
             .read_snapshot(|s| {
@@ -223,10 +232,15 @@ impl DictationModel {
             self.refusal = None;
             changed = true;
         }
-        if self.recording != recording || self.model != state || self.mic != mic {
+        if self.recording != recording
+            || self.model != state
+            || self.mic != mic
+            || self.draft != draft
+        {
             changed = true;
         }
-        (self.recording, self.phase, self.model, self.mic) = (recording, phase, state, mic);
+        (self.recording, self.phase, self.model, self.mic, self.draft) =
+            (recording, phase, state, mic, draft);
         if let Some((revision, items)) = rows {
             self.revision = revision;
             if *self.items != items {
