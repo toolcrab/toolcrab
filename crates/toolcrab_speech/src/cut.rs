@@ -18,7 +18,7 @@ pub const MAX_CHUNK: u32 = 30 * SAMPLE_RATE;
 pub const MAX_MERGE_GAP: u32 = 2 * SAMPLE_RATE;
 
 /// Audio after a VAD span that makes it final in a growing window (1 s): Silero closes a span
-/// after 500 ms of silence and reports a span only once it is 250 ms long.
+/// after 500 ms of silence and reports a span only once it is `whisper::VAD_MIN_SPEECH_MS` long.
 pub const SPAN_SETTLE: u32 = SAMPLE_RATE;
 /// A span running at the window end ends at most this long before it (500 ms): Silero's
 /// minimum silence.

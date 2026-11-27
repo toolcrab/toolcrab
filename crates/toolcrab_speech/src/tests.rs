@@ -572,3 +572,76 @@ fn fixture_noise_chunks() {
         }
     }
 }
+
+/// One short word between seconds of silence or noise, run as a dictation is: a window growing by
+/// 1 s, then the stop. Files named `n_*` hold no speech and must give no text; the rest are
+/// counted as kept or lost.
+#[test]
+#[ignore = "needs TOOLCRAB_SPEECH_FIXTURES and TOOLCRAB_SPEECH_LONE, and loads the CPU / GPU"]
+fn fixture_lone_words() {
+    use crate::LangCode;
+    use crate::pipeline::{Carry, Policy, transcribe_window};
+    use crate::whisper::{Whisper, WhisperVad};
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+
+    let (Ok(dir), Ok(lone)) = (
+        std::env::var("TOOLCRAB_SPEECH_FIXTURES"),
+        std::env::var("TOOLCRAB_SPEECH_LONE"),
+    ) else {
+        eprintln!("skipped: set TOOLCRAB_SPEECH_FIXTURES and TOOLCRAB_SPEECH_LONE");
+        return;
+    };
+    let dir = Path::new(&dir);
+    let mut rec = Whisper::new(&dir.join("models/ggml-large-v3-turbo-q5_0.bin")).unwrap();
+    let mut vad = WhisperVad::new(&dir.join("models/ggml-silero-v5.1.2.bin")).unwrap();
+    let code = |s: &str| LangCode(s.to_string());
+    let policy = Policy {
+        languages: vec![code("uk"), code("ru"), code("en")],
+        fallback: Some(code("ru")),
+        remembered: None,
+        detect_every_chunk: true,
+    };
+    let mut files: Vec<_> = std::fs::read_dir(&lone)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "wav"))
+        .collect();
+    files.sort();
+    let no = AtomicBool::new(false);
+    let step = crate::SAMPLE_RATE as usize;
+    let (mut words, mut kept, mut invented) = (0, 0, Vec::new());
+    for path in files {
+        let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let audio = read_wav(path.to_str().unwrap());
+        let (mut carry, mut from, mut text) = (Carry::default(), 0u32, Vec::new());
+        let ends = (1..).map(|k| k * step).take_while(|&t| t < audio.len());
+        for (t, last) in ends.map(|t| (t, false)).chain([(audio.len(), true)]) {
+            from = transcribe_window(
+                &audio[..t],
+                0,
+                from,
+                last,
+                &mut carry,
+                &mut vad,
+                &mut rec,
+                &policy,
+                &no,
+                &mut |c| text.push(c.text),
+            )
+            .unwrap();
+        }
+        let text = text.join(" ");
+        println!("LONE\t{id}\t{text}");
+        if id.starts_with("n_") {
+            if !text.is_empty() {
+                invented.push(id);
+            }
+        } else {
+            words += 1;
+            kept += usize::from(!text.is_empty());
+        }
+    }
+    println!("kept {kept} of {words} words");
+    assert!(invented.is_empty(), "text from no speech: {invented:?}");
+}

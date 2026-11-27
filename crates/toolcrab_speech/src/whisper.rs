@@ -16,6 +16,10 @@ use crate::{LangCode, SAMPLE_RATE, Span};
 
 /// Silero: silence that ends a speech span, in ms.
 pub const VAD_MIN_SILENCE_MS: i32 = 500;
+/// Silero: a shorter run of speech is no span, in ms; it counts in frames of 32 ms, so 80 keeps
+/// 3 frames (96 ms) and up. Lone words of a live check had 4–5 frames and were lost at the
+/// default 250; a 2-frame bump of distant mumble is the first noise it would take.
+pub const VAD_MIN_SPEECH_MS: i32 = 80;
 /// Silero: a longer speech span is split, in seconds.
 pub const VAD_MAX_SPEECH_SECS: f32 = 30.0;
 /// Silero: audio kept on each side of a speech span, in ms.
@@ -47,6 +51,7 @@ impl Vad for WhisperVad {
         params.set_min_silence_duration(VAD_MIN_SILENCE_MS);
         params.set_max_speech_duration(VAD_MAX_SPEECH_SECS);
         params.set_speech_pad(VAD_PAD_MS);
+        params.set_min_speech_duration(VAD_MIN_SPEECH_MS);
         self.ctx.detect_speech(audio)?;
         let len = u32::try_from(audio.len()).unwrap_or(u32::MAX);
         let samples = |centis: f32| ((centis * (SAMPLE_RATE / 100) as f32) as u32).min(len);
@@ -339,6 +344,16 @@ mod tests {
         assert_eq!(preview_ctx(30 * s), FULL_CTX);
         assert_eq!(preview_tokens(s), 28);
         assert_eq!(preview_tokens(s + 1), 40);
+    }
+
+    #[test]
+    fn the_shortest_speech_span_is_three_silero_frames() {
+        // whisper.cpp keeps a run of whole 32 ms frames only when it is longer than the minimum.
+        const FRAME_MS: i32 = 32;
+        let kept = |frames: i32| frames * FRAME_MS > VAD_MIN_SPEECH_MS;
+        assert!(!kept(2), "a 2-frame bump of distant mumble");
+        assert!(kept(3), "one frame under the shortest word measured");
+        assert!(kept(4), "the shortest lone word of the live check");
     }
 
     #[test]
