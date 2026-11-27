@@ -354,6 +354,7 @@ Capabilities:
   delayed_boost     available
   app_output        available
   output_choice     available
+  caret_position    available
 
 Permissions (of this process):
   accessibility     missing
@@ -410,6 +411,7 @@ Directories:
                     "delayed_boost": "available",
                     "app_output": "available",
                     "output_choice": "available",
+                    "caret_position": "available",
                 },
                 "permissions": { "accessibility": "missing" },
                 "directories": {
@@ -445,7 +447,7 @@ Directories:
         ];
         assert!(
             text(&facts).contains(
-                "  output_choice     available\n  default_device    absent (IPolicyConfig: no interface)\n  app_device        available (IAudioPolicyConfig 21H2)\n\nPermissions"
+                "  caret_position    available\n  default_device    absent (IPolicyConfig: no interface)\n  app_device        available (IAudioPolicyConfig 21H2)\n\nPermissions"
             ),
             "{}",
             text(&facts)

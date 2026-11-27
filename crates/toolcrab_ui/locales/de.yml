@@ -207,6 +207,8 @@ settings:
         label: "Text kopieren"
       auto_paste:
         label: "Automatisch einfügen"
+      panel_place:
+        label: "Ort des Panels"
       hotkey:
         label: "Globales Tastenkürzel"
     timer:
@@ -402,6 +404,9 @@ settings:
     keep_forever: "Immer"
     copy_description: "Ein fertiges Diktat legt seinen Text in die Zwischenablage."
     auto_paste_description: "Fügt ihn auch ein, wenn die App, die beim Start des Diktats vorne war, es noch ist."
+    panel_place_description: "Wo das Aufnahme-Panel erscheint. Wenn die App nicht verrät, wo ihr Textcursor steht, erscheint es unten in der Mitte."
+    place_bottom_centre: "Unten in der Mitte"
+    place_caret: "Am Textcursor"
     hotkey_invalid: "Ungültiger Abschnitt [dictation]"
     hotkey_description: "Startet und stoppt ein Diktat aus jeder App."
   timer:

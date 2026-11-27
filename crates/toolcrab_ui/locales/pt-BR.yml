@@ -213,6 +213,8 @@ settings:
         label: "Copiar o texto"
       auto_paste:
         label: "Colar automaticamente"
+      panel_place:
+        label: "Posição do painel"
       hotkey:
         label: "Atalho global"
     timer:
@@ -409,6 +411,9 @@ settings:
     keep_forever: "Para sempre"
     copy_description: "Um ditado terminado coloca o texto na Área de Transferência."
     auto_paste_description: "Também cola o texto, se o app em primeiro plano no início do ditado ainda estiver."
+    panel_place_description: "Onde o painel de gravação abre. Se o app não informar onde está o cursor de texto, ele abre embaixo, no centro."
+    place_bottom_centre: "Embaixo, no centro"
+    place_caret: "Junto ao cursor"
     hotkey_invalid: "Seção [dictation] inválida"
     hotkey_description: "Inicia e para um ditado em qualquer app."
   timer:

@@ -24,6 +24,7 @@ mod audio;
 mod awake;
 mod backup;
 mod balance;
+mod caret;
 mod color;
 mod devices;
 mod hotkey;
@@ -50,6 +51,7 @@ pub(crate) use about::{machine_facts, user_full_name, user_name};
 pub(crate) use audio::MacAudioSource;
 pub(crate) use awake::keep_awake;
 pub(crate) use backup::exclude_from_backup;
+pub(crate) use caret::caret_rect;
 pub(crate) use color::pick_color;
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{

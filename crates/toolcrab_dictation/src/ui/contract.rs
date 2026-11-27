@@ -26,6 +26,7 @@ use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key, t};
 
 use super::language_picker;
+use super::panel::PanelPlace;
 use super::quick::{QUICK_ID, quick_item};
 use super::{DictationModel, language_name, model_view};
 use crate::commands::TOGGLE;
@@ -231,9 +232,8 @@ impl FeatureUi for DictationFeatureUi {
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
         Some(match key {
             "hotkey" => toolcrab_ui::hotkeys::rebind,
-            "languages" | "fallback_language" | "model" | "audio_days" | "copy" | "auto_paste" => {
-                apply
-            }
+            "languages" | "fallback_language" | "model" | "audio_days" | "copy" | "auto_paste"
+            | "panel_place" => apply,
             _ => return None,
         })
     }
@@ -320,6 +320,51 @@ pub(super) fn model_state(row: Div, cx: &App) -> Div {
     row
 }
 
+fn place_label(place: PanelPlace) -> String {
+    match place {
+        PanelPlace::BottomCentre => t!("settings.dictation.place_bottom_centre"),
+        PanelPlace::Caret => t!("settings.dictation.place_caret"),
+    }
+}
+
+/// The panel's place, and where finding the caret needs a permission (macOS) and the delivery
+/// rows above do not ask for it already, that permission.
+fn panel_group(current: &DictationSettings) -> Group {
+    let options = PanelPlace::ALL
+        .into_iter()
+        .map(|place| {
+            (
+                SharedString::from(place.as_config()),
+                place_label(place).into(),
+            )
+        })
+        .collect();
+    let field = Control::words("dictation.panel_place", options, |cx| {
+        SharedString::from(dictation_settings(cx).panel_place().as_config())
+    });
+    let group = Group::new().row(
+        Row::new(Text::SettingLabel("dictation.panel_place"), field)
+            .description(Text::Key(key!(
+                "settings.dictation.panel_place_description"
+            )))
+            .needs(Some(Capability::CaretPosition)),
+    );
+    let asked_above = current.copy && current.auto_paste;
+    if current.panel_place() == PanelPlace::Caret
+        && toolcrab_platform::caret_needs_accessibility()
+        && !asked_above
+    {
+        return group.row(
+            Row::new(
+                Text::Key(key!("settings.clipboard.permission")),
+                toolcrab_ui::settings_page::paste_permission(),
+            )
+            .needs(Some(Capability::CaretPosition)),
+        );
+    }
+    group
+}
+
 fn days_label(days: AudioDays) -> String {
     match days {
         AudioDays::One => t!("settings.dictation.keep_one"),
@@ -330,7 +375,7 @@ fn days_label(days: AudioDays) -> String {
 }
 
 /// The model and its file first, as nothing works without them; then the languages, the
-/// language of unclear speech, the hotkey, the delivery and the audio kept.
+/// language of unclear speech, the hotkey, the delivery, the panel's place and the audio kept.
 fn page_groups(settings: &Settings) -> Vec<Group> {
     let section = settings.section::<DictationSettings>(ID);
     let current = section.as_ref().cloned().unwrap_or_default();
@@ -430,6 +475,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                 .needs(Some(Capability::GlobalHotkeys)),
         ),
         delivery,
+        panel_group(&current),
         Group::new().row(
             Row::new(Text::SettingLabel("dictation.audio_days"), days_field)
                 .description(Text::Key(key!("settings.dictation.audio_days_description"))),
@@ -549,6 +595,58 @@ mod tests {
     }
 
     #[test]
+    fn the_caret_permission_shows_only_for_the_caret_where_it_needs_one_and_once() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let rows = |copy: bool, auto_paste: bool, place: PanelPlace| {
+            let mut settings = Settings::default();
+            settings.set_key(ID, "copy", copy);
+            settings.set_key(ID, "auto_paste", auto_paste);
+            settings.set_key(ID, "panel_place", place.as_config());
+            (page.groups)(&settings, &Capabilities::ALL)
+                .iter()
+                .flat_map(|group| &group.rows)
+                .filter(|row| row.setting().is_none() && row.needs.is_some())
+                .map(|row| row.needs.unwrap())
+                .collect::<Vec<_>>()
+        };
+        let caret = if toolcrab_platform::caret_needs_accessibility() {
+            vec![Capability::CaretPosition]
+        } else {
+            vec![]
+        };
+        assert_eq!(rows(false, true, PanelPlace::Caret), caret, "copy off");
+        assert_eq!(rows(true, false, PanelPlace::Caret), caret, "paste off");
+        assert_eq!(
+            rows(true, true, PanelPlace::Caret),
+            [Capability::SyntheticPaste],
+            "the paste rows ask already"
+        );
+        for (copy, auto_paste) in [(false, false), (false, true), (true, false)] {
+            assert_eq!(rows(copy, auto_paste, PanelPlace::BottomCentre), []);
+        }
+        let place = (page.groups)(&Settings::default(), &Capabilities::ALL)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .find(|row| row.setting() == Some("dictation.panel_place"))
+            .unwrap();
+        assert_eq!(place.needs, Some(Capability::CaretPosition));
+        let without = Capabilities::ALL.with(
+            Capability::CaretPosition,
+            toolcrab_platform::Support::Absent,
+        );
+        let mut settings = Settings::default();
+        settings.set_key(ID, "copy", false);
+        settings.set_key(ID, "panel_place", "caret");
+        assert!(
+            page.offered(&settings, &without)
+                .iter()
+                .flat_map(|group| &group.rows)
+                .all(|row| row.needs != Some(Capability::CaretPosition)),
+            "hidden where the caret is not offered (Linux)"
+        );
+    }
+
+    #[test]
     fn the_page_puts_the_model_first_and_offers_every_setting_once() {
         let page = DictationFeature::default().ui().settings_page().unwrap();
         let groups = (page.groups)(&Settings::default(), &Capabilities::ALL);
@@ -568,6 +666,7 @@ mod tests {
                 Some("dictation.copy"),
                 Some("dictation.auto_paste"),
                 None,
+                Some("dictation.panel_place"),
                 Some("dictation.audio_days"),
             ],
             "the permission follows the paste switch"

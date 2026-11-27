@@ -207,6 +207,8 @@ settings:
         label: "Metni kopyala"
       auto_paste:
         label: "Otomatik yapıştır"
+      panel_place:
+        label: "Panelin yeri"
       hotkey:
         label: "Genel kısayol"
     timer:
@@ -402,6 +404,9 @@ settings:
     keep_forever: "Süresiz"
     copy_description: "Biten bir dikte metnini panoya koyar."
     auto_paste_description: "Dikte başladığında öndeki uygulama hâlâ öndeyse metni yapıştırır da."
+    panel_place_description: "Kayıt panelinin açıldığı yer. Uygulama metin imlecinin yerini bildirmezse panel altta ortada açılır."
+    place_bottom_centre: "Altta ortada"
+    place_caret: "İmlecin yanında"
     hotkey_invalid: "Geçersiz [dictation] bölümü"
     hotkey_description: "Herhangi bir uygulamadan dikteyi başlatır ve durdurur."
   timer:

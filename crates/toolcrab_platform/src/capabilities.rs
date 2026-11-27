@@ -76,6 +76,8 @@ pub struct Capabilities {
     /// Choosing the default output device (`AudioSource::set_default_output`); offered only
     /// with `per_app_volume`.
     pub output_choice: Support,
+    /// Where the text caret of the focused app is (`caret_rect`), for placing a window by it.
+    pub caret_position: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -108,11 +110,12 @@ pub enum Capability {
     DelayedBoost,
     AppOutput,
     OutputChoice,
+    CaretPosition,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 26] = [
+    pub const ALL: [Capability; 27] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -139,6 +142,7 @@ impl Capability {
         Capability::DelayedBoost,
         Capability::AppOutput,
         Capability::OutputChoice,
+        Capability::CaretPosition,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -170,6 +174,7 @@ impl Capability {
             Capability::DelayedBoost => "delayed_boost",
             Capability::AppOutput => "app_output",
             Capability::OutputChoice => "output_choice",
+            Capability::CaretPosition => "caret_position",
         }
     }
 
@@ -320,6 +325,7 @@ fn probe() -> Capabilities {
         overlay_windows: Support::Available,
         global_pointer: Support::Available,
         capture_hiding: crate::windows::overlay::capture_support(),
+        caret_position: Support::Available,
         ..Capabilities::NONE
     };
 
@@ -361,6 +367,7 @@ impl Capabilities {
             delayed_boost: support,
             app_output: support,
             output_choice: support,
+            caret_position: support,
         }
     }
 
@@ -393,6 +400,7 @@ impl Capabilities {
             Capability::DelayedBoost => self.delayed_boost,
             Capability::AppOutput => self.app_output,
             Capability::OutputChoice => self.output_choice,
+            Capability::CaretPosition => self.caret_position,
         }
     }
 
@@ -434,13 +442,14 @@ impl Capabilities {
             Capability::DelayedBoost => &mut self.delayed_boost,
             Capability::AppOutput => &mut self.app_output,
             Capability::OutputChoice => &mut self.output_choice,
+            Capability::CaretPosition => &mut self.caret_position,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 26] {
+    pub fn entries(&self) -> [(&'static str, Support); 27] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -469,6 +478,7 @@ impl Capabilities {
             delayed_boost,
             app_output,
             output_choice,
+            caret_position,
         } = *self;
         [
             ("tray", tray),
@@ -497,6 +507,7 @@ impl Capabilities {
             ("delayed_boost", delayed_boost),
             ("app_output", app_output),
             ("output_choice", output_choice),
+            ("caret_position", caret_position),
         ]
     }
 }
@@ -727,6 +738,7 @@ mod tests {
             Capability::Processes,
             Capability::OverlayWindows,
             Capability::GlobalPointer,
+            Capability::CaretPosition,
         ];
         #[cfg(target_os = "windows")]
         assert_eq!(
@@ -874,7 +886,7 @@ mod tests {
             // depend on the session bus, the clipboard and the overlay windows on an X server,
             // the samples and the processes on procfs, the GPU load on sysfs (`nvidia-smi`
             // outside tests), the terminal on `PATH`; the sound server is never connected to here.
-            // Windows also has the pointer watch and, by its build, capture hiding.
+            // Windows also has the pointer watch, the caret and, by its build, capture hiding.
             let rest = Capabilities {
                 terminal: Support::Absent,
                 system_sample: Support::Absent,
@@ -899,6 +911,7 @@ mod tests {
                 global_pointer: Support::Absent,
                 capture_hiding: Support::Absent,
                 homebrew: Support::Absent,
+                caret_position: Support::Absent,
                 ..capabilities()
             };
             assert_eq!(rest, Capabilities::NONE, "no other function yet");

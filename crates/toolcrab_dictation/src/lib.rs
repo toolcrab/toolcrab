@@ -32,6 +32,7 @@ use service::{
     CpalMicrophone, Deps, DictationHandle, HttpFetch, KeepAwake, SystemClock, SystemOutlet,
     WhisperEngines,
 };
+use ui::panel::PanelPlace;
 
 pub const ID: &str = "dictation";
 
@@ -60,6 +61,8 @@ pub struct DictationSettings {
     pub auto_paste: bool,
     /// Starts and stops a dictation from any app; empty for none.
     pub hotkey: String,
+    /// A `PanelPlace` word: where the recording panel opens.
+    pub panel_place: String,
 }
 
 impl Default for DictationSettings {
@@ -72,6 +75,7 @@ impl Default for DictationSettings {
             copy: true,
             auto_paste: true,
             hotkey: String::new(),
+            panel_place: PanelPlace::default().as_config().into(),
         }
     }
 }
@@ -114,6 +118,11 @@ impl DictationSettings {
     /// How long audio is kept; the default for an unknown word.
     pub fn audio_days(&self) -> AudioDays {
         AudioDays::from_config(&self.audio_days).unwrap_or_default()
+    }
+
+    /// Where the recording panel opens; the default for an unknown word.
+    pub fn panel_place(&self) -> PanelPlace {
+        PanelPlace::from_config(&self.panel_place).unwrap_or_default()
     }
 }
 
@@ -171,6 +180,14 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.auto_paste),
             "Also paste the copied text when the app that was in front at the start still is \
              (needs Accessibility).",
+        ),
+        spec(
+            "panel_place",
+            "Panel place",
+            Kind::Enum(PanelPlace::ALL.map(PanelPlace::as_config).to_vec()),
+            json!(defaults.panel_place),
+            "Where the recording panel opens: at the bottom centre of the screen, or by the text \
+             caret of the app the dictation started in (bottom centre where it is unknown).",
         ),
         toolcrab_ui::hotkeys::when_applied(spec(
             "hotkey",
@@ -894,6 +911,7 @@ mod tests {
         assert_eq!(defaults.audio_days(), AudioDays::Seven);
         assert!(defaults.copy && defaults.auto_paste);
         assert_eq!(defaults.hotkey, "");
+        assert_eq!(defaults.panel_place(), PanelPlace::BottomCentre);
     }
 
     #[test]
@@ -922,6 +940,15 @@ mod tests {
         assert_eq!(section.model().id, "small-q5_1");
         assert_eq!(section.audio_days(), AudioDays::Forever);
         assert!(!section.copy && section.auto_paste);
+        assert_eq!(section.panel_place(), PanelPlace::BottomCentre, "not set");
+        settings.set_key(ID, "panel_place", "caret");
+        assert_eq!(read(&settings).unwrap().panel_place(), PanelPlace::Caret);
+        settings.set_key(ID, "panel_place", "beside");
+        assert_eq!(
+            read(&settings).unwrap().panel_place(),
+            PanelPlace::BottomCentre,
+            "an unknown word"
+        );
         settings.set_key(ID, "audio_days", 7);
         assert!(read(&settings).is_err(), "a number is not an enum word");
     }
@@ -944,8 +971,10 @@ mod tests {
             fallback_language: "cy".into(),
             model: "large-v2".into(),
             audio_days: "14".into(),
+            panel_place: "top".into(),
             ..DictationSettings::default()
         };
+        assert_eq!(settings.panel_place(), PanelPlace::BottomCentre);
         assert_eq!(settings.fallback(), None, "cy is not offered");
         assert_eq!(settings.model().id, TURBO_Q5);
         assert_eq!(settings.audio_days(), AudioDays::Seven);
@@ -959,7 +988,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 7);
+        assert_eq!(specs.len(), 8);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -980,6 +1009,10 @@ mod tests {
             assert!(ok("audio_days", json!(days)));
         }
         assert!(!ok("audio_days", json!("0")));
+        assert!(ok("panel_place", json!("bottom_centre")));
+        assert!(ok("panel_place", json!("caret")));
+        assert!(!ok("panel_place", json!("cursor")));
+        assert!(!ok("panel_place", json!(true)), "not a switch");
         assert!(ok("hotkey", json!("")));
         assert!(ok("hotkey", json!("ctrl+opt+cmd+d")));
         assert!(!ok("hotkey", json!("ctrl++d")));

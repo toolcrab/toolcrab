@@ -201,6 +201,8 @@ settings:
         label: "テキストをコピー"
       auto_paste:
         label: "自動でペースト"
+      panel_place:
+        label: "パネルの位置"
       hotkey:
         label: "グローバルホットキー"
     timer:
@@ -395,6 +397,9 @@ settings:
     keep_forever: "無期限"
     copy_description: "終わった音声入力のテキストをクリップボードにコピーします。"
     auto_paste_description: "開始時に手前にあったアプリがまだ手前にあれば、ペーストもします。"
+    panel_place_description: "録音パネルを開く場所です。アプリがテキストカーソルの位置を伝えない場合は、画面下部の中央に開きます。"
+    place_bottom_centre: "下部中央"
+    place_caret: "カーソルの位置"
     hotkey_invalid: "[dictation]セクションが無効です"
     hotkey_description: "どのアプリからでも音声入力を開始・停止します。"
   timer:

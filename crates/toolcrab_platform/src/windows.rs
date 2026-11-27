@@ -6,8 +6,8 @@
 //! formats, the naming of apps, the machine load's arithmetic, the process table's rules, the
 //! colour loupe's rules, the settings pages, the media sessions' names, the sound model, the
 //! per-app volume's rules and the overlay's rules are plain Rust, so they build and are tested on
-//! every OS; `shell`, `monitors`, `hotkeys`, `paste`, `clipboard`, `apps`, `imaging`, `awake`,
-//! `sampler`, `processes`, `autostart`, `color`, `audio`, `audio_boost`, `overlay` and
+//! every OS; `shell`, `monitors`, `hotkeys`, `paste`, `caret`, `clipboard`, `apps`, `imaging`,
+//! `awake`, `sampler`, `processes`, `autostart`, `color`, `audio`, `audio_boost`, `overlay` and
 //! `console` (its Win32 half) talk to Win32, `media` to WinRT.
 
 pub mod app_names;
@@ -22,6 +22,8 @@ pub mod audio_model;
 pub(crate) mod autostart;
 #[cfg(target_os = "windows")]
 pub(crate) mod awake;
+#[cfg(target_os = "windows")]
+pub(crate) mod caret;
 #[cfg(target_os = "windows")]
 pub(crate) mod clipboard;
 #[cfg(target_os = "windows")]

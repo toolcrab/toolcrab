@@ -1450,6 +1450,13 @@ pub(crate) mod tests {
                         toolcrab_dictation::service::AudioDays::from_config(word)
                             .map(|days| days.as_config().into())
                     }
+                    "dictation.panel_place" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            panel_place: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.panel_place().as_config().into())
+                    }
                     other => panic!("no parser known for the enum `{other}`; add it here"),
                 };
                 assert_eq!(back.as_deref(), Some(*word), "{name}: {word}");

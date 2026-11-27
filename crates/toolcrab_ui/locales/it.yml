@@ -213,6 +213,8 @@ settings:
         label: "Copia il testo"
       auto_paste:
         label: "Incolla automaticamente"
+      panel_place:
+        label: "Posizione del pannello"
       hotkey:
         label: "Scorciatoia globale"
     timer:
@@ -409,6 +411,9 @@ settings:
     keep_forever: "Per sempre"
     copy_description: "Una dettatura finita mette il suo testo negli appunti."
     auto_paste_description: "Lo incolla anche se l’app in primo piano all’inizio della dettatura lo è ancora."
+    panel_place_description: "Dove si apre il pannello di registrazione. Se l’app non indica dove si trova il suo cursore di testo, si apre in basso al centro."
+    place_bottom_centre: "In basso al centro"
+    place_caret: "Vicino al cursore"
     hotkey_invalid: "Sezione [dictation] non valida"
     hotkey_description: "Avvia e ferma una dettatura da qualsiasi app."
   timer:

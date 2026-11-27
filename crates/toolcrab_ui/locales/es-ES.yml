@@ -213,6 +213,8 @@ settings:
         label: "Copiar el texto"
       auto_paste:
         label: "Pegar automáticamente"
+      panel_place:
+        label: "Posición del panel"
       hotkey:
         label: "Atajo global"
     timer:
@@ -409,6 +411,9 @@ settings:
     keep_forever: "Siempre"
     copy_description: "Un dictado terminado pone su texto en el portapapeles."
     auto_paste_description: "También lo pega si la app que estaba delante al empezar el dictado sigue estándolo."
+    panel_place_description: "Dónde se abre el panel de grabación. Si la app no indica dónde está su cursor de texto, se abre abajo en el centro."
+    place_bottom_centre: "Abajo en el centro"
+    place_caret: "Junto al cursor"
     hotkey_invalid: "Sección [dictation] no válida"
     hotkey_description: "Inicia y detiene un dictado desde cualquier app."
   timer:

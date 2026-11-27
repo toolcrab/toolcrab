@@ -213,6 +213,8 @@ settings:
         label: "Copier le texte"
       auto_paste:
         label: "Coller automatiquement"
+      panel_place:
+        label: "Position du panneau"
       hotkey:
         label: "Raccourci global"
     timer:
@@ -409,6 +411,9 @@ settings:
     keep_forever: "Toujours"
     copy_description: "Une dictée terminée met son texte dans le presse-papiers."
     auto_paste_description: "La colle aussi si l’app au premier plan au début de la dictée l’est toujours."
+    panel_place_description: "Où s’ouvre le panneau d’enregistrement. Si l’app n’indique pas où se trouve son curseur de texte, il s’ouvre en bas au centre."
+    place_bottom_centre: "En bas au centre"
+    place_caret: "Au curseur"
     hotkey_invalid: "Section [dictation] non valide"
     hotkey_description: "Démarre et arrête une dictée depuis n’importe quelle app."
   timer:
