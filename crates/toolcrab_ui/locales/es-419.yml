@@ -217,6 +217,8 @@ settings:
         label: "Pegar automáticamente"
       panel_place:
         label: "Posición del panel"
+      live_draft:
+        label: "Mostrar el texto mientras hablas"
       hotkey:
         label: "Atajo global"
     timer:
@@ -426,6 +428,7 @@ settings:
     copy_description: "Un dictado terminado pone su texto en el portapapeles."
     auto_paste_description: "También lo pega si la app que estaba delante al empezar el dictado sigue estándolo."
     panel_place_description: "Dónde se abre el panel de grabación. Si la app no indica dónde está su cursor de texto, se abre abajo en el centro."
+    live_draft_description: "Muestra un borrador de tus palabras mientras hablas. Se desactiva solo en equipos lentos."
     place_bottom_centre: "Abajo en el centro"
     place_caret: "Junto al cursor"
     hotkey_invalid: "Sección [dictation] no válida"

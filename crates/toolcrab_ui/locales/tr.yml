@@ -211,6 +211,8 @@ settings:
         label: "Otomatik yapıştır"
       panel_place:
         label: "Panelin yeri"
+      live_draft:
+        label: "Konuşurken metni göster"
       hotkey:
         label: "Genel kısayol"
     timer:
@@ -419,6 +421,7 @@ settings:
     copy_description: "Biten bir dikte metnini panoya koyar."
     auto_paste_description: "Dikte başladığında öndeki uygulama hâlâ öndeyse metni yapıştırır da."
     panel_place_description: "Kayıt panelinin açıldığı yer. Uygulama metin imlecinin yerini bildirmezse panel altta ortada açılır."
+    live_draft_description: "Konuşurken sözlerinizin bir taslağını gösterir. Yavaş donanımda kendiliğinden kapanır."
     place_bottom_centre: "Altta ortada"
     place_caret: "İmlecin yanında"
     hotkey_invalid: "Geçersiz [dictation] bölümü"

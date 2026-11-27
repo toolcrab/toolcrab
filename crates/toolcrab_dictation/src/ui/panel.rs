@@ -178,12 +178,37 @@ pub fn origin(snapshot: &Snapshot) -> Option<AppId> {
     busy(snapshot).and_then(|d| d.app.clone())
 }
 
-/// The text decoded so far of the busy dictation of `snapshot`; `None` while nothing is busy or
-/// it has no words yet.
-pub fn draft(snapshot: &Snapshot) -> Option<&str> {
-    busy(snapshot)
-        .map(|d| d.text.as_str())
-        .filter(|text| !text.trim().is_empty())
+/// The text decoded so far of the busy dictation of `snapshot` and the draft of its words after
+/// that (`Snapshot::preview`, only while it records); `None` while nothing is busy or neither
+/// has words yet.
+pub fn draft(snapshot: &Snapshot) -> Option<(&str, &str)> {
+    let d = busy(snapshot)?;
+    let recording = snapshot.recording.as_ref() == Some(&d.id);
+    let preview = if recording {
+        snapshot.preview.as_str()
+    } else {
+        ""
+    };
+    let (text, preview) = (d.text.trim(), preview.trim());
+    (!text.is_empty() || !preview.is_empty()).then_some((text, preview))
+}
+
+/// The `tail` of `text` and `preview` joined by a space, and the byte index in it where the
+/// preview's part starts (its length when none of the preview is in it).
+pub fn joined(text: &str, preview: &str, max: usize) -> (String, usize) {
+    let (text, preview) = (text.trim(), preview.trim());
+    let space = if text.is_empty() || preview.is_empty() {
+        ""
+    } else {
+        " "
+    };
+    let joined = format!("{text}{space}{preview}");
+    let end = tail(&joined, max);
+    let cut = joined.len() - end.len();
+    let muted = (text.len() + space.len())
+        .saturating_sub(cut)
+        .min(end.len());
+    (end.to_owned(), muted)
 }
 
 /// The end of `text` in at most `max` characters, trimmed; a word cut by the limit is dropped
@@ -659,7 +684,13 @@ impl Render for PanelView {
         };
         let theme = cx.theme();
         // Anchored to the bottom of a box that clips: the newest words stay in view.
-        let text = draft.map(|draft| {
+        let text = draft.map(|(draft, muted_from)| {
+            let muted = gpui::HighlightStyle {
+                color: Some(theme.muted_foreground),
+                ..gpui::HighlightStyle::default()
+            };
+            let draft = gpui::StyledText::new(draft.clone())
+                .with_highlights([(muted_from..draft.len(), muted)]);
             div()
                 .relative()
                 .flex_none()
@@ -848,17 +879,17 @@ mod tests {
         );
         assert_eq!(
             draft(&with_text(State::Recording, false, "Hello")),
-            Some("Hello"),
+            Some(("Hello", "")),
             "the first chunk arrived"
         );
         assert_eq!(
             draft(&with_text(State::Transcribing, false, "Hello there")),
-            Some("Hello there"),
+            Some(("Hello there", "")),
             "after Done, while the rest is decoded"
         );
         assert_eq!(
             draft(&with_text(State::Pending, false, "Hello")),
-            Some("Hello")
+            Some(("Hello", ""))
         );
         assert_eq!(
             draft(&with_text(State::Done, false, "Hello")),
@@ -885,7 +916,60 @@ mod tests {
         snapshot.recording = Some("b".into());
         assert_eq!(draft(&snapshot), None);
         snapshot.dictations[0].text = "new words".into();
-        assert_eq!(draft(&snapshot), Some("new words"));
+        assert_eq!(draft(&snapshot), Some(("new words", "")));
+    }
+
+    #[test]
+    fn the_preview_belongs_to_the_recording_dictation_only() {
+        let mut snapshot = with_text(State::Recording, false, "");
+        snapshot.recording = Some(snapshot.dictations[0].id.clone());
+        snapshot.preview = " draft words ".into();
+        assert_eq!(
+            draft(&snapshot),
+            Some(("", "draft words")),
+            "no final text yet"
+        );
+        snapshot.dictations[0].text = "Final.".into();
+        assert_eq!(draft(&snapshot), Some(("Final.", "draft words")));
+        snapshot.preview = " \n".into();
+        assert_eq!(draft(&snapshot), Some(("Final.", "")));
+        let mut decoding = with_text(State::Transcribing, false, "Final.");
+        decoding.preview = "stale".into();
+        assert_eq!(draft(&decoding), Some(("Final.", "")), "not recording");
+    }
+
+    #[test]
+    fn the_joined_text_joins_final_and_preview_and_marks_where_the_preview_starts() {
+        assert_eq!(joined("", "", 10), (String::new(), 0));
+        assert_eq!(joined("ab cd", "", 10), ("ab cd".into(), 5), "no preview");
+        assert_eq!(joined("", "ef gh", 10), ("ef gh".into(), 0), "only preview");
+        assert_eq!(joined("ab", "cd", 10), ("ab cd".into(), 3));
+        assert_eq!(joined(" ab ", " cd ", 10), ("ab cd".into(), 3), "trimmed");
+        assert_eq!(
+            joined("ab cd", "ef", 7),
+            ("cd ef".into(), 3),
+            "the cut in the final text"
+        );
+        assert_eq!(
+            joined("ab cd", "ef", 5),
+            ("cd ef".into(), 3),
+            "exactly at the limit"
+        );
+        assert_eq!(
+            joined("ab cd", "ef gh", 5),
+            ("ef gh".into(), 0),
+            "the cut at the join"
+        );
+        assert_eq!(
+            joined("ab", "cd ef gh", 6),
+            ("ef gh".into(), 0),
+            "the cut in the preview"
+        );
+        assert_eq!(
+            joined("привет", "мир", 20),
+            ("привет мир".into(), "привет ".len())
+        );
+        assert_eq!(joined("ab", "cd", 0), (String::new(), 0));
     }
 
     #[test]

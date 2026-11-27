@@ -132,3 +132,261 @@ fn fixture_recordings() {
         assert!(chunks.iter().all(|c| !c.text.trim().is_empty()), "{id}");
     }
 }
+
+#[test]
+#[ignore = "needs TOOLCRAB_SPEECH_FIXTURES, and loads the CPU / GPU for minutes"]
+fn fixture_previews() {
+    use crate::LangCode;
+    use crate::pipeline::{Carry, Policy, preview, transcribe_window};
+    use crate::whisper::{Whisper, WhisperVad};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let Ok(dir) = std::env::var("TOOLCRAB_SPEECH_FIXTURES") else {
+        eprintln!("skipped: set TOOLCRAB_SPEECH_FIXTURES to the spike folder");
+        return;
+    };
+    let dir = Path::new(&dir);
+    let mut rec = Whisper::new(&dir.join("models/ggml-large-v3-turbo-q5_0.bin")).unwrap();
+    let mut vad = WhisperVad::new(&dir.join("models/ggml-silero-v5.1.2.bin")).unwrap();
+    let code = |s: &str| LangCode(s.to_string());
+    let policy = Policy {
+        languages: vec![code("uk"), code("ru"), code("en")],
+        fallback: Some(code("ru")),
+        remembered: None,
+        detect_every_chunk: true,
+    };
+    let mut files: Vec<_> = std::fs::read_dir(dir.join("rec/far"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "wav"))
+        .collect();
+    files.sort();
+    let step = crate::SAMPLE_RATE as usize;
+    let no = AtomicBool::new(false);
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    // The dictation grows by 1 s with a preview after each step when `previews`; Stop comes at
+    // the end of the audio, `stop_after` ms into a preview of the tail when set. The final text,
+    // the Stop-to-text in ms and each preview's ms.
+    let mut live = |audio: &[f32], previews: bool, stop_after: Option<u64>| {
+        let (mut carry, mut from, mut text) = (Carry::default(), 0u32, Vec::new());
+        let (mut took, mut last_draft) = (Vec::new(), String::new());
+        for t in (1..).map(|k| k * step).take_while(|&t| t < audio.len()) {
+            let before = text.len();
+            from = transcribe_window(
+                &audio[..t],
+                0,
+                from,
+                false,
+                &mut carry,
+                &mut vad,
+                &mut rec,
+                &policy,
+                &no,
+                &mut |c| text.push(c.text),
+            )
+            .unwrap();
+            if previews && text.len() > before {
+                println!(
+                    "    draft: {last_draft}\n    final: {}",
+                    text[before..].join(" ")
+                );
+            }
+            if previews {
+                let started = Instant::now();
+                let got = preview(
+                    &audio[from as usize..t],
+                    &carry,
+                    &mut vad,
+                    &mut rec,
+                    &policy,
+                    &no,
+                )
+                .unwrap();
+                if let Some(got) = got {
+                    let took_ms = ms(started);
+                    if took_ms > 600.0 {
+                        println!(
+                            "    slow preview {took_ms:.0} ms of {:.1} s: {got}",
+                            (t - from as usize) as f64 / 16_000.0
+                        );
+                    }
+                    took.push(took_ms);
+                    last_draft = got;
+                }
+            }
+        }
+        let stop = match stop_after {
+            Some(after) => {
+                let abort = AtomicBool::new(false);
+                let tail = &audio[from as usize..];
+                let (r, v, c, p, a) = (&mut rec, &mut vad, &carry, &policy, &abort);
+                std::thread::scope(|s| {
+                    let job = s.spawn(move || preview(tail, c, v, r, p, a).unwrap());
+                    std::thread::sleep(Duration::from_millis(after));
+                    abort.store(true, Ordering::Relaxed);
+                    let set = Instant::now();
+                    let got = job.join().unwrap();
+                    println!("    abort {after} ms in: returned after {:.0} ms", ms(set));
+                    assert!(
+                        got.is_none() || after > 0,
+                        "an aborted preview gives nothing"
+                    );
+                    set
+                })
+            }
+            None => Instant::now(),
+        };
+        transcribe_window(
+            audio,
+            0,
+            from,
+            true,
+            &mut carry,
+            &mut vad,
+            &mut rec,
+            &policy,
+            &no,
+            &mut |c| text.push(c.text),
+        )
+        .unwrap();
+        (text.join(" "), ms(stop), took)
+    };
+    for path in files {
+        let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let audio = read_wav(path.to_str().unwrap());
+        let (plain, plain_ms, _) = live(&audio, false, None);
+        let (with, with_ms, took) = live(&audio, true, None);
+        println!("== {id}: {} previews, ms {took:.0?}", took.len());
+        println!("  stop-to-text: no previews {plain_ms:.0} ms, previews before {with_ms:.0} ms");
+        for after in [0, 20, 60, 120, 200] {
+            let (aborted, stop_ms, _) = live(&audio, true, Some(after));
+            println!("  stop {after} ms into a tail preview: stop-to-text {stop_ms:.0} ms");
+            assert_eq!(aborted, plain, "{id}");
+        }
+        println!("RESULT\t{id}\tequal {}\t{plain}", with == plain);
+        assert_eq!(with, plain, "{id}");
+    }
+}
+
+#[test]
+#[ignore = "needs TOOLCRAB_SPEECH_FIXTURES, and loads the CPU / GPU for minutes"]
+fn fixture_stop_with_previews() {
+    use crate::LangCode;
+    use crate::pipeline::{Carry, Policy, preview, transcribe_window};
+    use crate::whisper::{Whisper, WhisperVad};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let Ok(dir) = std::env::var("TOOLCRAB_SPEECH_FIXTURES") else {
+        eprintln!("skipped: set TOOLCRAB_SPEECH_FIXTURES to the spike folder");
+        return;
+    };
+    let dir = Path::new(&dir);
+    let mut rec = Whisper::new(&dir.join("models/ggml-large-v3-turbo-q5_0.bin")).unwrap();
+    let mut vad = WhisperVad::new(&dir.join("models/ggml-silero-v5.1.2.bin")).unwrap();
+    let code = |s: &str| LangCode(s.to_string());
+    let policy = Policy {
+        languages: vec![code("uk"), code("ru"), code("en")],
+        fallback: Some(code("ru")),
+        remembered: None,
+        detect_every_chunk: true,
+    };
+    let mut files: Vec<_> = std::fs::read_dir(dir.join("rec/far"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "wav"))
+        .collect();
+    files.sort();
+    let no = AtomicBool::new(false);
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    for path in files {
+        let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let audio = read_wav(path.to_str().unwrap());
+        // The live state just before the stop: the final chunks of all but the last second.
+        let (mut carry, mut from) = (Carry::default(), 0u32);
+        let step = crate::SAMPLE_RATE as usize;
+        for t in (1..).map(|k| k * step).take_while(|&t| t < audio.len()) {
+            from = transcribe_window(
+                &audio[..t],
+                0,
+                from,
+                false,
+                &mut carry,
+                &mut vad,
+                &mut rec,
+                &policy,
+                &no,
+                &mut |_| {},
+            )
+            .unwrap();
+        }
+        let tail = &audio[from as usize..];
+        let (mut none, mut done, mut aborted, mut abort_ms, mut preview_ms) =
+            (vec![], vec![], vec![], vec![], vec![]);
+        let mut texts = std::collections::BTreeSet::new();
+        for _ in 0..5 {
+            for cond in 0..3 {
+                // As at a real stop, the encoder last saw other audio than the tail's.
+                let other = &audio[..2 * crate::SAMPLE_RATE as usize];
+                crate::engine::Recognizer::decode(&mut rec, other, code("en"), &no).unwrap();
+                let mut c = carry.clone();
+                let started = match cond {
+                    0 => Instant::now(),
+                    1 => {
+                        let t = Instant::now();
+                        preview(tail, &c, &mut vad, &mut rec, &policy, &no).unwrap();
+                        preview_ms.push(ms(t));
+                        Instant::now()
+                    }
+                    _ => {
+                        let abort = AtomicBool::new(false);
+                        let (r, v, cc, p, a) = (&mut rec, &mut vad, &c, &policy, &abort);
+                        std::thread::scope(|s| {
+                            let job = s.spawn(move || preview(tail, cc, v, r, p, a).unwrap());
+                            std::thread::sleep(Duration::from_millis(30));
+                            abort.store(true, Ordering::Relaxed);
+                            let set = Instant::now();
+                            job.join().unwrap();
+                            abort_ms.push(ms(set));
+                            set
+                        })
+                    }
+                };
+                let mut text = Vec::new();
+                transcribe_window(
+                    &audio,
+                    0,
+                    from,
+                    true,
+                    &mut c,
+                    &mut vad,
+                    &mut rec,
+                    &policy,
+                    &no,
+                    &mut |ch| text.push(ch.text),
+                )
+                .unwrap();
+                [&mut none, &mut done, &mut aborted][cond].push(ms(started));
+                texts.insert(text.join(" "));
+            }
+        }
+        println!(
+            "STOP\t{id}\ttail {:.1} s\tno preview {:.0} ms\tpreview done {:.0} ms\tpreview aborted {:.0} ms (abort {:.0} ms)\ttail preview {:.0} ms\ttexts {}",
+            tail.len() as f64 / f64::from(crate::SAMPLE_RATE),
+            median(none),
+            median(done),
+            median(aborted),
+            median(abort_ms),
+            median(preview_ms),
+            texts.len()
+        );
+        assert_eq!(texts.len(), 1, "{id}: {texts:?}");
+    }
+}

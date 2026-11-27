@@ -19,6 +19,7 @@ use toolcrab_speech::wav::WavSink;
 use toolcrab_speech::{Span, engine};
 
 use super::dictation::{Action, ChunkSource};
+use super::drafts::DRAFT_STEP;
 use super::outlet::{Call as Out, FakeOutlet};
 use super::worker::IDLE;
 use super::*;
@@ -243,6 +244,13 @@ struct EngineState {
     held: AtomicUsize,
     /// Windows the VAD looked at, by length in samples.
     windows: Mutex<Vec<usize>>,
+    /// Drafts made (`Recognizer::preview`): the piece and how much audio, in samples.
+    previewed: Mutex<Vec<(u32, usize)>>,
+    /// A draft waits this long, or until it is aborted.
+    preview_ms: Mutex<u64>,
+    /// Drafts begun, and those aborted while they waited.
+    preview_starts: AtomicUsize,
+    preview_aborts: AtomicUsize,
 }
 
 #[derive(Clone)]
@@ -318,6 +326,28 @@ impl Recognizer for FakeRec {
         }
         lock(&self.0.decoded).push((id, lang.0));
         Ok(vec![format!(" w{id}.")])
+    }
+
+    fn preview(
+        &mut self,
+        audio: &[f32],
+        _: Option<LangCode>,
+        _: &[LangCode],
+        _: LangCode,
+        abort: &AtomicBool,
+    ) -> engine::Result<Vec<String>> {
+        let id = piece_of(audio);
+        self.0.preview_starts.fetch_add(1, Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_millis(*lock(&self.0.preview_ms));
+        while Instant::now() < until {
+            if abort.load(Ordering::Relaxed) {
+                self.0.preview_aborts.fetch_add(1, Ordering::SeqCst);
+                return Ok(Vec::new());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        lock(&self.0.previewed).push((id, audio.len()));
+        Ok(vec![format!(" d{id}")])
     }
 }
 
@@ -443,6 +473,7 @@ pub(crate) fn settings() -> DictationSettings {
     DictationSettings {
         languages: vec!["en".into(), "uk".into()],
         model: SMALL_Q5.into(),
+        live_draft: false,
         ..DictationSettings::default()
     }
 }
@@ -2661,5 +2692,205 @@ fn a_user_tag_named_prompt_from_before_is_renamed_and_keeps_its_dictations() {
             ..mine
         }]
     );
+    handle.shutdown();
+}
+
+impl Rig {
+    fn previewed(&self) -> Vec<(u32, usize)> {
+        lock(&self.engines.previewed).clone()
+    }
+
+    fn with_drafts(&self) -> DictationHandle {
+        self.start_with(DictationSettings {
+            live_draft: true,
+            ..settings()
+        })
+    }
+}
+
+fn preview_of(handle: &DictationHandle) -> String {
+    handle.snapshot().preview
+}
+
+/// Moves the clock `n` times and waits until the controller handled it all.
+fn settle(rig: &Rig, handle: &DictationHandle, n: usize) {
+    for _ in 0..n {
+        rig.clock.advance(LIVE_CHECK_MS);
+    }
+    handle.inject(RecEvent::Silent).unwrap();
+}
+
+#[test]
+fn a_draft_shows_the_unfinished_words_until_their_chunk_replaces_it() {
+    let rig = rig("draft");
+    rig.install();
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = audio(&[(300, None), (1_200, Some(1))]);
+    let short = DRAFT_STEP as usize - 1;
+    rig.record(&id, &speech[..short], short);
+    settle(&rig, &handle, 3);
+    assert_eq!(rig.previewed(), [], "one sample short of a step");
+    rig.record(&id, &speech[short..], speech.len());
+    wait_for("the draft", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        preview_of(&handle) == "d1"
+    });
+    let previewed = rig.previewed();
+    assert!(
+        previewed
+            .iter()
+            .all(|&(id, n)| id == 1 && n <= 1_200 * S / 1000),
+        "{previewed:?}"
+    );
+    assert_eq!(find(&handle, &id).text, "", "a draft is not the text");
+    assert_eq!(rig.decoded(), [] as [u32; 0]);
+    // The piece ends and settles: its chunk takes the draft's place.
+    let mut total = speech.len() + 4 * S;
+    rig.record(&id, &audio(&[(4_000, None)]), total);
+    wait_for("the chunk", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        !find(&handle, &id).chunks.is_empty()
+    });
+    settle(&rig, &handle, 3);
+    assert_eq!(texts(&find(&handle, &id)), ["w1."]);
+    assert_eq!(preview_of(&handle), "", "replaced; silence makes no draft");
+    total += 3 * S / 2;
+    rig.record(&id, &audio(&[(1_500, Some(2))]), total);
+    wait_for("the second draft", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        preview_of(&handle) == "d2"
+    });
+    handle.stop().unwrap();
+    assert_eq!(preview_of(&handle), "", "the stop clears it");
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(texts(&d), ["w1.", "w2."]);
+    assert_eq!(rig.decoded(), [1, 2], "drafts never stand for a decode");
+    handle.shutdown();
+}
+
+#[test]
+fn the_stop_and_the_discard_abort_a_draft_in_flight_at_once() {
+    for discard in [false, true] {
+        let rig = rig("draft-abort");
+        rig.install();
+        let handle = rig.with_drafts();
+        let id = handle.start_recording().unwrap();
+        wait_for("the preload", || rig.loads() == 1);
+        *lock(&rig.engines.preview_ms) = 60_000;
+        let speech = audio(&[(1_500, Some(1))]);
+        rig.record(&id, &speech, speech.len());
+        wait_for("a draft in flight", || {
+            rig.clock.advance(LIVE_CHECK_MS);
+            rig.engines.preview_starts.load(Ordering::SeqCst) == 1
+        });
+        let started = Instant::now();
+        if discard {
+            handle.discard().unwrap();
+        } else {
+            handle.stop().unwrap();
+        }
+        assert_eq!(preview_of(&handle), "");
+        wait_for("the abort", || {
+            rig.engines.preview_aborts.load(Ordering::SeqCst) == 1
+        });
+        assert!(started.elapsed() < Duration::from_secs(2), "{discard}");
+        assert_eq!(rig.previewed(), [], "{discard}");
+        if discard {
+            wait_for("the delete", || handle.snapshot().dictations.is_empty());
+        } else {
+            let d = wait_state(&handle, &id, State::Done);
+            assert_eq!(texts(&d), ["w1."]);
+            assert_eq!(rig.decoded(), [1], "decoded once, at the stop");
+        }
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn drafts_too_slow_for_the_speech_turn_off_for_the_model_until_another_is_chosen() {
+    let rig = rig("draft-slow");
+    rig.install();
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    *lock(&rig.engines.preview_ms) = 1_100;
+    let mut total = 0;
+    for k in 1..=2 {
+        let step = audio(&[(1_000, Some(1))]);
+        total += step.len();
+        rig.record(&id, &step, total);
+        wait_for("a slow draft", || {
+            rig.clock.advance(LIVE_CHECK_MS);
+            rig.previewed().len() == k
+        });
+        let shown = if k == 1 { "d1" } else { "" };
+        wait_for("the second turns them off", || preview_of(&handle) == shown);
+    }
+    *lock(&rig.engines.preview_ms) = 0;
+    let more = audio(&[(3_000, Some(1))]);
+    total += more.len();
+    rig.record(&id, &more, total);
+    settle(&rig, &handle, 5);
+    assert_eq!(
+        rig.previewed().len(),
+        2,
+        "off for the rest of the recording"
+    );
+    handle.stop().unwrap();
+    wait_state(&handle, &id, State::Done);
+
+    let speech = audio(&[(2_000, Some(2))]);
+    let next = handle.start_recording().unwrap();
+    rig.record(&next, &speech, speech.len());
+    settle(&rig, &handle, 4);
+    assert_eq!(
+        rig.previewed().len(),
+        2,
+        "the same model starts with drafts off"
+    );
+    handle.discard().unwrap();
+
+    let other = MODELS.iter().find(|m| m.id != SMALL_Q5).unwrap();
+    install(&rig.models(), other);
+    handle
+        .apply_settings(DictationSettings {
+            model: other.id.into(),
+            live_draft: true,
+            ..settings()
+        })
+        .unwrap();
+    let again = handle.start_recording().unwrap();
+    rig.record(&again, &speech, speech.len());
+    wait_for("a draft with the other model", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        rig.previewed().len() == 3
+    });
+    handle.discard().unwrap();
+    handle.shutdown();
+}
+
+#[test]
+fn turning_drafts_off_clears_the_draft_and_none_come_after() {
+    let rig = rig("draft-setting");
+    rig.install();
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = audio(&[(1_500, Some(1))]);
+    rig.record(&id, &speech, speech.len());
+    wait_for("the draft", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        preview_of(&handle) == "d1"
+    });
+    handle.apply_settings(settings()).unwrap();
+    assert_eq!(preview_of(&handle), "");
+    let more = audio(&[(3_000, Some(1))]);
+    rig.record(&id, &more, speech.len() + more.len());
+    settle(&rig, &handle, 5);
+    assert_eq!(rig.previewed().len(), 1);
+    assert_eq!(preview_of(&handle), "");
+    handle.discard().unwrap();
     handle.shutdown();
 }

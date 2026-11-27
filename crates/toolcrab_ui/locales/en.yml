@@ -219,6 +219,8 @@ settings:
         label: "Paste automatically"
       panel_place:
         label: "Panel place"
+      live_draft:
+        label: "Show text while speaking"
       hotkey:
         label: "Global hotkey"
     timer:
@@ -428,6 +430,7 @@ settings:
     copy_description: "A finished dictation puts its text on the clipboard."
     auto_paste_description: "Also pastes it, if the app that was in front when the dictation started still is."
     panel_place_description: "Where the recording panel opens. Where the app does not say where its text caret is, it opens at the bottom centre."
+    live_draft_description: "Shows a draft of your words as you speak. Turned off by itself on slow hardware."
     place_bottom_centre: "Bottom centre"
     place_caret: "At the caret"
     hotkey_invalid: "Invalid [dictation] section"

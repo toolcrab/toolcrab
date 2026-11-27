@@ -217,6 +217,8 @@ settings:
         label: "Colar automaticamente"
       panel_place:
         label: "Posição do painel"
+      live_draft:
+        label: "Mostrar o texto enquanto você fala"
       hotkey:
         label: "Atalho global"
     timer:
@@ -426,6 +428,7 @@ settings:
     copy_description: "Um ditado terminado coloca o texto na Área de Transferência."
     auto_paste_description: "Também cola o texto, se o app em primeiro plano no início do ditado ainda estiver."
     panel_place_description: "Onde o painel de gravação abre. Se o app não informar onde está o cursor de texto, ele abre embaixo, no centro."
+    live_draft_description: "Mostra um rascunho das suas palavras enquanto você fala. Desliga sozinho em hardware lento."
     place_bottom_centre: "Embaixo, no centro"
     place_caret: "Junto ao cursor"
     hotkey_invalid: "Seção [dictation] inválida"

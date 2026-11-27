@@ -22,6 +22,9 @@ pub const VAD_MAX_SPEECH_SECS: f32 = 30.0;
 pub const VAD_PAD_MS: i32 = 100;
 /// Shorter audio is padded with silence before decoding: whisper.cpp returns nothing under 1 s.
 pub const MIN_DECODE: usize = (SAMPLE_RATE + SAMPLE_RATE / 10) as usize;
+/// The encoder positions of one second of audio, and of the full 30 s window.
+const CTX_PER_SECOND: usize = 50;
+const FULL_CTX: usize = 1500;
 
 /// Silero VAD run through whisper.cpp.
 pub struct WhisperVad {
@@ -65,6 +68,8 @@ pub struct Whisper {
     /// right after the detection of the same audio runs the encoder once. Decodes keep the
     /// default audio context: `full()` leaves it in the state for the next detection.
     state: WhisperState,
+    /// The state holds a preview's shorter audio context.
+    narrowed: bool,
     threads: usize,
     /// Passed to every decode as the initial prompt: a glossary of terms raises their accuracy.
     pub prompt: Option<String>,
@@ -78,6 +83,7 @@ impl Whisper {
         let ctx = WhisperContext::new_with_params(model, params)?;
         Ok(Self {
             state: ctx.create_state()?,
+            narrowed: false,
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
             prompt: None,
         })
@@ -94,16 +100,63 @@ impl Recognizer for Whisper {
             return Ok(None);
         }
         // The decode's padding, so that both build the same encoder input.
-        self.state.pcm_to_mel(&padded(audio), self.threads)?;
+        let audio = padded(audio);
+        if self.narrowed {
+            self.set_audio_ctx(&audio, 0)?;
+        }
+        self.state.pcm_to_mel(&audio, self.threads)?;
         let (_, probabilities) = self.state.lang_detect(0, self.threads)?;
         Ok(pick(&probabilities, &ids))
     }
 
     fn decode(&mut self, audio: &[f32], lang: LangCode, abort: &AtomicBool) -> Result<Vec<String>> {
-        lang_id(&lang)?;
-        if abort.load(Ordering::Relaxed) {
-            return Ok(Vec::new());
-        }
+        self.full(&padded(audio), &lang, abort, 0)
+    }
+
+    /// Encodes only the audio context `audio` needs (`preview_ctx`) instead of the whole 30 s
+    /// window: several times faster, so that it also ends soon after `abort`. Its detection
+    /// runs on that context too, and the decode reuses its encoder pass.
+    fn preview(
+        &mut self,
+        audio: &[f32],
+        lang: Option<LangCode>,
+        among: &[LangCode],
+        otherwise: LangCode,
+        abort: &AtomicBool,
+    ) -> Result<Vec<String>> {
+        let audio = padded(audio);
+        let n_ctx = preview_ctx(audio.len());
+        self.set_audio_ctx(&audio, n_ctx)?;
+        let lang = match lang {
+            Some(lang) => lang,
+            None => {
+                let ids = among
+                    .iter()
+                    .map(|l| Ok((l.clone(), lang_id(l)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                let (_, probabilities) = self.state.lang_detect(0, self.threads)?;
+                pick(&probabilities, &ids).map_or(otherwise, |d| d.lang)
+            }
+        };
+        self.full(&audio, &lang, abort, n_ctx)
+    }
+}
+
+impl Whisper {
+    /// Leaves `n_ctx` (0: the default) as the state's audio context, which a detection uses, and
+    /// the mel of `audio` in the state, without encoding.
+    fn set_audio_ctx(&mut self, audio: &[f32], n_ctx: usize) -> Result<()> {
+        // Any language: a missing one would be detected, which encodes.
+        let lang = LangCode("en".into());
+        let mut params = self.params(&lang, n_ctx);
+        // SAFETY: the callback reads nothing.
+        unsafe { params.set_start_encoder_callback(Some(no_encode)) };
+        self.state.full(params, audio)?;
+        self.narrowed = n_ctx != 0;
+        Ok(())
+    }
+
+    fn params<'a>(&self, lang: &'a LangCode, n_ctx: usize) -> FullParams<'a, 'a> {
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_language(Some(&lang.0));
         params.set_no_context(true);
@@ -112,6 +165,31 @@ impl Recognizer for Whisper {
         params.set_print_progress(false);
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
+        params.set_audio_ctx(i32::try_from(n_ctx).unwrap_or(0));
+        params
+    }
+
+    /// `n_ctx` other than 0 is a preview: no temperature fallback either, so that a draft costs
+    /// one decoding pass at most.
+    fn full(
+        &mut self,
+        audio: &[f32],
+        lang: &LangCode,
+        abort: &AtomicBool,
+        n_ctx: usize,
+    ) -> Result<Vec<String>> {
+        lang_id(lang)?;
+        if abort.load(Ordering::Relaxed) {
+            return Ok(Vec::new());
+        }
+        let mut params = self.params(lang, n_ctx);
+        if n_ctx != 0 {
+            params.set_temperature_inc(0.0);
+            // A short context makes the decoder loop on a phrase now and then: bounded by the
+            // tokens the audio can hold.
+            params.set_single_segment(true);
+            params.set_max_tokens(preview_tokens(audio.len()));
+        }
         if let Some(prompt) = &self.prompt {
             if prompt.contains('\0') {
                 return Err("prompt contains a NUL byte".into());
@@ -124,7 +202,9 @@ impl Recognizer for Whisper {
             params.set_abort_callback(Some(aborted));
             params.set_abort_callback_user_data(abort as *const AtomicBool as *mut c_void);
         }
-        if let Err(e) = self.state.full(params, &padded(audio)) {
+        let done = self.state.full(params, audio);
+        self.narrowed = n_ctx != 0;
+        if let Err(e) = done {
             return if abort.load(Ordering::Relaxed) {
                 Ok(Vec::new())
             } else {
@@ -136,6 +216,29 @@ impl Recognizer for Whisper {
             .map(|s| Ok(s.to_str_lossy()?.into_owned()))
             .collect()
     }
+}
+
+unsafe extern "C" fn no_encode(
+    _: *mut whisper_rs::WhisperSysContext,
+    _: *mut whisper_rs::WhisperSysState,
+    _: *mut c_void,
+) -> bool {
+    false
+}
+
+/// The audio context a preview of `samples` encodes: its length and 1 s of the silence after
+/// it, in steps of 64 positions, at most the full window.
+fn preview_ctx(samples: usize) -> usize {
+    let seconds = samples.div_ceil(SAMPLE_RATE as usize) + 1;
+    (seconds * CTX_PER_SECOND)
+        .next_multiple_of(64)
+        .min(FULL_CTX)
+}
+
+/// The most tokens a preview of `samples` decodes: more than fast speech needs, 12 a second.
+fn preview_tokens(samples: usize) -> i32 {
+    let seconds = samples.div_ceil(SAMPLE_RATE as usize);
+    i32::try_from(seconds * 12 + 16).unwrap_or(i32::MAX)
 }
 
 unsafe extern "C" fn aborted(data: *mut c_void) -> bool {
@@ -179,6 +282,28 @@ mod tests {
         assert!(matches!(padded(&exact), Cow::Borrowed(a) if a.len() == MIN_DECODE));
         let long = vec![0.5; MIN_DECODE + 1];
         assert!(matches!(padded(&long), Cow::Borrowed(a) if a.len() == MIN_DECODE + 1));
+    }
+
+    #[test]
+    fn a_preview_encodes_its_audio_and_a_second_of_silence_in_steps_of_64() {
+        let s = SAMPLE_RATE as usize;
+        assert_eq!(
+            preview_ctx(MIN_DECODE),
+            192,
+            "1.1 s: 3 s of positions, rounded up"
+        );
+        assert_eq!(preview_ctx(s), 128, "exactly 1 s");
+        assert_eq!(preview_ctx(s + 1), 192, "one sample over");
+        assert_eq!(preview_ctx(10 * s), 576);
+        assert_eq!(preview_ctx(28 * s), 1472);
+        assert_eq!(
+            preview_ctx(29 * s),
+            FULL_CTX,
+            "1500 would round up past the window"
+        );
+        assert_eq!(preview_ctx(30 * s), FULL_CTX);
+        assert_eq!(preview_tokens(s), 28);
+        assert_eq!(preview_tokens(s + 1), 40);
     }
 
     #[test]

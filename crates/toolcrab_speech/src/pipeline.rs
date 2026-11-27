@@ -3,11 +3,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use crate::cut::final_chunks;
+use crate::cut::{MAX_CHUNK, final_chunks};
 use crate::engine::{Recognizer, Result, Vad};
 use crate::filter::clean;
 use crate::language::{Detection, Source, confident, resolve};
-use crate::{LangCode, Span};
+use crate::{LangCode, SAMPLE_RATE, Span};
+
+/// Speech the unfinished audio needs before `preview` decodes it: 0.7 s. Ours.
+pub const PREVIEW_MIN_SPEECH: u32 = SAMPLE_RATE * 7 / 10;
 
 /// What languages a dictation may be in and how they are chosen.
 #[derive(Debug, Clone)]
@@ -161,6 +164,48 @@ pub fn transcribe_window(
         consumed = offset + c.end.min(len);
     }
     Ok(consumed.max(offset + next))
+}
+
+/// A draft of `audio`, the end of a dictation after its reported chunks: text that a later
+/// chunk replaces. Only the last `MAX_CHUNK` of `audio` is decoded, from its first speech on.
+/// `None` when that holds less than `PREVIEW_MIN_SPEECH` of speech or `abort` is set. The
+/// language is the only one, the last confident one when the dictation follows its first
+/// chunk, else the draft's own detection; `carry` is not changed, so the chunks' languages are
+/// what they would be without drafts.
+pub fn preview(
+    audio: &[f32],
+    carry: &Carry,
+    vad: &mut dyn Vad,
+    rec: &mut dyn Recognizer,
+    policy: &Policy,
+    abort: &AtomicBool,
+) -> Result<Option<String>> {
+    let aborted = || abort.load(Ordering::Relaxed);
+    let tail = &audio[audio.len().saturating_sub(MAX_CHUNK as usize)..];
+    if aborted() {
+        return Ok(None);
+    }
+    let speech = vad.speech(tail)?;
+    let spoken: u32 = speech.iter().map(|s| s.end - s.start).sum();
+    let Some(first) = speech.first().filter(|_| spoken >= PREVIEW_MIN_SPEECH) else {
+        return Ok(None);
+    };
+    let samples = &tail[(first.start as usize).min(tail.len())..];
+    let known = carry.last_confident.clone();
+    let lang = match policy.languages.as_slice() {
+        [one] => Some(one.clone()),
+        _ if !policy.detect_every_chunk => known.clone(),
+        _ => None,
+    };
+    let otherwise = known
+        .or_else(|| policy.fallback.clone())
+        .or_else(|| policy.languages.first().cloned())
+        .unwrap_or(LangCode("en".into()));
+    let segments = rec.preview(samples, lang, &policy.languages, otherwise, abort)?;
+    if aborted() {
+        return Ok(None);
+    }
+    Ok(Some(clean(&segments).0))
 }
 
 /// The language of each chunk: `resolve` over the window, with the earlier windows' last
@@ -908,5 +953,151 @@ mod tests {
             (9_500, vec![]),
             "never before from"
         );
+    }
+
+    fn draft(audio: &[f32], carry: &Carry, rec: &mut FakeRec, p: &Policy) -> Option<String> {
+        preview(audio, carry, &mut FakeVad, rec, p, &AtomicBool::new(false)).unwrap()
+    }
+
+    #[test]
+    fn a_preview_needs_enough_speech_counted_over_all_spans() {
+        let scripts = vec![said("uk", 0.9, " A."), said("uk", 0.9, " B.")];
+        let p = policy(&["uk"]);
+        let carry = Carry::default();
+        for (parts, want) in [
+            (vec![(300, None), (700, Some(0))], Some("A.")),
+            (vec![(300, None), (699, Some(0))], None),
+            (
+                vec![(400, Some(0)), (500, None), (300, Some(1))],
+                Some("A."),
+            ),
+            (vec![(400, Some(0)), (500, None), (299, Some(1))], None),
+            (vec![(5_000, None)], None),
+            (vec![], None),
+        ] {
+            let mut rec = FakeRec {
+                scripts: scripts.clone(),
+                ..FakeRec::default()
+            };
+            let got = draft(&audio(&parts), &carry, &mut rec, &p);
+            assert_eq!(got.as_deref(), want, "{parts:?}");
+            assert_eq!(rec.decoded.len(), usize::from(want.is_some()), "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn a_preview_decodes_the_last_max_chunk_from_its_first_speech() {
+        let mut rec = FakeRec {
+            scripts: vec![said("uk", 0.9, " Old."), said("uk", 0.9, " New.")],
+            ..FakeRec::default()
+        };
+        let long = audio(&[
+            (2_000, Some(0)),
+            (MAX_CHUNK / MS - 1_500, None),
+            (1_000, Some(1)),
+            (500, None),
+        ]);
+        let got = draft(&long, &Carry::default(), &mut rec, &policy(&["uk"]));
+        assert_eq!(got.as_deref(), Some("New."));
+        assert_eq!(rec.decoded, [(1, "uk".to_string())]);
+    }
+
+    #[test]
+    fn a_preview_language_never_touches_the_carry() {
+        let speech = audio(&[(200, None), (1_500, Some(0))]);
+        let detecting = |detection, carry: &Carry, p: &Policy| {
+            let mut rec = FakeRec {
+                scripts: vec![Script {
+                    detection,
+                    segments: vec![" A."],
+                    ..Script::default()
+                }],
+                ..FakeRec::default()
+            };
+            let before = carry.clone();
+            assert_eq!(draft(&speech, carry, &mut rec, p).as_deref(), Some("A."));
+            assert_eq!(*carry, before);
+            (rec.detected.len(), rec.decoded[0].1.clone())
+        };
+        let known = Carry {
+            last_confident: Some(code("en")),
+            ..Carry::default()
+        };
+        let empty = Carry::default();
+        let all = policy(&["uk", "ru", "en"]);
+        let first_only = Policy {
+            detect_every_chunk: false,
+            ..all.clone()
+        };
+        assert_eq!(
+            detecting(Some(("uk", 0.9)), &known, &policy(&["ru"])),
+            (0, "ru".into())
+        );
+        assert_eq!(
+            detecting(Some(("uk", 0.9)), &known, &first_only),
+            (0, "en".into())
+        );
+        assert_eq!(
+            detecting(Some(("uk", 0.9)), &empty, &first_only),
+            (1, "uk".into())
+        );
+        assert_eq!(
+            detecting(Some(("uk", 0.2)), &known, &all),
+            (1, "uk".into()),
+            "weak is fine"
+        );
+        assert_eq!(detecting(None, &known, &all), (1, "en".into()));
+        assert_eq!(detecting(None, &empty, &all), (1, "ru".into()));
+        let auto = Policy {
+            fallback: None,
+            ..all.clone()
+        };
+        assert_eq!(detecting(None, &empty, &auto), (1, "uk".into()));
+    }
+
+    #[test]
+    fn an_aborted_preview_gives_nothing() {
+        let speech = audio(&[(1_500, Some(0))]);
+        let mut rec = FakeRec {
+            scripts: vec![said("uk", 0.9, " A.")],
+            ..FakeRec::default()
+        };
+        let set = AtomicBool::new(true);
+        let p = policy(&["uk", "en"]);
+        let got = preview(&speech, &Carry::default(), &mut FakeVad, &mut rec, &p, &set);
+        assert_eq!(got.unwrap(), None);
+        assert!(rec.detected.is_empty() && rec.decoded.is_empty());
+        let abort = std::sync::Arc::new(AtomicBool::new(false));
+        let mut rec = FakeRec {
+            scripts: vec![Script {
+                abort_during: true,
+                ..said("uk", 0.9, " A.")
+            }],
+            abort: Some(abort.clone()),
+            ..FakeRec::default()
+        };
+        let got = preview(
+            &speech,
+            &Carry::default(),
+            &mut FakeVad,
+            &mut rec,
+            &p,
+            &abort,
+        );
+        assert_eq!(got.unwrap(), None);
+    }
+
+    #[test]
+    fn a_preview_drops_stock_phrases() {
+        let mut rec = FakeRec {
+            scripts: vec![Script {
+                segments: vec![" Продолжение следует..."],
+                ..Script::default()
+            }],
+            ..FakeRec::default()
+        };
+        let speech = audio(&[(1_500, Some(0))]);
+        let got = draft(&speech, &Carry::default(), &mut rec, &policy(&["ru"]));
+        assert_eq!(got.as_deref(), Some(""));
     }
 }

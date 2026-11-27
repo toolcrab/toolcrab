@@ -21,4 +21,25 @@ pub trait Recognizer: Send {
     /// The text segments of `audio` (mono, `SAMPLE_RATE`) in `lang`. Returns early once `abort`
     /// is set.
     fn decode(&mut self, audio: &[f32], lang: LangCode, abort: &AtomicBool) -> Result<Vec<String>>;
+
+    /// A cheaper `decode` for a draft that a later `decode` replaces: its text may differ. In
+    /// `lang`, or else the language detected among `among`, `otherwise` when it cannot tell. It
+    /// must not change what later calls give.
+    fn preview(
+        &mut self,
+        audio: &[f32],
+        lang: Option<LangCode>,
+        among: &[LangCode],
+        otherwise: LangCode,
+        abort: &AtomicBool,
+    ) -> Result<Vec<String>> {
+        let lang = match lang {
+            Some(lang) => lang,
+            None => self.detect(audio, among)?.map_or(otherwise, |d| d.lang),
+        };
+        if abort.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(Vec::new());
+        }
+        self.decode(audio, lang, abort)
+    }
 }

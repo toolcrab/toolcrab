@@ -251,7 +251,7 @@ impl FeatureUi for DictationFeatureUi {
         Some(match key {
             "hotkey" => toolcrab_ui::hotkeys::rebind,
             "languages" | "fallback_language" | "model" | "audio_days" | "prompt_days" | "copy"
-            | "auto_paste" | "panel_place" => apply,
+            | "auto_paste" | "panel_place" | "live_draft" => apply,
             _ => return None,
         })
     }
@@ -358,8 +358,8 @@ fn permission_need(current: &DictationSettings) -> Option<PermissionNeed> {
     )
 }
 
-/// The panel's place, and the permission row when only the caret needs it; with pasting on, the
-/// delivery rows above have it.
+/// The panel's draft switch and place, and the permission row when only the caret needs it;
+/// with pasting on, the delivery rows above have it.
 fn panel_group(current: &DictationSettings) -> Group {
     let options = PanelPlace::ALL
         .into_iter()
@@ -373,13 +373,21 @@ fn panel_group(current: &DictationSettings) -> Group {
     let field = Control::words("dictation.panel_place", options, |cx| {
         SharedString::from(dictation_settings(cx).panel_place().as_config())
     });
-    let group = Group::new().row(
-        Row::new(Text::SettingLabel("dictation.panel_place"), field)
-            .description(Text::Key(key!(
-                "settings.dictation.panel_place_description"
-            )))
-            .needs(Some(Capability::CaretPosition)),
-    );
+    let live_draft = Control::switch("dictation.live_draft", |cx| {
+        dictation_settings(cx).live_draft
+    });
+    let group = Group::new()
+        .row(
+            Row::new(Text::SettingLabel("dictation.live_draft"), live_draft)
+                .description(Text::Key(key!("settings.dictation.live_draft_description"))),
+        )
+        .row(
+            Row::new(Text::SettingLabel("dictation.panel_place"), field)
+                .description(Text::Key(key!(
+                    "settings.dictation.panel_place_description"
+                )))
+                .needs(Some(Capability::CaretPosition)),
+        );
     match permission_need(current) {
         Some(need @ PermissionNeed::Caret) => group.row(
             Row::new(
@@ -821,6 +829,7 @@ mod tests {
                 Some("dictation.copy"),
                 Some("dictation.auto_paste"),
                 None,
+                Some("dictation.live_draft"),
                 Some("dictation.panel_place"),
                 Some("dictation.audio_days"),
                 Some("dictation.prompt_days"),

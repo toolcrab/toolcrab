@@ -211,6 +211,8 @@ settings:
         label: "Automatisch einfügen"
       panel_place:
         label: "Ort des Panels"
+      live_draft:
+        label: "Text beim Sprechen zeigen"
       hotkey:
         label: "Globales Tastenkürzel"
     timer:
@@ -419,6 +421,7 @@ settings:
     copy_description: "Ein fertiges Diktat legt seinen Text in die Zwischenablage."
     auto_paste_description: "Fügt ihn auch ein, wenn die App, die beim Start des Diktats vorne war, es noch ist."
     panel_place_description: "Wo das Aufnahme-Panel erscheint. Wenn die App nicht verrät, wo ihr Textcursor steht, erscheint es unten in der Mitte."
+    live_draft_description: "Zeigt einen Entwurf deiner Worte, während du sprichst. Auf langsamer Hardware schaltet er sich von selbst ab."
     place_bottom_centre: "Unten in der Mitte"
     place_caret: "Am Textcursor"
     hotkey_invalid: "Ungültiger Abschnitt [dictation]"

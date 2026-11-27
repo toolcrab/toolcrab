@@ -173,8 +173,9 @@ pub struct DictationModel {
     pub playing: Option<Playing>,
     /// The audio output's last problem; cleared by the next playback that starts.
     pub speaker: Option<SpeakerProblem>,
-    /// The end of the panel's dictation decoded so far (`panel::draft`, `panel::tail`).
-    pub draft: Option<SharedString>,
+    /// The end of the panel's dictation decoded so far and its draft after it, and where the
+    /// draft starts in it (`panel::draft`, `panel::joined`).
+    pub draft: Option<(SharedString, usize)>,
     /// The dictations of the list (`logic::listed`), taken again only when the service's
     /// `Snapshot::revision` changes.
     pub listed: Rc<Vec<Dictation>>,
@@ -245,8 +246,10 @@ impl DictationModel {
             .unwrap_or_default();
         let draft = shared
             .read_snapshot(|s| {
-                panel::draft(s)
-                    .map(|text| SharedString::from(panel::tail(text, panel::TAIL_CHARS).to_owned()))
+                panel::draft(s).map(|(text, preview)| {
+                    let (end, muted) = panel::joined(text, preview, panel::TAIL_CHARS);
+                    (SharedString::from(end), muted)
+                })
             })
             .flatten();
         let revision = self.revision;

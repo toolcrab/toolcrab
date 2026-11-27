@@ -10,6 +10,7 @@
 
 pub mod deliver;
 pub mod dictation;
+pub mod drafts;
 pub mod filter;
 pub mod outlet;
 pub mod recovery;
@@ -54,6 +55,7 @@ use toolcrab_speech::whisper::{Whisper, WhisperVad};
 use toolcrab_speech::{LangCode, SAMPLE_RATE, wav};
 
 use crate::DictationSettings;
+use drafts::Drafts;
 use recovery::Decision;
 use store::Remembered;
 use worker::{Job, ModelFiles, Report, Worker};
@@ -357,6 +359,9 @@ pub struct Snapshot {
     pub dictations: Vec<Dictation>,
     /// The id of the dictation that records.
     pub recording: Option<String>,
+    /// A draft of the recording's words after its text so far, replaced by their chunk; empty
+    /// without one.
+    pub preview: String,
     /// The id of the chosen model.
     pub model_id: &'static str,
     pub model: ModelState,
@@ -591,6 +596,7 @@ impl DictationHandle {
             tags: Vec::new(),
             stale: Vec::new(),
             recording: None,
+            slow_drafts: Vec::new(),
             queue: VecDeque::new(),
             current: None,
             resume: None,
@@ -796,6 +802,9 @@ struct Recording {
     live_off: bool,
     /// The recorded length the last job during the recording went to.
     checked: u32,
+    drafts: Drafts,
+    /// `Snapshot::preview`.
+    preview: String,
 }
 
 /// Where the next job of dictation `id` goes on from, from its last job's `Report::Done`.
@@ -810,6 +819,21 @@ struct Current {
     id: String,
     abort: Arc<AtomicBool>,
     last: bool,
+    /// Ends the job's draft (`Job::draft`).
+    draft: Option<Arc<AtomicBool>>,
+}
+
+impl Current {
+    fn abort(&self) {
+        self.abort.store(true, Ordering::Relaxed);
+        self.abort_draft();
+    }
+
+    fn abort_draft(&self) {
+        if let Some(draft) = &self.draft {
+            draft.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 struct Playback {
@@ -848,6 +872,8 @@ struct Controller {
     /// Tag ids that dictation files may still name though no tag has them (`tags::id_free`).
     stale: Vec<String>,
     recording: Option<Recording>,
+    /// The models whose drafts were too slow in this run of the service (`Drafts::took`).
+    slow_drafts: Vec<&'static str>,
     /// Ids waiting for their final job, in order.
     queue: VecDeque<String>,
     current: Option<Current>,
@@ -905,6 +931,11 @@ impl Controller {
         Snapshot {
             dictations: self.list.iter().rev().cloned().collect(),
             recording: self.recording.as_ref().map(|r| r.id.clone()),
+            preview: self
+                .recording
+                .as_ref()
+                .map(|r| r.preview.clone())
+                .unwrap_or_default(),
             model_id: self.settings.model().id,
             model: self.model.clone(),
             mic: self.mic.clone(),
@@ -1174,6 +1205,8 @@ impl Controller {
             recorder,
             live_off: false,
             checked: 0,
+            drafts: self.new_drafts(),
+            preview: String::new(),
         });
         if self.model == ModelState::Ready
             && let Some(worker) = &self.worker
@@ -1214,7 +1247,10 @@ impl Controller {
         let duration_ms = u64::from(samples) * 1000 / u64::from(SAMPLE_RATE);
         let waiting = self.waiting();
         let model = self.settings.model().id;
-        let live = self.current.as_ref().is_some_and(|c| c.id == id);
+        let current = self.current.as_ref().filter(|c| c.id == id);
+        // The stop decodes what the draft would have shown; it must not wait for it.
+        current.inspect(|c| c.abort_draft());
+        let live = current.is_some();
         self.change(&id, |d| {
             d.stop(duration_ms, waiting)?;
             // The job running for it appends its chunks, which only Transcribing takes.
@@ -1271,7 +1307,7 @@ impl Controller {
     /// Aborts the job and the playback of `id`, then deletes its folder and forgets it.
     fn remove(&mut self, id: &str) -> Result<(), Error> {
         if let Some(current) = self.current.as_ref().filter(|c| c.id == id) {
-            current.abort.store(true, Ordering::Relaxed);
+            current.abort();
         }
         self.stop_playback_of(id);
         self.store
@@ -1620,12 +1656,21 @@ impl Controller {
         }
     }
 
-    fn send_job(&mut self, d: &Dictation, to: u32, last: bool) -> Result<(), String> {
+    /// `finals` and `draft` as in `Job`.
+    fn send_job(
+        &mut self,
+        d: &Dictation,
+        to: u32,
+        last: bool,
+        finals: bool,
+        draft: bool,
+    ) -> Result<(), String> {
         let audio = self
             .store
             .audio_path(&d.id)
             .map_err(|error| format!("{error:#}"))?;
         let abort = Arc::new(AtomicBool::new(false));
+        let draft = draft.then(|| Arc::new(AtomicBool::new(false)));
         let (base, carry) = match self.resume.take_if(|r| r.id == d.id) {
             Some(r) => (r.base, r.carry),
             None => (d.consumed, carry_of(d)),
@@ -1641,6 +1686,8 @@ impl Controller {
             policy: self.policy(),
             carry,
             abort: abort.clone(),
+            finals,
+            draft: draft.clone(),
         };
         if let Some(worker) = &self.worker {
             worker.send(job);
@@ -1649,6 +1696,7 @@ impl Controller {
             id: d.id.clone(),
             abort,
             last,
+            draft,
         });
         Ok(())
     }
@@ -1680,7 +1728,7 @@ impl Controller {
                     wav::sample_count(&path)
                         .map_err(|error| format!("the recording cannot be read: {error}"))
                 })
-                .and_then(|samples| self.send_job(&d, samples, true));
+                .and_then(|samples| self.send_job(&d, samples, true, true, false));
             match sent {
                 Ok(()) => return,
                 Err(error) => self.failed(&id, error),
@@ -1688,8 +1736,8 @@ impl Controller {
         }
     }
 
-    /// A job for the final chunks of the recording once it grew enough, when the worker is
-    /// free.
+    /// A job for the final chunks of the recording once it grew enough, and for a draft of the
+    /// rest when one is due (`Drafts::due`), when the worker is free.
     fn live_job(&mut self) {
         let Some(after) = LIVE_FROM else { return };
         if self.current.is_some() || self.model != ModelState::Ready {
@@ -1700,23 +1748,60 @@ impl Controller {
         };
         let flushed = recording.recorder.flushed();
         let step = LIVE_STEP.max(recording.checked / LIVE_STEP_SHARE);
-        if flushed < after || flushed < recording.checked.saturating_add(step) {
+        let finals = flushed >= after && flushed >= recording.checked.saturating_add(step);
+        let draft = self.settings.live_draft && recording.drafts.due(flushed);
+        if !finals && !draft {
             return;
         }
-        recording.checked = flushed;
+        if finals {
+            recording.checked = flushed;
+        }
+        if draft {
+            recording.drafts.asked(flushed);
+        }
         let id = recording.id.clone();
         let Some(i) = self.index(&id) else {
             return;
         };
         let d = self.list[i].clone();
-        if let Err(error) = self.send_job(&d, flushed, false) {
+        if let Err(error) = self.send_job(&d, flushed, false, finals, draft) {
             eprintln!("toolcrab: dictation {}: {error}", d.id);
         }
+    }
+
+    fn new_drafts(&self) -> Drafts {
+        if self.settings.live_draft && !self.slow_drafts.contains(&self.settings.model().id) {
+            Drafts::default()
+        } else {
+            Drafts::off()
+        }
+    }
+
+    /// The draft of recording `id` up to `to`, made in `took_ms`.
+    fn drafted(&mut self, id: &str, to: u32, text: String, took_ms: u64) {
+        let model = self.settings.model().id;
+        let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) else {
+            return;
+        };
+        if recording.drafts.took(to, took_ms) {
+            eprintln!("toolcrab: drafts are off for {model}: {took_ms} ms for a draft");
+            if !self.slow_drafts.contains(&model) {
+                self.slow_drafts.push(model);
+            }
+        }
+        recording.preview = if recording.drafts.is_off() || !self.settings.live_draft {
+            String::new()
+        } else {
+            text
+        };
     }
 
     fn report(&mut self, report: Report) {
         match report {
             Report::Chunk { id, chunk } => {
+                if let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) {
+                    recording.preview.clear();
+                }
                 if let Err(error) = self.change(&id, |d| d.append(chunk.into())) {
                     eprintln!("toolcrab: dictation {id}: {error}");
                 }
@@ -1747,6 +1832,12 @@ impl Controller {
                 }
                 None => {}
             },
+            Report::Draft {
+                id,
+                to,
+                text,
+                took_ms,
+            } => self.drafted(&id, to, text, took_ms),
             Report::Aborted { id } => drop(self.take_current(&id)),
         }
         self.dispatch();
@@ -1905,6 +1996,15 @@ impl Controller {
         let days_changed = settings.audio_days() != self.settings.audio_days()
             || settings.prompt_days() != self.settings.prompt_days();
         self.settings = settings;
+        if !self.settings.live_draft
+            && let Some(recording) = &mut self.recording
+        {
+            recording.drafts = Drafts::off();
+            recording.preview.clear();
+            if let Some(current) = self.current.as_ref().filter(|c| c.id == recording.id) {
+                current.abort_draft();
+            }
+        }
         if model_changed {
             if let Some(download) = &mut self.download {
                 download.cancel.store(true, Ordering::Relaxed);
@@ -1999,7 +2099,7 @@ impl Controller {
 
     fn shutdown(&mut self) {
         if let Some(current) = &self.current {
-            current.abort.store(true, Ordering::Relaxed);
+            current.abort();
         }
         if let Some(download) = &self.download {
             download.cancel.store(true, Ordering::Relaxed);

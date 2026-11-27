@@ -65,6 +65,8 @@ pub struct DictationSettings {
     pub hotkey: String,
     /// A `PanelPlace` word: where the recording panel opens.
     pub panel_place: String,
+    /// The panel shows a draft of the words while they are spoken; off: no draft decodes.
+    pub live_draft: bool,
 }
 
 impl Default for DictationSettings {
@@ -79,6 +81,7 @@ impl Default for DictationSettings {
             auto_paste: true,
             hotkey: String::new(),
             panel_place: PanelPlace::default().as_config().into(),
+            live_draft: true,
         }
     }
 }
@@ -205,6 +208,15 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.panel_place),
             "Where the recording panel opens: at the bottom centre of the screen, or by the text \
              caret of the app the dictation started in (bottom centre where it is unknown).",
+        ),
+        spec(
+            "live_draft",
+            "Show text while speaking",
+            Kind::Bool,
+            json!(defaults.live_draft),
+            "The recording panel shows a draft of the words as they are spoken, replaced by the \
+             final text after each pause. Turned off by itself for the session on hardware too \
+             slow to keep up.",
         ),
         toolcrab_ui::hotkeys::when_applied(spec(
             "hotkey",
@@ -1034,6 +1046,7 @@ mod tests {
         assert!(defaults.copy && defaults.auto_paste);
         assert_eq!(defaults.hotkey, "");
         assert_eq!(defaults.panel_place(), PanelPlace::BottomCentre);
+        assert!(defaults.live_draft);
     }
 
     #[test]
@@ -1077,6 +1090,8 @@ mod tests {
             PanelPlace::BottomCentre,
             "an unknown word"
         );
+        settings.set_key(ID, "live_draft", false);
+        assert!(!read(&settings).unwrap().live_draft);
         settings.set_key(ID, "audio_days", 7);
         assert!(read(&settings).is_err(), "a number is not an enum word");
     }
@@ -1118,7 +1133,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 9);
+        assert_eq!(specs.len(), 10);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -1148,6 +1163,8 @@ mod tests {
         assert!(ok("panel_place", json!("caret")));
         assert!(!ok("panel_place", json!("cursor")));
         assert!(!ok("panel_place", json!(true)), "not a switch");
+        assert!(ok("live_draft", json!(false)));
+        assert!(!ok("live_draft", json!("off")), "a switch");
         assert!(ok("hotkey", json!("")));
         assert!(ok("hotkey", json!("ctrl+opt+cmd+d")));
         assert!(!ok("hotkey", json!("ctrl++d")));
