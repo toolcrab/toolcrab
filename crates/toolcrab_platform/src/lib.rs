@@ -1177,7 +1177,13 @@ pub fn machine_facts() -> MachineFacts {
     #[cfg(target_os = "linux")]
     return linux::machine::machine_facts();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return MachineFacts {
+        memory: windows::sampler::installed_memory(),
+        ..MachineFacts::default()
+    };
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     MachineFacts::default()
 }
 

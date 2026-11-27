@@ -21,6 +21,7 @@ use crate::service::filter::{self, Filter};
 use crate::service::replacements::{self, Replacement};
 use crate::service::tags::{self, NameError, Tag, TagUse};
 use crate::service::{Audio, Delivery, Dictation, MicProblem, ModelState, Playing, State};
+use toolcrab_speech::models::Suggestion;
 
 /// The list shows at most this many dictations, the newest.
 pub const MAX_ROWS: usize = 200;
@@ -1048,6 +1049,41 @@ pub fn section_height(steps: &[Step], notes: usize, rows: usize, days: usize, ch
         0.0
     };
     setup + top + tokens::GAP + search + chips + list
+}
+
+/// What the line under the model's state says of the chosen model for this computer
+/// (`toolcrab_speech::models::suggest`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Advice {
+    /// The chosen model is the one for this computer; `light`: a lighter one, less accurate.
+    Fits { light: bool },
+    /// Model `id` suits this computer, not the chosen one; `light` as for `Fits`.
+    Switch { id: &'static str, light: bool },
+    /// Dictation is slow here with any model.
+    Slow,
+}
+
+/// The advice for model `chosen` where `suggestion` is this computer's.
+pub fn advice(chosen: &str, suggestion: Suggestion) -> Advice {
+    let (id, light) = match suggestion {
+        Suggestion::Use(id) => (id, false),
+        Suggestion::Light(id) => (id, true),
+        Suggestion::NotRecommended => return Advice::Slow,
+    };
+    if id == chosen {
+        Advice::Fits { light }
+    } else {
+        Advice::Switch { id, light }
+    }
+}
+
+/// The downloaded models that may be deleted: all of `downloaded` but `chosen`.
+pub fn removable(downloaded: &[&'static str], chosen: &str) -> Vec<&'static str> {
+    downloaded
+        .iter()
+        .copied()
+        .filter(|id| *id != chosen)
+        .collect()
 }
 
 #[cfg(test)]
@@ -2792,6 +2828,72 @@ mod tests {
         assert!(
             replacement_to_add("en", "cloud code", "Cloud Code").is_ok(),
             "another case is a change"
+        );
+    }
+
+    #[test]
+    fn the_advice_names_the_suggested_model_only_when_another_is_chosen() {
+        use toolcrab_speech::models::{SMALL_Q5, TURBO_Q5};
+        assert_eq!(
+            advice(TURBO_Q5, Suggestion::Use(TURBO_Q5)),
+            Advice::Fits { light: false }
+        );
+        assert_eq!(
+            advice(SMALL_Q5, Suggestion::Light(SMALL_Q5)),
+            Advice::Fits { light: true }
+        );
+        assert_eq!(
+            advice(SMALL_Q5, Suggestion::Use(TURBO_Q5)),
+            Advice::Switch {
+                id: TURBO_Q5,
+                light: false
+            }
+        );
+        assert_eq!(
+            advice("turbo", Suggestion::Use(TURBO_Q5)),
+            Advice::Switch {
+                id: TURBO_Q5,
+                light: false
+            },
+            "the full turbo is not the quantized one"
+        );
+        assert_eq!(
+            advice(TURBO_Q5, Suggestion::Light(SMALL_Q5)),
+            Advice::Switch {
+                id: SMALL_Q5,
+                light: true
+            }
+        );
+        assert_eq!(
+            advice("", Suggestion::Light(SMALL_Q5)),
+            Advice::Switch {
+                id: SMALL_Q5,
+                light: true
+            }
+        );
+        for chosen in [TURBO_Q5, "turbo", SMALL_Q5, ""] {
+            assert_eq!(
+                advice(chosen, Suggestion::NotRecommended),
+                Advice::Slow,
+                "{chosen}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_chosen_model_is_never_removable() {
+        use toolcrab_speech::models::{SMALL_Q5, TURBO_Q5};
+        assert_eq!(removable(&[], TURBO_Q5), Vec::<&str>::new());
+        assert_eq!(removable(&[TURBO_Q5], TURBO_Q5), Vec::<&str>::new());
+        assert_eq!(removable(&[TURBO_Q5], SMALL_Q5), [TURBO_Q5]);
+        assert_eq!(
+            removable(&[TURBO_Q5, "turbo", SMALL_Q5], "turbo"),
+            [TURBO_Q5, SMALL_Q5],
+            "the order is kept"
+        );
+        assert_eq!(
+            removable(&[TURBO_Q5, "turbo", SMALL_Q5], "other"),
+            [TURBO_Q5, "turbo", SMALL_Q5]
         );
     }
 }

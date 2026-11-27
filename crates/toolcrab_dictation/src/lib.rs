@@ -662,6 +662,13 @@ impl Feature for DictationFeature {
             MODEL_CANCEL => calls.submit(move || {
                 answer(handle.model_cancel().map(|()| json!({ "cancelled": true })))
             }),
+            MODEL_DELETE => calls.submit(move || {
+                answer(
+                    handle
+                        .model_delete(&id)
+                        .map(|deleted| json!({ "id": id, "deleted": deleted })),
+                )
+            }),
             other => bail!("unknown command `{other}`"),
         };
         Ok(poll(number))

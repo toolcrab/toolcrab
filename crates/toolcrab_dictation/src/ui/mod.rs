@@ -196,6 +196,8 @@ pub struct DictationModel {
     pub language_hint: Option<LangCode>,
     /// `Snapshot::replacements`, in the user's order.
     pub replacements: Rc<Vec<Replacement>>,
+    /// `Snapshot::downloaded`.
+    pub downloaded: Vec<&'static str>,
 }
 
 impl DictationModel {
@@ -224,6 +226,7 @@ impl DictationModel {
                 refusal: None,
                 language_hint: None,
                 replacements: Rc::default(),
+                downloaded: Vec::new(),
             };
             model.follow(&shared);
             model
@@ -276,6 +279,9 @@ impl DictationModel {
         let replacements = shared
             .read_snapshot(|s| s.replacements.clone())
             .unwrap_or_default();
+        let downloaded = shared
+            .read_snapshot(|s| s.downloaded.clone())
+            .unwrap_or_default();
         let mut changed = false;
         if self.phase != phase {
             self.refusal = None;
@@ -313,6 +319,10 @@ impl DictationModel {
         }
         if *self.replacements != replacements {
             self.replacements = Rc::new(replacements);
+            changed = true;
+        }
+        if self.downloaded != downloaded {
+            self.downloaded = downloaded;
             changed = true;
         }
         changed

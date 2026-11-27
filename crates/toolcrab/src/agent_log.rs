@@ -1682,6 +1682,8 @@ dictation.model_download: changed | dictation.model_download
 dictation.model_download odd: dictation.model_download x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.model_cancel: changed | dictation.model_cancel
 dictation.model_cancel odd: dictation.model_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.model_delete: changed | dictation.model_delete id=<id>
+dictation.model_delete odd: dictation.model_delete id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.tag_add: changed | dictation.tag_add id=<id> tag=<tag>
 dictation.tag_add odd: dictation.tag_add id=<id> tag=<tag> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.tag_remove: changed | dictation.tag_remove id=<id> tag=<tag>

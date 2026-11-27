@@ -12,6 +12,7 @@ pub mod deliver;
 pub mod dictation;
 pub mod drafts;
 pub mod filter;
+pub mod model_files;
 pub mod outlet;
 pub mod recovery;
 pub mod replacements;
@@ -24,6 +25,7 @@ pub mod worker;
 pub use deliver::{Delivery, Moment, NotPasted};
 pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Waiting};
 pub use filter::Filter;
+pub use model_files::ModelRefusal;
 pub use outlet::{Outlet, SystemOutlet};
 pub use replacements::{EntryError, Replacement};
 pub use retention::AudioDays;
@@ -378,6 +380,8 @@ pub struct Snapshot {
     /// The id of the chosen model.
     pub model_id: &'static str,
     pub model: ModelState,
+    /// The catalog models whose file is on the disk, the chosen one too, in catalog order.
+    pub downloaded: Vec<&'static str>,
     pub mic: Option<MicProblem>,
     /// What plays; at most one at a time.
     pub playing: Option<Playing>,
@@ -414,6 +418,8 @@ pub enum Error {
     UntaggedWithTags,
     /// A replacement that cannot be used.
     Replacement(EntryError),
+    /// A model file that is not to be deleted.
+    Model(ModelRefusal),
     /// Copy or paste of a dictation without text.
     NoText,
     /// A recording could not start.
@@ -460,6 +466,7 @@ impl fmt::Display for Error {
             Self::Replacement(EntryError::Same) => {
                 f.write_str("the written text is the heard words")
             }
+            Self::Model(refusal) => refusal.fmt(f),
             Self::NoText => f.write_str("the dictation has no text"),
             Self::Mic(MicProblem::NoDevice) => f.write_str("no microphone"),
             Self::Mic(MicProblem::Failed(why)) => write!(f, "the microphone failed: {why}"),
@@ -520,6 +527,7 @@ enum Call {
     DismissHint(Reply<()>),
     Download(Reply<()>),
     Cancel(Reply<()>),
+    ModelDelete(String, Reply<bool>),
     Settings(Box<DictationSettings>, Reply<()>),
     #[cfg(test)]
     Inject(RecEvent, Reply<()>),
@@ -637,6 +645,7 @@ impl DictationHandle {
             current: None,
             resume: None,
             model: ModelState::Missing,
+            downloaded: Vec::new(),
             download: None,
             download_error: None,
             mic: None,
@@ -803,6 +812,12 @@ impl DictationHandle {
         self.call(Call::Cancel)
     }
 
+    /// Deletes the file of model `id` (`model_files::delete`); `false` when it was not there.
+    pub fn model_delete(&self, id: &str) -> Result<bool, Error> {
+        let id = id.to_string();
+        self.call(|reply| Call::ModelDelete(id, reply))
+    }
+
     /// Takes new settings: another model is looked for (a download of the old one stops),
     /// another `audio_days` or `prompt_days` applies at once.
     pub fn apply_settings(&self, settings: DictationSettings) -> Result<(), Error> {
@@ -941,6 +956,8 @@ struct Controller {
     current: Option<Current>,
     resume: Option<Resume>,
     model: ModelState,
+    /// `Snapshot::downloaded`.
+    downloaded: Vec<&'static str>,
     download: Option<Download>,
     download_error: Option<DownloadFailure>,
     mic: Option<MicProblem>,
@@ -1001,6 +1018,7 @@ impl Controller {
             language_hint: self.language_hint.clone(),
             model_id: self.settings.model().id,
             model: self.model.clone(),
+            downloaded: self.downloaded.clone(),
             mic: self.mic.clone(),
             playing: self.playback.as_ref().map(|p| Playing {
                 id: p.id.clone(),
@@ -1195,6 +1213,15 @@ impl Controller {
                 self.refresh_model();
                 self.rewait();
                 answer(reply, Ok(()))
+            }
+            Call::ModelDelete(id, reply) => {
+                let downloading = self.download.as_ref().map(|d| d.model);
+                let result =
+                    model_files::delete(&self.models, &id, self.settings.model().id, downloading);
+                if result.is_ok() {
+                    self.refresh_model();
+                }
+                answer(reply, result)
             }
             Call::Settings(settings, reply) => {
                 self.apply(*settings);
@@ -1705,6 +1732,7 @@ impl Controller {
 
     fn refresh_model(&mut self) {
         let installed = models::installed(&self.models);
+        self.downloaded = model_files::downloaded(&installed);
         let has = |model: &Model| installed.iter().any(|m| m.id == model.id);
         self.model = match &self.download {
             _ if has(self.settings.model()) && has(&VAD) => ModelState::Ready,

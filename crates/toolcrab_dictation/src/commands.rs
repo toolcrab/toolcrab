@@ -11,13 +11,14 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use toolcrab_core::{CommandSpec, Effect, LogArgs};
 use toolcrab_platform::Permission;
+use toolcrab_speech::models::MODELS;
 use toolcrab_ui::key;
 
 use crate::service::filter::{self, Filter};
 use crate::service::store::{civil_from_days, days_from_civil};
 use crate::service::{
-    Dictation, EntryError, Error, MicProblem, ModelState, NameError, Refusal, Replacement,
-    Snapshot, SpeakerProblem, Tag,
+    Dictation, EntryError, Error, MicProblem, ModelRefusal, ModelState, NameError, Refusal,
+    Replacement, Snapshot, SpeakerProblem, Tag,
 };
 
 pub const TOGGLE: &str = "dictation.toggle";
@@ -36,6 +37,7 @@ pub const PLAY: &str = "dictation.play";
 pub const PLAY_STOP: &str = "dictation.play_stop";
 pub const MODEL_DOWNLOAD: &str = "dictation.model_download";
 pub const MODEL_CANCEL: &str = "dictation.model_cancel";
+pub const MODEL_DELETE: &str = "dictation.model_delete";
 pub const TAGS: &str = "dictation.tags";
 pub const TAG_ADD: &str = "dictation.tag_add";
 pub const TAG_REMOVE: &str = "dictation.tag_remove";
@@ -198,6 +200,11 @@ fn list_spec() -> CommandSpec {
     .reads_content_with("query")
 }
 
+/// The ids of the catalog models, for the CLI and agents.
+fn model_ids() -> String {
+    MODELS.iter().map(|m| m.id).collect::<Vec<_>>().join(", ")
+}
+
 fn plain(name: &str, description: &str, effect: Effect) -> CommandSpec {
     CommandSpec::without_params(name, description, effect).logs(LogArgs::All)
 }
@@ -318,6 +325,19 @@ pub fn specs() -> Vec<CommandSpec> {
             MODEL_CANCEL,
             "Stop the download of the speech model; the next one resumes it.",
             Effect::Changes,
+        ),
+        words_spec(
+            MODEL_DELETE,
+            "Delete the downloaded file of a speech model other than the chosen one. It can be \
+             downloaded again. Refused for the chosen model and one that downloads.",
+            Effect::Destructive,
+            &[(
+                "id",
+                &format!(
+                    "The model's id, as dictation.status names the chosen one: {}.",
+                    model_ids()
+                ),
+            )],
         ),
         CommandSpec::without_params(
             TAGS,
@@ -712,6 +732,15 @@ pub fn reason(error: &Error) -> String {
         Error::SystemTag => "The Prompt tag is built in; it cannot be renamed or deleted.".into(),
         Error::UntaggedWithTags => "Give `untagged` or `tag`, not both.".into(),
         Error::Replacement(error) => replacement_refusal("en", error),
+        Error::Model(ModelRefusal::Unknown(id)) => {
+            format!("No speech model `{id}`; the ids are {}.", model_ids())
+        }
+        Error::Model(ModelRefusal::Chosen) => {
+            "That is the chosen speech model; choose another one first.".into()
+        }
+        Error::Model(ModelRefusal::Downloading) => {
+            "That speech model is downloading; cancel the download first.".into()
+        }
         Error::NoText => "The dictation has no text (yet).".into(),
         Error::Mic(MicProblem::NoDevice) => {
             "No microphone: connect one or choose an input device in the system's sound \
@@ -785,6 +814,7 @@ mod tests {
             (PLAY_STOP, Effect::Idempotent, false, false, false),
             (MODEL_DOWNLOAD, Effect::Changes, false, false, true),
             (MODEL_CANCEL, Effect::Changes, false, false, false),
+            (MODEL_DELETE, Effect::Destructive, false, false, false),
             (TAGS, Effect::ReadOnly, false, false, false),
             (TAG_ADD, Effect::Idempotent, false, false, false),
             (TAG_REMOVE, Effect::Idempotent, false, false, false),
