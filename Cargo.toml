@@ -79,3 +79,8 @@ windows = { version = "=0.62.2", default-features = false }
 # Compiles the Windows app icon resource into the exe; the version gpui already uses.
 embed-resource = "=3.0.12"
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+
+[patch.crates-io]
+# whisper-rs-sys 0.15.0 with one change to whisper.cpp: an encode of the input already encoded
+# in the state is skipped. The change: vendor/whisper-rs-sys.patch.
+whisper-rs-sys = { path = "vendor/whisper-rs-sys" }

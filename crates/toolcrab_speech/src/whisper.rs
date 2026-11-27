@@ -59,12 +59,12 @@ impl Vad for WhisperVad {
     }
 }
 
-/// A Whisper model with one state for language detection and one for decoding.
+/// A Whisper model with one state for language detection and decoding.
 pub struct Whisper {
-    /// Never runs `full()`: `full()` leaves its audio context in the state, and a later
-    /// standalone language detection would reuse it.
-    detect: WhisperState,
-    decode: WhisperState,
+    /// The patched whisper.cpp skips an encode of the input this state encoded last, so a decode
+    /// right after the detection of the same audio runs the encoder once. Decodes keep the
+    /// default audio context: `full()` leaves it in the state for the next detection.
+    state: WhisperState,
     threads: usize,
     /// Passed to every decode as the initial prompt: a glossary of terms raises their accuracy.
     pub prompt: Option<String>,
@@ -77,8 +77,7 @@ impl Whisper {
         params.flash_attn(true);
         let ctx = WhisperContext::new_with_params(model, params)?;
         Ok(Self {
-            detect: ctx.create_state()?,
-            decode: ctx.create_state()?,
+            state: ctx.create_state()?,
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
             prompt: None,
         })
@@ -94,8 +93,9 @@ impl Recognizer for Whisper {
         if ids.is_empty() {
             return Ok(None);
         }
-        self.detect.pcm_to_mel(audio, self.threads)?;
-        let (_, probabilities) = self.detect.lang_detect(0, self.threads)?;
+        // The decode's padding, so that both build the same encoder input.
+        self.state.pcm_to_mel(&padded(audio), self.threads)?;
+        let (_, probabilities) = self.state.lang_detect(0, self.threads)?;
         Ok(pick(&probabilities, &ids))
     }
 
@@ -124,14 +124,14 @@ impl Recognizer for Whisper {
             params.set_abort_callback(Some(aborted));
             params.set_abort_callback_user_data(abort as *const AtomicBool as *mut c_void);
         }
-        if let Err(e) = self.decode.full(params, &padded(audio)) {
+        if let Err(e) = self.state.full(params, &padded(audio)) {
             return if abort.load(Ordering::Relaxed) {
                 Ok(Vec::new())
             } else {
                 Err(e.into())
             };
         }
-        self.decode
+        self.state
             .as_iter()
             .map(|s| Ok(s.to_str_lossy()?.into_owned()))
             .collect()

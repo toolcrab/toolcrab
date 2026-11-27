@@ -100,7 +100,9 @@ pub fn transcribe_window(
     };
     let mut detections = Vec::with_capacity(chunks.len());
     if only.is_none() {
-        for (i, c) in chunks.iter().enumerate() {
+        // Last to first: the first decode then follows the detection of its own audio, which
+        // the recognizer may reuse (`Whisper` skips the second encoder pass).
+        for (i, c) in chunks.iter().enumerate().rev() {
             if aborted() {
                 return Ok(from);
             }
@@ -112,6 +114,7 @@ pub fn transcribe_window(
                 None => None,
             });
         }
+        detections.reverse();
         let known =
             carry.last_confident.is_some() || detections.iter().any(|d| confident(d).is_some());
         if !last && !known && !chunks.is_empty() {
@@ -399,7 +402,15 @@ mod tests {
                 ("en", Source::Previous, None, "Три."),
             ]
         );
-        assert_eq!(rec.detected, [0, 1, 2]);
+        assert_eq!(
+            rec.detected,
+            [2, 1, 0],
+            "the first decode follows its own detection"
+        );
+        assert_eq!(
+            rec.decoded.iter().map(|d| d.0).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
         assert_eq!(
             rec.decoded.iter().map(|d| d.1.as_str()).collect::<Vec<_>>(),
             ["en"; 3]
@@ -698,7 +709,9 @@ mod tests {
             chunks,
             consumed: got.consumed,
         };
-        (run, rec.detected, rec.decoded.len())
+        let mut detected = rec.detected;
+        detected.sort_unstable();
+        (run, detected, rec.decoded.len())
     }
 
     fn spans(c: &[ChunkText]) -> Vec<(Span, String, LangCode, Source)> {

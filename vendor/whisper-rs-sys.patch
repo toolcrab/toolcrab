@@ -1,0 +1,100 @@
+whisper-rs-sys 0.15.0 (crates.io) with this change, vendored in whisper-rs-sys/ and used through
+[patch.crates-io] in the workspace Cargo.toml. On a whisper-rs upgrade: copy the new crate from the
+cargo registry to vendor/whisper-rs-sys and run `patch -p1 -d vendor/whisper-rs-sys < vendor/whisper-rs-sys.patch`.
+
+whisper_encode_internal skips an encode whose input (the mel window and the audio context) is the
+one the state encoded last, as kv_cross still holds its output: a language detection followed by
+whisper_full on the same audio runs the encoder once.
+
+--- a/whisper.cpp/src/whisper.cpp
++++ b/whisper.cpp/src/whisper.cpp
+@@ -880,6 +880,11 @@
+ 
+     // helpers for GPU offloading
+     std::vector<float> inp_mel;
++
++    // toolcrab patch: kv_cross holds the encoder output of inp_mel (with inp_mel_n_ctx), so an
++    // encode of the same input is skipped
++    bool inp_mel_encoded = false;
++    int  inp_mel_n_ctx   = 0;
+     std::vector<float> inp_mask;
+ 
+     // decode output (2-dimensional array: [n_tokens][n_vocab])
+@@ -2364,6 +2369,35 @@
+                    void * abort_callback_data) {
+     const int64_t t_start_us = ggml_time_us();
+ 
++    // toolcrab patch: the input is built before the graphs, so that an encode of the input whose
++    // output kv_cross already holds is skipped (a language detection followed by a decode)
++    {
++        const auto & mel_inp = wstate.mel;
++        const int n_ctx      = wstate.exp_n_audio_ctx > 0 ? wstate.exp_n_audio_ctx : wctx.model.hparams.n_audio_ctx;
++
++        assert(mel_inp.n_mel == wctx.model.hparams.n_mels);
++
++        std::vector<float> inp(size_t(wctx.model.hparams.n_mels)*2*n_ctx, 0.0f);
++
++        const int i0 = std::min(mel_offset,           mel_inp.n_len);
++        const int i1 = std::min(mel_offset + 2*n_ctx, mel_inp.n_len);
++
++        for (int j = 0; j < mel_inp.n_mel; ++j) {
++            for (int i = i0; i < i1; ++i) {
++                inp[j*2*n_ctx + (i - i0)] = mel_inp.data[j*mel_inp.n_len + i];
++            }
++        }
++
++        if (wstate.inp_mel_encoded && wstate.inp_mel_n_ctx == n_ctx && inp.size() == wstate.inp_mel.size() &&
++            memcmp(inp.data(), wstate.inp_mel.data(), inp.size()*sizeof(float)) == 0) {
++            return !(abort_callback && abort_callback(abort_callback_data));
++        }
++
++        wstate.inp_mel         = std::move(inp);
++        wstate.inp_mel_n_ctx   = n_ctx;
++        wstate.inp_mel_encoded = false;
++    }
++
+     // conv
+     {
+         auto & sched = wstate.sched_conv.sched;
+@@ -2377,30 +2411,10 @@
+ 
+         struct ggml_tensor * mel = ggml_graph_get_tensor(gf, "mel");
+ 
+-        // set the input
+-        {
+-            const auto & mel_inp = wstate.mel;
+-            const int n_ctx      = wstate.exp_n_audio_ctx > 0 ? wstate.exp_n_audio_ctx : wctx.model.hparams.n_audio_ctx;
+-
+-            assert(mel->type == GGML_TYPE_F32);
+-            assert(mel_inp.n_mel == wctx.model.hparams.n_mels);
+-
+-            wstate.inp_mel.resize(ggml_nelements(mel));
+-
+-            float * dst = wstate.inp_mel.data();
+-            memset(dst, 0, ggml_nbytes(mel));
++        assert(mel->type == GGML_TYPE_F32);
++        assert((size_t) ggml_nelements(mel) == wstate.inp_mel.size());
+ 
+-            const int i0 = std::min(mel_offset,           mel_inp.n_len);
+-            const int i1 = std::min(mel_offset + 2*n_ctx, mel_inp.n_len);
+-
+-            for (int j = 0; j < mel_inp.n_mel; ++j) {
+-                for (int i = i0; i < i1; ++i) {
+-                    dst[j*2*n_ctx + (i - i0)] = mel_inp.data[j*mel_inp.n_len + i];
+-                }
+-            }
+-
+-            ggml_backend_tensor_set(mel, wstate.inp_mel.data(), 0, ggml_nelements(mel)*sizeof(float));
+-        }
++        ggml_backend_tensor_set(mel, wstate.inp_mel.data(), 0, ggml_nelements(mel)*sizeof(float));
+ 
+         if (!whisper_encode_external(wstate)) {
+             if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
+@@ -2451,6 +2465,7 @@
+ 
+     wstate.t_encode_us += ggml_time_us() - t_start_us;
+     wstate.n_encode++;
++    wstate.inp_mel_encoded = true;
+ 
+     return !(abort_callback && abort_callback(abort_callback_data));
+ }
