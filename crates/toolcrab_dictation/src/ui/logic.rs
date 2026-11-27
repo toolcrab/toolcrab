@@ -347,6 +347,11 @@ impl Narrow {
             .retain(|id| tags.iter().any(|known| known.tag.id == *id));
     }
 
+    /// Whether the Prompt chip is picked: only then do dictations with the built-in tag show.
+    pub fn prompts(&self) -> bool {
+        self.tags.iter().any(|id| id == tags::PROMPT)
+    }
+
     /// Whether the search has words or a chip is picked.
     pub fn narrows(&self) -> bool {
         !self.query.trim().is_empty() || !self.tags.is_empty() || self.untagged
@@ -373,27 +378,39 @@ pub struct Shown {
     pub snippet: Option<(String, Vec<Range<usize>>)>,
 }
 
-/// The rows of `listed` that `narrow` lets through, in their order; every row when nothing
-/// narrows. Picked tags that `tags` no longer has are ignored.
-pub fn shown(listed: &[Dictation], tags: &[TagUse], narrow: &Narrow) -> Vec<Shown> {
+/// Whether `d` carries the built-in tag.
+fn is_prompt(d: &Dictation) -> bool {
+    d.labels.iter().any(|id| id == tags::PROMPT)
+}
+
+/// The ids of `listed` that the search and the picked chips of `narrow` let through, prompts
+/// included; picked tags that `tags` no longer has are ignored.
+fn passing<'a>(listed: &'a [Dictation], tags: &[TagUse], narrow: &Narrow) -> HashSet<&'a str> {
     let mut narrow = narrow.clone();
     narrow.forget_gone(tags);
-    let known: Vec<Tag> = tags.iter().map(|u| u.tag.clone()).collect();
-    let filter = narrow.filter();
-    let found: HashSet<&str> = match filter::filter(listed, &known, &filter) {
+    let known = shown_tags(tags);
+    match filter::filter(listed, &known, &narrow.filter()) {
         Ok(found) => found.into_iter().map(|d| d.id.as_str()).collect(),
         Err(_) => listed.iter().map(|d| d.id.as_str()).collect(),
-    };
-    let query = filter.query.unwrap_or_default();
+    }
+}
+
+/// The rows of `listed` that `narrow` lets through, in their order; every row but the prompts
+/// when nothing narrows. A prompt shows only while the Prompt chip is picked
+/// (`Narrow::prompts`). Picked tags that `tags` no longer has are ignored.
+pub fn shown(listed: &[Dictation], tags: &[TagUse], narrow: &Narrow) -> Vec<Shown> {
+    let found = passing(listed, tags, narrow);
+    let prompts = narrow.prompts();
+    let query = narrow.query.trim();
     listed
         .iter()
         .enumerate()
-        .filter(|(_, d)| found.contains(d.id.as_str()))
+        .filter(|(_, d)| found.contains(d.id.as_str()) && (prompts || !is_prompt(d)))
         .map(|(index, d)| {
             let line = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
             let snippet = (!query.is_empty() && !line.is_empty()).then(|| {
-                let snippet = filter::snippet(&line, &query);
-                let ranges = matches(&snippet, &query);
+                let snippet = filter::snippet(&line, query);
+                let ranges = matches(&snippet, query);
                 (snippet, ranges)
             });
             Shown { index, snippet }
@@ -435,41 +452,128 @@ pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
     merged
 }
 
+/// How many listed dictations the search and the other picked chips would show but hide for
+/// carrying the built-in tag; 0 while the Prompt chip is picked.
+pub fn hidden_prompts(listed: &[Dictation], tags: &[TagUse], narrow: &Narrow) -> usize {
+    if narrow.prompts() {
+        return 0;
+    }
+    let found = passing(listed, tags, narrow);
+    listed
+        .iter()
+        .filter(|d| is_prompt(d) && found.contains(d.id.as_str()))
+        .count()
+}
+
+/// How many dictations "Delete all prompts" removes: the finished ones with the built-in tag
+/// (`DictationHandle::delete_prompts`).
+pub fn deletable_prompts(dictations: &[Dictation]) -> usize {
+    dictations
+        .iter()
+        .filter(|d| d.state == State::Done && is_prompt(d))
+        .count()
+}
+
+/// What the built-in tag's entry in the tags popover offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptAction {
+    /// No finished prompt: nothing to delete.
+    None,
+    /// "Delete all prompts" with how many.
+    Offer(usize),
+    /// The question and its confirm, for how many.
+    Confirm(usize),
+}
+
+/// The entry's action with `deletable` finished prompts, while `asking` (after the first click
+/// and before Cancel or the confirm).
+pub fn prompt_action(deletable: usize, asking: bool) -> PromptAction {
+    match (deletable, asking) {
+        (0, _) => PromptAction::None,
+        (n, false) => PromptAction::Offer(n),
+        (n, true) => PromptAction::Confirm(n),
+    }
+}
+
+/// The name a tag is shown by: the built-in one's in the app's language.
+pub fn tag_name(tag: &Tag) -> String {
+    if tag.is_system() {
+        t!("dictation.tags.prompt")
+    } else {
+        tag.name.clone()
+    }
+}
+
+/// The tags of `tags`, each with the name it is shown by (`tag_name`).
+fn shown_tags(tags: &[TagUse]) -> Vec<Tag> {
+    tags.iter()
+        .map(|u| Tag {
+            name: tag_name(&u.tag),
+            ..u.tag.clone()
+        })
+        .collect()
+}
+
+/// The built-in tag's use, then the user's tags in `tags`' order: the order of the tag
+/// popovers.
+pub fn system_first(tags: &[TagUse]) -> Vec<TagUse> {
+    let (mut order, user): (Vec<TagUse>, Vec<TagUse>) =
+        tags.iter().cloned().partition(|u| u.tag.is_system());
+    order.extend(user);
+    order
+}
+
 /// A chip of the chips row as drawn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chip {
     pub id: ChipId,
-    /// The tag's whole name, or "Untagged".
+    /// The tag's whole name (`tag_name`), or "Untagged".
     pub name: String,
     /// The dictations it finds.
     pub count: usize,
     pub selected: bool,
+    /// The built-in tag's chip, drawn apart from the user's.
+    pub system: bool,
 }
 
-/// The chips row: one chip per tag in `tags`' order (most used first), then "Untagged" while
-/// `untagged` listed dictations have no tag or it is picked; nothing without tags.
+/// The chips row: one chip per user tag in `tags`' order (most used first), then "Untagged"
+/// while `untagged` listed dictations have no tag or it is picked, then the Prompt chip while
+/// a dictation has the built-in tag or it is picked. "Untagged" needs a user tag; nothing at all
+/// when no chip is left.
 pub fn chips(tags: &[TagUse], untagged: usize, narrow: &Narrow) -> Vec<Chip> {
-    if tags.is_empty() {
-        return Vec::new();
-    }
+    let chip = |u: &TagUse| Chip {
+        id: ChipId::Tag(u.tag.id.clone()),
+        name: tag_name(&u.tag),
+        count: u.count,
+        selected: narrow.tags.contains(&u.tag.id),
+        system: u.tag.is_system(),
+    };
     let mut chips: Vec<Chip> = tags
         .iter()
-        .map(|u| Chip {
-            id: ChipId::Tag(u.tag.id.clone()),
-            name: u.tag.name.clone(),
-            count: u.count,
-            selected: narrow.tags.contains(&u.tag.id),
-        })
+        .filter(|u| !u.tag.is_system())
+        .map(chip)
         .collect();
-    if untagged > 0 || narrow.untagged {
+    if !chips.is_empty() && (untagged > 0 || narrow.untagged) {
         chips.push(Chip {
             id: ChipId::Untagged,
             name: t!("dictation.section.untagged"),
             count: untagged,
             selected: narrow.untagged,
+            system: false,
         });
     }
+    chips.extend(
+        tags.iter()
+            .filter(|u| u.tag.is_system() && (u.count > 0 || narrow.prompts()))
+            .map(chip),
+    );
     chips
+}
+
+/// Whether the chips row shows with nothing picked: a user tag exists or a dictation has the
+/// built-in tag.
+pub fn has_chips(tags: &[TagUse]) -> bool {
+    tags.iter().any(|u| !u.tag.is_system() || u.count > 0)
 }
 
 /// How many of `listed` have no (known) tag.
@@ -495,26 +599,35 @@ pub fn short_name(name: &str) -> String {
     cut
 }
 
-/// The names of the tags of `d`, in its order; ids no tag has are left out.
-pub fn row_tags(tags: &[TagUse], d: &Dictation) -> Vec<String> {
-    let known: Vec<Tag> = tags.iter().map(|u| u.tag.clone()).collect();
-    tags::of(&known, d)
+/// The tags of `d` in its order, each with the name it is shown by (`tag_name`); ids no tag
+/// has are left out.
+pub fn row_tags(tags: &[TagUse], d: &Dictation) -> Vec<Tag> {
+    tags::of(&shown_tags(tags), d)
         .into_iter()
-        .map(|tag| tag.name.clone())
+        .cloned()
         .collect()
 }
 
-/// The checklist of a row's tag popover: every tag in `tags`' order, and whether `d` has it.
+/// The checklist of a row's tag popover: every tag, the built-in one first (`system_first`),
+/// and whether `d` has it.
 pub fn checklist(tags: &[TagUse], d: &Dictation) -> Vec<(Tag, bool)> {
-    tags.iter()
-        .map(|u| (u.tag.clone(), d.labels.contains(&u.tag.id)))
+    system_first(tags)
+        .into_iter()
+        .map(|u| {
+            let on = d.labels.contains(&u.tag.id);
+            (u.tag, on)
+        })
         .collect()
 }
 
 /// The name to add to a dictation from the popover's field, cleaned; an existing tag's name (any
-/// case) adds that tag.
+/// case) adds that tag, and so does the built-in tag's name in the app's language.
 pub fn name_to_add(name: &str) -> Result<String, NameError> {
-    tags::clean(name)
+    let name = tags::clean(name)?;
+    if name.to_lowercase() == t!("dictation.tags.prompt").to_lowercase() {
+        return Ok(tags::PROMPT_NAME.to_string());
+    }
+    Ok(name)
 }
 
 /// The new name for tag `id` from the rename field, cleaned; refused when another tag has it.
@@ -1719,12 +1832,11 @@ mod tests {
     #[test]
     fn a_row_shows_its_known_tags_in_its_order() {
         let (list, tags) = listed_fixture();
-        assert_eq!(
-            row_tags(&tags, &list[1]),
-            ["ideas"],
-            "an unknown id is left out"
-        );
-        assert_eq!(row_tags(&tags, &list[3]), ["Работа", "ideas"]);
+        let names = |d: &Dictation| -> Vec<String> {
+            row_tags(&tags, d).into_iter().map(|tag| tag.name).collect()
+        };
+        assert_eq!(names(&list[1]), ["ideas"], "an unknown id is left out");
+        assert_eq!(names(&list[3]), ["Работа", "ideas"]);
         assert!(row_tags(&tags, &list[2]).is_empty());
         assert!(row_tags(&[], &list[3]).is_empty());
     }
@@ -1742,6 +1854,235 @@ mod tests {
         );
         assert!(checklist(&[], &list[3]).is_empty());
         assert!(checklist(&tags, &list[2]).iter().all(|(_, on)| !on));
+    }
+
+    /// Newest first: two prompts (one still transcribing), a prompt that also has a user tag,
+    /// a tagged and an untagged dictation.
+    fn prompts_fixture() -> (Vec<Dictation>, Vec<TagUse>) {
+        let list = vec![
+            tagged("p2", State::Transcribing, "", &[tags::PROMPT]),
+            tagged("p1", State::Done, "fix the bank import", &[tags::PROMPT]),
+            tagged(
+                "w",
+                State::Done,
+                "write the bank report",
+                &["t1", tags::PROMPT],
+            ),
+            tagged("t", State::Done, "Call the bank", &["t1"]),
+            tagged("u", State::Done, "Buy milk", &[]),
+        ];
+        let tags = vec![
+            tag_use(tags::PROMPT, tags::PROMPT_NAME, 3),
+            tag_use("t1", "work", 2),
+        ];
+        (list, tags)
+    }
+
+    fn prompt_chip() -> ChipId {
+        ChipId::Tag(tags::PROMPT.into())
+    }
+
+    #[test]
+    fn prompts_are_hidden_until_their_chip_is_picked() {
+        let (list, tags) = prompts_fixture();
+        let none = Narrow::default();
+        assert_eq!(ids(&list, &shown(&list, &tags, &none)), ["t", "u"]);
+        assert_eq!(hidden_prompts(&list, &tags, &none), 3);
+        let mut on = Narrow::default();
+        on.toggle(&prompt_chip());
+        assert!(on.prompts());
+        assert_eq!(
+            ids(&list, &shown(&list, &tags, &on)),
+            ["p2", "p1", "w"],
+            "only the prompts, a transcribing one too"
+        );
+        assert_eq!(hidden_prompts(&list, &tags, &on), 0);
+        on.toggle(&prompt_chip());
+        assert_eq!(on, Narrow::default(), "a second click hides them again");
+        assert_eq!(ids(&list, &shown(&list, &tags, &on)), ["t", "u"]);
+    }
+
+    #[test]
+    fn the_prompt_chip_combines_with_tags_and_the_search_like_any_tag() {
+        let (list, tags) = prompts_fixture();
+        let work = narrow("", &["t1"], false);
+        assert_eq!(
+            ids(&list, &shown(&list, &tags, &work)),
+            ["t"],
+            "a user tag alone still hides its prompts"
+        );
+        assert_eq!(hidden_prompts(&list, &tags, &work), 1);
+        let both = narrow("", &["t1", tags::PROMPT], false);
+        assert_eq!(
+            ids(&list, &shown(&list, &tags, &both)),
+            ["w"],
+            "every picked tag"
+        );
+        let bank = narrow("bank", &[], false);
+        assert_eq!(ids(&list, &shown(&list, &tags, &bank)), ["t"]);
+        assert_eq!(
+            hidden_prompts(&list, &tags, &bank),
+            2,
+            "the search's prompts are hidden"
+        );
+        let bank_prompts = narrow("bank", &[tags::PROMPT], false);
+        assert_eq!(ids(&list, &shown(&list, &tags, &bank_prompts)), ["p1", "w"]);
+        assert_eq!(
+            ids(
+                &list,
+                &shown(&list, &tags, &narrow("prompt", &[tags::PROMPT], false))
+            ),
+            ["p2", "p1", "w"],
+            "the search finds the tag by its shown name"
+        );
+        assert!(shown(&list, &tags, &narrow("milk", &[tags::PROMPT], false)).is_empty());
+        assert_eq!(hidden_prompts(&list, &tags, &narrow("milk", &[], false)), 0);
+        let mut picked = Narrow::default();
+        picked.toggle(&prompt_chip());
+        picked.toggle(&ChipId::Untagged);
+        assert!(
+            !picked.prompts() && picked.untagged,
+            "Untagged unpicks Prompt as it does every tag"
+        );
+        assert_eq!(ids(&list, &shown(&list, &tags, &picked)), ["u"]);
+    }
+
+    #[test]
+    fn a_list_of_only_prompts_shows_nothing_and_says_how_many_are_hidden() {
+        let (list, tags) = prompts_fixture();
+        let only: Vec<Dictation> = list.into_iter().filter(is_prompt).collect();
+        assert!(shown(&only, &tags, &Narrow::default()).is_empty());
+        assert_eq!(hidden_prompts(&only, &tags, &Narrow::default()), 3);
+        assert_eq!(
+            hidden_prompts(&only, &tags, &narrow("zebra", &[], false)),
+            0,
+            "nothing found even with the prompts: no hint"
+        );
+        assert_eq!(hidden_prompts(&[], &tags, &Narrow::default()), 0);
+    }
+
+    #[test]
+    fn no_prompt_hides_nothing_and_shows_no_prompt_chip() {
+        let (list, _) = listed_fixture();
+        let mut tags = listed_fixture().1;
+        tags.push(tag_use(tags::PROMPT, tags::PROMPT_NAME, 0));
+        assert_eq!(
+            ids(&list, &shown(&list, &tags, &Narrow::default())),
+            ["e", "d", "c", "b", "a"]
+        );
+        assert_eq!(hidden_prompts(&list, &tags, &Narrow::default()), 0);
+        assert!(
+            chips(&tags, 2, &Narrow::default())
+                .iter()
+                .all(|c| !c.system)
+        );
+        let alone = [tag_use(tags::PROMPT, tags::PROMPT_NAME, 0)];
+        assert!(!has_chips(&alone), "only the built-in tag, unused");
+        assert!(chips(&alone, 5, &Narrow::default()).is_empty());
+        assert!(has_chips(&[tag_use(tags::PROMPT, tags::PROMPT_NAME, 1)]));
+        assert!(has_chips(&[tag_use("t1", "work", 0)]));
+        assert!(!has_chips(&[]));
+    }
+
+    #[test]
+    fn the_prompt_chip_comes_last_named_in_the_apps_language() {
+        let (_, tags) = prompts_fixture();
+        let row = chips(&tags, 1, &Narrow::default());
+        let seen: Vec<(ChipId, &str, usize, bool, bool)> = row
+            .iter()
+            .map(|c| (c.id.clone(), c.name.as_str(), c.count, c.selected, c.system))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (ChipId::Tag("t1".into()), "work", 2, false, false),
+                (ChipId::Untagged, "Untagged", 1, false, false),
+                (prompt_chip(), "Prompt", 3, false, true),
+            ],
+            "after Untagged, whatever its use count"
+        );
+        let only_prompts = [tag_use(tags::PROMPT, tags::PROMPT_NAME, 4)];
+        let row = chips(&only_prompts, 2, &Narrow::default());
+        assert_eq!(
+            row.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+            [prompt_chip()],
+            "no user tag: no Untagged"
+        );
+        let picked_unused = chips(
+            &[tag_use(tags::PROMPT, tags::PROMPT_NAME, 0)],
+            0,
+            &narrow("", &[tags::PROMPT], false),
+        );
+        assert_eq!(picked_unused.len(), 1, "picked stays to be unpicked");
+        assert!(picked_unused[0].selected && picked_unused[0].system);
+    }
+
+    #[test]
+    fn delete_all_counts_only_finished_prompts() {
+        let (list, _) = prompts_fixture();
+        assert_eq!(deletable_prompts(&list), 2, "the transcribing one stays");
+        let mut failed = tagged("f", State::Failed, "", &[tags::PROMPT]);
+        failed.error = Some("x".into());
+        assert_eq!(deletable_prompts(&[failed]), 0);
+        assert_eq!(deletable_prompts(&[]), 0);
+        assert_eq!(
+            deletable_prompts(&[tagged("t", State::Done, "a", &["t1"])]),
+            0
+        );
+    }
+
+    #[test]
+    fn delete_all_asks_once_and_a_cancel_offers_it_again() {
+        assert_eq!(prompt_action(0, false), PromptAction::None);
+        assert_eq!(
+            prompt_action(0, true),
+            PromptAction::None,
+            "nothing left to ask about"
+        );
+        assert_eq!(prompt_action(2, false), PromptAction::Offer(2));
+        assert_eq!(prompt_action(2, true), PromptAction::Confirm(2));
+        assert_eq!(
+            prompt_action(1, false),
+            PromptAction::Offer(1),
+            "after Cancel"
+        );
+    }
+
+    #[test]
+    fn the_built_in_tag_is_first_in_the_popovers_and_shown_by_its_translated_name() {
+        let (list, tags) = prompts_fixture();
+        let order: Vec<String> = system_first(&tags).into_iter().map(|u| u.tag.id).collect();
+        assert_eq!(order, [tags::PROMPT, "t1"]);
+        let mut later = tags.clone();
+        later.reverse();
+        assert_eq!(
+            system_first(&later)[0].tag.id,
+            tags::PROMPT,
+            "whatever its place"
+        );
+        assert_eq!(system_first(&[]), []);
+        let ticks: Vec<(String, bool)> = checklist(&later, &list[3])
+            .into_iter()
+            .map(|(tag, on)| (tag.id, on))
+            .collect();
+        assert_eq!(
+            ticks,
+            [(tags::PROMPT, false), ("t1", true)].map(|(id, on)| (id.to_string(), on))
+        );
+        let names: Vec<(String, bool)> = row_tags(&tags, &list[2])
+            .into_iter()
+            .map(|tag| (tag.name.clone(), tag.is_system()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("work".to_string(), false),
+                (t!("dictation.tags.prompt"), true)
+            ]
+        );
+        assert_eq!(tag_name(&tags[1].tag), "work");
+        assert_eq!(name_to_add(" prompt ").as_deref(), Ok(tags::PROMPT_NAME));
+        assert_eq!(name_to_add("prompts").as_deref(), Ok("prompts"));
     }
 
     #[test]

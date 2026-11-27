@@ -215,6 +215,8 @@ settings:
         label: "Модель мовлення"
       audio_days:
         label: "Зберігати записи"
+      prompt_days:
+        label: "Зберігати промпти"
       copy:
         label: "Копіювати текст"
       auto_paste:
@@ -423,6 +425,7 @@ settings:
     languages_more: "+%{count}"
     languages_filter: "Знайти мову"
     audio_days_description: "Скільки зберігається аудіо розпізнаного диктування. Текст зберігається завжди."
+    prompt_days_description: "Диктування з тегом «Промпт» видаляються після цього часу."
     keep_one: "1 день"
     keep_seven: "7 днів"
     keep_thirty: "30 днів"
@@ -1035,6 +1038,20 @@ dictation:
     edited: "змінено"
     play: "Відтворити запис"
     play_stop: "Зупинити відтворення"
+    prompts_hidden:
+      one: "%{count} промпт приховано"
+      few: "%{count} промпти приховано"
+      many: "%{count} промптів приховано"
+      other: "%{count} промпту приховано"
+    show_prompts: "Показати промпти"
+    delete_prompts: "Видалити всі промпти (%{count})"
+    delete_prompts_question:
+      one: "Видалити %{count} диктування?"
+      few: "Видалити %{count} диктування?"
+      many: "Видалити %{count} диктувань?"
+      other: "Видалити %{count} диктування?"
+  tags:
+    prompt: "Промпт"
   tag:
     empty: "Тег повинен мати назву."
     too_long: "Назва тегу — не довша за %{max} символів."

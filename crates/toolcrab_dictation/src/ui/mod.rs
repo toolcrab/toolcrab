@@ -182,6 +182,8 @@ pub struct DictationModel {
     pub items: Rc<Vec<logic::Item>>,
     /// Every tag with its use count, most used first; a rename changes no revision.
     pub tags: Rc<Vec<TagUse>>,
+    /// Of every dictation, not only `listed` (`logic::deletable_prompts`).
+    pub deletable_prompts: usize,
     revision: u64,
     /// Why the last start from the section did not happen; cleared by the next change of phase.
     pub refusal: Option<String>,
@@ -208,6 +210,7 @@ impl DictationModel {
                 listed: Rc::default(),
                 items: Rc::default(),
                 tags: Rc::default(),
+                deletable_prompts: 0,
                 revision: 0,
                 refusal: None,
             };
@@ -249,7 +252,10 @@ impl DictationModel {
         let revision = self.revision;
         let rows = shared
             .read_snapshot(|s| {
-                (s.revision != revision).then(|| (s.revision, logic::listed(&s.dictations)))
+                (s.revision != revision).then(|| {
+                    let deletable = logic::deletable_prompts(&s.dictations);
+                    (s.revision, logic::listed(&s.dictations), deletable)
+                })
             })
             .flatten();
         let tags = shared.read_snapshot(|s| s.tags.clone()).unwrap_or_default();
@@ -270,8 +276,12 @@ impl DictationModel {
         (self.playing, self.speaker) = (playing, speaker);
         (self.recording, self.phase, self.model, self.mic, self.draft) =
             (recording, phase, state, mic, draft);
-        if let Some((revision, listed)) = rows {
+        if let Some((revision, listed, deletable)) = rows {
             self.revision = revision;
+            if self.deletable_prompts != deletable {
+                self.deletable_prompts = deletable;
+                changed = true;
+            }
             if *self.listed != listed {
                 self.items = Rc::new(logic::items(&listed));
                 self.listed = Rc::new(listed);

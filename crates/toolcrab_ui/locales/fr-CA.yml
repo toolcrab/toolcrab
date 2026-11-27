@@ -209,6 +209,8 @@ settings:
         label: "Modèle vocal"
       audio_days:
         label: "Garder les enregistrements"
+      prompt_days:
+        label: "Garder les prompts"
       copy:
         label: "Copier le texte"
       auto_paste:
@@ -416,6 +418,7 @@ settings:
     languages_more: "+%{count}"
     languages_filter: "Chercher une langue"
     audio_days_description: "Durée de conservation de l’audio d’une dictée transcrite. Son texte est toujours gardé."
+    prompt_days_description: "Les dictées avec l’étiquette « Prompt » sont supprimées après ce délai."
     keep_one: "1 jour"
     keep_seven: "7 jours"
     keep_thirty: "30 jours"
@@ -1006,6 +1009,18 @@ dictation:
     edited: "modifiée"
     play: "Écouter l’enregistrement"
     play_stop: "Arrêter la lecture"
+    prompts_hidden:
+      one: "%{count} prompt est masqué"
+      many: "%{count} prompts sont masqués"
+      other: "%{count} prompts sont masqués"
+    show_prompts: "Afficher les prompts"
+    delete_prompts: "Supprimer tous les prompts (%{count})"
+    delete_prompts_question:
+      one: "Supprimer %{count} dictée?"
+      many: "Supprimer %{count} dictées?"
+      other: "Supprimer %{count} dictées?"
+  tags:
+    prompt: "Prompt"
   tag:
     empty: "Une étiquette doit avoir un nom."
     too_long: "Le nom d’une étiquette compte au plus %{max} caractères."

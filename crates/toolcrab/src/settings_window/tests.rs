@@ -298,7 +298,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("color", 12),
             ("monitor", 1),
             ("timer", 3),
-            ("dictation", 10),
+            ("dictation", 11),
             ("processes", 1),
             ("homebrew", 2),
         ]
@@ -1670,6 +1670,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "dictation.fallback_language",
             "dictation.languages",
             "dictation.model",
+            "dictation.prompt_days",
             "features.dictation",
             "features.homebrew",
             "features.timer",

@@ -250,8 +250,8 @@ impl FeatureUi for DictationFeatureUi {
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
         Some(match key {
             "hotkey" => toolcrab_ui::hotkeys::rebind,
-            "languages" | "fallback_language" | "model" | "audio_days" | "copy" | "auto_paste"
-            | "panel_place" => apply,
+            "languages" | "fallback_language" | "model" | "audio_days" | "prompt_days" | "copy"
+            | "auto_paste" | "panel_place" => apply,
             _ => return None,
         })
     }
@@ -426,7 +426,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
     let model_field = Control::words("dictation.model", model_options, |cx| {
         SharedString::from(dictation_settings(cx).model().id)
     });
-    let days_options = AudioDays::ALL
+    let days_options: Vec<(SharedString, SharedString)> = AudioDays::ALL
         .into_iter()
         .map(|days| {
             (
@@ -435,6 +435,9 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
             )
         })
         .collect();
+    let prompt_days_field = Control::words("dictation.prompt_days", days_options.clone(), |cx| {
+        SharedString::from(dictation_settings(cx).prompt_days().as_config())
+    });
     let days_field = Control::words("dictation.audio_days", days_options, |cx| {
         SharedString::from(dictation_settings(cx).audio_days().as_config())
     });
@@ -504,10 +507,20 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
         ),
         delivery,
         panel_group(&current),
-        Group::new().row(
-            Row::new(Text::SettingLabel("dictation.audio_days"), days_field)
-                .description(Text::Key(key!("settings.dictation.audio_days_description"))),
-        ),
+        Group::new()
+            .row(
+                Row::new(Text::SettingLabel("dictation.audio_days"), days_field)
+                    .description(Text::Key(key!("settings.dictation.audio_days_description"))),
+            )
+            .row(
+                Row::new(
+                    Text::SettingLabel("dictation.prompt_days"),
+                    prompt_days_field,
+                )
+                .description(Text::Key(key!(
+                    "settings.dictation.prompt_days_description"
+                ))),
+            ),
     ]
 }
 
@@ -810,6 +823,7 @@ mod tests {
                 None,
                 Some("dictation.panel_place"),
                 Some("dictation.audio_days"),
+                Some("dictation.prompt_days"),
             ],
             "the permission follows the paste switch"
         );

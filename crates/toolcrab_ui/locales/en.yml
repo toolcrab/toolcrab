@@ -211,6 +211,8 @@ settings:
         label: "Speech model"
       audio_days:
         label: "Keep recordings"
+      prompt_days:
+        label: "Keep prompts"
       copy:
         label: "Copy the text"
       auto_paste:
@@ -418,6 +420,7 @@ settings:
     languages_more: "+%{count}"
     languages_filter: "Find a language"
     audio_days_description: "How long the audio of a transcribed dictation is kept. Its text is always kept."
+    prompt_days_description: "Dictations with the Prompt tag are deleted after this time."
     keep_one: "1 day"
     keep_seven: "7 days"
     keep_thirty: "30 days"
@@ -1001,6 +1004,16 @@ dictation:
     edited: "edited"
     play: "Play the recording"
     play_stop: "Stop playing"
+    prompts_hidden:
+      one: "%{count} prompt is hidden"
+      other: "%{count} prompts are hidden"
+    show_prompts: "Show prompts"
+    delete_prompts: "Delete all prompts (%{count})"
+    delete_prompts_question:
+      one: "Delete %{count} dictation?"
+      other: "Delete %{count} dictations?"
+  tags:
+    prompt: "Prompt"
   tag:
     empty: "A tag needs a name."
     too_long: "A tag name has at most %{max} characters."

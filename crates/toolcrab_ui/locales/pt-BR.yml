@@ -209,6 +209,8 @@ settings:
         label: "Modelo de fala"
       audio_days:
         label: "Manter gravações"
+      prompt_days:
+        label: "Manter prompts"
       copy:
         label: "Copiar o texto"
       auto_paste:
@@ -416,6 +418,7 @@ settings:
     languages_more: "+%{count}"
     languages_filter: "Buscar idioma"
     audio_days_description: "Por quanto tempo o áudio de um ditado transcrito é mantido. O texto é sempre mantido."
+    prompt_days_description: "Ditados com a tag “Prompt” são excluídos após esse tempo."
     keep_one: "1 dia"
     keep_seven: "7 dias"
     keep_thirty: "30 dias"
@@ -1006,6 +1009,18 @@ dictation:
     edited: "editado"
     play: "Reproduzir a gravação"
     play_stop: "Parar a reprodução"
+    prompts_hidden:
+      one: "%{count} prompt está oculto"
+      many: "%{count} prompts estão ocultos"
+      other: "%{count} prompts estão ocultos"
+    show_prompts: "Mostrar prompts"
+    delete_prompts: "Excluir todos os prompts (%{count})"
+    delete_prompts_question:
+      one: "Excluir %{count} ditado?"
+      many: "Excluir %{count} ditados?"
+      other: "Excluir %{count} ditados?"
+  tags:
+    prompt: "Prompt"
   tag:
     empty: "Uma tag precisa de um nome."
     too_long: "O nome de uma tag tem no máximo %{max} caracteres."

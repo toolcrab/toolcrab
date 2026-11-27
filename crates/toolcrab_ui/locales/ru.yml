@@ -215,6 +215,8 @@ settings:
         label: "Модель речи"
       audio_days:
         label: "Хранить записи"
+      prompt_days:
+        label: "Хранить промпты"
       copy:
         label: "Копировать текст"
       auto_paste:
@@ -423,6 +425,7 @@ settings:
     languages_more: "+%{count}"
     languages_filter: "Найти язык"
     audio_days_description: "Сколько хранится аудио распознанной диктовки. Текст хранится всегда."
+    prompt_days_description: "Диктовки с тегом «Промпт» удаляются по истечении этого срока."
     keep_one: "1 день"
     keep_seven: "7 дней"
     keep_thirty: "30 дней"
@@ -1035,6 +1038,20 @@ dictation:
     edited: "изменена"
     play: "Воспроизвести запись"
     play_stop: "Остановить воспроизведение"
+    prompts_hidden:
+      one: "%{count} промпт скрыт"
+      few: "%{count} промпта скрыто"
+      many: "%{count} промптов скрыто"
+      other: "%{count} промпта скрыто"
+    show_prompts: "Показать промпты"
+    delete_prompts: "Удалить все промпты (%{count})"
+    delete_prompts_question:
+      one: "Удалить %{count} диктовку?"
+      few: "Удалить %{count} диктовки?"
+      many: "Удалить %{count} диктовок?"
+      other: "Удалить %{count} диктовки?"
+  tags:
+    prompt: "Промпт"
   tag:
     empty: "У тега должно быть имя."
     too_long: "Имя тега — не длиннее %{max} символов."

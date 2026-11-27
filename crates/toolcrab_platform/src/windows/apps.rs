@@ -403,7 +403,7 @@ impl ScreenDc {
     fn new() -> Option<Self> {
         // SAFETY: no window asks for the whole screen's context; `drop` releases it.
         let dc = unsafe { GetDC(None) };
-        (!dc.is_invalid()).then_some(Self(dc))
+        (!dc.is_invalid()).then(|| Self(dc))
     }
 }
 

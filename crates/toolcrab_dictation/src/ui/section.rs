@@ -34,16 +34,17 @@ use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, host, icon_button
 use super::DictationModel;
 use super::contract::{DictationUi, dictation_settings, model_label, model_state};
 use super::logic::{
-    self, ChipId, MainButton, Narrow, Player, RowView, Save, Shown, Status, Step, blocker_text,
-    day_text, main_button, mic_problem_text, row_view, section_height, setup, status_text,
+    self, ChipId, MainButton, Narrow, Player, PromptAction, RowView, Save, Shown, Status, Step,
+    blocker_text, day_text, main_button, mic_problem_text, row_view, section_height, setup,
+    status_text,
 };
 use super::panel::{self, BARS, Phase, bars, elapsed_text};
 use crate::commands::{
-    AUDIO_GONE, COPY, DELETE, EDIT, EDIT_EMPTY, MIC_ASKED, MIC_BLOCKED, MicAccess, PLAY,
-    PLAY_RECORDING, PLAY_STOP, RETRY, TAG_ADD, TAG_DELETE, TAG_REMOVE, TAG_RENAME, TOGGLE,
+    AUDIO_GONE, COPY, DELETE, DELETE_PROMPTS, EDIT, EDIT_EMPTY, MIC_ASKED, MIC_BLOCKED, MicAccess,
+    PLAY, PLAY_RECORDING, PLAY_STOP, RETRY, TAG_ADD, TAG_DELETE, TAG_REMOVE, TAG_RENAME, TOGGLE,
     mic_access, name_refusal, speaker_text,
 };
-use crate::service::{Dictation, NameError};
+use crate::service::{Dictation, NameError, Tag, tags::PROMPT};
 use crate::{ID, Shared};
 
 /// How often the level and the time are redrawn while recording.
@@ -103,7 +104,7 @@ pub fn wanted_height(cx: &App) -> f32 {
     let model = ui.0.read(cx);
     let notes = usize::from(model.refusal.is_some()) + usize::from(model.mic.is_some());
     let items = model.items.clone();
-    let chips = !model.tags.is_empty();
+    let chips = logic::has_chips(&model.tags);
     let today = calendar::local_day(now_ms(), offset_at(now_ms()));
     let days = calendar::runs(&items, |item| {
         calendar::day(item.started_at, offset_at(item.started_at), today)
@@ -220,6 +221,8 @@ enum Manage {
     Rename(String),
     /// Asks once: a tag comes off every dictation.
     Delete(String),
+    /// Asks once: the finished prompts are deleted.
+    DeletePrompts,
 }
 
 pub struct DictationSection {
@@ -806,7 +809,7 @@ impl DictationSection {
         text: Option<(String, Vec<Range<usize>>)>,
         expandable: bool,
         open: Option<(Option<AnyElement>, AnyElement)>,
-        tags: Vec<String>,
+        tags: Vec<Tag>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let (editing, controls) = match open {
@@ -864,11 +867,15 @@ impl DictationSection {
                 }
             })
         });
-        let chips = tags.into_iter().map(|name| {
-            TagChip::secondary()
-                .xsmall()
+        let chips = tags.into_iter().map(|tag| {
+            let chip = if tag.is_system() {
+                TagChip::info().outline()
+            } else {
+                TagChip::secondary()
+            };
+            chip.xsmall()
                 .flex_none()
-                .child(logic::short_name(&name))
+                .child(logic::short_name(&tag.name))
         });
         let chevron = div()
             .w(px(CHEVRON_WIDTH))
@@ -1182,8 +1189,17 @@ impl DictationSection {
             .into_iter()
             .map(|(tag, on)| {
                 let row = id.to_string();
-                Checkbox::new(SharedString::from(format!("dictation-tag-{id}-{}", tag.id)))
-                    .label(tag.name.clone())
+                let name = logic::tag_name(&tag);
+                let checkbox =
+                    Checkbox::new(SharedString::from(format!("dictation-tag-{id}-{}", tag.id)));
+                let checkbox = if tag.is_system() {
+                    checkbox
+                        .accessibility_label(name.clone())
+                        .child(TagChip::info().outline().xsmall().child(name))
+                } else {
+                    checkbox.label(name)
+                };
+                checkbox
                     .checked(on)
                     .on_click(move |checked, _, cx| {
                         if *checked {
@@ -1260,10 +1276,14 @@ impl DictationSection {
     }
 
     fn manage_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let tags = self.model.read(cx).tags.clone();
+        let tags = logic::system_first(&self.model.read(cx).tags);
+        let divider = tags.len() > 1;
         let rows: Vec<AnyElement> = tags
             .iter()
             .map(|u| {
+                if u.tag.is_system() {
+                    return self.prompt_entry(u.count, divider, cx);
+                }
                 let (tag_id, name) = (u.tag.id.clone(), u.tag.name.clone());
                 let element = |what: &str| SharedString::from(format!("dictation-{what}-{tag_id}"));
                 let theme = cx.theme();
@@ -1410,6 +1430,99 @@ impl DictationSection {
             .into_any_element()
     }
 
+    /// The built-in tag in the tags popover: its name and use, no Rename or Delete, and while
+    /// finished prompts exist "Delete all prompts", asked once in place; a line under it while
+    /// `divider` (user tags follow).
+    fn prompt_entry(&self, count: usize, divider: bool, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let deletable = self.model.read(cx).deletable_prompts;
+        let head = h_flex()
+            .gap_1()
+            .items_center()
+            .child(
+                div().flex_1().min_w_0().child(
+                    TagChip::info()
+                        .outline()
+                        .xsmall()
+                        .child(t!("dictation.tags.prompt")),
+                ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(theme.muted_foreground)
+                    .child(toolcrab_ui::i18n::count(count as u64)),
+            );
+        let action = match logic::prompt_action(deletable, self.manage == Manage::DeletePrompts) {
+            PromptAction::None => None,
+            PromptAction::Confirm(deletable) => Some(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(tokens::TEXT_SMALL))
+                            .text_color(theme.foreground)
+                            .child(toolcrab_ui::tn!(
+                                "dictation.section.delete_prompts_question",
+                                deletable as u64
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .justify_end()
+                            .child(
+                                Button::new("dictation-prompts-delete-cancel")
+                                    .xsmall()
+                                    .ghost()
+                                    .label(t!("dictation.section.cancel"))
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.set_manage(Manage::List, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("dictation-prompts-delete-confirm")
+                                    .xsmall()
+                                    .danger()
+                                    .label(t!("dictation.section.delete"))
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        dispatch_with(DELETE_PROMPTS, json!({}), cx);
+                                        view.set_manage(Manage::List, cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            ),
+            PromptAction::Offer(deletable) => Some(
+                h_flex()
+                    .justify_end()
+                    .child(
+                        Button::new("dictation-prompts-delete")
+                            .xsmall()
+                            .ghost()
+                            .icon(Lucide::Trash)
+                            .label(t!(
+                                "dictation.section.delete_prompts",
+                                count = toolcrab_ui::i18n::count(deletable as u64)
+                            ))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.set_manage(Manage::DeletePrompts, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+        };
+        v_flex()
+            .gap_1()
+            .when(divider, |entry| {
+                entry.pb_1().border_b_1().border_color(theme.border)
+            })
+            .child(head)
+            .children(action)
+            .into_any_element()
+    }
+
     /// The search field, and under it the chips row while there are tags.
     fn filters(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let fields = self.fields.as_ref()?;
@@ -1431,10 +1544,14 @@ impl DictationSection {
                 let label = format!("{short} {}", toolcrab_ui::i18n::count(chip.count as u64));
                 let cut = short != chip.name;
                 let id = chip.id.clone();
-                Button::new(SharedString::from(format!("dictation-chip-{at}")))
-                    .xsmall()
-                    .ghost()
-                    .selected(chip.selected)
+                let button =
+                    Button::new(SharedString::from(format!("dictation-chip-{at}"))).xsmall();
+                let button = match (chip.system, chip.selected) {
+                    (true, true) => button.info(),
+                    (true, false) => button.info().outline(),
+                    (false, selected) => button.ghost().selected(selected),
+                };
+                button
                     .label(label)
                     .when(cut, |button| {
                         button.tooltip(toolcrab_ui::tooltip::text(chip.name.clone()))
@@ -1493,7 +1610,32 @@ impl DictationSection {
             return empty(t!("dictation.section.empty"));
         }
         if shown.is_empty() {
-            return empty(t!("dictation.section.no_matches"));
+            let hidden = logic::hidden_prompts(&listed, &tags, &self.narrow);
+            if hidden == 0 {
+                return empty(t!("dictation.section.no_matches"));
+            }
+            return v_flex()
+                .h(px(tokens::EMPTY_STATE_HEIGHT))
+                .gap_1()
+                .items_center()
+                .justify_center()
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(theme.muted_foreground)
+                .child(toolcrab_ui::tn!(
+                    "dictation.section.prompts_hidden",
+                    hidden as u64
+                ))
+                .child(
+                    Button::new("dictation-prompts-show")
+                        .xsmall()
+                        .info()
+                        .outline()
+                        .label(t!("dictation.section.show_prompts"))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.toggle_chip(&ChipId::Tag(PROMPT.to_string()), cx)
+                        })),
+                )
+                .into_any_element();
         }
         let muted = theme.muted_foreground;
         let now = now_ms();

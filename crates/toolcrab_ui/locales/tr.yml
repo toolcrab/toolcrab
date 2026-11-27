@@ -203,6 +203,8 @@ settings:
         label: "Konuşma modeli"
       audio_days:
         label: "Kayıtları sakla"
+      prompt_days:
+        label: "Promptları sakla"
       copy:
         label: "Metni kopyala"
       auto_paste:
@@ -409,6 +411,7 @@ settings:
     languages_more: "+%{count}"
     languages_filter: "Dil ara"
     audio_days_description: "Metne çevrilmiş bir dikte sesinin ne kadar saklanacağı. Metni her zaman saklanır."
+    prompt_days_description: "“Prompt” etiketli dikteler bu süreden sonra silinir."
     keep_one: "1 gün"
     keep_seven: "7 gün"
     keep_thirty: "30 gün"
@@ -977,6 +980,16 @@ dictation:
     edited: "düzenlendi"
     play: "Kaydı oynat"
     play_stop: "Oynatmayı durdur"
+    prompts_hidden:
+      one: "%{count} prompt gizli"
+      other: "%{count} prompt gizli"
+    show_prompts: "Promptları göster"
+    delete_prompts: "Tüm promptları sil (%{count})"
+    delete_prompts_question:
+      one: "%{count} dikte silinsin mi?"
+      other: "%{count} dikte silinsin mi?"
+  tags:
+    prompt: "Prompt"
   tag:
     empty: "Bir etiketin adı olmalı."
     too_long: "Etiket adı en fazla %{max} karakter olabilir."

@@ -197,6 +197,8 @@ settings:
         label: "音声モデル"
       audio_days:
         label: "録音の保存期間"
+      prompt_days:
+        label: "プロンプトの保存期間"
       copy:
         label: "テキストをコピー"
       auto_paste:
@@ -402,6 +404,7 @@ settings:
     languages_more: "+%{count}"
     languages_filter: "言語を検索"
     audio_days_description: "文字起こし済みの音声入力の音声を保存する期間です。テキストは常に保存されます。"
+    prompt_days_description: "「プロンプト」タグの付いた音声入力は、この期間が過ぎると削除されます。"
     keep_one: "1日"
     keep_seven: "7日"
     keep_thirty: "30日"
@@ -948,6 +951,14 @@ dictation:
     edited: "編集済み"
     play: "録音を再生"
     play_stop: "再生を停止"
+    prompts_hidden:
+      other: "%{count}件のプロンプトを非表示中"
+    show_prompts: "プロンプトを表示"
+    delete_prompts: "すべてのプロンプトを削除（%{count}）"
+    delete_prompts_question:
+      other: "%{count}件の音声入力を削除しますか？"
+  tags:
+    prompt: "プロンプト"
   tag:
     empty: "タグには名前が必要です。"
     too_long: "タグ名は%{max}文字までです。"

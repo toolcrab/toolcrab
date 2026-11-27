@@ -203,6 +203,8 @@ settings:
         label: "Sprachmodell"
       audio_days:
         label: "Aufnahmen behalten"
+      prompt_days:
+        label: "Prompts behalten"
       copy:
         label: "Text kopieren"
       auto_paste:
@@ -409,6 +411,7 @@ settings:
     languages_more: "+%{count}"
     languages_filter: "Sprache suchen"
     audio_days_description: "Wie lange der Ton eines erkannten Diktats bleibt. Sein Text bleibt immer."
+    prompt_days_description: "Diktate mit dem Tag „Prompt“ werden nach dieser Zeit gelöscht."
     keep_one: "1 Tag"
     keep_seven: "7 Tage"
     keep_thirty: "30 Tage"
@@ -977,6 +980,16 @@ dictation:
     edited: "bearbeitet"
     play: "Aufnahme abspielen"
     play_stop: "Wiedergabe beenden"
+    prompts_hidden:
+      one: "%{count} Prompt ist ausgeblendet"
+      other: "%{count} Prompts sind ausgeblendet"
+    show_prompts: "Prompts zeigen"
+    delete_prompts: "Alle Prompts löschen (%{count})"
+    delete_prompts_question:
+      one: "%{count} Diktat löschen?"
+      other: "%{count} Diktate löschen?"
+  tags:
+    prompt: "Prompt"
   tag:
     empty: "Ein Tag braucht einen Namen."
     too_long: "Ein Tag-Name hat höchstens %{max} Zeichen."
