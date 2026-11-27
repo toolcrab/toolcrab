@@ -586,6 +586,40 @@ pub fn status_text(status: &Status) -> Option<String> {
     }
 }
 
+/// Whether the row of `d` opens to its whole text: only one with words. A row waiting,
+/// transcribing from nothing or failed without words has nothing to open.
+pub fn expandable(d: &Dictation) -> bool {
+    !d.text.trim().is_empty()
+}
+
+/// The open row after a click on the text of `clicked` while `open` is open: the open one
+/// closes, another with words opens instead (one row open at a time), one without words
+/// changes nothing.
+pub fn click_open(open: Option<&str>, clicked: &Dictation) -> Option<String> {
+    if open == Some(clicked.id.as_str()) {
+        None
+    } else if expandable(clicked) {
+        Some(clicked.id.clone())
+    } else {
+        open.map(str::to_string)
+    }
+}
+
+/// The open row over a change of `listed`: forgotten once its dictation is gone (deleted, or
+/// past the newest `MAX_ROWS`) or has no words. One hidden by a search or the chips stays open,
+/// and shows open again when the list lets it through.
+pub fn still_open(open: Option<String>, listed: &[Dictation]) -> Option<String> {
+    open.filter(|id| listed.iter().any(|d| d.id == *id && expandable(d)))
+}
+
+/// The whole text of an open row, as dictated (line breaks kept, the ends trimmed), and the
+/// byte ranges of `query`'s words in it: none without a search.
+pub fn full_text(d: &Dictation, query: &str) -> (String, Vec<Range<usize>>) {
+    let text = d.text.trim().to_string();
+    let ranges = matches(&text, query);
+    (text, ranges)
+}
+
 /// A day header's text.
 pub fn day_text(day: Day) -> String {
     match day {
@@ -610,6 +644,21 @@ pub const DAY_HEIGHT: f32 = 22.0;
 pub const CHIPS_HEIGHT: f32 = 22.0;
 /// The list is sized for this many rows; more scroll.
 const VISIBLE_ROWS: usize = 5;
+/// An open row's text scrolls past this height (about eight lines), so one open row leaves
+/// room for others in a full list; the section's height does not change when a row opens.
+pub const OPEN_TEXT_MAX_HEIGHT: f32 = 136.0;
+const _: () = {
+    let list = VISIBLE_ROWS as f32 * (ROW_HEIGHT + tokens::ROW_GAP) + DAY_HEIGHT;
+    let open_row = OPEN_TEXT_MAX_HEIGHT + LINE_HEIGHT + 8.0;
+    assert!(
+        open_row + ROW_HEIGHT + tokens::ROW_GAP <= list,
+        "another row stays in sight beside an open one in a full list"
+    );
+    assert!(
+        OPEN_TEXT_MAX_HEIGHT > ROW_HEIGHT,
+        "open shows more than closed"
+    );
+};
 
 /// The height the section wants with `steps` open setup steps, `notes` lines of reasons under
 /// the button, and `rows` dictations in `days` day runs (the visible part), with the search
@@ -678,7 +727,10 @@ mod tests {
             done: 10,
             total: 100,
         };
-        let failed = ModelState::Failed("offline".into());
+        let failed = ModelState::Failed(crate::service::DownloadFailure {
+            cause: crate::service::FailureCause::Network,
+            detail: "offline".into(),
+        });
         for state in [&MISSING, &downloading, &failed] {
             assert_eq!(
                 setup(
@@ -1574,6 +1626,97 @@ mod tests {
         );
         assert_eq!(name_to_rename(&tags, "t1", ""), Err(NameError::Empty));
         assert_eq!(name_to_rename(&[], "t1", " job ").unwrap(), "job");
+    }
+
+    #[test]
+    fn a_click_opens_a_row_closes_it_again_and_moves_to_another() {
+        let (list, _) = listed_fixture();
+        let [e, d, c, _, a] = [0, 1, 2, 3, 4].map(|n| &list[n]);
+        let opened = click_open(None, d);
+        assert_eq!(opened.as_deref(), Some("d"));
+        assert_eq!(click_open(opened.as_deref(), d), None, "again: closed");
+        assert_eq!(
+            click_open(Some("d"), c).as_deref(),
+            Some("c"),
+            "one open at a time"
+        );
+        assert_eq!(
+            click_open(Some("d"), e).as_deref(),
+            Some("d"),
+            "a row without words changes nothing"
+        );
+        assert_eq!(click_open(None, a), None, "failed without words");
+        assert_eq!(
+            click_open(Some("gone"), c).as_deref(),
+            Some("c"),
+            "an open id no row has any more"
+        );
+    }
+
+    #[test]
+    fn only_a_row_with_words_opens_whatever_its_state() {
+        let opens = |state, text| expandable(&dictation_in(state, text));
+        assert!(opens(State::Done, "Hello"));
+        assert!(
+            opens(State::Transcribing, "So far"),
+            "the words decoded so far"
+        );
+        assert!(opens(State::Failed, "Half a sentence"));
+        for state in [
+            State::Recording,
+            State::Pending,
+            State::Transcribing,
+            State::Failed,
+            State::Done,
+        ] {
+            assert!(!opens(state, ""), "{state:?} without words");
+            assert!(!opens(state, " \n\t "), "{state:?} with white space only");
+        }
+    }
+
+    #[test]
+    fn the_open_row_is_forgotten_when_deleted_or_left_without_words_but_not_when_hidden() {
+        let (mut list, tags) = listed_fixture();
+        let open = Some("d".to_string());
+        assert_eq!(still_open(open.clone(), &list), open);
+        assert_eq!(still_open(None, &list), None);
+        let hidden = shown(&list, &tags, &narrow("bank", &[], false));
+        assert_eq!(ids(&list, &hidden), ["c"], "d is filtered out");
+        assert_eq!(
+            still_open(open.clone(), &list),
+            open,
+            "kept while hidden, open again when shown"
+        );
+        let mut deleted = list.clone();
+        deleted.retain(|d| d.id != "d");
+        assert_eq!(still_open(open.clone(), &deleted), None, "deleted");
+        assert_eq!(still_open(open.clone(), &[]), None, "the list emptied");
+        list[1].text = "  ".into();
+        assert_eq!(still_open(open, &list), None, "no words any more");
+    }
+
+    #[test]
+    fn an_open_row_shows_its_whole_text_with_the_searchs_words_marked() {
+        let long = format!(
+            "Start.\n\n{} needle {} end",
+            "a ".repeat(200),
+            "b ".repeat(200)
+        );
+        let d = dictation_in(State::Done, &format!("  {long}\n"));
+        let (text, ranges) = full_text(&d, "");
+        assert_eq!(text, long, "whole, line breaks kept, ends trimmed");
+        assert!(
+            text.chars().count() > PREVIEW_CHARS,
+            "more than the preview"
+        );
+        assert!(ranges.is_empty(), "no search: nothing marked");
+        let (text, ranges) = full_text(&d, "  NEEDLE start ");
+        let marked: Vec<&str> = ranges.iter().map(|r| &text[r.clone()]).collect();
+        assert_eq!(marked, ["Start", "needle"]);
+        let cyrillic = dictation_in(State::Done, "Привет, Мир");
+        let (text, ranges) = full_text(&cyrillic, "мир");
+        assert_eq!(&text[ranges[0].clone()], "Мир");
+        assert!(full_text(&dictation_in(State::Done, ""), "x").1.is_empty());
     }
 
     #[test]

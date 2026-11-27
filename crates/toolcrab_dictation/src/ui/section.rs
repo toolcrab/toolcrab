@@ -215,6 +215,8 @@ pub struct DictationSection {
     narrow: Narrow,
     /// The row whose tag popover is open; its "+" stays shown.
     tagging: Option<String>,
+    /// The row open to its whole text (`logic::click_open`, `logic::still_open`).
+    open: Option<String>,
     /// Why the tag popover's last name was refused.
     tag_error: Option<String>,
     manage: Manage,
@@ -242,6 +244,7 @@ impl DictationSection {
             fields: None,
             narrow: Narrow::default(),
             tagging: None,
+            open: None,
             tag_error: None,
             manage: Manage::List,
             rename_error: None,
@@ -311,6 +314,15 @@ impl DictationSection {
             placeholders,
             _events: events,
         });
+    }
+
+    /// A click on the text of row `id`: opens it to its whole text or closes it.
+    fn click_text(&mut self, id: &str, cx: &mut Context<Self>) {
+        let listed = self.model.read(cx).listed.clone();
+        if let Some(clicked) = listed.iter().find(|d| d.id == id) {
+            self.open = logic::click_open(self.open.as_deref(), clicked);
+            cx.notify();
+        }
     }
 
     fn toggle_chip(&mut self, chip: &ChipId, cx: &mut Context<Self>) {
@@ -681,12 +693,17 @@ impl DictationSection {
 
     /// One row: its text (or the snippet around a search's match, the match marked), its time,
     /// status and tags; then Try again when it failed, "+" for its tags (shown on hover or while
-    /// open), More and Copy nearest the edge.
+    /// open), More and Copy nearest the edge. A click on the text of a row with words
+    /// (`expandable`) opens it: `text` is then its whole text (`logic::full_text`), wrapped and
+    /// scrolling past `logic::OPEN_TEXT_MAX_HEIGHT`, with a chevron before the time saying so.
+    #[allow(clippy::too_many_arguments)]
     fn row(
         &self,
         id: &str,
         row: RowView,
-        snippet: Option<(String, Vec<Range<usize>>)>,
+        text: Option<(String, Vec<Range<usize>>)>,
+        expandable: bool,
+        open: bool,
         tags: Vec<String>,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -711,48 +728,77 @@ impl DictationSection {
             font_weight: Some(gpui::FontWeight::SEMIBOLD),
             ..HighlightStyle::default()
         };
-        let text: Option<AnyElement> = match snippet {
-            Some((snippet, ranges)) => Some(
-                StyledText::new(snippet)
+        let text: Option<AnyElement> = match text {
+            Some((text, ranges)) => Some(
+                StyledText::new(text)
                     .with_highlights(ranges.into_iter().map(|range| (range, mark)))
                     .into_any_element(),
             ),
             None if !row.text.is_empty() => Some(row.text.clone().into_any_element()),
             None => None,
         };
+        let element = |name: &str| SharedString::from(format!("dictation-{name}-{id}"));
+        let text = text.map(|text| {
+            let block = div().text_size(px(tokens::TEXT_BODY));
+            if open {
+                block
+                    .id(element("text"))
+                    .max_h(px(logic::OPEN_TEXT_MAX_HEIGHT))
+                    .overflow_y_scroll()
+                    .child(text)
+                    .into_any_element()
+            } else {
+                block
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(text)
+                    .into_any_element()
+            }
+        });
         let chips = tags.into_iter().map(|name| {
             TagChip::secondary()
                 .xsmall()
                 .flex_none()
                 .child(logic::short_name(&name))
         });
+        let chevron = div()
+            .w(px(CHEVRON_WIDTH))
+            .flex_none()
+            .when(expandable, |slot| {
+                let icon = if open {
+                    Lucide::ChevronUp
+                } else {
+                    Lucide::ChevronDown
+                };
+                slot.child(Icon::from(icon).xsmall().text_color(muted))
+            });
         let body = v_flex()
+            .id(element("body"))
             .flex_1()
             .min_w_0()
             .gap_0p5()
-            .when_some(text, |body, text| {
-                body.child(
-                    div()
-                        .text_size(px(tokens::TEXT_BODY))
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .child(text),
-                )
-            })
+            .children(text)
+            // An open row's own controls (Edit, the audio player) go here, under its text.
             .child(
                 h_flex()
                     .gap_1()
                     .min_w_0()
                     .overflow_hidden()
+                    .items_center()
                     .text_size(px(tokens::TEXT_SMALL))
+                    .child(chevron)
                     .child(div().flex_none().text_color(muted).child(row.meta.clone()))
                     .when_some(status, |line, status| {
                         line.child(div().flex_none().text_color(muted).child("·"))
                             .child(status)
                     })
                     .children(chips),
-            );
-        let element = |name: &str| SharedString::from(format!("dictation-{name}-{id}"));
+            )
+            .when(expandable, |body| {
+                let id = id.to_string();
+                body.cursor_pointer()
+                    .on_click(cx.listener(move |view, _, _, cx| view.click_text(&id, cx)))
+            });
         let retry = row.can_retry.then(|| {
             let id = id.to_string();
             Button::new(element("retry"))
@@ -785,7 +831,13 @@ impl DictationSection {
             .px_2()
             .py_1()
             .gap(px(tokens::GAP))
-            .items_center()
+            .map(|line| {
+                if open {
+                    line.items_start()
+                } else {
+                    line.items_center()
+                }
+            })
             .rounded(px(tokens::RADIUS_CONTROL))
             .hover(|row| row.bg(theme.muted.opacity(0.5)))
             .child(body)
@@ -1172,10 +1224,17 @@ impl DictationSection {
                     .into_any_element(),
             );
             for row in &shown[range] {
-                let item = &items[row.index];
+                let (item, dictation) = (&items[row.index], &listed[row.index]);
                 let view = row_view(item, offset_at(item.started_at));
-                let names = logic::row_tags(&tags, &listed[row.index]);
-                children.push(self.row(&item.id, view, row.snippet.clone(), names, cx));
+                let names = logic::row_tags(&tags, dictation);
+                let open = self.open.as_deref() == Some(item.id.as_str());
+                let text = if open {
+                    Some(logic::full_text(dictation, &self.narrow.query))
+                } else {
+                    row.snippet.clone()
+                };
+                let expandable = logic::expandable(dictation);
+                children.push(self.row(&item.id, view, text, expandable, open, names, cx));
             }
         }
         div()
@@ -1195,6 +1254,9 @@ impl DictationSection {
 const POPOVER_WIDTH: f32 = 220.0;
 /// A popover's list of tags scrolls past this height.
 const LIST_MAX_HEIGHT: f32 = 180.0;
+/// The room before a row's time for its open / closed chevron, kept on a row without words so
+/// the times line up.
+const CHEVRON_WIDTH: f32 = 12.0;
 
 impl Render for DictationSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1208,6 +1270,8 @@ impl Render for DictationSection {
         self.ensure_fields(window, cx);
         let tags = self.model.read(cx).tags.clone();
         self.narrow.forget_gone(&tags);
+        let listed = self.model.read(cx).listed.clone();
+        self.open = logic::still_open(self.open.take(), &listed);
         let has_rows = !self.model.read(cx).items.is_empty();
         let steps = steps(cx);
         let setup = self.setup_block(&steps, cx);

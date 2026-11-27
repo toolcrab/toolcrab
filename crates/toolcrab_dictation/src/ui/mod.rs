@@ -101,6 +101,8 @@ pub struct ModelView {
     /// The text may be cut short with an ellipsis (a failure's reason has no length limit);
     /// else it keeps its whole width on one line and the row's label gives way.
     pub shortens: bool,
+    /// A failure's error as written (English, technical), shown in the text's tooltip.
+    pub detail: Option<String>,
 }
 
 /// The row of a model of `size` bytes in `state`. Progress past the total counts as the total.
@@ -113,6 +115,7 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
             button: button(key!("settings.dictation.model_download"), MODEL_DOWNLOAD),
             alert: Some(Severity::Warning),
             shortens: false,
+            detail: None,
         },
         ModelState::Downloading { done, total } => {
             let done = (*done).min(*total);
@@ -132,6 +135,7 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
                 button: button(key!("settings.dictation.model_cancel"), MODEL_CANCEL),
                 alert: None,
                 shortens: false,
+                detail: None,
             }
         }
         ModelState::Ready => ModelView {
@@ -140,13 +144,18 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
             button: None,
             alert: None,
             shortens: false,
+            detail: None,
         },
         ModelState::Failed(why) => ModelView {
-            text: t!("settings.dictation.model_failed", reason = why),
+            text: t!(
+                "settings.dictation.model_failed",
+                reason = contract::failure_reason(why)
+            ),
             fraction: None,
             button: button(key!("settings.dictation.model_retry"), MODEL_DOWNLOAD),
             alert: Some(Severity::Error),
             shortens: true,
+            detail: Some(why.detail.clone()),
         },
     }
 }
@@ -268,6 +277,7 @@ impl DictationModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::{DownloadFailure, FailureCause};
     use toolcrab_speech::languages::LANGUAGES;
 
     #[test]
@@ -305,6 +315,7 @@ mod tests {
                 button: button("Download", MODEL_DOWNLOAD),
                 alert: Some(Severity::Warning),
                 shortens: false,
+                detail: None,
             }
         );
         assert_eq!(
@@ -319,17 +330,43 @@ mod tests {
                 button: None,
                 alert: None,
                 shortens: false,
+                detail: None,
             }
         );
+        let failed = |cause, detail: &str| {
+            model_view(
+                &ModelState::Failed(DownloadFailure {
+                    cause,
+                    detail: detail.into(),
+                }),
+                MB,
+            )
+        };
         assert_eq!(
-            model_view(&ModelState::Failed("server answered 404".into()), MB),
+            failed(FailureCause::Server(404), "HTTP status 404"),
             ModelView {
-                text: "Download failed: server answered 404".into(),
+                text: "Download failed: the server answered with error 404".into(),
                 fraction: None,
                 button: button("Try again", MODEL_DOWNLOAD),
                 alert: Some(Severity::Error),
                 shortens: true,
+                detail: Some("HTTP status 404".into()),
             }
+        );
+        let full = failed(
+            FailureCause::DiskFull,
+            "disk error: No space left (os error 28)",
+        );
+        assert_eq!(full.text, "Download failed: the disk is full");
+        assert_eq!(
+            full.detail.as_deref(),
+            Some("disk error: No space left (os error 28)"),
+            "the raw text apart, for the tooltip"
+        );
+        assert_eq!(
+            failed(FailureCause::Unexpected, "").detail.as_deref(),
+            Some(""),
+            "an empty detail stays empty"
         );
     }
 
@@ -343,6 +380,7 @@ mod tests {
                 button: button("Cancel", MODEL_CANCEL),
                 alert: None,
                 shortens: false,
+                detail: None,
             }
         );
         let start = downloading(0, 574 * MB);

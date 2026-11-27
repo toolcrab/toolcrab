@@ -281,8 +281,8 @@ fn model_state_field() -> Control {
 }
 
 /// Fills `row` with the chosen model's state: the progress of a download, a mark, the text and
-/// the button that fits (Download, Cancel, Try again). Shared by the settings page and the
-/// section.
+/// the button that fits (Download, Cancel, Try again); a failure's raw error is in the text's
+/// tooltip, under the whole text. Shared by the settings page and the section.
 pub(super) fn model_state(row: Div, cx: &App) -> Div {
     let state = cx
         .try_global::<DictationUi>()
@@ -308,10 +308,14 @@ pub(super) fn model_state(row: Div, cx: &App) -> Div {
     } else {
         text.flex_none()
     };
+    let detail = view.detail.filter(|detail| !detail.trim().is_empty());
     let mut text = text
         .id("dictation-model-text")
-        .when(view.shortens, |text| {
-            let full = view.text.clone();
+        .when(view.shortens || detail.is_some(), |text| {
+            let full = match &detail {
+                Some(detail) => format!("{}\n{detail}", view.text),
+                None => view.text.clone(),
+            };
             text.tooltip(move |window, cx| {
                 Tooltip::new(toolcrab_ui::tooltip::text(&full)).build(window, cx)
             })
@@ -539,7 +543,13 @@ mod tests {
                 target: Target::Tool(ID),
             }]
         );
-        let failed = model_attention(Some(&ModelState::Failed("server answered 404".into())));
+        let failure = |cause, detail: &str| {
+            ModelState::Failed(DownloadFailure {
+                cause,
+                detail: detail.into(),
+            })
+        };
+        let failed = model_attention(Some(&failure(FailureCause::Server(404), "HTTP status 404")));
         assert_eq!(failed.len(), 1);
         assert_eq!(
             (failed[0].id, failed[0].severity, failed[0].target),
@@ -547,7 +557,7 @@ mod tests {
         );
         assert_eq!(failed[0].text, "Dictation: the model download failed");
         assert_eq!(
-            model_attention(Some(&ModelState::Failed("".into()))).len(),
+            model_attention(Some(&failure(FailureCause::Unexpected, ""))).len(),
             1
         );
     }
