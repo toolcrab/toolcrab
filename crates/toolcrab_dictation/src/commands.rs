@@ -40,6 +40,7 @@ pub const TAG_ADD: &str = "dictation.tag_add";
 pub const TAG_REMOVE: &str = "dictation.tag_remove";
 pub const TAG_RENAME: &str = "dictation.tag_rename";
 pub const TAG_DELETE: &str = "dictation.tag_delete";
+pub const DELETE_PROMPTS: &str = "dictation.delete_prompts";
 
 /// The UI texts of a refused tag name (`NameError`).
 pub const TAG_EMPTY: &str = key!("dictation.tag.empty");
@@ -334,7 +335,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         words_spec(
             TAG_RENAME,
-            "Rename a tag; its id and its dictations stay.",
+            "Rename a tag; its id and its dictations stay. The built-in Prompt tag is refused.",
             Effect::Idempotent,
             &[
                 TAG,
@@ -346,9 +347,16 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         words_spec(
             TAG_DELETE,
-            "Delete a tag and take it off every dictation; the dictations stay.",
+            "Delete a tag and take it off every dictation; the dictations stay. The built-in \
+             Prompt tag is refused.",
             Effect::Destructive,
             &[TAG],
+        ),
+        plain(
+            DELETE_PROMPTS,
+            "Delete every transcribed dictation tagged Prompt, with its text and audio. Prompt \
+             is the built-in tag of dictations pasted into another app; answers how many.",
+            Effect::Destructive,
         ),
     ]
 }
@@ -525,6 +533,7 @@ pub fn tags(snapshot: &Snapshot) -> Value {
             let mut tag = tag_answer(&u.tag);
             tag["count"] = json!(u.count);
             tag["created_at_ms"] = json!(u.tag.created_at);
+            tag["system"] = json!(u.tag.is_system());
             tag
         })
         .collect();
@@ -617,6 +626,7 @@ pub fn reason(error: &Error) -> String {
         Error::Unknown(id) => format!("No dictation `{id}`; see dictation.list for the ids."),
         Error::UnknownTag(tag) => format!("No tag `{tag}`; see dictation.tags for the tags."),
         Error::TagName(error) => name_refusal("en", error),
+        Error::SystemTag => "The Prompt tag is built in; it cannot be renamed or deleted.".into(),
         Error::UntaggedWithTags => "Give `untagged` or `tag`, not both.".into(),
         Error::NoText => "The dictation has no text (yet).".into(),
         Error::Mic(MicProblem::NoDevice) => {
@@ -695,6 +705,7 @@ mod tests {
             (TAG_REMOVE, Effect::Idempotent, false, false, false),
             (TAG_RENAME, Effect::Idempotent, false, false, false),
             (TAG_DELETE, Effect::Destructive, false, false, false),
+            (DELETE_PROMPTS, Effect::Destructive, false, false, false),
         ]
         .map(|(name, effect, user, reads, open)| (name.to_string(), effect, user, reads, open));
         assert_eq!(table, want);
@@ -848,6 +859,7 @@ mod tests {
             Error::TagName(NameError::Empty),
             Error::TagName(NameError::TooLong),
             Error::TagName(NameError::Taken("Work".into())),
+            Error::SystemTag,
             Error::UntaggedWithTags,
             Error::Refused(Refusal::EmptyText),
             Error::Speaker(SpeakerProblem::NoDevice),
@@ -921,7 +933,7 @@ mod tests {
         assert!(!listed.to_string().contains("secret"));
         assert_eq!(
             tags(&snapshot),
-            json!({ "tags": [{ "id": "t0001", "name": "Работа", "count": 1, "created_at_ms": 5 }] })
+            json!({ "tags": [{ "id": "t0001", "name": "Работа", "count": 1, "created_at_ms": 5, "system": false }] })
         );
     }
 
@@ -1007,6 +1019,7 @@ mod tests {
             (TAG_REMOVE, json!({ "id": "x", "tag": "work" })),
             (TAG_RENAME, json!({ "tag": "work", "name": "job" })),
             (TAG_DELETE, json!({ "tag": "work" })),
+            (DELETE_PROMPTS, json!({})),
             (EDIT, json!({ "id": "x", "text": "New words." })),
             (PLAY, json!({ "id": "x" })),
             (PLAY, json!({ "id": "x", "from_ms": 0 })),

@@ -388,6 +388,8 @@ pub enum Error {
     UnknownTag(String),
     /// A tag name that cannot be used.
     TagName(NameError),
+    /// A rename or delete of the built-in tag (`tags::PROMPT`).
+    SystemTag,
     /// A filter for untagged dictations that also names tags.
     UntaggedWithTags,
     /// Copy or paste of a dictation without text.
@@ -420,6 +422,7 @@ impl fmt::Display for Error {
                 tags::MAX_CHARS
             ),
             Self::TagName(NameError::Taken(name)) => write!(f, "a tag {name} exists"),
+            Self::SystemTag => f.write_str("the built-in tag cannot be renamed or deleted"),
             Self::UntaggedWithTags => f.write_str("untagged dictations have no tags to match"),
             Self::NoText => f.write_str("the dictation has no text"),
             Self::Mic(MicProblem::NoDevice) => f.write_str("no microphone"),
@@ -475,6 +478,7 @@ enum Call {
     TagRemove(String, String, Reply<()>),
     TagRename(String, String, Reply<Tag>),
     TagDelete(String, Reply<Tag>),
+    DeletePrompts(Reply<usize>),
     Download(Reply<()>),
     Cancel(Reply<()>),
     Settings(Box<DictationSettings>, Reply<()>),
@@ -598,6 +602,7 @@ impl DictationHandle {
             play_seq: 0,
             speaker_problem: None,
             paste_at: None,
+            paste_prompt: None,
             retention_at: 0,
             dirty: true,
             worker: Some(worker),
@@ -705,14 +710,22 @@ impl DictationHandle {
         self.call(|reply| Call::TagRemove(id.into(), name_or_id.into(), reply))
     }
 
-    /// Gives the tag `name_or_id` the name `name`, refused when another tag has it; the tag.
+    /// Gives the tag `name_or_id` the name `name`, refused when another tag has it and for the
+    /// built-in tag (`Error::SystemTag`); the tag.
     pub fn tag_rename(&self, name_or_id: &str, name: &str) -> Result<Tag, Error> {
         self.call(|reply| Call::TagRename(name_or_id.into(), name.into(), reply))
     }
 
-    /// Deletes the tag `name_or_id` and takes it off every dictation; the tag it was.
+    /// Deletes the tag `name_or_id` and takes it off every dictation, refused for the built-in
+    /// tag (`Error::SystemTag`); the tag it was.
     pub fn tag_delete(&self, name_or_id: &str) -> Result<Tag, Error> {
         self.call(|reply| Call::TagDelete(name_or_id.into(), reply))
+    }
+
+    /// Deletes every Done dictation with the built-in tag (`tags::PROMPT`), with its folder;
+    /// how many. A playback of one stops first.
+    pub fn delete_prompts(&self) -> Result<usize, Error> {
+        self.call(Call::DeletePrompts)
     }
 
     /// Downloads what the chosen model still needs; nothing when it is there or coming.
@@ -726,7 +739,7 @@ impl DictationHandle {
     }
 
     /// Takes new settings: another model is looked for (a download of the old one stops),
-    /// another `audio_days` applies at once.
+    /// another `audio_days` or `prompt_days` applies at once.
     pub fn apply_settings(&self, settings: DictationSettings) -> Result<(), Error> {
         self.call(|reply| Call::Settings(Box::new(settings), reply))
     }
@@ -847,6 +860,9 @@ struct Controller {
     play_seq: u64,
     speaker_problem: Option<SpeakerProblem>,
     paste_at: Option<u64>,
+    /// The dictation the paste at `paste_at` delivers on its own; it gets `tags::PROMPT` once
+    /// pasted.
+    paste_prompt: Option<String>,
     retention_at: u64,
     dirty: bool,
     worker: Option<Worker>,
@@ -914,6 +930,11 @@ impl Controller {
             eprintln!("toolcrab: dictation tags start empty: {error:#}");
             Vec::new()
         });
+        if tags::with_system(&mut self.tags)
+            && let Err(error) = self.store.save_tags(&tags::stored(&self.tags))
+        {
+            eprintln!("toolcrab: cannot save the dictation tags: {error:#}");
+        }
         let found = self.store.scan().unwrap_or_else(|error| {
             eprintln!("toolcrab: cannot read the dictations: {error:#}");
             Vec::new()
@@ -1015,6 +1036,7 @@ impl Controller {
             Call::Paste(id, reply) => {
                 let result = self.copy(&id).map(|_| {
                     self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
+                    self.paste_prompt = None;
                 });
                 answer(reply, result)
             }
@@ -1033,6 +1055,7 @@ impl Controller {
             Call::TagRemove(id, tag, reply) => answer(reply, self.tag_remove(&id, &tag)),
             Call::TagRename(tag, name, reply) => answer(reply, self.tag_rename(&tag, &name)),
             Call::TagDelete(tag, reply) => answer(reply, self.tag_delete(&tag)),
+            Call::DeletePrompts(reply) => answer(reply, self.delete_prompts()),
             Call::Download(reply) => {
                 self.start_download();
                 answer(reply, Ok(()))
@@ -1212,6 +1235,29 @@ impl Controller {
         self.remove(&id)
     }
 
+    /// Removes every Done prompt (`tags::PROMPT`); how many. One that cannot be removed stays
+    /// and the first such error is given once the rest are gone.
+    fn delete_prompts(&mut self) -> Result<usize, Error> {
+        let ids: Vec<String> = self
+            .list
+            .iter()
+            .filter(|d| d.state == State::Done && d.labels.iter().any(|l| l == tags::PROMPT))
+            .map(|d| d.id.clone())
+            .collect();
+        let mut removed = 0;
+        let mut failed = None;
+        for id in ids {
+            match self.remove(&id) {
+                Ok(()) => removed += 1,
+                Err(error) => {
+                    eprintln!("toolcrab: cannot delete dictation {id}: {error}");
+                    failed.get_or_insert(error);
+                }
+            }
+        }
+        failed.map_or(Ok(removed), Err)
+    }
+
     fn delete(&mut self, id: &str) -> Result<(), Error> {
         if self.recording.as_ref().is_some_and(|r| r.id == id) {
             return self.discard();
@@ -1348,10 +1394,19 @@ impl Controller {
             .ok_or_else(|| Error::UnknownTag(name_or_id.into()))
     }
 
+    /// The tag `name_or_id`, refused for the built-in one.
+    fn user_tag(&self, name_or_id: &str) -> Result<Tag, Error> {
+        let tag = self.tag(name_or_id)?;
+        if tag.is_system() {
+            return Err(Error::SystemTag);
+        }
+        Ok(tag)
+    }
+
     /// Writes the tags file, then takes `tags`.
     fn save_tags(&mut self, tags: Vec<Tag>) -> Result<(), Error> {
         self.store
-            .save_tags(&tags)
+            .save_tags(&tags::stored(&tags))
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
         self.tags = tags;
         self.dirty = true;
@@ -1420,7 +1475,7 @@ impl Controller {
     }
 
     fn tag_rename(&mut self, name_or_id: &str, name: &str) -> Result<Tag, Error> {
-        let tag = self.tag(name_or_id)?;
+        let tag = self.user_tag(name_or_id)?;
         let name = tags::clean(name).map_err(Error::TagName)?;
         if let Some(other) = tags::by_name(&self.tags, &name).filter(|other| other.id != tag.id) {
             return Err(Error::TagName(NameError::Taken(other.name.clone())));
@@ -1444,7 +1499,7 @@ impl Controller {
     /// The tags file goes first: once it is written the tag is gone, and the dictations that
     /// still name it after a crash read as without it (`tags::prune`).
     fn tag_delete(&mut self, name_or_id: &str) -> Result<Tag, Error> {
-        let tag = self.tag(name_or_id)?;
+        let tag = self.user_tag(name_or_id)?;
         let next = self
             .tags
             .iter()
@@ -1751,6 +1806,7 @@ impl Controller {
                 .notice(notice(COPY_FAILED).detail(format!("{error:#}"))),
             (Ok(()), Delivery::CopyAndPaste) => {
                 self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
+                self.paste_prompt = Some(id.into());
             }
             (Ok(()), _) => {
                 let wanted = self.settings.auto_paste && self.outlet.paste_offered();
@@ -1768,10 +1824,18 @@ impl Controller {
         let now = self.clock.now_ms();
         if self.paste_at.is_some_and(|at| at <= now) {
             self.paste_at = None;
-            if let Err(error) = self.outlet.paste() {
-                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
-                    .detail(format!("{error:#}"));
-                self.glances.notice(notice);
+            let prompt = self.paste_prompt.take();
+            match self.outlet.paste() {
+                Ok(()) => {
+                    if let Some(id) = prompt {
+                        self.tag_prompt(&id);
+                    }
+                }
+                Err(error) => {
+                    let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
+                        .detail(format!("{error:#}"));
+                    self.glances.notice(notice);
+                }
             }
         }
         if self.retention_at <= now {
@@ -1779,11 +1843,36 @@ impl Controller {
         }
     }
 
-    /// Removes the audio of the Done dictations older than `audio_days`: the file first, then
-    /// the record says so.
+    /// Puts `tags::PROMPT` on dictation `id`, when it is still there.
+    fn tag_prompt(&mut self, id: &str) {
+        let Some(i) = self.index(id) else {
+            return;
+        };
+        if self.list[i].labels.iter().any(|l| l == tags::PROMPT) {
+            return;
+        }
+        let mut labels = self.list[i].labels.clone();
+        labels.push(tags::PROMPT.into());
+        if let Err(error) = self.set_labels(i, labels) {
+            eprintln!("toolcrab: dictation {id}: {error}");
+        }
+    }
+
+    /// Removes the Done prompts older than `prompt_days`, then the audio of the Done
+    /// dictations older than `audio_days`: the file first, then the record says so.
     fn retention(&mut self) {
         let now = self.clock.now_ms();
         self.retention_at = now.saturating_add(RETENTION_EVERY_MS);
+        let removing: Vec<String> =
+            retention::removing(&self.list, self.settings.prompt_days(), now)
+                .into_iter()
+                .map(String::from)
+                .collect();
+        for id in removing {
+            if let Err(error) = self.remove(&id) {
+                eprintln!("toolcrab: cannot remove the prompt {id}: {error}");
+            }
+        }
         let expiring: Vec<String> =
             retention::expiring(&self.list, self.settings.audio_days(), now)
                 .into_iter()
@@ -1813,7 +1902,8 @@ impl Controller {
 
     fn apply(&mut self, settings: DictationSettings) {
         let model_changed = settings.model().id != self.settings.model().id;
-        let days_changed = settings.audio_days() != self.settings.audio_days();
+        let days_changed = settings.audio_days() != self.settings.audio_days()
+            || settings.prompt_days() != self.settings.prompt_days();
         self.settings = settings;
         if model_changed {
             if let Some(download) = &mut self.download {

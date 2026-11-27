@@ -1,5 +1,6 @@
 //! Free tags on dictations. A tag is `{ id, name, created_at }`; a dictation holds the ids of
-//! its tags in `Dictation::labels`. Pure: names are cleaned and compared here, the controller
+//! its tags in `Dictation::labels`. One tag is built in: `PROMPT`, which is always there and
+//! cannot be renamed or deleted. Pure: names are cleaned and compared here, the controller
 //! writes the files.
 
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,12 @@ use super::dictation::Dictation;
 /// The longest name, in characters.
 pub const MAX_CHARS: usize = 40;
 
+/// The id of the built-in tag of dictations pasted into another app (throwaway prompts).
+/// User tag ids are `new_id`s, so they never take it.
+pub const PROMPT: &str = "prompt";
+/// Its stored name; the UI shows a translated one.
+pub const PROMPT_NAME: &str = "Prompt";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tag {
     /// Never changes, not even on a rename (`new_id`).
@@ -17,6 +24,13 @@ pub struct Tag {
     pub name: String,
     /// Unix milliseconds.
     pub created_at: u64,
+}
+
+impl Tag {
+    /// The built-in tag (`PROMPT`): never renamed or deleted.
+    pub fn is_system(&self) -> bool {
+        self.id == PROMPT
+    }
 }
 
 /// A tag with the number of dictations that carry it.
@@ -76,6 +90,40 @@ pub fn new_id(random: u16) -> String {
 /// may still name (a tag deleted before a crash), which a new tag must not take over.
 pub fn id_free(tags: &[Tag], stale: &[String], id: &str) -> bool {
     !tags.iter().any(|tag| tag.id == id) && !stale.iter().any(|s| s == id)
+}
+
+/// Adds the built-in tag to `tags` as read from the file, which never holds it. A user tag
+/// that has its name (ignoring case), from before it existed, gets the first free `<name> N`
+/// from 2; whether any did, so the file is to be written.
+pub fn with_system(tags: &mut Vec<Tag>) -> bool {
+    tags.retain(|tag| !tag.is_system());
+    tags.push(Tag {
+        id: PROMPT.into(),
+        name: PROMPT_NAME.into(),
+        created_at: 0,
+    });
+    let wanted = fold(PROMPT_NAME);
+    let mut renamed = false;
+    for i in 0..tags.len() {
+        if tags[i].is_system() || fold(&tags[i].name) != wanted {
+            continue;
+        }
+        let name = (2..)
+            .map(|n| format!("{} {n}", tags[i].name))
+            .find(|name| by_name(tags, name).is_none())
+            .expect("a free number");
+        tags[i].name = name;
+        renamed = true;
+    }
+    renamed
+}
+
+/// The tags the file holds: all but the built-in one.
+pub fn stored(tags: &[Tag]) -> Vec<Tag> {
+    tags.iter()
+        .filter(|tag| !tag.is_system())
+        .cloned()
+        .collect()
 }
 
 /// Every tag with its use count, most used first, then by name ignoring case.
@@ -215,6 +263,57 @@ mod tests {
         assert!(prune(&tags, &mut d).is_empty(), "nothing left to drop");
         assert_eq!(prune(&[], &mut d), ["t0001"]);
         assert!(d.labels.is_empty());
+    }
+
+    fn names(tags: &[Tag]) -> Vec<(&str, &str)> {
+        tags.iter()
+            .map(|t| (t.id.as_str(), t.name.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn the_built_in_tag_is_added_once_and_kept_out_of_the_file() {
+        let mut tags = vec![];
+        assert!(!with_system(&mut tags), "nothing to write");
+        assert_eq!(names(&tags), [(PROMPT, PROMPT_NAME)]);
+        assert!(tags[0].is_system());
+        assert!(stored(&tags).is_empty());
+        let mut stale = vec![tag("t0001", "work"), tag(PROMPT, "Renamed by hand")];
+        assert!(!with_system(&mut stale));
+        assert_eq!(
+            names(&stale),
+            [("t0001", "work"), (PROMPT, PROMPT_NAME)],
+            "one built-in tag, its own name"
+        );
+        assert!(!stale[0].is_system());
+        assert_eq!(names(&stored(&stale)), [("t0001", "work")]);
+        assert!(!tag("Prompt", "x").is_system(), "the id, not the name");
+    }
+
+    #[test]
+    fn a_user_tag_with_the_built_in_name_gets_a_free_number() {
+        let mut tags = vec![
+            tag("t0001", "prompt"),
+            tag("t0002", "prompt 2"),
+            tag("t0003", "PROMPT"),
+            tag("t0004", "prompts"),
+        ];
+        assert!(with_system(&mut tags));
+        assert_eq!(
+            names(&tags),
+            [
+                ("t0001", "prompt 3"),
+                ("t0002", "prompt 2"),
+                ("t0003", "PROMPT 4"),
+                ("t0004", "prompts"),
+                (PROMPT, PROMPT_NAME),
+            ]
+        );
+        assert_eq!(by_name(&tags, "Prompt").unwrap().id, PROMPT);
+        assert_eq!(resolve(&tags, PROMPT).unwrap().id, PROMPT);
+        let mut again = tags.clone();
+        assert!(!with_system(&mut again), "a second load changes nothing");
+        assert_eq!(again, tags);
     }
 
     #[test]

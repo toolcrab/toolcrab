@@ -55,6 +55,8 @@ pub struct DictationSettings {
     pub model: String,
     /// An `AudioDays` word.
     pub audio_days: String,
+    /// An `AudioDays` word: how long a dictation with the built-in prompt tag is kept.
+    pub prompt_days: String,
     /// Put the text of a finished dictation on the clipboard.
     pub copy: bool,
     /// Also paste it (see `service::deliver`).
@@ -72,6 +74,7 @@ impl Default for DictationSettings {
             fallback_language: AUTO.into(),
             model: TURBO_Q5.into(),
             audio_days: AudioDays::default().as_config().into(),
+            prompt_days: AudioDays::default().as_config().into(),
             copy: true,
             auto_paste: true,
             hotkey: String::new(),
@@ -120,6 +123,12 @@ impl DictationSettings {
         AudioDays::from_config(&self.audio_days).unwrap_or_default()
     }
 
+    /// How long a prompt (a dictation with `service::tags::PROMPT`) is kept; the default for
+    /// an unknown word.
+    pub fn prompt_days(&self) -> AudioDays {
+        AudioDays::from_config(&self.prompt_days).unwrap_or_default()
+    }
+
     /// Where the recording panel opens; the default for an unknown word.
     pub fn panel_place(&self) -> PanelPlace {
         PanelPlace::from_config(&self.panel_place).unwrap_or_default()
@@ -165,6 +174,14 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.audio_days),
             "Days the audio of a transcribed dictation is kept (1, 7, 30 or forever); the text is \
              always kept.",
+        ),
+        spec(
+            "prompt_days",
+            "Keep prompts",
+            Kind::Enum(AudioDays::ALL.map(AudioDays::as_config).to_vec()),
+            json!(defaults.prompt_days),
+            "Days a transcribed dictation tagged Prompt (pasted into another app) is kept, with \
+             its text and audio (1, 7, 30 or forever).",
         ),
         spec(
             "copy",
@@ -580,6 +597,13 @@ impl Feature for DictationFeature {
                     })
                 })
             }
+            DELETE_PROMPTS => calls.submit(move || {
+                answer(
+                    handle
+                        .delete_prompts()
+                        .map(|deleted| json!({ "deleted": deleted })),
+                )
+            }),
             MODEL_DOWNLOAD => calls.submit(move || {
                 answer(
                     handle
@@ -773,13 +797,30 @@ mod feature_tests {
         call(&mut registry, TAG_ADD, json!({ "id": b, "tag": "work" })).unwrap();
         call(&mut registry, TAG_ADD, json!({ "id": b, "tag": "ideas" })).unwrap();
         let tags = run(&mut registry, TAGS, json!({})).unwrap();
-        let names: Vec<(&str, u64)> = tags["tags"]
+        let names: Vec<(&str, u64, bool)> = tags["tags"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|t| (t["name"].as_str().unwrap(), t["count"].as_u64().unwrap()))
+            .map(|t| {
+                let system = t["system"].as_bool().unwrap();
+                (
+                    t["name"].as_str().unwrap(),
+                    t["count"].as_u64().unwrap(),
+                    system,
+                )
+            })
             .collect();
-        assert_eq!(names, [("Work", 2), ("ideas", 1)]);
+        assert_eq!(
+            names,
+            [("Work", 2, false), ("ideas", 1, false), ("Prompt", 0, true)]
+        );
+        for (name, args) in [
+            (TAG_RENAME, json!({ "tag": "prompt", "name": "Mine" })),
+            (TAG_DELETE, json!({ "tag": "Prompt" })),
+        ] {
+            let refused = call(&mut registry, name, args).unwrap_err();
+            assert!(refused.message.contains("built in"), "{}", refused.message);
+        }
         let rows = |registry: &mut Registry, args: Value| -> Vec<String> {
             run(registry, LIST, args).unwrap()["dictations"]
                 .as_array()
@@ -831,6 +872,12 @@ mod feature_tests {
             json!({ "id": a, "tag": "ж".repeat(41) }),
         );
         assert!(long.unwrap_err().message.contains("40"));
+        call(&mut registry, TAG_ADD, json!({ "id": a, "tag": "prompt" })).unwrap();
+        let none = call(&mut registry, DELETE_PROMPTS, json!({}));
+        assert_eq!(none.unwrap(), json!({ "deleted": 1 }));
+        assert_eq!(rows(&mut registry, json!({})), [b]);
+        let again = call(&mut registry, DELETE_PROMPTS, json!({}));
+        assert_eq!(again.unwrap(), json!({ "deleted": 0 }));
         let bad = run(&mut registry, LIST, json!({ "since": "2026-02-30" })).unwrap_err();
         assert!(bad.message.contains("2026-02-30"), "{}", bad.message);
         registry.sync(&|_| false);
@@ -983,6 +1030,7 @@ mod tests {
         assert_eq!(defaults.fallback(), None);
         assert_eq!(defaults.model().id, TURBO_Q5);
         assert_eq!(defaults.audio_days(), AudioDays::Seven);
+        assert_eq!(defaults.prompt_days(), AudioDays::Seven);
         assert!(defaults.copy && defaults.auto_paste);
         assert_eq!(defaults.hotkey, "");
         assert_eq!(defaults.panel_place(), PanelPlace::BottomCentre);
@@ -997,6 +1045,7 @@ mod tests {
         settings.set_key(ID, "fallback_language", "he");
         settings.set_key(ID, "model", "small-q5_1");
         settings.set_key(ID, "audio_days", "forever");
+        settings.set_key(ID, "prompt_days", "1");
         settings.set_key(ID, "copy", false);
         settings.set_key(ID, "future", 1);
         let section = read(&settings).unwrap();
@@ -1013,6 +1062,11 @@ mod tests {
         );
         assert_eq!(section.model().id, "small-q5_1");
         assert_eq!(section.audio_days(), AudioDays::Forever);
+        assert_eq!(
+            section.prompt_days(),
+            AudioDays::One,
+            "apart from audio_days"
+        );
         assert!(!section.copy && section.auto_paste);
         assert_eq!(section.panel_place(), PanelPlace::BottomCentre, "not set");
         settings.set_key(ID, "panel_place", "caret");
@@ -1045,6 +1099,7 @@ mod tests {
             fallback_language: "cy".into(),
             model: "large-v2".into(),
             audio_days: "14".into(),
+            prompt_days: "".into(),
             panel_place: "top".into(),
             ..DictationSettings::default()
         };
@@ -1052,6 +1107,7 @@ mod tests {
         assert_eq!(settings.fallback(), None, "cy is not offered");
         assert_eq!(settings.model().id, TURBO_Q5);
         assert_eq!(settings.audio_days(), AudioDays::Seven);
+        assert_eq!(settings.prompt_days(), AudioDays::Seven);
         let auto = DictationSettings {
             fallback_language: AUTO.into(),
             ..DictationSettings::default()
@@ -1062,7 +1118,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 8);
+        assert_eq!(specs.len(), 9);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -1083,6 +1139,11 @@ mod tests {
             assert!(ok("audio_days", json!(days)));
         }
         assert!(!ok("audio_days", json!("0")));
+        for days in ["1", "7", "30", "forever"] {
+            assert!(ok("prompt_days", json!(days)));
+        }
+        assert!(!ok("prompt_days", json!("14")));
+        assert!(!ok("prompt_days", json!(7)), "a number is not an enum word");
         assert!(ok("panel_place", json!("bottom_centre")));
         assert!(ok("panel_place", json!("caret")));
         assert!(!ok("panel_place", json!("cursor")));

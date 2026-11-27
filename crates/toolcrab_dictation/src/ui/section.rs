@@ -442,7 +442,8 @@ impl DictationSection {
         cx.notify();
     }
 
-    /// Adds the tag named in the popover's field to the row it is open for.
+    /// Adds the tag named in the popover's field to the row it is open for and closes the
+    /// popover; a refused name stays with its error.
     fn add_new_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(id), Some(fields)) = (self.tagging.clone(), &self.fields) else {
             return;
@@ -451,13 +452,13 @@ impl DictationSection {
         match logic::name_to_add(&typed) {
             Ok(name) => {
                 dispatch_with(TAG_ADD, json!({ "id": id, "tag": name }), cx);
-                self.tag_error = None;
-                let field = fields.new_tag.clone();
-                field.update(cx, |input, cx| input.set_value("", window, cx));
+                self.set_tagging(None, window, cx);
             }
-            Err(error) => self.tag_error = Some(name_text(&error)),
+            Err(error) => {
+                self.tag_error = Some(name_text(&error));
+                cx.notify();
+            }
         }
-        cx.notify();
     }
 
     fn start_rename(&mut self, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1140,6 +1141,7 @@ impl DictationSection {
     }
 
     /// The "+" of row `id` and its popover: every tag as a checkbox, then a field for a new one.
+    /// Open while `tagging` names the row, so the view can close it.
     fn tag_popover(&self, id: &str, cx: &Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         let row = id.to_string();
@@ -1156,6 +1158,7 @@ impl DictationSection {
                 t!("dictation.section.tags"),
             ))
             .when_some(focus, |popover, focus| popover.track_focus(&focus))
+            .open(self.tagging.as_deref() == Some(id))
             .on_open_change(move |open, window, cx| {
                 let row = open.then(|| row.clone());
                 let _ = opened.update(cx, |view, cx| view.set_tagging(row, window, cx));
@@ -1212,9 +1215,14 @@ impl DictationSection {
                         .on_click(cx.listener(|view, _, window, cx| view.add_new_tag(window, cx))),
                 )
         });
+        let close = h_flex().justify_end().child(
+            icon_button("dictation-tag-close", Lucide::X, t!("menus.window.close"))
+                .on_click(cx.listener(|view, _, window, cx| view.set_tagging(None, window, cx))),
+        );
         v_flex()
             .w(px(POPOVER_WIDTH))
             .gap(px(tokens::GAP))
+            .child(close)
             .when(!boxes.is_empty(), |menu| {
                 menu.child(
                     v_flex()

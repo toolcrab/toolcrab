@@ -1756,10 +1756,12 @@ fn tagged_rig(name: &str) -> (Rig, DictationHandle, [&'static str; 2]) {
     (rig, handle, ids)
 }
 
+/// The user tags with their counts; the built-in one has tests of its own.
 fn uses(handle: &DictationHandle) -> Vec<(String, usize)> {
     handle
         .tags()
         .into_iter()
+        .filter(|u| !u.tag.is_system())
         .map(|u| (u.tag.name, u.count))
         .collect()
 }
@@ -1816,7 +1818,7 @@ fn a_bad_name_or_id_is_refused_and_changes_nothing() {
         Err(Error::Unknown("../x".into()))
     );
     assert_eq!(
-        handle.tags().len(),
+        uses(&handle).len(),
         1,
         "no tag made for an unknown dictation"
     );
@@ -1978,7 +1980,7 @@ fn a_broken_tags_file_starts_without_tags_and_keeps_the_dictations() {
     fs::create_dir_all(rig.root()).unwrap();
     fs::write(rig.root().join("tags.json"), b"not json").unwrap();
     let handle = rig.start();
-    assert!(handle.tags().is_empty());
+    assert!(uses(&handle).is_empty());
     assert_eq!(handle.snapshot().dictations.len(), 1);
     assert!(labels(&handle, id).is_empty());
     assert!(rig.root().join("tags.json.broken").exists());
@@ -2373,5 +2375,291 @@ fn a_gap_is_not_played_and_the_position_runs_on_the_files_timeline() {
         "the file's length, not the 1.7 s it ran"
     );
     assert_eq!(rig.speaker.drain(usize::MAX), S * 4 / 10);
+    handle.shutdown();
+}
+
+/// Gives the saved dictation `d` the built-in tag on disk.
+fn as_prompt(store: &Store, mut d: Dictation) -> String {
+    d.labels.push(tags::PROMPT.into());
+    store.save(&d).unwrap();
+    d.id
+}
+
+fn listed(handle: &DictationHandle, id: &str) -> bool {
+    handle.snapshot().dictations.iter().any(|d| d.id == id)
+}
+
+fn prompt_count(handle: &DictationHandle) -> usize {
+    handle
+        .tags()
+        .into_iter()
+        .find(|u| u.tag.is_system())
+        .expect("the built-in tag is always there")
+        .count
+}
+
+#[test]
+fn a_dictation_pasted_into_another_app_gets_the_prompt_tag_and_nothing_else_does() {
+    let rig = rig("prompt-auto");
+    rig.install();
+    *lock(&rig.outlet.frontmost) = Some(AppId::bundle("com.apple.TextEdit"));
+    *lock(&rig.outlet.can_paste) = true;
+    let handle = rig.start();
+    let pasted = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &pasted, State::Done);
+    assert!(labels(&handle, &pasted).is_empty(), "not before the paste");
+    rig.clock.advance(PASTE_DELAY_MS);
+    handle.apply_settings(settings()).unwrap();
+    wait_for("the tag", || labels(&handle, &pasted) == [tags::PROMPT]);
+    assert_eq!(
+        rig.store().load(&pasted).unwrap().unwrap().labels,
+        [tags::PROMPT]
+    );
+    assert_eq!(prompt_count(&handle), 1);
+
+    let failed = rig.dictate(&handle, &one(2));
+    wait_state(&handle, &failed, State::Done);
+    wait_for("the copy", || rig.outlet.calls().len() == 3);
+    *lock(&rig.outlet.failing) = true;
+    rig.clock.advance(PASTE_DELAY_MS);
+    handle.apply_settings(settings()).unwrap();
+    wait_for("the failed paste", || {
+        rig.glances.notices() == [PASTE_FAILED]
+    });
+    assert!(labels(&handle, &failed).is_empty(), "the paste failed");
+    *lock(&rig.outlet.failing) = false;
+
+    *lock(&rig.outlet.toolcrab_active) = true;
+    let copied = rig.dictate(&handle, &one(3));
+    wait_state(&handle, &copied, State::Done);
+    wait_for("the notice", || {
+        rig.glances.notices() == [PASTE_FAILED, COPIED]
+    });
+    rig.clock.advance(PASTE_DELAY_MS);
+    handle.apply_settings(settings()).unwrap();
+    assert!(labels(&handle, &copied).is_empty(), "only copied");
+    *lock(&rig.outlet.toolcrab_active) = false;
+
+    handle.paste(&copied).unwrap();
+    rig.clock.advance(PASTE_DELAY_MS);
+    handle.apply_settings(settings()).unwrap();
+    let pastes = || {
+        rig.outlet
+            .calls()
+            .iter()
+            .filter(|call| **call == Out::Paste)
+            .count()
+    };
+    wait_for("the paste by hand", || pastes() == 2);
+    handle.apply_settings(settings()).unwrap();
+    assert!(
+        labels(&handle, &copied).is_empty(),
+        "a paste by hand is no prompt"
+    );
+    assert_eq!(prompt_count(&handle), 1);
+
+    handle.tag_remove(&pasted, tags::PROMPT).unwrap();
+    assert!(
+        labels(&handle, &pasted).is_empty(),
+        "the user may take it off"
+    );
+    assert_eq!(prompt_count(&handle), 0);
+    handle.shutdown();
+}
+
+#[test]
+fn old_prompts_are_removed_whole_at_the_start_and_every_six_hours() {
+    let rig = rig("prompt-retention");
+    let store = rig.store();
+    let now = T0 - T0 % 1000;
+    rig.clock.now.store(now, Ordering::SeqCst);
+    let limit = now - 7 * DAY_MS;
+    let six_hours = RETENTION_EVERY_MS;
+    let prompt = |at: u64, n: u16, state: State| {
+        let id = store::new_id(at, n);
+        as_prompt(&store, saved(&store, &id, state, Some(&one(1))))
+    };
+    let seven = prompt(limit, 1, State::Done);
+    let next_round = prompt(limit + six_hours, 2, State::Done);
+    let later = prompt(limit + six_hours + 1_000, 3, State::Done);
+    let pending = prompt(now - 30 * DAY_MS, 4, State::Pending);
+    let ahead = prompt(now + DAY_MS, 5, State::Done);
+    let untagged = store::new_id(now - 30 * DAY_MS, 6);
+    saved(&store, &untagged, State::Done, Some(&one(1)));
+    let keep_audio = DictationSettings {
+        audio_days: AudioDays::Forever.as_config().into(),
+        ..settings()
+    };
+    let handle = rig.start_with(keep_audio.clone());
+    let on_disk = |id: &str| store.session_dir(id).unwrap().exists();
+    assert!(
+        !listed(&handle, &seven) && !on_disk(&seven),
+        "exactly 7 days"
+    );
+    assert!(listed(&handle, &next_round) && on_disk(&next_round));
+    rig.clock.advance(six_hours - 1);
+    handle.apply_settings(keep_audio.clone()).unwrap();
+    assert!(listed(&handle, &next_round), "the next round is not due");
+    rig.clock.advance(1);
+    wait_for("the next round", || !listed(&handle, &next_round));
+    assert!(!on_disk(&next_round));
+    for (id, why) in [
+        (&later, "a second too young"),
+        (&pending, "still to decode"),
+        (&ahead, "started after now: the clock went back"),
+        (&untagged, "no prompt"),
+    ] {
+        assert!(listed(&handle, id) && on_disk(id), "{why}");
+    }
+    handle.shutdown();
+}
+
+#[test]
+fn prompt_days_apply_at_once_and_a_prompt_the_user_untagged_is_kept() {
+    let rig = rig("prompt-days");
+    let store = rig.store();
+    let prompt = |at: u64, n: u16| {
+        let id = store::new_id(at, n);
+        as_prompt(&store, saved(&store, &id, State::Done, Some(&one(1))))
+    };
+    let day_old = prompt(T0 - DAY_MS - 1_000, 1);
+    let old = prompt(T0 - 40 * DAY_MS, 2);
+    let with = |days: AudioDays| DictationSettings {
+        prompt_days: days.as_config().into(),
+        audio_days: AudioDays::Forever.as_config().into(),
+        ..settings()
+    };
+    let handle = rig.start_with(with(AudioDays::Forever));
+    assert!(
+        listed(&handle, &day_old) && listed(&handle, &old),
+        "forever"
+    );
+    handle.tag_remove(&old, tags::PROMPT).unwrap();
+    handle.apply_settings(with(AudioDays::Seven)).unwrap();
+    assert!(listed(&handle, &day_old), "a day is less than 7");
+    handle.apply_settings(with(AudioDays::One)).unwrap();
+    assert!(!listed(&handle, &day_old), "applied at once");
+    assert!(
+        listed(&handle, &old),
+        "the tag was taken off: never removed"
+    );
+    assert_eq!(find(&handle, &old).audio, Audio::Kept, "nor its audio");
+    handle.shutdown();
+}
+
+#[test]
+fn deleting_the_prompts_removes_the_done_ones_and_stops_their_playback_first() {
+    let rig = rig("prompt-delete");
+    let store = rig.store();
+    let done = |n: u16, samples: &[f32]| {
+        let id = saved_done(&rig, n, samples);
+        store.load(&id).unwrap().unwrap()
+    };
+    let a = as_prompt(&store, done(1, &vec![0.25; S]));
+    let b = as_prompt(&store, done(2, &one(1)));
+    let kept = done(3, &one(1)).id;
+    let pending_id = store::new_id(T0 - 60_000, 4);
+    let pending = as_prompt(
+        &store,
+        saved(&store, &pending_id, State::Pending, Some(&one(1))),
+    );
+    let handle = rig.start();
+    assert_eq!(prompt_count(&handle), 3);
+    handle.play(&a, None).unwrap();
+    assert_eq!(handle.delete_prompts(), Ok(2));
+    assert_eq!(handle.snapshot().playing, None);
+    assert!(!rig.speaker.running());
+    for id in [&a, &b] {
+        assert!(!listed(&handle, id) && !store.session_dir(id).unwrap().exists());
+    }
+    assert!(listed(&handle, &kept), "no prompt");
+    assert!(listed(&handle, &pending), "not done");
+    assert_eq!(prompt_count(&handle), 1);
+    assert_eq!(handle.delete_prompts(), Ok(0), "nothing left to delete");
+    handle.shutdown();
+}
+
+#[test]
+fn the_prompt_tag_is_always_there_cannot_be_renamed_or_deleted_and_stays_out_of_the_file() {
+    let (rig, handle, [a, b]) = tagged_rig("prompt-tag");
+    let system: Vec<Tag> = handle
+        .tags()
+        .into_iter()
+        .map(|u| u.tag)
+        .filter(Tag::is_system)
+        .collect();
+    assert_eq!(
+        system,
+        [Tag {
+            id: tags::PROMPT.into(),
+            name: tags::PROMPT_NAME.into(),
+            created_at: 0,
+        }]
+    );
+    assert_eq!(
+        handle.tag_rename(tags::PROMPT, "Mine"),
+        Err(Error::SystemTag)
+    );
+    assert_eq!(handle.tag_rename("PROMPT", "Mine"), Err(Error::SystemTag));
+    assert_eq!(handle.tag_delete(" prompt "), Err(Error::SystemTag));
+    let work = handle.tag_add(a, "work").unwrap();
+    assert_eq!(
+        handle.tag_rename(&work.id, " PROMPT "),
+        Err(Error::TagName(NameError::Taken("Prompt".into())))
+    );
+    assert_eq!(
+        handle.tag_add(b, "prompt").unwrap().id,
+        tags::PROMPT,
+        "by hand"
+    );
+    assert_eq!(labels(&handle, b), [tags::PROMPT]);
+    handle.tag_remove(b, "Prompt").unwrap();
+    assert!(labels(&handle, b).is_empty());
+    handle.tag_add(a, tags::PROMPT).unwrap();
+    assert_eq!(
+        rig.store().load_tags().unwrap(),
+        std::slice::from_ref(&work)
+    );
+    handle.shutdown();
+
+    let handle = rig.start();
+    assert_eq!(
+        labels(&handle, a),
+        [work.id.clone(), tags::PROMPT.into()],
+        "kept across a restart"
+    );
+    assert_eq!(prompt_count(&handle), 1);
+    assert_eq!(
+        rig.store().load_tags().unwrap(),
+        [work],
+        "still not written"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_user_tag_named_prompt_from_before_is_renamed_and_keeps_its_dictations() {
+    let rig = rig("prompt-clash");
+    let id = "20261120T000000-0001";
+    let mut d = saved(&rig.store(), id, State::Done, Some(&one(1)));
+    d.labels = vec!["t0001".into()];
+    rig.store().save(&d).unwrap();
+    let mine = Tag {
+        id: "t0001".into(),
+        name: "prompt".into(),
+        created_at: 5,
+    };
+    rig.store().save_tags(std::slice::from_ref(&mine)).unwrap();
+    let handle = rig.start();
+    assert_eq!(uses(&handle), [("prompt 2".to_string(), 1)]);
+    assert_eq!(labels(&handle, id), ["t0001"]);
+    assert_eq!(prompt_count(&handle), 0);
+    assert_eq!(
+        rig.store().load_tags().unwrap(),
+        [Tag {
+            name: "prompt 2".into(),
+            ..mine
+        }]
+    );
     handle.shutdown();
 }

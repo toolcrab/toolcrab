@@ -1450,6 +1450,13 @@ pub(crate) mod tests {
                         toolcrab_dictation::service::AudioDays::from_config(word)
                             .map(|days| days.as_config().into())
                     }
+                    "dictation.prompt_days" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            prompt_days: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.prompt_days().as_config().into())
+                    }
                     "dictation.panel_place" => {
                         let settings = toolcrab_dictation::DictationSettings {
                             panel_place: word.to_string(),

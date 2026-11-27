@@ -1,11 +1,14 @@
 //! Which dictations lose their audio: Done ones whose start is `audio_days` or more ago. The
-//! text is never removed, and the audio of a dictation still to be decoded never is.
+//! text is never removed, and the audio of a dictation still to be decoded never is. Done
+//! dictations with the built-in prompt tag whose start is `prompt_days` or more ago are
+//! removed whole.
 
 use super::dictation::{Audio, Dictation, State};
+use super::tags::PROMPT;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// The `audio_days` setting.
+/// How long something is kept: the `audio_days` and the `prompt_days` setting.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AudioDays {
     One,
@@ -46,12 +49,19 @@ impl AudioDays {
 /// Whether `dictation` loses its audio at `now` (unix ms): it is Done, still has its audio and
 /// started `days` or more ago. A start in the future (the clock went back) is never old.
 pub fn loses_audio(dictation: &Dictation, days: AudioDays, now: u64) -> bool {
-    let Some(days) = days.days() else {
-        return false;
-    };
-    dictation.state == State::Done
-        && dictation.audio == Audio::Kept
-        && now.saturating_sub(dictation.started_at) >= days * DAY_MS
+    dictation.audio == Audio::Kept && done_and_old(dictation, days, now)
+}
+
+/// Whether `dictation` is removed at `now`: it is Done, carries the prompt tag and started
+/// `days` or more ago. A start in the future is never old.
+pub fn removed(dictation: &Dictation, days: AudioDays, now: u64) -> bool {
+    dictation.labels.iter().any(|id| id == PROMPT) && done_and_old(dictation, days, now)
+}
+
+fn done_and_old(dictation: &Dictation, days: AudioDays, now: u64) -> bool {
+    days.days().is_some_and(|days| {
+        dictation.state == State::Done && now.saturating_sub(dictation.started_at) >= days * DAY_MS
+    })
 }
 
 /// The ids of `dictations` that lose their audio at `now`, in their order.
@@ -59,6 +69,15 @@ pub fn expiring(dictations: &[Dictation], days: AudioDays, now: u64) -> Vec<&str
     dictations
         .iter()
         .filter(|d| loses_audio(d, days, now))
+        .map(|d| d.id.as_str())
+        .collect()
+}
+
+/// The ids of `dictations` that are removed at `now`, in their order.
+pub fn removing(dictations: &[Dictation], days: AudioDays, now: u64) -> Vec<&str> {
+    dictations
+        .iter()
+        .filter(|d| removed(d, days, now))
         .map(|d| d.id.as_str())
         .collect()
 }
@@ -144,6 +163,84 @@ mod tests {
         );
         assert!(expiring(&all, AudioDays::Forever, u64::MAX).is_empty());
         assert!(expiring(&[], AudioDays::One, u64::MAX).is_empty());
+    }
+
+    fn prompt() -> Dictation {
+        let mut d = done();
+        d.labels = vec!["t0001".into(), PROMPT.into()];
+        d
+    }
+
+    #[test]
+    fn a_prompt_goes_at_exactly_n_days_and_not_a_millisecond_before() {
+        for days in [AudioDays::One, AudioDays::Seven, AudioDays::Thirty] {
+            let span = days.days().unwrap() * DAY_MS;
+            let d = prompt();
+            assert!(!removed(&d, days, START + span - 1), "{days:?} minus 1 ms");
+            assert!(removed(&d, days, START + span), "{days:?} exactly");
+            assert!(removed(&d, days, START + span + 1), "{days:?} plus 1 ms");
+            assert!(!removed(&d, days, START), "just finished");
+        }
+        assert!(!removed(&prompt(), AudioDays::Forever, u64::MAX));
+    }
+
+    #[test]
+    fn only_done_dictations_with_the_prompt_tag_are_removed() {
+        let late = u64::MAX;
+        for state in [
+            State::Recording,
+            State::Pending,
+            State::Transcribing,
+            State::Failed,
+        ] {
+            let mut d = prompt();
+            d.state = state;
+            assert!(!removed(&d, AudioDays::One, late), "{state:?}");
+        }
+        let mut untagged = prompt();
+        untagged.labels = vec!["t0001".into()];
+        assert!(
+            !removed(&untagged, AudioDays::One, late),
+            "the tag was taken off"
+        );
+        assert!(!removed(&done(), AudioDays::One, late), "never tagged");
+        let mut lookalike = done();
+        lookalike.labels = vec!["Prompt".into()];
+        assert!(
+            !removed(&lookalike, AudioDays::One, late),
+            "only the id counts"
+        );
+        let mut no_audio = prompt();
+        no_audio.audio = Audio::Expired;
+        assert!(
+            removed(&no_audio, AudioDays::One, late),
+            "the audio does not matter"
+        );
+        let mut future = prompt();
+        future.started_at = 10 * DAY_MS;
+        assert!(!removed(&future, AudioDays::One, 0), "the clock went back");
+        assert!(!removed(&future, AudioDays::One, 11 * DAY_MS - 1));
+        assert!(removed(&future, AudioDays::One, 11 * DAY_MS));
+    }
+
+    #[test]
+    fn removing_lists_the_prompt_ids_in_order() {
+        let mut old = prompt();
+        old.id = "old".into();
+        let mut kept = done();
+        kept.id = "kept".into();
+        let mut new = prompt();
+        new.id = "new".into();
+        new.started_at = START + DAY_MS;
+        let all = [old, kept, new];
+        assert!(removing(&all, AudioDays::One, START + DAY_MS - 1).is_empty());
+        assert_eq!(removing(&all, AudioDays::One, START + DAY_MS), ["old"]);
+        assert_eq!(
+            removing(&all, AudioDays::One, START + 2 * DAY_MS),
+            ["old", "new"]
+        );
+        assert!(removing(&all, AudioDays::Forever, u64::MAX).is_empty());
+        assert!(removing(&[], AudioDays::One, u64::MAX).is_empty());
     }
 
     #[test]
