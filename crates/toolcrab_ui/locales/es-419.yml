@@ -1001,6 +1001,10 @@ dictation:
     save: "Guardar"
     cancel: "Cancelar"
     delete_tag_question: "¿Eliminar la etiqueta “%{name}”? Se quita de todos los dictados; los dictados se conservan."
+    edit: "Editar"
+    edited: "editado"
+    play: "Reproducir la grabación"
+    play_stop: "Detener la reproducción"
   tag:
     empty: "Una etiqueta necesita un nombre."
     too_long: "El nombre de una etiqueta tiene como máximo %{max} caracteres."

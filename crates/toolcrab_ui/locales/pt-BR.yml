@@ -1001,6 +1001,10 @@ dictation:
     save: "Salvar"
     cancel: "Cancelar"
     delete_tag_question: "Excluir a tag “%{name}”? Ela sai de todos os ditados; os ditados ficam."
+    edit: "Editar"
+    edited: "editado"
+    play: "Reproduzir a gravação"
+    play_stop: "Parar a reprodução"
   tag:
     empty: "Uma tag precisa de um nome."
     too_long: "O nome de uma tag tem no máximo %{max} caracteres."

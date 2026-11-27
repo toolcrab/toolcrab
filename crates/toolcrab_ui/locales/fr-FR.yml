@@ -1001,6 +1001,10 @@ dictation:
     save: "Enregistrer"
     cancel: "Annuler"
     delete_tag_question: "Supprimer l’étiquette « %{name} » ? Elle est retirée de toutes les dictées ; les dictées restent."
+    edit: "Modifier"
+    edited: "modifiée"
+    play: "Écouter l’enregistrement"
+    play_stop: "Arrêter la lecture"
   tag:
     empty: "Une étiquette doit avoir un nom."
     too_long: "Le nom d’une étiquette compte au plus %{max} caractères."

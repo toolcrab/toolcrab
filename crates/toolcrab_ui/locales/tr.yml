@@ -972,6 +972,10 @@ dictation:
     save: "Kaydet"
     cancel: "Vazgeç"
     delete_tag_question: "“%{name}” etiketi silinsin mi? Tüm diktelerden kaldırılır; dikteler kalır."
+    edit: "Düzenle"
+    edited: "düzenlendi"
+    play: "Kaydı oynat"
+    play_stop: "Oynatmayı durdur"
   tag:
     empty: "Bir etiketin adı olmalı."
     too_long: "Etiket adı en fazla %{max} karakter olabilir."

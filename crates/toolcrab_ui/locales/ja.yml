@@ -943,6 +943,10 @@ dictation:
     save: "保存"
     cancel: "キャンセル"
     delete_tag_question: "タグ「%{name}」を削除しますか？すべての音声入力から外れます。音声入力は残ります。"
+    edit: "編集"
+    edited: "編集済み"
+    play: "録音を再生"
+    play_stop: "再生を停止"
   tag:
     empty: "タグには名前が必要です。"
     too_long: "タグ名は%{max}文字までです。"

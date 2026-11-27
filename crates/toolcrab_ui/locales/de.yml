@@ -972,6 +972,10 @@ dictation:
     save: "Speichern"
     cancel: "Abbrechen"
     delete_tag_question: "Den Tag „%{name}“ löschen? Er wird von allen Diktaten entfernt; die Diktate bleiben."
+    edit: "Bearbeiten"
+    edited: "bearbeitet"
+    play: "Aufnahme abspielen"
+    play_stop: "Wiedergabe beenden"
   tag:
     empty: "Ein Tag braucht einen Namen."
     too_long: "Ein Tag-Name hat höchstens %{max} Zeichen."

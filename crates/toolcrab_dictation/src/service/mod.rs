@@ -316,17 +316,6 @@ impl std::fmt::Display for DownloadFailure {
     }
 }
 
-/// Test shorthand: a network failure written `detail`.
-#[cfg(test)]
-impl From<&str> for DownloadFailure {
-    fn from(detail: &str) -> Self {
-        Self {
-            cause: FailureCause::Network,
-            detail: detail.to_string(),
-        }
-    }
-}
-
 /// Why the microphone does not give what it should; cleared by the next start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MicProblem {

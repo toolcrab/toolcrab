@@ -1,6 +1,6 @@
 //! The dictation section's rules, without GPUI: the setup steps still open, the main button,
-//! the hint under it, the rows of the list with their texts, the search and the tag chips that
-//! narrow the list, and the section's height.
+//! the hint under it, the rows of the list with their texts, an open row's editor and player,
+//! the search and the tag chips that narrow the list, and the section's height.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -13,7 +13,7 @@ use toolcrab_ui::{Presentation, t, tokens};
 use super::panel::{Phase, elapsed_text};
 use crate::service::filter::{self, Filter};
 use crate::service::tags::{self, NameError, Tag, TagUse};
-use crate::service::{Delivery, Dictation, MicProblem, ModelState, State};
+use crate::service::{Audio, Delivery, Dictation, MicProblem, ModelState, Playing, State};
 
 /// The list shows at most this many dictations, the newest.
 pub const MAX_ROWS: usize = 200;
@@ -258,6 +258,8 @@ pub struct Item {
     /// The text on one line, at most `PREVIEW_CHARS` characters (cut with "…").
     pub preview: String,
     pub error: Option<String>,
+    /// Its text was changed by hand (`Dictation::edited_at`).
+    pub edited: bool,
 }
 
 /// The text on one line: runs of white space as one space, cut after `PREVIEW_CHARS`
@@ -296,6 +298,7 @@ pub fn items(listed: &[Dictation]) -> Vec<Item> {
             waiting: d.waiting.is_some(),
             preview: preview(&d.text),
             error: d.error.clone(),
+            edited: d.edited_at.is_some(),
         })
         .collect()
 }
@@ -546,6 +549,8 @@ pub struct RowView {
     pub status: Status,
     pub can_copy: bool,
     pub can_retry: bool,
+    /// Marked "edited" on its time line.
+    pub edited: bool,
 }
 
 /// The row of `item`, `offset` seconds east of UTC.
@@ -571,6 +576,7 @@ pub fn row_view(item: &Item, offset: i32) -> RowView {
         ),
         can_copy: !item.preview.is_empty(),
         can_retry: item.state == State::Failed,
+        edited: item.edited,
         status,
     }
 }
@@ -620,6 +626,138 @@ pub fn full_text(d: &Dictation, query: &str) -> (String, Vec<Range<usize>>) {
     (text, ranges)
 }
 
+/// Whether the text of `d` can be edited: only a finished one (`Dictation::edit`).
+pub fn can_edit(d: &Dictation) -> bool {
+    d.state == State::Done
+}
+
+/// What Save does with the `typed` text of an editor opened on `original`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Save {
+    /// Nothing but white space: the editor stays open and says `EDIT_EMPTY`.
+    Empty,
+    /// The text as it was, its ends aside: the editor just closes.
+    Unchanged,
+    /// The text for `dictation.edit`, its ends trimmed as the service keeps it.
+    Send(String),
+}
+
+pub fn save_edit(original: &str, typed: &str) -> Save {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        Save::Empty
+    } else if typed == original.trim() {
+        Save::Unchanged
+    } else {
+        Save::Send(typed.to_string())
+    }
+}
+
+/// Whether an editor's `typed` text differs from its `original` (emptied counts).
+pub fn edit_changed(original: &str, typed: &str) -> bool {
+    save_edit(original, typed) != Save::Unchanged
+}
+
+/// The open row after a click on the text of `clicked`, while an editor with changes
+/// (`pinned`) is open: its row stays open, so nothing typed is lost to a stray click; Cancel or
+/// Save closes the editor. Without one it is `click_open`.
+pub fn click_open_editing(open: Option<&str>, clicked: &Dictation, pinned: bool) -> Option<String> {
+    if pinned {
+        open.map(str::to_string)
+    } else {
+        click_open(open, clicked)
+    }
+}
+
+/// Whether the editor of dictation `id` stays over a change of the open row (`open`) or of
+/// `listed`: never once the dictation is gone or no longer editable (nothing to save into);
+/// else while its row is open, or while it has changes (`changed`).
+pub fn keeps_editor(id: &str, open: Option<&str>, changed: bool, listed: &[Dictation]) -> bool {
+    listed.iter().any(|d| d.id == id && can_edit(d)) && (open == Some(id) || changed)
+}
+
+/// What an open row shows of its recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Player {
+    /// The audio was removed (retention): `AUDIO_GONE` instead of the controls.
+    Gone,
+    Controls {
+        /// This dictation plays: Stop instead of Play, and the bar moves.
+        playing: bool,
+        /// False while a dictation records: Play is disabled, `PLAY_RECORDING` as its tooltip.
+        can_play: bool,
+        /// Where the playback is, at most `duration_ms`; 0 while it does not play.
+        at_ms: u64,
+        duration_ms: u64,
+    },
+}
+
+/// The player of `d`'s open row, while `playing` plays at `position` and a dictation records
+/// when `recording`. The length is the audio file's while it plays, else the recording's.
+pub fn player(
+    d: &Dictation,
+    playing: Option<&Playing>,
+    position: Option<Duration>,
+    recording: bool,
+) -> Player {
+    if d.audio == Audio::Expired {
+        return Player::Gone;
+    }
+    match playing.filter(|p| p.id == d.id) {
+        Some(p) => Player::Controls {
+            playing: true,
+            can_play: true,
+            at_ms: position
+                .map_or(0, |at| at.as_millis() as u64)
+                .min(p.duration_ms),
+            duration_ms: p.duration_ms,
+        },
+        None => Player::Controls {
+            playing: false,
+            can_play: !recording,
+            at_ms: 0,
+            duration_ms: d.duration_ms,
+        },
+    }
+}
+
+/// The share of the bar filled at `at_ms` of `duration_ms`, `0.0..=1.0`; none without a length.
+pub fn progress(at_ms: u64, duration_ms: u64) -> f32 {
+    if duration_ms == 0 {
+        return 0.0;
+    }
+    (at_ms as f64 / duration_ms as f64).clamp(0.0, 1.0) as f32
+}
+
+/// Where a click `x` pixels from the start of a bar `width` wide plays from, in ms of
+/// `duration_ms`; `None` outside the bar or without a length. The end plays its last
+/// millisecond: the service refuses to start at the end itself.
+pub fn seek_ms(x: f32, width: f32, duration_ms: u64) -> Option<u64> {
+    if duration_ms == 0 || width.is_nan() || width <= 0.0 || !(0.0..=width).contains(&x) {
+        return None;
+    }
+    let at = (f64::from(x) / f64::from(width) * duration_ms as f64) as u64;
+    Some(at.min(duration_ms - 1))
+}
+
+/// The player's time, `0:07 / 0:23`; past the end reads as the end.
+pub fn play_time(at_ms: u64, duration_ms: u64) -> String {
+    let text = |ms| elapsed_text(Duration::from_millis(ms));
+    format!("{} / {}", text(at_ms.min(duration_ms)), text(duration_ms))
+}
+
+/// Whether this view stops the playback of `playing`: when its row was shown open
+/// (`shown_before`) and no longer is (`shown_after`: collapsed, another row opened, or hidden by
+/// the search or a chip). A view where it was never shown open leaves it alone, so another view
+/// or an agent's playback goes on.
+pub fn stops_playback(
+    playing: Option<&str>,
+    shown_before: Option<&str>,
+    shown_after: Option<&str>,
+) -> bool {
+    playing.is_some() && playing == shown_before && shown_before != shown_after
+}
+
 /// A day header's text.
 pub fn day_text(day: Day) -> String {
     match day {
@@ -647,9 +785,14 @@ const VISIBLE_ROWS: usize = 5;
 /// An open row's text scrolls past this height (about eight lines), so one open row leaves
 /// room for others in a full list; the section's height does not change when a row opens.
 pub const OPEN_TEXT_MAX_HEIGHT: f32 = 136.0;
+/// A line of an open row's controls: the player with Edit, or Cancel and Save.
+pub const OPEN_CONTROLS_HEIGHT: f32 = 24.0;
 const _: () = {
     let list = VISIBLE_ROWS as f32 * (ROW_HEIGHT + tokens::ROW_GAP) + DAY_HEIGHT;
-    let open_row = OPEN_TEXT_MAX_HEIGHT + LINE_HEIGHT + 8.0;
+    // Text (or the editor), the player, Cancel and Save, two notes (an empty text, the
+    // speaker) and the time line, 2 px apart, with padding.
+    let open_row =
+        OPEN_TEXT_MAX_HEIGHT + 2.0 * OPEN_CONTROLS_HEIGHT + 3.0 * LINE_HEIGHT + 5.0 * 2.0 + 8.0;
     assert!(
         open_row + ROW_HEIGHT + tokens::ROW_GAP <= list,
         "another row stays in sight beside an open one in a full list"
@@ -1122,6 +1265,7 @@ mod tests {
                 status: Status::Done,
                 can_copy: true,
                 can_retry: false,
+                edited: false,
             }
         );
         let empty = view(dictation_in(State::Done, "  \n "));
@@ -1734,5 +1878,267 @@ mod tests {
                 .iter()
                 .all(|r| text.is_char_boundary(r.start) && text.is_char_boundary(r.end))
         );
+    }
+
+    #[test]
+    fn an_edited_dictation_is_marked_on_its_row() {
+        let mut d = dictation_in(State::Done, "Fixed by hand.");
+        assert!(!view(d.clone()).edited, "the recognized text");
+        d.edited_at = Some(1);
+        assert!(view(d).edited);
+    }
+
+    #[test]
+    fn only_a_finished_dictation_can_be_edited() {
+        assert!(can_edit(&dictation_in(State::Done, "Hello")));
+        assert!(
+            can_edit(&dictation_in(State::Done, "")),
+            "the service allows it; such a row has nothing to open"
+        );
+        for state in [
+            State::Recording,
+            State::Pending,
+            State::Transcribing,
+            State::Failed,
+        ] {
+            assert!(!can_edit(&dictation_in(state, "Half")), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn save_refuses_an_empty_text_closes_on_the_same_and_sends_a_change_trimmed() {
+        let original = "Call the bank.";
+        assert_eq!(save_edit(original, ""), Save::Empty);
+        assert_eq!(
+            save_edit(original, " \n\t "),
+            Save::Empty,
+            "white space only"
+        );
+        assert_eq!(save_edit(original, original), Save::Unchanged);
+        assert_eq!(
+            save_edit(original, "  Call the bank.\n"),
+            Save::Unchanged,
+            "the ends do not count"
+        );
+        assert_eq!(
+            save_edit("  Call the bank.\n", "Call the bank."),
+            Save::Unchanged,
+            "nor the original's"
+        );
+        assert_eq!(
+            save_edit(original, " Call the bank today.\n"),
+            Save::Send("Call the bank today.".into())
+        );
+        assert_eq!(
+            save_edit(original, "call the bank."),
+            Save::Send("call the bank.".into()),
+            "case is a change"
+        );
+        assert_eq!(
+            save_edit(original, "Call the\nbank."),
+            Save::Send("Call the\nbank.".into()),
+            "inner line breaks are kept"
+        );
+        assert!(!edit_changed(original, " Call the bank. "));
+        assert!(edit_changed(original, ""), "emptied is a change");
+        assert!(edit_changed(original, "Call"));
+    }
+
+    #[test]
+    fn an_editor_with_changes_keeps_its_row_open_and_one_without_goes_quietly() {
+        let (mut list, _) = listed_fixture();
+        let c = list[2].clone();
+        assert_eq!(
+            click_open_editing(Some("d"), &c, false).as_deref(),
+            Some("c"),
+            "no changes: the click moves as always"
+        );
+        assert_eq!(click_open_editing(Some("d"), &list[1], false), None);
+        assert_eq!(
+            click_open_editing(Some("d"), &c, true).as_deref(),
+            Some("d"),
+            "changes: another row does not open"
+        );
+        assert_eq!(
+            click_open_editing(Some("d"), &list[1], true).as_deref(),
+            Some("d"),
+            "nor does its own row close"
+        );
+        assert!(
+            keeps_editor("d", Some("d"), false, &list),
+            "open, unchanged"
+        );
+        assert!(keeps_editor("d", Some("d"), true, &list), "open, changed");
+        assert!(
+            !keeps_editor("d", Some("c"), false, &list),
+            "another row opened: unchanged goes"
+        );
+        assert!(!keeps_editor("d", None, false, &list), "collapsed: goes");
+        assert!(
+            keeps_editor("d", None, true, &list),
+            "changes outlive a lost open row"
+        );
+        let mut deleted = list.clone();
+        deleted.retain(|d| d.id != "d");
+        assert!(
+            !keeps_editor("d", Some("d"), true, &deleted),
+            "deleted: nothing to save into"
+        );
+        list[1].state = State::Transcribing;
+        assert!(
+            !keeps_editor("d", Some("d"), true, &list),
+            "transcribed again: not editable"
+        );
+    }
+
+    fn with_audio(audio: Audio) -> Dictation {
+        let mut d = dictation_in(State::Done, "Hello");
+        d.id = "x".into();
+        d.duration_ms = 23_400;
+        d.audio = audio;
+        d
+    }
+
+    fn playing(id: &str, duration_ms: u64) -> Playing {
+        Playing {
+            id: id.into(),
+            duration_ms,
+        }
+    }
+
+    #[test]
+    fn the_player_follows_the_audio_the_playback_and_a_recording() {
+        let kept = with_audio(Audio::Kept);
+        let idle = Player::Controls {
+            playing: false,
+            can_play: true,
+            at_ms: 0,
+            duration_ms: 23_400,
+        };
+        assert_eq!(player(&kept, None, None, false), idle);
+        assert_eq!(
+            player(&kept, None, None, true),
+            Player::Controls {
+                playing: false,
+                can_play: false,
+                at_ms: 0,
+                duration_ms: 23_400,
+            },
+            "a recording disables Play"
+        );
+        assert_eq!(
+            player(
+                &kept,
+                Some(&playing("other", 5_000)),
+                Some(Duration::from_secs(3)),
+                false
+            ),
+            idle,
+            "another row plays: this one is at rest"
+        );
+        assert_eq!(
+            player(
+                &kept,
+                Some(&playing("x", 23_000)),
+                Some(Duration::from_millis(7_250)),
+                false
+            ),
+            Player::Controls {
+                playing: true,
+                can_play: true,
+                at_ms: 7_250,
+                duration_ms: 23_000,
+            },
+            "the file's length while it plays"
+        );
+        assert_eq!(
+            player(&kept, Some(&playing("x", 23_000)), None, false),
+            Player::Controls {
+                playing: true,
+                can_play: true,
+                at_ms: 0,
+                duration_ms: 23_000,
+            },
+            "no position yet: at the start"
+        );
+        let past = player(
+            &kept,
+            Some(&playing("x", 23_000)),
+            Some(Duration::from_secs(30)),
+            false,
+        );
+        assert!(
+            matches!(past, Player::Controls { at_ms: 23_000, .. }),
+            "{past:?}"
+        );
+        let gone = with_audio(Audio::Expired);
+        assert_eq!(player(&gone, None, None, false), Player::Gone);
+        assert_eq!(
+            player(&gone, None, None, true),
+            Player::Gone,
+            "no dead button"
+        );
+        assert_eq!(
+            player(&gone, Some(&playing("x", 1_000)), None, false),
+            Player::Gone
+        );
+    }
+
+    #[test]
+    fn the_bar_fills_by_the_position_and_stays_in_range() {
+        assert_eq!(progress(0, 20_000), 0.0);
+        assert_eq!(progress(5_000, 20_000), 0.25);
+        assert_eq!(progress(20_000, 20_000), 1.0);
+        assert_eq!(progress(25_000, 20_000), 1.0, "past the end: full");
+        assert_eq!(progress(0, 0), 0.0, "no length");
+        assert_eq!(progress(5, 0), 0.0);
+    }
+
+    #[test]
+    fn a_click_on_the_bar_seeks_within_the_recording() {
+        assert_eq!(seek_ms(0.0, 200.0, 20_000), Some(0), "the start");
+        assert_eq!(seek_ms(100.0, 200.0, 20_000), Some(10_000), "the middle");
+        assert_eq!(seek_ms(50.0, 200.0, 20_000), Some(5_000));
+        assert_eq!(
+            seek_ms(200.0, 200.0, 20_000),
+            Some(19_999),
+            "the end: its last millisecond"
+        );
+        assert_eq!(seek_ms(199.9, 200.0, 1), Some(0), "one millisecond long");
+        assert_eq!(seek_ms(-0.5, 200.0, 20_000), None, "left of the bar");
+        assert_eq!(seek_ms(200.5, 200.0, 20_000), None, "right of the bar");
+        assert_eq!(seek_ms(100.0, 200.0, 0), None, "no length");
+        assert_eq!(seek_ms(0.0, 0.0, 20_000), None, "a bar not laid out");
+        assert_eq!(seek_ms(f32::NAN, 200.0, 20_000), None);
+        assert_eq!(seek_ms(10.0, f32::NAN, 20_000), None);
+    }
+
+    #[test]
+    fn the_players_time_reads_position_and_length() {
+        assert_eq!(play_time(0, 0), "0:00 / 0:00");
+        assert_eq!(play_time(0, 23_400), "0:00 / 0:23");
+        assert_eq!(play_time(7_999, 23_400), "0:07 / 0:23", "rounded down");
+        assert_eq!(play_time(59_999, 60_000), "0:59 / 1:00");
+        assert_eq!(play_time(60_000, 61_000), "1:00 / 1:01");
+        assert_eq!(play_time(3_725_000, 3_900_000), "1:02:05 / 1:05:00");
+        assert_eq!(play_time(30_000, 23_400), "0:23 / 0:23", "past the end");
+    }
+
+    #[test]
+    fn playback_stops_only_when_its_row_stops_being_shown_open_here() {
+        let x = Some("x");
+        assert!(stops_playback(x, x, None), "collapsed or hidden");
+        assert!(stops_playback(x, x, Some("y")), "another row opened");
+        assert!(!stops_playback(x, x, x), "still shown open");
+        assert!(!stops_playback(None, x, None), "nothing plays");
+        assert!(
+            !stops_playback(x, Some("y"), None),
+            "another row closed: not the one that plays"
+        );
+        assert!(
+            !stops_playback(x, None, None),
+            "never shown open here: another view's or an agent's"
+        );
+        assert!(!stops_playback(x, None, x), "opened now");
     }
 }

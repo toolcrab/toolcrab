@@ -1,6 +1,6 @@
 //! What the app shows of the dictation: whether it records (for the tray mark), the chosen
-//! model's state (for the settings page) and the rows of the section's list, brought from the
-//! service to the main thread through a channel and a GPUI task.
+//! model's state (for the settings page), the rows of the section's list and what plays,
+//! brought from the service to the main thread through a channel and a GPUI task.
 
 pub mod contract;
 mod language_picker;
@@ -22,7 +22,7 @@ use toolcrab_ui::{key, t};
 
 use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
-use crate::service::{Dictation, MicProblem, ModelState, TagUse};
+use crate::service::{Dictation, MicProblem, ModelState, Playing, SpeakerProblem, TagUse};
 
 /// The least time between two updates of the model: a download reports every megabyte.
 const UPDATE_GAP: Duration = Duration::from_millis(100);
@@ -169,6 +169,10 @@ pub struct DictationModel {
     pub model: Option<ModelState>,
     /// The microphone's last problem.
     pub mic: Option<MicProblem>,
+    /// What plays (`Shared::play_position` says where).
+    pub playing: Option<Playing>,
+    /// The audio output's last problem; cleared by the next playback that starts.
+    pub speaker: Option<SpeakerProblem>,
     /// The end of the panel's dictation decoded so far (`panel::draft`, `panel::tail`).
     pub draft: Option<SharedString>,
     /// The dictations of the list (`logic::listed`), taken again only when the service's
@@ -198,6 +202,8 @@ impl DictationModel {
                 phase: panel::Phase::Idle,
                 model: None,
                 mic: None,
+                playing: None,
+                speaker: None,
                 draft: None,
                 listed: Rc::default(),
                 items: Rc::default(),
@@ -231,6 +237,9 @@ impl DictationModel {
     fn follow(&mut self, shared: &Shared) -> bool {
         let (recording, phase, state) = (shared.recording(), shared.phase(), shared.model());
         let mic = shared.read_snapshot(|s| s.mic.clone()).flatten();
+        let (playing, speaker) = shared
+            .read_snapshot(|s| (s.playing.clone(), s.speaker.clone()))
+            .unwrap_or_default();
         let draft = shared
             .read_snapshot(|s| {
                 panel::draft(s)
@@ -253,9 +262,12 @@ impl DictationModel {
             || self.model != state
             || self.mic != mic
             || self.draft != draft
+            || self.playing != playing
+            || self.speaker != speaker
         {
             changed = true;
         }
+        (self.playing, self.speaker) = (playing, speaker);
         (self.recording, self.phase, self.model, self.mic, self.draft) =
             (recording, phase, state, mic, draft);
         if let Some((revision, listed)) = rows {

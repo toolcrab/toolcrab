@@ -1004,6 +1004,10 @@ dictation:
     save: "Salva"
     cancel: "Annulla"
     delete_tag_question: "Eliminare l’etichetta «%{name}»? Viene tolta da tutte le dettature; le dettature restano."
+    edit: "Modifica"
+    edited: "modificata"
+    play: "Riproduci la registrazione"
+    play_stop: "Ferma la riproduzione"
   tag:
     empty: "Un’etichetta deve avere un nome."
     too_long: "Il nome di un’etichetta ha al massimo %{max} caratteri."

@@ -996,6 +996,10 @@ dictation:
     save: "Save"
     cancel: "Cancel"
     delete_tag_question: "Delete the tag “%{name}”? It comes off every dictation; the dictations stay."
+    edit: "Edit"
+    edited: "edited"
+    play: "Play the recording"
+    play_stop: "Stop playing"
   tag:
     empty: "A tag needs a name."
     too_long: "A tag name has at most %{max} characters."

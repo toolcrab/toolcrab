@@ -1,8 +1,10 @@
 //! The dictation section, one view for the popover, the island and the main window: the button
 //! that starts and stops a dictation with the hint under it, the setup steps while something is
 //! missing, and the recent dictations by day with Copy, Try again and Delete, a search and tag
-//! chips over them, and each row's tags.
+//! chips over them, each row's tags, and in the open row its editor and the player of its
+//! recording.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,13 +13,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui::prelude::*;
 use gpui::{
     Anchor, AnyElement, AnyView, App, Context, Entity, Focusable, FontFeatures, HighlightStyle,
-    SharedString, StyledText, Subscription, Task, Window, div, px,
+    MouseButton, SharedString, StyledText, Subscription, Task, Window, canvas, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
+use gpui_component::progress::Progress;
 use gpui_component::spinner::Spinner;
 use gpui_component::tag::Tag as TagChip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
@@ -31,19 +34,25 @@ use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, host, icon_button
 use super::DictationModel;
 use super::contract::{DictationUi, dictation_settings, model_label, model_state};
 use super::logic::{
-    self, ChipId, MainButton, Narrow, RowView, Status, Step, blocker_text, day_text, main_button,
-    mic_problem_text, row_view, section_height, setup, status_text,
+    self, ChipId, MainButton, Narrow, Player, RowView, Save, Shown, Status, Step, blocker_text,
+    day_text, main_button, mic_problem_text, row_view, section_height, setup, status_text,
 };
 use super::panel::{self, BARS, Phase, bars, elapsed_text};
 use crate::commands::{
-    COPY, DELETE, MIC_ASKED, MIC_BLOCKED, MicAccess, RETRY, TAG_ADD, TAG_DELETE, TAG_REMOVE,
-    TAG_RENAME, TOGGLE, mic_access, name_refusal,
+    AUDIO_GONE, COPY, DELETE, EDIT, EDIT_EMPTY, MIC_ASKED, MIC_BLOCKED, MicAccess, PLAY,
+    PLAY_RECORDING, PLAY_STOP, RETRY, TAG_ADD, TAG_DELETE, TAG_REMOVE, TAG_RENAME, TOGGLE,
+    mic_access, name_refusal, speaker_text,
 };
-use crate::service::NameError;
+use crate::service::{Dictation, NameError};
 use crate::{ID, Shared};
 
 /// How often the level and the time are redrawn while recording.
 const TICK: Duration = Duration::from_millis(60);
+/// How often the player's bar and time are redrawn while its row plays in sight.
+const PLAY_TICK: Duration = Duration::from_millis(100);
+/// The editor grows with its text up to this many lines, then scrolls; it stays within
+/// `logic::OPEN_TEXT_MAX_HEIGHT`.
+const EDITOR_ROWS: usize = 6;
 /// How often, and how long, a permission is read again after Allow: the system's prompt (or
 /// System Settings) answers without telling the app.
 const PERMISSION_POLL: Duration = Duration::from_millis(500);
@@ -192,6 +201,18 @@ struct Fields {
     _events: Vec<Subscription>,
 }
 
+/// The text editor of the open row.
+struct Editor {
+    /// The dictation edited.
+    id: String,
+    /// Its text when Edit was pressed, the ends trimmed; Save sends only a change of it.
+    original: String,
+    field: Entity<TextareaState>,
+    /// Why the last Save was refused.
+    error: Option<String>,
+    _events: Subscription,
+}
+
 /// What the tags popover of the chips row shows for one tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Manage {
@@ -222,6 +243,13 @@ pub struct DictationSection {
     manage: Manage,
     /// Why the last rename was refused.
     rename_error: Option<String>,
+    /// The open row's editor (`logic::keeps_editor`).
+    editor: Option<Editor>,
+    /// The open row as last drawn, while the list shows it (`logic::stops_playback`).
+    shown_open: Option<String>,
+    /// The left edge and width of the open row's progress bar, measured at paint, in window
+    /// pixels: a click on the bar seeks by them.
+    bar: Rc<Cell<(f32, f32)>>,
     _model: Subscription,
 }
 
@@ -248,6 +276,9 @@ impl DictationSection {
             tag_error: None,
             manage: Manage::List,
             rename_error: None,
+            editor: None,
+            shown_open: None,
+            bar: Rc::default(),
             _model: observed,
         }
     }
@@ -316,13 +347,82 @@ impl DictationSection {
         });
     }
 
-    /// A click on the text of row `id`: opens it to its whole text or closes it.
+    /// A click on the text of row `id`: opens it to its whole text or closes it; while the
+    /// editor has changes its row stays open (`logic::click_open_editing`).
     fn click_text(&mut self, id: &str, cx: &mut Context<Self>) {
         let listed = self.model.read(cx).listed.clone();
         if let Some(clicked) = listed.iter().find(|d| d.id == id) {
-            self.open = logic::click_open(self.open.as_deref(), clicked);
+            let pinned = self.editor_changed(cx);
+            self.open = logic::click_open_editing(self.open.as_deref(), clicked, pinned);
             cx.notify();
         }
+    }
+
+    fn editor_changed(&self, cx: &App) -> bool {
+        self.editor.as_ref().is_some_and(|editor| {
+            logic::edit_changed(&editor.original, &editor.field.read(cx).value())
+        })
+    }
+
+    /// Edit on the open row `id`: its text in a multi-line field.
+    fn start_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let listed = self.model.read(cx).listed.clone();
+        let Some(d) = listed.iter().find(|d| d.id == id) else {
+            return;
+        };
+        let original = d.text.trim().to_string();
+        let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, EDITOR_ROWS));
+        field.update(cx, |input, cx| {
+            input.set_value(original.clone(), window, cx);
+            input.focus(window, cx);
+        });
+        let events = cx.subscribe(&field, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter {
+                secondary: true, ..
+            } => this.save_edit(cx),
+            InputEvent::Change => {
+                if let Some(editor) = this.editor.as_mut().filter(|e| e.error.is_some()) {
+                    editor.error = None;
+                    cx.notify();
+                }
+            }
+            _ => {}
+        });
+        self.editor = Some(Editor {
+            id: id.to_string(),
+            original,
+            field,
+            error: None,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        self.editor = None;
+        cx.notify();
+    }
+
+    /// Save: an empty text keeps the editor with the refusal; the same text just closes it; a
+    /// change is sent, and the editor stays when the dispatch fails, so nothing typed is lost.
+    fn save_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let typed = editor.field.read(cx).value().to_string();
+        match logic::save_edit(&editor.original, &typed) {
+            Save::Empty => editor.error = Some(t!(EDIT_EMPTY)),
+            Save::Unchanged => self.editor = None,
+            Save::Send(text) => {
+                let args = json!({ "id": editor.id, "text": text });
+                if host::dispatch(Command::new(EDIT, args), cx) {
+                    self.editor = None;
+                } else if self.model.read(cx).model.is_none() {
+                    editor.error = Some(t!("dictation.section.not_running"));
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn toggle_chip(&mut self, chip: &ChipId, cx: &mut Context<Self>) {
@@ -695,7 +795,8 @@ impl DictationSection {
     /// status and tags; then Try again when it failed, "+" for its tags (shown on hover or while
     /// open), More and Copy nearest the edge. A click on the text of a row with words
     /// (`expandable`) opens it: `text` is then its whole text (`logic::full_text`), wrapped and
-    /// scrolling past `logic::OPEN_TEXT_MAX_HEIGHT`, with a chevron before the time saying so.
+    /// scrolling past `logic::OPEN_TEXT_MAX_HEIGHT`, with a chevron before the time saying so,
+    /// and `open` holds its editor (in place of the text, when editing) and its controls.
     #[allow(clippy::too_many_arguments)]
     fn row(
         &self,
@@ -703,10 +804,15 @@ impl DictationSection {
         row: RowView,
         text: Option<(String, Vec<Range<usize>>)>,
         expandable: bool,
-        open: bool,
+        open: Option<(Option<AnyElement>, AnyElement)>,
         tags: Vec<String>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let (editing, controls) = match open {
+            Some((editing, controls)) => (editing, Some(controls)),
+            None => (None, None),
+        };
+        let open = controls.is_some();
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let status = status_text(&row.status).map(|text| {
@@ -738,22 +844,24 @@ impl DictationSection {
             None => None,
         };
         let element = |name: &str| SharedString::from(format!("dictation-{name}-{id}"));
-        let text = text.map(|text| {
-            let block = div().text_size(px(tokens::TEXT_BODY));
-            if open {
-                block
-                    .id(element("text"))
-                    .max_h(px(logic::OPEN_TEXT_MAX_HEIGHT))
-                    .overflow_y_scroll()
-                    .child(text)
-                    .into_any_element()
-            } else {
-                block
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .child(text)
-                    .into_any_element()
-            }
+        let text = editing.or_else(|| {
+            text.map(|text| {
+                let block = div().text_size(px(tokens::TEXT_BODY));
+                if open {
+                    block
+                        .id(element("text"))
+                        .max_h(px(logic::OPEN_TEXT_MAX_HEIGHT))
+                        .overflow_y_scroll()
+                        .child(text)
+                        .into_any_element()
+                } else {
+                    block
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .child(text)
+                        .into_any_element()
+                }
+            })
         });
         let chips = tags.into_iter().map(|name| {
             TagChip::secondary()
@@ -778,7 +886,7 @@ impl DictationSection {
             .min_w_0()
             .gap_0p5()
             .children(text)
-            // An open row's own controls (Edit, the audio player) go here, under its text.
+            .children(controls)
             .child(
                 h_flex()
                     .gap_1()
@@ -788,6 +896,15 @@ impl DictationSection {
                     .text_size(px(tokens::TEXT_SMALL))
                     .child(chevron)
                     .child(div().flex_none().text_color(muted).child(row.meta.clone()))
+                    .when(row.edited, |line| {
+                        line.child(div().flex_none().text_color(muted).child("·"))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(muted)
+                                    .child(t!("dictation.section.edited")),
+                            )
+                    })
                     .when_some(status, |line, status| {
                         line.child(div().flex_none().text_color(muted).child("·"))
                             .child(status)
@@ -825,14 +942,14 @@ impl DictationSection {
             .disabled(!row.can_copy)
             .on_click(move |_, _, cx| dispatch_on(COPY, &copy_id, cx));
         let group = element("row");
-        let open = self.tagging.as_deref() == Some(id);
+        let tagging = self.tagging.as_deref() == Some(id);
         h_flex()
             .group(group.clone())
             .px_2()
             .py_1()
             .gap(px(tokens::GAP))
             .map(|line| {
-                if open {
+                if tagging || open {
                     line.items_start()
                 } else {
                     line.items_center()
@@ -844,13 +961,182 @@ impl DictationSection {
             .children(retry)
             .child(
                 div()
-                    .when(!open, |plus| plus.opacity(0.0))
+                    .when(!tagging, |plus| plus.opacity(0.0))
                     .group_hover(group, |plus| plus.opacity(1.0))
                     .child(self.tag_popover(id, cx)),
             )
             .child(more)
             .child(copy)
             .into_any_element()
+    }
+
+    /// The open row of `d`: its editor while editing, and under it the player (or the line that
+    /// its audio is gone) with Edit nearest the edge, or Cancel and Save while editing, then the
+    /// editor's refusal and the speaker's problem. A click in them does not close the row.
+    fn open_parts(&self, d: &Dictation, cx: &Context<Self>) -> (Option<AnyElement>, AnyElement) {
+        let theme = cx.theme();
+        let model = self.model.read(cx);
+        let player = logic::player(
+            d,
+            model.playing.as_ref(),
+            self.shared.play_position(),
+            model.recording,
+        );
+        let editor = self.editor.as_ref().filter(|editor| editor.id == d.id);
+        let element = |name: &str| SharedString::from(format!("dictation-{name}-{}", d.id));
+        let small = |text: String, color| {
+            div()
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(color)
+                .child(text)
+        };
+        let keep_open = |block: gpui::Div| {
+            block.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        let player_part = match player {
+            Player::Gone => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(theme.muted_foreground)
+                .child(t!(AUDIO_GONE))
+                .into_any_element(),
+            Player::Controls {
+                playing,
+                can_play,
+                at_ms,
+                duration_ms,
+            } => {
+                let id = d.id.clone();
+                let button = if playing {
+                    icon_button(
+                        element("play-stop"),
+                        Lucide::Square,
+                        t!("dictation.section.play_stop"),
+                    )
+                    .on_click(|_, _, cx| dispatch_with(PLAY_STOP, json!({}), cx))
+                } else {
+                    let tooltip = if can_play {
+                        t!("dictation.section.play")
+                    } else {
+                        t!(PLAY_RECORDING)
+                    };
+                    let id = id.clone();
+                    icon_button(element("play"), Lucide::Play, tooltip)
+                        .disabled(!can_play)
+                        .on_click(move |_, _, cx| dispatch_on(PLAY, &id, cx))
+                };
+                let measured = self.bar.clone();
+                let measure = canvas(
+                    move |bounds, _, _| {
+                        measured.set((f32::from(bounds.origin.x), f32::from(bounds.size.width)));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full();
+                let bar = self.bar.clone();
+                let track = div()
+                    .id(element("seek"))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(logic::OPEN_CONTROLS_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .child(
+                        Progress::new(element("progress"))
+                            .xsmall()
+                            .value(logic::progress(at_ms, duration_ms) * 100.0),
+                    )
+                    .child(measure)
+                    .when(can_play, |track| {
+                        track.cursor_pointer().on_mouse_down(
+                            MouseButton::Left,
+                            move |event, _, cx| {
+                                let (left, width) = bar.get();
+                                let x = f32::from(event.position.x) - left;
+                                if let Some(from_ms) = logic::seek_ms(x, width, duration_ms) {
+                                    dispatch_with(
+                                        PLAY,
+                                        json!({ "id": id, "from_ms": from_ms }),
+                                        cx,
+                                    );
+                                }
+                            },
+                        )
+                    });
+                let time = div()
+                    .flex_none()
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(theme.muted_foreground)
+                    .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+                    .child(logic::play_time(at_ms, duration_ms));
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .items_center()
+                    .child(button)
+                    .child(track)
+                    .child(time)
+                    .into_any_element()
+            }
+        };
+        let edit = (editor.is_none() && logic::can_edit(d)).then(|| {
+            let id = d.id.clone();
+            Button::new(element("edit"))
+                .xsmall()
+                .ghost()
+                .label(t!("dictation.section.edit"))
+                .on_click(cx.listener(move |view, _, window, cx| view.start_edit(&id, window, cx)))
+        });
+        let mut controls = v_flex().gap_0p5().child(
+            h_flex()
+                .h(px(logic::OPEN_CONTROLS_HEIGHT))
+                .gap_1()
+                .items_center()
+                .child(player_part)
+                .children(edit),
+        );
+        let mut field = None;
+        if let Some(editor) = editor {
+            controls = controls.child(
+                h_flex()
+                    .h(px(logic::OPEN_CONTROLS_HEIGHT))
+                    .gap_1()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        Button::new(element("edit-cancel"))
+                            .xsmall()
+                            .ghost()
+                            .label(t!("dictation.section.cancel"))
+                            .on_click(cx.listener(|view, _, _, cx| view.cancel_edit(cx))),
+                    )
+                    .child(
+                        Button::new(element("edit-save"))
+                            .xsmall()
+                            .primary()
+                            .label(t!("dictation.section.save"))
+                            .on_click(cx.listener(|view, _, _, cx| view.save_edit(cx))),
+                    ),
+            );
+            if let Some(error) = &editor.error {
+                controls = controls.child(small(error.clone(), theme.danger));
+            }
+            field = Some(
+                keep_open(div().max_h(px(logic::OPEN_TEXT_MAX_HEIGHT)))
+                    .child(Textarea::new(&editor.field).small())
+                    .into_any_element(),
+            );
+        }
+        if let (Some(problem), Player::Controls { .. }) = (&model.speaker, &player) {
+            let text = speaker_text(&toolcrab_ui::i18n::locale(), problem);
+            controls = controls.child(small(text, theme.warning));
+        }
+        (field, keep_open(controls).into_any_element())
     }
 
     /// The "+" of row `id` and its popover: every tag as a checkbox, then a field for a new one.
@@ -1175,7 +1461,8 @@ impl DictationSection {
         )
     }
 
-    fn list(&self, cx: &Context<Self>) -> AnyElement {
+    /// The rows `shown` of the list, by day.
+    fn list(&self, shown: &[Shown], cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let model = self.model.read(cx);
         let (items, listed, tags) = (
@@ -1197,14 +1484,13 @@ impl DictationSection {
         if items.is_empty() {
             return empty(t!("dictation.section.empty"));
         }
-        let shown = logic::shown(&listed, &tags, &self.narrow);
         if shown.is_empty() {
             return empty(t!("dictation.section.no_matches"));
         }
         let muted = theme.muted_foreground;
         let now = now_ms();
         let today = calendar::local_day(now, offset_at(now));
-        let runs = calendar::runs(&shown, |row| {
+        let runs = calendar::runs(shown, |row| {
             let started_at = items[row.index].started_at;
             calendar::day(started_at, offset_at(started_at), today)
         });
@@ -1234,6 +1520,7 @@ impl DictationSection {
                     row.snippet.clone()
                 };
                 let expandable = logic::expandable(dictation);
+                let open = open.then(|| self.open_parts(dictation, cx));
                 children.push(self.row(&item.id, view, text, expandable, open, names, cx));
             }
         }
@@ -1260,18 +1547,40 @@ const CHEVRON_WIDTH: f32 = 12.0;
 
 impl Render for DictationSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let recording = self.model.read(cx).phase == Phase::Recording;
-        self.tick = recording.then(|| {
-            cx.spawn(async move |view, cx| {
-                cx.background_executor().timer(TICK).await;
-                let _ = view.update(cx, |_, cx| cx.notify());
-            })
-        });
         self.ensure_fields(window, cx);
         let tags = self.model.read(cx).tags.clone();
         self.narrow.forget_gone(&tags);
         let listed = self.model.read(cx).listed.clone();
         self.open = logic::still_open(self.open.take(), &listed);
+        let changed = self.editor_changed(cx);
+        if let Some(editor) = &self.editor
+            && !logic::keeps_editor(&editor.id, self.open.as_deref(), changed, &listed)
+        {
+            self.editor = None;
+        }
+        let shown = logic::shown(&listed, &tags, &self.narrow);
+        let shown_open = self
+            .open
+            .clone()
+            .filter(|id| shown.iter().any(|row| listed[row.index].id == *id));
+        let playing = self.model.read(cx).playing.as_ref().map(|p| p.id.clone());
+        if logic::stops_playback(
+            playing.as_deref(),
+            self.shown_open.as_deref(),
+            shown_open.as_deref(),
+        ) {
+            cx.defer(|cx| dispatch_with(PLAY_STOP, json!({}), cx));
+        }
+        self.shown_open = shown_open;
+        let recording = self.model.read(cx).phase == Phase::Recording;
+        let playing_here = playing.is_some() && playing == self.shown_open;
+        self.tick = (recording || playing_here).then(|| {
+            let gap = if recording { TICK } else { PLAY_TICK };
+            cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(gap).await;
+                let _ = view.update(cx, |_, cx| cx.notify());
+            })
+        });
         let has_rows = !self.model.read(cx).items.is_empty();
         let steps = steps(cx);
         let setup = self.setup_block(&steps, cx);
@@ -1283,6 +1592,6 @@ impl Render for DictationSection {
             .children(setup)
             .child(top)
             .children(filters)
-            .child(self.list(cx))
+            .child(self.list(&shown, cx))
     }
 }
