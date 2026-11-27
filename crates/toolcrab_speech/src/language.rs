@@ -1,16 +1,37 @@
 //! Chooses the language of each chunk of a dictation from its detection, borrowing from
 //! confident chunks when a detection is weak.
 
-use crate::LangCode;
+use crate::{LangCode, SAMPLE_RATE};
 
 /// A detection is confident from this raw winner probability up, inclusive.
 pub const MIN_CONFIDENCE: f32 = 0.5;
+/// A language outside the chosen ones is suggested from this raw probability up, inclusive:
+/// above `MIN_CONFIDENCE`, since a wrong suggestion costs the user more than a missed one. Ours.
+pub const HINT_CONFIDENCE: f32 = 0.7;
+/// ... and only from a chunk with at least this much speech, inclusive: 2 s. Ours.
+pub const HINT_SPEECH: u32 = SAMPLE_RATE * 2;
 
 /// A detected language with its raw probability.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Detection {
     pub lang: LangCode,
     pub p: f32,
+}
+
+/// What one detection pass over a piece of audio tells.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Detected {
+    /// The most likely of the languages asked for (`pick`); `None`: cannot tell.
+    pub among: Option<Detection>,
+    /// The most likely of all offered languages (`languages::LANGUAGES`); `None`: cannot tell.
+    pub any: Option<Detection>,
+}
+
+/// The language to suggest from `any` (`Detected::any`) of a chunk with `speech` samples of
+/// speech: one outside `chosen`, at least `HINT_CONFIDENCE` sure, over at least `HINT_SPEECH`.
+pub fn hint(any: Option<&Detection>, speech: u32, chosen: &[LangCode]) -> Option<LangCode> {
+    any.filter(|d| d.p >= HINT_CONFIDENCE && speech >= HINT_SPEECH && !chosen.contains(&d.lang))
+        .map(|d| d.lang.clone())
 }
 
 /// Where a chunk's language came from.
@@ -156,6 +177,29 @@ mod tests {
 
     fn among(langs: &[(&str, usize)]) -> Vec<(LangCode, usize)> {
         langs.iter().map(|&(l, i)| (code(l), i)).collect()
+    }
+
+    #[test]
+    fn a_hint_needs_a_sure_language_outside_the_chosen_over_enough_speech() {
+        let chosen = [code("en")];
+        let at = |lang: &str, p: f32, speech: u32| hint(det(lang, p).as_ref(), speech, &chosen);
+        let below = |x: f32| f32::from_bits(x.to_bits() - 1);
+        assert_eq!(at("de", 0.95, 10 * SAMPLE_RATE), Some(code("de")));
+        assert_eq!(
+            at("de", HINT_CONFIDENCE, HINT_SPEECH),
+            Some(code("de")),
+            "both inclusive"
+        );
+        assert_eq!(at("de", below(HINT_CONFIDENCE), HINT_SPEECH), None);
+        assert_eq!(at("de", HINT_CONFIDENCE, HINT_SPEECH - 1), None);
+        assert_eq!(at("de", 1.0, 0), None);
+        assert_eq!(at("en", 0.99, 10 * SAMPLE_RATE), None, "a chosen language");
+        assert_eq!(at("de", f32::NAN, HINT_SPEECH), None);
+        assert_eq!(hint(None, HINT_SPEECH, &chosen), None);
+        assert_eq!(
+            hint(det("de", 0.9).as_ref(), HINT_SPEECH, &[]),
+            Some(code("de"))
+        );
     }
 
     #[test]

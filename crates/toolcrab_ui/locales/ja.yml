@@ -207,6 +207,8 @@ settings:
         label: "パネルの位置"
       live_draft:
         label: "話している間に文字を表示"
+      language_hint:
+        label: "ほかの言語を提案"
       hotkey:
         label: "グローバルホットキー"
     timer:
@@ -384,6 +386,7 @@ settings:
     weaker_warning: "印の付いた言語は音声モデルがあまり得意としません。ほかの言語より結果が明らかに悪くなります。"
     fallback_auto: "モデルの推定"
     fallback_description: "モデルが言語を確実に判別できない音声の扱い：選んだ言語の中でのモデルの推定か、ここで選んだ言語を常に使います。"
+    language_hint_description: "選んでいない言語で口述すると、その言語の追加を提案します。"
     model_description: "この機器上で音声をテキストにします。どこにも送信されません。ダウンロードは一度だけです。"
     model_turbo_q5: "Turbo、軽量版（推奨）"
     model_turbo: "Turbo、フルサイズ"

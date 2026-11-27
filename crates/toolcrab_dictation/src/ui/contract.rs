@@ -251,7 +251,7 @@ impl FeatureUi for DictationFeatureUi {
         Some(match key {
             "hotkey" => toolcrab_ui::hotkeys::rebind,
             "languages" | "fallback_language" | "model" | "audio_days" | "prompt_days" | "copy"
-            | "auto_paste" | "panel_place" | "live_draft" => apply,
+            | "auto_paste" | "panel_place" | "live_draft" | "language_hint" => apply,
             _ => return None,
         })
     }
@@ -427,6 +427,9 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
         let settings = dictation_settings(cx);
         SharedString::from(settings.fallback().map_or(AUTO.to_string(), |code| code.0))
     });
+    let hint_field = Control::switch("dictation.language_hint", |cx| {
+        dictation_settings(cx).language_hint
+    });
     let model_options = MODELS
         .iter()
         .map(|model| (SharedString::from(model.id), model_label(model.id).into()))
@@ -505,6 +508,11 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                     fallback_field,
                 )
                 .description(Text::Key(key!("settings.dictation.fallback_description"))),
+            )
+            .row(
+                Row::new(Text::SettingLabel("dictation.language_hint"), hint_field).description(
+                    Text::Key(key!("settings.dictation.language_hint_description")),
+                ),
             ),
         Group::new().row(
             Row::new(Text::SettingLabel("dictation.hotkey"), hotkey_field)
@@ -825,6 +833,7 @@ mod tests {
                 None,
                 Some("dictation.languages"),
                 Some("dictation.fallback_language"),
+                Some("dictation.language_hint"),
                 Some("dictation.hotkey"),
                 Some("dictation.copy"),
                 Some("dictation.auto_paste"),

@@ -41,6 +41,7 @@ pub const TAG_REMOVE: &str = "dictation.tag_remove";
 pub const TAG_RENAME: &str = "dictation.tag_rename";
 pub const TAG_DELETE: &str = "dictation.tag_delete";
 pub const DELETE_PROMPTS: &str = "dictation.delete_prompts";
+pub const DISMISS_LANGUAGE_HINT: &str = "dictation.dismiss_language_hint";
 
 /// The UI texts of a refused tag name (`NameError`).
 pub const TAG_EMPTY: &str = key!("dictation.tag.empty");
@@ -358,6 +359,13 @@ pub fn specs() -> Vec<CommandSpec> {
              is the built-in tag of dictations pasted into another app; answers how many.",
             Effect::Destructive,
         ),
+        plain(
+            DISMISS_LANGUAGE_HINT,
+            "Clear the suggestion to add a language heard in a dictation. The suggestion is \
+             language_hint of dictation.status; a later dictation may suggest one again, and \
+             the setting dictation.language_hint turns suggestions off.",
+            Effect::Idempotent,
+        ),
     ]
 }
 
@@ -602,6 +610,7 @@ pub fn status(snapshot: &Snapshot, elapsed: Option<Duration>) -> Value {
         "microphone": snapshot.mic.as_ref().map(mic_word),
         "dictations": snapshot.dictations.len(),
         "loaded": snapshot.loaded,
+        "language_hint": snapshot.language_hint.as_ref().map(|lang| &lang.0),
     })
 }
 
@@ -664,6 +673,7 @@ pub fn mic_refusal(access: MicAccess) -> Option<String> {
 mod tests {
     use super::*;
     use crate::service::{Audio, Chunk, State};
+    use toolcrab_speech::LangCode;
 
     fn spec(name: &str) -> CommandSpec {
         specs().into_iter().find(|spec| spec.name == name).unwrap()
@@ -706,6 +716,13 @@ mod tests {
             (TAG_RENAME, Effect::Idempotent, false, false, false),
             (TAG_DELETE, Effect::Destructive, false, false, false),
             (DELETE_PROMPTS, Effect::Destructive, false, false, false),
+            (
+                DISMISS_LANGUAGE_HINT,
+                Effect::Idempotent,
+                false,
+                false,
+                false,
+            ),
         ]
         .map(|(name, effect, user, reads, open)| (name.to_string(), effect, user, reads, open));
         assert_eq!(table, want);
@@ -836,6 +853,12 @@ mod tests {
             json!({ "state": "ready", "id": "small-q5_1" })
         );
         assert_eq!(status["microphone"]["problem"], "failed");
+        assert_eq!(status["language_hint"], Value::Null);
+        let hinted = Snapshot {
+            language_hint: Some(LangCode("de".into())),
+            ..snapshot.clone()
+        };
+        assert_eq!(super::status(&hinted, None)["language_hint"], "de");
         let got = text(&snapshot, "20261126-101500-1a2b").unwrap();
         assert_eq!(got["text"], "the secret words");
         let missing = text(&snapshot, "nope").unwrap_err();
@@ -1020,6 +1043,7 @@ mod tests {
             (TAG_RENAME, json!({ "tag": "work", "name": "job" })),
             (TAG_DELETE, json!({ "tag": "work" })),
             (DELETE_PROMPTS, json!({})),
+            (DISMISS_LANGUAGE_HINT, json!({})),
             (EDIT, json!({ "id": "x", "text": "New words." })),
             (PLAY, json!({ "id": "x" })),
             (PLAY, json!({ "id": "x", "from_ms": 0 })),

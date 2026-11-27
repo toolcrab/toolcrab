@@ -6,7 +6,7 @@ use std::time::Instant;
 use crate::cut::{MAX_CHUNK, final_chunks};
 use crate::engine::{Recognizer, Result, Vad};
 use crate::filter::{clean, draft_text, heard, speech_within};
-use crate::language::{Detection, Source, confident, resolve};
+use crate::language::{Detection, Source, confident, hint, resolve};
 use crate::{LangCode, SAMPLE_RATE, Span};
 
 /// Speech the unfinished audio needs before `preview` decodes it: 0.7 s. Ours.
@@ -21,8 +21,8 @@ pub const DRAFT_PAD: u32 = SAMPLE_RATE / 5;
 /// What languages a dictation may be in and how they are chosen.
 #[derive(Debug, Clone)]
 pub struct Policy {
-    /// The languages detection chooses among; with exactly one there is no detection. Never
-    /// empty.
+    /// The languages detection chooses among; with exactly one there is no detection but for
+    /// `Carry::listen`. Never empty.
     pub languages: Vec<LangCode>,
     /// The language when nothing better is known; `None`: the weak detection of the chunk
     /// (`language::resolve`).
@@ -43,6 +43,13 @@ pub struct Carry {
     /// Final chunks (absolute samples) held back with their detections: no confident language
     /// was known yet to resolve them by.
     pub held: Vec<(Span, Option<Detection>)>,
+    /// Learn the spoken language over all offered languages for `hint`: from the detections of
+    /// several chosen languages, or with one from a single detection of the first chunk, which
+    /// turns this off. Off: no detection runs for it.
+    pub listen: bool,
+    /// The language to suggest (`language::hint`) from the first chunk that gave one while
+    /// `listen`; never changes the language a chunk is decoded in.
+    pub hint: Option<LangCode>,
 }
 
 /// One decoded chunk.
@@ -110,6 +117,7 @@ pub fn transcribe_window(
         _ => None,
     };
     let mut detections = Vec::with_capacity(chunks.len());
+    let mut window_hint = None;
     if only.is_none() {
         // Last to first: the first decode then follows the detection of its own audio, which
         // the recognizer may reuse (`Whisper` skips the second encoder pass).
@@ -121,11 +129,21 @@ pub fn transcribe_window(
             let wanted = policy.detect_every_chunk || (i == 0 && !carry.first_done);
             detections.push(match held {
                 Some((_, d)) => d.clone(),
-                None if wanted => rec.detect(samples(c), &policy.languages)?,
+                None if wanted => {
+                    let detected = rec.detect(samples(c), &policy.languages)?;
+                    let speech = speech_within(&speech, *c);
+                    if carry.listen
+                        && let Some(lang) = hint(detected.any.as_ref(), speech, &policy.languages)
+                    {
+                        window_hint = Some(lang);
+                    }
+                    detected.among
+                }
                 None => None,
             });
         }
         detections.reverse();
+        carry.hint = carry.hint.take().or(window_hint);
         let known =
             carry.last_confident.is_some() || detections.iter().any(|d| confident(d).is_some());
         if !last && !known && !chunks.is_empty() {
@@ -143,6 +161,15 @@ pub fn transcribe_window(
     for (i, (c, (lang, source))) in chunks.iter().zip(langs).enumerate() {
         if aborted() {
             return Ok(consumed);
+        }
+        // Right before the decode of the same audio, which then reuses its encoder pass. Its
+        // error only costs the hint.
+        if i == 0 && only.is_some() && carry.listen {
+            carry.listen = false;
+            if let Ok(detected) = rec.detect(samples(c), &policy.languages) {
+                let speech = speech_within(&speech, *c);
+                carry.hint = hint(detected.any.as_ref(), speech, &policy.languages);
+            }
         }
         let started = Instant::now();
         let segments = rec.decode(samples(c), lang.clone(), abort)?;
@@ -298,7 +325,7 @@ fn languages(
 mod tests {
     use super::*;
     use crate::SAMPLE_RATE;
-    use crate::engine::Segment;
+    use crate::engine::{Detected, Segment};
 
     const MS: u32 = SAMPLE_RATE / 1000;
 
@@ -366,13 +393,17 @@ mod tests {
     }
 
     impl Recognizer for FakeRec {
-        fn detect(&mut self, audio: &[f32], among: &[LangCode]) -> Result<Option<Detection>> {
+        /// The script's detection is the winner over all offered languages.
+        fn detect(&mut self, audio: &[f32], among: &[LangCode]) -> Result<Detected> {
             let id = id_of(audio);
             self.detected.push(id);
-            Ok(self.scripts[id as usize]
+            let any = self.scripts[id as usize]
                 .detection
-                .filter(|(l, _)| among.contains(&code(l)))
-                .map(|(l, p)| Detection { lang: code(l), p }))
+                .map(|(l, p)| Detection { lang: code(l), p });
+            Ok(Detected {
+                among: any.clone().filter(|d| among.contains(&d.lang)),
+                any,
+            })
         }
 
         fn decode(
@@ -634,6 +665,155 @@ mod tests {
             ]
         );
         assert_eq!(carry, Carry::default());
+    }
+
+    /// `once` of `audio` with `Carry::listen` as given; the run and the carry after it.
+    fn listening(audio: &[f32], rec: &mut FakeRec, p: &Policy, listen: bool) -> (Run, Carry) {
+        let mut carry = Carry {
+            listen,
+            ..Carry::default()
+        };
+        let got = run(audio, 0, true, &mut carry, rec, p, &AtomicBool::new(false)).unwrap();
+        (got, carry)
+    }
+
+    #[test]
+    fn several_languages_hint_from_their_own_detections_without_another() {
+        let scripts = vec![
+            said("en", 0.9, " A."),
+            said("de", 0.95, " B."),
+            said("fr", 0.99, " C."),
+        ];
+        let p = policy(&["uk", "ru", "en"]);
+        let mut quiet = FakeRec {
+            scripts: scripts.clone(),
+            ..FakeRec::default()
+        };
+        let (without, carry) = listening(&three(), &mut quiet, &p, false);
+        assert_eq!(carry.hint, None);
+        let mut rec = FakeRec {
+            scripts,
+            ..FakeRec::default()
+        };
+        let (with, carry) = listening(&three(), &mut rec, &p, true);
+        assert_eq!(
+            carry.hint,
+            Some(code("de")),
+            "the first chunk that gave one"
+        );
+        assert!(carry.listen);
+        assert_eq!(rec.detected, quiet.detected, "no detection of its own");
+        assert_eq!(rec.decoded, quiet.decoded);
+        assert_eq!(spans(&with.chunks), spans(&without.chunks));
+        assert_eq!(summary(&with), summary(&without));
+    }
+
+    #[test]
+    fn no_hint_for_a_chosen_language_or_an_unsure_one() {
+        let hint_of = |detection: (&'static str, f32), langs: &[&str]| {
+            let mut rec = FakeRec {
+                scripts: vec![
+                    Script {
+                        detection: Some(detection),
+                        segments: vec![" A."],
+                        ..Script::default()
+                    };
+                    3
+                ],
+                ..FakeRec::default()
+            };
+            listening(&three(), &mut rec, &policy(langs), true).1.hint
+        };
+        assert_eq!(hint_of(("ru", 0.99), &["uk", "ru", "en"]), None);
+        assert_eq!(hint_of(("en", 0.99), &["en"]), None);
+        assert_eq!(hint_of(("de", 0.69), &["uk", "en"]), None);
+        assert_eq!(hint_of(("de", 0.69), &["en"]), None);
+        assert_eq!(hint_of(("de", 0.7), &["uk", "en"]), Some(code("de")));
+        assert_eq!(hint_of(("de", 0.7), &["en"]), Some(code("de")));
+    }
+
+    #[test]
+    fn a_hint_needs_two_seconds_of_speech_in_the_chunk() {
+        let hint_of = |speech_ms: u32, langs: &[&str]| {
+            let mut rec = FakeRec {
+                scripts: vec![said("de", 0.9, " A.")],
+                ..FakeRec::default()
+            };
+            let piece = audio(&[(500, None), (speech_ms, Some(0)), (2_500, None)]);
+            let (got, carry) = listening(&piece, &mut rec, &policy(langs), true);
+            assert_eq!(got.chunks.len(), 1);
+            carry.hint
+        };
+        for langs in [&["en"][..], &["uk", "en"]] {
+            assert_eq!(hint_of(2_000, langs), Some(code("de")), "{langs:?}");
+            assert_eq!(hint_of(1_999, langs), None, "{langs:?}");
+        }
+    }
+
+    #[test]
+    fn one_language_listens_with_one_detection_of_the_first_chunk() {
+        let scripts = vec![
+            said("de", 0.9, " A."),
+            said("de", 0.9, " B."),
+            said("de", 0.9, " C."),
+        ];
+        let p = policy(&["en"]);
+        let mut quiet = FakeRec {
+            scripts: scripts.clone(),
+            ..FakeRec::default()
+        };
+        let (without, carry) = listening(&three(), &mut quiet, &p, false);
+        assert!(quiet.detected.is_empty(), "off: no detection at all");
+        assert_eq!(carry, Carry::default());
+
+        let mut rec = FakeRec {
+            scripts,
+            ..FakeRec::default()
+        };
+        let abort = AtomicBool::new(false);
+        let audio = three();
+        let mut carry = Carry {
+            listen: true,
+            ..Carry::default()
+        };
+        let split = 12_000 * MS;
+        let first = run(
+            &audio[..split as usize],
+            0,
+            false,
+            &mut carry,
+            &mut rec,
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!(rec.detected, [0]);
+        assert_eq!(
+            (carry.listen, carry.hint.clone()),
+            (false, Some(code("de")))
+        );
+        let rest = run_from(
+            &audio,
+            0,
+            first.consumed,
+            true,
+            &mut carry,
+            &mut rec,
+            &p,
+            &abort,
+        )
+        .unwrap();
+        assert_eq!(rec.detected, [0], "once per dictation");
+        assert_eq!(rec.decoded, quiet.decoded, "all in en");
+        assert_eq!(
+            summary(&rest),
+            [
+                ("en", Source::Only, None, "B."),
+                ("en", Source::Only, None, "C.")
+            ]
+        );
+        let chunks: Vec<ChunkText> = first.chunks.into_iter().chain(rest.chunks).collect();
+        assert_eq!(spans(&chunks), spans(&without.chunks));
     }
 
     #[test]
@@ -1052,6 +1232,24 @@ mod tests {
             &no,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_preview_never_listens_for_a_hint() {
+        let mut rec = FakeRec {
+            scripts: vec![said("de", 0.9, " A.")],
+            ..FakeRec::default()
+        };
+        let carry = Carry {
+            listen: true,
+            ..Carry::default()
+        };
+        let piece = audio(&[(3_000, Some(0))]);
+        assert_eq!(
+            draft(&piece, &carry, &mut rec, &policy(&["en"])),
+            Some("A.".into())
+        );
+        assert!(rec.detected.is_empty());
     }
 
     #[test]

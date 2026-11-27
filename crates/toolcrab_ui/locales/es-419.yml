@@ -219,6 +219,8 @@ settings:
         label: "Posición del panel"
       live_draft:
         label: "Mostrar el texto mientras hablas"
+      language_hint:
+        label: "Sugerir otros idiomas"
       hotkey:
         label: "Atajo global"
     timer:
@@ -398,6 +400,7 @@ settings:
     weaker_warning: "El modelo conoce peor los idiomas marcados: el texto sale notablemente peor que en los demás."
     fallback_auto: "La mejor suposición del modelo"
     fallback_description: "Para la voz cuyo idioma el modelo no distingue con seguridad: su mejor suposición entre los idiomas elegidos, o siempre el idioma elegido aquí."
+    language_hint_description: "Si dictas en un idioma que no elegiste, ofrece agregarlo."
     model_description: "Convierte la voz en texto en este equipo; no se envía nada. Se descarga una vez."
     model_turbo_q5: "Turbo, compacto (recomendado)"
     model_turbo: "Turbo, tamaño completo"

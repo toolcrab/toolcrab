@@ -221,6 +221,8 @@ settings:
         label: "Panel place"
       live_draft:
         label: "Show text while speaking"
+      language_hint:
+        label: "Suggest other languages"
       hotkey:
         label: "Global hotkey"
     timer:
@@ -400,6 +402,7 @@ settings:
     weaker_warning: "The speech model knows the marked languages less well: the text comes out noticeably worse than in the others."
     fallback_auto: "The model's best guess"
     fallback_description: "For speech whose language the model cannot tell for sure: its best guess among the languages you chose, or always the language picked here."
+    language_hint_description: "When you dictate in a language you have not chosen, offers to add it."
     model_description: "Turns speech into text on this machine; nothing is sent anywhere. It is downloaded once."
     model_turbo_q5: "Turbo, compact (recommended)"
     model_turbo: "Turbo, full size"

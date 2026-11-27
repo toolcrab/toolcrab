@@ -12,7 +12,7 @@ use toolcrab_core::notice::{Detail, Glance};
 use toolcrab_core::testing::TempDir;
 use toolcrab_platform::AppId;
 use toolcrab_speech::capture::{Format, Signals};
-use toolcrab_speech::engine::{Detection, Segment};
+use toolcrab_speech::engine::{Detected, Detection, Segment};
 use toolcrab_speech::models::{MODELS, SMALL_Q5};
 use toolcrab_speech::playback::PlaySignals;
 use toolcrab_speech::wav::WavSink;
@@ -234,8 +234,10 @@ struct EngineState {
     loads: AtomicUsize,
     drops: AtomicUsize,
     loaded_from: Mutex<Vec<PathBuf>>,
-    /// The detection of every chunk; `None`: cannot tell.
+    /// The detection of every chunk over all offered languages; `None`: cannot tell.
     detect: Mutex<Option<(&'static str, f32)>>,
+    /// `Recognizer::detect` calls.
+    detects: AtomicUsize,
     /// Pieces decoded, in order, with their language.
     decoded: Mutex<Vec<(u32, String)>>,
     /// Decoding this piece waits until it is cleared or the job aborts.
@@ -302,13 +304,16 @@ impl Drop for FakeRec {
 }
 
 impl Recognizer for FakeRec {
-    fn detect(&mut self, _: &[f32], among: &[LangCode]) -> engine::Result<Option<Detection>> {
-        Ok((*lock(&self.0.detect))
-            .filter(|(lang, _)| among.contains(&LangCode((*lang).into())))
-            .map(|(lang, p)| Detection {
-                lang: LangCode(lang.into()),
-                p,
-            }))
+    fn detect(&mut self, _: &[f32], among: &[LangCode]) -> engine::Result<Detected> {
+        self.0.detects.fetch_add(1, Ordering::SeqCst);
+        let any = (*lock(&self.0.detect)).map(|(lang, p)| Detection {
+            lang: LangCode(lang.into()),
+            p,
+        });
+        Ok(Detected {
+            among: any.clone().filter(|d| among.contains(&d.lang)),
+            any,
+        })
     }
 
     fn decode(
@@ -1779,6 +1784,143 @@ fn with_fallback_auto_a_weak_detection_keeps_its_language_and_a_set_one_wins() {
     assert_eq!(
         (d.chunks[0].lang.as_str(), d.chunks[0].source),
         ("en", ChunkSource::Fallback)
+    );
+    handle.shutdown();
+}
+
+/// Two 3 s pieces in silence: two chunks.
+fn two(a: u32, b: u32) -> Vec<f32> {
+    audio(&[
+        (500, None),
+        (3_000, Some(a)),
+        (2_500, None),
+        (3_000, Some(b)),
+        (2_500, None),
+    ])
+}
+
+#[test]
+fn a_sure_language_outside_the_chosen_is_suggested_until_chosen() {
+    let rig = rig("hint");
+    rig.install();
+    let handle = rig.start();
+    *lock(&rig.engines.detect) = Some(("uk", 0.95));
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(handle.snapshot().language_hint, None, "uk is chosen");
+    *lock(&rig.engines.detect) = Some(("de", 0.69));
+    let id = rig.dictate(&handle, &one(2));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(handle.snapshot().language_hint, None, "not sure enough");
+    let before = rig.engines.detects.load(Ordering::SeqCst);
+    *lock(&rig.engines.detect) = Some(("de", 0.9));
+    let id = rig.dictate(&handle, &one(3));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(
+        rig.engines.detects.load(Ordering::SeqCst) - before,
+        1,
+        "the detection of the chosen languages, no other"
+    );
+    assert_eq!(handle.snapshot().language_hint, Some(LangCode("de".into())));
+    assert_eq!(
+        (
+            d.chunks[0].lang.as_str(),
+            d.chunks[0].source,
+            d.text.as_str()
+        ),
+        ("uk", ChunkSource::Remembered, "w3."),
+        "decoded as without the hint: in the remembered chosen language"
+    );
+    *lock(&rig.engines.detect) = Some(("en", 0.9));
+    let id = rig.dictate(&handle, &one(4));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(
+        handle.snapshot().language_hint,
+        Some(LangCode("de".into())),
+        "kept after its dictation"
+    );
+    handle
+        .apply_settings(DictationSettings {
+            languages: vec!["de".into(), "en".into()],
+            ..settings()
+        })
+        .unwrap();
+    assert_eq!(handle.snapshot().language_hint, None, "de is chosen now");
+    handle.shutdown();
+}
+
+#[test]
+fn a_hint_is_dismissed_once_or_turned_off_for_good() {
+    let rig = rig("hint-dismiss");
+    rig.install();
+    *lock(&rig.engines.detect) = Some(("de", 0.9));
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(handle.snapshot().language_hint, Some(LangCode("de".into())));
+    assert_eq!(handle.dismiss_language_hint(), Ok(()));
+    assert_eq!(handle.snapshot().language_hint, None);
+    assert_eq!(handle.dismiss_language_hint(), Ok(()), "nothing to dismiss");
+    let id = rig.dictate(&handle, &one(2));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(
+        handle.snapshot().language_hint,
+        Some(LangCode("de".into())),
+        "a later dictation suggests again"
+    );
+    let off = DictationSettings {
+        language_hint: false,
+        ..settings()
+    };
+    handle.apply_settings(off).unwrap();
+    assert_eq!(handle.snapshot().language_hint, None, "off clears it");
+    let id = rig.dictate(&handle, &one(3));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(handle.snapshot().language_hint, None, "off: never again");
+    handle.shutdown();
+}
+
+#[test]
+fn one_language_detects_once_a_dictation_only_while_hints_are_on() {
+    let rig = rig("hint-one");
+    rig.install();
+    *lock(&rig.engines.detect) = Some(("de", 0.9));
+    let detects = || rig.engines.detects.load(Ordering::SeqCst);
+    let only_en = |language_hint| DictationSettings {
+        languages: vec!["en".into()],
+        language_hint,
+        ..settings()
+    };
+    let handle = rig.start_with(only_en(false));
+    let id = rig.dictate(&handle, &two(1, 2));
+    let off = wait_state(&handle, &id, State::Done);
+    assert_eq!(detects(), 0, "off: never detected");
+    assert_eq!(handle.snapshot().language_hint, None);
+    handle.apply_settings(only_en(true)).unwrap();
+    let id = rig.dictate(&handle, &two(1, 2));
+    let on = wait_state(&handle, &id, State::Done);
+    assert_eq!(detects(), 1, "the first chunk only");
+    assert_eq!(handle.snapshot().language_hint, Some(LangCode("de".into())));
+    let decoded = lock(&rig.engines.decoded).clone();
+    let langs = |d: &Dictation| -> Vec<(String, ChunkSource, Option<f32>)> {
+        d.chunks
+            .iter()
+            .map(|c| (c.lang.clone(), c.source, c.p))
+            .collect()
+    };
+    assert_eq!(
+        langs(&on),
+        langs(&off),
+        "the same languages, no detection kept"
+    );
+    assert_eq!(
+        (on.text.as_str(), off.text.as_str()),
+        ("w1. w2.", "w1. w2.")
+    );
+    assert_eq!(
+        decoded,
+        [1, 2, 1, 2].map(|id| (id, "en".to_string())),
+        "all in en, each piece once"
     );
     handle.shutdown();
 }

@@ -11,7 +11,8 @@ use whisper_rs::{
 };
 
 use crate::engine::{Recognizer, Result, Segment, Vad};
-use crate::language::{Detection, pick};
+use crate::language::{Detected, pick};
+use crate::languages::LANGUAGES;
 use crate::{LangCode, SAMPLE_RATE, Span};
 
 /// Silero: silence that ends a speech span, in ms.
@@ -99,14 +100,21 @@ impl Whisper {
 }
 
 impl Recognizer for Whisper {
-    fn detect(&mut self, audio: &[f32], among: &[LangCode]) -> Result<Option<Detection>> {
+    fn detect(&mut self, audio: &[f32], among: &[LangCode]) -> Result<Detected> {
         let ids = among
             .iter()
             .map(|l| Ok((l.clone(), lang_id(l)?)))
             .collect::<Result<Vec<_>>>()?;
         if ids.is_empty() {
-            return Ok(None);
+            return Ok(Detected::default());
         }
+        let offered = LANGUAGES
+            .iter()
+            .map(|l| {
+                let l = LangCode(l.code.into());
+                lang_id(&l).map(|id| (l, id))
+            })
+            .collect::<Result<Vec<_>>>()?;
         // The decode's padding, so that both build the same encoder input.
         let audio = padded(audio);
         if self.narrowed {
@@ -114,7 +122,10 @@ impl Recognizer for Whisper {
         }
         self.state.pcm_to_mel(&audio, self.threads)?;
         let (_, probabilities) = self.state.lang_detect(0, self.threads)?;
-        Ok(pick(&probabilities, &ids))
+        Ok(Detected {
+            among: pick(&probabilities, &ids),
+            any: pick(&probabilities, &offered),
+        })
     }
 
     fn decode(

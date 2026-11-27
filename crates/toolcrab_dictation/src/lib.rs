@@ -37,7 +37,7 @@ use ui::panel::PanelPlace;
 pub const ID: &str = "dictation";
 
 /// The languages offered before the user picks any.
-pub const DEFAULT_LANGUAGES: [&str; 3] = ["uk", "ru", "en"];
+pub const DEFAULT_LANGUAGES: [&str; 1] = ["en"];
 /// The `fallback_language` word for "let the model choose".
 pub const AUTO: &str = "auto";
 
@@ -67,6 +67,9 @@ pub struct DictationSettings {
     pub panel_place: String,
     /// The panel shows a draft of the words while they are spoken; off: no draft decodes.
     pub live_draft: bool,
+    /// Suggest adding a language heard in a dictation outside `languages`
+    /// (`service::Snapshot::language_hint`); off: never detected for it, never suggested.
+    pub language_hint: bool,
 }
 
 impl Default for DictationSettings {
@@ -82,6 +85,7 @@ impl Default for DictationSettings {
             hotkey: String::new(),
             panel_place: PanelPlace::default().as_config().into(),
             live_draft: true,
+            language_hint: true,
         }
     }
 }
@@ -153,7 +157,7 @@ pub fn settings() -> Vec<SettingSpec> {
                 members: Some(codes.clone()),
             },
             json!(defaults.languages),
-            "The languages you dictate in. With one, it is never detected; with none, uk, ru and en.",
+            "The languages you dictate in. With one, it is never detected; with none, en.",
         ),
         spec(
             "fallback_language",
@@ -217,6 +221,14 @@ pub fn settings() -> Vec<SettingSpec> {
             "The recording panel shows a draft of the words as they are spoken, replaced by the \
              final text after each pause. Turned off by itself for the session on hardware too \
              slow to keep up.",
+        ),
+        spec(
+            "language_hint",
+            "Suggest other languages",
+            Kind::Bool,
+            json!(defaults.language_hint),
+            "After a dictation clearly in a language that is not among the chosen ones, suggest \
+             adding it. Off: the language is never looked for.",
         ),
         toolcrab_ui::hotkeys::when_applied(spec(
             "hotkey",
@@ -616,6 +628,13 @@ impl Feature for DictationFeature {
                         .map(|deleted| json!({ "deleted": deleted })),
                 )
             }),
+            DISMISS_LANGUAGE_HINT => calls.submit(move || {
+                answer(
+                    handle
+                        .dismiss_language_hint()
+                        .map(|()| json!({ "dismissed": true })),
+                )
+            }),
             MODEL_DOWNLOAD => calls.submit(move || {
                 answer(
                     handle
@@ -890,6 +909,8 @@ mod feature_tests {
         assert_eq!(rows(&mut registry, json!({})), [b]);
         let again = call(&mut registry, DELETE_PROMPTS, json!({}));
         assert_eq!(again.unwrap(), json!({ "deleted": 0 }));
+        let dismissed = call(&mut registry, DISMISS_LANGUAGE_HINT, json!({}));
+        assert_eq!(dismissed.unwrap(), json!({ "dismissed": true }));
         let bad = run(&mut registry, LIST, json!({ "since": "2026-02-30" })).unwrap_err();
         assert!(bad.message.contains("2026-02-30"), "{}", bad.message);
         registry.sync(&|_| false);
@@ -1038,7 +1059,7 @@ mod tests {
     #[test]
     fn defaults_are_the_documented_ones() {
         let defaults = DictationSettings::default();
-        assert_eq!(codes(&defaults), ["uk", "ru", "en"]);
+        assert_eq!(codes(&defaults), ["en"]);
         assert_eq!(defaults.fallback(), None);
         assert_eq!(defaults.model().id, TURBO_Q5);
         assert_eq!(defaults.audio_days(), AudioDays::Seven);
@@ -1046,7 +1067,7 @@ mod tests {
         assert!(defaults.copy && defaults.auto_paste);
         assert_eq!(defaults.hotkey, "");
         assert_eq!(defaults.panel_place(), PanelPlace::BottomCentre);
-        assert!(defaults.live_draft);
+        assert!(defaults.live_draft && defaults.language_hint);
     }
 
     #[test]
@@ -1092,6 +1113,8 @@ mod tests {
         );
         settings.set_key(ID, "live_draft", false);
         assert!(!read(&settings).unwrap().live_draft);
+        settings.set_key(ID, "language_hint", false);
+        assert!(!read(&settings).unwrap().language_hint);
         settings.set_key(ID, "audio_days", 7);
         assert!(read(&settings).is_err(), "a number is not an enum word");
     }
@@ -1104,8 +1127,13 @@ mod tests {
         };
         assert_eq!(codes(&with(&["en", "xx", "EN", "en", "de"])), ["en", "de"]);
         assert_eq!(codes(&with(&["de"])), ["de"]);
-        assert_eq!(codes(&with(&[])), ["uk", "ru", "en"]);
-        assert_eq!(codes(&with(&["cy", "auto", ""])), ["uk", "ru", "en"]);
+        assert_eq!(codes(&with(&[])), ["en"]);
+        assert_eq!(codes(&with(&["cy", "auto", ""])), ["en"]);
+        assert_eq!(
+            codes(&with(&["uk", "ru", "en"])),
+            ["uk", "ru", "en"],
+            "a choice is kept"
+        );
     }
 
     #[test]
@@ -1133,7 +1161,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 10);
+        assert_eq!(specs.len(), 11);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -1165,6 +1193,8 @@ mod tests {
         assert!(!ok("panel_place", json!(true)), "not a switch");
         assert!(ok("live_draft", json!(false)));
         assert!(!ok("live_draft", json!("off")), "a switch");
+        assert!(ok("language_hint", json!(false)));
+        assert!(!ok("language_hint", json!("off")), "a switch");
         assert!(ok("hotkey", json!("")));
         assert!(ok("hotkey", json!("ctrl+opt+cmd+d")));
         assert!(!ok("hotkey", json!("ctrl++d")));

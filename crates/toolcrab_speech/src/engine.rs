@@ -2,7 +2,7 @@
 
 use std::sync::atomic::AtomicBool;
 
-pub use crate::language::Detection;
+pub use crate::language::{Detected, Detection};
 use crate::{LangCode, Span};
 
 /// One piece of decoded text.
@@ -44,8 +44,9 @@ pub trait Vad: Send {
 
 /// Detects the language of speech and decodes it to text.
 pub trait Recognizer: Send {
-    /// The most likely of `among` for `audio` (mono, `SAMPLE_RATE`); `None` when it cannot tell.
-    fn detect(&mut self, audio: &[f32], among: &[LangCode]) -> Result<Option<Detection>>;
+    /// The language of `audio` (mono, `SAMPLE_RATE`) among `among` and among all offered
+    /// languages, from one pass.
+    fn detect(&mut self, audio: &[f32], among: &[LangCode]) -> Result<Detected>;
 
     /// The text segments of `audio` (mono, `SAMPLE_RATE`) in `lang`. Returns early once `abort`
     /// is set.
@@ -65,7 +66,10 @@ pub trait Recognizer: Send {
     ) -> Result<Vec<Segment>> {
         let lang = match lang {
             Some(lang) => lang,
-            None => self.detect(audio, among)?.map_or(otherwise, |d| d.lang),
+            None => self
+                .detect(audio, among)?
+                .among
+                .map_or(otherwise, |d| d.lang),
         };
         if abort.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(Vec::new());

@@ -213,6 +213,8 @@ settings:
         label: "Panelin yeri"
       live_draft:
         label: "Konuşurken metni göster"
+      language_hint:
+        label: "Başka diller öner"
       hotkey:
         label: "Genel kısayol"
     timer:
@@ -391,6 +393,7 @@ settings:
     weaker_warning: "Konuşma modeli işaretli dilleri daha az iyi bilir: metin diğer dillere göre belirgin biçimde daha kötü çıkar."
     fallback_auto: "Modelin en iyi tahmini"
     fallback_description: "Modelin dilini kesin olarak ayırt edemediği konuşma için: seçtiğiniz diller arasındaki en iyi tahmini ya da her zaman burada seçilen dil."
+    language_hint_description: "Seçmediğiniz bir dilde dikte ettiğinizde onu eklemeyi önerir."
     model_description: "Konuşmayı bu cihazda metne çevirir; hiçbir şey gönderilmez. Bir kez indirilir."
     model_turbo_q5: "Turbo, sıkıştırılmış (önerilen)"
     model_turbo: "Turbo, tam boyut"

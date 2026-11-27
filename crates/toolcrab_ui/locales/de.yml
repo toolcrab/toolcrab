@@ -213,6 +213,8 @@ settings:
         label: "Ort des Panels"
       live_draft:
         label: "Text beim Sprechen zeigen"
+      language_hint:
+        label: "Andere Sprachen vorschlagen"
       hotkey:
         label: "Globales Tastenkürzel"
     timer:
@@ -391,6 +393,7 @@ settings:
     weaker_warning: "Die markierten Sprachen kennt das Sprachmodell schlechter: Der Text wird spürbar schlechter als in den anderen."
     fallback_auto: "Beste Vermutung des Modells"
     fallback_description: "Für Sprache, deren Sprache das Modell nicht sicher erkennt: seine beste Vermutung unter den gewählten Sprachen oder immer die hier gewählte Sprache."
+    language_hint_description: "Wenn du in einer Sprache diktierst, die du nicht gewählt hast, wird angeboten, sie hinzuzufügen."
     model_description: "Wandelt Sprache auf diesem Gerät in Text um; nichts wird gesendet. Es wird einmal heruntergeladen."
     model_turbo_q5: "Turbo, kompakt (empfohlen)"
     model_turbo: "Turbo, volle Größe"

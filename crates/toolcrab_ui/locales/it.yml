@@ -219,6 +219,8 @@ settings:
         label: "Posizione del pannello"
       live_draft:
         label: "Mostra il testo mentre parli"
+      language_hint:
+        label: "Suggerisci altre lingue"
       hotkey:
         label: "Scorciatoia globale"
     timer:
@@ -398,6 +400,7 @@ settings:
     weaker_warning: "Il modello conosce peggio le lingue contrassegnate: il testo risulta nettamente peggiore che nelle altre."
     fallback_auto: "L’ipotesi migliore del modello"
     fallback_description: "Per il parlato di cui il modello non riconosce con certezza la lingua: la sua ipotesi migliore tra le lingue scelte, o sempre la lingua scelta qui."
+    language_hint_description: "Se detti in una lingua che non hai scelto, propone di aggiungerla."
     model_description: "Trasforma la voce in testo su questo dispositivo; non viene inviato nulla. Si scarica una volta."
     model_turbo_q5: "Turbo, compatto (consigliato)"
     model_turbo: "Turbo, completo"

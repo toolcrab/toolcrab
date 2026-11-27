@@ -363,6 +363,11 @@ pub struct Snapshot {
     /// A draft of the recording's words after its text so far, replaced by their chunk; empty
     /// without one.
     pub preview: String,
+    /// A language heard in a dictation that is not among the chosen ones
+    /// (`toolcrab_speech::language::hint`), to suggest adding. It stays until that language is
+    /// chosen, `language_hint` is turned off or `DictationHandle::dismiss_language_hint`; not
+    /// kept across restarts of the service.
+    pub language_hint: Option<LangCode>,
     /// The id of the chosen model.
     pub model_id: &'static str,
     pub model: ModelState,
@@ -485,6 +490,7 @@ enum Call {
     TagRename(String, String, Reply<Tag>),
     TagDelete(String, Reply<Tag>),
     DeletePrompts(Reply<usize>),
+    DismissHint(Reply<()>),
     Download(Reply<()>),
     Cancel(Reply<()>),
     Settings(Box<DictationSettings>, Reply<()>),
@@ -598,6 +604,7 @@ impl DictationHandle {
             stale: Vec::new(),
             recording: None,
             slow_drafts: Vec::new(),
+            language_hint: None,
             queue: VecDeque::new(),
             current: None,
             resume: None,
@@ -733,6 +740,12 @@ impl DictationHandle {
     /// how many. A playback of one stops first.
     pub fn delete_prompts(&self) -> Result<usize, Error> {
         self.call(Call::DeletePrompts)
+    }
+
+    /// Clears `Snapshot::language_hint`; a later dictation may raise one again. To never get
+    /// one, turn the `language_hint` setting off.
+    pub fn dismiss_language_hint(&self) -> Result<(), Error> {
+        self.call(Call::DismissHint)
     }
 
     /// Downloads what the chosen model still needs; nothing when it is there or coming.
@@ -875,6 +888,8 @@ struct Controller {
     recording: Option<Recording>,
     /// The models whose drafts were too slow in this run of the service (`Drafts::took`).
     slow_drafts: Vec<&'static str>,
+    /// `Snapshot::language_hint`.
+    language_hint: Option<LangCode>,
     /// Ids waiting for their final job, in order.
     queue: VecDeque<String>,
     current: Option<Current>,
@@ -937,6 +952,7 @@ impl Controller {
                 .as_ref()
                 .map(|r| r.preview.clone())
                 .unwrap_or_default(),
+            language_hint: self.language_hint.clone(),
             model_id: self.settings.model().id,
             model: self.model.clone(),
             mic: self.mic.clone(),
@@ -1088,6 +1104,10 @@ impl Controller {
             Call::TagRename(tag, name, reply) => answer(reply, self.tag_rename(&tag, &name)),
             Call::TagDelete(tag, reply) => answer(reply, self.tag_delete(&tag)),
             Call::DeletePrompts(reply) => answer(reply, self.delete_prompts()),
+            Call::DismissHint(reply) => {
+                self.language_hint = None;
+                answer(reply, Ok(()))
+            }
             Call::Download(reply) => {
                 self.start_download();
                 answer(reply, Ok(()))
@@ -1677,10 +1697,11 @@ impl Controller {
             .as_ref()
             .filter(|r| r.id == d.id)
             .map_or(0, |r| r.drafts.speech_to());
-        let (base, carry) = match self.resume.take_if(|r| r.id == d.id) {
+        let (base, mut carry) = match self.resume.take_if(|r| r.id == d.id) {
             Some(r) => (r.base, r.carry),
             None => (d.consumed, carry_of(d)),
         };
+        carry.listen &= self.settings.language_hint;
         let job = Job {
             id: d.id.clone(),
             audio,
@@ -1831,17 +1852,28 @@ impl Controller {
                     eprintln!("toolcrab: dictation {id}: {error}");
                 }
             }
-            Report::Done { id, carry, base } => match self.take_current(&id) {
-                Some(current) if current.last => {
-                    self.remember(carry);
-                    match self.change(&id, Dictation::done) {
-                        Ok(()) => self.deliver(&id),
-                        Err(error) => eprintln!("toolcrab: dictation {id}: {error}"),
+            Report::Done {
+                id,
+                mut carry,
+                base,
+            } => {
+                if let Some(current) = self.take_current(&id) {
+                    if let Some(lang) = carry.hint.take() {
+                        // One hint a dictation: a dismissed one does not come back with its rest.
+                        carry.listen = false;
+                        self.hinted(lang);
+                    }
+                    if current.last {
+                        self.remember(carry);
+                        match self.change(&id, Dictation::done) {
+                            Ok(()) => self.deliver(&id),
+                            Err(error) => eprintln!("toolcrab: dictation {id}: {error}"),
+                        }
+                    } else {
+                        self.resume = Some(Resume { id, base, carry });
                     }
                 }
-                Some(_) => self.resume = Some(Resume { id, base, carry }),
-                None => {}
-            },
+            }
             Report::Failed { id, error } => match self.take_current(&id) {
                 Some(current) if current.last => self.failed(&id, error),
                 Some(_) => {
@@ -1874,6 +1906,13 @@ impl Controller {
         if self.change(id, |d| d.fail(why)).is_ok() {
             let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(FAILED)).detail(error);
             self.glances.notice(notice);
+        }
+    }
+
+    /// Takes `lang` as `Snapshot::language_hint` while hints are on and it is not chosen.
+    fn hinted(&mut self, lang: LangCode) {
+        if self.settings.language_hint && !self.settings.languages().contains(&lang) {
+            self.language_hint = Some(lang);
         }
     }
 
@@ -2016,6 +2055,10 @@ impl Controller {
         let days_changed = settings.audio_days() != self.settings.audio_days()
             || settings.prompt_days() != self.settings.prompt_days();
         self.settings = settings;
+        let chosen = self.settings.languages();
+        let hints = self.settings.language_hint;
+        self.language_hint
+            .take_if(|lang| !hints || chosen.contains(lang));
         if !self.settings.live_draft
             && let Some(recording) = &mut self.recording
         {
@@ -2137,7 +2180,8 @@ fn answer<T: Send + 'static>(reply: Reply<T>, result: Result<T, Error>) -> Box<d
     Box::new(move || drop(reply.send(result)))
 }
 
-/// Where the language choice of `d`'s next job starts, from the chunks it already has.
+/// Where the language choice of `d`'s next job starts, from the chunks it already has; it
+/// listens for a hint only from the start of the audio.
 fn carry_of(d: &Dictation) -> Carry {
     Carry {
         last_confident: d
@@ -2148,6 +2192,8 @@ fn carry_of(d: &Dictation) -> Carry {
             .map(|c| LangCode(c.lang.clone())),
         first_done: d.chunks.iter().any(|c| c.p.is_some()),
         held: Vec::new(),
+        listen: d.consumed == 0,
+        hint: None,
     }
 }
 
