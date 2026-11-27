@@ -82,8 +82,22 @@ fn span_pieces(power: &[f32], s: &Span) -> (Vec<Span>, u32) {
 /// `MAX_MERGE_GAP` of silence or to more than `MAX_CHUNK` is refused and the short piece stays as
 /// it is.
 pub fn merge_short(pieces: &[Span]) -> Vec<Span> {
+    merge_short_until(pieces, pieces.last().map_or(0, |p| p.end))
+}
+
+/// A short last piece that ends more than this before the audio does stays a chunk of its own
+/// (`SPAN_SETTLE` + `MAX_MERGE_GAP`, 3 s): in a growing window its merge would hold the chunk
+/// before it as long as the silence after it lasts.
+pub const LAST_MERGE_WITHIN: u32 = SPAN_SETTLE + MAX_MERGE_GAP;
+
+/// `merge_short` of the `pieces` of audio `len` samples long: the short last piece merges
+/// backward only within `LAST_MERGE_WITHIN` of the end.
+fn merge_short_until(pieces: &[Span], len: u32) -> Vec<Span> {
     let mut out = merge_forward(pieces);
-    if backward(&out, out.len().wrapping_sub(1)) {
+    let near_end = out
+        .last()
+        .is_some_and(|p| len.saturating_sub(p.end) <= LAST_MERGE_WITHIN);
+    if near_end && backward(&out, out.len().wrapping_sub(1)) {
         let last = out.pop().expect("two pieces");
         out.last_mut().expect("two pieces").end = last.end;
     }
@@ -91,7 +105,8 @@ pub fn merge_short(pieces: &[Span]) -> Vec<Span> {
 }
 
 /// The chunks of a window that are final, and the window sample before which no later chunk
-/// can start. With `last` the window does not grow: every chunk of `merge_short` is final.
+/// can start. With `last` the window does not grow: every chunk of `merge_short` is final, the
+/// window's end deciding a short last piece (`LAST_MERGE_WITHIN`).
 ///
 /// Otherwise a chunk is final when no audio after the window can change it, so that cutting a
 /// growing window again and again gives the chunks of one cut of the whole: only the spans that
@@ -99,11 +114,11 @@ pub fn merge_short(pieces: &[Span]) -> Vec<Span> {
 /// later span, at most `SPAN_SETTLE` before the end), and a chunk is held while a later piece
 /// could still merge into it: forward within `MAX_MERGE_GAP` of the horizon, or backward as a
 /// short last piece. A later span already `MIN_CHUNK` long ends that last case: it never
-/// becomes a short last piece.
+/// becomes a short last piece; so does a horizon `MAX_MERGE_GAP` past the short piece.
 pub fn final_chunks(audio: &[f32], speech: &[Span], last: bool) -> (Vec<Span>, u32) {
     let len = u32::try_from(audio.len()).unwrap_or(u32::MAX);
     if last {
-        return (merge_short(&split_at_pauses(audio, speech)), len);
+        return (merge_short_until(&split_at_pauses(audio, speech), len), len);
     }
     let closed = speech
         .iter()
@@ -133,11 +148,7 @@ pub fn final_chunks(audio: &[f32], speech: &[Span], last: bool) -> (Vec<Span>, u
     let mut out = merge_forward(&pieces);
     let keep = match out.len() {
         0 => 0,
-        n if horizon.saturating_sub(out[n - 1].end) > MAX_MERGE_GAP
-            && (solid || !backward(&out, n - 1)) =>
-        {
-            n
-        }
+        n if horizon.saturating_sub(out[n - 1].end) > MAX_MERGE_GAP => n,
         n if solid && self::len(&out[n - 1]) >= MIN_CHUNK => n,
         n if solid || !backward(&out, n - 1) => n - 1,
         n => n - 2,
@@ -460,7 +471,7 @@ mod tests {
     /// Cuts the window growing by `step` samples, each time keeping the final chunks not taken
     /// yet, then the whole window as the last; checks every cut against one cut of the whole.
     fn grow(audio: &[f32], truth: &[Span], step: u32) -> Vec<Span> {
-        let whole = merge_short(&split_at_pauses(audio, truth));
+        let whole = final_chunks(audio, truth, true).0;
         let len = audio.len() as u32;
         let (mut got, mut from) = (Vec::new(), 0);
         let mut take = |chunks: Vec<Span>, from: &mut u32| {
@@ -598,13 +609,34 @@ mod tests {
     }
 
     #[test]
-    fn a_short_last_chunk_holds_the_one_before_it() {
-        let (got, next) = finals(20_000, &[(0, 3_000), (3_500, 4_500)]);
-        assert_eq!((got, next), (vec![], 0));
+    fn a_short_last_chunk_holds_the_one_before_it_only_for_three_seconds() {
+        let after_short = |len| finals(len, &[(0, 3_000), (3_500, 4_500)]);
+        assert_eq!(after_short(7_500), (vec![], 0), "it may still merge back");
+        assert_eq!(
+            after_short(7_501),
+            (vec![span(0, 3_000), span(3_500, 4_500)], 6_501 * MS),
+            "a lone sound after the words frees them"
+        );
+        assert_eq!(after_short(20_000).0, [span(0, 3_000), span(3_500, 4_500)]);
+        let whole = |len_ms: u32| {
+            let truth = [span(0, 3_000), span(3_500, 4_500)];
+            final_chunks(&vec![0.3; (len_ms * MS) as usize], &truth, true).0
+        };
+        assert_eq!(
+            whole(7_500),
+            [span(0, 4_500)],
+            "a stop within 3 s merges it"
+        );
+        assert_eq!(whole(7_501), [span(0, 3_000), span(3_500, 4_500)]);
+        assert_eq!(
+            merge_short(&[span(0, 3_000), span(3_500, 4_500)]),
+            [span(0, 4_500)]
+        );
         let (got, _) = finals(20_000, &[(0, 3_000), (6_000, 7_000)]);
         assert_eq!(got, [span(0, 3_000), span(6_000, 7_000)]);
-        let (got, next) = finals(20_000, &[(0, 3_000), (3_500, 6_000), (6_500, 7_000)]);
-        assert_eq!((got, next), (vec![span(0, 3_000)], 3_000 * MS));
+        let three = |len| finals(len, &[(0, 3_000), (3_500, 6_000), (6_500, 7_000)]);
+        assert_eq!(three(10_000), (vec![span(0, 3_000)], 3_000 * MS));
+        assert_eq!(three(10_001).0.len(), 3);
     }
 
     #[test]
@@ -617,8 +649,8 @@ mod tests {
         );
         assert_eq!(joined(7_499), []);
         let apart = |len| finals(len, &[(0, 3_000), (3_500, 4_500), (7_000, len)]).0;
-        assert_eq!(apart(9_500), [span(0, 3_000), span(3_500, 4_500)]);
-        assert_eq!(apart(9_499), [], "the short one may still be the last");
+        assert_eq!(apart(7_501), [span(0, 3_000), span(3_500, 4_500)]);
+        assert_eq!(apart(7_500), [], "the short one may still merge back");
     }
 
     #[test]

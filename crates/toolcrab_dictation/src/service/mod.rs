@@ -44,10 +44,11 @@ use toolcrab_speech::capture::Capture;
 use toolcrab_speech::capture_cpal::{CaptureError, CpalCapture};
 use toolcrab_speech::download::{DownloadError, Http, download};
 use toolcrab_speech::engine::{Recognizer, Vad};
+use toolcrab_speech::filter::replaces;
 use toolcrab_speech::language::MIN_CONFIDENCE;
 use toolcrab_speech::languages::{self, Tier};
 use toolcrab_speech::models::{self, Model, SMALL_Q5, VAD};
-use toolcrab_speech::pipeline::{Carry, Policy};
+use toolcrab_speech::pipeline::{Carry, Draft, Policy};
 use toolcrab_speech::playback::{Output, PlayEnd, Player, Position};
 use toolcrab_speech::playback_cpal::{CpalOutput, OutputError};
 use toolcrab_speech::recorder::{Meter, RecEvent, Recorder};
@@ -1671,6 +1672,11 @@ impl Controller {
             .map_err(|error| format!("{error:#}"))?;
         let abort = Arc::new(AtomicBool::new(false));
         let draft = draft.then(|| Arc::new(AtomicBool::new(false)));
+        let drafted_to = self
+            .recording
+            .as_ref()
+            .filter(|r| r.id == d.id)
+            .map_or(0, |r| r.drafts.speech_to());
         let (base, carry) = match self.resume.take_if(|r| r.id == d.id) {
             Some(r) => (r.base, r.carry),
             None => (d.consumed, carry_of(d)),
@@ -1688,6 +1694,7 @@ impl Controller {
             abort: abort.clone(),
             finals,
             draft: draft.clone(),
+            drafted_to,
         };
         if let Some(worker) = &self.worker {
             worker.send(job);
@@ -1737,10 +1744,11 @@ impl Controller {
     }
 
     /// A job for the final chunks of the recording once it grew enough, and for a draft of the
-    /// rest when one is due (`Drafts::due`), when the worker is free.
+    /// rest when one is due (`Drafts::due`), when the worker is free. Final chunks due while the
+    /// worker makes a draft of this recording end that draft.
     fn live_job(&mut self) {
         let Some(after) = LIVE_FROM else { return };
-        if self.current.is_some() || self.model != ModelState::Ready {
+        if self.model != ModelState::Ready {
             return;
         }
         let Some(recording) = self.recording.as_mut().filter(|r| !r.live_off) else {
@@ -1749,6 +1757,12 @@ impl Controller {
         let flushed = recording.recorder.flushed();
         let step = LIVE_STEP.max(recording.checked / LIVE_STEP_SHARE);
         let finals = flushed >= after && flushed >= recording.checked.saturating_add(step);
+        if let Some(current) = &self.current {
+            if finals && current.id == recording.id && !current.last {
+                current.abort_draft();
+            }
+            return;
+        }
         let draft = self.settings.live_draft && recording.drafts.due(flushed);
         if !finals && !draft {
             return;
@@ -1777,23 +1791,28 @@ impl Controller {
         }
     }
 
-    /// The draft of recording `id` up to `to`, made in `took_ms`.
-    fn drafted(&mut self, id: &str, to: u32, text: String, took_ms: u64) {
+    /// The draft of recording `id` up to `to`, made in `took_ms`; `None`: ended for final
+    /// chunks, which counts as slow.
+    fn drafted(&mut self, id: &str, to: u32, draft: Option<Draft>, took_ms: u64) {
         let model = self.settings.model().id;
         let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) else {
             return;
         };
-        if recording.drafts.took(to, took_ms) {
+        let counted = if draft.is_some() { took_ms } else { u64::MAX };
+        if recording.drafts.took(to, counted) {
             eprintln!("toolcrab: drafts are off for {model}: {took_ms} ms for a draft");
             if !self.slow_drafts.contains(&model) {
                 self.slow_drafts.push(model);
             }
         }
-        recording.preview = if recording.drafts.is_off() || !self.settings.live_draft {
-            String::new()
-        } else {
-            text
-        };
+        if recording.drafts.is_off() || !self.settings.live_draft {
+            recording.preview.clear();
+        } else if let Some(draft) = draft {
+            recording.drafts.decoded(draft.speech_to);
+            if let Some(text) = draft.text.filter(|t| replaces(&recording.preview, t)) {
+                recording.preview = text;
+            }
+        }
     }
 
     fn report(&mut self, report: Report) {
@@ -1801,6 +1820,7 @@ impl Controller {
             Report::Chunk { id, chunk } => {
                 if let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) {
                     recording.preview.clear();
+                    recording.drafts.cleared();
                 }
                 if let Err(error) = self.change(&id, |d| d.append(chunk.into())) {
                     eprintln!("toolcrab: dictation {id}: {error}");
@@ -1835,9 +1855,9 @@ impl Controller {
             Report::Draft {
                 id,
                 to,
-                text,
+                draft,
                 took_ms,
-            } => self.drafted(&id, to, text, took_ms),
+            } => self.drafted(&id, to, draft, took_ms),
             Report::Aborted { id } => drop(self.take_current(&id)),
         }
         self.dispatch();

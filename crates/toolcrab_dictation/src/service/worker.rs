@@ -1,7 +1,7 @@
 //! The worker thread `toolcrab-dictation-worker`: decodes the recorded audio of one job at a
-//! time and reports each chunk as it is done, then a draft of the unfinished end when asked. It loads the engines for a preload or the first
-//! job, keeps them while jobs come, drops them after `IDLE` without one and loads others for a
-//! job with other model files.
+//! time and reports each chunk as it is done, then a draft of the unfinished end when asked. It
+//! loads the engines for a preload or the first job, keeps them while jobs come, drops them after
+//! `IDLE` without one and loads others for a job with other model files.
 
 use std::io;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use toolcrab_speech::SAMPLE_RATE;
 use toolcrab_speech::cut::MAX_CHUNK;
 use toolcrab_speech::engine::{Recognizer, Vad};
-use toolcrab_speech::pipeline::{Carry, ChunkText, Policy, preview, transcribe_window};
+use toolcrab_speech::pipeline::{Carry, ChunkText, Draft, Policy, preview, transcribe_window};
 use toolcrab_speech::wav;
 
 use super::{Clock, Engines, Msg};
@@ -52,6 +52,9 @@ pub struct Job {
     /// Some: after the final chunks, a draft of the audio after them up to `to` is decoded
     /// (`pipeline::preview`); setting the flag ends only the draft, at once.
     pub draft: Option<Arc<AtomicBool>>,
+    /// Where the speech of the last draft decoded ends (`pipeline::preview`'s `after`); 0 when
+    /// no draft stands.
+    pub drafted_to: u32,
 }
 
 /// What the worker tells the controller, in this order for a job: chunks and consumed marks,
@@ -74,12 +77,13 @@ pub enum Report {
         carry: Carry,
         base: u32,
     },
-    /// The text of the audio after the reported chunks up to `to`, decoded in `took_ms`; it
-    /// stands for those words until their chunk comes.
+    /// The draft of the audio after the reported chunks up to `to`, decoded in `took_ms`; its
+    /// text stands for those words until their chunk comes. `None`: it was ended (`Job::draft`)
+    /// after `took_ms`. Not sent when there was nothing new to decode.
     Draft {
         id: String,
         to: u32,
-        text: String,
+        draft: Option<Draft>,
         took_ms: u64,
     },
     Failed {
@@ -225,6 +229,7 @@ fn run_job(
         abort,
         finals,
         draft,
+        drafted_to,
     } = job;
     if abort.load(Ordering::Relaxed) {
         return Report::Aborted { id };
@@ -233,7 +238,9 @@ fn run_job(
         return Report::Failed { id, error };
     }
     let engines = loaded.as_mut().expect("loaded above");
+    let mut reported = false;
     let mut on_chunk = |chunk: ChunkText| {
+        reported = true;
         let _ = reports.send(Msg::Work(Report::Chunk {
             id: id.clone(),
             chunk,
@@ -298,25 +305,31 @@ fn run_job(
         }
         pos = next;
     }
-    if let Some(stop) = draft.filter(|_| !last) {
+    // A draft ended before it began is no slow one.
+    if let Some(stop) = draft.filter(|stop| !last && !stop.load(Ordering::Relaxed)) {
         let started = Instant::now();
-        let text = wav::read_range(&audio, from.max(to.saturating_sub(MAX_CHUNK)), to)
+        // A chunk report cleared the draft shown: its words need a draft again.
+        let after = if reported { 0 } else { drafted_to };
+        let start = from.max(to.saturating_sub(MAX_CHUNK));
+        let made = wav::read_range(&audio, start, to)
             .map_err(|error| format!("cannot read the recording: {error}"))
             .and_then(|samples| {
                 let (vad, rec) = (engines.vad.as_mut(), engines.rec.as_mut());
-                preview(&samples, &carry, vad, rec, &policy, &stop).map_err(|e| e.to_string())
+                preview(&samples, start, after, &carry, vad, rec, &policy, &stop)
+                    .map_err(|e| e.to_string())
             });
-        match text {
-            Ok(Some(text)) => {
-                let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let ended = stop.load(Ordering::Relaxed);
+        match made {
+            Ok(draft) if draft.is_some() || ended => {
                 let _ = reports.send(Msg::Work(Report::Draft {
                     id: id.clone(),
                     to,
-                    text,
+                    draft,
                     took_ms,
                 }));
             }
-            Ok(None) => {}
+            Ok(_) => {}
             Err(error) => eprintln!("toolcrab: no draft of dictation {id}: {error}"),
         }
     }

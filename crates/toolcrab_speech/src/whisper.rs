@@ -10,7 +10,7 @@ use whisper_rs::{
     WhisperVadContext, WhisperVadContextParams, WhisperVadParams,
 };
 
-use crate::engine::{Recognizer, Result, Vad};
+use crate::engine::{Recognizer, Result, Segment, Vad};
 use crate::language::{Detection, pick};
 use crate::{LangCode, SAMPLE_RATE, Span};
 
@@ -71,6 +71,8 @@ pub struct Whisper {
     /// The state holds a preview's shorter audio context.
     narrowed: bool,
     threads: usize,
+    /// Tokens from this id on are special (timestamps, language, task), not text.
+    eot: whisper_rs::WhisperTokenId,
     /// Passed to every decode as the initial prompt: a glossary of terms raises their accuracy.
     pub prompt: Option<String>,
 }
@@ -82,6 +84,7 @@ impl Whisper {
         params.flash_attn(true);
         let ctx = WhisperContext::new_with_params(model, params)?;
         Ok(Self {
+            eot: ctx.token_eot(),
             state: ctx.create_state()?,
             narrowed: false,
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
@@ -109,7 +112,12 @@ impl Recognizer for Whisper {
         Ok(pick(&probabilities, &ids))
     }
 
-    fn decode(&mut self, audio: &[f32], lang: LangCode, abort: &AtomicBool) -> Result<Vec<String>> {
+    fn decode(
+        &mut self,
+        audio: &[f32],
+        lang: LangCode,
+        abort: &AtomicBool,
+    ) -> Result<Vec<Segment>> {
         self.full(&padded(audio), &lang, abort, 0)
     }
 
@@ -123,7 +131,7 @@ impl Recognizer for Whisper {
         among: &[LangCode],
         otherwise: LangCode,
         abort: &AtomicBool,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<Segment>> {
         let audio = padded(audio);
         let n_ctx = preview_ctx(audio.len());
         self.set_audio_ctx(&audio, n_ctx)?;
@@ -177,7 +185,7 @@ impl Whisper {
         lang: &LangCode,
         abort: &AtomicBool,
         n_ctx: usize,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<Segment>> {
         lang_id(lang)?;
         if abort.load(Ordering::Relaxed) {
             return Ok(Vec::new());
@@ -189,6 +197,8 @@ impl Whisper {
             // tokens the audio can hold.
             params.set_single_segment(true);
             params.set_max_tokens(preview_tokens(audio.len()));
+            // Quotes, dashes and brackets are what a draft of noise loops on.
+            params.set_suppress_nst(true);
         }
         if let Some(prompt) = &self.prompt {
             if prompt.contains('\0') {
@@ -211,9 +221,34 @@ impl Whisper {
                 Err(e.into())
             };
         }
+        let len = u32::try_from(audio.len()).unwrap_or(u32::MAX);
+        let at = |centis: i64| {
+            u32::try_from(centis.max(0) * i64::from(SAMPLE_RATE / 100))
+                .unwrap_or(u32::MAX)
+                .min(len)
+        };
         self.state
             .as_iter()
-            .map(|s| Ok(s.to_str_lossy()?.into_owned()))
+            .map(|s| {
+                let p: Vec<f32> = (0..s.n_tokens())
+                    .filter_map(|i| s.get_token(i))
+                    .filter(|t| t.token_id() < self.eot)
+                    .map(|t| t.token_probability())
+                    .collect();
+                Ok(Segment {
+                    text: s.to_str_lossy()?.into_owned(),
+                    span: Span {
+                        start: at(s.start_timestamp()),
+                        end: at(s.end_timestamp()),
+                    },
+                    p_min: p.iter().copied().fold(1.0, f32::min),
+                    p_mean: if p.is_empty() {
+                        1.0
+                    } else {
+                        p.iter().sum::<f32>() / p.len() as f32
+                    },
+                })
+            })
             .collect()
     }
 }

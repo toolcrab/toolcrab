@@ -12,7 +12,7 @@ use toolcrab_core::notice::{Detail, Glance};
 use toolcrab_core::testing::TempDir;
 use toolcrab_platform::AppId;
 use toolcrab_speech::capture::{Format, Signals};
-use toolcrab_speech::engine::Detection;
+use toolcrab_speech::engine::{Detection, Segment};
 use toolcrab_speech::models::{MODELS, SMALL_Q5};
 use toolcrab_speech::playback::PlaySignals;
 use toolcrab_speech::wav::WavSink;
@@ -316,7 +316,7 @@ impl Recognizer for FakeRec {
         audio: &[f32],
         lang: LangCode,
         abort: &AtomicBool,
-    ) -> engine::Result<Vec<String>> {
+    ) -> engine::Result<Vec<Segment>> {
         let id = piece_of(audio);
         if *lock(&self.0.hold) == Some(id) {
             self.0.held.fetch_add(1, Ordering::SeqCst);
@@ -325,7 +325,7 @@ impl Recognizer for FakeRec {
             }
         }
         lock(&self.0.decoded).push((id, lang.0));
-        Ok(vec![format!(" w{id}.")])
+        Ok(vec![Segment::sure(format!(" w{id}."), whole(audio))])
     }
 
     fn preview(
@@ -335,7 +335,7 @@ impl Recognizer for FakeRec {
         _: &[LangCode],
         _: LangCode,
         abort: &AtomicBool,
-    ) -> engine::Result<Vec<String>> {
+    ) -> engine::Result<Vec<Segment>> {
         let id = piece_of(audio);
         self.0.preview_starts.fetch_add(1, Ordering::SeqCst);
         let until = Instant::now() + Duration::from_millis(*lock(&self.0.preview_ms));
@@ -347,7 +347,14 @@ impl Recognizer for FakeRec {
             thread::sleep(Duration::from_millis(1));
         }
         lock(&self.0.previewed).push((id, audio.len()));
-        Ok(vec![format!(" d{id}")])
+        Ok(vec![Segment::sure(format!(" d{id}"), whole(audio))])
+    }
+}
+
+fn whole(audio: &[f32]) -> Span {
+    Span {
+        start: 0,
+        end: audio.len() as u32,
     }
 }
 
@@ -2892,5 +2899,85 @@ fn turning_drafts_off_clears_the_draft_and_none_come_after() {
     assert_eq!(rig.previewed().len(), 1);
     assert_eq!(preview_of(&handle), "");
     handle.discard().unwrap();
+    handle.shutdown();
+}
+
+#[test]
+fn a_final_chunk_ends_a_draft_in_flight_and_is_shown_at_once() {
+    let rig = rig("draft-finals");
+    rig.install();
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    *lock(&rig.engines.preview_ms) = 60_000;
+    let speech = audio(&[(2_500, Some(1))]);
+    rig.record(&id, &speech, speech.len());
+    wait_for("a draft in flight", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        rig.engines.preview_starts.load(Ordering::SeqCst) == 1
+    });
+    let started = Instant::now();
+    rig.record(&id, &audio(&[(4_000, None)]), speech.len() + 4 * S);
+    wait_for("the chunk", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        !find(&handle, &id).chunks.is_empty()
+    });
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "not after the draft"
+    );
+    assert_eq!(rig.engines.preview_aborts.load(Ordering::SeqCst), 1);
+    assert_eq!(texts(&find(&handle, &id)), ["w1."]);
+    assert_eq!(preview_of(&handle), "");
+    settle(&rig, &handle, 3);
+    assert_eq!(
+        rig.engines.preview_starts.load(Ordering::SeqCst),
+        1,
+        "silence after the chunk makes no draft"
+    );
+    handle.stop().unwrap();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(texts(&d), ["w1."]);
+    assert_eq!(rig.decoded(), [1]);
+    handle.shutdown();
+}
+
+#[test]
+fn a_draft_decodes_only_speech_and_is_not_decoded_again_while_silence_comes() {
+    let rig = rig("draft-silence");
+    rig.install();
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = audio(&[(1_500, Some(1)), (1_000, None)]);
+    rig.record(&id, &speech, speech.len());
+    wait_for("the draft", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        preview_of(&handle) == "d1"
+    });
+    assert_eq!(
+        rig.previewed(),
+        [(1, 1_700 * S / 1000)],
+        "the speech and 200 ms, not the silence after it"
+    );
+    let mut total = speech.len();
+    for _ in 0..2 {
+        let looked = rig.windows().len();
+        total += S;
+        rig.record(&id, &audio(&[(1_000, None)]), total);
+        wait_for("a job over the silence", || {
+            rig.clock.advance(LIVE_CHECK_MS);
+            rig.windows().len() > looked
+        });
+        settle(&rig, &handle, 1);
+        assert_eq!(rig.previewed().len(), 1, "no new speech, no new draft");
+        assert_eq!(preview_of(&handle), "d1", "the draft shown stays");
+        assert!(find(&handle, &id).chunks.is_empty());
+    }
+    handle.stop().unwrap();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(texts(&d), ["w1."]);
+    assert_eq!(rig.decoded(), [1], "the silent tail is never decoded");
+    assert_eq!(rig.previewed().len(), 1);
     handle.shutdown();
 }

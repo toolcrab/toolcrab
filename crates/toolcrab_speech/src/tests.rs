@@ -171,7 +171,7 @@ fn fixture_previews() {
     // the Stop-to-text in ms and each preview's ms.
     let mut live = |audio: &[f32], previews: bool, stop_after: Option<u64>| {
         let (mut carry, mut from, mut text) = (Carry::default(), 0u32, Vec::new());
-        let (mut took, mut last_draft) = (Vec::new(), String::new());
+        let (mut took, mut last_draft, mut drafted) = (Vec::new(), String::new(), 0u32);
         for t in (1..).map(|k| k * step).take_while(|&t| t < audio.len()) {
             let before = text.len();
             from = transcribe_window(
@@ -192,11 +192,14 @@ fn fixture_previews() {
                     "    draft: {last_draft}\n    final: {}",
                     text[before..].join(" ")
                 );
+                drafted = 0;
             }
             if previews {
                 let started = Instant::now();
                 let got = preview(
                     &audio[from as usize..t],
+                    from,
+                    drafted,
                     &carry,
                     &mut vad,
                     &mut rec,
@@ -208,12 +211,14 @@ fn fixture_previews() {
                     let took_ms = ms(started);
                     if took_ms > 600.0 {
                         println!(
-                            "    slow preview {took_ms:.0} ms of {:.1} s: {got}",
-                            (t - from as usize) as f64 / 16_000.0
+                            "    slow preview {took_ms:.0} ms of {:.1} s: {:?}",
+                            (t - from as usize) as f64 / 16_000.0,
+                            got.text
                         );
                     }
                     took.push(took_ms);
-                    last_draft = got;
+                    drafted = got.speech_to;
+                    last_draft = got.text.unwrap_or(last_draft);
                 }
             }
         }
@@ -223,7 +228,7 @@ fn fixture_previews() {
                 let tail = &audio[from as usize..];
                 let (r, v, c, p, a) = (&mut rec, &mut vad, &carry, &policy, &abort);
                 std::thread::scope(|s| {
-                    let job = s.spawn(move || preview(tail, c, v, r, p, a).unwrap());
+                    let job = s.spawn(move || preview(tail, from, 0, c, v, r, p, a).unwrap());
                     std::thread::sleep(Duration::from_millis(after));
                     abort.store(true, Ordering::Relaxed);
                     let set = Instant::now();
@@ -341,7 +346,7 @@ fn fixture_stop_with_previews() {
                     0 => Instant::now(),
                     1 => {
                         let t = Instant::now();
-                        preview(tail, &c, &mut vad, &mut rec, &policy, &no).unwrap();
+                        preview(tail, from, 0, &c, &mut vad, &mut rec, &policy, &no).unwrap();
                         preview_ms.push(ms(t));
                         Instant::now()
                     }
@@ -349,7 +354,8 @@ fn fixture_stop_with_previews() {
                         let abort = AtomicBool::new(false);
                         let (r, v, cc, p, a) = (&mut rec, &mut vad, &c, &policy, &abort);
                         std::thread::scope(|s| {
-                            let job = s.spawn(move || preview(tail, cc, v, r, p, a).unwrap());
+                            let job =
+                                s.spawn(move || preview(tail, from, 0, cc, v, r, p, a).unwrap());
                             std::thread::sleep(Duration::from_millis(30));
                             abort.store(true, Ordering::Relaxed);
                             let set = Instant::now();
@@ -388,5 +394,181 @@ fn fixture_stop_with_previews() {
             texts.len()
         );
         assert_eq!(texts.len(), 1, "{id}: {texts:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs TOOLCRAB_SPEECH_FIXTURES with noisy/, and loads the CPU / GPU for minutes"]
+fn fixture_noisy() {
+    use crate::LangCode;
+    use crate::engine::Vad;
+    use crate::pipeline::{Carry, Policy, preview, transcribe_window};
+    use crate::whisper::{Whisper, WhisperVad};
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+
+    let Ok(dir) = std::env::var("TOOLCRAB_SPEECH_FIXTURES") else {
+        eprintln!("skipped: set TOOLCRAB_SPEECH_FIXTURES to the spike folder");
+        return;
+    };
+    let dir = Path::new(&dir);
+    let mut rec = Whisper::new(&dir.join("models/ggml-large-v3-turbo-q5_0.bin")).unwrap();
+    let mut vad = WhisperVad::new(&dir.join("models/ggml-silero-v5.1.2.bin")).unwrap();
+    let code = |s: &str| LangCode(s.to_string());
+    let policy = Policy {
+        languages: vec![code("uk"), code("ru"), code("en")],
+        fallback: Some(code("ru")),
+        remembered: None,
+        detect_every_chunk: true,
+    };
+    let only = std::env::var("TOOLCRAB_SPEECH_ONLY").ok();
+    let mut files: Vec<_> = std::fs::read_dir(
+        dir.join(
+            std::env::var("TOOLCRAB_SPEECH_SET")
+                .as_deref()
+                .unwrap_or("noisy"),
+        ),
+    )
+    .unwrap()
+    .map(|e| e.unwrap().path())
+    .filter(|p| p.extension().is_some_and(|e| e == "wav"))
+    .filter(|p| {
+        only.as_ref()
+            .is_none_or(|o| p.to_string_lossy().contains(o.as_str()))
+    })
+    .collect();
+    files.sort();
+    let step = crate::SAMPLE_RATE as usize;
+    let no = AtomicBool::new(false);
+    let secs = |s: usize| s as f64 / f64::from(crate::SAMPLE_RATE);
+    for path in files {
+        let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let audio = read_wav(path.to_str().unwrap());
+        let spans: Vec<String> = vad
+            .speech(&audio)
+            .unwrap()
+            .iter()
+            .map(|s| format!("{:.2}-{:.2}", secs(s.start as usize), secs(s.end as usize)))
+            .collect();
+        println!(
+            "== {id} {:.1} s, speech {}",
+            secs(audio.len()),
+            spans.join(" ")
+        );
+        let (mut carry, mut from, mut text) = (Carry::default(), 0u32, Vec::new());
+        let (mut last_draft, mut drafted) = (String::new(), 0u32);
+        for t in (1..).map(|k| k * step).take_while(|&t| t < audio.len()) {
+            let before = text.len();
+            transcribe_window(
+                &audio[..t],
+                0,
+                from,
+                false,
+                &mut carry,
+                &mut vad,
+                &mut rec,
+                &policy,
+                &no,
+                &mut |c| {
+                    println!(
+                        "  {:5.1} s final {:.2}-{:.2}: {}",
+                        secs(t),
+                        secs(c.span.start as usize),
+                        secs(c.span.end as usize),
+                        c.text
+                    );
+                    text.push(c.text);
+                },
+            )
+            .map(|f| from = f)
+            .unwrap();
+            if text.len() > before {
+                (drafted, last_draft) = (0, String::new());
+            }
+            let at = &audio[from as usize..t];
+            let got = preview(at, from, drafted, &carry, &mut vad, &mut rec, &policy, &no).unwrap();
+            if let Some(got) = got {
+                drafted = got.speech_to;
+                match got.text {
+                    Some(t) if t != last_draft && crate::filter::replaces(&last_draft, &t) => {
+                        last_draft = t
+                    }
+                    Some(_) => continue,
+                    None => {
+                        println!("  {:5.1} s draft dropped", secs(t));
+                        continue;
+                    }
+                }
+                println!("  {:5.1} s draft: {last_draft}", secs(t));
+            }
+        }
+        transcribe_window(
+            &audio,
+            0,
+            from,
+            true,
+            &mut carry,
+            &mut vad,
+            &mut rec,
+            &policy,
+            &no,
+            &mut |c| {
+                println!(
+                    "  stop final {:.2}-{:.2}: {}",
+                    secs(c.span.start as usize),
+                    secs(c.span.end as usize),
+                    c.text
+                );
+                text.push(c.text);
+            },
+        )
+        .unwrap();
+        println!("RESULT\t{id}\t{}", text.join(" "));
+    }
+}
+
+/// What the recognizer makes of a final chunk that holds no speech: what a false span of the
+/// speech detector on noise would hand it.
+#[test]
+#[ignore = "needs TOOLCRAB_SPEECH_FIXTURES with noisy/, and loads the CPU / GPU"]
+fn fixture_noise_chunks() {
+    use crate::LangCode;
+    use crate::engine::Recognizer;
+    use crate::filter::clean;
+    use crate::whisper::Whisper;
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+
+    let Ok(dir) = std::env::var("TOOLCRAB_SPEECH_FIXTURES") else {
+        eprintln!("skipped: set TOOLCRAB_SPEECH_FIXTURES to the spike folder");
+        return;
+    };
+    let dir = Path::new(&dir);
+    let mut rec = Whisper::new(&dir.join("models/ggml-large-v3-turbo-q5_0.bin")).unwrap();
+    let mut vad =
+        crate::whisper::WhisperVad::new(&dir.join("models/ggml-silero-v5.1.2.bin")).unwrap();
+    let no = AtomicBool::new(false);
+    let sr = crate::SAMPLE_RATE as usize;
+    for name in [
+        "only_silence",
+        "only_steady",
+        "only_fan",
+        "only_fan_loud",
+        "only_mumble",
+    ] {
+        let audio = read_wav(dir.join(format!("noisy/{name}.wav")).to_str().unwrap());
+        for (from, secs) in [(0, 1), (2, 2), (5, 4)] {
+            for lang in ["en", "ru"] {
+                let piece = &audio[from * sr..(from + secs) * sr];
+                let segments = rec.decode(piece, LangCode(lang.into()), &no).unwrap();
+                let speech = crate::engine::Vad::speech(&mut vad, piece).unwrap();
+                let kept = crate::filter::heard(&segments, &speech);
+                println!(
+                    "NOISE\t{name}\t{from}+{secs} s\t{lang}\tdecoded {:?}\tkept {:?}",
+                    clean(&segments).0,
+                    clean(&kept).0
+                );
+            }
+        }
     }
 }

@@ -19,6 +19,8 @@ pub struct Drafts {
     slow: u8,
     /// No more drafts in this recording.
     off: bool,
+    /// Where the speech of the last draft decoded ends; 0 when no draft stands.
+    speech_to: u32,
 }
 
 impl Drafts {
@@ -37,6 +39,22 @@ impl Drafts {
     /// A draft of the recording up to `flushed` samples is due.
     pub fn due(&self, flushed: u32) -> bool {
         !self.off && flushed.saturating_sub(self.to) >= DRAFT_STEP
+    }
+
+    /// Where the speech of the last draft decoded ends (`Job::drafted_to`).
+    pub fn speech_to(&self) -> u32 {
+        self.speech_to
+    }
+
+    /// A draft decoded the speech up to `speech_to`, shown or not: the same speech is not decoded
+    /// again.
+    pub fn decoded(&mut self, speech_to: u32) {
+        self.speech_to = speech_to;
+    }
+
+    /// The draft shown was replaced by its chunk: a draft of what is left is new.
+    pub fn cleared(&mut self) {
+        self.speech_to = 0;
     }
 
     /// A draft up to `to` was asked for.
