@@ -126,8 +126,13 @@ pub struct Dictation {
     /// Samples already decoded; the next job starts here.
     pub consumed: u32,
     pub chunks: Vec<Chunk>,
-    /// The chunk texts joined (`toolcrab_speech::filter::join`); what copy and paste use.
+    /// The chunk texts joined (`toolcrab_speech::filter::join`), or the user's text once
+    /// `edited_at` is set; what copy, paste, search and snippets use.
     pub text: String,
+    /// Unix ms of the last `edit`; `None` while `text` is the recognized one. The chunks keep
+    /// the recognition, so joining their texts gives the original back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<u64>,
     /// The id of the model that decoded it, from its first `take`.
     pub model: Option<String>,
     /// The app in front at the start; `None` when unknown.
@@ -154,8 +159,10 @@ pub enum Refusal {
     Backwards { consumed: u32, at: u32 },
     /// A chunk that ends before it starts or has no text.
     BadChunk,
-    /// A retry of a dictation whose audio is gone.
+    /// A retry or playback of a dictation whose audio is gone.
     NoAudio,
+    /// An edit to a text that is empty or only whitespace.
+    EmptyText,
 }
 
 /// The changes `Refusal::Wrong` names.
@@ -171,6 +178,7 @@ pub enum Action {
     Fail,
     Retry,
     Recover,
+    Edit,
 }
 
 impl fmt::Display for Refusal {
@@ -188,6 +196,7 @@ impl fmt::Display for Refusal {
             }
             Self::BadChunk => write!(f, "a chunk needs text and an end after its start"),
             Self::NoAudio => write!(f, "the recording of this dictation is gone"),
+            Self::EmptyText => write!(f, "the text is empty; delete the dictation instead"),
         }
     }
 }
@@ -218,6 +227,7 @@ pub fn start(
         consumed: 0,
         chunks: Vec::new(),
         text: String::new(),
+        edited_at: None,
         model: None,
         app,
         labels: Vec::new(),
@@ -333,6 +343,23 @@ impl Dictation {
         Ok(())
     }
 
+    /// Replaces the text of a Done dictation with `text` trimmed at both ends, at unix ms `at`;
+    /// whether it changed (the same text changes nothing). Refused for any other state: a
+    /// Failed one is retried, which rebuilds its text from the chunks.
+    pub fn edit(&mut self, text: &str, at: u64) -> Result<bool, Refusal> {
+        self.only_in(Action::Edit, &[State::Done])?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Refusal::EmptyText);
+        }
+        if text == self.text {
+            return Ok(false);
+        }
+        self.text = text.to_string();
+        self.edited_at = Some(at);
+        Ok(true)
+    }
+
     /// At start: an interrupted dictation (Recording or Transcribing) → Pending and
     /// `recovered`, its chunks kept.
     pub fn recover(&mut self) -> Result<(), Refusal> {
@@ -439,6 +466,46 @@ pub(crate) mod tests {
         only_in(Action::Fail, &[Transcribing], |d| d.fail("x".into()));
         only_in(Action::Retry, &[Failed], |d| d.retry());
         only_in(Action::Recover, &[Recording, Transcribing], |d| d.recover());
+        only_in(Action::Edit, &[Done], |d| d.edit("New.", 5).map(drop));
+    }
+
+    #[test]
+    fn an_edit_keeps_the_chunks_trims_only_the_ends_and_refuses_empty_text() {
+        let mut d = in_state(State::Transcribing);
+        d.append(chunk(0, 10, "Recognized.")).unwrap();
+        d.done().unwrap();
+        assert_eq!(d.edited_at, None);
+        assert_eq!(d.edit("  Fixed  text,\nline two. \t", 7), Ok(true));
+        assert_eq!(d.text, "Fixed  text,\nline two.", "inside stays as typed");
+        assert_eq!(d.edited_at, Some(7));
+        assert_eq!(texts_of(&d), ["Recognized."], "the recognition stays");
+        assert_eq!(d.edit("Fixed  text,\nline two.", 9), Ok(false));
+        assert_eq!(d.edited_at, Some(7), "the same text is no edit");
+        let before = d.clone();
+        for empty in ["", "   ", "\n\t "] {
+            assert_eq!(d.edit(empty, 11), Err(Refusal::EmptyText));
+        }
+        assert_eq!(d, before);
+        assert_eq!(d.edit("Привіт", 12), Ok(true));
+        assert_eq!((d.text.as_str(), d.edited_at), ("Привіт", Some(12)));
+        let mut empty = in_state(State::Done);
+        assert_eq!(
+            empty.edit("Typed in.", 3),
+            Ok(true),
+            "a Done one without words"
+        );
+        assert_eq!(
+            d.retry(),
+            Err(Refusal::Wrong {
+                action: Action::Retry,
+                state: State::Done
+            }),
+            "an edited one is never decoded again"
+        );
+    }
+
+    fn texts_of(d: &Dictation) -> Vec<&str> {
+        d.chunks.iter().map(|c| c.text.as_str()).collect()
     }
 
     #[test]

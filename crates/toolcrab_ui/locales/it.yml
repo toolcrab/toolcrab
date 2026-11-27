@@ -1031,6 +1031,11 @@ dictation:
     mic_blocked:
       macos: "L’accesso al microfono è disattivato per Toolcrab. Consentilo in Impostazioni di Sistema → Privacy e sicurezza → Microfono, poi avvia di nuovo la dettatura."
       others: "L’accesso al microfono è disattivato per Toolcrab. Consentilo in %{settings_app}, poi avvia di nuovo la dettatura."
+    edit_empty: "Il testo è vuoto. Per togliere la dettatura, eliminala."
+    play_recording: "È in corso la registrazione di una dettatura. Fermala, poi riproduci la registrazione."
+    audio_gone: "La registrazione di questa dettatura è stata rimossa; il suo testo resta."
+    no_output: "Nessuna uscita audio. Collega altoparlanti o cuffie, oppure scegli un dispositivo di uscita nelle impostazioni audio."
+    output_failed: "L’uscita audio non ha funzionato: %{reason}"
 
 homebrew:
   section:

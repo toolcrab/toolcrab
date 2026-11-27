@@ -1672,6 +1672,12 @@ dictation.retry: changed | dictation.retry id=<id>
 dictation.retry odd: dictation.retry id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.delete: changed | dictation.delete id=<id>
 dictation.delete odd: dictation.delete id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.edit: changed | dictation.edit
+dictation.edit odd: dictation.edit x_number=1.5
+dictation.play: changed | dictation.play id=<id> from_ms=0
+dictation.play odd: dictation.play id=<id> from_ms=<from_ms> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.play_stop: changed | dictation.play_stop
+dictation.play_stop odd: dictation.play_stop x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.model_download: changed | dictation.model_download
 dictation.model_download odd: dictation.model_download x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.model_cancel: changed | dictation.model_cancel
@@ -1846,6 +1852,7 @@ refused: blocked"#;
                 "clipboard.delete Safe",
                 "clipboard.clear Safe",
                 "clipboard.app_rule Safe",
+                "dictation.edit Safe",
                 "settings.set Setting { key: \"key\", value: Some(\"value\") }",
                 "settings.reset Setting { key: \"key\", value: None }",
             ],

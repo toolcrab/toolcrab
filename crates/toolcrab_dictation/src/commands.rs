@@ -15,7 +15,9 @@ use toolcrab_ui::key;
 
 use crate::service::filter::{self, Filter};
 use crate::service::store::{civil_from_days, days_from_civil};
-use crate::service::{Dictation, Error, MicProblem, ModelState, NameError, Refusal, Snapshot, Tag};
+use crate::service::{
+    Dictation, Error, MicProblem, ModelState, NameError, Refusal, Snapshot, SpeakerProblem, Tag,
+};
 
 pub const TOGGLE: &str = "dictation.toggle";
 pub const START: &str = "dictation.start";
@@ -28,6 +30,9 @@ pub const COPY: &str = "dictation.copy";
 pub const PASTE: &str = "dictation.paste";
 pub const RETRY: &str = "dictation.retry";
 pub const DELETE: &str = "dictation.delete";
+pub const EDIT: &str = "dictation.edit";
+pub const PLAY: &str = "dictation.play";
+pub const PLAY_STOP: &str = "dictation.play_stop";
 pub const MODEL_DOWNLOAD: &str = "dictation.model_download";
 pub const MODEL_CANCEL: &str = "dictation.model_cancel";
 pub const TAGS: &str = "dictation.tags";
@@ -45,6 +50,13 @@ pub const TAG_TAKEN: &str = key!("dictation.tag.taken");
 pub const MIC_ASKED: &str = key!("dictation.refusal.mic_asked");
 /// The UI text of a start refused while microphone access is off.
 pub const MIC_BLOCKED: &str = key!("dictation.refusal.mic_blocked");
+
+/// The UI texts of a refused edit or playback and of a failed output (`refusal_text`).
+pub const EDIT_EMPTY: &str = key!("dictation.refusal.edit_empty");
+pub const PLAY_RECORDING: &str = key!("dictation.refusal.play_recording");
+pub const AUDIO_GONE: &str = key!("dictation.refusal.audio_gone");
+pub const NO_OUTPUT: &str = key!("dictation.refusal.no_output");
+pub const OUTPUT_FAILED: &str = key!("dictation.refusal.output_failed");
 
 /// What a start does about the microphone permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +259,43 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete a dictation with its text and audio.",
             Effect::Destructive,
         ),
+        words_spec(
+            EDIT,
+            "Replace the text of a transcribed dictation; copy, paste and search then use it. The \
+             recognized text stays in its chunks. Spaces at both ends are cut; an empty text is \
+             refused.",
+            Effect::Idempotent,
+            &[DICTATION_ID, ("text", "The new text, not empty.")],
+        )
+        .logs(LogArgs::Safe),
+        CommandSpec {
+            name: PLAY.into(),
+            description: "Play the recording of a dictation aloud, stopping another playback. \
+                          Refused while a dictation records."
+                .into(),
+            params: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": DICTATION_ID.1 },
+                    "from_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Where to start in the recording, before its end; 0 \
+                                        when left out.",
+                    },
+                },
+                "required": ["id"],
+                "x-positional": ["id"],
+            }),
+            effect: Effect::Changes,
+            rules: Default::default(),
+        }
+        .logs(LogArgs::All),
+        plain(
+            PLAY_STOP,
+            "Stop the playback of a recording; nothing happens when none plays.",
+            Effect::Idempotent,
+        ),
         plain(
             MODEL_DOWNLOAD,
             "Download the chosen speech model and the speech detector. It resumes a stopped one.",
@@ -332,6 +381,7 @@ pub fn describe(d: &Dictation, tags: &[Tag]) -> Value {
         "app": d.app.as_ref().map(ToString::to_string),
         "audio": word(d.audio),
         "error": d.error,
+        "edited_at_ms": d.edited_at,
         "tags": names,
     })
 }
@@ -491,6 +541,30 @@ pub fn name_refusal(locale: &str, error: &NameError) -> String {
     }
 }
 
+/// The sentence for an output that is missing or failed (`Snapshot::speaker`), in `locale`.
+pub fn speaker_text(locale: &str, problem: &SpeakerProblem) -> String {
+    match problem {
+        SpeakerProblem::NoDevice => toolcrab_ui::i18n::text_in(locale, NO_OUTPUT, &[]),
+        SpeakerProblem::Failed(why) => {
+            toolcrab_ui::i18n::text_in(locale, OUTPUT_FAILED, &[("reason", why)])
+        }
+    }
+}
+
+/// The sentence for a refused edit or playback, in `locale`; `None` for the errors whose
+/// `reason` the views show as it is. `AlreadyRecording` reads as a refused playback, the only
+/// call of the two that a recording refuses.
+pub fn refusal_text(locale: &str, error: &Error) -> Option<String> {
+    let text = |key| toolcrab_ui::i18n::text_in(locale, key, &[]);
+    match error {
+        Error::Refused(Refusal::EmptyText) => Some(text(EDIT_EMPTY)),
+        Error::Refused(Refusal::AlreadyRecording) => Some(text(PLAY_RECORDING)),
+        Error::Refused(Refusal::NoAudio) => Some(text(AUDIO_GONE)),
+        Error::Speaker(problem) => Some(speaker_text(locale, problem)),
+        _ => None,
+    }
+}
+
 fn mic_word(problem: &MicProblem) -> Value {
     match problem {
         MicProblem::Silent => json!({ "problem": "silent" }),
@@ -552,6 +626,15 @@ pub fn reason(error: &Error) -> String {
         }
         Error::Mic(MicProblem::Failed(why)) => format!("The microphone failed: {why}."),
         Error::Mic(problem) => format!("The microphone: {problem:?}."),
+        Error::Speaker(SpeakerProblem::NoDevice) => {
+            "No audio output: connect speakers or headphones, or choose an output device in the \
+             system's sound settings."
+                .into()
+        }
+        Error::Speaker(SpeakerProblem::Failed(why)) => format!("The audio output failed: {why}."),
+        Error::PastEnd { duration_ms } => {
+            format!("The recording is only {duration_ms} ms long; start before its end.")
+        }
         Error::Failed(why) => why.clone(),
         Error::Stopped => "Dictation is not running; turn the module on in Settings.".into(),
     }
@@ -602,6 +685,9 @@ mod tests {
             (PASTE, Effect::Changes, false, false, false),
             (RETRY, Effect::Changes, false, false, false),
             (DELETE, Effect::Destructive, false, false, false),
+            (EDIT, Effect::Idempotent, false, false, false),
+            (PLAY, Effect::Changes, false, false, false),
+            (PLAY_STOP, Effect::Idempotent, false, false, false),
             (MODEL_DOWNLOAD, Effect::Changes, false, false, true),
             (MODEL_CANCEL, Effect::Changes, false, false, false),
             (TAGS, Effect::ReadOnly, false, false, false),
@@ -615,7 +701,13 @@ mod tests {
         for spec in specs() {
             assert!(spec.name.starts_with("dictation."), "{}", spec.name);
             assert!(spec.rules.gates.is_empty(), "{}", spec.name);
-            if spec.effect != Effect::ReadOnly {
+            if spec.name == EDIT {
+                assert_eq!(
+                    spec.rules.log,
+                    Some(LogArgs::Safe),
+                    "the text stays out of logs"
+                );
+            } else if spec.effect != Effect::ReadOnly {
                 assert_eq!(spec.rules.log, Some(LogArgs::All), "{}", spec.name);
             }
         }
@@ -678,6 +770,7 @@ mod tests {
             consumed: 0,
             chunks: Vec::new(),
             text: "the secret words".into(),
+            edited_at: None,
             model: Some("small-q5_1".into()),
             app: None,
             labels: Vec::new(),
@@ -709,6 +802,7 @@ mod tests {
             loaded: true,
             tags: Vec::new(),
             revision: 1,
+            ..Snapshot::default()
         };
         for answer in [
             status(&snapshot, None),
@@ -755,6 +849,10 @@ mod tests {
             Error::TagName(NameError::TooLong),
             Error::TagName(NameError::Taken("Work".into())),
             Error::UntaggedWithTags,
+            Error::Refused(Refusal::EmptyText),
+            Error::Speaker(SpeakerProblem::NoDevice),
+            Error::Speaker(SpeakerProblem::Failed("unplugged".into())),
+            Error::PastEnd { duration_ms: 2_000 },
         ];
         for error in errors {
             let reason = reason(&error);
@@ -807,6 +905,7 @@ mod tests {
                 "audio",
                 "chunks",
                 "duration_ms",
+                "edited_at_ms",
                 "error",
                 "has_text",
                 "id",
@@ -908,6 +1007,11 @@ mod tests {
             (TAG_REMOVE, json!({ "id": "x", "tag": "work" })),
             (TAG_RENAME, json!({ "tag": "work", "name": "job" })),
             (TAG_DELETE, json!({ "tag": "work" })),
+            (EDIT, json!({ "id": "x", "text": "New words." })),
+            (PLAY, json!({ "id": "x" })),
+            (PLAY, json!({ "id": "x", "from_ms": 0 })),
+            (PLAY, json!({ "id": "x", "from_ms": 12_500 })),
+            (PLAY_STOP, json!({})),
         ];
         for (name, args) in ok {
             assert_eq!(validate_args(&spec(name), &args), Ok(()), "{name} {args}");
@@ -918,6 +1022,11 @@ mod tests {
             (TAG_ADD, json!({ "id": "x" })),
             (TAG_RENAME, json!({ "tag": "work" })),
             (TAG_DELETE, json!({})),
+            (EDIT, json!({ "id": "x" })),
+            (EDIT, json!({ "text": "x" })),
+            (PLAY, json!({})),
+            (PLAY, json!({ "id": "x", "from_ms": -1 })),
+            (PLAY, json!({ "id": "x", "from_ms": "5" })),
         ];
         for (name, args) in wrong {
             assert!(validate_args(&spec(name), &args).is_err(), "{name} {args}");
@@ -925,6 +1034,8 @@ mod tests {
         assert_eq!(spec(TAG_ADD).positional(), ["id", "tag"]);
         assert_eq!(spec(TAG_RENAME).positional(), ["tag", "name"]);
         assert_eq!(spec(TAG_DELETE).positional(), ["tag"]);
+        assert_eq!(spec(EDIT).positional(), ["id", "text"]);
+        assert_eq!(spec(PLAY).positional(), ["id"]);
     }
 
     #[test]
@@ -987,6 +1098,41 @@ mod tests {
             }
             assert!(name_refusal(locale, &NameError::TooLong).contains("40"));
             assert!(name_refusal(locale, &NameError::Taken("Работа".into())).contains("Работа"));
+        }
+    }
+
+    #[test]
+    fn a_refused_edit_or_playback_reads_in_every_language() {
+        let errors = [
+            Error::Refused(Refusal::EmptyText),
+            Error::Refused(Refusal::AlreadyRecording),
+            Error::Refused(Refusal::NoAudio),
+            Error::Speaker(SpeakerProblem::NoDevice),
+            Error::Speaker(SpeakerProblem::Failed("unplugged".into())),
+        ];
+        for locale in [
+            "en", "de", "es-419", "es-ES", "fr-CA", "fr-FR", "it", "ja", "pt-BR", "ru", "tr", "uk",
+        ] {
+            for error in &errors {
+                let text = refusal_text(locale, error).unwrap();
+                assert!(
+                    !text.contains("%{") && !text.starts_with("dictation."),
+                    "{locale} {text}"
+                );
+            }
+            let failed = Error::Speaker(SpeakerProblem::Failed("unplugged".into()));
+            assert!(refusal_text(locale, &failed).unwrap().contains("unplugged"));
+        }
+        assert_eq!(
+            refusal_text("en", &Error::Refused(Refusal::EmptyText)).as_deref(),
+            Some("The text is empty. To remove the dictation, delete it.")
+        );
+        for other in [
+            Error::Unknown("x".into()),
+            Error::PastEnd { duration_ms: 5 },
+            Error::NoText,
+        ] {
+            assert_eq!(refusal_text("en", &other), None, "{other:?}");
         }
     }
 

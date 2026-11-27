@@ -1028,6 +1028,11 @@ dictation:
     mic_blocked:
       macos: "L’accès au microphone est désactivé pour Toolcrab. Autorisez-le dans Réglages Système → Confidentialité et sécurité → Micro, puis relancez la dictée."
       others: "L’accès au microphone est désactivé pour Toolcrab. Autorisez-le dans %{settings_app}, puis relancez la dictée."
+    edit_empty: "Le texte est vide. Pour retirer la dictée, supprimez-la."
+    play_recording: "Une dictée est en cours d’enregistrement. Arrêtez-la, puis écoutez l’enregistrement."
+    audio_gone: "L’enregistrement de cette dictée a été supprimé; son texte reste."
+    no_output: "Aucune sortie audio. Branchez des haut-parleurs ou des écouteurs, ou choisissez un appareil de sortie dans les réglages du son."
+    output_failed: "La sortie audio a échoué : %{reason}"
 
 homebrew:
   section:

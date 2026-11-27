@@ -1028,6 +1028,11 @@ dictation:
     mic_blocked:
       macos: "El acceso al micrófono está desactivado para Toolcrab. Permítelo en Configuración del Sistema → Privacidad y seguridad → Micrófono y vuelve a iniciar el dictado."
       others: "El acceso al micrófono está desactivado para Toolcrab. Permítelo en %{settings_app} y vuelve a iniciar el dictado."
+    edit_empty: "El texto está vacío. Para quitar el dictado, elimínalo."
+    play_recording: "Se está grabando un dictado. Detenlo y luego reproduce la grabación."
+    audio_gone: "La grabación de este dictado se eliminó; su texto se conserva."
+    no_output: "No hay salida de audio. Conecta bocinas o audífonos, o elige un dispositivo de salida en la configuración de sonido."
+    output_failed: "Falló la salida de audio: %{reason}"
 
 homebrew:
   section:

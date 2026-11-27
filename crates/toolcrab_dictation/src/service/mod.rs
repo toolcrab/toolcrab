@@ -2,10 +2,11 @@
 //! start (recovery, retention) and at the end of each dictation (delivery), and the runtime
 //! behind `DictationHandle`. No gpui.
 //!
-//! The controller thread `toolcrab-dictation` owns the dictations, every store write and the
-//! `Outlet`. It takes calls from the handles, events from the recorder, reports from the
-//! worker (`worker`) and the progress of a model download, and publishes a `Snapshot` after
-//! each change. Everything from outside comes in through `Deps`.
+//! The controller thread `toolcrab-dictation` owns the dictations, every store write, the
+//! `Outlet` and the playback of a saved recording. It takes calls from the handles, events from
+//! the recorder and the player, reports from the worker (`worker`) and the progress of a model
+//! download, and publishes a `Snapshot` after each change. Everything from outside comes in
+//! through `Deps`.
 
 pub mod deliver;
 pub mod dictation;
@@ -46,6 +47,8 @@ use toolcrab_speech::language::MIN_CONFIDENCE;
 use toolcrab_speech::languages::{self, Tier};
 use toolcrab_speech::models::{self, Model, SMALL_Q5, VAD};
 use toolcrab_speech::pipeline::{Carry, Policy};
+use toolcrab_speech::playback::{Output, PlayEnd, Player, Position};
+use toolcrab_speech::playback_cpal::{CpalOutput, OutputError};
 use toolcrab_speech::recorder::{Meter, RecEvent, Recorder};
 use toolcrab_speech::whisper::{Whisper, WhisperVad};
 use toolcrab_speech::{LangCode, SAMPLE_RATE, wav};
@@ -132,6 +135,20 @@ pub struct CpalMicrophone;
 impl Microphone for CpalMicrophone {
     fn open(&self) -> Result<Box<dyn Capture>, CaptureError> {
         Ok(Box::new(CpalCapture::open()?))
+    }
+}
+
+/// Opens the audio output for a playback.
+pub trait Speaker: Send {
+    fn open(&self) -> Result<Box<dyn Output>, OutputError>;
+}
+
+/// The default output device through cpal.
+pub struct CpalSpeaker;
+
+impl Speaker for CpalSpeaker {
+    fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+        Ok(Box::new(CpalOutput::open()?))
     }
 }
 
@@ -223,6 +240,7 @@ pub struct Deps {
     /// Where the model files are (`toolcrab_speech::models`).
     pub models: PathBuf,
     pub microphone: Box<dyn Microphone>,
+    pub speaker: Box<dyn Speaker>,
     pub engines: Box<dyn Engines>,
     pub fetch: Arc<dyn Fetch>,
     pub outlet: Box<dyn Outlet>,
@@ -323,6 +341,26 @@ pub enum MicProblem {
     DiskFull,
 }
 
+/// Why the last playback did not start or stopped early; cleared by the next one that starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpeakerProblem {
+    /// The system has no output device.
+    NoDevice,
+    /// The device failed to open or while playing.
+    Failed(String),
+}
+
+/// The playback in progress. Its position is `DictationHandle::play_position`, outside the
+/// snapshot so it never changes the snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playing {
+    /// The dictation whose recording plays.
+    pub id: String,
+    /// The length of its audio file, the end of the position. Audio lost to a gap is not in
+    /// the file, so this may be shorter than the time the recording ran.
+    pub duration_ms: u64,
+}
+
 /// What the views and the status commands show.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Snapshot {
@@ -334,6 +372,9 @@ pub struct Snapshot {
     pub model_id: &'static str,
     pub model: ModelState,
     pub mic: Option<MicProblem>,
+    /// What plays; at most one at a time.
+    pub playing: Option<Playing>,
+    pub speaker: Option<SpeakerProblem>,
     /// The saved dictations are loaded; false before and after the service runs.
     pub loaded: bool,
     /// Every tag with its use count, most used first, then by name.
@@ -364,6 +405,12 @@ pub enum Error {
     NoText,
     /// A recording could not start.
     Mic(MicProblem),
+    /// A playback could not start.
+    Speaker(SpeakerProblem),
+    /// A playback asked to start at or after the end of the audio, `duration_ms` long.
+    PastEnd {
+        duration_ms: u64,
+    },
     /// The system refused (a file, the pasteboard).
     Failed(String),
     /// The service has shut down.
@@ -389,6 +436,13 @@ impl fmt::Display for Error {
             Self::Mic(MicProblem::NoDevice) => f.write_str("no microphone"),
             Self::Mic(MicProblem::Failed(why)) => write!(f, "the microphone failed: {why}"),
             Self::Mic(problem) => write!(f, "the microphone: {problem:?}"),
+            Self::Speaker(SpeakerProblem::NoDevice) => f.write_str("no audio output"),
+            Self::Speaker(SpeakerProblem::Failed(why)) => {
+                write!(f, "the audio output failed: {why}")
+            }
+            Self::PastEnd { duration_ms } => {
+                write!(f, "the recording is only {duration_ms} ms long")
+            }
             Self::Failed(why) => f.write_str(why),
             Self::Stopped => f.write_str("dictation is not running"),
         }
@@ -425,6 +479,9 @@ enum Call {
     Delete(String, Reply<()>),
     Copy(String, Reply<()>),
     Paste(String, Reply<()>),
+    Edit(String, String, Reply<bool>),
+    Play(String, Option<u64>, Reply<Playing>),
+    PlayStop(Reply<Option<String>>),
     TagAdd(String, String, Reply<Tag>),
     TagRemove(String, String, Reply<()>),
     TagRename(String, String, Reply<Tag>),
@@ -448,6 +505,11 @@ enum Msg {
         total: u64,
     },
     Downloaded(Result<(), DownloadError>),
+    /// Playback `seq` ended by itself.
+    Played {
+        seq: u64,
+        end: PlayEnd,
+    },
     /// The clock jumped.
     Tick,
     Shutdown(Sender<()>),
@@ -461,6 +523,8 @@ struct Shared {
     meter: Mutex<Option<Meter>>,
     /// The start of the recording in unix ms; `NOT_RECORDING` without one.
     started_at: AtomicU64,
+    /// Where the playback is; `None` while nothing plays.
+    position: Mutex<Option<Position>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -489,7 +553,8 @@ impl Shared {
 }
 
 /// Cheap-to-clone access to the running service. The changing calls wait for the controller
-/// and return what it made of them; `snapshot`, `level` and `elapsed` do not wait.
+/// and return what it made of them; `snapshot`, `level`, `elapsed` and `play_position` do not
+/// wait.
 #[derive(Clone)]
 pub struct DictationHandle {
     calls: Sender<Msg>,
@@ -508,6 +573,7 @@ impl DictationHandle {
             on_change: Mutex::new(None),
             meter: Mutex::new(None),
             started_at: AtomicU64::new(NOT_RECORDING),
+            position: Mutex::new(None),
         });
         let clock = deps.clock.clone();
         let tick = calls.clone();
@@ -519,6 +585,7 @@ impl DictationHandle {
             store: Store::new(deps.root),
             models: deps.models,
             microphone: deps.microphone,
+            speaker: deps.speaker,
             fetch: deps.fetch,
             outlet: deps.outlet,
             clock: deps.clock,
@@ -538,6 +605,9 @@ impl DictationHandle {
             download: None,
             download_error: None,
             mic: None,
+            playback: None,
+            play_seq: 0,
+            speaker_problem: None,
             paste_at: None,
             retention_at: 0,
             dirty: true,
@@ -603,6 +673,31 @@ impl DictationHandle {
     /// Copies the text of a dictation and sends the paste keys `PASTE_DELAY_MS` later.
     pub fn paste(&self, id: &str) -> Result<(), Error> {
         self.call(|reply| Call::Paste(id.into(), reply))
+    }
+
+    /// Replaces the text of a Done dictation with `text` trimmed at both ends; whether it
+    /// changed. Its chunks keep the recognized text and `Dictation::edited_at` is set.
+    pub fn edit(&self, id: &str, text: &str) -> Result<bool, Error> {
+        self.call(|reply| Call::Edit(id.into(), text.into(), reply))
+    }
+
+    /// Plays the recording of dictation `id` from `from_ms` (0 when `None`) to its end,
+    /// stopping any other playback; refused while a dictation records.
+    pub fn play(&self, id: &str, from_ms: Option<u64>) -> Result<Playing, Error> {
+        self.call(|reply| Call::Play(id.into(), from_ms, reply))
+    }
+
+    /// Stops the playback; the id of the dictation that played, `None` when nothing did.
+    pub fn play_stop(&self) -> Result<Option<String>, Error> {
+        self.call(Call::PlayStop)
+    }
+
+    /// Where the playback is on the audio file's timeline (`Playing::duration_ms` is its end);
+    /// `None` while nothing plays.
+    pub fn play_position(&self) -> Option<Duration> {
+        let position = lock(&self.shared.position).clone()?;
+        let ms = u64::from(position.sample()) * 1000 / u64::from(SAMPLE_RATE);
+        Some(Duration::from_millis(ms))
     }
 
     /// Every tag with its use count, as `Snapshot::tags`.
@@ -715,6 +810,14 @@ struct Current {
     last: bool,
 }
 
+struct Playback {
+    id: String,
+    /// Tells its `Msg::Played` from that of an earlier playback.
+    seq: u64,
+    duration_ms: u64,
+    player: Player,
+}
+
 struct Download {
     model: &'static str,
     cancel: Arc<AtomicBool>,
@@ -728,6 +831,7 @@ struct Controller {
     store: Store,
     models: PathBuf,
     microphone: Box<dyn Microphone>,
+    speaker: Box<dyn Speaker>,
     fetch: Arc<dyn Fetch>,
     outlet: Box<dyn Outlet>,
     clock: Arc<dyn Clock>,
@@ -750,6 +854,9 @@ struct Controller {
     download: Option<Download>,
     download_error: Option<DownloadFailure>,
     mic: Option<MicProblem>,
+    playback: Option<Playback>,
+    play_seq: u64,
+    speaker_problem: Option<SpeakerProblem>,
     paste_at: Option<u64>,
     retention_at: u64,
     dirty: bool,
@@ -796,6 +903,11 @@ impl Controller {
             model_id: self.settings.model().id,
             model: self.model.clone(),
             mic: self.mic.clone(),
+            playing: self.playback.as_ref().map(|p| Playing {
+                id: p.id.clone(),
+                duration_ms: p.duration_ms,
+            }),
+            speaker: self.speaker_problem.clone(),
             loaded,
             tags: tags::uses(&self.tags, &self.list),
             revision: 0,
@@ -881,6 +993,7 @@ impl Controller {
                 self.refresh_model();
             }
             Msg::Downloaded(result) => self.downloaded(result),
+            Msg::Played { seq, end } => self.played(seq, end),
             Msg::Tick => self.dirty = false,
             Msg::Shutdown(_) => unreachable!("handled by run"),
         }
@@ -916,6 +1029,17 @@ impl Controller {
                 });
                 answer(reply, result)
             }
+            Call::Edit(id, text, reply) => {
+                let at = self.clock.now_ms();
+                let mut changed = false;
+                let result = self.change(&id, |d| {
+                    changed = d.edit(&text, at)?;
+                    Ok(())
+                });
+                answer(reply, result.map(|()| changed))
+            }
+            Call::Play(id, from_ms, reply) => answer(reply, self.play(&id, from_ms)),
+            Call::PlayStop(reply) => answer(reply, Ok(self.stop_playback())),
             Call::TagAdd(id, name, reply) => answer(reply, self.tag_add(&id, &name)),
             Call::TagRemove(id, tag, reply) => answer(reply, self.tag_remove(&id, &tag)),
             Call::TagRename(tag, name, reply) => answer(reply, self.tag_rename(&tag, &name)),
@@ -961,6 +1085,8 @@ impl Controller {
         if self.recording.is_some() {
             return Err(Refusal::AlreadyRecording.into());
         }
+        // The microphone would hear it.
+        self.stop_playback();
         let now = self.clock.now_ms();
         let app = self.outlet.frontmost();
         let mut tries = 0;
@@ -1107,11 +1233,12 @@ impl Controller {
         self.remove(id)
     }
 
-    /// Aborts the job of `id`, then deletes its folder and forgets it.
+    /// Aborts the job and the playback of `id`, then deletes its folder and forgets it.
     fn remove(&mut self, id: &str) -> Result<(), Error> {
         if let Some(current) = self.current.as_ref().filter(|c| c.id == id) {
             current.abort.store(true, Ordering::Relaxed);
         }
+        self.stop_playback_of(id);
         self.store
             .delete(id)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
@@ -1133,6 +1260,97 @@ impl Controller {
             .copy(&text)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
         Ok(text)
+    }
+
+    fn play(&mut self, id: &str, from_ms: Option<u64>) -> Result<Playing, Error> {
+        let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        if self.recording.is_some() {
+            return Err(Refusal::AlreadyRecording.into());
+        }
+        if self.list[i].audio == Audio::Expired {
+            return Err(Refusal::NoAudio.into());
+        }
+        let path = self
+            .store
+            .audio_path(id)
+            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        let samples = match wav::sample_count(&path) {
+            Ok(samples) => samples,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Err(Refusal::NoAudio.into());
+            }
+            Err(error) => {
+                return Err(Error::Failed(format!(
+                    "the recording cannot be read: {error}"
+                )));
+            }
+        };
+        let duration_ms = u64::from(samples) * 1000 / u64::from(SAMPLE_RATE);
+        let from_ms = from_ms.unwrap_or(0);
+        if from_ms >= duration_ms {
+            return Err(Error::PastEnd { duration_ms });
+        }
+        self.stop_playback();
+        let output = match self.speaker.open() {
+            Ok(output) => output,
+            Err(OutputError::NoDevice) => return Err(self.speaker_failed(SpeakerProblem::NoDevice)),
+            Err(OutputError::Device(why)) => {
+                return Err(self.speaker_failed(SpeakerProblem::Failed(why)));
+            }
+        };
+        self.play_seq += 1;
+        let seq = self.play_seq;
+        let tx = self.tx.clone();
+        let from = u32::try_from(from_ms * u64::from(SAMPLE_RATE) / 1000).unwrap_or(u32::MAX);
+        let player = Player::start(&path, from, output, move |end| {
+            let _ = tx.send(Msg::Played { seq, end });
+        })
+        .map_err(|error| self.speaker_failed(SpeakerProblem::Failed(error.to_string())))?;
+        *lock(&self.shared.position) = Some(player.position());
+        self.playback = Some(Playback {
+            id: id.into(),
+            seq,
+            duration_ms,
+            player,
+        });
+        self.speaker_problem = None;
+        self.dirty = true;
+        Ok(Playing {
+            id: id.into(),
+            duration_ms,
+        })
+    }
+
+    fn speaker_failed(&mut self, problem: SpeakerProblem) -> Error {
+        self.speaker_problem = Some(problem.clone());
+        self.dirty = true;
+        Error::Speaker(problem)
+    }
+
+    /// Stops the playback; the id of the dictation that played.
+    fn stop_playback(&mut self) -> Option<String> {
+        let Playback { id, player, .. } = self.playback.take()?;
+        *lock(&self.shared.position) = None;
+        player.stop();
+        self.dirty = true;
+        Some(id)
+    }
+
+    fn stop_playback_of(&mut self, id: &str) {
+        if self.playback.as_ref().is_some_and(|p| p.id == id) {
+            self.stop_playback();
+        }
+    }
+
+    /// Playback `seq` reached its end or failed.
+    fn played(&mut self, seq: u64, end: PlayEnd) {
+        if self.playback.as_ref().is_none_or(|p| p.seq != seq) {
+            return;
+        }
+        self.stop_playback();
+        if let PlayEnd::Failed(why) = end {
+            self.speaker_problem = Some(SpeakerProblem::Failed(why));
+        }
     }
 
     fn tag(&self, name_or_id: &str) -> Result<Tag, Error> {
@@ -1583,6 +1801,7 @@ impl Controller {
                 .map(String::from)
                 .collect();
         for id in expiring {
+            self.stop_playback_of(&id);
             let removed = self.store.audio_path(&id).map(fs::remove_file);
             match removed {
                 Ok(Ok(())) => {}
@@ -1707,6 +1926,7 @@ impl Controller {
             download.cancel.store(true, Ordering::Relaxed);
         }
         self.end_recording();
+        self.stop_playback();
         self.worker = None;
         let mut last = self.snapshot(false);
         last.recording = None;

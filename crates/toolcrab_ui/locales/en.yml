@@ -1023,6 +1023,11 @@ dictation:
     mic_blocked:
       macos: "Microphone access is off for Toolcrab. Allow it in System Settings → Privacy & Security → Microphone, then start the dictation again."
       others: "Microphone access is off for Toolcrab. Allow it in %{settings_app}, then start the dictation again."
+    edit_empty: "The text is empty. To remove the dictation, delete it."
+    play_recording: "A dictation is recording. Stop it, then play the recording."
+    audio_gone: "The recording of this dictation was removed; its text stays."
+    no_output: "No audio output. Connect speakers or headphones, or choose an output device in the sound settings."
+    output_failed: "The audio output failed: %{reason}"
 
 homebrew:
   section:

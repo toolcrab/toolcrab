@@ -1,5 +1,5 @@
 //! Speech to text for dictation: cutting audio at pauses, language choice, Whisper decoding,
-//! microphone capture into a wav file and the model catalog. Portable: no UI and no
+//! microphone capture into a wav file, its playback and the model catalog. Portable: no UI and no
 //! per-OS code.
 
 pub mod capture;
@@ -12,6 +12,8 @@ pub mod language;
 pub mod languages;
 pub mod models;
 pub mod pipeline;
+pub mod playback;
+pub mod playback_cpal;
 pub mod recorder;
 pub mod resample;
 pub mod wav;

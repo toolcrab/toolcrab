@@ -1111,7 +1111,7 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            43,
+            46,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
@@ -1342,7 +1342,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (85, 86));
+        assert_eq!((off.len(), on.len()), (88, 89));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1435,7 +1435,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            85
+            88
         );
     }
 
@@ -1659,6 +1659,9 @@ mod tests {
                 "dictation_paste",
                 "dictation_retry",
                 "dictation_delete",
+                "dictation_edit",
+                "dictation_play",
+                "dictation_play_stop",
                 "dictation_model_download",
                 "dictation_model_cancel",
                 "dictation_tags",
@@ -2187,7 +2190,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 86] = {
+    const EFFECTS: [(&str, Effect); 89] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2238,6 +2241,9 @@ mod tests {
             ("dictation_paste", Changes),
             ("dictation_retry", Changes),
             ("dictation_delete", Destructive),
+            ("dictation_edit", Idempotent),
+            ("dictation_play", Changes),
+            ("dictation_play_stop", Idempotent),
             ("dictation_model_download", Changes),
             ("dictation_model_cancel", Changes),
             ("dictation_tags", ReadOnly),

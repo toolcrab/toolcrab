@@ -1,14 +1,17 @@
-//! Downmixes device audio and resamples it to 16 kHz, across buffer borders.
+//! Downmixes audio and resamples it, across buffer borders: device audio to 16 kHz for the
+//! recording, the recording to the device rate for playback.
 //!
 //! Downsampling averages the input samples that fall into each output sample (a box filter);
 //! upsampling interpolates linearly. The output does not depend on how the input is split.
 
 use crate::SAMPLE_RATE;
 
-/// Converts interleaved `f32` audio of any rate and channel count to mono at `SAMPLE_RATE`.
+/// Converts interleaved `f32` audio of any rate and channel count to mono at another rate.
 #[derive(Debug, Clone)]
 pub struct Resampler {
     rate: u64,
+    /// The output rate in Hz.
+    out: u64,
     channels: usize,
     frame_sum: f32,
     frame_len: usize,
@@ -22,14 +25,21 @@ pub struct Resampler {
 }
 
 impl Resampler {
-    /// `rate` in Hz and `channels` of the interleaved input; both at least 1.
+    /// To mono at `SAMPLE_RATE` from `rate` in Hz and `channels` of the interleaved input; both
+    /// at least 1.
     pub fn new(rate: u32, channels: u16) -> Self {
+        Self::between(rate, channels, SAMPLE_RATE)
+    }
+
+    /// To mono at `out` Hz from `rate` Hz and `channels`; all at least 1.
+    pub fn between(rate: u32, channels: u16, out: u32) -> Self {
         assert!(
-            rate > 0 && channels > 0,
-            "rate and channels must be positive"
+            rate > 0 && channels > 0 && out > 0,
+            "rates and channels must be positive"
         );
         Self {
             rate: u64::from(rate),
+            out: u64::from(out),
             channels: usize::from(channels),
             frame_sum: 0.0,
             frame_len: 0,
@@ -59,7 +69,7 @@ impl Resampler {
     /// Appends the output samples that wait for input that will not come: when upsampling, the
     /// tail after the last input sample repeats it. Downsampling drops a partial last box.
     pub fn finish(&mut self, out: &mut Vec<f32>) {
-        if self.rate < u64::from(SAMPLE_RATE) && self.seen > 0 {
+        if self.rate < self.out && self.seen > 0 {
             while self.source(self.made) == self.seen - 1 {
                 out.push(self.last);
                 self.made += 1;
@@ -69,13 +79,13 @@ impl Resampler {
 
     /// The input index output sample `i` starts at.
     fn source(&self, i: u64) -> u64 {
-        i * self.rate / u64::from(SAMPLE_RATE)
+        i * self.rate / self.out
     }
 
     fn mono(&mut self, sample: f32, out: &mut Vec<f32>) {
         let n = self.seen;
         self.seen += 1;
-        if self.rate >= u64::from(SAMPLE_RATE) {
+        if self.rate >= self.out {
             self.box_sum += sample;
             self.box_len += 1;
             if self.seen == self.source(self.made + 1) {
@@ -87,8 +97,8 @@ impl Resampler {
         } else {
             if n > 0 {
                 while self.source(self.made) == n - 1 {
-                    let rest = self.made * self.rate % u64::from(SAMPLE_RATE);
-                    let f = rest as f32 / SAMPLE_RATE as f32;
+                    let rest = self.made * self.rate % self.out;
+                    let f = rest as f32 / self.out as f32;
                     out.push(self.last * (1.0 - f) + sample * f);
                     self.made += 1;
                 }
@@ -228,6 +238,41 @@ mod tests {
             let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!((0.72..=0.81).contains(&peak), "{rate}: peak {peak}");
         }
+    }
+
+    #[test]
+    fn the_recording_goes_to_any_device_rate_and_back() {
+        let input = sine(440.0, SAMPLE_RATE, 0.5, 0.7);
+        for out in [48_000u32, 44_100, 22_050, 16_000, 8_000] {
+            let mut r = Resampler::between(SAMPLE_RATE, 1, out);
+            let mut up = Vec::new();
+            r.push(&input, &mut up);
+            r.finish(&mut up);
+            let exact = input.len() as f64 * f64::from(out) / f64::from(SAMPLE_RATE);
+            assert!(
+                (up.len() as f64 - exact).abs() <= 1.0,
+                "{out}: {}",
+                up.len()
+            );
+            let peak = up.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!((0.65..=0.71).contains(&peak), "{out}: peak {peak}");
+            let back = convert(&up, out, 1);
+            assert!((back.len() as i64 - input.len() as i64).abs() <= 1, "{out}");
+        }
+        let mut same = Resampler::between(SAMPLE_RATE, 1, SAMPLE_RATE);
+        let mut out = Vec::new();
+        same.push(&input, &mut out);
+        assert_eq!(out, input, "the same rate passes through");
+        let mut triple = Resampler::between(16_000, 1, 48_000);
+        let mut out = Vec::new();
+        triple.push(&[0.0, 0.3], &mut out);
+        triple.finish(&mut out);
+        let want = [0.0, 0.1, 0.2, 0.3, 0.3, 0.3];
+        assert_eq!(out.len(), want.len());
+        assert!(
+            out.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6),
+            "{out:?}"
+        );
     }
 
     #[test]

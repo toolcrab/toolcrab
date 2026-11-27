@@ -999,6 +999,11 @@ dictation:
     mic_blocked:
       macos: "Toolcrab için mikrofon erişimi kapalı. Sistem Ayarları → Gizlilik ve Güvenlik → Mikrofon bölümünde izin verin, sonra dikteyi yeniden başlatın."
       others: "Toolcrab için mikrofon erişimi kapalı. %{settings_app} uygulamasında izin verin, sonra dikteyi yeniden başlatın."
+    edit_empty: "Metin boş. Dikteyi kaldırmak için silin."
+    play_recording: "Bir dikte kaydediliyor. Durdurun, sonra kaydı oynatın."
+    audio_gone: "Bu diktenin kaydı kaldırıldı; metni duruyor."
+    no_output: "Ses çıkışı yok. Hoparlör ya da kulaklık bağlayın veya ses ayarlarında bir çıkış aygıtı seçin."
+    output_failed: "Ses çıkışı başarısız oldu: %{reason}"
 
 homebrew:
   section:

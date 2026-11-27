@@ -394,6 +394,24 @@ mod tests {
     }
 
     #[test]
+    fn a_file_from_before_edits_loads_unedited_and_an_edit_is_written_only_once_made() {
+        let dir = TempDir::new("dictation-edited");
+        let store = Store::new(dir.path().join("dictation"));
+        store.save(&fixture()).unwrap();
+        assert!(!FIXTURE.contains("edited_at"));
+        assert_eq!(store.load(ID).unwrap().unwrap().edited_at, None);
+        let mut d = dictation::tests::in_state(dictation::State::Done);
+        d.edit("Mine.", 42).unwrap();
+        store.save(&d).unwrap();
+        assert!(
+            fs::read_to_string(store.session_dir(&d.id).unwrap().join(JSON))
+                .unwrap()
+                .contains("\"edited_at\": 42")
+        );
+        assert_eq!(store.load(&d.id).unwrap(), Some(d));
+    }
+
+    #[test]
     fn every_state_round_trips() {
         use dictation::State;
         let dir = TempDir::new("dictation-states");

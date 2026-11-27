@@ -29,8 +29,8 @@ use calls::{Answer, Calls};
 use commands::*;
 use service::retention::AudioDays;
 use service::{
-    CpalMicrophone, Deps, DictationHandle, HttpFetch, KeepAwake, SystemClock, SystemOutlet,
-    WhisperEngines,
+    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HttpFetch, KeepAwake, SystemClock,
+    SystemOutlet, WhisperEngines,
 };
 use ui::panel::PanelPlace;
 
@@ -292,6 +292,12 @@ impl Shared {
         lock(&self.running).as_ref()?.handle.elapsed()
     }
 
+    /// Where the playback is (`service::Snapshot::playing` says what plays); `None` while
+    /// nothing plays or the service does not run. Never waits for it.
+    pub fn play_position(&self) -> Option<Duration> {
+        lock(&self.running).as_ref()?.handle.play_position()
+    }
+
     fn changed(&self) {
         let on_change = lock(&self.on_change).clone();
         if let Some(on_change) = on_change {
@@ -339,6 +345,7 @@ fn system_deps(notifier: Notifier) -> Result<Deps> {
         root: data.join(ID),
         models,
         microphone: Box::new(CpalMicrophone),
+        speaker: Box::new(CpalSpeaker),
         engines: Box::new(WhisperEngines),
         fetch: Arc::new(HttpFetch(UreqHttp::new())),
         outlet: Box::new(SystemOutlet::new()?),
@@ -517,6 +524,34 @@ impl Feature for DictationFeature {
                         .map(|()| json!({ "id": id, "queued": true })),
                 )
             }),
+            EDIT => {
+                let text = command.args["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                calls.submit(move || {
+                    answer(
+                        handle
+                            .edit(&id, &text)
+                            .map(|changed| json!({ "id": id, "edited": changed })),
+                    )
+                })
+            }
+            PLAY => {
+                let from_ms = command.args["from_ms"].as_u64();
+                calls.submit(move || {
+                    answer(handle.play(&id, from_ms).map(|playing| {
+                        json!({
+                            "id": playing.id,
+                            "from_ms": from_ms.unwrap_or(0),
+                            "duration_ms": playing.duration_ms,
+                        })
+                    }))
+                })
+            }
+            PLAY_STOP => {
+                calls.submit(move || answer(handle.play_stop().map(|id| json!({ "stopped": id }))))
+            }
             DELETE => calls.submit(move || {
                 answer(
                     handle
@@ -675,6 +710,45 @@ mod feature_tests {
             error.message
         );
         registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn edit_and_play_through_the_commands() {
+        let rig = Rc::new(rig("feature-edit-play"));
+        let id = "20261120T000000-0001";
+        saved(&rig.store(), id, service::State::Done, Some(&one(1)));
+        let mut registry = feature(&rig, granted, || false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
+            assert!(std::time::Instant::now() < deadline, "not loaded");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(
+            call(&mut registry, EDIT, json!({ "id": id, "text": " Mine. " })).unwrap(),
+            json!({ "id": id, "edited": true })
+        );
+        assert_eq!(
+            call(&mut registry, EDIT, json!({ "id": id, "text": "Mine." })).unwrap(),
+            json!({ "id": id, "edited": false })
+        );
+        let got = run(&mut registry, GET, json!({ "id": id })).unwrap();
+        assert_eq!(got["text"], "Mine.");
+        let empty = call(&mut registry, EDIT, json!({ "id": id, "text": "  " })).unwrap_err();
+        assert!(empty.message.contains("empty"), "{}", empty.message);
+        assert_eq!(
+            call(&mut registry, PLAY, json!({ "id": id, "from_ms": 1_500 })).unwrap(),
+            json!({ "id": id, "from_ms": 1_500, "duration_ms": 6_000 })
+        );
+        assert_eq!(
+            call(&mut registry, PLAY_STOP, json!({})).unwrap(),
+            json!({ "stopped": id })
+        );
+        assert_eq!(
+            call(&mut registry, PLAY_STOP, json!({})).unwrap(),
+            json!({ "stopped": null })
+        );
+        let late = call(&mut registry, PLAY, json!({ "id": id, "from_ms": 6_000 })).unwrap_err();
+        assert!(late.message.contains("6000 ms"), "{}", late.message);
     }
 
     #[test]

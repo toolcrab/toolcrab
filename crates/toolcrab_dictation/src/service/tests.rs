@@ -1,18 +1,20 @@
-//! The runtime against fakes: a hand-moved clock, a capture the test feeds, engines that read
-//! a piece number from the audio, a fetch that writes sparse model files, and recording sinks.
+//! The runtime against fakes: a hand-moved clock, a capture the test feeds, an output the test
+//! drains, engines that read a piece number from the audio, a fetch that writes sparse model
+//! files, and recording sinks.
 
 use std::collections::VecDeque;
 use std::fs::File;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
-use rtrb::Producer;
+use rtrb::{Consumer, Producer};
 use toolcrab_core::notice::{Detail, Glance};
 use toolcrab_core::testing::TempDir;
 use toolcrab_platform::AppId;
 use toolcrab_speech::capture::{Format, Signals};
 use toolcrab_speech::engine::Detection;
 use toolcrab_speech::models::{MODELS, SMALL_Q5};
+use toolcrab_speech::playback::PlaySignals;
 use toolcrab_speech::wav::WavSink;
 use toolcrab_speech::{Span, engine};
 
@@ -118,6 +120,88 @@ impl Microphone for FakeMic {
             return Err(CaptureError::NoDevice);
         }
         Ok(Box::new(MicCapture(self.clone())))
+    }
+}
+
+/// An output at 16 kHz whose ring the test drains; clones share it.
+#[derive(Clone, Default)]
+pub(crate) struct FakeSpeaker {
+    ring: Arc<Mutex<Option<Consumer<f32>>>>,
+    signals: Arc<Mutex<Option<Arc<PlaySignals>>>>,
+    no_device: Arc<AtomicBool>,
+    opened: Arc<AtomicUsize>,
+    /// Every sample taken, in order.
+    heard: Arc<Mutex<Vec<f32>>>,
+}
+
+impl FakeSpeaker {
+    /// Takes up to `n` samples, waiting for the player; fewer only at the end.
+    fn drain(&self, n: usize) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (mut taken, mut idle) = (0, 0);
+        while taken < n && idle < 50 {
+            assert!(Instant::now() < deadline, "the player does not feed");
+            let got = {
+                let mut ring = lock(&self.ring);
+                let Some(ring) = ring.as_mut() else { break };
+                let mut heard = lock(&self.heard);
+                let mut got = 0;
+                while taken + got < n {
+                    let Ok(v) = ring.pop() else { break };
+                    heard.push(v);
+                    got += 1;
+                }
+                got
+            };
+            if let Some(signals) = lock(&self.signals).as_ref() {
+                signals.played.fetch_add(got as u64, Ordering::Relaxed);
+            }
+            taken += got;
+            idle = if got == 0 { idle + 1 } else { 0 };
+            if got == 0 {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        taken
+    }
+
+    fn fail(&self, why: &str) {
+        lock(&self.signals).as_ref().unwrap().fail(why.into());
+    }
+
+    fn running(&self) -> bool {
+        lock(&self.ring).is_some()
+    }
+}
+
+struct SpeakerOutput(FakeSpeaker);
+
+impl Output for SpeakerOutput {
+    fn format(&self) -> Format {
+        Format {
+            rate: SAMPLE_RATE,
+            channels: 2,
+        }
+    }
+
+    fn start(&mut self, ring: Consumer<f32>, signals: Arc<PlaySignals>) -> engine::Result<()> {
+        *lock(&self.0.ring) = Some(ring);
+        *lock(&self.0.signals) = Some(signals);
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        *lock(&self.0.ring) = None;
+    }
+}
+
+impl Speaker for FakeSpeaker {
+    fn open(&self) -> Result<Box<dyn Output>, OutputError> {
+        if self.no_device.load(Ordering::SeqCst) {
+            return Err(OutputError::NoDevice);
+        }
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(SpeakerOutput(self.clone())))
     }
 }
 
@@ -327,6 +411,7 @@ pub(crate) struct Rig {
     dir: TempDir,
     clock: Arc<FakeClock>,
     pub(crate) mic: FakeMic,
+    speaker: FakeSpeaker,
     engines: Arc<EngineState>,
     fetch: Arc<FetchState>,
     outlet: FakeOutlet,
@@ -344,6 +429,7 @@ pub(crate) fn rig(name: &str) -> Rig {
         dir: TempDir::new(&format!("dictation-rt-{name}")),
         clock,
         mic: FakeMic::default(),
+        speaker: FakeSpeaker::default(),
         engines,
         fetch: Arc::default(),
         outlet: FakeOutlet::default(),
@@ -393,6 +479,7 @@ impl Rig {
             root: self.root(),
             models: self.models(),
             microphone: Box::new(self.mic.clone()),
+            speaker: Box::new(self.speaker.clone()),
             engines: Box::new(FakeEngines(self.engines.clone())),
             fetch: Arc::new(FakeFetch(self.fetch.clone())),
             outlet: Box::new(self.outlet.clone()),
@@ -1895,5 +1982,396 @@ fn a_broken_tags_file_starts_without_tags_and_keeps_the_dictations() {
     assert_eq!(handle.snapshot().dictations.len(), 1);
     assert!(labels(&handle, id).is_empty());
     assert!(rig.root().join("tags.json.broken").exists());
+    handle.shutdown();
+}
+
+/// A Done dictation saved with `samples` as its audio, young enough for retention.
+fn saved_done(rig: &Rig, n: u16, samples: &[f32]) -> String {
+    let id = store::new_id(T0 - 60_000, n);
+    saved(&rig.store(), &id, State::Done, Some(samples));
+    id
+}
+
+/// 16-bit exact: sample `i` is `i % 100` steps of 1/32768.
+fn steps(n: usize) -> Vec<f32> {
+    (0..n).map(|i| (i % 100) as f32 / 32768.0).collect()
+}
+
+fn wrong(action: Action, state: State) -> Result<bool, Error> {
+    Err(Error::Refused(Refusal::Wrong { action, state }))
+}
+
+#[test]
+fn an_edit_replaces_the_text_copy_and_search_use_keeps_the_chunks_and_survives_a_restart() {
+    let rig = rig("edit");
+    rig.install();
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &one(1));
+    let recognized = wait_state(&handle, &id, State::Done);
+    assert_eq!(
+        (recognized.text.as_str(), recognized.edited_at),
+        ("w1.", None)
+    );
+    let before = handle.snapshot().revision;
+    rig.clock.advance(5_000);
+    assert_eq!(handle.edit(&id, "  Buy milk,\n  and bread. \n"), Ok(true));
+    let edited = find(&handle, &id);
+    assert_eq!(
+        edited.text, "Buy milk,\n  and bread.",
+        "only the ends are cut"
+    );
+    assert_eq!(edited.edited_at, Some(T0 + 5_000));
+    assert_eq!(texts(&edited), texts(&recognized), "the recognition stays");
+    assert_eq!(edited.state, State::Done);
+    let after = handle.snapshot().revision;
+    assert!(after > before);
+    assert_eq!(handle.edit(&id, "Buy milk,\n  and bread."), Ok(false));
+    assert_eq!(
+        handle.snapshot().revision,
+        after,
+        "the same text changes nothing"
+    );
+    assert_eq!(find(&handle, &id).edited_at, Some(T0 + 5_000));
+
+    let calls = rig.outlet.calls().len();
+    handle.copy(&id).unwrap();
+    assert_eq!(
+        rig.outlet.calls()[calls..],
+        [Out::Copy("Buy milk,\n  and bread.".into())]
+    );
+    let found = crate::commands::list(&handle.snapshot(), &serde_json::json!({ "query": "BREAD" }))
+        .unwrap();
+    assert_eq!(found["dictations"][0]["snippet"], "Buy milk,\n  and bread.");
+    assert_eq!(found["dictations"][0]["edited_at_ms"], T0 + 5_000);
+    let gone =
+        crate::commands::list(&handle.snapshot(), &serde_json::json!({ "query": "w1" })).unwrap();
+    assert_eq!(
+        gone["dictations"],
+        serde_json::json!([]),
+        "the old text is not found"
+    );
+
+    assert_eq!(
+        handle.retry(&id),
+        Err(Error::Refused(Refusal::Wrong {
+            action: Action::Retry,
+            state: State::Done
+        })),
+        "the edit is never decoded over"
+    );
+    handle.shutdown();
+    let again = rig.start();
+    assert_eq!(find(&again, &id), edited, "saved with the edit");
+    again.shutdown();
+}
+
+#[test]
+fn an_edit_is_refused_until_the_text_is_done_for_empty_text_and_for_an_unknown_id() {
+    let rig = rig("edit-refused");
+    let store = rig.store();
+    let failed = "20261120T000000-0001";
+    let mut d = saved(&store, failed, State::Transcribing, Some(&one(4)));
+    d.fail("boom".into()).unwrap();
+    store.save(&d).unwrap();
+    let handle = rig.start();
+    assert_eq!(
+        handle.edit(failed, "Mine."),
+        wrong(Action::Edit, State::Failed)
+    );
+    let unknown = "20261125T142233-0bad";
+    assert_eq!(
+        handle.edit(unknown, "x"),
+        Err(Error::Unknown(unknown.into()))
+    );
+
+    let id = handle.start_recording().unwrap();
+    assert_eq!(handle.edit(&id, "x"), wrong(Action::Edit, State::Recording));
+    rig.mic.push(&one(1));
+    handle.stop().unwrap();
+    assert_eq!(handle.edit(&id, "x"), wrong(Action::Edit, State::Pending));
+
+    *lock(&rig.engines.hold) = Some(1);
+    rig.install();
+    handle.apply_settings(settings()).unwrap();
+    wait_state(&handle, &id, State::Transcribing);
+    assert_eq!(
+        handle.edit(&id, "x"),
+        wrong(Action::Edit, State::Transcribing)
+    );
+    *lock(&rig.engines.hold) = None;
+    wait_state(&handle, &id, State::Done);
+
+    let before = handle.snapshot();
+    for empty in ["", "   ", "\n\t "] {
+        assert_eq!(
+            handle.edit(&id, empty),
+            Err(Error::Refused(Refusal::EmptyText)),
+            "{empty:?}"
+        );
+    }
+    assert_eq!(handle.snapshot(), before, "refusals change nothing");
+    assert_eq!(store.load(&id).unwrap().unwrap().edited_at, None);
+    handle.shutdown();
+}
+
+#[test]
+fn a_playback_moves_its_position_without_new_snapshots_and_ends_by_itself() {
+    let rig = rig("play");
+    let samples = steps(S);
+    let id = saved_done(&rig, 1, &samples);
+    let handle = rig.start();
+    let changes = Arc::new(AtomicUsize::new(0));
+    let counter = changes.clone();
+    handle.on_change(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
+    let before = find(&handle, &id);
+    assert_eq!(
+        (handle.play_position(), handle.snapshot().playing),
+        (None, None)
+    );
+    let playing = handle.play(&id, None).unwrap();
+    assert_eq!(
+        playing,
+        Playing {
+            id: id.clone(),
+            duration_ms: 1_000
+        }
+    );
+    let snapshot = handle.snapshot();
+    assert_eq!(snapshot.playing, Some(playing));
+    assert_eq!(handle.play_position(), Some(Duration::ZERO));
+    let (revision, published) = (snapshot.revision, changes.load(Ordering::SeqCst));
+    assert_eq!(rig.speaker.drain(S / 4), S / 4);
+    assert_eq!(handle.play_position(), Some(Duration::from_millis(250)));
+    assert_eq!(rig.speaker.drain(S / 4), S / 4);
+    assert_eq!(handle.play_position(), Some(Duration::from_millis(500)));
+    assert_eq!(
+        handle.snapshot(),
+        snapshot,
+        "the position is outside the snapshot"
+    );
+    assert_eq!(
+        changes.load(Ordering::SeqCst),
+        published,
+        "and calls no one"
+    );
+
+    assert_eq!(rig.speaker.drain(usize::MAX), S / 2);
+    wait_for("the end", || handle.snapshot().playing.is_none());
+    assert_eq!(handle.play_position(), None);
+    assert!(!rig.speaker.running());
+    assert_eq!(*lock(&rig.speaker.heard), samples, "every sample, in order");
+    let after = handle.snapshot();
+    assert_eq!((after.revision, after.speaker.clone()), (revision, None));
+    assert_eq!(find(&handle, &id), before, "playing changes nothing");
+    assert_eq!(rig.store().load(&id).unwrap(), Some(before));
+    assert_eq!(handle.play_stop(), Ok(None), "nothing plays any more");
+    handle.shutdown();
+}
+
+#[test]
+fn a_playback_starts_where_asked_before_the_end_and_is_refused_from_the_end_on() {
+    let rig = rig("play-from");
+    let samples = steps(S);
+    let id = saved_done(&rig, 1, &samples);
+    let handle = rig.start();
+    handle.play(&id, Some(999)).unwrap();
+    assert_eq!(handle.play_position(), Some(Duration::from_millis(999)));
+    assert_eq!(rig.speaker.drain(usize::MAX), S / 1000);
+    assert_eq!(*lock(&rig.speaker.heard), samples[S * 999 / 1000..]);
+    wait_for("the end", || handle.snapshot().playing.is_none());
+    for from in [1_000, 1_001, u64::MAX] {
+        assert_eq!(
+            handle.play(&id, Some(from)),
+            Err(Error::PastEnd { duration_ms: 1_000 }),
+            "{from}"
+        );
+    }
+    assert_eq!(handle.snapshot().playing, None);
+    handle.play(&id, Some(0)).unwrap();
+    assert_eq!(handle.play_position(), Some(Duration::ZERO));
+    handle.shutdown();
+    assert!(!rig.speaker.running(), "a shutdown stops it");
+}
+
+#[test]
+fn one_playback_at_a_time_and_a_stop_says_what_it_stopped() {
+    let rig = rig("play-two");
+    let a = saved_done(&rig, 1, &vec![0.25; S]);
+    let b = saved_done(&rig, 2, &vec![0.5; S / 2]);
+    let handle = rig.start();
+    assert_eq!(handle.play_stop(), Ok(None), "nothing plays");
+    handle.play(&a, None).unwrap();
+    rig.speaker.drain(S / 2);
+    handle.play(&b, None).unwrap();
+    let playing = handle.snapshot().playing.unwrap();
+    assert_eq!(
+        (playing.id.as_str(), playing.duration_ms),
+        (b.as_str(), 500)
+    );
+    assert_eq!(handle.play_position(), Some(Duration::ZERO), "B's position");
+    lock(&rig.speaker.heard).clear();
+    rig.speaker.drain(S / 8);
+    assert!(
+        lock(&rig.speaker.heard).iter().all(|&v| v == 0.5),
+        "only B plays"
+    );
+    assert_eq!(rig.speaker.opened.load(Ordering::SeqCst), 2);
+    assert_eq!(handle.play_stop(), Ok(Some(b.clone())));
+    assert_eq!(
+        (handle.snapshot().playing, handle.play_position()),
+        (None, None)
+    );
+    assert!(!rig.speaker.running());
+    assert_eq!(handle.play_stop(), Ok(None), "twice is fine");
+    handle.play(&b, None).unwrap();
+    assert_eq!(
+        handle.play(&b, Some(250)).unwrap().id,
+        b,
+        "again restarts it"
+    );
+    assert_eq!(handle.play_position(), Some(Duration::from_millis(250)));
+    handle.shutdown();
+}
+
+#[test]
+fn playing_and_recording_exclude_each_other() {
+    let rig = rig("play-record");
+    let a = saved_done(&rig, 1, &vec![0.25; S]);
+    let handle = rig.start();
+    handle.play(&a, None).unwrap();
+    let id = handle.start_recording().unwrap();
+    let snapshot = handle.snapshot();
+    assert_eq!(snapshot.playing, None, "the microphone would hear it");
+    assert_eq!(snapshot.recording.as_deref(), Some(id.as_str()));
+    assert!(!rig.speaker.running());
+    assert_eq!(handle.play_position(), None);
+    assert_eq!(
+        handle.play(&a, None),
+        Err(Error::Refused(Refusal::AlreadyRecording))
+    );
+    assert_eq!(
+        handle.play(&id, None),
+        Err(Error::Refused(Refusal::AlreadyRecording)),
+        "not even the one that records"
+    );
+    assert_eq!(rig.speaker.opened.load(Ordering::SeqCst), 1);
+    rig.mic.push(&one(1));
+    handle.stop().unwrap();
+    handle.play(&id, None).unwrap();
+    assert_eq!(
+        handle.snapshot().playing.map(|p| p.id),
+        Some(id.clone()),
+        "a dictation waiting for the model plays"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_playback_without_audio_an_unknown_id_or_a_device_says_why() {
+    let rig = rig("play-refused");
+    let store = rig.store();
+    let expired = saved_done(&rig, 1, &vec![0.25; S]);
+    let mut d = store.load(&expired).unwrap().unwrap();
+    d.audio = Audio::Expired;
+    store.save(&d).unwrap();
+    let missing = saved_done(&rig, 2, &vec![0.25; S]);
+    let kept = saved_done(&rig, 3, &vec![0.25; S]);
+    let handle = rig.start();
+    fs::remove_file(store.audio_path(&missing).unwrap()).unwrap();
+    assert_eq!(
+        handle.play(&expired, None),
+        Err(Error::Refused(Refusal::NoAudio))
+    );
+    assert_eq!(
+        handle.play(&missing, None),
+        Err(Error::Refused(Refusal::NoAudio)),
+        "a file found missing is gone too"
+    );
+    let unknown = "20261125T142233-0bad";
+    assert_eq!(
+        handle.play(unknown, None),
+        Err(Error::Unknown(unknown.into()))
+    );
+    assert_eq!(rig.speaker.opened.load(Ordering::SeqCst), 0);
+
+    rig.speaker.no_device.store(true, Ordering::SeqCst);
+    assert_eq!(
+        handle.play(&kept, None),
+        Err(Error::Speaker(SpeakerProblem::NoDevice))
+    );
+    let snapshot = handle.snapshot();
+    assert_eq!(
+        (snapshot.playing, snapshot.speaker),
+        (None, Some(SpeakerProblem::NoDevice))
+    );
+    rig.speaker.no_device.store(false, Ordering::SeqCst);
+    handle.play(&kept, None).unwrap();
+    assert_eq!(
+        handle.snapshot().speaker,
+        None,
+        "a playback that starts clears it"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_device_failure_mid_play_stops_it_and_says_so() {
+    let rig = rig("play-fail");
+    let a = saved_done(&rig, 1, &vec![0.25; S]);
+    let handle = rig.start();
+    handle.play(&a, None).unwrap();
+    rig.speaker.drain(S / 10);
+    rig.speaker.fail("device unplugged");
+    wait_for("the failure", || handle.snapshot().playing.is_none());
+    let snapshot = handle.snapshot();
+    assert_eq!(
+        snapshot.speaker,
+        Some(SpeakerProblem::Failed("device unplugged".into()))
+    );
+    assert_eq!(handle.play_position(), None);
+    assert!(!rig.speaker.running());
+    handle.shutdown();
+}
+
+#[test]
+fn deleting_or_expiring_the_playing_dictation_stops_its_playback_first() {
+    let rig = rig("play-delete");
+    let store = rig.store();
+    let a = saved_done(&rig, 1, &vec![0.25; S]);
+    let old = store::new_id(T0 - 6 * DAY_MS, 2);
+    saved(&store, &old, State::Done, Some(&vec![0.25; S]));
+    let handle = rig.start();
+    handle.play(&a, None).unwrap();
+    handle.delete(&a).unwrap();
+    assert_eq!(handle.snapshot().playing, None);
+    assert!(!rig.speaker.running());
+    handle.play(&old, None).unwrap();
+    rig.clock.advance(2 * DAY_MS);
+    handle.apply_settings(settings()).unwrap();
+    wait_for("retention", || find(&handle, &old).audio == Audio::Expired);
+    assert_eq!(handle.snapshot().playing, None);
+    assert!(!store.audio_path(&old).unwrap().exists());
+    handle.shutdown();
+}
+
+#[test]
+fn a_gap_is_not_played_and_the_position_runs_on_the_files_timeline() {
+    let rig = rig("play-gap");
+    let store = rig.store();
+    let id = store::new_id(T0 - 60_000, 1);
+    let mut d = dictation::start(&[], id.clone(), T0 - 60_000, None).unwrap();
+    d.gap(Gap { at: 8_000, ms: 700 }).unwrap();
+    d.stop(1_700, Some(Waiting::NoModel)).unwrap();
+    store.save(&d).unwrap();
+    write_wav(&store.audio_path(&id).unwrap(), &vec![0.25; S]);
+    let handle = rig.start();
+    let playing = handle.play(&id, Some(600)).unwrap();
+    assert_eq!(
+        playing.duration_ms, 1_000,
+        "the file's length, not the 1.7 s it ran"
+    );
+    assert_eq!(rig.speaker.drain(usize::MAX), S * 4 / 10);
     handle.shutdown();
 }
