@@ -256,6 +256,7 @@ settings:
     suggestions: "Sugestões"
     twice: "duas vezes"
     with_fn: "pressione junto com Fn"
+    fn_note: "Pressione Fn + %{key}: por padrão, as teclas F funcionam como teclas de mídia."
     needs_modifier:
       macos: "Adicione %{cmd_key}, %{alt_key} ou %{ctrl_key}: sem elas, uma letra, um dígito ou Espaço atrapalharia a digitação."
       others: "Adicione %{ctrl_key} ou %{alt_key}: sem elas, uma letra, um dígito ou Espaço atrapalharia a digitação."

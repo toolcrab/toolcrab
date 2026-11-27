@@ -137,6 +137,17 @@ impl Nav {
         }
     }
 
+    /// `request` as the open window takes it: Settings without a page opens the page of the
+    /// tool in view (as the popover's footer does), else the page shown last.
+    fn in_view(&self, request: Request) -> Request {
+        match request {
+            Request::Settings(None) if self.mode == Mode::Tools => {
+                Request::Settings(self.tool.and_then(page_for_feature))
+            }
+            request => request,
+        }
+    }
+
     /// The tool to show among `tools`: the chosen one while it is listed, else the first one
     /// (Home in `tool_ids`), which then becomes the chosen one. `None` without tools (the
     /// choice stays for later).
@@ -205,8 +216,8 @@ pub fn show_settings(page: SettingsPage, cx: &mut App) {
     show(Request::Settings(Some(page)), cx);
 }
 
-/// Shows the window in Settings mode on the page shown last (General at first), opening it if
-/// needed.
+/// Shows the window in Settings mode on the page of the tool in view (`Nav::in_view`), else on
+/// the page shown last (General at first), opening it if needed.
 pub fn show_last_settings(cx: &mut App) {
     show(Request::Settings(None), cx);
 }
@@ -406,6 +417,7 @@ impl MainWindow {
         if self.nav.mode == Mode::Settings {
             self.nav.page = self.shown_page.get();
         }
+        let request = self.nav.in_view(request);
         self.nav.apply(request);
         match self.nav.mode {
             Mode::Settings => {
@@ -948,6 +960,51 @@ mod tests {
         );
         nav.apply(Request::Settings(None));
         assert_eq!(nav.page, SettingsPage("timer"), "the Settings row again");
+    }
+
+    #[test]
+    fn settings_without_a_page_open_on_the_page_of_the_tool_in_view() {
+        let open_settings = |mut nav: Nav| {
+            nav.apply(nav.in_view(Request::Settings(None)));
+            (nav.mode, nav.page)
+        };
+        let mut last = on("dictation");
+        last.page = SettingsPage("timer");
+        assert_eq!(
+            open_settings(last),
+            (Mode::Settings, SettingsPage("dictation"))
+        );
+        for tool in ["clipboard", "audio", "processes"] {
+            assert_eq!(open_settings(on(tool)).1, SettingsPage(tool), "{tool}");
+        }
+        for (tool, why) in [
+            (home::ID, "Home"),
+            ("unknown", "a tool without a page"),
+            ("general", "an app page is no tool's"),
+        ] {
+            let mut nav = on(tool);
+            nav.page = SettingsPage("timer");
+            assert_eq!(open_settings(nav).1, SettingsPage("timer"), "{why}");
+        }
+        assert_eq!(
+            open_settings(Nav::default()).1,
+            SettingsPage::GENERAL,
+            "nothing chosen yet"
+        );
+
+        let mut in_settings = on("dictation");
+        in_settings.apply(Request::Settings(Some(SettingsPage::AGENTS)));
+        assert_eq!(
+            in_settings.in_view(Request::Settings(None)),
+            Request::Settings(None),
+            "already in Settings: the page stays"
+        );
+        let asked = Request::Settings(Some(SettingsPage::MODULES));
+        assert_eq!(on("dictation").in_view(asked), asked, "a page asked for");
+        assert_eq!(
+            on("dictation").in_view(Request::Tools(None)),
+            Request::Tools(None)
+        );
     }
 
     #[test]

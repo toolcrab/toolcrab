@@ -256,6 +256,7 @@ settings:
     suggestions: "Suggestions"
     twice: "deux fois"
     with_fn: "à presser avec Fn"
+    fn_note: "Appuyez sur Fn + %{key} : par défaut, les touches F servent de touches multimédias."
     needs_modifier:
       macos: "Ajoutez %{cmd_key}, %{alt_key} ou %{ctrl_key} : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie."
       others: "Ajoutez %{ctrl_key} ou %{alt_key} : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie."

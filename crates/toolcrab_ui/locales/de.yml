@@ -250,6 +250,7 @@ settings:
     suggestions: "Vorschläge"
     twice: "zweimal"
     with_fn: "zusammen mit Fn drücken"
+    fn_note: "Fn + %{key} drücken: standardmäßig sind die F-Tasten Medientasten."
     needs_modifier:
       macos: "Mit %{cmd_key}, %{alt_key} oder %{ctrl_key} kombinieren: sonst würden ein Buchstabe, eine Ziffer oder die Leertaste das Tippen blockieren."
       others: "Mit %{ctrl_key} oder %{alt_key} kombinieren: sonst würden ein Buchstabe, eine Ziffer oder die Leertaste das Tippen blockieren."

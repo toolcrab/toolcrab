@@ -199,7 +199,9 @@ pub fn assigned(status: Option<&HotkeysStatus>, owner: &str) -> Assigned {
 /// desktop gave (with the way to ask again or what went wrong). Elsewhere it records a
 /// combination into the owner's setting: `current`, the setting's text, shows as key caps
 /// (else `configured`, the page's text for it: none, invalid), with why it did not register.
+/// A `current` that needs Fn held says so under the row's description (`fn_note`).
 pub fn field(owner: &'static str, configured: String, current: String) -> Control {
+    let note = fn_note(&current, &crate::i18n::words());
     Control::custom("hotkey", move |_, window, cx| {
         if crate::i18n::words().desktop_assigns_hotkeys {
             return assigned_field(owner, cx);
@@ -209,6 +211,15 @@ pub fn field(owner: &'static str, configured: String, current: String) -> Contro
             None => configured_text(&configured, problem(cx, owner, &current)).into_any_element(),
         }
     })
+    .note(note)
+}
+
+/// What to press for hotkey text `current` in `words`, where `suggestion_hint` says the key
+/// needs Fn held: "Press Fn + F5 …"; `None` otherwise.
+fn fn_note(current: &str, words: &OsWords) -> Option<String> {
+    let hotkey = Hotkey::parse(current).ok().flatten()?;
+    suggestion_hint(&hotkey, words)?;
+    Some(t!("settings.hotkeys.fn_note", key = shown(&hotkey)))
 }
 
 /// The key the desktop gave `owner`, with the way to ask again or what went wrong.
@@ -1131,6 +1142,35 @@ mod tests {
         assert_eq!(
             crate::i18n::text_in("en", "settings.hotkeys.with_fn", &[]),
             "press with Fn"
+        );
+    }
+
+    #[test]
+    fn the_row_of_a_bare_function_key_on_macos_says_to_press_it_with_fn() {
+        for (current, key) in [("f1", "F1"), ("f5", "F5"), (" F12 ", "F12"), ("f20", "F20")] {
+            let note = fn_note(current, &MACOS).unwrap_or_else(|| panic!("{current}: no note"));
+            assert!(note.contains(&format!("Fn + {key}")), "{current}: {note}");
+            assert_eq!(fn_note(current, &WINDOWS), None, "{current} on Windows");
+            assert_eq!(fn_note(current, &LINUX), None, "{current} on Linux");
+        }
+        for none in [
+            "shift+f5",
+            "cmd+f5",
+            "ctrl+opt+cmd+f5",
+            "ctrl+opt+d",
+            "ctrl+opt+5",
+            "ctrl+opt+cmd+space",
+            "opt+opt",
+            "",
+            "   ",
+            "f5+f6",
+            "nonsense",
+        ] {
+            assert_eq!(fn_note(none, &MACOS), None, "{none:?}");
+        }
+        assert_eq!(
+            crate::i18n::text_in("en", "settings.hotkeys.fn_note", &[("key", &"F5")]),
+            "Press Fn + F5: by default the F-keys work as media keys."
         );
     }
 

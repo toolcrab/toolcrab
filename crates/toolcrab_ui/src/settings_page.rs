@@ -203,8 +203,13 @@ pub enum Control {
         read: ReadText,
         write: WriteText,
     },
-    /// Drawn by the feature; `kind` names it in the golden file.
-    Custom { kind: &'static str, draw: Draw },
+    /// Drawn by the feature; `kind` names it in the golden file. `note`, already in the user's
+    /// language, is shown as a line under the row's description.
+    Custom {
+        kind: &'static str,
+        draw: Draw,
+        note: Option<String>,
+    },
 }
 
 impl Control {
@@ -252,7 +257,17 @@ impl Control {
         Control::Custom {
             kind,
             draw: Rc::new(draw),
+            note: None,
         }
+    }
+
+    /// A custom control with `note` under the row's description; other controls are kept as
+    /// they are.
+    pub fn note(mut self, note: Option<String>) -> Self {
+        if let Control::Custom { note: slot, .. } = &mut self {
+            *slot = note;
+        }
+        self
     }
 
     fn describe(&self) -> Value {
@@ -283,7 +298,14 @@ impl Control {
                 "step": step,
             }),
             Control::Input { setting, .. } => json!({ "kind": "input", "setting": setting }),
-            Control::Custom { kind, .. } => json!({ "kind": "custom", "custom": kind }),
+            Control::Custom {
+                kind, note: None, ..
+            } => json!({ "kind": "custom", "custom": kind }),
+            Control::Custom {
+                kind,
+                note: Some(note),
+                ..
+            } => json!({ "kind": "custom", "custom": kind, "note": note }),
         }
     }
 }
@@ -477,8 +499,22 @@ fn render_group(group: Group, layout: Axis) -> SettingGroup {
     rendered.items(group.rows.into_iter().map(|row| render_row(row, layout)))
 }
 
+/// The muted text under `row`'s label: its description, then its control's note on a line of
+/// its own.
+fn shown_description(row: &Row) -> Option<String> {
+    let note = match &row.control {
+        Control::Custom { note, .. } => note.clone(),
+        _ => None,
+    };
+    match (row.description.as_ref().map(Text::text), note) {
+        (Some(description), Some(note)) => Some(format!("{description}\n{note}")),
+        (description, note) => description.or(note),
+    }
+}
+
 fn render_row(row: Row, layout: Axis) -> SettingItem {
     let label = row.label.text();
+    let description = shown_description(&row);
     let mut item = match row.control {
         Control::Switch {
             setting,
@@ -559,8 +595,8 @@ fn render_row(row: Row, layout: Axis) -> SettingItem {
     if row.vertical {
         item = item.layout(Axis::Vertical);
     }
-    if let Some(description) = row.description {
-        item = item.description(description.text());
+    if let Some(description) = description {
+        item = item.description(description);
     }
     item
 }
@@ -615,5 +651,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_custom_controls_note_is_a_line_of_its_own_under_the_description() {
+        let custom = |note: Option<&str>| {
+            Control::custom("hotkey", |_, _, _| gpui::Empty.into_any_element())
+                .note(note.map(str::to_string))
+        };
+        let row = |description: Option<&str>, control: Control| {
+            let row = Row::new(Text::Plain("Global hotkey".into()), control);
+            match description {
+                Some(text) => row.description(Text::Plain(text.into())),
+                None => row,
+            }
+        };
+        let shown = |description, control| shown_description(&row(description, control));
+        assert_eq!(
+            shown(Some("Starts a dictation."), custom(Some("Press Fn + F5."))),
+            Some("Starts a dictation.\nPress Fn + F5.".into())
+        );
+        assert_eq!(
+            shown(None, custom(Some("Press Fn + F5."))),
+            Some("Press Fn + F5.".into())
+        );
+        assert_eq!(
+            shown(Some("Starts a dictation."), custom(None)),
+            Some("Starts a dictation.".into())
+        );
+        assert_eq!(shown(None, custom(None)), None);
+        let switch = Control::switch("dictation.enabled", |_| true).note(Some("ignored".into()));
+        assert_eq!(shown(Some("On."), switch), Some("On.".into()));
+        assert_eq!(
+            custom(Some("Press Fn + F5.")).describe()["note"],
+            "Press Fn + F5."
+        );
+        assert!(custom(None).describe().get("note").is_none());
     }
 }
