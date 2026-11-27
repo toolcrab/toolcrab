@@ -651,6 +651,7 @@ attention:
   dictation:
     model_missing: "Dettatura: scarica il modello vocale"
     model_failed: "Dettatura: il download del modello non è riuscito"
+    language_hint: "Dettatura: %{language} non è tra le tue lingue"
   accessibility:
     missing:
       macos: Manca il permesso di Accessibilità (incolla e tasti multimediali)
@@ -1052,6 +1053,13 @@ dictation:
     delete_question: "Scartare la registrazione?"
     delete: "Scarta"
     keep: "Tieni"
+  language_hint:
+    only: "Sembra %{language}. La dettatura è impostata solo su %{chosen}."
+    several: "Sembra %{language}. %{language} non è tra le tue lingue di dettatura."
+    short: "Sembra %{language}."
+    add: "Aggiungi %{language}"
+    settings: "Impostazioni lingua"
+    dismiss: "Chiudi"
   refusal:
     mic_asked: "Il sistema chiede ora l’accesso al microfono. Consentilo per Toolcrab, poi avvia di nuovo la dettatura."
     mic_blocked:

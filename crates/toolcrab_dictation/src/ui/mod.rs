@@ -16,6 +16,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use gpui::{App, AppContext, Entity, SharedString};
 use toolcrab_platform::TrayMark;
+use toolcrab_speech::LangCode;
 use toolcrab_ui::attention::Severity;
 use toolcrab_ui::i18n::{bytes, percent};
 use toolcrab_ui::{key, t};
@@ -188,6 +189,8 @@ pub struct DictationModel {
     revision: u64,
     /// Why the last start from the section did not happen; cleared by the next change of phase.
     pub refusal: Option<String>,
+    /// `Snapshot::language_hint`.
+    pub language_hint: Option<LangCode>,
 }
 
 impl DictationModel {
@@ -214,6 +217,7 @@ impl DictationModel {
                 deletable_prompts: 0,
                 revision: 0,
                 refusal: None,
+                language_hint: None,
             };
             model.follow(&shared);
             model
@@ -262,6 +266,7 @@ impl DictationModel {
             })
             .flatten();
         let tags = shared.read_snapshot(|s| s.tags.clone()).unwrap_or_default();
+        let language_hint = shared.read_snapshot(|s| s.language_hint.clone()).flatten();
         let mut changed = false;
         if self.phase != phase {
             self.refusal = None;
@@ -273,9 +278,11 @@ impl DictationModel {
             || self.draft != draft
             || self.playing != playing
             || self.speaker != speaker
+            || self.language_hint != language_hint
         {
             changed = true;
         }
+        self.language_hint = language_hint;
         (self.playing, self.speaker) = (playing, speaker);
         (self.recording, self.phase, self.model, self.mic, self.draft) =
             (recording, phase, state, mic, draft);

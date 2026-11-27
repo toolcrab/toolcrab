@@ -629,6 +629,7 @@ attention:
   dictation:
     model_missing: "Dikte: konuşma modelini indirin"
     model_failed: "Dikte: model indirilemedi"
+    language_hint: "Dikte: %{language} dilleriniz arasında değil"
   accessibility:
     missing:
       macos: "Erişilebilirlik izni eksik (yapıştırma ve medya tuşları)"
@@ -1018,6 +1019,13 @@ dictation:
     delete_question: "Kayıt silinsin mi?"
     delete: "Sil"
     keep: "Sakla"
+  language_hint:
+    only: "%{language} gibi görünüyor. Dikte yalnızca %{chosen} için ayarlı."
+    several: "%{language} gibi görünüyor. %{language} dikte dilleriniz arasında değil."
+    short: "%{language} gibi görünüyor."
+    add: "%{language} ekle"
+    settings: "Dil ayarları"
+    dismiss: "Kapat"
   refusal:
     mic_asked: "Sistem şimdi mikrofon erişimi istiyor. Toolcrab'a izin verin, sonra dikteyi yeniden başlatın."
     mic_blocked:

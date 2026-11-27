@@ -607,6 +607,7 @@ attention:
   dictation:
     model_missing: "音声入力: 音声モデルをダウンロードしてください"
     model_failed: "音声入力: モデルのダウンロードに失敗しました"
+    language_hint: "音声入力: %{language} は選択した言語に含まれていません"
   accessibility:
     missing:
       macos: "アクセシビリティの許可がありません（ペーストとメディアキー）"
@@ -987,6 +988,13 @@ dictation:
     delete_question: "録音を破棄しますか？"
     delete: "破棄"
     keep: "残す"
+  language_hint:
+    only: "%{language} のようです。音声入力は %{chosen} のみに設定されています。"
+    several: "%{language} のようです。%{language} は音声入力の言語に含まれていません。"
+    short: "%{language} のようです。"
+    add: "%{language} を追加"
+    settings: "言語の設定"
+    dismiss: "閉じる"
   refusal:
     mic_asked: "システムがいまマイクへのアクセスを求めています。Toolcrabに許可してから、もう一度音声入力を開始してください。"
     mic_blocked:

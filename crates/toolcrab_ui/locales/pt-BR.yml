@@ -651,6 +651,7 @@ attention:
   dictation:
     model_missing: "Ditado: baixe o modelo de voz"
     model_failed: "Ditado: o download do modelo falhou"
+    language_hint: "Ditado: %{language} não está entre seus idiomas"
   accessibility:
     missing:
       macos: "Falta a permissão de Acessibilidade (colar e teclas de mídia)"
@@ -1049,6 +1050,13 @@ dictation:
     delete_question: "Descartar a gravação?"
     delete: "Descartar"
     keep: "Manter"
+  language_hint:
+    only: "Parece %{language}. O ditado está configurado só para %{chosen}."
+    several: "Parece %{language}. %{language} não está entre seus idiomas de ditado."
+    short: "Parece %{language}."
+    add: "Adicionar %{language}"
+    settings: "Configurações de idioma"
+    dismiss: "Fechar"
   refusal:
     mic_asked: "O sistema está pedindo acesso ao microfone agora. Permita para o Toolcrab e inicie o ditado de novo."
     mic_blocked:

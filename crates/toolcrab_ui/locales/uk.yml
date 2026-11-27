@@ -673,6 +673,7 @@ attention:
   dictation:
     model_missing: "Диктування: завантажте мовну модель"
     model_failed: "Диктування: не вдалося завантажити модель"
+    language_hint: "Диктування: мови «%{language}» немає серед ваших мов"
   accessibility:
     missing:
       macos: "Немає дозволу Доступності (вставлення й медіаклавіші)"
@@ -1080,6 +1081,13 @@ dictation:
     delete_question: "Видалити запис?"
     delete: "Видалити"
     keep: "Залишити"
+  language_hint:
+    only: "Схоже, це мова «%{language}». Диктування налаштоване лише на мову «%{chosen}»."
+    several: "Схоже, це мова «%{language}». Її немає серед ваших мов диктування."
+    short: "Схоже, це мова «%{language}»."
+    add: "Додати «%{language}»"
+    settings: "Налаштування мов"
+    dismiss: "Закрити"
   refusal:
     mic_asked: "Система зараз запитує доступ до мікрофона. Дозвольте його для Toolcrab, потім почніть диктування знову."
     mic_blocked:

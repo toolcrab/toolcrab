@@ -648,6 +648,7 @@ attention:
   dictation:
     model_missing: "Dictation: download the speech model"
     model_failed: "Dictation: the model download failed"
+    language_hint: "Dictation: %{language} is not among your languages"
   accessibility:
     missing:
       macos: Accessibility permission is missing (paste and media keys)
@@ -1042,6 +1043,13 @@ dictation:
     delete_question: "Delete the recording?"
     delete: "Delete"
     keep: "Keep"
+  language_hint:
+    only: "Sounds like %{language}. Dictation is set to %{chosen} only."
+    several: "Sounds like %{language}. %{language} is not among your dictation languages."
+    short: "Sounds like %{language}."
+    add: "Add %{language}"
+    settings: "Language settings"
+    dismiss: "Dismiss"
   refusal:
     mic_asked: "The system asks for microphone access now. Allow it for Toolcrab, then start the dictation again."
     mic_blocked:

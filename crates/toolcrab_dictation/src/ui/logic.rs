@@ -1,16 +1,22 @@
 //! The dictation section's rules, without GPUI: the setup steps still open, the main button,
 //! the hint under it, the rows of the list with their texts, an open row's editor and player,
-//! the search and the tag chips that narrow the list, and the section's height.
+//! the search and the tag chips that narrow the list, the suggestion to add a language heard,
+//! and the section's height.
 
 use std::collections::HashSet;
 use std::ops::Range;
 use std::time::Duration;
 
+use serde_json::json;
+use toolcrab_core::Command;
 use toolcrab_platform::Permission;
 use toolcrab_ui::calendar::{self, Day};
 use toolcrab_ui::{Presentation, t, tokens};
 
+use super::language_name;
+use super::language_picker::static_code;
 use super::panel::{Phase, elapsed_text};
+use crate::commands::DISMISS_LANGUAGE_HINT;
 use crate::service::filter::{self, Filter};
 use crate::service::tags::{self, NameError, Tag, TagUse};
 use crate::service::{Audio, Delivery, Dictation, MicProblem, ModelState, Playing, State};
@@ -233,6 +239,47 @@ pub fn hint(in_window: bool, delivery: Delivery, key: Option<&str>) -> String {
         (Delivery::Nothing, None) => t!("dictation.section.hint_save"),
         (Delivery::Nothing, Some(key)) => t!("dictation.section.hint_save_key", key = key),
     }
+}
+
+/// The suggestion to add a language heard in a dictation (`Snapshot::language_hint`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanguageHint {
+    /// The offered code that "Add" appends to the chosen languages.
+    pub code: &'static str,
+    /// The section's sentence: what was heard and what is chosen.
+    pub text: String,
+    /// The panel's shorter sentence.
+    pub short: String,
+    pub add: String,
+}
+
+/// The suggestion for the language `heard` while `chosen` are the applied languages; `None`
+/// without one, for a code the list does not offer (it could not be added) or one chosen.
+pub fn language_hint(heard: Option<&str>, chosen: &[String]) -> Option<LanguageHint> {
+    let code = static_code(heard?)?;
+    if chosen.iter().any(|known| known == code) {
+        return None;
+    }
+    let language = language_name(code);
+    let text = match chosen {
+        [only] => t!(
+            "dictation.language_hint.only",
+            language = language,
+            chosen = language_name(only)
+        ),
+        _ => t!("dictation.language_hint.several", language = language),
+    };
+    Some(LanguageHint {
+        code,
+        text,
+        short: t!("dictation.language_hint.short", language = language),
+        add: t!("dictation.language_hint.add", language = language),
+    })
+}
+
+/// What the suggestion's × sends.
+pub fn dismiss_hint() -> Command {
+    Command::new(DISMISS_LANGUAGE_HINT, json!({}))
 }
 
 /// What the microphone's last problem says.
@@ -916,6 +963,14 @@ const _: () = {
     );
 };
 
+/// A line of the language suggestion's sentence; it shows at most two.
+pub const LANGUAGE_HINT_LINE: f32 = 18.0;
+/// The language suggestion's row of buttons.
+pub const LANGUAGE_HINT_BUTTONS: f32 = 24.0;
+/// The language suggestion's box at most: two lines over its buttons, padded and bordered.
+pub const LANGUAGE_HINT_HEIGHT: f32 =
+    2.0 * LANGUAGE_HINT_LINE + 6.0 + LANGUAGE_HINT_BUTTONS + 2.0 * 8.0 + 2.0;
+
 /// The height the section wants with `steps` open setup steps, `notes` lines of reasons under
 /// the button, and `rows` dictations in `days` day runs (the visible part), with the search
 /// field over any rows and the chips row while `chips`. It does not follow a search, so the
@@ -1296,6 +1351,86 @@ mod tests {
                 main_button(Phase::Transcribing, true, &steps),
                 MainButton::Transcribing
             );
+        }
+    }
+
+    fn chosen(codes: &[&str]) -> Vec<String> {
+        codes.iter().map(|code| code.to_string()).collect()
+    }
+
+    #[test]
+    fn a_language_heard_is_suggested_with_its_name_and_what_is_chosen() {
+        let hint = language_hint(Some("uk"), &chosen(&["en"])).unwrap();
+        assert_eq!(hint.code, "uk");
+        assert_eq!(
+            hint.text,
+            "Sounds like Українська. Dictation is set to English only."
+        );
+        assert_eq!(hint.short, "Sounds like Українська.");
+        assert_eq!(hint.add, "Add Українська");
+        let several = language_hint(Some("uk"), &chosen(&["en", "de"])).unwrap();
+        assert_eq!(
+            several.text,
+            "Sounds like Українська. Українська is not among your dictation languages."
+        );
+        assert_eq!(
+            several.short, hint.short,
+            "the panel's line names no choice"
+        );
+        assert_eq!(
+            language_hint(Some("de"), &chosen(&["fr"])).unwrap().text,
+            "Sounds like Deutsch. Dictation is set to Français only.",
+            "the one chosen named by its own name"
+        );
+        assert_eq!(
+            language_hint(Some("uk"), &[]).unwrap().text,
+            several.text,
+            "no choice applied yet is not one language"
+        );
+    }
+
+    #[test]
+    fn nothing_is_suggested_without_a_language_or_for_one_that_cannot_be_added() {
+        let en = chosen(&["en"]);
+        assert_eq!(language_hint(None, &en), None, "nothing heard");
+        assert_eq!(language_hint(Some("en"), &en), None, "chosen already");
+        assert_eq!(
+            language_hint(Some("uk"), &chosen(&["en", "uk"])),
+            None,
+            "added meanwhile"
+        );
+        for not_offered in ["cy", "xx", "", "auto", "UK", "uk "] {
+            assert_eq!(
+                language_hint(Some(not_offered), &en),
+                None,
+                "{not_offered:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dismissing_sends_the_command_that_clears_the_suggestion() {
+        let command = dismiss_hint();
+        assert_eq!(command.name, DISMISS_LANGUAGE_HINT);
+        let spec = crate::commands::specs()
+            .into_iter()
+            .find(|spec| spec.name == command.name)
+            .expect("a command of the feature");
+        assert_eq!(toolcrab_core::validate_args(&spec, &command.args), Ok(()));
+        assert_eq!(
+            spec.effect,
+            toolcrab_core::Effect::Idempotent,
+            "a second click changes nothing"
+        );
+    }
+
+    #[test]
+    fn every_offered_language_can_be_suggested() {
+        for (code, name) in super::super::LANGUAGE_NAMES {
+            let others = if code == "en" { ["de"] } else { ["en"] };
+            let hint = language_hint(Some(code), &chosen(&others)).unwrap();
+            assert_eq!(hint.code, code);
+            assert_eq!(hint.add, format!("Add {name}"));
         }
     }
 

@@ -651,6 +651,7 @@ attention:
   dictation:
     model_missing: "Dictée : téléchargez le modèle vocal"
     model_failed: "Dictée : le téléchargement du modèle a échoué"
+    language_hint: "Dictée : la langue « %{language} » ne fait pas partie de vos langues"
   accessibility:
     missing:
       macos: "L’autorisation d’Accessibilité manque (collage et touches multimédias)"
@@ -1049,6 +1050,13 @@ dictation:
     delete_question: "Supprimer l’enregistrement ?"
     delete: "Supprimer"
     keep: "Garder"
+  language_hint:
+    only: "On dirait la langue « %{language} ». La dictée est réglée sur « %{chosen} » uniquement."
+    several: "On dirait la langue « %{language} ». Elle ne fait pas partie de vos langues de dictée."
+    short: "On dirait la langue « %{language} »."
+    add: "Ajouter %{language}"
+    settings: "Réglages des langues"
+    dismiss: "Fermer"
   refusal:
     mic_asked: "Le système demande maintenant l’accès au micro. Autorisez-le pour Toolcrab, puis relancez la dictée."
     mic_blocked:

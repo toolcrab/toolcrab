@@ -1,6 +1,6 @@
 //! The dictation's `FeatureUi`: its section (a tab in the popover and the island, a tool in the
-//! main window), its quick-strip button, the attention item while the speech model is missing,
-//! its `[dictation]` settings and their page, the global hotkey that toggles a recording and the
+//! main window), its quick-strip button, the attention items while the speech model is missing
+//! and while a language heard waits to be added, its `[dictation]` settings and their page, the global hotkey that toggles a recording and the
 //! tray mark while one records. It has no widget.
 
 use std::rc::Rc;
@@ -26,6 +26,7 @@ use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, 
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key, t};
 
 use super::language_picker;
+use super::logic::LanguageHint;
 use super::panel::PanelPlace;
 use super::quick::{QUICK_ID, quick_item};
 use super::{DictationModel, language_name, model_view};
@@ -93,6 +94,26 @@ pub fn model_attention(state: Option<&ModelState>) -> Vec<Item> {
         text,
         target: Target::Tool(ID),
     }]
+}
+
+/// The item while a language heard waits to be added (`logic::language_hint`); it leads to the
+/// section's suggestion, which a short dictation ends with the panel already gone.
+pub fn hint_attention(hint: Option<&LanguageHint>) -> Vec<Item> {
+    hint.map(|hint| Item {
+        source: ID,
+        id: "dictation.language_hint",
+        count: None,
+        file: None,
+        agent: None,
+        severity: Severity::Warning,
+        text: t!(
+            "attention.dictation.language_hint",
+            language = language_name(hint.code)
+        ),
+        target: Target::Tool(ID),
+    })
+    .into_iter()
+    .collect()
 }
 
 /// Why a model download failed, in the user's language, for the `%{reason}` of
@@ -225,7 +246,9 @@ impl FeatureUi for DictationFeatureUi {
         let state = cx
             .try_global::<DictationUi>()
             .and_then(|ui| ui.0.read(cx).model.clone());
-        model_attention(state.as_ref())
+        let mut items = model_attention(state.as_ref());
+        items.extend(hint_attention(super::section::language_hint(cx).as_ref()));
+        items
     }
 
     /// Also keeps the model row of the settings page live.
@@ -554,6 +577,25 @@ mod tests {
             false
         }));
         assert_eq!(sent, [Command::new(TOGGLE, json!({}))]);
+    }
+
+    #[test]
+    fn a_language_to_add_needs_attention_and_leads_to_the_section() {
+        assert_eq!(hint_attention(None), [], "nothing heard");
+        let hint = super::super::logic::language_hint(Some("uk"), &["en".into()]);
+        assert_eq!(
+            hint_attention(hint.as_ref()),
+            [Item {
+                source: ID,
+                id: "dictation.language_hint",
+                count: None,
+                file: None,
+                agent: None,
+                severity: Severity::Warning,
+                text: "Dictation: Українська is not among your languages".into(),
+                target: Target::Tool(ID),
+            }]
+        );
     }
 
     #[test]

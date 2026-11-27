@@ -71,6 +71,26 @@ pub fn chosen(applied: &[String], values: &[&str]) -> Vec<String> {
     kept.cloned().chain(added).collect()
 }
 
+/// The languages to store after `code` is added: the `applied` ones, then `code` unless it is
+/// among them.
+pub fn with_language(applied: &[String], code: &str) -> Vec<String> {
+    let mut values: Vec<&str> = applied.iter().map(String::as_str).collect();
+    values.push(code);
+    chosen(applied, &values)
+}
+
+/// Adds `code` after the chosen languages, as a check in the list does.
+pub fn add_language(code: &str, cx: &mut App) {
+    let applied = applied_codes(&dictation_settings(cx));
+    store(&applied, with_language(&applied, code), cx);
+}
+
+fn store(applied: &[String], next: Vec<String>, cx: &mut App) {
+    if next != applied {
+        host::store("dictation.languages", json!(next), cx);
+    }
+}
+
 /// The codes the list offers: the main languages, then the weaker ones, in the catalog's order.
 pub fn offered() -> [Vec<&'static str>; 2] {
     let tier = |wanted: Tier| {
@@ -272,7 +292,7 @@ impl SearchableListDelegate for Languages {
 }
 
 /// The offered code equal to `code`.
-fn static_code(code: &str) -> Option<&'static str> {
+pub(super) fn static_code(code: &str) -> Option<&'static str> {
     LANGUAGES
         .iter()
         .map(|language| language.code)
@@ -294,10 +314,7 @@ impl Picker {
         let change = cx.subscribe(&list, |_, _, event: &ComboboxEvent<Languages>, cx| {
             if let ComboboxEvent::Change(values) = event {
                 let applied = applied_codes(&dictation_settings(cx));
-                let next = chosen(&applied, values);
-                if next != applied {
-                    host::store("dictation.languages", json!(next), cx);
-                }
+                store(&applied, chosen(&applied, values), cx);
             }
         });
         Self {
@@ -509,5 +526,23 @@ mod tests {
             codes(&["ru", "en", "de"])
         );
         assert_eq!(chosen(&applied, &[]), applied, "never none");
+    }
+
+    #[test]
+    fn an_added_language_comes_once_after_the_chosen_ones() {
+        assert_eq!(with_language(&codes(&["en"]), "uk"), codes(&["en", "uk"]));
+        assert_eq!(
+            with_language(&codes(&["de", "en", "fr"]), "uk"),
+            codes(&["de", "en", "fr", "uk"]),
+            "the others kept in their order"
+        );
+        let applied = codes(&["en", "uk"]);
+        assert_eq!(with_language(&applied, "uk"), applied, "chosen already");
+        assert_eq!(with_language(&applied, "en"), applied, "the first one too");
+        assert_eq!(
+            with_language(&[], "uk"),
+            codes(&["uk"]),
+            "nothing applied yet"
+        );
     }
 }

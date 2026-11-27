@@ -629,6 +629,7 @@ attention:
   dictation:
     model_missing: "Diktat: Lade das Sprachmodell herunter"
     model_failed: "Diktat: Der Download des Modells ist fehlgeschlagen"
+    language_hint: "Diktat: %{language} gehört nicht zu Ihren Sprachen"
   accessibility:
     missing:
       macos: "Berechtigung für Bedienungshilfen fehlt (Einsetzen und Medientasten)"
@@ -1018,6 +1019,13 @@ dictation:
     delete_question: "Aufnahme verwerfen?"
     delete: "Verwerfen"
     keep: "Behalten"
+  language_hint:
+    only: "Klingt nach %{language}. Das Diktat ist nur auf %{chosen} eingestellt."
+    several: "Klingt nach %{language}. %{language} gehört nicht zu Ihren Diktatsprachen."
+    short: "Klingt nach %{language}."
+    add: "%{language} hinzufügen"
+    settings: "Spracheinstellungen"
+    dismiss: "Schließen"
   refusal:
     mic_asked: "Das System fragt jetzt nach dem Mikrofonzugriff. Erlaube ihn für Toolcrab und starte das Diktat dann erneut."
     mic_blocked:

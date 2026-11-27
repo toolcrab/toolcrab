@@ -1,4 +1,5 @@
-//! The dictation section, one view for the popover, the island and the main window: the button
+//! The dictation section, one view for the popover, the island and the main window: the
+//! suggestion to add a language heard in a dictation while there is one, the button
 //! that starts and stops a dictation with the hint under it, the setup steps while something is
 //! missing, and the recent dictations by day with Copy, Try again and Delete, a search and tag
 //! chips over them, each row's tags, and in the open row its editor and the player of its
@@ -33,10 +34,11 @@ use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, host, icon_button
 
 use super::DictationModel;
 use super::contract::{DictationUi, dictation_settings, model_label, model_state};
+use super::language_picker::{add_language, applied_codes};
 use super::logic::{
-    self, ChipId, MainButton, Narrow, Player, PromptAction, RowView, Save, Shown, Status, Step,
-    blocker_text, day_text, main_button, mic_problem_text, row_view, section_height, setup,
-    status_text,
+    self, ChipId, LanguageHint, MainButton, Narrow, Player, PromptAction, RowView, Save, Shown,
+    Status, Step, blocker_text, day_text, main_button, mic_problem_text, row_view, section_height,
+    setup, status_text,
 };
 use super::panel::{self, BARS, Phase, bars, elapsed_text};
 use crate::commands::{
@@ -110,7 +112,95 @@ pub fn wanted_height(cx: &App) -> f32 {
         calendar::day(item.started_at, offset_at(item.started_at), today)
     })
     .len();
-    section_height(&steps(cx), notes, items.len(), days, chips)
+    let hint = if language_hint(cx).is_some() {
+        logic::LANGUAGE_HINT_HEIGHT + tokens::GAP
+    } else {
+        0.0
+    };
+    section_height(&steps(cx), notes, items.len(), days, chips) + hint
+}
+
+/// The language suggestion now, from the model and the chosen languages.
+pub(super) fn language_hint(cx: &App) -> Option<LanguageHint> {
+    let heard = cx
+        .try_global::<DictationUi>()?
+        .0
+        .read(cx)
+        .language_hint
+        .clone()?;
+    logic::language_hint(Some(&heard.0), &applied_codes(&dictation_settings(cx)))
+}
+
+/// The language suggestion with Add and ×: in the section a box with its sentence and
+/// Language settings too; `compact`, the panel's one line with the short sentence.
+pub(super) fn language_hint_view(hint: &LanguageHint, compact: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let code = hint.code;
+    let add = Button::new("dictation-hint-add")
+        .info()
+        .small()
+        .label(hint.add.clone())
+        .on_click(move |_, _, cx| add_language(code, cx));
+    let dismiss = icon_button(
+        "dictation-hint-dismiss",
+        Lucide::X,
+        t!("dictation.language_hint.dismiss"),
+    )
+    .on_click(|_, _, cx| {
+        host::dispatch(logic::dismiss_hint(), cx);
+    });
+    if compact {
+        return h_flex()
+            .w_full()
+            .gap_2()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(hint.short.clone()),
+            )
+            .child(add)
+            .child(dismiss)
+            .into_any_element();
+    }
+    let settings = Button::new("dictation-hint-settings")
+        .info()
+        .outline()
+        .small()
+        .label(t!("dictation.language_hint.settings"))
+        .on_click(|_, _, cx| host::show_settings(ID, cx));
+    v_flex()
+        .gap(px(6.0))
+        .p_2()
+        .rounded(px(tokens::RADIUS_CONTROL))
+        .border_1()
+        .border_color(theme.info)
+        .child(
+            h_flex()
+                .gap_2()
+                .items_start()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(tokens::TEXT_BODY))
+                        .line_height(px(logic::LANGUAGE_HINT_LINE))
+                        .line_clamp(2)
+                        .child(hint.text.clone()),
+                )
+                .child(dismiss),
+        )
+        .child(
+            h_flex()
+                .h(px(logic::LANGUAGE_HINT_BUTTONS))
+                .gap_2()
+                .items_center()
+                .child(add)
+                .child(settings),
+        )
+        .into_any_element()
 }
 
 pub fn section(
@@ -1736,9 +1826,11 @@ impl Render for DictationSection {
         let setup = self.setup_block(&steps, cx);
         let top = self.top(&steps, cx);
         let filters = has_rows.then(|| self.filters(cx)).flatten();
+        let hint = language_hint(cx).map(|hint| language_hint_view(&hint, false, cx));
         v_flex()
             .size_full()
             .gap(px(tokens::GAP))
+            .children(hint)
             .children(setup)
             .child(top)
             .children(filters)
