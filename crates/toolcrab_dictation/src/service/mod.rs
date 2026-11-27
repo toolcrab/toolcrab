@@ -18,6 +18,7 @@ pub mod replacements;
 pub mod retention;
 pub mod store;
 pub mod tags;
+pub mod voice;
 pub mod worker;
 
 pub use deliver::{Delivery, Moment, NotPasted};
@@ -50,7 +51,7 @@ use toolcrab_speech::filter::replaces;
 use toolcrab_speech::language::MIN_CONFIDENCE;
 use toolcrab_speech::languages::{self, Tier};
 use toolcrab_speech::models::{self, Model, SMALL_Q5, VAD};
-use toolcrab_speech::pipeline::{Carry, Draft, Policy};
+use toolcrab_speech::pipeline::{Carry, ChunkText, Draft, Policy};
 use toolcrab_speech::playback::{Output, PlayEnd, Player, Position};
 use toolcrab_speech::playback_cpal::{CpalOutput, OutputError};
 use toolcrab_speech::recorder::{Meter, RecEvent, Recorder};
@@ -61,6 +62,7 @@ use crate::DictationSettings;
 use drafts::Drafts;
 use recovery::Decision;
 use store::Remembered;
+use voice::Command;
 use worker::{Job, ModelFiles, Report, Worker};
 
 /// While recording, the worker decodes the final chunks once the recording is this long (3 s):
@@ -85,6 +87,8 @@ pub const PASTE_DELAY_MS: u64 = toolcrab_platform::PASTE_DELAY.as_millis() as u6
 const MAX_WAIT: Duration = Duration::from_secs(60);
 /// New random id parts tried when an id is taken.
 const ID_TRIES: usize = 16;
+/// Final chunks and drafts are checked for voice commands (`voice`).
+const VOICE_COMMANDS: bool = true;
 
 /// The activity on the closed island while a dictation records.
 pub const ACTIVITY: &str = "dictation.recording";
@@ -1911,6 +1915,11 @@ impl Controller {
             recording.preview.clear();
         } else if let Some(draft) = draft {
             recording.drafts.decoded(draft.speech_to);
+            // A command is done only from its final chunk; its draft shows nothing.
+            if draft.text.as_deref().and_then(command).is_some() {
+                recording.preview.clear();
+                return;
+            }
             let text = draft
                 .text
                 .map(|t| replacements::apply(&t, &self.replacements));
@@ -1922,21 +1931,24 @@ impl Controller {
 
     fn report(&mut self, report: Report) {
         match report {
-            Report::Chunk { id, mut chunk } => {
+            Report::Chunk { id, chunk } => {
                 if let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) {
                     recording.preview.clear();
                     recording.drafts.cleared();
                 }
-                chunk.text = replacements::apply(&chunk.text, &self.replacements);
-                // A chunk whose words are all removed leaves only its audio decoded.
-                let result = if chunk.text.trim().is_empty() {
-                    let end = chunk.span.end;
-                    self.change(&id, |d| d.advance(end))
+                let said = command(&chunk.text);
+                let result = if let Some(said) = said {
+                    self.change(&id, |d| d.command(chunk.into(), said))
                 } else {
-                    self.change(&id, |d| d.append(chunk.into()))
+                    self.words(&id, chunk)
                 };
                 if let Err(error) = result {
                     eprintln!("toolcrab: dictation {id}: {error}");
+                } else if said == Some(Command::Stop)
+                    && self.recording.as_ref().is_some_and(|r| r.id == id)
+                    && let Err(error) = self.stop()
+                {
+                    eprintln!("toolcrab: dictation {id} cannot stop: {error}");
                 }
             }
             Report::Consumed { id, to } => {
@@ -1985,6 +1997,18 @@ impl Controller {
             Report::Aborted { id } => drop(self.take_current(&id)),
         }
         self.dispatch();
+    }
+
+    /// Adds a final chunk of words to `id`, replaced (`replacements::apply`).
+    fn words(&mut self, id: &str, mut chunk: ChunkText) -> Result<(), Error> {
+        chunk.text = replacements::apply(&chunk.text, &self.replacements);
+        // A chunk whose words are all removed leaves only its audio decoded.
+        if chunk.text.trim().is_empty() {
+            let end = chunk.span.end;
+            self.change(id, |d| d.advance(end))
+        } else {
+            self.change(id, |d| d.append(chunk.into()))
+        }
     }
 
     fn take_current(&mut self, id: &str) -> Option<Current> {
@@ -2270,6 +2294,11 @@ impl Controller {
 
 fn answer<T: Send + 'static>(reply: Reply<T>, result: Result<T, Error>) -> Box<dyn FnOnce()> {
     Box::new(move || drop(reply.send(result)))
+}
+
+/// The voice command `text` says (`voice::command`) while they are on.
+fn command(text: &str) -> Option<Command> {
+    VOICE_COMMANDS.then(|| voice::command(text)).flatten()
 }
 
 /// Where the language choice of `d`'s next job starts, from the chunks it already has; it

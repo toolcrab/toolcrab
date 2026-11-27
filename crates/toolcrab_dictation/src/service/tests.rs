@@ -18,9 +18,10 @@ use toolcrab_speech::playback::PlaySignals;
 use toolcrab_speech::wav::WavSink;
 use toolcrab_speech::{Span, engine};
 
-use super::dictation::{Action, ChunkSource};
+use super::dictation::{Action, ChunkSource, Mark};
 use super::drafts::{DRAFT_STEP_MIN, DRAFT_TOO_SLOW_MS};
 use super::outlet::{Call as Out, FakeOutlet};
+use super::voice::Command;
 use super::worker::IDLE;
 use super::*;
 
@@ -253,6 +254,15 @@ struct EngineState {
     /// Drafts begun, and those aborted while they waited.
     preview_starts: AtomicUsize,
     preview_aborts: AtomicUsize,
+    /// The text decodes and drafts give a piece instead of ` w{id}.` / ` d{id}`.
+    words: Mutex<Vec<(u32, &'static str)>>,
+}
+
+impl EngineState {
+    fn words(&self, id: u32) -> Option<String> {
+        let words = lock(&self.words);
+        words.iter().find(|w| w.0 == id).map(|w| w.1.to_string())
+    }
 }
 
 #[derive(Clone)]
@@ -330,7 +340,8 @@ impl Recognizer for FakeRec {
             }
         }
         lock(&self.0.decoded).push((id, lang.0));
-        Ok(vec![Segment::sure(format!(" w{id}."), whole(audio))])
+        let text = self.0.words(id).unwrap_or_else(|| format!(" w{id}."));
+        Ok(vec![Segment::sure(text, whole(audio))])
     }
 
     fn preview(
@@ -352,7 +363,8 @@ impl Recognizer for FakeRec {
             thread::sleep(Duration::from_millis(1));
         }
         lock(&self.0.previewed).push((id, audio.len()));
-        Ok(vec![Segment::sure(format!(" d{id}"), whole(audio))])
+        let text = self.0.words(id).unwrap_or_else(|| format!(" d{id}"));
+        Ok(vec![Segment::sure(text, whole(audio))])
     }
 }
 
@@ -3276,5 +3288,172 @@ fn bad_replacements_are_refused_and_the_list_survives_a_restart_or_a_broken_file
     assert!(rig.root().join("replacements.json.broken").exists());
     handle.replacement_add("w1", "one").unwrap();
     assert_eq!(rig.store().load_replacements().unwrap().len(), 1);
+    handle.shutdown();
+}
+
+impl Rig {
+    /// Pieces decode and draft to `words` instead of ` w{id}.` / ` d{id}`.
+    fn say(&self, words: &[(u32, &'static str)]) {
+        lock(&self.engines.words).extend_from_slice(words);
+    }
+}
+
+/// 3 s pieces `ids`, each with 500 ms of silence on both sides, then 2.5 s of silence.
+fn pieces(ids: &[u32]) -> Vec<f32> {
+    let mut out = Vec::new();
+    for &id in ids {
+        out.extend(audio(&[(500, None), (3_000, Some(id)), (500, None)]));
+    }
+    out.extend(audio(&[(2_500, None)]));
+    out
+}
+
+fn marks(d: &Dictation) -> Vec<Option<Mark>> {
+    d.chunks.iter().map(|c| c.mark).collect()
+}
+
+#[test]
+fn a_new_line_said_between_two_chunks_breaks_the_saved_and_copied_text() {
+    let rig = rig("voice-line");
+    rig.install();
+    rig.say(&[(2, " Новая строка."), (4, " New paragraph!")]);
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &pieces(&[1, 2, 3, 4, 5]));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "w1.\nw3.\n\nw5.");
+    assert_eq!(
+        marks(&d),
+        [
+            None,
+            Some(Mark::Command(Command::NewLine)),
+            None,
+            Some(Mark::Command(Command::NewParagraph)),
+            None
+        ]
+    );
+    assert_eq!(texts(&d)[1], "Новая строка.", "the recognition stays");
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.\nw3.\n\nw5.".into())]);
+    let saved = rig.store().load(&id).unwrap().unwrap();
+    assert_eq!(saved, d);
+    assert_eq!(
+        saved.joined(),
+        d.text,
+        "the chunks give the same text again"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn delete_last_takes_the_previous_chunk_out_of_the_saved_and_pasted_text() {
+    let rig = rig("voice-delete");
+    rig.install();
+    *lock(&rig.outlet.frontmost) = Some(AppId::bundle("com.apple.TextEdit"));
+    *lock(&rig.outlet.can_paste) = true;
+    rig.say(&[(3, " Удали последнее."), (5, " Scratch that.")]);
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &pieces(&[1, 2, 3, 4, 5]));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "w1.");
+    assert_eq!(
+        marks(&d),
+        [
+            None,
+            Some(Mark::Deleted),
+            Some(Mark::Command(Command::DeleteLast)),
+            Some(Mark::Deleted),
+            Some(Mark::Command(Command::DeleteLast))
+        ]
+    );
+    assert_eq!(texts(&d)[1], "w2.", "marked, not erased");
+    assert_eq!(rig.store().load(&id).unwrap().unwrap(), d);
+    rig.clock.advance(PASTE_DELAY_MS);
+    handle.apply_settings(settings()).unwrap();
+    wait_for("the paste", || rig.outlet.calls().len() == 2);
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into()), Out::Paste]);
+    handle.shutdown();
+}
+
+#[test]
+fn a_stop_said_while_recording_stops_like_the_button_and_leaves_itself_out() {
+    let rig = rig("voice-stop");
+    rig.install();
+    rig.say(&[(2, " Закончить запись.")]);
+    let handle = rig.start();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = pieces(&[1, 2, 3]);
+    rig.record(&id, &speech, speech.len());
+    wait_for("the stop", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        find(&handle, &id).state != State::Recording
+    });
+    assert_eq!(handle.stop(), Err(Error::NotRecording));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!((d.text.as_str(), d.chunks.len()), ("w1. w3.", 3));
+    assert_eq!(d.duration_ms as usize, speech.len() * 1000 / S);
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w1. w3.".into())]);
+    assert_eq!(
+        lock(&rig.awake.0).last(),
+        Some(&false),
+        "the recording ended"
+    );
+
+    // Said in the part the stop decodes, it only leaves itself out.
+    let id = rig.dictate(&handle, &pieces(&[3, 2, 4]));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "w3. w4.");
+    assert_eq!(rig.outlet.calls()[1..], [Out::Copy("w3. w4.".into())]);
+    handle.shutdown();
+}
+
+#[test]
+fn a_command_inside_a_longer_chunk_is_words_and_goes_through_replacements() {
+    let rig = rig("voice-words");
+    rig.install();
+    rig.say(&[
+        (1, " New line please."),
+        (2, " New line."),
+        (4, " Стоп запись, ага."),
+    ]);
+    let handle = rig.start();
+    handle.replacement_add("please", "now").unwrap();
+    handle.replacement_add("new line", "NL").unwrap();
+    let id = rig.dictate(&handle, &pieces(&[1, 2, 3, 4]));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "NL now.\nw3. Стоп запись, ага.");
+    assert_eq!(marks(&d)[1], Some(Mark::Command(Command::NewLine)));
+    assert_eq!(texts(&d)[1], "New line.", "a command is not replaced");
+    handle.shutdown();
+}
+
+#[test]
+fn a_draft_that_is_a_command_shows_nothing() {
+    let rig = rig("voice-draft");
+    rig.install();
+    rig.say(&[(2, " Новая строка.")]);
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let first = audio(&[(300, None), (1_200, Some(1))]);
+    rig.record(&id, &first, first.len());
+    wait_for("the draft", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        preview_of(&handle) == "d1"
+    });
+    // The draft now reaches piece 2, which reads as the whole phrase.
+    let second = audio(&[(1_200, Some(2))]);
+    rig.record(&id, &second, first.len() + second.len());
+    wait_for("the command draft", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        preview_of(&handle).is_empty()
+    });
+    assert!(rig.previewed().iter().any(|p| p.0 == 2));
+    let d = find(&handle, &id);
+    assert_eq!(
+        (d.state, d.text.as_str()),
+        (State::Recording, ""),
+        "nothing done"
+    );
+    handle.discard().unwrap();
     handle.shutdown();
 }

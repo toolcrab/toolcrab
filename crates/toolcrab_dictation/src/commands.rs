@@ -893,6 +893,7 @@ mod tests {
             text: "the chunk words".into(),
             dropped_stock: false,
             decode_ms: 5,
+            mark: None,
         });
         d
     }

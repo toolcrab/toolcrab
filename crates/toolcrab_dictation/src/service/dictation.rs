@@ -9,6 +9,8 @@ use toolcrab_speech::filter;
 use toolcrab_speech::language::Source;
 use toolcrab_speech::pipeline::ChunkText;
 
+use super::voice::Command;
+
 /// Where a dictation is. `Dictation::recovered` is a flag beside it, not a state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -80,11 +82,41 @@ pub struct Chunk {
     /// The raw probability of the chunk's own detection; `None` when it was not detected.
     pub p: Option<f32>,
     pub source: ChunkSource,
-    /// Never empty.
+    /// Never empty; the recognition, also for a marked chunk.
     pub text: String,
     /// A stock phrase was dropped from the text.
     pub dropped_stock: bool,
     pub decode_ms: u32,
+    /// `None`: `text` goes into the dictation's text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Mark>,
+}
+
+/// Why a chunk's words are not in the dictation's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    /// Said as a voice command: gives its break (`Command::NewLine`, `NewParagraph`) or nothing.
+    Command(Command),
+    /// Taken out by a later `Command::DeleteLast`.
+    Deleted,
+}
+
+impl Chunk {
+    /// What the chunk gives the text: its words, a break, or `None`.
+    fn gives(&self) -> Option<Piece<'_>> {
+        match self.mark {
+            None => Some(Piece::Words(&self.text)),
+            Some(Mark::Command(Command::NewLine)) => Some(Piece::Break("\n")),
+            Some(Mark::Command(Command::NewParagraph)) => Some(Piece::Break("\n\n")),
+            Some(Mark::Command(Command::Stop | Command::DeleteLast) | Mark::Deleted) => None,
+        }
+    }
+}
+
+enum Piece<'a> {
+    Words(&'a str),
+    Break(&'static str),
 }
 
 impl From<ChunkText> for Chunk {
@@ -98,6 +130,7 @@ impl From<ChunkText> for Chunk {
             text: chunk.text,
             dropped_stock: chunk.dropped_stock,
             decode_ms: chunk.decode_ms,
+            mark: None,
         }
     }
 }
@@ -126,11 +159,11 @@ pub struct Dictation {
     /// Samples already decoded; the next job starts here.
     pub consumed: u32,
     pub chunks: Vec<Chunk>,
-    /// The chunk texts joined (`toolcrab_speech::filter::join`), or the user's text once
-    /// `edited_at` is set; what copy, paste, search and snippets use.
+    /// The chunks joined (`Dictation::joined`), or the user's text once `edited_at` is set;
+    /// what copy, paste, search and snippets use.
     pub text: String,
     /// Unix ms of the last `edit`; `None` while `text` is the recognized one. The chunks keep
-    /// the recognition, so joining their texts gives the original back.
+    /// the recognition, so joining them gives the original back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<u64>,
     /// The id of the model that decoded it, from its first `take`.
@@ -277,6 +310,52 @@ impl Dictation {
 
     /// Adds a decoded chunk (while recording or transcribing) and moves `consumed` to its end.
     pub fn append(&mut self, chunk: Chunk) -> Result<(), Refusal> {
+        self.push(chunk)?;
+        self.text = self.joined();
+        Ok(())
+    }
+
+    /// Adds a chunk said as `command`, as `append` does; it gives the text only its break.
+    /// `Command::DeleteLast` also marks the nearest earlier chunk that gives anything `Deleted`
+    /// (none: nothing more).
+    pub fn command(&mut self, mut chunk: Chunk, command: Command) -> Result<(), Refusal> {
+        chunk.mark = Some(Mark::Command(command));
+        self.push(chunk)?;
+        if command == Command::DeleteLast {
+            let before = self.chunks.len() - 1;
+            if let Some(last) = self.chunks[..before]
+                .iter_mut()
+                .rev()
+                .find(|c| c.gives().is_some())
+            {
+                last.mark = Some(Mark::Deleted);
+            }
+        }
+        self.text = self.joined();
+        Ok(())
+    }
+
+    /// The text the chunks give: the words of a run of chunks joined as the engine joins
+    /// segments (`toolcrab_speech::filter::join`), a break with no space on either side, breaks
+    /// at either end left out.
+    pub fn joined(&self) -> String {
+        let mut out = String::new();
+        let mut words: Vec<&str> = Vec::new();
+        for piece in self.chunks.iter().filter_map(Chunk::gives) {
+            match piece {
+                Piece::Words(text) => words.push(text),
+                Piece::Break(text) => {
+                    out.push_str(&filter::join(&words));
+                    out.push_str(text);
+                    words.clear();
+                }
+            }
+        }
+        out.push_str(&filter::join(&words));
+        out.trim().to_string()
+    }
+
+    fn push(&mut self, chunk: Chunk) -> Result<(), Refusal> {
         self.only_in(Action::Append, &[State::Recording, State::Transcribing])?;
         if chunk.end <= chunk.start || chunk.text.trim().is_empty() {
             return Err(Refusal::BadChunk);
@@ -289,8 +368,6 @@ impl Dictation {
         }
         self.consumed = chunk.end;
         self.chunks.push(chunk);
-        let texts: Vec<&str> = self.chunks.iter().map(|c| c.text.as_str()).collect();
-        self.text = filter::join(&texts);
         Ok(())
     }
 
@@ -386,6 +463,7 @@ pub(crate) mod tests {
             text: text.into(),
             dropped_stock: false,
             decode_ms: 10,
+            mark: None,
         }
     }
 
@@ -620,6 +698,123 @@ pub(crate) mod tests {
         );
     }
 
+    /// A recording with `steps` appended in order, 10 samples each: `Ok(text)` a chunk of words,
+    /// `Err(command)` a chunk said as `command`.
+    fn said(steps: &[Result<&str, Command>]) -> Dictation {
+        let mut d = recording("20261125T142233-7f3a");
+        for (i, step) in (0u32..).zip(steps) {
+            let c = chunk(i * 10, i * 10 + 10, step.unwrap_or("Phrase."));
+            match *step {
+                Ok(_) => d.append(c).unwrap(),
+                Err(command) => d.command(c, command).unwrap(),
+            }
+        }
+        assert_eq!(d.text, d.joined());
+        d
+    }
+
+    fn marks(d: &Dictation) -> Vec<Option<Mark>> {
+        d.chunks.iter().map(|c| c.mark).collect()
+    }
+
+    const LINE: Result<&str, Command> = Err(Command::NewLine);
+    const PARA: Result<&str, Command> = Err(Command::NewParagraph);
+    const DEL: Result<&str, Command> = Err(Command::DeleteLast);
+    const STOP: Result<&str, Command> = Err(Command::Stop);
+
+    #[test]
+    fn a_break_joins_with_no_space_on_either_side_and_breaks_stack() {
+        assert_eq!(said(&[Ok(" One. "), LINE, Ok(" Two. ")]).text, "One.\nTwo.");
+        assert_eq!(said(&[Ok("One."), PARA, Ok("Two.")]).text, "One.\n\nTwo.");
+        assert_eq!(
+            said(&[Ok("One."), LINE, LINE, PARA, Ok("Two.")]).text,
+            "One.\n\n\n\nTwo."
+        );
+        assert_eq!(
+            said(&[Ok("A."), Ok(" b."), LINE, Ok("C."), Ok("d.")]).text,
+            "A. b.\nC. d.",
+            "words around a break join as before"
+        );
+    }
+
+    #[test]
+    fn breaks_at_either_end_are_left_out_until_words_follow() {
+        assert_eq!(said(&[LINE, PARA, Ok("One.")]).text, "One.");
+        assert_eq!(said(&[LINE]).text, "");
+        let mut d = said(&[Ok("One."), LINE]);
+        assert_eq!(d.text, "One.", "a break at the end waits for words");
+        d.append(chunk(20, 30, "Two.")).unwrap();
+        assert_eq!(d.text, "One.\nTwo.");
+    }
+
+    #[test]
+    fn stop_and_delete_chunks_give_no_text_and_keep_their_place() {
+        let d = said(&[Ok("One."), STOP, Ok("Two.")]);
+        assert_eq!(d.text, "One. Two.");
+        assert_eq!(
+            texts_of(&d),
+            ["One.", "Phrase.", "Two."],
+            "the recognition stays"
+        );
+        assert_eq!(d.consumed, 30);
+        assert_eq!(said(&[STOP]).text, "");
+    }
+
+    #[test]
+    fn delete_last_takes_out_the_nearest_chunk_that_gives_anything() {
+        let d = said(&[Ok("One."), Ok("Two."), DEL]);
+        assert_eq!(d.text, "One.");
+        assert_eq!(
+            marks(&d),
+            [
+                None,
+                Some(Mark::Deleted),
+                Some(Mark::Command(Command::DeleteLast))
+            ]
+        );
+        assert_eq!(
+            texts_of(&d),
+            ["One.", "Two.", "Phrase."],
+            "marked, not erased"
+        );
+        let d = said(&[Ok("One."), PARA, DEL, Ok("Two.")]);
+        assert_eq!(d.text, "One. Two.", "a break goes like words");
+        let d = said(&[Ok("One."), Ok("Two."), Ok("Three."), DEL, DEL]);
+        assert_eq!(d.text, "One.", "each one takes one more");
+        let d = said(&[Ok("One."), STOP, DEL]);
+        assert_eq!(d.text, "", "a chunk that gives nothing is passed over");
+        assert_eq!(marks(&d)[0], Some(Mark::Deleted));
+        let d = said(&[Ok("One."), DEL, Ok("Two."), DEL, DEL]);
+        assert_eq!(d.text, "", "a deleted chunk is passed over");
+        let d = said(&[DEL, Ok("One.")]);
+        assert_eq!(d.text, "One.", "nothing to delete does nothing");
+        let d = said(&[Ok("One."), DEL, DEL, DEL]);
+        assert_eq!(d.text, "");
+        assert_eq!(
+            marks(&d)[1..],
+            [Some(Mark::Command(Command::DeleteLast)); 3],
+            "commands are never deleted"
+        );
+    }
+
+    #[test]
+    fn a_refused_command_chunk_changes_nothing() {
+        let mut d = said(&[Ok("One."), Ok("Two.")]);
+        let before = d.clone();
+        assert!(
+            d.command(chunk(5, 25, "Delete."), Command::DeleteLast)
+                .is_err()
+        );
+        assert!(d.command(chunk(20, 30, " "), Command::DeleteLast).is_err());
+        assert_eq!(d, before);
+        let mut done = in_state(State::Done);
+        assert!(
+            done.command(chunk(0, 10, "New line."), Command::NewLine)
+                .is_err()
+        );
+        assert!(done.chunks.is_empty());
+    }
+
     #[test]
     fn a_failed_dictation_keeps_its_chunks_and_retries_from_where_it_stopped() {
         let mut d = in_state(State::Transcribing);
@@ -693,6 +888,7 @@ pub(crate) mod tests {
                 text: "Так.".into(),
                 dropped_stock: true,
                 decode_ms: 42,
+                mark: None,
             }
         );
         for (source, mapped) in [

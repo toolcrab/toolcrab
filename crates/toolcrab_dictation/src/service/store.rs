@@ -689,4 +689,40 @@ mod tests {
         fs::write(session.join(JSON), old).unwrap();
         assert_eq!(store.load(ID).unwrap(), Some(fixture()));
     }
+
+    #[test]
+    fn chunks_from_before_voice_commands_load_unmarked_and_marks_are_written_only_once_made() {
+        use crate::service::voice::Command;
+        let dir = TempDir::new("dictation-marks");
+        let store = Store::new(dir.path().join("dictation"));
+        assert!(!FIXTURE.contains("mark"));
+        store.save(&fixture()).unwrap();
+        let old = store.load(ID).unwrap().unwrap();
+        assert_eq!(old.chunks[0].mark, None);
+        let mut d = dictation::tests::in_state(dictation::State::Transcribing);
+        d.append(chunk(0, 10, "One.")).unwrap();
+        d.command(chunk(10, 20, "New line."), Command::NewLine)
+            .unwrap();
+        d.append(chunk(20, 30, "Two.")).unwrap();
+        d.command(chunk(30, 40, "Delete that."), Command::DeleteLast)
+            .unwrap();
+        store.save(&d).unwrap();
+        let json = fs::read_to_string(store.session_dir(&d.id).unwrap().join(JSON)).unwrap();
+        assert!(
+            json.contains("\"mark\": {\n        \"command\": \"new_line\"\n      }"),
+            "{json}"
+        );
+        assert!(json.contains("\"mark\": \"deleted\""), "{json}");
+        assert_eq!(
+            json.matches("\"mark\"").count(),
+            3,
+            "the first chunk has none"
+        );
+        let loaded = store.load(&d.id).unwrap().unwrap();
+        assert_eq!(
+            (loaded.text.as_str(), loaded.joined()),
+            ("One.", "One.".into())
+        );
+        assert_eq!(loaded, d);
+    }
 }
