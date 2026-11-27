@@ -76,7 +76,7 @@ pub struct Capabilities {
     /// Choosing the default output device (`AudioSource::set_default_output`); offered only
     /// with `per_app_volume`.
     pub output_choice: Support,
-    /// Where the text caret of the focused app is (`caret_rect`), for placing a window by it.
+    /// Where the text caret of the focused app is (`caret`), for placing a window by it.
     pub caret_position: Support,
 }
 

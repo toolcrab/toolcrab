@@ -15,7 +15,7 @@ use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_platform::{AppId, CaretSide, Display, ScreenRect};
+use toolcrab_platform::{AppId, Caret, CaretSide, Display, ScreenRect};
 use toolcrab_ui::{Lucide, host, hotkeys, t};
 
 use super::DictationModel;
@@ -94,7 +94,8 @@ pub enum Anchor {
     /// The bottom centre of this visible area; the bottom edge stays whatever the height.
     BottomCentre(ScreenRect),
     /// `side` of `caret`, inside `visible` (the caret's display); the edge toward the caret
-    /// stays whatever the height.
+    /// stays whatever the height. `caret` is the band kept clear (`caret_clearance`): the
+    /// caret's line or its whole one-line field.
     Caret {
         caret: ScreenRect,
         visible: ScreenRect,
@@ -102,17 +103,19 @@ pub enum Anchor {
     },
 }
 
-/// The caret anchor on the display holding `caret`, on the side where the panel fits with a
-/// draft, so a draft arriving later grows it away from the caret instead of over it; `None`
-/// for an unknown caret or one off every display.
-pub fn caret_anchor(caret: Option<ScreenRect>, displays: &[Display]) -> Option<Anchor> {
+/// The caret anchor on the display holding the caret, clear of its one-line field when there
+/// is room, on the side where the panel fits with a draft, so a draft arriving later grows it
+/// away from the caret instead of over it; `None` for an unknown caret or one off every
+/// display.
+pub fn caret_anchor(caret: Option<Caret>, displays: &[Display]) -> Option<Anchor> {
     let caret = caret?;
-    let visible = toolcrab_platform::display_holding(caret, displays)?.visible;
+    let visible = toolcrab_platform::display_holding(caret.caret, displays)?.visible;
     let height = panel_size(true).1;
+    let clear = toolcrab_platform::caret_clearance(caret, visible, height, CARET_GAP);
     Some(Anchor::Caret {
-        caret,
+        caret: clear,
         visible,
-        side: toolcrab_platform::caret_side(caret, visible, height, CARET_GAP),
+        side: toolcrab_platform::caret_side(clear, visible, height, CARET_GAP),
     })
 }
 
@@ -330,7 +333,7 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
                     // Off the main thread: it asks the focused app, which may be slow.
                     let caret = cx
                         .background_executor()
-                        .spawn(async { toolcrab_platform::caret_rect() })
+                        .spawn(async { toolcrab_platform::caret() })
                         .await;
                     cx.update(|cx| {
                         let anchor = caret_anchor(caret, &toolcrab_platform::displays());
@@ -962,6 +965,53 @@ mod tests {
         }
     }
 
+    /// A caret the app gives without its field.
+    fn line(caret: ScreenRect) -> Option<Caret> {
+        Some(Caret { caret, field: None })
+    }
+
+    #[test]
+    fn the_panel_clears_a_one_line_field_below_it_or_above_it_at_the_screen_bottom() {
+        let desk = [display(1, rect(0.0, 0.0, 1280.0, 800.0))];
+        let tall = panel_size(true).1;
+        let caret = rect(400.0, 508.0, 2.0, 18.0);
+        let field = rect(380.0, 500.0, 600.0, 36.0);
+        let anchor = caret_anchor(
+            Some(Caret {
+                caret,
+                field: Some(field),
+            }),
+            &desk,
+        )
+        .unwrap();
+        for with_text in [false, true] {
+            let frame = frame(anchor, with_text);
+            assert_eq!(frame.y, field.y + field.height + CARET_GAP, "{with_text}");
+            assert_eq!(frame.x, caret.x, "left edge at the caret");
+        }
+        // A message field along the bottom of a window at the bottom of the screen.
+        let caret = rect(400.0, 770.0, 2.0, 18.0);
+        let field = rect(380.0, 760.0, 600.0, 36.0);
+        let anchor = caret_anchor(
+            Some(Caret {
+                caret,
+                field: Some(field),
+            }),
+            &desk,
+        )
+        .unwrap();
+        for with_text in [false, true] {
+            let frame = frame(anchor, with_text);
+            assert_eq!(
+                frame.y + frame.height,
+                field.y - CARET_GAP,
+                "above the field, {with_text}"
+            );
+            assert_eq!(frame.height, panel_size(with_text).1);
+        }
+        assert!(field.y - CARET_GAP - tall > desk[0].visible.y);
+    }
+
     #[test]
     fn the_panel_place_words_round_trip_and_bottom_centre_is_the_default() {
         for place in PanelPlace::ALL {
@@ -995,7 +1045,7 @@ mod tests {
         ];
         let caret = rect(-900.0, 300.0, 2.0, 18.0);
         assert_eq!(
-            caret_anchor(Some(caret), &desk),
+            caret_anchor(line(caret), &desk),
             Some(Anchor::Caret {
                 caret,
                 visible: desk[1].visible,
@@ -1004,15 +1054,15 @@ mod tests {
         );
         assert_eq!(caret_anchor(None, &desk), None, "unknown");
         assert_eq!(
-            caret_anchor(Some(rect(5000.0, 300.0, 2.0, 18.0)), &desk),
+            caret_anchor(line(rect(5000.0, 300.0, 2.0, 18.0)), &desk),
             None,
             "off every display"
         );
-        assert_eq!(caret_anchor(Some(caret), &[]), None);
+        assert_eq!(caret_anchor(line(caret), &[]), None);
     }
 
     fn side_by(caret: ScreenRect, desk: &[Display]) -> CaretSide {
-        match caret_anchor(Some(caret), desk) {
+        match caret_anchor(line(caret), desk) {
             Some(Anchor::Caret { side, .. }) => side,
             other => panic!("{other:?}"),
         }
@@ -1047,7 +1097,7 @@ mod tests {
         let desk = [display(1, rect(0.0, 0.0, 1280.0, 800.0))];
         for bottom in [43.0, 133.0, 300.0, 700.0, 726.0, 760.0, 790.0] {
             let caret = rect(100.0, bottom - 18.0, 2.0, 18.0);
-            let anchor = caret_anchor(Some(caret), &desk).unwrap();
+            let anchor = caret_anchor(line(caret), &desk).unwrap();
             for with_text in [false, true] {
                 let frame = frame(anchor, with_text);
                 let clear = frame.y >= caret.y + caret.height + CARET_GAP

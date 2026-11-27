@@ -95,6 +95,60 @@ pub fn caret_known(rect: ScreenRect) -> bool {
         && !(rect.x == 0.0 && rect.y == 0.0)
 }
 
+/// The text caret of the focused app and, when the app tells, the frame of the text element it
+/// is in (global points, y down). The field is as the app reports it, unchecked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Caret {
+    pub caret: ScreenRect,
+    pub field: Option<ScreenRect>,
+}
+
+/// The tallest text element a window placed by the caret keeps clear of as a whole; a taller
+/// one is a multi-line editor or a document, where only the caret's line is kept clear, so
+/// the window stays by the text.
+pub const MAX_FIELD_HEIGHT: f64 = 160.0;
+
+/// The band a window `height` tall placed by `caret` in `visible` keeps clear of, `gap` away:
+/// the caret's own rect, or, when the field is usable and the window fits below or above it,
+/// a rect with the caret's left edge and width spanning the field and the caret from top to
+/// bottom, so the window covers no part of a one-line field. Usable: finite, wider and taller
+/// than 0, at most `MAX_FIELD_HEIGHT` tall, overlapping or touching the caret (which also puts
+/// it on the caret's display). Feed the result to `caret_side` and `near_caret` in place of
+/// the caret. A negative gap counts as zero.
+pub fn caret_clearance(caret: Caret, visible: ScreenRect, height: f64, gap: f64) -> ScreenRect {
+    let line = caret.caret;
+    let Some(field) = caret.field.filter(|field| field_usable(*field, line)) else {
+        return line;
+    };
+    let top = field.y.min(line.y);
+    let bottom = (field.y + field.height).max(line.y + line.height);
+    let gap = gap.max(0.0);
+    let below = visible.y + visible.height - (bottom + gap);
+    let above = top - gap - visible.y;
+    if below >= height || above >= height {
+        ScreenRect {
+            y: top,
+            height: bottom - top,
+            ..line
+        }
+    } else {
+        line
+    }
+}
+
+fn field_usable(field: ScreenRect, caret: ScreenRect) -> bool {
+    [field.x, field.y, field.width, field.height]
+        .iter()
+        .all(|value| value.is_finite())
+        && field.width > 0.0
+        && field.height > 0.0
+        && field.height <= MAX_FIELD_HEIGHT
+        && field.x <= caret.x + caret.width
+        && caret.x <= field.x + field.width
+        && field.y <= caret.y + caret.height
+        && caret.y <= field.y + field.height
+}
+
 /// The side of the caret's line a window goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaretSide {
@@ -449,6 +503,141 @@ mod tests {
             near_caret(caret, SCREEN, PANEL, 0.0, CaretSide::Below)
         );
         assert_eq!(caret_side(caret, SCREEN, 40.0, -5.0), CaretSide::Below);
+    }
+
+    /// The frame of a `PANEL` by `caret` in `field` on `visible`, 8 points away.
+    fn clear_of(caret: ScreenRect, field: Option<ScreenRect>, visible: ScreenRect) -> ScreenRect {
+        let clear = caret_clearance(Caret { caret, field }, visible, PANEL.1, 8.0);
+        let side = caret_side(clear, visible, PANEL.1, 8.0);
+        near_caret(clear, visible, PANEL, 8.0, side)
+    }
+
+    #[test]
+    fn the_panel_goes_below_a_one_line_field_not_over_it() {
+        let caret = rect(300.0, 400.0, 2.0, 18.0);
+        let field = rect(280.0, 390.0, 600.0, 36.0);
+        assert_eq!(
+            clear_of(caret, Some(field), SCREEN),
+            rect(300.0, 434.0, 400.0, 40.0),
+            "top: the field's bottom 426 + 8; left edge: the caret's"
+        );
+        assert_eq!(
+            clear_of(caret, None, SCREEN),
+            rect(300.0, 426.0, 400.0, 40.0),
+            "no field: under the caret line, as before"
+        );
+    }
+
+    #[test]
+    fn below_the_field_exactly_fits_and_one_point_short_goes_above_it() {
+        // Room below: 924 - (field bottom + 8); the panel is 40 tall.
+        let fits = rect(280.0, 840.0, 600.0, 36.0);
+        assert_eq!(
+            clear_of(rect(300.0, 849.0, 2.0, 18.0), Some(fits), SCREEN),
+            rect(300.0, 884.0, 400.0, 40.0)
+        );
+        let short = rect(280.0, 841.0, 600.0, 36.0);
+        assert_eq!(
+            clear_of(rect(300.0, 850.0, 2.0, 18.0), Some(short), SCREEN),
+            rect(300.0, 793.0, 400.0, 40.0),
+            "bottom edge at the field's top 841 - 8"
+        );
+    }
+
+    #[test]
+    fn above_the_field_exactly_fits_and_without_room_either_side_the_caret_line_rule_holds() {
+        let low = rect(0.0, 0.0, 1000.0, 200.0);
+        let caret = rect(10.0, 100.0, 2.0, 18.0);
+        // Field 48..168: 40 above it after the gap, 24 below.
+        assert_eq!(
+            clear_of(caret, Some(rect(0.0, 48.0, 500.0, 120.0)), low),
+            rect(10.0, 0.0, 400.0, 40.0)
+        );
+        // Field 47..167: 39 above, 25 below: neither fits.
+        assert_eq!(
+            clear_of(caret, Some(rect(0.0, 47.0, 500.0, 120.0)), low),
+            clear_of(caret, None, low),
+        );
+        assert_eq!(clear_of(caret, None, low), rect(10.0, 126.0, 400.0, 40.0));
+    }
+
+    #[test]
+    fn a_field_up_to_the_height_limit_is_cleared_and_a_taller_editor_only_at_the_caret_line() {
+        let caret = rect(300.0, 400.0, 2.0, 18.0);
+        let field = |height| Some(rect(280.0, 300.0, 600.0, height));
+        assert_eq!(
+            clear_of(caret, field(MAX_FIELD_HEIGHT), SCREEN),
+            rect(300.0, 468.0, 400.0, 40.0),
+            "exactly the limit: below the whole field"
+        );
+        assert_eq!(
+            clear_of(caret, field(MAX_FIELD_HEIGHT + 0.5), SCREEN),
+            rect(300.0, 426.0, 400.0, 40.0),
+            "an editor: under the caret line"
+        );
+    }
+
+    #[test]
+    fn a_field_away_from_the_caret_or_absurd_is_ignored() {
+        let caret = rect(300.0, 400.0, 2.0, 18.0);
+        let line = clear_of(caret, None, SCREEN);
+        for field in [
+            rect(280.0, 600.0, 600.0, 36.0),
+            rect(400.0, 390.0, 600.0, 36.0),
+            rect(5000.0, 390.0, 600.0, 36.0),
+            rect(280.0, 390.0, 0.0, 36.0),
+            rect(280.0, 390.0, 600.0, 0.0),
+            rect(280.0, 426.0, 600.0, -36.0),
+            rect(280.0, 390.0, -600.0, 36.0),
+            rect(f64::NAN, 390.0, 600.0, 36.0),
+            rect(280.0, 390.0, f64::INFINITY, 36.0),
+        ] {
+            assert_eq!(clear_of(caret, Some(field), SCREEN), line, "{field:?}");
+        }
+    }
+
+    #[test]
+    fn a_field_touching_the_caret_counts_and_the_caret_stays_clear_too() {
+        let caret = rect(300.0, 400.0, 2.0, 18.0);
+        assert_eq!(
+            clear_of(caret, Some(rect(280.0, 364.0, 600.0, 36.0)), SCREEN),
+            rect(300.0, 426.0, 400.0, 40.0),
+            "a field ending where the caret starts: below both"
+        );
+        assert_eq!(
+            clear_of(caret, Some(rect(302.0, 390.0, 600.0, 36.0)), SCREEN),
+            rect(300.0, 434.0, 400.0, 40.0),
+            "a field starting at the caret's right edge"
+        );
+    }
+
+    #[test]
+    fn a_field_wider_than_the_display_or_a_caret_at_its_right_edge_keeps_the_panel_on_it() {
+        let field = rect(-100.0, 390.0, 3000.0, 36.0);
+        assert_eq!(
+            clear_of(rect(300.0, 400.0, 2.0, 18.0), Some(field), SCREEN),
+            rect(300.0, 434.0, 400.0, 40.0)
+        );
+        assert_eq!(
+            clear_of(
+                rect(1510.0, 400.0, 2.0, 18.0),
+                Some(rect(1000.0, 390.0, 512.0, 36.0)),
+                SCREEN
+            ),
+            rect(1112.0, 434.0, 400.0, 40.0)
+        );
+    }
+
+    #[test]
+    fn a_field_at_the_bottom_of_a_display_left_of_and_above_the_primary_puts_the_panel_above() {
+        let visible = rect(-1920.0, -200.0, 1920.0, 1040.0);
+        let caret = rect(-1000.0, 800.0, 2.0, 18.0);
+        let field = rect(-1200.0, 790.0, 500.0, 36.0);
+        assert_eq!(
+            clear_of(caret, Some(field), visible),
+            rect(-1000.0, 742.0, 400.0, 40.0),
+            "6 below the field, so above it: bottom edge at 790 - 8"
+        );
     }
 
     #[test]

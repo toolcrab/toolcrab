@@ -1,13 +1,14 @@
 //! The text caret of the focused app through the Accessibility API: the system-wide focused
-//! element, the start of its selected text range and the bounds of that range on screen. The
-//! API may be called from any thread; each message waits at most `TIMEOUT` for the app.
+//! element, the start of its selected text range, the bounds of that range on screen and the
+//! element's own frame. The API may be called from any thread; each message waits at most
+//! `TIMEOUT` for the app.
 
 use std::ffi::c_void;
 use std::ptr;
 
 use objc2_foundation::{NSString, ns_string};
 
-use crate::ScreenRect;
+use crate::{Caret, ScreenRect};
 
 type CFTypeRef = *const c_void;
 type AXError = i32;
@@ -34,9 +35,35 @@ struct CGRect {
     height: f64,
 }
 
+/// `CGPoint` on a 64-bit Mac.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+/// `CGSize` on a 64-bit Mac.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct CGSize {
+    width: f64,
+    height: f64,
+}
+
 /// A type an AXValue holds, with its `AXValueType`.
 trait AxValue: Default {
     const KIND: u32;
+}
+
+impl AxValue for CGPoint {
+    /// `kAXValueTypeCGPoint`.
+    const KIND: u32 = 1;
+}
+
+impl AxValue for CGSize {
+    /// `kAXValueTypeCGSize`.
+    const KIND: u32 = 2;
 }
 
 impl AxValue for CFRange {
@@ -103,9 +130,10 @@ fn key(name: &'static NSString) -> CFTypeRef {
     (name as *const NSString).cast()
 }
 
-/// The caret's rect in global top-left points, as the focused app reports it; `None` without
-/// the permission, a focused element or a selected range, or when the app gives no bounds.
-pub(crate) fn caret_rect() -> Option<ScreenRect> {
+/// The caret's rect and its element's frame in global top-left points, as the focused app
+/// reports them; `None` without the permission, a focused element or a selected range, or when
+/// the app gives no caret bounds. No frame when the element gives no position or size.
+pub(crate) fn caret() -> Option<Caret> {
     if !super::paste::accessibility_granted() {
         return None;
     }
@@ -125,7 +153,7 @@ pub(crate) fn caret_rect() -> Option<ScreenRect> {
     let range: CFRange = value(&selected).filter(|range: &CFRange| range.location >= 0)?;
     let at = |location: isize, length: isize| bounds(&focused, CFRange { location, length });
     // An empty range has no bounds in some apps; the character before it ends where it starts.
-    at(range.location, 0)
+    let caret = at(range.location, 0)
         .filter(|rect| crate::caret_known(*rect))
         .or_else(|| {
             let before = at(range.location.checked_sub(1).filter(|at| *at >= 0)?, 1)?;
@@ -134,7 +162,23 @@ pub(crate) fn caret_rect() -> Option<ScreenRect> {
                 width: 0.0,
                 ..before
             })
-        })
+        })?;
+    Some(Caret {
+        caret,
+        field: frame(&focused),
+    })
+}
+
+/// `element`'s frame from its `AXPosition` and `AXSize`.
+fn frame(element: &Owned) -> Option<ScreenRect> {
+    let at: CGPoint = value(&attribute(element, ns_string!("AXPosition"))?)?;
+    let size: CGSize = value(&attribute(element, ns_string!("AXSize"))?)?;
+    Some(ScreenRect {
+        x: at.x,
+        y: at.y,
+        width: size.width,
+        height: size.height,
+    })
 }
 
 /// The value of attribute `name` of `element`, which we then own.
@@ -208,5 +252,26 @@ mod tests {
         let back: CFRange = value(&object).expect("a CFRange");
         assert_eq!((back.location, back.length), (7, 3));
         assert!(value::<CGRect>(&object).is_none(), "another kind");
+    }
+
+    #[test]
+    fn a_point_and_a_size_read_back_as_their_own_kinds_only() {
+        let point = CGPoint { x: 12.5, y: -40.0 };
+        // SAFETY: as in `bounds`.
+        let object = Owned::new(unsafe { AXValueCreate(CGPoint::KIND, (&raw const point).cast()) })
+            .expect("a new AXValue");
+        let back: CGPoint = value(&object).expect("a CGPoint");
+        assert_eq!((back.x, back.y), (12.5, -40.0));
+        assert!(value::<CGSize>(&object).is_none(), "a point is not a size");
+        let size = CGSize {
+            width: 300.0,
+            height: 36.0,
+        };
+        // SAFETY: as in `bounds`.
+        let object = Owned::new(unsafe { AXValueCreate(CGSize::KIND, (&raw const size).cast()) })
+            .expect("a new AXValue");
+        let back: CGSize = value(&object).expect("a CGSize");
+        assert_eq!((back.width, back.height), (300.0, 36.0));
+        assert!(value::<CGPoint>(&object).is_none(), "a size is not a point");
     }
 }

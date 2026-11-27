@@ -7,10 +7,11 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Axis, Pixels, SharedString, Styled, Window, div, px};
 use gpui_component::button::Button;
+use gpui_component::label::Label;
 use gpui_component::setting::{
     NumberFieldOptions, RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
 };
-use gpui_component::{Sizable, v_flex};
+use gpui_component::{ActiveTheme, Sizable, StyledExt, v_flex};
 use serde_json::{Value, json};
 use toolcrab_core::Settings;
 use toolcrab_platform::{Capabilities, Capability};
@@ -587,10 +588,7 @@ fn render_row(row: Row, layout: Axis) -> SettingItem {
                 layout,
             ),
         ),
-        Control::Custom { draw, .. } => SettingItem::new(
-            label,
-            SettingField::render(move |options, window, cx| draw(options, window, cx)),
-        ),
+        Control::Custom { draw, .. } => return custom_row(label, description, row.vertical, draw),
     };
     if row.vertical {
         item = item.layout(Axis::Vertical);
@@ -599,6 +597,62 @@ fn render_row(row: Row, layout: Axis) -> SettingItem {
         item = item.description(description);
     }
     item
+}
+
+/// A row with a custom control, drawn as gpui-component draws an item except that the control
+/// keeps its whole width and the text wraps in what is left. gpui-component's text column
+/// cannot shrink below its unwrapped line (up to 60 % of the row), so a wide control next to a
+/// long description was pushed past the window's edge.
+fn custom_row(
+    label: String,
+    description: Option<String>,
+    vertical: bool,
+    draw: Draw,
+) -> SettingItem {
+    let keywords: Vec<String> = [Some(label.clone()), description.clone()]
+        .into_iter()
+        .flatten()
+        .collect();
+    SettingItem::render(move |options, window, cx| {
+        let layout = if vertical || options.layout() == Axis::Vertical {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        };
+        let horizontal = layout == Axis::Horizontal;
+        let field = draw(&options.with_layout(layout), window, cx);
+        let text = v_flex()
+            .map(|this| {
+                if horizontal {
+                    this.flex_1().min_w_0().max_w_3_5()
+                } else {
+                    this.w_full()
+                }
+            })
+            .child(Label::new(label.clone()).text_sm())
+            .when_some(description.clone(), |this, description| {
+                this.child(
+                    div()
+                        .size_full()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(description),
+                )
+            });
+        div()
+            .w_full()
+            .map(|this| {
+                if horizontal {
+                    this.h_flex().justify_between().items_center()
+                } else {
+                    this.v_flex()
+                }
+            })
+            .gap_3()
+            .child(text)
+            .child(div().flex_none().child(field))
+    })
+    .keywords(keywords)
 }
 
 #[cfg(test)]

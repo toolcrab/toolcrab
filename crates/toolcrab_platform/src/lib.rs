@@ -54,8 +54,9 @@ pub use capabilities::{
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
 pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput};
 pub use geometry::{
-    CaretSide, Display, DisplayId, LocalRect, MAX_CARET_HEIGHT, bottom_centre, caret_known,
-    caret_side, click_anchor, display_holding, display_under, near_caret,
+    Caret, CaretSide, Display, DisplayId, LocalRect, MAX_CARET_HEIGHT, MAX_FIELD_HEIGHT,
+    bottom_centre, caret_clearance, caret_known, caret_side, click_anchor, display_holding,
+    display_under, near_caret,
 };
 pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,
@@ -654,25 +655,25 @@ pub fn prepare_paste(app_id: &str, on_permission_change: Box<dyn Fn() + Send>) {
     let _ = (app_id, on_permission_change);
 }
 
-/// The text caret of the focused app, in the global points of `displays`; `None` when it is
-/// unknown: no focused text, an app that does not tell (many draw their own caret), no
-/// Accessibility permission (macOS) or a rect that cannot be a caret (`caret_known`). Asks the
-/// focused app, which may answer slowly: not for the main thread. Offered where
-/// `caret_position` is.
-pub fn caret_rect() -> Option<ScreenRect> {
+/// The text caret of the focused app with the frame of its text element when the app gives
+/// one, in the global points of `displays`; `None` when the caret is unknown: no focused text,
+/// an app that does not tell (many draw their own caret), no Accessibility permission (macOS)
+/// or a rect that cannot be a caret (`caret_known`). Asks the focused app, which may answer
+/// slowly: not for the main thread. Offered where `caret_position` is.
+pub fn caret() -> Option<Caret> {
     #[cfg(target_os = "macos")]
-    let rect = macos::caret_rect();
+    let caret = macos::caret();
 
     #[cfg(target_os = "windows")]
-    let rect = windows::caret::caret_rect();
+    let caret = windows::caret::caret();
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let rect = None;
+    let caret = None;
 
-    rect.filter(|rect| caret_known(*rect))
+    caret.filter(|caret: &Caret| caret_known(caret.caret))
 }
 
-/// Whether `caret_rect` needs `accessibility` (macOS); elsewhere it needs no permission or is
+/// Whether `caret` needs `accessibility` (macOS); elsewhere it needs no permission or is
 /// not offered (`caret_position`).
 pub fn caret_needs_accessibility() -> bool {
     cfg!(target_os = "macos")
