@@ -19,7 +19,7 @@ use toolcrab_speech::wav::WavSink;
 use toolcrab_speech::{Span, engine};
 
 use super::dictation::{Action, ChunkSource};
-use super::drafts::DRAFT_STEP;
+use super::drafts::{DRAFT_STEP_MIN, DRAFT_TOO_SLOW_MS};
 use super::outlet::{Call as Out, FakeOutlet};
 use super::worker::IDLE;
 use super::*;
@@ -2877,7 +2877,7 @@ fn a_draft_shows_the_unfinished_words_until_their_chunk_replaces_it() {
     let id = handle.start_recording().unwrap();
     wait_for("the preload", || rig.loads() == 1);
     let speech = audio(&[(300, None), (1_200, Some(1))]);
-    let short = DRAFT_STEP as usize - 1;
+    let short = DRAFT_STEP_MIN as usize - 1;
     rig.record(&id, &speech[..short], short);
     settle(&rig, &handle, 3);
     assert_eq!(rig.previewed(), [], "one sample short of a step");
@@ -2934,6 +2934,14 @@ fn the_stop_and_the_discard_abort_a_draft_in_flight_at_once() {
             rig.clock.advance(LIVE_CHECK_MS);
             rig.engines.preview_starts.load(Ordering::SeqCst) == 1
         });
+        let silence = audio(&[(1_000, None)]);
+        rig.record(&id, &silence, speech.len() + silence.len());
+        settle(&rig, &handle, 3);
+        assert_eq!(
+            rig.engines.preview_starts.load(Ordering::SeqCst),
+            1,
+            "no second draft while one runs"
+        );
         let started = Instant::now();
         if discard {
             handle.discard().unwrap();
@@ -2964,10 +2972,12 @@ fn drafts_too_slow_for_the_speech_turn_off_for_the_model_until_another_is_chosen
     let handle = rig.with_drafts();
     let id = handle.start_recording().unwrap();
     wait_for("the preload", || rig.loads() == 1);
-    *lock(&rig.engines.preview_ms) = 1_100;
+    *lock(&rig.engines.preview_ms) = DRAFT_TOO_SLOW_MS + 100;
     let mut total = 0;
     for k in 1..=2 {
-        let step = audio(&[(1_000, Some(1))]);
+        // The first draft is due after 1 s; the second only after twice the first took.
+        let ms = if k == 1 { 1_000 } else { 8_000 };
+        let step = audio(&[(ms, Some(1))]);
         total += step.len();
         rig.record(&id, &step, total);
         wait_for("a slow draft", || {

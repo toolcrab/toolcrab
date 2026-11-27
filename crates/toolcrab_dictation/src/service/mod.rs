@@ -1820,14 +1820,13 @@ impl Controller {
     }
 
     /// The draft of recording `id` up to `to`, made in `took_ms`; `None`: ended for final
-    /// chunks, which counts as slow.
+    /// chunks, which neither paces nor counts (`Drafts::took`).
     fn drafted(&mut self, id: &str, to: u32, draft: Option<Draft>, took_ms: u64) {
         let model = self.settings.model().id;
         let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) else {
             return;
         };
-        let counted = if draft.is_some() { took_ms } else { u64::MAX };
-        if recording.drafts.took(to, counted) {
+        if recording.drafts.took(to, took_ms, draft.is_none()) {
             eprintln!("toolcrab: drafts are off for {model}: {took_ms} ms for a draft");
             if !self.slow_drafts.contains(&model) {
                 self.slow_drafts.push(model);

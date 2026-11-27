@@ -10,8 +10,9 @@ use std::path::Path;
 
 use crate::SAMPLE_RATE;
 
-/// Samples written between two header fixes: one second of audio.
-pub const FLUSH_EVERY: u32 = SAMPLE_RATE;
+/// Samples written between two header fixes, and so the step in which the recording can be read
+/// while it grows (0.25 s).
+pub const FLUSH_EVERY: u32 = SAMPLE_RATE / 4;
 
 /// A growing wav file. Every `FLUSH_EVERY` samples it hands the data to the OS and fixes the
 /// header, so the file survives the process dying; it is not synced for a power loss.
@@ -249,7 +250,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn header_is_fixed_every_second() {
+    fn header_is_fixed_every_flush() {
         let dir = TempDir::new("wav-flush");
         let path = dir.file("a.wav");
         let mut sink = WavSink::create(&path).unwrap();

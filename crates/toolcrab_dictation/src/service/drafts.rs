@@ -1,26 +1,41 @@
-//! When the recording dictation gets a draft of its unfinished end, and when drafts stop for
-//! being too slow to keep up with the speech.
+//! When the recording dictation gets a draft of its unfinished end: the pace follows how long
+//! drafts take on this machine, and drafts stop when they are too slow.
 
 use toolcrab_speech::SAMPLE_RATE;
 
-/// A draft is asked for once the recording grew by this much since the last one (1 s). Ours.
-pub const DRAFT_STEP: u32 = SAMPLE_RATE;
-/// Slow drafts in a row that switch drafts off: one slow draft may be the GPU warming up. Ours.
+/// The first draft is asked for once this much is recorded, and never sooner than this much
+/// after the last ask (0.5 s). Ours.
+pub const DRAFT_STEP_MIN: u32 = SAMPLE_RATE / 2;
+/// A draft that took longer than this is too slow; exactly this is not. Ours.
+pub const DRAFT_TOO_SLOW_MS: u64 = 3_000;
+/// Too slow drafts in a row that switch drafts off: one may be the GPU warming up. Ours.
 pub const SLOW_IN_ROW: u8 = 2;
 
 /// The drafts of one recording.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drafts {
     /// The recorded length the last draft asked for went to.
     to: u32,
-    /// ... and the one before it.
-    before: u32,
-    /// Slow drafts in a row.
+    /// The audio to record after `to` before the next draft: twice what the last one took.
+    step: u32,
+    /// Too slow drafts in a row.
     slow: u8,
     /// No more drafts in this recording.
     off: bool,
     /// Where the speech of the last draft decoded ends; 0 when no draft stands.
     speech_to: u32,
+}
+
+impl Default for Drafts {
+    fn default() -> Self {
+        Self {
+            to: 0,
+            step: DRAFT_STEP_MIN,
+            slow: 0,
+            off: false,
+            speech_to: 0,
+        }
+    }
 }
 
 impl Drafts {
@@ -38,7 +53,7 @@ impl Drafts {
 
     /// A draft of the recording up to `flushed` samples is due.
     pub fn due(&self, flushed: u32) -> bool {
-        !self.off && flushed.saturating_sub(self.to) >= DRAFT_STEP
+        !self.off && flushed.saturating_sub(self.to) >= self.step
     }
 
     /// Where the speech of the last draft decoded ends (`Job::drafted_to`).
@@ -59,19 +74,24 @@ impl Drafts {
 
     /// A draft up to `to` was asked for.
     pub fn asked(&mut self, to: u32) {
-        (self.before, self.to) = (self.to, to);
+        self.to = to;
     }
 
-    /// The draft up to `to` took `took_ms` to decode. It is slow when that is longer than the
-    /// audio it added since the draft before: drafts that cannot keep up with the speech. After
-    /// `SLOW_IN_ROW` slow ones in a row drafts are off for good; true when this one turned them
-    /// off. A draft for an older ask (`to` is not the last ask) is not counted.
-    pub fn took(&mut self, to: u32, took_ms: u64) -> bool {
-        if self.off || to != self.to {
+    /// The draft up to `to` took `took_ms`. The next draft comes once twice that time in audio is
+    /// recorded, never sooner than `DRAFT_STEP_MIN`. After `SLOW_IN_ROW` too slow ones in a row
+    /// (`DRAFT_TOO_SLOW_MS`) drafts are off for good; true when this one turned them off.
+    /// `ended` (it was ended before it was done) and a draft for an older ask (`to` is not the
+    /// last ask) change nothing.
+    pub fn took(&mut self, to: u32, took_ms: u64, ended: bool) -> bool {
+        if self.off || ended || to != self.to {
             return false;
         }
-        let added_ms = u64::from(to.saturating_sub(self.before)) * 1000 / u64::from(SAMPLE_RATE);
-        self.slow = if took_ms > added_ms { self.slow + 1 } else { 0 };
+        let samples = took_ms.saturating_mul(2 * u64::from(SAMPLE_RATE)) / 1000;
+        self.step = u32::try_from(samples)
+            .unwrap_or(u32::MAX)
+            .max(DRAFT_STEP_MIN);
+        let slow = took_ms > DRAFT_TOO_SLOW_MS;
+        self.slow = if slow { self.slow.saturating_add(1) } else { 0 };
         self.off = self.slow >= SLOW_IN_ROW;
         self.off
     }
@@ -83,84 +103,165 @@ mod tests {
 
     const MS: u32 = SAMPLE_RATE / 1000;
 
-    /// `Drafts` after drafts asked at each of `asks` (ms), each taking its `took` ms.
-    fn after(asks: &[(u32, u64)]) -> (Drafts, Vec<bool>) {
+    /// `Drafts` after one draft asked at 10 s that took `took_ms`.
+    fn after_one(took_ms: u64) -> Drafts {
         let mut d = Drafts::default();
-        let turned = asks
-            .iter()
-            .map(|&(at, took)| {
-                d.asked(at * MS);
-                d.took(at * MS, took)
-            })
-            .collect();
-        (d, turned)
+        d.asked(10_000 * MS);
+        d.took(10_000 * MS, took_ms, false);
+        d
+    }
+
+    /// The audio from the last ask to the next draft, in samples.
+    fn step(d: &Drafts) -> u32 {
+        (d.to..=u32::MAX).find(|&n| d.due(n)).unwrap() - d.to
     }
 
     #[test]
-    fn a_draft_is_due_one_step_after_the_last_ask() {
-        let mut d = Drafts::default();
+    fn the_first_draft_is_due_at_the_shortest_step() {
+        let d = Drafts::default();
         assert!(!d.due(0));
-        assert!(!d.due(DRAFT_STEP - 1));
-        assert!(d.due(DRAFT_STEP), "exactly one step");
-        d.asked(2_500 * MS);
-        assert!(!d.due(2_500 * MS + DRAFT_STEP - 1));
-        assert!(d.due(2_500 * MS + DRAFT_STEP));
+        assert!(!d.due(DRAFT_STEP_MIN - 1), "one sample short");
+        assert!(d.due(DRAFT_STEP_MIN), "exactly the step");
+        assert!(d.due(u32::MAX));
         assert!(!Drafts::off().due(u32::MAX));
-        d.asked(u32::MAX);
-        assert!(!d.due(u32::MAX), "no overflow");
     }
 
     #[test]
-    fn two_slow_drafts_in_a_row_turn_drafts_off() {
-        let (d, turned) = after(&[(1_000, 1_001), (2_000, 1_001)]);
+    fn the_next_step_is_twice_the_last_draft_never_under_the_shortest() {
+        assert_eq!(step(&after_one(0)), DRAFT_STEP_MIN);
+        let half = u64::from(DRAFT_STEP_MIN / 2 / MS);
+        assert_eq!(step(&after_one(half - 1)), DRAFT_STEP_MIN);
+        assert_eq!(step(&after_one(half)), DRAFT_STEP_MIN);
+        assert_eq!(step(&after_one(half + 1)), DRAFT_STEP_MIN + 2 * MS);
+        assert_eq!(step(&after_one(1_500)), 3 * SAMPLE_RATE);
+    }
+
+    #[test]
+    fn the_step_follows_the_last_draft_not_the_slowest() {
+        let mut d = after_one(2_000);
+        assert_eq!(step(&d), 4 * SAMPLE_RATE);
+        d.asked(20_000 * MS);
+        d.took(20_000 * MS, 100, false);
+        assert_eq!(step(&d), DRAFT_STEP_MIN, "a fast machine is fast again");
+    }
+
+    #[test]
+    fn exactly_the_limit_is_not_too_slow_one_ms_more_is() {
+        let mut d = Drafts::default();
+        for k in 1..=5 {
+            d.asked(k * 10_000 * MS);
+            assert!(!d.took(k * 10_000 * MS, DRAFT_TOO_SLOW_MS, false));
+        }
+        assert!(!d.is_off());
+        d.asked(60_000 * MS);
+        assert!(!d.took(60_000 * MS, DRAFT_TOO_SLOW_MS + 1, false));
+        d.asked(70_000 * MS);
+        assert!(
+            d.took(70_000 * MS, DRAFT_TOO_SLOW_MS + 1, false),
+            "the second in a row"
+        );
         assert!(d.is_off());
-        assert_eq!(turned, [false, true], "the second one turns them off");
-        assert!(!d.due(60_000 * MS));
+        assert!(!d.due(u32::MAX));
     }
 
     #[test]
-    fn a_draft_exactly_as_long_as_its_audio_keeps_up() {
-        let (d, _) = after(&[(1_000, 1_000), (2_000, 1_000), (3_500, 1_500)]);
+    fn one_too_slow_draft_among_fast_ones_changes_nothing() {
+        let mut d = Drafts::default();
+        for k in 1..=12 {
+            let took = if k % 2 == 0 { 10_000 } else { 400 };
+            d.asked(k * 10_000 * MS);
+            assert!(!d.took(k * 10_000 * MS, took, false), "{k}");
+        }
         assert!(!d.is_off());
     }
 
     #[test]
-    fn the_added_audio_is_counted_from_the_draft_before() {
-        // 3 s since the last ask: 2.9 s is fast enough; then 1 s of audio in 1.2 s is slow.
-        let (d, _) = after(&[(1_000, 900), (4_000, 2_900), (5_000, 1_200)]);
+    fn ended_drafts_alone_never_turn_drafts_off() {
+        let mut d = Drafts::default();
+        for k in 1..=20 {
+            d.asked(k * 10_000 * MS);
+            assert!(!d.took(k * 10_000 * MS, 60_000, true), "{k}");
+        }
         assert!(!d.is_off());
-        let (d, _) = after(&[(1_000, 900), (4_000, 3_100), (5_000, 1_200)]);
-        assert!(d.is_off());
+        assert_eq!(step(&d), DRAFT_STEP_MIN, "nor pace them");
     }
 
     #[test]
-    fn one_slow_draft_among_fast_ones_changes_nothing() {
-        let asks: Vec<(u32, u64)> = (1..=12)
-            .map(|k| (k * 1_000, if k % 2 == 0 { 5_000 } else { 400 }))
-            .collect();
-        let (d, turned) = after(&asks);
-        assert!(!d.is_off());
-        assert!(turned.iter().all(|t| !t));
+    fn an_ended_draft_leaves_the_step_as_it_was() {
+        let mut d = after_one(1_500);
+        d.asked(20_000 * MS);
+        d.took(20_000 * MS, 100, true);
+        assert_eq!(step(&d), 3 * SAMPLE_RATE);
+        d.asked(30_000 * MS);
+        d.took(30_000 * MS, 60_000, true);
+        assert_eq!(step(&d), 3 * SAMPLE_RATE);
+    }
+
+    /// Whether drafts that took these (ms; `None`: ended) one after another turn drafts off.
+    fn turned_off(drafts: &[Option<u64>]) -> bool {
+        let mut d = Drafts::default();
+        for (k, took) in (1..).zip(drafts) {
+            d.asked(k * 10_000 * MS);
+            d.took(k * 10_000 * MS, took.unwrap_or(1), took.is_none());
+        }
+        d.is_off()
+    }
+
+    #[test]
+    fn an_ended_draft_neither_counts_nor_breaks_a_slow_row() {
+        let (slow, fast) = (Some(DRAFT_TOO_SLOW_MS + 1), Some(DRAFT_TOO_SLOW_MS));
+        assert!(
+            turned_off(&[slow, None, slow]),
+            "ended does not reset the row"
+        );
+        assert!(turned_off(&[slow, None, None, None, slow]));
+        assert!(!turned_off(&[slow, fast, slow]), "a fast one does");
+        assert!(!turned_off(&[slow, None]));
+        assert!(!turned_off(&[None, slow, None]));
     }
 
     #[test]
     fn drafts_once_off_stay_off_however_fast_later_ones_are() {
-        let mut d = after(&[(1_000, 2_000), (2_000, 2_000)]).0;
+        let mut d = Drafts::default();
+        for k in 1..=2 {
+            d.asked(k * 10_000 * MS);
+            d.took(k * 10_000 * MS, 5_000, false);
+        }
+        assert!(d.is_off());
         for k in 3..10 {
-            d.asked(k * 1_000 * MS);
-            assert!(!d.took(k * 1_000 * MS, 1));
+            d.asked(k * 10_000 * MS);
+            assert!(!d.took(k * 10_000 * MS, 1, false));
             assert!(d.is_off());
+            assert!(!d.due(u32::MAX));
         }
     }
 
     #[test]
-    fn a_draft_for_an_older_ask_is_not_counted() {
+    fn a_draft_for_an_older_ask_changes_nothing() {
         let mut d = Drafts::default();
-        d.asked(1_000 * MS);
-        d.took(1_000 * MS, 5_000);
-        d.asked(2_000 * MS);
-        assert!(!d.took(1_000 * MS, 5_000), "stale");
-        assert!(!d.is_off());
-        assert!(d.took(2_000 * MS, 5_000));
+        d.asked(10_000 * MS);
+        d.took(10_000 * MS, 5_000, false);
+        d.asked(20_000 * MS);
+        let before = d.clone();
+        assert!(!d.took(10_000 * MS, 5_000, false), "stale");
+        assert!(!d.took(10_000 * MS, 0, false), "stale and fast");
+        assert_eq!(d, before, "neither the step nor the count");
+        assert!(d.took(20_000 * MS, 5_000, false));
+    }
+
+    #[test]
+    fn no_overflow_at_the_ends() {
+        let mut d = Drafts::default();
+        d.asked(u32::MAX);
+        assert!(!d.due(u32::MAX));
+        assert!(!d.took(u32::MAX, u64::MAX, false));
+        assert!(!d.due(u32::MAX));
+        let mut d = Drafts::default();
+        d.asked(0);
+        d.took(0, u64::MAX, false);
+        assert!(!d.due(u32::MAX - 1));
+        assert!(d.due(u32::MAX), "the step saturates");
+        d.asked(1);
+        assert!(d.took(1, u64::MAX, false), "the second too slow in a row");
     }
 }

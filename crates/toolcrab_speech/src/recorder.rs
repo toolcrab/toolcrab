@@ -551,7 +551,8 @@ mod tests {
         let (recorder, _rx, path) = record(&dir, fake);
         let mut seen = Vec::new();
         let started = Instant::now();
-        while recorder.flushed() < 3 * FLUSH_EVERY && started.elapsed() < Duration::from_secs(5) {
+        let watched = total as u32 * 3 / 4;
+        while recorder.flushed() < watched && started.elapsed() < Duration::from_secs(5) {
             let flushed = recorder.flushed();
             let on_disk = sample_count(&path).unwrap();
             assert!(flushed <= on_disk, "{flushed} > {on_disk}");
