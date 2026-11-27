@@ -1,6 +1,9 @@
 //! The dictation section's rules, without GPUI: the setup steps still open, the main button,
-//! the hint under it, the rows of the list with their texts, and the section's height.
+//! the hint under it, the rows of the list with their texts, the search and the tag chips that
+//! narrow the list, and the section's height.
 
+use std::collections::HashSet;
+use std::ops::Range;
 use std::time::Duration;
 
 use toolcrab_platform::Permission;
@@ -8,6 +11,8 @@ use toolcrab_ui::calendar::{self, Day};
 use toolcrab_ui::{Presentation, t, tokens};
 
 use super::panel::{Phase, elapsed_text};
+use crate::service::filter::{self, Filter};
+use crate::service::tags::{self, NameError, Tag, TagUse};
 use crate::service::{Delivery, Dictation, MicProblem, ModelState, State};
 
 /// The list shows at most this many dictations, the newest.
@@ -268,13 +273,21 @@ fn preview(text: &str) -> String {
     cut
 }
 
-/// The rows of `dictations` (newest first): at most `MAX_ROWS`, without the one that records
-/// (the button shows it).
-pub fn items(dictations: &[Dictation]) -> Vec<Item> {
+/// The dictations the list holds, of `dictations` (newest first): at most `MAX_ROWS`, without
+/// the one that records (the button shows it).
+pub fn listed(dictations: &[Dictation]) -> Vec<Dictation> {
     dictations
         .iter()
         .filter(|d| d.state != State::Recording)
         .take(MAX_ROWS)
+        .cloned()
+        .collect()
+}
+
+/// The row of each of the `listed` dictations, in their order.
+pub fn items(listed: &[Dictation]) -> Vec<Item> {
+    listed
+        .iter()
         .map(|d| Item {
             id: d.id.clone(),
             started_at: d.started_at,
@@ -285,6 +298,230 @@ pub fn items(dictations: &[Dictation]) -> Vec<Item> {
             error: d.error.clone(),
         })
         .collect()
+}
+
+/// What one view of the list is narrowed to: a search and the chips picked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Narrow {
+    pub query: String,
+    /// Ids of the picked tags; a row needs every one (`Filter::tags`).
+    pub tags: Vec<String>,
+    /// Only the rows without a tag; never together with `tags` (`Filter::untagged`).
+    pub untagged: bool,
+}
+
+/// A chip of the chips row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChipId {
+    /// A tag's id.
+    Tag(String),
+    Untagged,
+}
+
+impl Narrow {
+    /// Picks or unpicks `chip`. "Untagged" and the tags exclude each other, as `Filter` refuses
+    /// both: picking one unpicks the other.
+    pub fn toggle(&mut self, chip: &ChipId) {
+        match chip {
+            ChipId::Untagged => {
+                self.untagged = !self.untagged;
+                self.tags.clear();
+            }
+            ChipId::Tag(id) => {
+                self.untagged = false;
+                if let Some(at) = self.tags.iter().position(|picked| picked == id) {
+                    self.tags.remove(at);
+                } else {
+                    self.tags.push(id.clone());
+                }
+            }
+        }
+    }
+
+    /// Unpicks the tags no tag has any more (deleted while picked).
+    pub fn forget_gone(&mut self, tags: &[TagUse]) {
+        self.tags
+            .retain(|id| tags.iter().any(|known| known.tag.id == *id));
+    }
+
+    /// Whether the search has words or a chip is picked.
+    pub fn narrows(&self) -> bool {
+        !self.query.trim().is_empty() || !self.tags.is_empty() || self.untagged
+    }
+
+    fn filter(&self) -> Filter {
+        let query = self.query.trim();
+        Filter {
+            tags: self.tags.clone(),
+            untagged: self.untagged && self.tags.is_empty(),
+            query: (!query.is_empty()).then(|| query.to_string()),
+            ..Filter::default()
+        }
+    }
+}
+
+/// A row the narrowed list shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// Its place among the listed dictations.
+    pub index: usize,
+    /// With a search, the text around the match on one line and the byte ranges of the
+    /// search's words in it; `None` without a search or without text.
+    pub snippet: Option<(String, Vec<Range<usize>>)>,
+}
+
+/// The rows of `listed` that `narrow` lets through, in their order; every row when nothing
+/// narrows. Picked tags that `tags` no longer has are ignored.
+pub fn shown(listed: &[Dictation], tags: &[TagUse], narrow: &Narrow) -> Vec<Shown> {
+    let mut narrow = narrow.clone();
+    narrow.forget_gone(tags);
+    let known: Vec<Tag> = tags.iter().map(|u| u.tag.clone()).collect();
+    let filter = narrow.filter();
+    let found: HashSet<&str> = match filter::filter(listed, &known, &filter) {
+        Ok(found) => found.into_iter().map(|d| d.id.as_str()).collect(),
+        Err(_) => listed.iter().map(|d| d.id.as_str()).collect(),
+    };
+    let query = filter.query.unwrap_or_default();
+    listed
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| found.contains(d.id.as_str()))
+        .map(|(index, d)| {
+            let line = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let snippet = (!query.is_empty() && !line.is_empty()).then(|| {
+                let snippet = filter::snippet(&line, &query);
+                let ranges = matches(&snippet, &query);
+                (snippet, ranges)
+            });
+            Shown { index, snippet }
+        })
+        .collect()
+}
+
+/// The byte ranges in `text` where a word of `query` occurs, ignoring case; sorted, with
+/// overlapping or touching ones merged.
+pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
+    // Each byte of the lower-case text points back at the bytes of the character it came
+    // from: lower case may change the length of a character.
+    let mut lower = String::new();
+    let mut origin: Vec<Range<usize>> = Vec::new();
+    for (at, c) in text.char_indices() {
+        for l in c.to_lowercase() {
+            lower.push(l);
+            origin.resize(lower.len(), at..at + c.len_utf8());
+        }
+    }
+    let mut found: Vec<Range<usize>> = query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .flat_map(|word| {
+            lower
+                .match_indices(word.as_str())
+                .map(|(at, hit)| origin[at].start..origin[at + hit.len() - 1].end)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    found.sort_by_key(|range| (range.start, range.end));
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(found.len());
+    for range in found {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
+}
+
+/// A chip of the chips row as drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chip {
+    pub id: ChipId,
+    /// The tag's whole name, or "Untagged".
+    pub name: String,
+    /// The dictations it finds.
+    pub count: usize,
+    pub selected: bool,
+}
+
+/// The chips row: one chip per tag in `tags`' order (most used first), then "Untagged" while
+/// `untagged` listed dictations have no tag or it is picked; nothing without tags.
+pub fn chips(tags: &[TagUse], untagged: usize, narrow: &Narrow) -> Vec<Chip> {
+    if tags.is_empty() {
+        return Vec::new();
+    }
+    let mut chips: Vec<Chip> = tags
+        .iter()
+        .map(|u| Chip {
+            id: ChipId::Tag(u.tag.id.clone()),
+            name: u.tag.name.clone(),
+            count: u.count,
+            selected: narrow.tags.contains(&u.tag.id),
+        })
+        .collect();
+    if untagged > 0 || narrow.untagged {
+        chips.push(Chip {
+            id: ChipId::Untagged,
+            name: t!("dictation.section.untagged"),
+            count: untagged,
+            selected: narrow.untagged,
+        });
+    }
+    chips
+}
+
+/// How many of `listed` have no (known) tag.
+pub fn untagged(listed: &[Dictation], tags: &[TagUse]) -> usize {
+    let known: Vec<Tag> = tags.iter().map(|u| u.tag.clone()).collect();
+    listed
+        .iter()
+        .filter(|d| tags::of(&known, d).is_empty())
+        .count()
+}
+
+/// A chip shows at most this many characters of a name; the tooltip has the rest.
+pub const CHIP_CHARS: usize = 16;
+
+/// `name` cut to `CHIP_CHARS` characters, with "…" where it is cut.
+pub fn short_name(name: &str) -> String {
+    if name.chars().count() <= CHIP_CHARS {
+        return name.to_string();
+    }
+    let mut cut: String = name.chars().take(CHIP_CHARS - 1).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    cut
+}
+
+/// The names of the tags of `d`, in its order; ids no tag has are left out.
+pub fn row_tags(tags: &[TagUse], d: &Dictation) -> Vec<String> {
+    let known: Vec<Tag> = tags.iter().map(|u| u.tag.clone()).collect();
+    tags::of(&known, d)
+        .into_iter()
+        .map(|tag| tag.name.clone())
+        .collect()
+}
+
+/// The checklist of a row's tag popover: every tag in `tags`' order, and whether `d` has it.
+pub fn checklist(tags: &[TagUse], d: &Dictation) -> Vec<(Tag, bool)> {
+    tags.iter()
+        .map(|u| (u.tag.clone(), d.labels.contains(&u.tag.id)))
+        .collect()
+}
+
+/// The name to add to a dictation from the popover's field, cleaned; an existing tag's name (any
+/// case) adds that tag.
+pub fn name_to_add(name: &str) -> Result<String, NameError> {
+    tags::clean(name)
+}
+
+/// The new name for tag `id` from the rename field, cleaned; refused when another tag has it.
+pub fn name_to_rename(tags: &[TagUse], id: &str, name: &str) -> Result<String, NameError> {
+    let name = tags::clean(name)?;
+    let known: Vec<Tag> = tags.iter().map(|u| u.tag.clone()).collect();
+    match tags::by_name(&known, &name).filter(|other| other.id != id) {
+        Some(other) => Err(NameError::Taken(other.name.clone())),
+        None => Ok(name),
+    }
 }
 
 /// What a row says besides its text.
@@ -369,12 +606,16 @@ pub const MODEL_STATE_HEIGHT: f32 = 28.0;
 pub const ROW_HEIGHT: f32 = 62.0;
 /// A day header.
 pub const DAY_HEIGHT: f32 = 22.0;
+/// The chips row (extra-small buttons); more chips wrap into the list's room.
+pub const CHIPS_HEIGHT: f32 = 22.0;
 /// The list is sized for this many rows; more scroll.
 const VISIBLE_ROWS: usize = 5;
 
 /// The height the section wants with `steps` open setup steps, `notes` lines of reasons under
-/// the button, and `rows` dictations in `days` day runs (the visible part).
-pub fn section_height(steps: &[Step], notes: usize, rows: usize, days: usize) -> f32 {
+/// the button, and `rows` dictations in `days` day runs (the visible part), with the search
+/// field over any rows and the chips row while `chips`. It does not follow a search, so the
+/// section keeps its size while one is typed.
+pub fn section_height(steps: &[Step], notes: usize, rows: usize, days: usize, chips: bool) -> f32 {
     let setup = if steps.is_empty() {
         0.0
     } else {
@@ -394,7 +635,17 @@ pub fn section_height(steps: &[Step], notes: usize, rows: usize, days: usize) ->
             shown as f32 * (ROW_HEIGHT + tokens::ROW_GAP) + days.min(shown) as f32 * DAY_HEIGHT
         }
     };
-    setup + top + tokens::GAP + list
+    let search = if rows > 0 {
+        tokens::SEARCH_HEIGHT + tokens::GAP
+    } else {
+        0.0
+    };
+    let chips = if rows > 0 && chips {
+        CHIPS_HEIGHT + tokens::GAP
+    } else {
+        0.0
+    };
+    setup + top + tokens::GAP + search + chips + list
 }
 
 #[cfg(test)]
@@ -880,7 +1131,7 @@ mod tests {
 
     #[test]
     fn the_recording_is_not_a_row_and_the_list_keeps_the_newest_two_hundred() {
-        assert!(items(&[dictation_in(State::Recording, "")]).is_empty());
+        assert!(listed(&[dictation_in(State::Recording, "")]).is_empty());
         let many: Vec<Dictation> = (0..MAX_ROWS + 5)
             .map(|n| {
                 let mut d = dictation_in(State::Done, &format!("number {n}"));
@@ -888,11 +1139,18 @@ mod tests {
                 d
             })
             .collect();
-        let rows = items(&many);
+        let rows = items(&listed(&many));
         assert_eq!(rows.len(), MAX_ROWS);
         assert_eq!(rows[0].id, "id-0", "newest first, as given");
         assert_eq!(rows[MAX_ROWS - 1].id, format!("id-{}", MAX_ROWS - 1));
-        assert!(items(&many[..1]).len() == 1 && items(&[]).is_empty());
+        assert!(listed(&many[..1]).len() == 1 && listed(&[]).is_empty());
+        let mut with_recording = many[..3].to_vec();
+        with_recording[1].state = State::Recording;
+        let ids: Vec<String> = items(&listed(&with_recording))
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(ids, ["id-0", "id-2"], "one row per listed dictation");
     }
 
     #[test]
@@ -944,17 +1202,394 @@ mod tests {
 
     #[test]
     fn the_height_grows_with_the_open_steps_and_the_visible_rows_only() {
-        let ready = section_height(&[], 0, 0, 0);
+        let ready = section_height(&[], 0, 0, 0, false);
         assert_eq!(
-            section_height(&[model(false)], 0, 0, 0),
-            section_height(&[model(true)], 0, 0, 0) + MODEL_STATE_HEIGHT,
+            section_height(&[model(false)], 0, 0, 0, false),
+            section_height(&[model(true)], 0, 0, 0, false) + MODEL_STATE_HEIGHT,
             "the model's state row"
         );
-        assert!(section_height(&[model(true), mic(false, true)], 0, 0, 0) > ready);
-        assert!(section_height(&[], 1, 0, 0) > ready, "a reason line");
-        let five = section_height(&[], 0, 5, 1);
-        assert_eq!(section_height(&[], 0, 50, 1), five, "more rows scroll");
-        assert_eq!(section_height(&[], 0, 5, 9), section_height(&[], 0, 5, 5));
-        assert!(section_height(&[], 0, 1, 1) > ready - tokens::EMPTY_STATE_HEIGHT);
+        assert!(section_height(&[model(true), mic(false, true)], 0, 0, 0, false) > ready);
+        assert!(section_height(&[], 1, 0, 0, false) > ready, "a reason line");
+        let five = section_height(&[], 0, 5, 1, false);
+        assert_eq!(
+            section_height(&[], 0, 50, 1, false),
+            five,
+            "more rows scroll"
+        );
+        assert_eq!(
+            section_height(&[], 0, 5, 9, false),
+            section_height(&[], 0, 5, 5, false)
+        );
+        assert!(section_height(&[], 0, 1, 1, false) > ready - tokens::EMPTY_STATE_HEIGHT);
+    }
+
+    #[test]
+    fn the_search_and_the_chips_add_their_rows_only_over_a_list() {
+        let none = section_height(&[], 0, 0, 0, false);
+        assert_eq!(
+            section_height(&[], 0, 0, 0, true),
+            none,
+            "no dictations: no search field and no chips"
+        );
+        let list = section_height(&[], 0, 3, 1, false);
+        let bare = 3.0 * (ROW_HEIGHT + tokens::ROW_GAP) + DAY_HEIGHT;
+        assert_eq!(
+            list - none,
+            bare - tokens::EMPTY_STATE_HEIGHT + tokens::SEARCH_HEIGHT + tokens::GAP,
+            "the search field over the rows"
+        );
+        assert_eq!(
+            section_height(&[], 0, 3, 1, true) - list,
+            CHIPS_HEIGHT + tokens::GAP,
+            "one chips row"
+        );
+    }
+
+    fn tag_use(id: &str, name: &str, count: usize) -> TagUse {
+        TagUse {
+            tag: Tag {
+                id: id.into(),
+                name: name.into(),
+                created_at: 0,
+            },
+            count,
+        }
+    }
+
+    fn tagged(id: &str, state: State, text: &str, labels: &[&str]) -> Dictation {
+        let mut d = dictation_in(state, text);
+        d.id = id.into();
+        d.labels = labels.iter().map(|l| l.to_string()).collect();
+        d
+    }
+
+    /// Newest first, as the list holds them.
+    fn listed_fixture() -> (Vec<Dictation>, Vec<TagUse>) {
+        let list = vec![
+            tagged("e", State::Transcribing, "", &["t1"]),
+            tagged("d", State::Done, "Plan the trip\nto  Kyiv", &["t2", "gone"]),
+            tagged("c", State::Done, "Call the bank tomorrow", &[]),
+            tagged("b", State::Done, "Привет, Мир: новая идея", &["t1", "t2"]),
+            tagged("a", State::Failed, "", &[]),
+        ];
+        let tags = vec![
+            tag_use("t1", "Работа", 2),
+            tag_use("t2", "ideas", 2),
+            tag_use("t3", "unused", 0),
+        ];
+        (list, tags)
+    }
+
+    fn ids(list: &[Dictation], shown: &[Shown]) -> Vec<String> {
+        shown.iter().map(|s| list[s.index].id.clone()).collect()
+    }
+
+    fn narrow(query: &str, tags: &[&str], untagged: bool) -> Narrow {
+        Narrow {
+            query: query.into(),
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            untagged,
+        }
+    }
+
+    #[test]
+    fn nothing_narrowed_shows_every_row_in_order_without_snippets() {
+        let (list, tags) = listed_fixture();
+        let all = shown(&list, &tags, &Narrow::default());
+        assert_eq!(ids(&list, &all), ["e", "d", "c", "b", "a"]);
+        assert!(all.iter().all(|s| s.snippet.is_none()));
+        assert!(!Narrow::default().narrows());
+        assert!(!narrow("  \t ", &[], false).narrows(), "blank search");
+        assert_eq!(
+            ids(&list, &shown(&list, &tags, &narrow("   ", &[], false))),
+            ["e", "d", "c", "b", "a"],
+            "a blank search narrows nothing"
+        );
+        assert!(shown(&[], &tags, &narrow("x", &["t1"], false)).is_empty());
+        assert!(shown(&[], &[], &Narrow::default()).is_empty());
+    }
+
+    #[test]
+    fn a_search_finds_text_in_any_case_and_marks_the_match() {
+        let (list, tags) = listed_fixture();
+        let found = shown(&list, &tags, &narrow("BANK", &[], false));
+        assert_eq!(ids(&list, &found), ["c"]);
+        let (snippet, ranges) = found[0].snippet.clone().unwrap();
+        assert_eq!(snippet, "Call the bank tomorrow");
+        assert_eq!(&snippet[ranges[0].clone()], "bank");
+        let cyrillic = shown(&list, &tags, &narrow("мир", &[], false));
+        let (snippet, ranges) = cyrillic[0].snippet.clone().unwrap();
+        assert_eq!(
+            &snippet[ranges[0].clone()],
+            "Мир",
+            "byte ranges of two-byte letters"
+        );
+        let lines = shown(&list, &tags, &narrow("trip", &[], false));
+        assert_eq!(
+            lines[0].snippet.as_ref().unwrap().0,
+            "Plan the trip to Kyiv",
+            "the snippet is one line"
+        );
+        assert!(
+            shown(&list, &tags, &narrow("zebra", &[], false)).is_empty(),
+            "no match"
+        );
+        assert!(
+            shown(&list, &tags, &narrow("bank zebra", &[], false)).is_empty(),
+            "every word must occur"
+        );
+    }
+
+    #[test]
+    fn a_long_text_shows_the_part_around_the_match() {
+        let long = format!("{} needle {}", "a ".repeat(100), "b ".repeat(100));
+        let list = vec![tagged("x", State::Done, &long, &[])];
+        let found = shown(&list, &[], &narrow("needle", &[], false));
+        let (snippet, ranges) = found[0].snippet.clone().unwrap();
+        assert!(
+            snippet.starts_with('…') && snippet.ends_with('…'),
+            "{snippet}"
+        );
+        assert_eq!(&snippet[ranges[0].clone()], "needle");
+    }
+
+    #[test]
+    fn a_search_also_finds_tag_names_and_a_textless_row_shows_its_status() {
+        let (list, tags) = listed_fixture();
+        let found = shown(&list, &tags, &narrow("работа", &[], false));
+        assert_eq!(ids(&list, &found), ["e", "b"]);
+        assert_eq!(found[0].snippet, None, "transcribing, no text yet");
+        let (snippet, ranges) = found[1].snippet.clone().unwrap();
+        assert_eq!(snippet, "Привет, Мир: новая идея");
+        assert!(ranges.is_empty(), "the match is in the tag name");
+    }
+
+    #[test]
+    fn picked_tags_need_every_one_and_combine_with_the_search() {
+        let (list, tags) = listed_fixture();
+        assert_eq!(
+            ids(&list, &shown(&list, &tags, &narrow("", &["t1"], false))),
+            ["e", "b"],
+            "a transcribing row stays under a tag"
+        );
+        assert_eq!(
+            ids(
+                &list,
+                &shown(&list, &tags, &narrow("", &["t1", "t2"], false))
+            ),
+            ["b"]
+        );
+        assert_eq!(
+            ids(&list, &shown(&list, &tags, &narrow("trip", &["t2"], false))),
+            ["d"]
+        );
+        assert!(shown(&list, &tags, &narrow("trip", &["t1"], false)).is_empty());
+        assert!(shown(&list, &tags, &narrow("", &["t3"], false)).is_empty());
+    }
+
+    #[test]
+    fn untagged_counts_unknown_ids_as_no_tag() {
+        let (list, tags) = listed_fixture();
+        assert_eq!(
+            ids(&list, &shown(&list, &tags, &narrow("", &[], true))),
+            ["c", "a"]
+        );
+        assert_eq!(untagged(&list, &tags), 2);
+        assert_eq!(untagged(&list, &[]), 5, "no tags: every row");
+        assert_eq!(
+            ids(&list, &shown(&list, &tags, &narrow("call", &[], true))),
+            ["c"]
+        );
+    }
+
+    #[test]
+    fn a_tag_deleted_while_picked_is_ignored_and_forgotten() {
+        let (list, mut tags) = listed_fixture();
+        tags.retain(|u| u.tag.id != "t1");
+        let picked = narrow("", &["t1", "t2"], false);
+        assert_eq!(
+            ids(&list, &shown(&list, &tags, &picked)),
+            ["d", "b"],
+            "only the tag that is left narrows"
+        );
+        assert_eq!(
+            ids(&list, &shown(&list, &tags, &narrow("", &["t1"], false))),
+            ["e", "d", "c", "b", "a"],
+            "the only picked tag is gone: every row"
+        );
+        let mut kept = picked.clone();
+        kept.forget_gone(&tags);
+        assert_eq!(kept.tags, ["t2"]);
+        kept.forget_gone(&[]);
+        assert!(kept.tags.is_empty() && !kept.narrows());
+    }
+
+    #[test]
+    fn untagged_and_tags_exclude_each_other_when_picked() {
+        let mut picked = Narrow::default();
+        picked.toggle(&ChipId::Tag("t1".into()));
+        picked.toggle(&ChipId::Tag("t2".into()));
+        assert_eq!(picked.tags, ["t1", "t2"]);
+        assert!(!picked.untagged);
+        picked.toggle(&ChipId::Tag("t1".into()));
+        assert_eq!(picked.tags, ["t2"], "a second click unpicks");
+        picked.toggle(&ChipId::Untagged);
+        assert!(picked.tags.is_empty() && picked.untagged);
+        picked.toggle(&ChipId::Tag("t3".into()));
+        assert_eq!(picked.tags, ["t3"]);
+        assert!(!picked.untagged);
+        picked.toggle(&ChipId::Untagged);
+        picked.toggle(&ChipId::Untagged);
+        assert_eq!(
+            picked,
+            Narrow::default(),
+            "untagged off again, the tags stay cleared"
+        );
+        let (list, tags) = listed_fixture();
+        assert_eq!(
+            ids(&list, &shown(&list, &tags, &narrow("", &["t1"], true))),
+            ["e", "b"],
+            "both set by hand: the tags win, nothing is refused"
+        );
+    }
+
+    #[test]
+    fn chips_follow_the_tags_order_and_show_untagged_only_when_it_finds_rows() {
+        let (_, tags) = listed_fixture();
+        let picked = narrow("", &["t2"], false);
+        let row = chips(&tags, 2, &picked);
+        let seen: Vec<(ChipId, &str, usize, bool)> = row
+            .iter()
+            .map(|c| (c.id.clone(), c.name.as_str(), c.count, c.selected))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (ChipId::Tag("t1".into()), "Работа", 2, false),
+                (ChipId::Tag("t2".into()), "ideas", 2, true),
+                (ChipId::Tag("t3".into()), "unused", 0, false),
+                (ChipId::Untagged, "Untagged", 2, false),
+            ]
+        );
+        assert_eq!(
+            chips(&tags, 0, &Narrow::default()).len(),
+            3,
+            "no untagged rows"
+        );
+        let only_untagged = chips(&tags, 0, &narrow("", &[], true));
+        assert!(
+            only_untagged.last().unwrap().selected,
+            "picked stays to be unpicked"
+        );
+        assert!(
+            chips(&[], 5, &narrow("", &[], true)).is_empty(),
+            "no tags: no chips"
+        );
+        assert!(
+            chips(&tags, 0, &narrow("", &["gone"], false))
+                .iter()
+                .all(|c| !c.selected),
+            "a gone tag selects nothing"
+        );
+    }
+
+    #[test]
+    fn many_tags_all_get_a_chip() {
+        let tags: Vec<TagUse> = (0..120)
+            .map(|i| tag_use(&format!("t{i}"), &format!("tag {i}"), 120 - i))
+            .collect();
+        let row = chips(&tags, 0, &Narrow::default());
+        assert_eq!(row.len(), 120);
+        assert_eq!(row[0].count, 120, "most used first");
+    }
+
+    #[test]
+    fn long_names_are_cut_on_a_chip_by_characters() {
+        assert_eq!(short_name("work"), "work");
+        let exact = "ж".repeat(CHIP_CHARS);
+        assert_eq!(short_name(&exact), exact, "exactly the limit stays");
+        let long = "ж".repeat(40);
+        let cut = short_name(&long);
+        assert_eq!(cut.chars().count(), CHIP_CHARS);
+        assert!(cut.ends_with('…'));
+        assert_eq!(
+            short_name("fifteen letters x"),
+            "fifteen letters…",
+            "no space before the mark"
+        );
+        assert_eq!(short_name(""), "");
+    }
+
+    #[test]
+    fn a_row_shows_its_known_tags_in_its_order() {
+        let (list, tags) = listed_fixture();
+        assert_eq!(
+            row_tags(&tags, &list[1]),
+            ["ideas"],
+            "an unknown id is left out"
+        );
+        assert_eq!(row_tags(&tags, &list[3]), ["Работа", "ideas"]);
+        assert!(row_tags(&tags, &list[2]).is_empty());
+        assert!(row_tags(&[], &list[3]).is_empty());
+    }
+
+    #[test]
+    fn the_checklist_lists_every_tag_and_ticks_the_rows_own() {
+        let (list, tags) = listed_fixture();
+        let ticks: Vec<(String, bool)> = checklist(&tags, &list[3])
+            .into_iter()
+            .map(|(tag, on)| (tag.id, on))
+            .collect();
+        assert_eq!(
+            ticks,
+            [("t1", true), ("t2", true), ("t3", false)].map(|(id, on)| (id.to_string(), on))
+        );
+        assert!(checklist(&[], &list[3]).is_empty());
+        assert!(checklist(&tags, &list[2]).iter().all(|(_, on)| !on));
+    }
+
+    #[test]
+    fn names_are_cleaned_and_a_rename_refuses_another_tags_name() {
+        let (_, tags) = listed_fixture();
+        assert_eq!(name_to_add("  new   tag ").unwrap(), "new tag");
+        assert_eq!(
+            name_to_add("IDEAS").unwrap(),
+            "IDEAS",
+            "the service adds the existing tag"
+        );
+        assert_eq!(name_to_add(" \n "), Err(NameError::Empty));
+        assert_eq!(
+            name_to_add(&"x".repeat(tags::MAX_CHARS + 1)),
+            Err(NameError::TooLong)
+        );
+        assert!(name_to_add(&"ж".repeat(tags::MAX_CHARS)).is_ok());
+        assert_eq!(
+            name_to_rename(&tags, "t1", "IDEAS"),
+            Err(NameError::Taken("ideas".into()))
+        );
+        assert_eq!(
+            name_to_rename(&tags, "t1", "работа").unwrap(),
+            "работа",
+            "its own name in another case"
+        );
+        assert_eq!(name_to_rename(&tags, "t1", ""), Err(NameError::Empty));
+        assert_eq!(name_to_rename(&[], "t1", " job ").unwrap(), "job");
+    }
+
+    #[test]
+    fn matches_merge_overlaps_and_survive_case_changes_in_length() {
+        assert_eq!(matches("a bank, a Bank", "BANK"), [2..6, 10..14]);
+        assert_eq!(matches("banana", "ana nan"), vec![1..5], "overlaps merged");
+        assert_eq!(matches("banana", "an"), vec![1..5], "touching ones too");
+        assert!(matches("banana", "").is_empty());
+        assert!(matches("", "x").is_empty());
+        let text = "İstanbul ist";
+        let found = matches(text, "ist");
+        assert_eq!(&text[found[found.len() - 1].clone()], "ist");
+        assert!(
+            found
+                .iter()
+                .all(|r| text.is_char_boundary(r.start) && text.is_char_boundary(r.end))
+        );
     }
 }

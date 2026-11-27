@@ -577,7 +577,8 @@ gpui_kit_assets::icon_assets!(
         Package,
         House,
         Lock,
-        Bot
+        Bot,
+        Pencil
     ]
 );
 

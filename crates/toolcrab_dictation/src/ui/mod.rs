@@ -22,7 +22,7 @@ use toolcrab_ui::{key, t};
 
 use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
-use crate::service::{MicProblem, ModelState};
+use crate::service::{Dictation, MicProblem, ModelState, TagUse};
 
 /// The least time between two updates of the model: a download reports every megabyte.
 const UPDATE_GAP: Duration = Duration::from_millis(100);
@@ -162,8 +162,13 @@ pub struct DictationModel {
     pub mic: Option<MicProblem>,
     /// The end of the panel's dictation decoded so far (`panel::draft`, `panel::tail`).
     pub draft: Option<SharedString>,
-    /// The rows of the list, rebuilt only when the service's `Snapshot::revision` changes.
+    /// The dictations of the list (`logic::listed`), taken again only when the service's
+    /// `Snapshot::revision` changes.
+    pub listed: Rc<Vec<Dictation>>,
+    /// The row of each of `listed`, in its order.
     pub items: Rc<Vec<logic::Item>>,
+    /// Every tag with its use count, most used first; a rename changes no revision.
+    pub tags: Rc<Vec<TagUse>>,
     revision: u64,
     /// Why the last start from the section did not happen; cleared by the next change of phase.
     pub refusal: Option<String>,
@@ -185,7 +190,9 @@ impl DictationModel {
                 model: None,
                 mic: None,
                 draft: None,
+                listed: Rc::default(),
                 items: Rc::default(),
+                tags: Rc::default(),
                 revision: 0,
                 refusal: None,
             };
@@ -224,9 +231,10 @@ impl DictationModel {
         let revision = self.revision;
         let rows = shared
             .read_snapshot(|s| {
-                (s.revision != revision).then(|| (s.revision, logic::items(&s.dictations)))
+                (s.revision != revision).then(|| (s.revision, logic::listed(&s.dictations)))
             })
             .flatten();
+        let tags = shared.read_snapshot(|s| s.tags.clone()).unwrap_or_default();
         let mut changed = false;
         if self.phase != phase {
             self.refusal = None;
@@ -241,12 +249,17 @@ impl DictationModel {
         }
         (self.recording, self.phase, self.model, self.mic, self.draft) =
             (recording, phase, state, mic, draft);
-        if let Some((revision, items)) = rows {
+        if let Some((revision, listed)) = rows {
             self.revision = revision;
-            if *self.items != items {
-                self.items = Rc::new(items);
+            if *self.listed != listed {
+                self.items = Rc::new(logic::items(&listed));
+                self.listed = Rc::new(listed);
                 changed = true;
             }
+        }
+        if *self.tags != tags {
+            self.tags = Rc::new(tags);
+            changed = true;
         }
         changed
     }

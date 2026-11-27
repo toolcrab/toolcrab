@@ -1,20 +1,26 @@
 //! The dictation section, one view for the popover, the island and the main window: the button
 //! that starts and stops a dictation with the hint under it, the setup steps while something is
-//! missing, and the recent dictations by day with Copy, Try again and Delete.
+//! missing, and the recent dictations by day with Copy, Try again and Delete, a search and tag
+//! chips over them, and each row's tags.
 
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, AnyView, App, Context, Entity, FontFeatures, SharedString, Subscription,
-    Task, Window, div, px,
+    Anchor, AnyElement, AnyView, App, Context, Entity, Focusable, FontFeatures, HighlightStyle,
+    SharedString, StyledText, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::popover::Popover;
 use gpui_component::spinner::Spinner;
-use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_component::tag::Tag as TagChip;
+use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::{Capability, Permission, SystemSetting};
@@ -25,11 +31,15 @@ use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, host, icon_button
 use super::DictationModel;
 use super::contract::{DictationUi, dictation_settings, model_label, model_state};
 use super::logic::{
-    self, MainButton, RowView, Status, Step, blocker_text, day_text, main_button, mic_problem_text,
-    row_view, section_height, setup, status_text,
+    self, ChipId, MainButton, Narrow, RowView, Status, Step, blocker_text, day_text, main_button,
+    mic_problem_text, row_view, section_height, setup, status_text,
 };
 use super::panel::{self, BARS, Phase, bars, elapsed_text};
-use crate::commands::{COPY, DELETE, MIC_ASKED, MIC_BLOCKED, MicAccess, RETRY, TOGGLE, mic_access};
+use crate::commands::{
+    COPY, DELETE, MIC_ASKED, MIC_BLOCKED, MicAccess, RETRY, TAG_ADD, TAG_DELETE, TAG_REMOVE,
+    TAG_RENAME, TOGGLE, mic_access, name_refusal,
+};
+use crate::service::NameError;
 use crate::{ID, Shared};
 
 /// How often the level and the time are redrawn while recording.
@@ -79,17 +89,18 @@ fn offset_at(unix_ms: u64) -> i32 {
 /// The section's height now, from the model.
 pub fn wanted_height(cx: &App) -> f32 {
     let Some(ui) = cx.try_global::<DictationUi>() else {
-        return section_height(&[], 0, 0, 0);
+        return section_height(&[], 0, 0, 0, false);
     };
     let model = ui.0.read(cx);
     let notes = usize::from(model.refusal.is_some()) + usize::from(model.mic.is_some());
     let items = model.items.clone();
+    let chips = !model.tags.is_empty();
     let today = calendar::local_day(now_ms(), offset_at(now_ms()));
     let days = calendar::runs(&items, |item| {
         calendar::day(item.started_at, offset_at(item.started_at), today)
     })
     .len();
-    section_height(&steps(cx), notes, items.len(), days)
+    section_height(&steps(cx), notes, items.len(), days, chips)
 }
 
 pub fn section(
@@ -160,6 +171,36 @@ fn dispatch_on(name: &'static str, id: &str, cx: &mut App) {
     host::dispatch(Command::new(name, json!({ "id": id })), cx);
 }
 
+fn dispatch_with(name: &'static str, args: serde_json::Value, cx: &mut App) {
+    host::dispatch(Command::new(name, args), cx);
+}
+
+/// A refused tag name, in the app's language.
+fn name_text(error: &NameError) -> String {
+    name_refusal(&toolcrab_ui::i18n::locale(), error)
+}
+
+/// The text fields, made on the first draw: an input needs the window.
+struct Fields {
+    search: Entity<InputState>,
+    /// The new tag in a row's tag popover.
+    new_tag: Entity<InputState>,
+    /// The new name in the tags popover.
+    rename: Entity<InputState>,
+    /// The placeholders as last set, set again when the language changes.
+    placeholders: [String; 2],
+    _events: Vec<Subscription>,
+}
+
+/// What the tags popover of the chips row shows for one tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Manage {
+    List,
+    Rename(String),
+    /// Asks once: a tag comes off every dictation.
+    Delete(String),
+}
+
 pub struct DictationSection {
     model: Entity<DictationModel>,
     shared: Arc<Shared>,
@@ -170,6 +211,15 @@ pub struct DictationSection {
     tick: Option<Task<()>>,
     /// Reads a permission again after its Allow.
     permission_watch: Option<Task<()>>,
+    fields: Option<Fields>,
+    narrow: Narrow,
+    /// The row whose tag popover is open; its "+" stays shown.
+    tagging: Option<String>,
+    /// Why the tag popover's last name was refused.
+    tag_error: Option<String>,
+    manage: Manage,
+    /// Why the last rename was refused.
+    rename_error: Option<String>,
     _model: Subscription,
 }
 
@@ -189,8 +239,149 @@ impl DictationSection {
             close,
             tick: None,
             permission_watch: None,
+            fields: None,
+            narrow: Narrow::default(),
+            tagging: None,
+            tag_error: None,
+            manage: Manage::List,
+            rename_error: None,
             _model: observed,
         }
+    }
+
+    /// Makes the fields on the first draw and follows a change of language.
+    fn ensure_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholders = [
+            t!("dictation.section.search"),
+            t!("dictation.section.new_tag"),
+        ];
+        if let Some(fields) = &mut self.fields {
+            if fields.placeholders != placeholders {
+                fields.placeholders = placeholders.clone();
+                let [search, new_tag] = placeholders;
+                fields
+                    .search
+                    .update(cx, |input, cx| input.set_placeholder(search, window, cx));
+                fields
+                    .new_tag
+                    .update(cx, |input, cx| input.set_placeholder(new_tag, window, cx));
+            }
+            return;
+        }
+        let [search_text, new_tag_text] = placeholders.clone();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(search_text));
+        let new_tag = cx.new(|cx| InputState::new(window, cx).placeholder(new_tag_text));
+        let rename = cx.new(|cx| InputState::new(window, cx));
+        let events = vec![
+            cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.narrow.query = search.read(cx).value().to_string();
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(
+                &new_tag,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.add_new_tag(window, cx),
+                    InputEvent::Change if this.tag_error.is_some() => {
+                        this.tag_error = None;
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &rename,
+                window,
+                |this, _, event: &InputEvent, _, cx| match event {
+                    InputEvent::PressEnter { .. } => this.save_rename(cx),
+                    InputEvent::Change if this.rename_error.is_some() => {
+                        this.rename_error = None;
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            ),
+        ];
+        self.fields = Some(Fields {
+            search,
+            new_tag,
+            rename,
+            placeholders,
+            _events: events,
+        });
+    }
+
+    fn toggle_chip(&mut self, chip: &ChipId, cx: &mut Context<Self>) {
+        self.narrow.toggle(chip);
+        cx.notify();
+    }
+
+    /// A row's tag popover opened (`Some`) or closed: the field starts empty.
+    fn set_tagging(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.tagging = id;
+        self.tag_error = None;
+        if let Some(fields) = &self.fields {
+            fields
+                .new_tag
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Adds the tag named in the popover's field to the row it is open for.
+    fn add_new_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(id), Some(fields)) = (self.tagging.clone(), &self.fields) else {
+            return;
+        };
+        let typed = fields.new_tag.read(cx).value().to_string();
+        match logic::name_to_add(&typed) {
+            Ok(name) => {
+                dispatch_with(TAG_ADD, json!({ "id": id, "tag": name }), cx);
+                self.tag_error = None;
+                let field = fields.new_tag.clone();
+                field.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            Err(error) => self.tag_error = Some(name_text(&error)),
+        }
+        cx.notify();
+    }
+
+    fn start_rename(&mut self, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.manage = Manage::Rename(id.to_string());
+        self.rename_error = None;
+        if let Some(fields) = &self.fields {
+            let name = name.to_string();
+            fields.rename.update(cx, |input, cx| {
+                input.set_value(name, window, cx);
+                input.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn save_rename(&mut self, cx: &mut Context<Self>) {
+        let (Manage::Rename(id), Some(fields)) = (self.manage.clone(), &self.fields) else {
+            return;
+        };
+        let typed = fields.rename.read(cx).value().to_string();
+        let tags = self.model.read(cx).tags.clone();
+        match logic::name_to_rename(&tags, &id, &typed) {
+            Ok(name) => {
+                dispatch_with(TAG_RENAME, json!({ "tag": id, "name": name }), cx);
+                self.manage = Manage::List;
+                self.rename_error = None;
+            }
+            Err(error) => self.rename_error = Some(name_text(&error)),
+        }
+        cx.notify();
+    }
+
+    fn set_manage(&mut self, manage: Manage, cx: &mut Context<Self>) {
+        self.manage = manage;
+        self.rename_error = None;
+        cx.notify();
     }
 
     /// The click on the main button: in the main window it toggles at once; in a panel the
@@ -488,7 +679,17 @@ impl DictationSection {
         )
     }
 
-    fn row(&self, id: &str, row: RowView, cx: &App) -> AnyElement {
+    /// One row: its text (or the snippet around a search's match, the match marked), its time,
+    /// status and tags; then Try again when it failed, "+" for its tags (shown on hover or while
+    /// open), More and Copy nearest the edge.
+    fn row(
+        &self,
+        id: &str,
+        row: RowView,
+        snippet: Option<(String, Vec<Range<usize>>)>,
+        tags: Vec<String>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let status = status_text(&row.status).map(|text| {
@@ -505,30 +706,51 @@ impl DictationSection {
                 })
                 .child(div().min_w_0().truncate().text_color(color).child(text))
         });
-        let has_text = !row.text.is_empty();
+        let mark = HighlightStyle {
+            background_color: Some(theme.warning.opacity(0.35)),
+            font_weight: Some(gpui::FontWeight::SEMIBOLD),
+            ..HighlightStyle::default()
+        };
+        let text: Option<AnyElement> = match snippet {
+            Some((snippet, ranges)) => Some(
+                StyledText::new(snippet)
+                    .with_highlights(ranges.into_iter().map(|range| (range, mark)))
+                    .into_any_element(),
+            ),
+            None if !row.text.is_empty() => Some(row.text.clone().into_any_element()),
+            None => None,
+        };
+        let chips = tags.into_iter().map(|name| {
+            TagChip::secondary()
+                .xsmall()
+                .flex_none()
+                .child(logic::short_name(&name))
+        });
         let body = v_flex()
             .flex_1()
             .min_w_0()
             .gap_0p5()
-            .when(has_text, |body| {
+            .when_some(text, |body, text| {
                 body.child(
                     div()
                         .text_size(px(tokens::TEXT_BODY))
                         .line_clamp(2)
                         .text_ellipsis()
-                        .child(row.text.clone()),
+                        .child(text),
                 )
             })
             .child(
                 h_flex()
                     .gap_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .text_size(px(tokens::TEXT_SMALL))
                     .child(div().flex_none().text_color(muted).child(row.meta.clone()))
                     .when_some(status, |line, status| {
                         line.child(div().flex_none().text_color(muted).child("·"))
                             .child(status)
-                    }),
+                    })
+                    .children(chips),
             );
         let element = |name: &str| SharedString::from(format!("dictation-{name}-{id}"));
         let retry = row.can_retry.then(|| {
@@ -556,7 +778,10 @@ impl DictationSection {
         let copy = icon_button(element("copy"), Lucide::Copy, t!("dictation.section.copy"))
             .disabled(!row.can_copy)
             .on_click(move |_, _, cx| dispatch_on(COPY, &copy_id, cx));
+        let group = element("row");
+        let open = self.tagging.as_deref() == Some(id);
         h_flex()
+            .group(group.clone())
             .px_2()
             .py_1()
             .gap(px(tokens::GAP))
@@ -565,31 +790,373 @@ impl DictationSection {
             .hover(|row| row.bg(theme.muted.opacity(0.5)))
             .child(body)
             .children(retry)
+            .child(
+                div()
+                    .when(!open, |plus| plus.opacity(0.0))
+                    .group_hover(group, |plus| plus.opacity(1.0))
+                    .child(self.tag_popover(id, cx)),
+            )
             .child(more)
             .child(copy)
             .into_any_element()
     }
 
-    fn list(&self, cx: &App) -> AnyElement {
+    /// The "+" of row `id` and its popover: every tag as a checkbox, then a field for a new one.
+    fn tag_popover(&self, id: &str, cx: &Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let row = id.to_string();
+        let opened = view.clone();
+        let focus = self
+            .fields
+            .as_ref()
+            .map(|fields| fields.new_tag.focus_handle(cx));
+        Popover::new(SharedString::from(format!("dictation-tags-{id}")))
+            .anchor(Anchor::TopRight)
+            .trigger(icon_button(
+                SharedString::from(format!("dictation-tag-{id}")),
+                Lucide::Plus,
+                t!("dictation.section.tags"),
+            ))
+            .when_some(focus, |popover, focus| popover.track_focus(&focus))
+            .on_open_change(move |open, window, cx| {
+                let row = open.then(|| row.clone());
+                let _ = opened.update(cx, |view, cx| view.set_tagging(row, window, cx));
+            })
+            .content({
+                let id = id.to_string();
+                move |_, _, cx| {
+                    view.update(cx, |view, cx| view.tag_menu(&id, cx))
+                        .unwrap_or_else(|_| div().into_any_element())
+                }
+            })
+            .into_any_element()
+    }
+
+    fn tag_menu(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let model = self.model.read(cx);
+        let Some(dictation) = model.listed.iter().find(|d| d.id == id) else {
+            return div().into_any_element();
+        };
+        let boxes: Vec<AnyElement> = logic::checklist(&model.tags, dictation)
+            .into_iter()
+            .map(|(tag, on)| {
+                let row = id.to_string();
+                Checkbox::new(SharedString::from(format!("dictation-tag-{id}-{}", tag.id)))
+                    .label(tag.name.clone())
+                    .checked(on)
+                    .on_click(move |checked, _, cx| {
+                        if *checked {
+                            dispatch_with(TAG_ADD, json!({ "id": row, "tag": tag.name }), cx);
+                        } else {
+                            dispatch_with(TAG_REMOVE, json!({ "id": row, "tag": tag.id }), cx);
+                        }
+                    })
+                    .into_any_element()
+            })
+            .collect();
         let theme = cx.theme();
-        let items = self.model.read(cx).items.clone();
-        if items.is_empty() {
-            return div()
+        let error = self.tag_error.clone().map(|error| {
+            div()
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(theme.danger)
+                .child(error)
+        });
+        let field = self.fields.as_ref().map(|fields| {
+            h_flex()
+                .gap_1()
+                .items_center()
+                .child(div().flex_1().child(Input::new(&fields.new_tag).xsmall()))
+                .child(
+                    Button::new("dictation-tag-add")
+                        .xsmall()
+                        .primary()
+                        .label(t!("dictation.section.add_tag"))
+                        .on_click(cx.listener(|view, _, window, cx| view.add_new_tag(window, cx))),
+                )
+        });
+        v_flex()
+            .w(px(POPOVER_WIDTH))
+            .gap(px(tokens::GAP))
+            .when(!boxes.is_empty(), |menu| {
+                menu.child(
+                    v_flex()
+                        .id("dictation-tag-boxes")
+                        .max_h(px(LIST_MAX_HEIGHT))
+                        .overflow_y_scroll()
+                        .gap_1()
+                        .children(boxes),
+                )
+            })
+            .children(field)
+            .children(error)
+            .into_any_element()
+    }
+
+    /// The "…" at the end of the chips row and its popover: each tag with Rename and Delete.
+    fn manage_popover(&self, cx: &Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let opened = view.clone();
+        Popover::new("dictation-tags-manage")
+            .anchor(Anchor::TopRight)
+            .trigger(icon_button(
+                "dictation-tags-manage-open",
+                Lucide::Ellipsis,
+                t!("dictation.section.manage_tags"),
+            ))
+            .on_open_change(move |_, _, cx| {
+                let _ = opened.update(cx, |view, cx| view.set_manage(Manage::List, cx));
+            })
+            .content(move |_, _, cx| {
+                view.update(cx, |view, cx| view.manage_menu(cx))
+                    .unwrap_or_else(|_| div().into_any_element())
+            })
+            .into_any_element()
+    }
+
+    fn manage_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let tags = self.model.read(cx).tags.clone();
+        let rows: Vec<AnyElement> = tags
+            .iter()
+            .map(|u| {
+                let (tag_id, name) = (u.tag.id.clone(), u.tag.name.clone());
+                let element = |what: &str| SharedString::from(format!("dictation-{what}-{tag_id}"));
+                let theme = cx.theme();
+                let small = |text: String, color| {
+                    div()
+                        .text_size(px(tokens::TEXT_SMALL))
+                        .text_color(color)
+                        .child(text)
+                };
+                match &self.manage {
+                    Manage::Rename(id) if *id == tag_id => {
+                        let error = self
+                            .rename_error
+                            .clone()
+                            .map(|error| small(error, theme.danger));
+                        let field = self.fields.as_ref().map(|fields| {
+                            div().flex_1().child(Input::new(&fields.rename).xsmall())
+                        });
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .children(field)
+                                    .child(
+                                        Button::new(element("rename-cancel"))
+                                            .xsmall()
+                                            .ghost()
+                                            .label(t!("dictation.section.cancel"))
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.set_manage(Manage::List, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(element("rename-save"))
+                                            .xsmall()
+                                            .primary()
+                                            .label(t!("dictation.section.save"))
+                                            .on_click(
+                                                cx.listener(|view, _, _, cx| view.save_rename(cx)),
+                                            ),
+                                    ),
+                            )
+                            .children(error)
+                            .into_any_element()
+                    }
+                    Manage::Delete(id) if *id == tag_id => {
+                        let delete_id = tag_id.clone();
+                        v_flex()
+                            .gap_1()
+                            .child(small(
+                                t!("dictation.section.delete_tag_question", name = name),
+                                theme.foreground,
+                            ))
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .justify_end()
+                                    .child(
+                                        Button::new(element("delete-cancel"))
+                                            .xsmall()
+                                            .ghost()
+                                            .label(t!("dictation.section.cancel"))
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.set_manage(Manage::List, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(element("delete-confirm"))
+                                            .xsmall()
+                                            .danger()
+                                            .label(t!("dictation.section.delete"))
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                dispatch_with(
+                                                    TAG_DELETE,
+                                                    json!({ "tag": delete_id }),
+                                                    cx,
+                                                );
+                                                view.set_manage(Manage::List, cx);
+                                            })),
+                                    ),
+                            )
+                            .into_any_element()
+                    }
+                    _ => {
+                        let muted = theme.muted_foreground;
+                        let (rename_id, rename_name, delete_id) =
+                            (tag_id.clone(), name.clone(), tag_id.clone());
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(tokens::TEXT_BODY))
+                                    .child(name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(tokens::TEXT_SMALL))
+                                    .text_color(muted)
+                                    .child(toolcrab_ui::i18n::count(u.count as u64)),
+                            )
+                            .child(
+                                icon_button(
+                                    element("rename"),
+                                    Lucide::Pencil,
+                                    t!("dictation.section.rename_tag"),
+                                )
+                                .on_click(cx.listener(
+                                    move |view, _, window, cx| {
+                                        view.start_rename(&rename_id, &rename_name, window, cx)
+                                    },
+                                )),
+                            )
+                            .child(
+                                icon_button(
+                                    element("delete"),
+                                    Lucide::Trash,
+                                    t!("dictation.section.delete"),
+                                )
+                                .on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        view.set_manage(Manage::Delete(delete_id.clone()), cx)
+                                    },
+                                )),
+                            )
+                            .into_any_element()
+                    }
+                }
+            })
+            .collect();
+        v_flex()
+            .id("dictation-tags-manage-list")
+            .w(px(POPOVER_WIDTH))
+            .max_h(px(LIST_MAX_HEIGHT))
+            .overflow_y_scroll()
+            .gap_1()
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// The search field, and under it the chips row while there are tags.
+    fn filters(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let fields = self.fields.as_ref()?;
+        let model = self.model.read(cx);
+        let untagged = logic::untagged(&model.listed, &model.tags);
+        let chips = logic::chips(&model.tags, untagged, &self.narrow);
+        let search = div()
+            .h(px(tokens::SEARCH_HEIGHT))
+            .flex_none()
+            .child(Input::new(&fields.search).small().cleanable(true));
+        if chips.is_empty() {
+            return Some(search.into_any_element());
+        }
+        let buttons: Vec<AnyElement> = chips
+            .into_iter()
+            .enumerate()
+            .map(|(at, chip)| {
+                let short = logic::short_name(&chip.name);
+                let label = format!("{short} {}", toolcrab_ui::i18n::count(chip.count as u64));
+                let cut = short != chip.name;
+                let id = chip.id.clone();
+                Button::new(SharedString::from(format!("dictation-chip-{at}")))
+                    .xsmall()
+                    .ghost()
+                    .selected(chip.selected)
+                    .label(label)
+                    .when(cut, |button| {
+                        button.tooltip(toolcrab_ui::tooltip::text(chip.name.clone()))
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| view.toggle_chip(&id, cx)))
+                    .into_any_element()
+            })
+            .collect();
+        let row = h_flex()
+            .gap_1()
+            .items_start()
+            .child(
+                div()
+                    .id("dictation-chips")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .max_h(px(2.0 * logic::CHIPS_HEIGHT + 4.0))
+                    .overflow_y_scroll()
+                    .children(buttons),
+            )
+            .child(self.manage_popover(cx));
+        Some(
+            v_flex()
+                .flex_none()
+                .gap(px(tokens::GAP))
+                .child(search)
+                .child(row)
+                .into_any_element(),
+        )
+    }
+
+    fn list(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let model = self.model.read(cx);
+        let (items, listed, tags) = (
+            model.items.clone(),
+            model.listed.clone(),
+            model.tags.clone(),
+        );
+        let empty = |text: String| {
+            div()
                 .h(px(tokens::EMPTY_STATE_HEIGHT))
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_size(px(tokens::TEXT_SMALL))
                 .text_color(theme.muted_foreground)
-                .child(t!("dictation.section.empty"))
-                .into_any_element();
+                .child(text)
+                .into_any_element()
+        };
+        if items.is_empty() {
+            return empty(t!("dictation.section.empty"));
         }
+        let shown = logic::shown(&listed, &tags, &self.narrow);
+        if shown.is_empty() {
+            return empty(t!("dictation.section.no_matches"));
+        }
+        let muted = theme.muted_foreground;
         let now = now_ms();
         let today = calendar::local_day(now, offset_at(now));
-        let runs = calendar::runs(&items, |item| {
-            calendar::day(item.started_at, offset_at(item.started_at), today)
+        let runs = calendar::runs(&shown, |row| {
+            let started_at = items[row.index].started_at;
+            calendar::day(started_at, offset_at(started_at), today)
         });
-        let mut children: Vec<AnyElement> = Vec::with_capacity(items.len() + runs.len());
+        let mut children: Vec<AnyElement> = Vec::with_capacity(shown.len() + runs.len());
         for (day, range) in runs {
             children.push(
                 div()
@@ -600,13 +1167,15 @@ impl DictationSection {
                     .items_end()
                     .text_size(px(tokens::TEXT_SMALL))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted)
                     .child(day_text(day))
                     .into_any_element(),
             );
-            for item in &items[range] {
+            for row in &shown[range] {
+                let item = &items[row.index];
                 let view = row_view(item, offset_at(item.started_at));
-                children.push(self.row(&item.id, view, cx));
+                let names = logic::row_tags(&tags, &listed[row.index]);
+                children.push(self.row(&item.id, view, row.snippet.clone(), names, cx));
             }
         }
         div()
@@ -622,8 +1191,13 @@ impl DictationSection {
     }
 }
 
+/// The width of a tag popover.
+const POPOVER_WIDTH: f32 = 220.0;
+/// A popover's list of tags scrolls past this height.
+const LIST_MAX_HEIGHT: f32 = 180.0;
+
 impl Render for DictationSection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let recording = self.model.read(cx).phase == Phase::Recording;
         self.tick = recording.then(|| {
             cx.spawn(async move |view, cx| {
@@ -631,14 +1205,20 @@ impl Render for DictationSection {
                 let _ = view.update(cx, |_, cx| cx.notify());
             })
         });
+        self.ensure_fields(window, cx);
+        let tags = self.model.read(cx).tags.clone();
+        self.narrow.forget_gone(&tags);
+        let has_rows = !self.model.read(cx).items.is_empty();
         let steps = steps(cx);
         let setup = self.setup_block(&steps, cx);
         let top = self.top(&steps, cx);
+        let filters = has_rows.then(|| self.filters(cx)).flatten();
         v_flex()
             .size_full()
             .gap(px(tokens::GAP))
             .children(setup)
             .child(top)
+            .children(filters)
             .child(self.list(cx))
     }
 }
