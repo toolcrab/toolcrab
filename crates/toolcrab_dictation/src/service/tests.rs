@@ -3085,7 +3085,26 @@ fn a_final_chunk_ends_a_draft_in_flight_and_is_shown_at_once() {
 }
 
 #[test]
-fn a_draft_decodes_only_speech_and_is_not_decoded_again_while_silence_comes() {
+fn a_flush_of_the_recording_starts_its_job_without_the_clock() {
+    let rig = rig("draft-flush");
+    rig.install();
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = audio(&[(1_500, Some(1))]);
+    let started = Instant::now();
+    rig.record(&id, &speech, speech.len());
+    wait_for("the draft", || preview_of(&handle) == "d1");
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        started.elapsed()
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_draft_of_closed_speech_is_decoded_once_and_not_again_while_silence_comes() {
     let rig = rig("draft-silence");
     rig.install();
     let handle = rig.with_drafts();
@@ -3095,13 +3114,10 @@ fn a_draft_decodes_only_speech_and_is_not_decoded_again_while_silence_comes() {
     rig.record(&id, &speech, speech.len());
     wait_for("the draft", || {
         rig.clock.advance(LIVE_CHECK_MS);
-        preview_of(&handle) == "d1"
+        preview_of(&handle) == "w1."
     });
-    assert_eq!(
-        rig.previewed(),
-        [(1, 1_700 * S / 1000)],
-        "the speech and 200 ms, not the silence after it"
-    );
+    assert_eq!(rig.previewed(), [], "closed speech is decoded in full");
+    assert_eq!(rig.decoded(), [1]);
     let mut total = speech.len();
     for _ in 0..2 {
         let looked = rig.windows().len();
@@ -3112,14 +3128,18 @@ fn a_draft_decodes_only_speech_and_is_not_decoded_again_while_silence_comes() {
             rig.windows().len() > looked
         });
         settle(&rig, &handle, 1);
-        assert_eq!(rig.previewed().len(), 1, "no new speech, no new draft");
-        assert_eq!(preview_of(&handle), "d1", "the draft shown stays");
+        assert_eq!(rig.decoded(), [1], "no new speech, no new draft");
+        assert_eq!(preview_of(&handle), "w1.", "the draft shown stays");
         assert!(find(&handle, &id).chunks.is_empty());
     }
     handle.stop().unwrap();
     let d = wait_state(&handle, &id, State::Done);
     assert_eq!(texts(&d), ["w1."]);
-    assert_eq!(rig.decoded(), [1], "the silent tail is never decoded");
-    assert_eq!(rig.previewed().len(), 1);
+    assert_eq!(
+        rig.decoded(),
+        [1, 1],
+        "the draft and the chunk, never the silent tail"
+    );
+    assert_eq!(rig.previewed(), []);
     handle.shutdown();
 }

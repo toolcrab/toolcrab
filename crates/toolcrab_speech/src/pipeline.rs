@@ -9,7 +9,9 @@ use crate::filter::{clean, draft_text, heard, speech_within};
 use crate::language::{Detection, Source, confident, hint, resolve};
 use crate::{LangCode, SAMPLE_RATE, Span};
 
-/// Speech the unfinished audio needs before `preview` decodes it: 0.7 s. Ours.
+/// Speech the unfinished audio needs before `preview` decodes it while its last span still runs:
+/// 0.7 s. Ours. Closed spans need none: a lone word of 0.3-0.8 s otherwise showed only as its
+/// final chunk, 3.6-4.8 s after it was said.
 pub const PREVIEW_MIN_SPEECH: u32 = SAMPLE_RATE * 7 / 10;
 /// Speech after the end of the last draft's that makes a new draft worth decoding: 0.25 s,
 /// Silero's shortest span; less is the detector's jitter at the end of the same words. Ours.
@@ -17,6 +19,10 @@ pub const NEW_SPEECH: u32 = SAMPLE_RATE / 4;
 /// Audio kept after the last speech of a draft, on top of the detector's own pad: 200 ms. The
 /// decoder invents words on the silence or noise after speech, so the rest is left out. Ours.
 pub const DRAFT_PAD: u32 = SAMPLE_RATE / 5;
+/// The last span of the audio is closed when it ends this long before the audio does: 200 ms.
+/// Over 22k growing windows of the fixtures no last span ended 1-399 ms before the audio end: a
+/// running one ends at it, a closed one 400 ms or more before it (500 ms of silence less the pad).
+pub const SPAN_CLOSED: u32 = SAMPLE_RATE / 5;
 
 /// What languages a dictation may be in and how they are chosen.
 #[derive(Debug, Clone)]
@@ -206,7 +212,9 @@ pub fn transcribe_window(
 /// A draft `preview` decoded.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Draft {
-    /// The absolute sample where the speech it decoded ends.
+    /// The absolute sample up to which its speech needs no new draft: where the speech it
+    /// decoded ends, or where its last span starts while that span still runs, so that the span
+    /// once closed is decoded again with all its words.
     pub speech_to: u32,
     /// `None`: the text looks invented or loops (`filter::draft_text`); the draft shown before
     /// stays.
@@ -217,11 +225,14 @@ pub struct Draft {
 /// sample `offset`: text that a later chunk replaces. Only the last `MAX_CHUNK` of `audio` is
 /// looked at, and only its speech is decoded: from the first speech to the end of the last plus
 /// `DRAFT_PAD`. `None`, with nothing decoded, when that holds less than `PREVIEW_MIN_SPEECH` of
-/// speech, less than `NEW_SPEECH` of it after absolute sample `after` (where the last draft's
-/// speech ended; 0 when no draft stands) or `abort` is set. The language is the only one, the
-/// last confident one when the dictation follows its first chunk, else the draft's own
-/// detection; `carry` is not changed, so the chunks' languages are what they would be without
-/// drafts.
+/// speech while its last span still runs (ends within `SPAN_CLOSED` of the end), less than
+/// `NEW_SPEECH` of it after absolute sample `after` (the last draft's `Draft::speech_to`; 0 when
+/// no draft stands) or `abort` is set. Closed speech, decoded once per pause, goes through
+/// `Recognizer::decode`: the narrow audio context of `Recognizer::preview` gave a lone comma or
+/// "'s" for 11 of 12 reads of four lone words. Running speech goes through the cheaper preview.
+/// The language is the only one, the last confident one when the dictation follows its first
+/// chunk, else the draft's own detection; `carry` is not changed, so the chunks' languages are
+/// what they would be without drafts.
 #[allow(clippy::too_many_arguments)]
 pub fn preview(
     audio: &[f32],
@@ -249,10 +260,11 @@ pub fn preview(
         start: after.saturating_sub(offset),
         end: u32::MAX,
     };
-    if spoken < PREVIEW_MIN_SPEECH || speech_within(&speech, since) < NEW_SPEECH {
+    let len = u32::try_from(tail.len())?;
+    let running = last.end.saturating_add(SPAN_CLOSED) > len;
+    if (running && spoken < PREVIEW_MIN_SPEECH) || speech_within(&speech, since) < NEW_SPEECH {
         return Ok(None);
     }
-    let len = u32::try_from(tail.len())?;
     let decoded = Span {
         start: first.start,
         end: last.end.saturating_add(DRAFT_PAD).min(len),
@@ -268,12 +280,26 @@ pub fn preview(
         .or_else(|| policy.fallback.clone())
         .or_else(|| policy.languages.first().cloned())
         .unwrap_or(LangCode("en".into()));
-    let segments = rec.preview(samples, lang, &policy.languages, otherwise, abort)?;
+    let segments = if !running {
+        let lang = match lang {
+            Some(lang) => lang,
+            None => rec
+                .detect(samples, &policy.languages)?
+                .among
+                .map_or(otherwise, |d| d.lang),
+        };
+        if aborted() {
+            return Ok(None);
+        }
+        rec.decode(samples, lang, abort)?
+    } else {
+        rec.preview(samples, lang, &policy.languages, otherwise, abort)?
+    };
     if aborted() {
         return Ok(None);
     }
     Ok(Some(Draft {
-        speech_to: offset + last.end,
+        speech_to: offset + if running { last.start } else { last.end },
         text: draft_text(&segments, &within(&speech, decoded)),
     }))
 }
@@ -385,6 +411,8 @@ mod tests {
         decoded: Vec<(u32, String)>,
         /// The samples of each decode.
         lens: Vec<usize>,
+        /// Decodes that came through `Recognizer::preview`.
+        previews: usize,
         abort: Option<std::sync::Arc<AtomicBool>>,
     }
 
@@ -393,6 +421,25 @@ mod tests {
     }
 
     impl Recognizer for FakeRec {
+        fn preview(
+            &mut self,
+            audio: &[f32],
+            lang: Option<LangCode>,
+            among: &[LangCode],
+            otherwise: LangCode,
+            abort: &AtomicBool,
+        ) -> Result<Vec<Segment>> {
+            self.previews += 1;
+            let lang = match lang {
+                Some(lang) => lang,
+                None => self
+                    .detect(audio, among)?
+                    .among
+                    .map_or(otherwise, |d| d.lang),
+            };
+            self.decode(audio, lang, abort)
+        }
+
         /// The script's detection is the winner over all offered languages.
         fn detect(&mut self, audio: &[f32], among: &[LangCode]) -> Result<Detected> {
             let id = id_of(audio);
@@ -1279,6 +1326,85 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_span_needs_no_minimum_speech_for_a_preview() {
+        let p = policy(&["uk"]);
+        let run = |parts: &[(u32, Option<u32>)]| {
+            let mut rec = FakeRec {
+                scripts: vec![said("uk", 0.9, " A.")],
+                ..FakeRec::default()
+            };
+            let got = drafted(&audio(parts), 0, &mut rec, &p);
+            let how = match (rec.decoded.len(), rec.previews) {
+                (0, _) => "none",
+                (1, 0) => "decode",
+                (1, 1) => "preview",
+                _ => "more",
+            };
+            (got.map(|d| (d.speech_to / MS, d.text)), how)
+        };
+        let a = || Some("A.".to_string());
+        let word = |ms, silence| [(300, None), (ms, Some(0)), (silence, None)];
+        assert_eq!(
+            run(&word(400, 199)),
+            (None, "none"),
+            "just under SPAN_CLOSED: runs"
+        );
+        assert_eq!(
+            run(&word(400, 200)),
+            (Some((700, a())), "decode"),
+            "exactly SPAN_CLOSED"
+        );
+        assert_eq!(run(&word(400, 3_000)), (Some((700, a())), "decode"));
+        assert_eq!(
+            run(&word(699, 200)),
+            (Some((999, a())), "decode"),
+            "just under the minimum"
+        );
+        assert_eq!(
+            run(&word(700, 200)),
+            (Some((1_000, a())), "decode"),
+            "at it"
+        );
+        assert_eq!(
+            run(&word(699, 0)),
+            (None, "none"),
+            "running, just under the minimum"
+        );
+        assert_eq!(
+            run(&word(700, 0)),
+            (Some((300, a())), "preview"),
+            "running, at it"
+        );
+        assert_eq!(
+            run(&word(250, 200)),
+            (Some((550, a())), "decode"),
+            "NEW_SPEECH still counts"
+        );
+        assert_eq!(run(&word(249, 200)), (None, "none"));
+        assert_eq!(SPAN_CLOSED, 200 * MS);
+    }
+
+    #[test]
+    fn a_draft_of_a_running_span_is_decoded_again_once_the_span_closes() {
+        let p = policy(&["uk"]);
+        let run = |parts: &[(u32, Option<u32>)], after_ms: u32| {
+            let mut rec = FakeRec {
+                scripts: vec![said("uk", 0.9, " A.")],
+                ..FakeRec::default()
+            };
+            let got = drafted(&audio(parts), after_ms * MS, &mut rec, &p);
+            got.map(|d| d.speech_to / MS)
+        };
+        let running = [(300, None), (1_500, Some(0))];
+        assert_eq!(run(&running, 0), Some(300), "its words may go on");
+        let grew = [(300, None), (1_600, Some(0))];
+        assert_eq!(run(&grew, 300), Some(300), "still running");
+        let closed = [(300, None), (1_600, Some(0)), (600, None)];
+        assert_eq!(run(&closed, 300), Some(1_900), "closed: decoded once more");
+        assert_eq!(run(&closed, 1_900), None, "and only once");
+    }
+
+    #[test]
     fn a_preview_decodes_the_last_max_chunk_from_its_first_speech() {
         let mut rec = FakeRec {
             scripts: vec![said("uk", 0.9, " Old."), said("uk", 0.9, " New.")],
@@ -1400,7 +1526,7 @@ mod tests {
             }],
             ..FakeRec::default()
         };
-        let speech = audio(&[(1_500, Some(0))]);
+        let speech = audio(&[(1_500, Some(0)), (600, None)]);
         let got = drafted(&speech, 0, &mut rec, &policy(&["ru"]));
         assert_eq!(
             got,
@@ -1416,7 +1542,10 @@ mod tests {
     fn a_preview_decodes_its_speech_only_up_to_the_end_of_it_and_a_pad() {
         let scripts = vec![said("uk", 0.9, " A.")];
         let p = policy(&["uk"]);
-        for (silence_after, decoded_ms) in [(3_000, 1_700), (100, 1_600), (0, 1_500)] {
+        // The span with 100 ms or no silence after it may still run: decoded, but not done.
+        for (silence_after, decoded_ms, speech_to) in
+            [(3_000, 1_700, 1_800), (100, 1_600, 300), (0, 1_500, 300)]
+        {
             let mut rec = FakeRec {
                 scripts: scripts.clone(),
                 ..FakeRec::default()
@@ -1426,9 +1555,10 @@ mod tests {
             assert_eq!(
                 got,
                 Some(Draft {
-                    speech_to: 1_800 * MS,
+                    speech_to: speech_to * MS,
                     text: Some("A.".into())
-                })
+                }),
+                "{silence_after}"
             );
             assert_eq!(rec.lens, [(decoded_ms * MS) as usize], "{silence_after}");
         }
@@ -1493,7 +1623,8 @@ mod tests {
             }],
             ..FakeRec::default()
         };
-        let got = drafted(&audio(&[(1_500, Some(0))]), 0, &mut rec, &policy(&["uk"]));
+        let speech = audio(&[(1_500, Some(0)), (600, None)]);
+        let got = drafted(&speech, 0, &mut rec, &policy(&["uk"]));
         assert_eq!(
             got,
             Some(Draft {

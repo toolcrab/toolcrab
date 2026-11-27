@@ -70,7 +70,8 @@ pub const LIVE_STEP: u32 = SAMPLE_RATE;
 /// A longer recording waits for 1/32 of its length between jobs: each job runs the VAD over the
 /// whole window again (about 3 ms per second of audio on an M5 Max).
 pub const LIVE_STEP_SHARE: u32 = 32;
-/// How often a recording's length is looked at for `LIVE_FROM`, by the clock.
+/// How often a recording's length is looked at for `LIVE_FROM`, by the clock, besides each
+/// `RecEvent::Flushed`.
 pub const LIVE_CHECK_MS: u64 = 1_000;
 /// Retention runs at the start and this often after it, by the clock.
 pub const RETENTION_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
@@ -1039,6 +1040,11 @@ impl Controller {
         self.dirty = true;
         match msg {
             Msg::Call(call) => self.call(call),
+            // Wakes the loop for `live_job` as soon as the new audio can be read.
+            Msg::Rec {
+                event: RecEvent::Flushed,
+                ..
+            } => self.dirty = false,
             Msg::Rec { id, event } => self.recorder_event(&id, event),
             Msg::Work(report) => self.report(report),
             Msg::Progress { done, total } => {
@@ -1589,6 +1595,7 @@ impl Controller {
                 }
             }
             RecEvent::Silent => self.mic = Some(MicProblem::Silent),
+            RecEvent::Flushed => {}
             RecEvent::DiskFull | RecEvent::Failed(_) => {
                 self.mic = Some(match event {
                     RecEvent::Failed(why) => MicProblem::Failed(why),

@@ -41,6 +41,9 @@ pub enum RecEvent {
     Failed(String),
     /// Writing the file failed; nothing more is written. Sent once.
     DiskFull,
+    /// More audio can be read from the file: `Recorder::flushed` grew. Sent after each flush,
+    /// every `wav::FLUSH_EVERY` samples; the stop sends none.
+    Flushed,
 }
 
 /// The result of a finished recording.
@@ -216,11 +219,15 @@ impl<W: Write + Seek> Writer<W> {
                 }
             }
             if failed.is_none() {
+                let before = self.sink.flushed();
                 match self.sink.write(&out) {
-                    Ok(()) => self
-                        .shared
-                        .flushed
-                        .store(self.sink.flushed(), Ordering::Release),
+                    Ok(()) => {
+                        let flushed = self.sink.flushed();
+                        self.shared.flushed.store(flushed, Ordering::Release);
+                        if flushed > before {
+                            self.send(RecEvent::Flushed);
+                        }
+                    }
                     Err(e) => {
                         failed = Some(e);
                         self.send(RecEvent::DiskFull);
@@ -374,6 +381,11 @@ mod tests {
         (0..n).map(|i| amp * (i as f32 * 0.05).sin()).collect()
     }
 
+    /// The events of `rx` so far but `RecEvent::Flushed`.
+    fn reported(rx: &Receiver<RecEvent>) -> Vec<RecEvent> {
+        rx.try_iter().filter(|e| *e != RecEvent::Flushed).collect()
+    }
+
     fn record(dir: &TempDir, fake: Fake) -> (Recorder, Receiver<RecEvent>, std::path::PathBuf) {
         let path = dir.file("rec.wav");
         let (tx, rx) = mpsc::channel();
@@ -396,7 +408,7 @@ mod tests {
             }
         );
         assert_eq!(sample_count(&path).unwrap(), 48_000);
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), []);
+        assert_eq!(reported(&rx), []);
     }
 
     #[test]
@@ -424,7 +436,7 @@ mod tests {
         audio.extend(tone(16_000, 0.5));
         let (recorder, rx, _path) = record(&dir, Fake::new(16_000, 1, audio));
         recorder.stop().unwrap();
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [RecEvent::Silent]);
+        assert_eq!(reported(&rx), [RecEvent::Silent]);
     }
 
     #[test]
@@ -435,13 +447,13 @@ mod tests {
         audio.extend(vec![0.0; 32_000]);
         let (recorder, rx, _path) = record(&dir, Fake::new(16_000, 1, audio));
         recorder.stop().unwrap();
-        assert_eq!(rx.try_iter().count(), 0);
+        assert_eq!(reported(&rx), []);
 
         let dir = TempDir::new("rec-short-silent");
         let short = vec![0.0; SILENT_AFTER as usize - 1];
         let (recorder, rx, _path) = record(&dir, Fake::new(16_000, 1, short));
         recorder.stop().unwrap();
-        assert_eq!(rx.try_iter().count(), 0);
+        assert_eq!(reported(&rx), []);
     }
 
     #[test]
@@ -455,7 +467,7 @@ mod tests {
         assert_eq!(at, 1_600);
         assert!((1_000..1_500).contains(&ms), "{ms}");
         recorder.stop().unwrap();
-        assert_eq!(rx.try_iter().count(), 0, "one gap per stall");
+        assert_eq!(reported(&rx), [], "one gap per stall");
     }
 
     #[test]
@@ -466,10 +478,7 @@ mod tests {
         let (recorder, rx, _path) = record(&dir, fake);
         let done = recorder.stop().unwrap();
         assert_eq!(done.dropped, 48_000);
-        assert_eq!(
-            rx.try_iter().collect::<Vec<_>>(),
-            [RecEvent::Gap { at: 1_600, ms: 500 }]
-        );
+        assert_eq!(reported(&rx), [RecEvent::Gap { at: 1_600, ms: 500 }]);
     }
 
     #[test]
@@ -479,10 +488,7 @@ mod tests {
         fake.error = Some("device unplugged".into());
         let (recorder, rx, _path) = record(&dir, fake);
         assert_eq!(recorder.stop().unwrap().samples, 4_000);
-        assert_eq!(
-            rx.try_iter().collect::<Vec<_>>(),
-            [RecEvent::Failed("device unplugged".into())]
-        );
+        assert_eq!(reported(&rx), [RecEvent::Failed("device unplugged".into())]);
     }
 
     struct Full {
@@ -522,7 +528,7 @@ mod tests {
         let e = recorder.stop().unwrap_err();
         let kind = e.downcast_ref::<io::Error>().map(io::Error::kind);
         assert_eq!(kind, Some(io::ErrorKind::StorageFull), "{e}");
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [RecEvent::DiskFull]);
+        assert_eq!(reported(&rx), [RecEvent::DiskFull]);
     }
 
     #[test]
@@ -563,6 +569,30 @@ mod tests {
         let pushed = pushed.load(Ordering::Relaxed) as u32;
         assert_eq!(samples, pushed);
         assert_eq!(sample_count(&path).unwrap(), pushed);
+    }
+
+    #[test]
+    fn each_flush_is_reported_once_the_audio_can_be_read() {
+        let flushes = |n: u32| {
+            let dir = TempDir::new("rec-flush-event");
+            let (recorder, rx, _path) = record(&dir, Fake::new(16_000, 1, tone(n as usize, 0.5)));
+            let first = rx.recv_timeout(Duration::from_millis(500));
+            let readable = recorder.flushed();
+            recorder.stop().unwrap();
+            let rest = rx.try_iter().filter(|e| *e == RecEvent::Flushed).count();
+            (first.ok(), readable, rest)
+        };
+        assert_eq!(
+            flushes(FLUSH_EVERY - 1),
+            (None, 0, 0),
+            "under one flush; none at stop"
+        );
+        let (first, readable, rest) = flushes(FLUSH_EVERY);
+        assert_eq!(first, Some(RecEvent::Flushed), "exactly one flush");
+        assert_eq!((readable, rest), (FLUSH_EVERY, 0));
+        let (first, readable, _) = flushes(FLUSH_EVERY + 1);
+        assert_eq!(first, Some(RecEvent::Flushed));
+        assert!(readable >= FLUSH_EVERY, "{readable}");
     }
 
     #[test]
