@@ -16,7 +16,8 @@ use toolcrab_ui::key;
 use crate::service::filter::{self, Filter};
 use crate::service::store::{civil_from_days, days_from_civil};
 use crate::service::{
-    Dictation, Error, MicProblem, ModelState, NameError, Refusal, Snapshot, SpeakerProblem, Tag,
+    Dictation, EntryError, Error, MicProblem, ModelState, NameError, Refusal, Replacement,
+    Snapshot, SpeakerProblem, Tag,
 };
 
 pub const TOGGLE: &str = "dictation.toggle";
@@ -40,6 +41,9 @@ pub const TAG_ADD: &str = "dictation.tag_add";
 pub const TAG_REMOVE: &str = "dictation.tag_remove";
 pub const TAG_RENAME: &str = "dictation.tag_rename";
 pub const TAG_DELETE: &str = "dictation.tag_delete";
+pub const REPLACEMENTS: &str = "dictation.replacements";
+pub const REPLACEMENT_ADD: &str = "dictation.replacement_add";
+pub const REPLACEMENT_REMOVE: &str = "dictation.replacement_remove";
 pub const DELETE_PROMPTS: &str = "dictation.delete_prompts";
 pub const DISMISS_LANGUAGE_HINT: &str = "dictation.dismiss_language_hint";
 
@@ -47,6 +51,12 @@ pub const DISMISS_LANGUAGE_HINT: &str = "dictation.dismiss_language_hint";
 pub const TAG_EMPTY: &str = key!("dictation.tag.empty");
 pub const TAG_TOO_LONG: &str = key!("dictation.tag.too_long");
 pub const TAG_TAKEN: &str = key!("dictation.tag.taken");
+
+/// The UI texts of a refused replacement (`EntryError`).
+pub const REPLACEMENT_EMPTY: &str = key!("dictation.replacement.empty");
+pub const REPLACEMENT_HEARD_TOO_LONG: &str = key!("dictation.replacement.heard_too_long");
+pub const REPLACEMENT_WRITTEN_TOO_LONG: &str = key!("dictation.replacement.written_too_long");
+pub const REPLACEMENT_SAME: &str = key!("dictation.replacement.same");
 
 /// The UI text of a start refused while the system asks for microphone access.
 pub const MIC_ASKED: &str = key!("dictation.refusal.mic_asked");
@@ -353,6 +363,39 @@ pub fn specs() -> Vec<CommandSpec> {
             Effect::Destructive,
             &[TAG],
         ),
+        CommandSpec::without_params(
+            REPLACEMENTS,
+            "List the replacements of heard words, in order. Each turns its heard words into its \
+             written text in every new dictation.",
+            Effect::ReadOnly,
+        ),
+        words_spec(
+            REPLACEMENT_ADD,
+            "Add a replacement of heard words with a written text. In every new dictation the \
+             heard words, as whole words in any case, become the written text; saved dictations \
+             stay. Heard words a replacement has already (any case) get the new pair.",
+            Effect::Idempotent,
+            &[
+                (
+                    "heard",
+                    "The words as recognised, at most 60 characters; any case and spacing.",
+                ),
+                (
+                    "written",
+                    "What they become, at most 200 characters; empty removes them. Not the \
+                     heard words as they are.",
+                ),
+            ],
+        ),
+        words_spec(
+            REPLACEMENT_REMOVE,
+            "Remove the replacement of some heard words; nothing changes when there is none.",
+            Effect::Idempotent,
+            &[(
+                "heard",
+                "The heard words of a replacement (any case, see dictation.replacements).",
+            )],
+        ),
         plain(
             DELETE_PROMPTS,
             "Delete every transcribed dictation tagged Prompt, with its text and audio. Prompt \
@@ -548,6 +591,37 @@ pub fn tags(snapshot: &Snapshot) -> Value {
     json!({ "tags": tags })
 }
 
+/// The answer of a replacement call that names `entry`.
+pub fn replacement_answer(entry: &Replacement) -> Value {
+    json!({ "heard": entry.heard, "written": entry.written })
+}
+
+/// `replacements`: every replacement, in order.
+pub fn replacements(snapshot: &Snapshot) -> Value {
+    let list: Vec<Value> = snapshot
+        .replacements
+        .iter()
+        .map(replacement_answer)
+        .collect();
+    json!({ "replacements": list })
+}
+
+/// The sentence for a refused replacement, in `locale`.
+pub fn replacement_refusal(locale: &str, error: &EntryError) -> String {
+    use crate::service::replacements::{MAX_HEARD_CHARS, MAX_WRITTEN_CHARS};
+    let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
+        toolcrab_ui::i18n::text_in(locale, key, args)
+    };
+    match error {
+        EntryError::Empty => text(REPLACEMENT_EMPTY, &[]),
+        EntryError::HeardTooLong => text(REPLACEMENT_HEARD_TOO_LONG, &[("max", &MAX_HEARD_CHARS)]),
+        EntryError::WrittenTooLong => {
+            text(REPLACEMENT_WRITTEN_TOO_LONG, &[("max", &MAX_WRITTEN_CHARS)])
+        }
+        EntryError::Same => text(REPLACEMENT_SAME, &[]),
+    }
+}
+
 /// The sentence for a refused tag name, in `locale`.
 pub fn name_refusal(locale: &str, error: &NameError) -> String {
     let max = crate::service::tags::MAX_CHARS;
@@ -637,6 +711,7 @@ pub fn reason(error: &Error) -> String {
         Error::TagName(error) => name_refusal("en", error),
         Error::SystemTag => "The Prompt tag is built in; it cannot be renamed or deleted.".into(),
         Error::UntaggedWithTags => "Give `untagged` or `tag`, not both.".into(),
+        Error::Replacement(error) => replacement_refusal("en", error),
         Error::NoText => "The dictation has no text (yet).".into(),
         Error::Mic(MicProblem::NoDevice) => {
             "No microphone: connect one or choose an input device in the system's sound \
@@ -715,6 +790,9 @@ mod tests {
             (TAG_REMOVE, Effect::Idempotent, false, false, false),
             (TAG_RENAME, Effect::Idempotent, false, false, false),
             (TAG_DELETE, Effect::Destructive, false, false, false),
+            (REPLACEMENTS, Effect::ReadOnly, false, false, false),
+            (REPLACEMENT_ADD, Effect::Idempotent, false, false, false),
+            (REPLACEMENT_REMOVE, Effect::Idempotent, false, false, false),
             (DELETE_PROMPTS, Effect::Destructive, false, false, false),
             (
                 DISMISS_LANGUAGE_HINT,
@@ -1016,7 +1094,16 @@ mod tests {
             "even an empty one"
         );
         assert!(spec(GET).reads_content_in(&json!({ "id": "x" })));
-        for name in [TAGS, TAG_ADD, TAG_REMOVE, TAG_RENAME, TAG_DELETE] {
+        for name in [
+            TAGS,
+            TAG_ADD,
+            TAG_REMOVE,
+            TAG_RENAME,
+            TAG_DELETE,
+            REPLACEMENTS,
+            REPLACEMENT_ADD,
+            REPLACEMENT_REMOVE,
+        ] {
             assert!(
                 !spec(name).reads_content_in(&json!({ "query": "x" })),
                 "{name}"
@@ -1042,6 +1129,13 @@ mod tests {
             (TAG_REMOVE, json!({ "id": "x", "tag": "work" })),
             (TAG_RENAME, json!({ "tag": "work", "name": "job" })),
             (TAG_DELETE, json!({ "tag": "work" })),
+            (REPLACEMENTS, json!({})),
+            (
+                REPLACEMENT_ADD,
+                json!({ "heard": "клод код", "written": "Claude Code" }),
+            ),
+            (REPLACEMENT_ADD, json!({ "heard": "эм", "written": "" })),
+            (REPLACEMENT_REMOVE, json!({ "heard": "эм" })),
             (DELETE_PROMPTS, json!({})),
             (DISMISS_LANGUAGE_HINT, json!({})),
             (EDIT, json!({ "id": "x", "text": "New words." })),
@@ -1059,6 +1153,9 @@ mod tests {
             (TAG_ADD, json!({ "id": "x" })),
             (TAG_RENAME, json!({ "tag": "work" })),
             (TAG_DELETE, json!({})),
+            (REPLACEMENT_ADD, json!({ "heard": "эм" })),
+            (REPLACEMENT_ADD, json!({ "written": "x" })),
+            (REPLACEMENT_REMOVE, json!({})),
             (EDIT, json!({ "id": "x" })),
             (EDIT, json!({ "text": "x" })),
             (PLAY, json!({})),
@@ -1071,6 +1168,8 @@ mod tests {
         assert_eq!(spec(TAG_ADD).positional(), ["id", "tag"]);
         assert_eq!(spec(TAG_RENAME).positional(), ["tag", "name"]);
         assert_eq!(spec(TAG_DELETE).positional(), ["tag"]);
+        assert_eq!(spec(REPLACEMENT_ADD).positional(), ["heard", "written"]);
+        assert_eq!(spec(REPLACEMENT_REMOVE).positional(), ["heard"]);
         assert_eq!(spec(EDIT).positional(), ["id", "text"]);
         assert_eq!(spec(PLAY).positional(), ["id"]);
     }

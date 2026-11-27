@@ -3153,3 +3153,128 @@ fn a_draft_of_closed_speech_is_decoded_once_and_not_again_while_silence_comes() 
     assert_eq!(rig.previewed(), []);
     handle.shutdown();
 }
+
+fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
+    handle
+        .replacements()
+        .into_iter()
+        .map(|e| (e.heard, e.written))
+        .collect()
+}
+
+#[test]
+fn replacements_apply_to_the_next_chunk_and_the_saved_text_stays() {
+    let rig = rig("replace-chunks");
+    rig.install();
+    let handle = rig.start();
+    let before = rig.dictate(&handle, &one(1));
+    assert_eq!(wait_state(&handle, &before, State::Done).text, "w1.");
+    handle.replacement_add("W1", "first").unwrap();
+    handle.replacement_add("w2", "second").unwrap();
+    assert_eq!(
+        pairs(&handle),
+        [
+            ("W1".into(), "first".into()),
+            ("w2".into(), "second".into())
+        ]
+    );
+    assert_eq!(find(&handle, &before).text, "w1.", "saved texts stay");
+    let after = rig.dictate(&handle, &one(2));
+    let d = wait_state(&handle, &after, State::Done);
+    assert_eq!((d.text.as_str(), texts(&d)), ("second.", vec!["second."]));
+    assert_eq!(rig.store().load(&after).unwrap().unwrap().text, "second.");
+    assert_eq!(rig.outlet.calls()[1..], [Out::Copy("second.".into())]);
+    handle.replacement_add("W2", "2nd").unwrap();
+    let again = rig.dictate(&handle, &one(2));
+    assert_eq!(
+        wait_state(&handle, &again, State::Done).text,
+        "2nd.",
+        "read live"
+    );
+    let removed = handle.replacement_remove("w2").unwrap().unwrap();
+    assert_eq!(
+        (removed.heard.as_str(), removed.written.as_str()),
+        ("W2", "2nd")
+    );
+    assert_eq!(handle.replacement_remove("w2"), Ok(None));
+    let plain = rig.dictate(&handle, &one(2));
+    assert_eq!(wait_state(&handle, &plain, State::Done).text, "w2.");
+    handle.shutdown();
+}
+
+#[test]
+fn a_chunk_whose_words_are_all_removed_leaves_no_chunk() {
+    let rig = rig("replace-empty");
+    rig.install();
+    let handle = rig.start();
+    handle.replacement_add("w3.", "").unwrap();
+    let id = rig.dictate(&handle, &one(3));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!((d.text.as_str(), d.chunks.len()), ("", 0));
+    assert!(d.consumed > 0, "its audio counts as decoded");
+    handle.shutdown();
+}
+
+#[test]
+fn a_draft_comes_out_replaced() {
+    let rig = rig("replace-draft");
+    rig.install();
+    let handle = rig.with_drafts();
+    handle.replacement_add("d1", "draft one").unwrap();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = audio(&[(300, None), (1_200, Some(1))]);
+    rig.record(&id, &speech, speech.len());
+    wait_for("the draft", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        preview_of(&handle) == "draft one"
+    });
+    handle.discard().unwrap();
+    handle.shutdown();
+}
+
+#[test]
+fn bad_replacements_are_refused_and_the_list_survives_a_restart_or_a_broken_file() {
+    let rig = rig("replace-store");
+    let handle = rig.start();
+    assert_eq!(
+        handle.replacement_add(" ", "x"),
+        Err(Error::Replacement(EntryError::Empty))
+    );
+    assert_eq!(
+        handle.replacement_add("код", "код"),
+        Err(Error::Replacement(EntryError::Same))
+    );
+    assert!(pairs(&handle).is_empty(), "nothing taken");
+    let file = rig.root().join("replacements.json");
+    assert!(!file.exists(), "nothing written");
+    handle.replacement_add("клод код", "Claude Code").unwrap();
+    handle.replacement_add("эм", "").unwrap();
+    handle.shutdown();
+    let handle = rig.start();
+    assert_eq!(
+        pairs(&handle),
+        [
+            ("клод код".into(), "Claude Code".into()),
+            ("эм".into(), String::new())
+        ]
+    );
+    handle.shutdown();
+    let hand_made = r#"{"version":1,"replacements":[{"heard":" a  b ","written":"x"},
+        {"heard":"A B","written":"y"},{"heard":"","written":"z"},{"heard":"q","written":"q"}]}"#;
+    fs::write(&file, hand_made).unwrap();
+    let handle = rig.start();
+    assert_eq!(
+        pairs(&handle),
+        [("A B".into(), "y".into())],
+        "cleaned as added"
+    );
+    handle.shutdown();
+    fs::write(&file, b"not json").unwrap();
+    let handle = rig.start();
+    assert!(pairs(&handle).is_empty(), "a broken file starts empty");
+    assert!(rig.root().join("replacements.json.broken").exists());
+    handle.replacement_add("w1", "one").unwrap();
+    assert_eq!(rig.store().load_replacements().unwrap().len(), 1);
+    handle.shutdown();
+}

@@ -970,6 +970,11 @@ dictation:
     empty: "タグには名前が必要です。"
     too_long: "タグ名は%{max}文字までです。"
     taken: "タグ「%{name}」はすでにあります。"
+  replacement:
+    empty: "置き換えには聞き取った語が必要です。"
+    heard_too_long: "聞き取った語は%{max}文字までです。"
+    written_too_long: "書き換え後の文字は%{max}文字までです。"
+    same: "書き換え後の文字が聞き取った語と同じです。"
   notice:
     copied: "音声入力をコピーしました"
     saved: "音声入力を保存しました"

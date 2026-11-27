@@ -1690,6 +1690,10 @@ dictation.tag_rename: changed | dictation.tag_rename tag=<tag> name=<name>
 dictation.tag_rename odd: dictation.tag_rename tag=<tag> name=<name> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.tag_delete: changed | dictation.tag_delete tag=<tag>
 dictation.tag_delete odd: dictation.tag_delete tag=<tag> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.replacement_add: changed | dictation.replacement_add heard=<heard> written=<written>
+dictation.replacement_add odd: dictation.replacement_add heard=<heard> written=<written> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.replacement_remove: changed | dictation.replacement_remove heard=<heard>
+dictation.replacement_remove odd: dictation.replacement_remove heard=<heard> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.delete_prompts: changed | dictation.delete_prompts
 dictation.delete_prompts odd: dictation.delete_prompts x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.dismiss_language_hint: changed | dictation.dismiss_language_hint

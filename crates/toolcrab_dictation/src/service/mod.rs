@@ -14,6 +14,7 @@ pub mod drafts;
 pub mod filter;
 pub mod outlet;
 pub mod recovery;
+pub mod replacements;
 pub mod retention;
 pub mod store;
 pub mod tags;
@@ -23,6 +24,7 @@ pub use deliver::{Delivery, Moment, NotPasted};
 pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Waiting};
 pub use filter::Filter;
 pub use outlet::{Outlet, SystemOutlet};
+pub use replacements::{EntryError, Replacement};
 pub use retention::AudioDays;
 pub use store::Store;
 pub use tags::{NameError, Tag, TagUse};
@@ -380,6 +382,8 @@ pub struct Snapshot {
     pub loaded: bool,
     /// Every tag with its use count, most used first, then by name.
     pub tags: Vec<TagUse>,
+    /// The replacements applied to each new chunk and draft, in the user's order.
+    pub replacements: Vec<Replacement>,
     /// Changes whenever `dictations` changes, also across restarts of the service, and only
     /// then; so a view rebuilds its rows only when this differs.
     pub revision: u64,
@@ -404,6 +408,8 @@ pub enum Error {
     SystemTag,
     /// A filter for untagged dictations that also names tags.
     UntaggedWithTags,
+    /// A replacement that cannot be used.
+    Replacement(EntryError),
     /// Copy or paste of a dictation without text.
     NoText,
     /// A recording could not start.
@@ -436,6 +442,20 @@ impl fmt::Display for Error {
             Self::TagName(NameError::Taken(name)) => write!(f, "a tag {name} exists"),
             Self::SystemTag => f.write_str("the built-in tag cannot be renamed or deleted"),
             Self::UntaggedWithTags => f.write_str("untagged dictations have no tags to match"),
+            Self::Replacement(EntryError::Empty) => f.write_str("the heard words are empty"),
+            Self::Replacement(EntryError::HeardTooLong) => write!(
+                f,
+                "the heard words are longer than {} characters",
+                replacements::MAX_HEARD_CHARS
+            ),
+            Self::Replacement(EntryError::WrittenTooLong) => write!(
+                f,
+                "the written text is longer than {} characters",
+                replacements::MAX_WRITTEN_CHARS
+            ),
+            Self::Replacement(EntryError::Same) => {
+                f.write_str("the written text is the heard words")
+            }
             Self::NoText => f.write_str("the dictation has no text"),
             Self::Mic(MicProblem::NoDevice) => f.write_str("no microphone"),
             Self::Mic(MicProblem::Failed(why)) => write!(f, "the microphone failed: {why}"),
@@ -490,6 +510,8 @@ enum Call {
     TagRemove(String, String, Reply<()>),
     TagRename(String, String, Reply<Tag>),
     TagDelete(String, Reply<Tag>),
+    ReplacementAdd(String, String, Reply<Replacement>),
+    ReplacementRemove(String, Reply<Option<Replacement>>),
     DeletePrompts(Reply<usize>),
     DismissHint(Reply<()>),
     Download(Reply<()>),
@@ -602,6 +624,7 @@ impl DictationHandle {
             remembered: Remembered::default(),
             list: Vec::new(),
             tags: Vec::new(),
+            replacements: Vec::new(),
             stale: Vec::new(),
             recording: None,
             slow_drafts: Vec::new(),
@@ -735,6 +758,23 @@ impl DictationHandle {
     /// tag (`Error::SystemTag`); the tag it was.
     pub fn tag_delete(&self, name_or_id: &str) -> Result<Tag, Error> {
         self.call(|reply| Call::TagDelete(name_or_id.into(), reply))
+    }
+
+    /// The replacements, as `Snapshot::replacements`.
+    pub fn replacements(&self) -> Vec<Replacement> {
+        self.read_snapshot(|snapshot| snapshot.replacements.clone())
+    }
+
+    /// Adds `heard → written` (`replacements::add`): a `heard` that is there (ignoring case)
+    /// gets the new pair in its place; the entry. It applies from the next chunk on.
+    pub fn replacement_add(&self, heard: &str, written: &str) -> Result<Replacement, Error> {
+        self.call(|reply| Call::ReplacementAdd(heard.into(), written.into(), reply))
+    }
+
+    /// Removes the replacement of `heard` (ignoring case); the one removed, `None` when none
+    /// had it.
+    pub fn replacement_remove(&self, heard: &str) -> Result<Option<Replacement>, Error> {
+        self.call(|reply| Call::ReplacementRemove(heard.into(), reply))
     }
 
     /// Deletes every Done dictation with the built-in tag (`tags::PROMPT`), with its folder;
@@ -884,6 +924,7 @@ struct Controller {
     /// Oldest first.
     list: Vec<Dictation>,
     tags: Vec<Tag>,
+    replacements: Vec<Replacement>,
     /// Tag ids that dictation files may still name though no tag has them (`tags::id_free`).
     stale: Vec<String>,
     recording: Option<Recording>,
@@ -964,6 +1005,7 @@ impl Controller {
             speaker: self.speaker_problem.clone(),
             loaded,
             tags: tags::uses(&self.tags, &self.list),
+            replacements: self.replacements.clone(),
             revision: 0,
         }
     }
@@ -983,6 +1025,14 @@ impl Controller {
             && let Err(error) = self.store.save_tags(&tags::stored(&self.tags))
         {
             eprintln!("toolcrab: cannot save the dictation tags: {error:#}");
+        }
+        let saved = self.store.load_replacements().unwrap_or_else(|error| {
+            eprintln!("toolcrab: dictation replacements start empty: {error:#}");
+            Vec::new()
+        });
+        // A file edited by hand keeps only the pairs `add` takes.
+        for e in saved {
+            let _ = replacements::add(&mut self.replacements, &e.heard, &e.written);
         }
         let found = self.store.scan().unwrap_or_else(|error| {
             eprintln!("toolcrab: cannot read the dictations: {error:#}");
@@ -1109,6 +1159,21 @@ impl Controller {
             Call::TagRemove(id, tag, reply) => answer(reply, self.tag_remove(&id, &tag)),
             Call::TagRename(tag, name, reply) => answer(reply, self.tag_rename(&tag, &name)),
             Call::TagDelete(tag, reply) => answer(reply, self.tag_delete(&tag)),
+            Call::ReplacementAdd(heard, written, reply) => {
+                let mut next = self.replacements.clone();
+                let result = replacements::add(&mut next, &heard, &written)
+                    .map_err(Error::Replacement)
+                    .and_then(|e| self.save_replacements(next).map(|()| e));
+                answer(reply, result)
+            }
+            Call::ReplacementRemove(heard, reply) => {
+                let mut next = self.replacements.clone();
+                let result = match replacements::remove(&mut next, &heard) {
+                    Some(e) => self.save_replacements(next).map(|()| Some(e)),
+                    None => Ok(None),
+                };
+                answer(reply, result)
+            }
             Call::DeletePrompts(reply) => answer(reply, self.delete_prompts()),
             Call::DismissHint(reply) => {
                 self.language_hint = None;
@@ -1464,6 +1529,16 @@ impl Controller {
             return Err(Error::SystemTag);
         }
         Ok(tag)
+    }
+
+    /// Writes the replacements file, then takes `list`.
+    fn save_replacements(&mut self, list: Vec<Replacement>) -> Result<(), Error> {
+        self.store
+            .save_replacements(&list)
+            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        self.replacements = list;
+        self.dirty = true;
+        Ok(())
     }
 
     /// Writes the tags file, then takes `tags`.
@@ -1836,7 +1911,10 @@ impl Controller {
             recording.preview.clear();
         } else if let Some(draft) = draft {
             recording.drafts.decoded(draft.speech_to);
-            if let Some(text) = draft.text.filter(|t| replaces(&recording.preview, t)) {
+            let text = draft
+                .text
+                .map(|t| replacements::apply(&t, &self.replacements));
+            if let Some(text) = text.filter(|t| replaces(&recording.preview, t)) {
                 recording.preview = text;
             }
         }
@@ -1844,12 +1922,20 @@ impl Controller {
 
     fn report(&mut self, report: Report) {
         match report {
-            Report::Chunk { id, chunk } => {
+            Report::Chunk { id, mut chunk } => {
                 if let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) {
                     recording.preview.clear();
                     recording.drafts.cleared();
                 }
-                if let Err(error) = self.change(&id, |d| d.append(chunk.into())) {
+                chunk.text = replacements::apply(&chunk.text, &self.replacements);
+                // A chunk whose words are all removed leaves only its audio decoded.
+                let result = if chunk.text.trim().is_empty() {
+                    let end = chunk.span.end;
+                    self.change(&id, |d| d.advance(end))
+                } else {
+                    self.change(&id, |d| d.append(chunk.into()))
+                };
+                if let Err(error) = result {
                     eprintln!("toolcrab: dictation {id}: {error}");
                 }
             }

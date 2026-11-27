@@ -1001,6 +1001,11 @@ dictation:
     empty: "Ein Tag braucht einen Namen."
     too_long: "Ein Tag-Name hat höchstens %{max} Zeichen."
     taken: "Den Tag „%{name}“ gibt es schon."
+  replacement:
+    empty: "Eine Ersetzung braucht die gehörten Wörter."
+    heard_too_long: "Die gehörten Wörter haben höchstens %{max} Zeichen."
+    written_too_long: "Der geschriebene Text hat höchstens %{max} Zeichen."
+    same: "Der geschriebene Text ist derselbe wie die gehörten Wörter."
   notice:
     copied: "Diktat kopiert"
     saved: "Diktat gesichert"

@@ -1032,6 +1032,11 @@ dictation:
     empty: "Una etiqueta necesita un nombre."
     too_long: "El nombre de una etiqueta tiene como máximo %{max} caracteres."
     taken: "Ya existe la etiqueta “%{name}”."
+  replacement:
+    empty: "Un reemplazo necesita las palabras oídas."
+    heard_too_long: "Las palabras oídas tienen como máximo %{max} caracteres."
+    written_too_long: "El texto escrito tiene como máximo %{max} caracteres."
+    same: "El texto escrito es igual a las palabras oídas."
   notice:
     copied: "Dictado copiado"
     saved: "Dictado guardado"

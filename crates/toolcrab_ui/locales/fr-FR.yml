@@ -1032,6 +1032,11 @@ dictation:
     empty: "Une étiquette doit avoir un nom."
     too_long: "Le nom d’une étiquette compte au plus %{max} caractères."
     taken: "L’étiquette « %{name} » existe déjà."
+  replacement:
+    empty: "Un remplacement doit avoir les mots entendus."
+    heard_too_long: "Les mots entendus comptent au plus %{max} caractères."
+    written_too_long: "Le texte écrit compte au plus %{max} caractères."
+    same: "Le texte écrit est le même que les mots entendus."
   notice:
     copied: "Dictée copiée"
     saved: "Dictée enregistrée"

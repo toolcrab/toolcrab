@@ -524,6 +524,7 @@ impl Feature for DictationFeature {
                     .map_err(|reason| anyhow!(reason));
             }
             TAGS => return Ok(handle.read_snapshot(commands::tags)),
+            REPLACEMENTS => return Ok(handle.read_snapshot(commands::replacements)),
             GET => {
                 return commands::text(&handle.snapshot(), &id).map_err(|reason| anyhow!(reason));
             }
@@ -618,6 +619,22 @@ impl Feature for DictationFeature {
                         _ => handle
                             .tag_delete(&tag)
                             .map(|tag| json!({ "deleted": tag_answer(&tag) })),
+                    })
+                })
+            }
+            REPLACEMENT_ADD | REPLACEMENT_REMOVE => {
+                let word = |key: &str| command.args[key].as_str().unwrap_or_default().to_string();
+                let (heard, written) = (word("heard"), word("written"));
+                let add = command.name == REPLACEMENT_ADD;
+                calls.submit(move || {
+                    answer(if add {
+                        handle
+                            .replacement_add(&heard, &written)
+                            .map(|e| json!({ "added": replacement_answer(&e) }))
+                    } else {
+                        handle
+                            .replacement_remove(&heard)
+                            .map(|e| json!({ "removed": e.as_ref().map(replacement_answer) }))
                     })
                 })
             }
@@ -913,6 +930,64 @@ mod feature_tests {
         assert_eq!(dismissed.unwrap(), json!({ "dismissed": true }));
         let bad = run(&mut registry, LIST, json!({ "since": "2026-02-30" })).unwrap_err();
         assert!(bad.message.contains("2026-02-30"), "{}", bad.message);
+        registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn replacements_through_the_commands_are_listed_replaced_and_removed() {
+        let rig = Rc::new(rig("feature-replacements"));
+        let mut registry = feature(&rig, granted, || false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
+            assert!(std::time::Instant::now() < deadline, "not loaded");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let list = |registry: &mut Registry| run(registry, REPLACEMENTS, json!({})).unwrap();
+        assert_eq!(list(&mut registry), json!({ "replacements": [] }));
+        let pair = json!({ "heard": " клод  код ", "written": "Claude" });
+        let added = call(&mut registry, REPLACEMENT_ADD, pair).unwrap();
+        assert_eq!(
+            added,
+            json!({ "added": { "heard": "клод код", "written": "Claude" } })
+        );
+        let pair = json!({ "heard": "КЛОД код", "written": "Claude Code" });
+        call(&mut registry, REPLACEMENT_ADD, pair).unwrap();
+        call(
+            &mut registry,
+            REPLACEMENT_ADD,
+            json!({ "heard": "эм", "written": "" }),
+        )
+        .unwrap();
+        assert_eq!(
+            list(&mut registry),
+            json!({ "replacements": [
+                { "heard": "КЛОД код", "written": "Claude Code" },
+                { "heard": "эм", "written": "" },
+            ] })
+        );
+        for (args, says) in [
+            (json!({ "heard": " ", "written": "x" }), "heard"),
+            (json!({ "heard": "a", "written": "a" }), "same"),
+            (json!({ "heard": "ж".repeat(61), "written": "x" }), "60"),
+            (json!({ "heard": "x", "written": "ж".repeat(201) }), "200"),
+        ] {
+            let refused = call(&mut registry, REPLACEMENT_ADD, args).unwrap_err();
+            assert!(refused.message.contains(says), "{}", refused.message);
+        }
+        let removed = call(&mut registry, REPLACEMENT_REMOVE, json!({ "heard": "ЭМ" }));
+        assert_eq!(
+            removed.unwrap(),
+            json!({ "removed": { "heard": "эм", "written": "" } })
+        );
+        let again = call(&mut registry, REPLACEMENT_REMOVE, json!({ "heard": "эм" }));
+        assert_eq!(again.unwrap(), json!({ "removed": null }));
+        assert_eq!(
+            list(&mut registry)["replacements"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         registry.sync(&|_| false);
     }
 

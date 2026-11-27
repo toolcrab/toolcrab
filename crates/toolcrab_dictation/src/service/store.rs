@@ -1,7 +1,8 @@
 //! The dictations on disk under `<root>` (the feature's data folder): one folder per dictation,
 //! `sessions/<id>/dictation.json` (rewritten atomically after each change) beside its
-//! `audio.wav`, `state.json` with what outlives a dictation and `tags.json` with the tags. There
-//! is no index: the list is a scan of the folders.
+//! `audio.wav`, `state.json` with what outlives a dictation, `tags.json` with the tags and
+//! `replacements.json` with the replacements. There is no index: the list is a scan of the
+//! folders.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -13,6 +14,7 @@ use toolcrab_core::VersionedFile;
 use toolcrab_speech::wav;
 
 use super::dictation::Dictation;
+use super::replacements::Replacement;
 use super::tags::Tag;
 
 const DICTATION: VersionedFile = VersionedFile {
@@ -34,6 +36,13 @@ const TAGS: VersionedFile = VersionedFile {
     not_this_file: "not a dictation tags file",
     unknown_version: "unknown dictation tags version",
     invalid: "invalid dictation tags",
+};
+
+const REPLACEMENTS: VersionedFile = VersionedFile {
+    version: 1,
+    not_this_file: "not a dictation replacements file",
+    unknown_version: "unknown dictation replacements version",
+    invalid: "invalid dictation replacements",
 };
 
 const SESSIONS: &str = "sessions";
@@ -58,6 +67,12 @@ pub struct Remembered {
 struct TagsFile {
     version: u32,
     tags: Vec<Tag>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReplacementsFile {
+    version: u32,
+    replacements: Vec<Replacement>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -212,6 +227,26 @@ impl Store {
             tags: tags.to_vec(),
         };
         TAGS.save(&self.tags_path(), &file)
+    }
+
+    fn replacements_path(&self) -> PathBuf {
+        self.root.join("replacements.json")
+    }
+
+    /// The saved `replacements.json`, in order; none without one. A broken one is moved aside
+    /// like a broken `dictation.json` and the caller starts without replacements.
+    pub fn load_replacements(&self) -> Result<Vec<Replacement>> {
+        let path = self.replacements_path();
+        let list = REPLACEMENTS.load(&path, |file: ReplacementsFile| Ok(file.replacements))?;
+        Ok(list.unwrap_or_default())
+    }
+
+    pub fn save_replacements(&self, replacements: &[Replacement]) -> Result<()> {
+        let file = ReplacementsFile {
+            version: REPLACEMENTS.version,
+            replacements: replacements.to_vec(),
+        };
+        REPLACEMENTS.save(&self.replacements_path(), &file)
     }
 }
 
@@ -605,6 +640,42 @@ mod tests {
             Some(d),
             "the dictation keeps its ids"
         );
+    }
+
+    #[test]
+    fn the_replacements_file_round_trips_in_order_and_survives_breaking() {
+        let dir = TempDir::new("dictation-replacements");
+        let store = Store::new(dir.path().to_path_buf());
+        assert_eq!(store.load_replacements().unwrap(), []);
+        let list = vec![
+            Replacement {
+                heard: "клод код".into(),
+                written: "Claude Code".into(),
+            },
+            Replacement {
+                heard: "эм".into(),
+                written: String::new(),
+            },
+        ];
+        store.save_replacements(&list).unwrap();
+        let path = dir.path().join("replacements.json");
+        assert_mode(&path, 0o600);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("{\n  \"version\": 1,\n  \"replacements\": ["),
+            "{text}"
+        );
+        assert_eq!(store.load_replacements().unwrap(), list);
+        fs::write(&path, b"{\"version\":1,\"replacements\":[{\"heard\":1}]}").unwrap();
+        let error = format!("{:#}", store.load_replacements().unwrap_err());
+        assert!(
+            error.contains("moved to") && error.contains("invalid dictation replacements"),
+            "{error}"
+        );
+        assert!(dir.path().join("replacements.json.broken").exists());
+        assert_eq!(store.load_replacements().unwrap(), [], "starts empty");
+        store.save_replacements(&list).unwrap();
+        assert_eq!(store.load_replacements().unwrap(), list, "written again");
     }
 
     #[test]

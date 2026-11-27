@@ -1025,6 +1025,11 @@ dictation:
     empty: "A tag needs a name."
     too_long: "A tag name has at most %{max} characters."
     taken: "A tag “%{name}” exists already."
+  replacement:
+    empty: "A replacement needs the heard words."
+    heard_too_long: "The heard words have at most %{max} characters."
+    written_too_long: "The written text has at most %{max} characters."
+    same: "The written text is the same as the heard words."
   notice:
     copied: "Dictation copied"
     saved: "Dictation saved"

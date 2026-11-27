@@ -1032,6 +1032,11 @@ dictation:
     empty: "Uma tag precisa de um nome."
     too_long: "O nome de uma tag tem no máximo %{max} caracteres."
     taken: "A tag “%{name}” já existe."
+  replacement:
+    empty: "Uma substituição precisa das palavras ouvidas."
+    heard_too_long: "As palavras ouvidas têm no máximo %{max} caracteres."
+    written_too_long: "O texto escrito tem no máximo %{max} caracteres."
+    same: "O texto escrito é igual às palavras ouvidas."
   notice:
     copied: "Ditado copiado"
     saved: "Ditado salvo"

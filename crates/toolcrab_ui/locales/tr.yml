@@ -1001,6 +1001,11 @@ dictation:
     empty: "Bir etiketin adı olmalı."
     too_long: "Etiket adı en fazla %{max} karakter olabilir."
     taken: "“%{name}” etiketi zaten var."
+  replacement:
+    empty: "Bir değiştirmenin duyulan sözcükleri olmalı."
+    heard_too_long: "Duyulan sözcükler en fazla %{max} karakter olabilir."
+    written_too_long: "Yazılacak metin en fazla %{max} karakter olabilir."
+    same: "Yazılacak metin duyulan sözcüklerle aynı."
   notice:
     copied: "Dikte kopyalandı"
     saved: "Dikte kaydedildi"

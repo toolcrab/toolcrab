@@ -1,0 +1,500 @@
+//! The user's replacements for recognised words: pairs "heard → written" applied to every chunk
+//! and draft text, and the pair learned from an edit of a dictation. Pure: entries are cleaned
+//! and matched here, the controller writes the file.
+
+use serde::{Deserialize, Serialize};
+
+/// The longest `heard`, in characters after `clean`.
+pub const MAX_HEARD_CHARS: usize = 60;
+/// The longest `written`, in characters after trimming.
+pub const MAX_WRITTEN_CHARS: usize = 200;
+/// The most words on either side of a learned pair (`learn`).
+pub const MAX_LEARNED_WORDS: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replacement {
+    /// As `clean` gives it, unique ignoring case.
+    pub heard: String,
+    /// Trimmed; empty removes the heard words.
+    pub written: String,
+}
+
+/// Why a pair is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryError {
+    /// `heard` is nothing but whitespace.
+    Empty,
+    /// `heard` is longer than `MAX_HEARD_CHARS` characters.
+    HeardTooLong,
+    /// `written` is longer than `MAX_WRITTEN_CHARS` characters.
+    WrittenTooLong,
+    /// `written` is exactly `heard`.
+    Same,
+}
+
+/// `heard` trimmed, with each run of whitespace inside made one space.
+pub fn clean(heard: &str) -> String {
+    heard.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The form `heard`s are compared in.
+fn fold(heard: &str) -> String {
+    clean(heard).to_lowercase()
+}
+
+/// The pair `heard → written` cleaned, or why it is refused.
+pub fn entry(heard: &str, written: &str) -> Result<Replacement, EntryError> {
+    let heard = clean(heard);
+    let written = written.trim();
+    if heard.is_empty() {
+        Err(EntryError::Empty)
+    } else if heard.chars().count() > MAX_HEARD_CHARS {
+        Err(EntryError::HeardTooLong)
+    } else if written.chars().count() > MAX_WRITTEN_CHARS {
+        Err(EntryError::WrittenTooLong)
+    } else if heard == written {
+        Err(EntryError::Same)
+    } else {
+        Ok(Replacement {
+            heard,
+            written: written.to_string(),
+        })
+    }
+}
+
+/// Adds `heard → written` at the end, or gives the entry with that `heard` (ignoring case) the
+/// new pair in its place; the entry.
+pub fn add(
+    entries: &mut Vec<Replacement>,
+    heard: &str,
+    written: &str,
+) -> Result<Replacement, EntryError> {
+    let new = entry(heard, written)?;
+    let key = fold(&new.heard);
+    match entries.iter_mut().find(|e| fold(&e.heard) == key) {
+        Some(old) => *old = new.clone(),
+        None => entries.push(new.clone()),
+    }
+    Ok(new)
+}
+
+/// Removes the entry whose `heard` is `heard` (cleaned, ignoring case); the one removed.
+pub fn remove(entries: &mut Vec<Replacement>, heard: &str) -> Option<Replacement> {
+    let key = fold(heard);
+    let i = entries.iter().position(|e| fold(&e.heard) == key)?;
+    Some(entries.remove(i))
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn is_line_break(c: char) -> bool {
+    c == '\n' || c == '\r'
+}
+
+fn is_space(c: char) -> bool {
+    c.is_whitespace() && !is_line_break(c)
+}
+
+/// The end of `token` (lowercase chars) read ignoring case from `text[at..]`.
+fn token_end(text: &str, at: usize, token: &[char]) -> Option<usize> {
+    let mut k = 0;
+    for (i, c) in text[at..].char_indices() {
+        for lower in c.to_lowercase() {
+            if token.get(k) != Some(&lower) {
+                return None;
+            }
+            k += 1;
+        }
+        if k == token.len() {
+            return Some(at + i + c.len_utf8());
+        }
+    }
+    None
+}
+
+/// The end of `words` (each lowercase chars) read from `text[at..]`, any whitespace between
+/// them, ending on a word boundary when the last word ends in a word character.
+fn match_end(text: &str, at: usize, words: &[Vec<char>]) -> Option<usize> {
+    let mut end = at;
+    for (i, word) in words.iter().enumerate() {
+        if i > 0 {
+            let gap = text[end..].len() - text[end..].trim_start().len();
+            if gap == 0 {
+                return None;
+            }
+            end += gap;
+        }
+        end = token_end(text, end, word)?;
+    }
+    let last = text[..end].chars().next_back()?;
+    let after = text[end..].chars().next();
+    (!is_word(last) || !after.is_some_and(is_word)).then_some(end)
+}
+
+/// `text` with each `heard` of `entries` (ignoring case, whole words, any whitespace between
+/// them) made its `written`, left to right in one pass, the longest match winning at a place;
+/// a written text is never matched again. An empty `written` takes the words out with the
+/// space before them, and the space after at the start of the text or of a line. Without a
+/// match, `text` as it is.
+pub fn apply(text: &str, entries: &[Replacement]) -> String {
+    let patterns: Vec<(Vec<Vec<char>>, &str)> = entries
+        .iter()
+        .map(|e| {
+            let words = e
+                .heard
+                .split_whitespace()
+                .map(|w| w.chars().flat_map(char::to_lowercase).collect())
+                .collect();
+            (words, e.written.as_str())
+        })
+        .filter(|(words, _): &(Vec<Vec<char>>, _)| !words.is_empty())
+        .collect();
+    if patterns.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    let mut before: Option<char> = None;
+    while at < text.len() {
+        let c = text[at..].chars().next().expect("a char at a boundary");
+        let starts = !is_word(c) || !before.is_some_and(is_word);
+        let best = starts
+            .then(|| {
+                patterns
+                    .iter()
+                    .filter_map(|(words, written)| Some((match_end(text, at, words)?, *written)))
+                    .max_by_key(|&(end, _)| end)
+            })
+            .flatten();
+        match best {
+            Some((end, written)) => {
+                if written.is_empty() {
+                    out.truncate(out.trim_end_matches(is_space).len());
+                    if out.is_empty() || out.ends_with(is_line_break) {
+                        let rest = &text[end..];
+                        at = end + rest.len() - rest.trim_start_matches(is_space).len();
+                    } else {
+                        at = end;
+                    }
+                } else {
+                    out.push_str(written);
+                    at = end;
+                }
+                before = text[..at].chars().next_back();
+            }
+            None => {
+                out.push(c);
+                at += c.len_utf8();
+                before = Some(c);
+            }
+        }
+    }
+    out
+}
+
+/// Punctuation that a learned pair loses at its edges.
+fn is_edge_mark(c: char) -> bool {
+    matches!(
+        c,
+        '.' | ','
+            | ';'
+            | ':'
+            | '!'
+            | '?'
+            | '…'
+            | '"'
+            | '\''
+            | '«'
+            | '»'
+            | '“'
+            | '”'
+            | '„'
+            | '‘'
+            | '’'
+            | '('
+            | ')'
+            | '['
+            | ']'
+            | '¿'
+            | '¡'
+            | '—'
+            | '–'
+            | '。'
+            | '、'
+            | '，'
+            | '「'
+            | '」'
+    )
+}
+
+/// The pair `(heard, written)` an edit of `before` into `after` teaches: the one run of
+/// whitespace-separated words that changed (case counts), 1 to `MAX_LEARNED_WORDS` words before
+/// and 0 to `MAX_LEARNED_WORDS` after, without the punctuation at its edges. `None` for no
+/// change, an insertion, longer runs or changes in more than one place.
+pub fn learn(before: &str, after: &str) -> Option<(String, String)> {
+    let old: Vec<&str> = before.split_whitespace().collect();
+    let new: Vec<&str> = after.split_whitespace().collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let old = &old[prefix..old.len() - suffix];
+    let new = &new[prefix..new.len() - suffix];
+    if old.is_empty() || old.len() > MAX_LEARNED_WORDS || new.len() > MAX_LEARNED_WORDS {
+        return None;
+    }
+    // A word kept inside the run splits it into separate changes.
+    if old.iter().any(|word| new.contains(word)) {
+        return None;
+    }
+    let heard = old.join(" ").trim_matches(is_edge_mark).to_string();
+    let written = new.join(" ").trim_matches(is_edge_mark).to_string();
+    (!heard.is_empty() && heard != written).then_some((heard, written))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(pairs: &[(&str, &str)]) -> Vec<Replacement> {
+        pairs
+            .iter()
+            .map(|(heard, written)| entry(heard, written).unwrap())
+            .collect()
+    }
+
+    fn run(text: &str, pairs: &[(&str, &str)]) -> String {
+        apply(text, &list(pairs))
+    }
+
+    #[test]
+    fn a_pair_is_cleaned_and_bounded() {
+        let e = entry("  клод \t\n код ", "  Claude Code ").unwrap();
+        assert_eq!(
+            (e.heard.as_str(), e.written.as_str()),
+            ("клод код", "Claude Code")
+        );
+        assert_eq!(entry(" \t ", "x"), Err(EntryError::Empty));
+        assert_eq!(entry("", ""), Err(EntryError::Empty));
+        assert_eq!(
+            entry("эм", "").unwrap().written,
+            "",
+            "empty written removes"
+        );
+        assert_eq!(entry("код", "код"), Err(EntryError::Same));
+        assert_eq!(
+            entry(" код ", "код "),
+            Err(EntryError::Same),
+            "after cleaning"
+        );
+        assert!(entry("github", "GitHub").is_ok(), "case alone is a change");
+        let heard = "я".repeat(MAX_HEARD_CHARS);
+        assert!(entry(&heard, "x").is_ok());
+        assert_eq!(
+            entry(&format!("{heard}я"), "x"),
+            Err(EntryError::HeardTooLong)
+        );
+        let written = "я".repeat(MAX_WRITTEN_CHARS);
+        assert!(entry("x", &written).is_ok());
+        assert_eq!(
+            entry("x", &format!("{written}я")),
+            Err(EntryError::WrittenTooLong)
+        );
+    }
+
+    #[test]
+    fn adding_an_existing_heard_in_any_case_replaces_it_in_place() {
+        let mut entries = list(&[("one", "1"), ("клод код", "Claude")]);
+        let e = add(&mut entries, " КЛОД   Код", "Claude Code").unwrap();
+        assert_eq!(e.heard, "КЛОД Код");
+        assert_eq!(entries, list(&[("one", "1"), ("КЛОД Код", "Claude Code")]));
+        add(&mut entries, "two", "2").unwrap();
+        assert_eq!(entries.len(), 3, "a new one goes last");
+        assert_eq!(entries[2].heard, "two");
+        assert_eq!(add(&mut entries, " ", "x"), Err(EntryError::Empty));
+        assert_eq!(entries.len(), 3, "a refused pair changes nothing");
+    }
+
+    #[test]
+    fn removing_finds_the_heard_ignoring_case_and_a_missing_one_is_none() {
+        let mut entries = list(&[("клод код", "Claude Code"), ("one", "1")]);
+        assert_eq!(remove(&mut entries, "nope"), None);
+        assert_eq!(remove(&mut entries, ""), None);
+        assert_eq!(entries.len(), 2);
+        let gone = remove(&mut entries, "  КЛОД  код ").unwrap();
+        assert_eq!(gone.written, "Claude Code");
+        assert_eq!(entries, list(&[("one", "1")]));
+        assert_eq!(remove(&mut entries, "клод код"), None, "twice is once");
+    }
+
+    #[test]
+    fn matching_ignores_case_in_any_script() {
+        let pairs = [("клод код", "Claude Code"), ("github", "GitHub")];
+        assert_eq!(run("Клод КОД пишет", &pairs), "Claude Code пишет");
+        assert_eq!(run("на GITHUB и Github", &pairs), "на GitHub и GitHub");
+        assert_eq!(run("ЁЖ", &[("ёж", "hedgehog")]), "hedgehog");
+    }
+
+    #[test]
+    fn only_whole_words_match() {
+        let pairs = [("код", "code")];
+        assert_eq!(
+            run("кодекс", &pairs),
+            "кодекс",
+            "a longer word at its start"
+        );
+        assert_eq!(run("перекод", &pairs), "перекод", "at its end");
+        assert_eq!(run("декодер", &pairs), "декодер", "inside");
+        assert_eq!(
+            run("код_1 1код", &pairs),
+            "код_1 1код",
+            "digits and _ are word"
+        );
+        assert_eq!(
+            run("код-код", &pairs),
+            "code-code",
+            "a hyphen is a boundary"
+        );
+        assert_eq!(run("код", &pairs), "code");
+        assert_eq!(run("c++ and c+", &[("c++", "C++")]), "C++ and c+");
+    }
+
+    #[test]
+    fn several_heard_words_match_across_any_whitespace() {
+        let pairs = [("клод код", "Claude Code")];
+        assert_eq!(run("клод  код", &pairs), "Claude Code");
+        assert_eq!(run("клод\tкод", &pairs), "Claude Code");
+        assert_eq!(
+            run("клод\nкод", &pairs),
+            "Claude Code",
+            "across a line break"
+        );
+        assert_eq!(
+            run("клодкод", &pairs),
+            "клодкод",
+            "some whitespace is needed"
+        );
+        assert_eq!(run("клод кодекс", &pairs), "клод кодекс");
+        assert_eq!(
+            run("клод, код", &pairs),
+            "клод, код",
+            "punctuation is no gap"
+        );
+    }
+
+    #[test]
+    fn the_longest_match_wins_and_nothing_cascades() {
+        let pairs = [("клод", "Claude"), ("клод код", "Claude Code")];
+        assert_eq!(run("клод код и клод", &pairs), "Claude Code и Claude");
+        let chain = [("a", "b"), ("b", "c")];
+        assert_eq!(run("a b", &chain), "b c", "a written b is not read again");
+        assert_eq!(run("a", &[("a", "a a")]), "a a");
+    }
+
+    #[test]
+    fn adjacent_matches_and_the_edges_of_the_text() {
+        let pairs = [("клод код", "Claude Code")];
+        assert_eq!(run("клод код клод код", &pairs), "Claude Code Claude Code");
+        assert_eq!(run("клод код пишет", &pairs), "Claude Code пишет");
+        assert_eq!(run("пишет клод код", &pairs), "пишет Claude Code");
+        assert_eq!(run("one two", &[("one", "1"), ("two", "2")]), "1 2");
+    }
+
+    #[test]
+    fn punctuation_around_a_match_stays() {
+        let pairs = [("клод код", "Claude Code")];
+        assert_eq!(run("клод код.", &pairs), "Claude Code.");
+        assert_eq!(run("«клод код», да!", &pairs), "«Claude Code», да!");
+        assert_eq!(run("(клод код)?", &pairs), "(Claude Code)?");
+    }
+
+    #[test]
+    fn an_empty_written_leaves_no_double_space_or_space_before_punctuation() {
+        let pairs = [("эм", "")];
+        assert_eq!(run("я эм думаю", &pairs), "я думаю", "in the middle");
+        assert_eq!(run("эм я думаю", &pairs), "я думаю", "at the start");
+        assert_eq!(run("я думаю эм", &pairs), "я думаю", "at the end");
+        assert_eq!(run("я думаю эм.", &pairs), "я думаю.", "before a full stop");
+        assert_eq!(run("я эм, думаю", &pairs), "я, думаю", "before a comma");
+        assert_eq!(run("я эм эм думаю", &pairs), "я думаю", "two in a row");
+        assert_eq!(run("эм эм думаю", &pairs), "думаю", "two at the start");
+        assert_eq!(run("эм", &pairs), "");
+        assert_eq!(run("я\nэм думаю", &pairs), "я\nдумаю", "at a line's start");
+        assert_eq!(run("я эм\nдумаю", &pairs), "я\nдумаю", "at a line's end");
+        assert_eq!(run("я эмм думаю", &pairs), "я эмм думаю");
+    }
+
+    #[test]
+    fn without_a_match_the_text_is_the_same() {
+        let pairs = [("клод код", "Claude Code")];
+        for text in [
+            "",
+            " ",
+            "  два  пробела \n\t",
+            "клод",
+            "код клод",
+            "Ünïcødé 🦀",
+        ] {
+            assert_eq!(run(text, &pairs), text);
+            assert_eq!(run(text, &[]), text, "no entries");
+        }
+        assert_eq!(run("", &[("эм", "")]), "");
+    }
+
+    #[test]
+    fn learning_takes_the_one_changed_run() {
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(learn("я пишу код", "я пишу code"), pair("код", "code"));
+        assert_eq!(
+            learn("клод код пишет", "Claude Code пишет"),
+            pair("клод код", "Claude Code")
+        );
+        assert_eq!(learn("на github", "на GitHub"), pair("github", "GitHub"));
+        assert_eq!(learn("эм я думаю", "я думаю"), pair("эм", ""), "removed");
+        assert_eq!(
+            learn("x a b c d y", "x A B C D y"),
+            pair("a b c d", "A B C D"),
+            "four words"
+        );
+        assert_eq!(learn("a b c d e", "A B C D E"), None, "five words");
+        assert_eq!(learn("x a y", "x A B C D y"), pair("a", "A B C D"));
+        assert_eq!(learn("x a y", "x A B C D E y"), None, "five new words");
+        assert_eq!(learn("a b c d e", ""), None, "five removed");
+    }
+
+    #[test]
+    fn learning_strips_edge_punctuation() {
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(
+            learn("пишет клод код.", "пишет Claude Code."),
+            pair("клод код", "Claude Code")
+        );
+        assert_eq!(
+            learn("«гитхаб», да", "«GitHub», да"),
+            pair("гитхаб", "GitHub")
+        );
+        assert_eq!(
+            learn("a c++ b", "a C++ b"),
+            pair("c++", "C++"),
+            "only punctuation"
+        );
+        assert_eq!(learn("код.", "код!"), None, "only punctuation changed");
+        assert_eq!(learn("a — b", "a b"), None, "a word of punctuation only");
+    }
+
+    #[test]
+    fn learning_refuses_no_change_insertions_and_separate_edits() {
+        assert_eq!(learn("я пишу код", "я пишу код"), None);
+        assert_eq!(learn("я  пишу\nкод", "я пишу код"), None, "whitespace only");
+        assert_eq!(learn("", ""), None);
+        assert_eq!(learn("я код", "я пишу код"), None, "an insertion");
+        assert_eq!(learn("", "код"), None);
+        assert_eq!(learn("a b c d", "A b c D"), None, "two places");
+        assert_eq!(learn("a b", "b c"), None, "a kept word splits the change");
+    }
+}

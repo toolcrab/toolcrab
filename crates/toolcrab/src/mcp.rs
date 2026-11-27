@@ -1111,7 +1111,7 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            48,
+            51,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
@@ -1342,7 +1342,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (90, 91));
+        assert_eq!((off.len(), on.len()), (93, 94));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1435,7 +1435,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            90
+            93
         );
     }
 
@@ -1669,6 +1669,9 @@ mod tests {
                 "dictation_tag_remove",
                 "dictation_tag_rename",
                 "dictation_tag_delete",
+                "dictation_replacements",
+                "dictation_replacement_add",
+                "dictation_replacement_remove",
                 "dictation_delete_prompts",
                 "dictation_dismiss_language_hint",
                 "timer_start",
@@ -2192,7 +2195,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 91] = {
+    const EFFECTS: [(&str, Effect); 94] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2253,6 +2256,9 @@ mod tests {
             ("dictation_tag_remove", Idempotent),
             ("dictation_tag_rename", Idempotent),
             ("dictation_tag_delete", Destructive),
+            ("dictation_replacements", ReadOnly),
+            ("dictation_replacement_add", Idempotent),
+            ("dictation_replacement_remove", Idempotent),
             ("dictation_delete_prompts", Destructive),
             ("dictation_dismiss_language_hint", Idempotent),
             ("timer_start", Changes),
