@@ -81,7 +81,8 @@ struct Owned(CFTypeRef);
 
 impl Owned {
     fn new(object: CFTypeRef) -> Option<Self> {
-        (!object.is_null()).then_some(Self(object))
+        // Lazily: an `Owned(null)` built and dropped would call `CFRelease(NULL)`, which traps.
+        (!object.is_null()).then(|| Self(object))
     }
 
     fn type_id(&self) -> usize {
@@ -184,4 +185,28 @@ fn value<T: AxValue>(object: &Owned) -> Option<T> {
     // `T::KIND` names, which is `T`'s layout, and only when the value holds that kind.
     let read = unsafe { AXValueGetValue(object.0, T::KIND, (&raw mut out).cast()) };
     (read != 0).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_null_result_owns_nothing_and_releases_nothing() {
+        assert!(Owned::new(ptr::null()).is_none());
+    }
+
+    #[test]
+    fn a_created_value_is_owned_read_back_and_released_once() {
+        let range = CFRange {
+            location: 7,
+            length: 3,
+        };
+        // SAFETY: as in `bounds`.
+        let object = Owned::new(unsafe { AXValueCreate(CFRange::KIND, (&raw const range).cast()) })
+            .expect("a new AXValue");
+        let back: CFRange = value(&object).expect("a CFRange");
+        assert_eq!((back.location, back.length), (7, 3));
+        assert!(value::<CGRect>(&object).is_none(), "another kind");
+    }
 }

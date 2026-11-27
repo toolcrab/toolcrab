@@ -102,16 +102,13 @@ pub enum Anchor {
     },
 }
 
-/// The caret anchor for a panel sized for a draft or not, on the display holding `caret`;
-/// `None` for an unknown caret or one off every display.
-pub fn caret_anchor(
-    caret: Option<ScreenRect>,
-    displays: &[Display],
-    with_text: bool,
-) -> Option<Anchor> {
+/// The caret anchor on the display holding `caret`, on the side where the panel fits with a
+/// draft, so a draft arriving later grows it away from the caret instead of over it; `None`
+/// for an unknown caret or one off every display.
+pub fn caret_anchor(caret: Option<ScreenRect>, displays: &[Display]) -> Option<Anchor> {
     let caret = caret?;
     let visible = toolcrab_platform::display_holding(caret, displays)?.visible;
-    let height = panel_size(with_text).1;
+    let height = panel_size(true).1;
     Some(Anchor::Caret {
         caret,
         visible,
@@ -336,8 +333,7 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
                         .spawn(async { toolcrab_platform::caret_rect() })
                         .await;
                     cx.update(|cx| {
-                        let with_text = followed.read(cx).draft.is_some();
-                        let anchor = caret_anchor(caret, &toolcrab_platform::displays(), with_text);
+                        let anchor = caret_anchor(caret, &toolcrab_platform::displays());
                         let panel = cx.global_mut::<Panel>();
                         (panel.caret, panel.caret_read) = (anchor, None);
                         place(&followed, cx);
@@ -372,14 +368,18 @@ fn place(model: &Entity<DictationModel>, cx: &mut App) {
         panel.front.as_ref(),
         toolcrab_platform::this_app_is_active(),
     );
-    match (visible, panel.window, panel.view.clone()) {
-        (false, Some(_), _) => {
+    let open = panel.window.map(|_| panel.with_text);
+    let step = window_step(visible, open, panel.caret_read.is_some(), with_text);
+    let (window, view) = (panel.window, panel.view.clone());
+    match step {
+        WindowStep::Keep => {}
+        WindowStep::Close => {
             if let Some(window) = cx.global_mut::<Panel>().window.take() {
                 let _ = window.update(cx, |_, window, _| window.remove_window());
             }
         }
-        (true, None, Some(view)) if panel.caret_read.is_none() => {
-            let Some(anchor) = anchor(cx) else {
+        WindowStep::Open => {
+            let (Some(anchor), Some(view)) = (anchor(cx), view) else {
                 return;
             };
             match open_window(frame(anchor, with_text), view, cx) {
@@ -390,22 +390,42 @@ fn place(model: &Entity<DictationModel>, cx: &mut App) {
                 Err(error) => log_once(&error, cx),
             }
         }
-        (true, Some(window), _) if panel.with_text != with_text => {
-            let Some(anchor) = anchor(cx) else {
+        WindowStep::Resize => {
+            let (Some(anchor), Some(window)) = (anchor(cx), window) else {
                 return;
             };
-            let frame = frame(anchor, with_text);
-            let placed = window
-                .update(cx, |_, window, _| {
-                    toolcrab_platform::set_panel_frame(window, frame)
-                })
-                .and_then(|placed| placed);
-            match placed {
+            match put(window, frame(anchor, with_text), cx) {
                 Ok(()) => cx.global_mut::<Panel>().with_text = with_text,
                 Err(error) => log_once(&error, cx),
             }
         }
-        _ => {}
+    }
+}
+
+/// What `place` does to the panel's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowStep {
+    Keep,
+    Close,
+    /// Opens it sized for the draft as it is now.
+    Open,
+    /// Resizes it for the draft as it is now.
+    Resize,
+}
+
+/// The step for a panel that is to be `visible`, with its window `open` (`Some(true)` when
+/// sized for a draft) or not, the caret still being read or not, and a draft to show or not.
+pub fn window_step(
+    visible: bool,
+    open: Option<bool>,
+    caret_pending: bool,
+    with_text: bool,
+) -> WindowStep {
+    match (visible, open) {
+        (false, Some(_)) => WindowStep::Close,
+        (true, None) if !caret_pending => WindowStep::Open,
+        (true, Some(sized_for_text)) if sized_for_text != with_text => WindowStep::Resize,
+        _ => WindowStep::Keep,
     }
 }
 
@@ -442,16 +462,24 @@ fn open_window(
         // The root paints the theme background over the whole window; the corners stay clear.
         cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
     })?;
-    let placed = window
-        .update(cx, |_, window, _| {
-            toolcrab_platform::set_panel_frame(window, frame)
-        })
-        .and_then(|placed| placed);
-    if let Err(error) = placed {
+    if let Err(error) = put(window, frame, cx) {
         let _ = window.update(cx, |_, window, _| window.remove_window());
         return Err(error);
     }
     Ok(window)
+}
+
+/// Places `window` at `frame` and lays it out for its new size.
+fn put(window: WindowHandle<Root>, frame: ScreenRect, cx: &mut App) -> anyhow::Result<()> {
+    window
+        .update(cx, |_, window, cx| {
+            toolcrab_platform::set_panel_frame(window, frame)?;
+            // macOS and Windows report the new size synchronously, while this update holds the
+            // app, so GPUI's resize handler cannot run and would keep laying out the old size.
+            window.bounds_changed(cx);
+            Ok(())
+        })
+        .and_then(|placed| placed)
 }
 
 /// The feature's hotkey as the settings page shows it; `None` without one.
@@ -646,8 +674,12 @@ impl Render for PanelView {
                         .child(draft),
                 )
         });
+        // Fixed heights from the bottom: in a window shorter than `panel_size` the draft gives
+        // way at the top, never the control row.
         v_flex()
             .size_full()
+            .justify_end()
+            .overflow_hidden()
             .rounded(px(12.0))
             .border_1()
             .border_color(theme.border)
@@ -655,7 +687,14 @@ impl Render for PanelView {
             .text_color(theme.popover_foreground)
             .text_sm()
             .children(text)
-            .child(h_flex().flex_1().px_3().items_center().child(content))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(SIZE.1 as f32))
+                    .px_3()
+                    .items_center()
+                    .child(content),
+            )
     }
 }
 
@@ -956,31 +995,127 @@ mod tests {
         ];
         let caret = rect(-900.0, 300.0, 2.0, 18.0);
         assert_eq!(
-            caret_anchor(Some(caret), &desk, false),
+            caret_anchor(Some(caret), &desk),
             Some(Anchor::Caret {
                 caret,
                 visible: desk[1].visible,
                 side: CaretSide::Below,
             })
         );
-        assert_eq!(caret_anchor(None, &desk, false), None, "unknown");
+        assert_eq!(caret_anchor(None, &desk), None, "unknown");
         assert_eq!(
-            caret_anchor(Some(rect(5000.0, 300.0, 2.0, 18.0)), &desk, false),
+            caret_anchor(Some(rect(5000.0, 300.0, 2.0, 18.0)), &desk),
             None,
             "off every display"
         );
-        assert_eq!(caret_anchor(Some(caret), &[], false), None);
-        let low = rect(100.0, 700.0, 2.0, 18.0);
-        let side = |with_text| match caret_anchor(Some(low), &desk, with_text) {
+        assert_eq!(caret_anchor(Some(caret), &[]), None);
+    }
+
+    fn side_by(caret: ScreenRect, desk: &[Display]) -> CaretSide {
+        match caret_anchor(Some(caret), desk) {
             Some(Anchor::Caret { side, .. }) => side,
             other => panic!("{other:?}"),
-        };
+        }
+    }
+
+    #[test]
+    fn the_caret_side_is_chosen_for_the_panel_with_a_draft() {
+        let desk = [display(1, rect(0.0, 0.0, 1280.0, 800.0))];
+        let tall = panel_size(true).1;
+        // The room below a caret line ending at `bottom`, past the gap, up to the screen's 800.
+        let at = |bottom: f64| rect(100.0, bottom - 18.0, 2.0, 18.0);
+        let fits_tall = 800.0 - CARET_GAP - tall;
         assert_eq!(
-            side(false),
+            side_by(at(fits_tall), &desk),
             CaretSide::Below,
-            "74 points below: the short panel fits"
+            "exactly fits"
         );
-        assert_eq!(side(true), CaretSide::Above, "the tall one does not");
+        assert_eq!(
+            side_by(at(fits_tall + 1.0), &desk),
+            CaretSide::Above,
+            "one point short for the draft, though the bare panel fits"
+        );
+        assert_eq!(
+            side_by(at(800.0 - CARET_GAP - SIZE.1), &desk),
+            CaretSide::Above,
+            "room for the bare panel only"
+        );
+    }
+
+    #[test]
+    fn a_draft_never_grows_the_panel_over_the_caret_line() {
+        let desk = [display(1, rect(0.0, 0.0, 1280.0, 800.0))];
+        for bottom in [43.0, 133.0, 300.0, 700.0, 726.0, 760.0, 790.0] {
+            let caret = rect(100.0, bottom - 18.0, 2.0, 18.0);
+            let anchor = caret_anchor(Some(caret), &desk).unwrap();
+            for with_text in [false, true] {
+                let frame = frame(anchor, with_text);
+                let clear = frame.y >= caret.y + caret.height + CARET_GAP
+                    || frame.y + frame.height <= caret.y - CARET_GAP;
+                assert!(
+                    clear,
+                    "caret line ending at {bottom}, {with_text}: {frame:?}"
+                );
+                assert_eq!(frame.height, panel_size(with_text).1, "whole, not squeezed");
+            }
+        }
+    }
+
+    #[test]
+    fn the_draft_box_holds_whole_lines_above_a_full_control_row() {
+        let (_, tall) = panel_size(true);
+        let text = tall - SIZE.1 - TEXT_GAP;
+        assert_eq!(text, LINE_HEIGHT * TEXT_LINES as f64);
+        assert_eq!(text % LINE_HEIGHT, 0.0, "no line cut in half");
+        assert!(SIZE.1 >= 36.0, "the small buttons fit the row");
+    }
+
+    #[test]
+    fn the_window_opens_and_resizes_with_the_draft() {
+        use WindowStep::*;
+        let step = window_step;
+        assert_eq!(step(true, None, false, false), Open, "no text yet");
+        assert_eq!(
+            step(true, None, false, true),
+            Open,
+            "the text came before the window: it opens sized for it"
+        );
+        assert_eq!(step(true, None, true, true), Keep, "waits for the caret");
+        assert_eq!(step(true, Some(false), false, true), Resize, "first text");
+        assert_eq!(step(true, Some(true), false, true), Keep, "more text");
+        assert_eq!(step(true, Some(true), false, false), Resize, "text gone");
+        assert_eq!(step(true, Some(false), false, false), Keep);
+        for open in [Some(false), Some(true)] {
+            for with_text in [false, true] {
+                assert_eq!(step(false, open, false, with_text), Close);
+                assert_eq!(step(false, open, true, with_text), Close);
+            }
+        }
+        assert_eq!(step(false, None, false, true), Keep, "nothing to close");
+    }
+
+    #[test]
+    fn no_text_then_text_then_no_text_comes_back_to_the_same_frame() {
+        let visible = rect(0.0, 25.0, 1280.0, 775.0);
+        let caret = rect(100.0, 300.0, 2.0, 18.0);
+        for anchor in [
+            Anchor::BottomCentre(visible),
+            Anchor::Caret {
+                caret,
+                visible,
+                side: CaretSide::Below,
+            },
+            Anchor::Caret {
+                caret,
+                visible,
+                side: CaretSide::Above,
+            },
+        ] {
+            let steps = [false, true, false].map(|with_text| frame(anchor, with_text));
+            assert_eq!(steps[0], steps[2], "{anchor:?}");
+            assert_eq!(steps[1].height, panel_size(true).1);
+            assert_eq!(steps[1].x, steps[0].x, "never sideways");
+        }
     }
 
     #[test]
