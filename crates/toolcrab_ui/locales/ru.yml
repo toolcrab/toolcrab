@@ -231,6 +231,8 @@ settings:
         label: "Голосовые команды"
       hotkey:
         label: "Глобальная горячая клавиша"
+      builtin_replacements:
+        label: "Встроенные замены"
     timer:
       sound:
         label: "Звук в конце"
@@ -467,6 +469,10 @@ settings:
     replacement_written: "Писать как"
     replacement_add: "Добавить"
     replacement_remove: "Удалить замену"
+    replacement_builtin_description: "Распространённые названия продуктов и инструментов, которые модель часто пишет неверно, сразу пишутся правильно. Ваши собственные замены важнее встроенных."
+    replacement_builtin_show: "Показать все (%{count})"
+    replacement_builtin_hide: "Скрыть список"
+    replacement_builtin_overridden: "Действует ваша"
   timer:
     sound_description: "Один раз воспроизводит системный звук «Glass» с системной громкостью."
     default_minutes_description: "Минуты; кнопка быстрых действий запускает столько, когда ни один таймер не идёт."

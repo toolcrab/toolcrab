@@ -225,6 +225,8 @@ settings:
         label: "Comandos de voz"
       hotkey:
         label: "Atajo global"
+      builtin_replacements:
+        label: "Reemplazos integrados"
     timer:
       sound:
         label: "Sonido al terminar"
@@ -460,6 +462,10 @@ settings:
     replacement_written: "Escribir como"
     replacement_add: "Agregar"
     replacement_remove: "Quitar este reemplazo"
+    replacement_builtin_description: "Los nombres comunes de productos y herramientas que el modelo de voz suele escribir mal se escriben bien desde el principio. Tus propios reemplazos tienen prioridad."
+    replacement_builtin_show: "Mostrar los %{count}"
+    replacement_builtin_hide: "Ocultar la lista"
+    replacement_builtin_overridden: "Se usa el tuyo"
   timer:
     sound_description: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."

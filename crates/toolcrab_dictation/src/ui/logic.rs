@@ -17,6 +17,7 @@ use super::language_name;
 use super::language_picker::static_code;
 use super::panel::{Phase, elapsed_text};
 use crate::commands::{DISMISS_LANGUAGE_HINT, replacement_refusal};
+use crate::service::builtin;
 use crate::service::filter::{self, Filter};
 use crate::service::replacements::{self, Replacement};
 use crate::service::tags::{self, NameError, Tag, TagUse};
@@ -749,6 +750,16 @@ pub fn replacement_label(entry: &Replacement) -> String {
 /// The pair the settings' add row sends, cleaned, or the refusal in `locale`.
 pub fn replacement_to_add(locale: &str, heard: &str, written: &str) -> Result<Replacement, String> {
     replacements::entry(heard, written).map_err(|error| replacement_refusal(locale, &error))
+}
+
+/// The pairs the service applies: the user's `mine`, then the built-in ones `builtin_on` and
+/// `builtin_off` leave on that `mine` does not override.
+pub fn known_replacements(
+    mine: &[Replacement],
+    builtin_on: bool,
+    builtin_off: &[String],
+) -> Vec<Replacement> {
+    replacements::merged(mine, builtin::enabled(builtin_on, builtin_off))
 }
 
 /// Whether `known` already turns `heard` (any case and spacing) into exactly `written`.
@@ -2897,6 +2908,40 @@ mod tests {
         assert!(!writes_so(&known, "cloud code", "Claude code"));
         assert!(!writes_so(&known, "cloud", "Claude Code"));
         assert!(!writes_so(&[], "cloud code", "Claude Code"));
+    }
+
+    #[test]
+    fn a_pair_an_enabled_built_in_writes_so_is_not_offered() {
+        let (before, after) = ("пишу в клод кот", "пишу в Claude Code");
+        let offer = |mine: &[Replacement], on: bool, off: &[String]| {
+            replacement_offer(before, after, &known_replacements(mine, on, off))
+        };
+        assert_eq!(offer(&[], true, &[]), None, "the built-in writes it so");
+        assert_eq!(
+            offer(&[], false, &[]),
+            offered("клод кот", "Claude Code"),
+            "built-ins off"
+        );
+        let off = ["клод кот".to_string()];
+        assert_eq!(
+            offer(&[], true, &off),
+            offered("клод кот", "Claude Code"),
+            "that one switched off"
+        );
+        let mine = [pair("Клод Кот", "a cat")];
+        assert_eq!(
+            offer(&mine, true, &[]),
+            offered("клод кот", "Claude Code"),
+            "the user's own pair writes it otherwise"
+        );
+        let known = known_replacements(&mine, true, &[]);
+        assert_eq!(known[0], mine[0], "the user's first");
+        assert_eq!(known.len(), builtin::all().len(), "the overridden one once");
+        assert_eq!(
+            replacement_offer("на cloudcode", "на Claude Code", &known),
+            None,
+            "another built-in still applies"
+        );
     }
 
     #[test]

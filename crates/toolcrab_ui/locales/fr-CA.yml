@@ -225,6 +225,8 @@ settings:
         label: "Commandes vocales"
       hotkey:
         label: "Raccourci global"
+      builtin_replacements:
+        label: "Remplacements intégrés"
     timer:
       sound:
         label: "Son à la fin"
@@ -460,6 +462,10 @@ settings:
     replacement_written: "Écrire comme"
     replacement_add: "Ajouter"
     replacement_remove: "Retirer ce remplacement"
+    replacement_builtin_description: "Les noms courants de produits et d'outils que le modèle vocal écrit souvent mal sont bien écrits dès le départ. Vos propres remplacements ont la priorité."
+    replacement_builtin_show: "Afficher les %{count}"
+    replacement_builtin_hide: "Masquer la liste"
+    replacement_builtin_overridden: "Le vôtre s'applique"
   timer:
     sound_description: "Joue une fois le son système « Verre », au volume du système."
     default_minutes_description: "En minutes; le bouton de la barre rapide démarre cette durée quand aucune minuterie n’est en cours."

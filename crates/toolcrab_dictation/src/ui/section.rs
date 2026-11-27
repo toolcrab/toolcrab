@@ -521,7 +521,10 @@ impl DictationSection {
             Save::Send(text) => {
                 let args = json!({ "id": editor.id, "text": text });
                 if host::dispatch(Command::new(EDIT, args), cx) {
-                    let known = self.model.read(cx).replacements.clone();
+                    let known = {
+                        let m = self.model.read(cx);
+                        logic::known_replacements(&m.replacements, m.builtin_on, &m.builtin_off)
+                    };
                     self.offer = logic::replacement_offer(&editor.original, &text, &known).map(
                         |(heard, written)| Offer {
                             id: editor.id.clone(),
@@ -1868,7 +1871,10 @@ impl Render for DictationSection {
         {
             self.editor = None;
         }
-        let known = self.model.read(cx).replacements.clone();
+        let known = {
+            let m = self.model.read(cx);
+            logic::known_replacements(&m.replacements, m.builtin_on, &m.builtin_off)
+        };
         if let Some(offer) = &self.offer
             && (self.open.as_deref() != Some(offer.id.as_str())
                 || logic::writes_so(&known, &offer.heard, &offer.written))

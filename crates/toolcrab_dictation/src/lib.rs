@@ -73,6 +73,8 @@ pub struct DictationSettings {
     /// A final chunk that is a phrase of `service::voice` alone is done instead of written;
     /// off: it is ordinary text, in drafts too.
     pub voice_commands: bool,
+    /// The built-in replacements apply (`service::builtin`) beside the user's own.
+    pub builtin_replacements: bool,
 }
 
 impl Default for DictationSettings {
@@ -90,6 +92,7 @@ impl Default for DictationSettings {
             live_draft: true,
             language_hint: true,
             voice_commands: true,
+            builtin_replacements: true,
         }
     }
 }
@@ -254,6 +257,15 @@ pub fn settings() -> Vec<SettingSpec> {
                 "Starts and stops a dictation from any app, such as \"ctrl+opt+cmd+d\"; empty for none."
             ),
         )),
+        spec(
+            "builtin_replacements",
+            "Built-in replacements",
+            Kind::Bool,
+            json!(defaults.builtin_replacements),
+            "Common product and tool names the speech model writes wrongly become their right \
+             spelling, beside your own replacements, which win. Each can be switched off with \
+             dictation.replacement_builtin.",
+        ),
     ]
 }
 
@@ -635,6 +647,20 @@ impl Feature for DictationFeature {
                     })
                 })
             }
+            REPLACEMENT_BUILTIN => {
+                let heard = command.args["heard"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let on = command.args["on"].as_bool().unwrap_or(true);
+                calls.submit(move || {
+                    answer(handle.replacement_builtin(&heard, on).map(|e| {
+                        let mut entry = replacement_answer(&e);
+                        entry["on"] = json!(on);
+                        json!({ "builtin": entry })
+                    }))
+                })
+            }
             REPLACEMENT_ADD | REPLACEMENT_REMOVE => {
                 let word = |key: &str| command.args[key].as_str().unwrap_or_default().to_string();
                 let (heard, written) = (word("heard"), word("written"));
@@ -963,7 +989,7 @@ mod feature_tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let list = |registry: &mut Registry| run(registry, REPLACEMENTS, json!({})).unwrap();
-        assert_eq!(list(&mut registry), json!({ "replacements": [] }));
+        assert_eq!(list(&mut registry)["replacements"], json!([]));
         let pair = json!({ "heard": " клод  код ", "written": "Claude" });
         let added = call(&mut registry, REPLACEMENT_ADD, pair).unwrap();
         assert_eq!(
@@ -979,11 +1005,11 @@ mod feature_tests {
         )
         .unwrap();
         assert_eq!(
-            list(&mut registry),
-            json!({ "replacements": [
+            list(&mut registry)["replacements"],
+            json!([
                 { "heard": "КЛОД код", "written": "Claude Code" },
                 { "heard": "эм", "written": "" },
-            ] })
+            ])
         );
         for (args, says) in [
             (json!({ "heard": " ", "written": "x" }), "heard"),
@@ -1007,6 +1033,56 @@ mod feature_tests {
                 .unwrap()
                 .len(),
             1
+        );
+        registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn a_built_in_replacement_is_switched_through_the_command_and_listed() {
+        let rig = Rc::new(rig("feature-builtin"));
+        let mut registry = feature(&rig, granted, || false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
+            assert!(std::time::Instant::now() < deadline, "not loaded");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let state = |registry: &mut Registry, heard: &str| {
+            let list = run(registry, REPLACEMENTS, json!({})).unwrap();
+            assert_eq!(list["builtin"]["on"], true, "the setting's default");
+            let entries = list["builtin"]["entries"].as_array().unwrap().clone();
+            assert_eq!(entries.len(), service::builtin::all().len());
+            entries.into_iter().find(|e| e["heard"] == heard).unwrap()["state"].clone()
+        };
+        assert_eq!(state(&mut registry, "клод кот"), "on");
+        let off = json!({ "heard": "КЛОД  КОТ", "on": false });
+        assert_eq!(
+            call(&mut registry, REPLACEMENT_BUILTIN, off).unwrap(),
+            json!({ "builtin": { "heard": "клод кот", "written": "Claude Code", "on": false } })
+        );
+        assert_eq!(state(&mut registry, "клод кот"), "off");
+        let pair = json!({ "heard": "клод кот", "written": "cat" });
+        call(&mut registry, REPLACEMENT_ADD, pair).unwrap();
+        assert_eq!(state(&mut registry, "клод кот"), "overridden");
+        let on = json!({ "heard": "клод кот", "on": true });
+        call(&mut registry, REPLACEMENT_BUILTIN, on).unwrap();
+        assert_eq!(
+            state(&mut registry, "клод кот"),
+            "overridden",
+            "mine still wins"
+        );
+        call(
+            &mut registry,
+            REPLACEMENT_REMOVE,
+            json!({ "heard": "клод кот" }),
+        )
+        .unwrap();
+        assert_eq!(state(&mut registry, "клод кот"), "on");
+        let unknown = json!({ "heard": "клод", "on": false });
+        let refused = call(&mut registry, REPLACEMENT_BUILTIN, unknown).unwrap_err();
+        assert!(
+            refused.message.contains("клод") && refused.message.contains(REPLACEMENTS),
+            "{}",
+            refused.message
         );
         registry.sync(&|_| false);
     }
@@ -1162,7 +1238,12 @@ mod tests {
         assert!(defaults.copy && defaults.auto_paste);
         assert_eq!(defaults.hotkey, "");
         assert_eq!(defaults.panel_place(), PanelPlace::BottomCentre);
-        assert!(defaults.live_draft && defaults.language_hint && defaults.voice_commands);
+        assert!(
+            defaults.live_draft
+                && defaults.language_hint
+                && defaults.voice_commands
+                && defaults.builtin_replacements
+        );
     }
 
     #[test]
@@ -1212,6 +1293,8 @@ mod tests {
         assert!(!read(&settings).unwrap().language_hint);
         settings.set_key(ID, "voice_commands", false);
         assert!(!read(&settings).unwrap().voice_commands);
+        settings.set_key(ID, "builtin_replacements", false);
+        assert!(!read(&settings).unwrap().builtin_replacements);
         settings.set_key(ID, "audio_days", 7);
         assert!(read(&settings).is_err(), "a number is not an enum word");
     }
@@ -1258,7 +1341,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 12);
+        assert_eq!(specs.len(), 13);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -1294,6 +1377,8 @@ mod tests {
         assert!(!ok("language_hint", json!("off")), "a switch");
         assert!(ok("voice_commands", json!(false)));
         assert!(!ok("voice_commands", json!(0)), "a switch");
+        assert!(ok("builtin_replacements", json!(false)));
+        assert!(!ok("builtin_replacements", json!(0)), "a switch");
         assert!(ok("hotkey", json!("")));
         assert!(ok("hotkey", json!("ctrl+opt+cmd+d")));
         assert!(!ok("hotkey", json!("ctrl++d")));

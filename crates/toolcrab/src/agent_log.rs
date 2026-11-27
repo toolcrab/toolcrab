@@ -1696,6 +1696,8 @@ dictation.replacement_add: changed | dictation.replacement_add heard=<heard> wri
 dictation.replacement_add odd: dictation.replacement_add heard=<heard> written=<written> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.replacement_remove: changed | dictation.replacement_remove heard=<heard>
 dictation.replacement_remove odd: dictation.replacement_remove heard=<heard> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.replacement_builtin: changed | dictation.replacement_builtin heard=<heard> on=true
+dictation.replacement_builtin odd: dictation.replacement_builtin heard=<heard> on=<on> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.delete_prompts: changed | dictation.delete_prompts
 dictation.delete_prompts odd: dictation.delete_prompts x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.dismiss_language_hint: changed | dictation.dismiss_language_hint

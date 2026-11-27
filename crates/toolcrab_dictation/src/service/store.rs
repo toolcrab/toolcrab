@@ -72,7 +72,19 @@ struct TagsFile {
 #[derive(Serialize, Deserialize)]
 struct ReplacementsFile {
     version: u32,
-    replacements: Vec<Replacement>,
+    #[serde(flatten)]
+    saved: SavedReplacements,
+}
+
+/// What `replacements.json` holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedReplacements {
+    /// The user's, in order.
+    pub replacements: Vec<Replacement>,
+    /// The `heard` of each built-in pair switched off, lowercase; missing in files written
+    /// before the built-in pairs.
+    #[serde(default)]
+    pub builtin_off: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -233,18 +245,18 @@ impl Store {
         self.root.join("replacements.json")
     }
 
-    /// The saved `replacements.json`, in order; none without one. A broken one is moved aside
-    /// like a broken `dictation.json` and the caller starts without replacements.
-    pub fn load_replacements(&self) -> Result<Vec<Replacement>> {
+    /// The saved `replacements.json`; empty without one. A broken one is moved aside like a
+    /// broken `dictation.json` and the caller starts without replacements.
+    pub fn load_replacements(&self) -> Result<SavedReplacements> {
         let path = self.replacements_path();
-        let list = REPLACEMENTS.load(&path, |file: ReplacementsFile| Ok(file.replacements))?;
-        Ok(list.unwrap_or_default())
+        let saved = REPLACEMENTS.load(&path, |file: ReplacementsFile| Ok(file.saved))?;
+        Ok(saved.unwrap_or_default())
     }
 
-    pub fn save_replacements(&self, replacements: &[Replacement]) -> Result<()> {
+    pub fn save_replacements(&self, saved: &SavedReplacements) -> Result<()> {
         let file = ReplacementsFile {
             version: REPLACEMENTS.version,
-            replacements: replacements.to_vec(),
+            saved: saved.clone(),
         };
         REPLACEMENTS.save(&self.replacements_path(), &file)
     }
@@ -646,17 +658,23 @@ mod tests {
     fn the_replacements_file_round_trips_in_order_and_survives_breaking() {
         let dir = TempDir::new("dictation-replacements");
         let store = Store::new(dir.path().to_path_buf());
-        assert_eq!(store.load_replacements().unwrap(), []);
-        let list = vec![
-            Replacement {
-                heard: "клод код".into(),
-                written: "Claude Code".into(),
-            },
-            Replacement {
-                heard: "эм".into(),
-                written: String::new(),
-            },
-        ];
+        assert_eq!(
+            store.load_replacements().unwrap(),
+            SavedReplacements::default()
+        );
+        let list = SavedReplacements {
+            replacements: vec![
+                Replacement {
+                    heard: "клод код".into(),
+                    written: "Claude Code".into(),
+                },
+                Replacement {
+                    heard: "эм".into(),
+                    written: String::new(),
+                },
+            ],
+            builtin_off: vec!["гитхап".into(), "клод кот".into()],
+        };
         store.save_replacements(&list).unwrap();
         let path = dir.path().join("replacements.json");
         assert_mode(&path, 0o600);
@@ -673,9 +691,35 @@ mod tests {
             "{error}"
         );
         assert!(dir.path().join("replacements.json.broken").exists());
-        assert_eq!(store.load_replacements().unwrap(), [], "starts empty");
+        assert_eq!(
+            store.load_replacements().unwrap(),
+            SavedReplacements::default(),
+            "starts empty"
+        );
         store.save_replacements(&list).unwrap();
         assert_eq!(store.load_replacements().unwrap(), list, "written again");
+    }
+
+    #[test]
+    fn a_replacements_file_from_before_the_built_in_pairs_loads() {
+        let dir = TempDir::new("dictation-replacements-v1");
+        let store = Store::new(dir.path().to_path_buf());
+        let old = "{\n  \"version\": 1,\n  \"replacements\": [\n    {\n      \"heard\": \"клод код\",\n      \"written\": \"Claude Code\"\n    }\n  ]\n}\n";
+        fs::write(dir.path().join("replacements.json"), old).unwrap();
+        let saved = store.load_replacements().unwrap();
+        assert_eq!(
+            saved.replacements,
+            [Replacement {
+                heard: "клод код".into(),
+                written: "Claude Code".into(),
+            }]
+        );
+        assert_eq!(
+            saved.builtin_off,
+            Vec::<String>::new(),
+            "nothing switched off"
+        );
+        assert!(!dir.path().join("replacements.json.broken").exists());
     }
 
     #[test]

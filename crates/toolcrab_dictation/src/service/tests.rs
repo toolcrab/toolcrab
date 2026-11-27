@@ -3190,6 +3190,8 @@ fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
         .collect()
 }
 
+mod builtin;
+
 #[test]
 fn replacements_apply_to_the_next_chunk_and_the_saved_text_stays() {
     let rig = rig("replace-chunks");
@@ -3303,7 +3305,10 @@ fn bad_replacements_are_refused_and_the_list_survives_a_restart_or_a_broken_file
     assert!(pairs(&handle).is_empty(), "a broken file starts empty");
     assert!(rig.root().join("replacements.json.broken").exists());
     handle.replacement_add("w1", "one").unwrap();
-    assert_eq!(rig.store().load_replacements().unwrap().len(), 1);
+    assert_eq!(
+        rig.store().load_replacements().unwrap().replacements.len(),
+        1
+    );
     handle.shutdown();
 }
 

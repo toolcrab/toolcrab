@@ -225,6 +225,8 @@ settings:
         label: "Comandos de voz"
       hotkey:
         label: "Atalho global"
+      builtin_replacements:
+        label: "Substituições integradas"
     timer:
       sound:
         label: "Som no final"
@@ -460,6 +462,10 @@ settings:
     replacement_written: "Escrever como"
     replacement_add: "Adicionar"
     replacement_remove: "Remover esta substituição"
+    replacement_builtin_description: "Nomes comuns de produtos e ferramentas que o modelo de voz costuma escrever errado já saem certos desde o início. Suas próprias substituições têm prioridade."
+    replacement_builtin_show: "Mostrar todas as %{count}"
+    replacement_builtin_hide: "Ocultar a lista"
+    replacement_builtin_overridden: "Vale a sua"
   timer:
     sound_description: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
     default_minutes_description: "Minutos; o botão da barra rápida inicia este tempo quando nenhum timer está em andamento."

@@ -196,6 +196,10 @@ pub struct DictationModel {
     pub language_hint: Option<LangCode>,
     /// `Snapshot::replacements`, in the user's order.
     pub replacements: Rc<Vec<Replacement>>,
+    /// `Snapshot::builtin_off`.
+    pub builtin_off: Rc<Vec<String>>,
+    /// `Snapshot::builtin_on`.
+    pub builtin_on: bool,
     /// `Snapshot::downloaded`.
     pub downloaded: Vec<&'static str>,
 }
@@ -226,6 +230,8 @@ impl DictationModel {
                 refusal: None,
                 language_hint: None,
                 replacements: Rc::default(),
+                builtin_off: Rc::default(),
+                builtin_on: false,
                 downloaded: Vec::new(),
             };
             model.follow(&shared);
@@ -276,8 +282,8 @@ impl DictationModel {
             .flatten();
         let tags = shared.read_snapshot(|s| s.tags.clone()).unwrap_or_default();
         let language_hint = shared.read_snapshot(|s| s.language_hint.clone()).flatten();
-        let replacements = shared
-            .read_snapshot(|s| s.replacements.clone())
+        let (replacements, builtin_off, builtin_on) = shared
+            .read_snapshot(|s| (s.replacements.clone(), s.builtin_off.clone(), s.builtin_on))
             .unwrap_or_default();
         let downloaded = shared
             .read_snapshot(|s| s.downloaded.clone())
@@ -319,6 +325,10 @@ impl DictationModel {
         }
         if *self.replacements != replacements {
             self.replacements = Rc::new(replacements);
+            changed = true;
+        }
+        if *self.builtin_off != builtin_off || self.builtin_on != builtin_on {
+            (self.builtin_off, self.builtin_on) = (Rc::new(builtin_off), builtin_on);
             changed = true;
         }
         if self.downloaded != downloaded {

@@ -2,6 +2,8 @@
 //! and draft text, and the pair learned from an edit of a dictation. Pure: entries are cleaned
 //! and matched here, the controller writes the file.
 
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 
 /// The longest `heard`, in characters after `clean`.
@@ -38,7 +40,7 @@ pub fn clean(heard: &str) -> String {
 }
 
 /// The form `heard`s are compared in.
-fn fold(heard: &str) -> String {
+pub fn fold(heard: &str) -> String {
     clean(heard).to_lowercase()
 }
 
@@ -133,12 +135,116 @@ fn match_end(text: &str, at: usize, words: &[Vec<char>]) -> Option<usize> {
     (!is_word(last) || !after.is_some_and(is_word)).then_some(end)
 }
 
+/// `entries` followed by those of `more` whose `heard` (ignoring case) none of `entries` has.
+pub fn merged<'a>(
+    entries: &[Replacement],
+    more: impl IntoIterator<Item = &'a Replacement>,
+) -> Vec<Replacement> {
+    let taken: HashSet<String> = entries.iter().map(|e| fold(&e.heard)).collect();
+    let mut all = entries.to_vec();
+    all.extend(
+        more.into_iter()
+            .filter(|e| !taken.contains(&fold(&e.heard)))
+            .cloned(),
+    );
+    all
+}
+
+/// A set of entries prepared for `apply`: each `heard` split into lowercase words once, and
+/// indexed by its first lowercase char.
+#[derive(Debug, Clone, Default)]
+pub struct Matcher {
+    /// The heard words of each entry, with its written text.
+    patterns: Vec<(Vec<Vec<char>>, String)>,
+    /// The indexes into `patterns` by the first char of their first word, in order.
+    by_first: HashMap<char, Vec<usize>>,
+}
+
+impl Matcher {
+    pub fn new(entries: &[Replacement]) -> Self {
+        let mut matcher = Self::default();
+        for e in entries {
+            let words: Vec<Vec<char>> = e
+                .heard
+                .split_whitespace()
+                .map(|w| w.chars().flat_map(char::to_lowercase).collect())
+                .collect();
+            let Some(&first) = words.first().and_then(|w| w.first()) else {
+                continue;
+            };
+            matcher
+                .by_first
+                .entry(first)
+                .or_default()
+                .push(matcher.patterns.len());
+            matcher.patterns.push((words, e.written.clone()));
+        }
+        matcher
+    }
+
+    /// `replacements::apply` of the entries it was made from.
+    pub fn apply(&self, text: &str) -> String {
+        if self.patterns.is_empty() {
+            return text.to_string();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        let mut before: Option<char> = None;
+        while at < text.len() {
+            let c = text[at..].chars().next().expect("a char at a boundary");
+            let starts = !is_word(c) || !before.is_some_and(is_word);
+            let best = starts
+                .then(|| c.to_lowercase().next().and_then(|l| self.by_first.get(&l)))
+                .flatten()
+                .and_then(|candidates| {
+                    candidates
+                        .iter()
+                        .filter_map(|&i| {
+                            let (words, written) = &self.patterns[i];
+                            Some((match_end(text, at, words)?, written.as_str()))
+                        })
+                        .max_by_key(|&(end, _)| end)
+                });
+            match best {
+                Some((end, written)) => {
+                    if written.is_empty() {
+                        out.truncate(out.trim_end_matches(is_space).len());
+                        if out.is_empty() || out.ends_with(is_line_break) {
+                            let rest = &text[end..];
+                            at = end + rest.len() - rest.trim_start_matches(is_space).len();
+                        } else {
+                            at = end;
+                        }
+                    } else {
+                        out.push_str(written);
+                        at = end;
+                    }
+                    before = text[..at].chars().next_back();
+                }
+                None => {
+                    out.push(c);
+                    at += c.len_utf8();
+                    before = Some(c);
+                }
+            }
+        }
+        out
+    }
+}
+
 /// `text` with each `heard` of `entries` (ignoring case, whole words, any whitespace between
 /// them) made its `written`, left to right in one pass, the longest match winning at a place;
 /// a written text is never matched again. An empty `written` takes the words out with the
 /// space before them, and the space after at the start of the text or of a line. Without a
 /// match, `text` as it is.
 pub fn apply(text: &str, entries: &[Replacement]) -> String {
+    Matcher::new(entries).apply(text)
+}
+
+/// The plain form of `apply`, testing every entry at every place; the reference the
+/// `Matcher` is checked against.
+#[cfg(test)]
+fn apply_plain(text: &str, entries: &[Replacement]) -> String {
     let patterns: Vec<(Vec<Vec<char>>, &str)> = entries
         .iter()
         .map(|e| {
@@ -496,5 +602,84 @@ mod tests {
         assert_eq!(learn("", "код"), None);
         assert_eq!(learn("a b c d", "A b c D"), None, "two places");
         assert_eq!(learn("a b", "b c"), None, "a kept word splits the change");
+    }
+
+    #[test]
+    fn merging_keeps_the_first_list_and_adds_only_new_heard_words() {
+        let mine = list(&[("Клод Код", "my Claude"), ("эм", "")]);
+        let more = list(&[
+            ("клод код", "Claude Code"),
+            ("гитхаб", "GitHub"),
+            ("ЭМ", "um"),
+        ]);
+        let all = merged(&mine, &more);
+        assert_eq!(
+            all,
+            list(&[("Клод Код", "my Claude"), ("эм", ""), ("гитхаб", "GitHub")]),
+            "a heard of the first list in another case wins"
+        );
+        assert_eq!(apply("клод код на гитхаб эм", &all), "my Claude на GitHub");
+        assert_eq!(merged(&[], &more), more);
+        assert_eq!(merged(&mine, &[]), mine);
+    }
+
+    #[test]
+    fn the_matcher_gives_what_testing_every_entry_everywhere_gives() {
+        let entries = list(&[
+            ("клод", "Claude"),
+            ("клод код", "Claude Code"),
+            ("код", "code"),
+            ("эм", ""),
+            ("c++", "C++"),
+            ("c-sharp", "C#"),
+            ("ёж", "hedgehog"),
+            ("İstanbul", "Istanbul"),
+            ("a", "b"),
+            ("b", "c"),
+            ("гідхаб копайлот", "GitHub Copilot"),
+            ("копайлот", "Copilot"),
+            ("сі плюс плюс", "C++"),
+            ("🦀", "crab"),
+        ]);
+        let texts = [
+            "",
+            " ",
+            "\n\n",
+            "клод",
+            "Клод КОД пишет код",
+            "клод\nкод, код-код кодекс",
+            "эм эм я эм думаю эм.",
+            "эм\nэм",
+            "c++ and c+ and C++",
+            "C-SHARP c-sharpe",
+            "ЁЖ ёжик",
+            "İSTANBUL istanbul",
+            "a b a-b ab",
+            "Гідхаб  копайлот і копайлот",
+            "сі плюс плюс, сі плюс",
+            "🦀 crab🦀",
+            "Ünïcødé текст без замен",
+            "клодкод клод_код 1клод",
+        ];
+        for text in texts {
+            assert_eq!(
+                Matcher::new(&entries).apply(text),
+                apply_plain(text, &entries),
+                "{text:?}"
+            );
+            assert_eq!(apply(text, &entries), apply_plain(text, &entries));
+        }
+        let shipped = crate::service::builtin::all();
+        for text in texts.iter().chain(&[
+            "пишу на пайтон в пайчарм, деплою на хироку и версел",
+            "Кубернетис, кубернетіс; КЛИКХАУС!",
+        ]) {
+            assert_eq!(
+                Matcher::new(shipped).apply(text),
+                apply_plain(text, shipped),
+                "{text:?}"
+            );
+        }
+        assert_eq!(Matcher::new(&[]).apply("клод"), "клод");
     }
 }

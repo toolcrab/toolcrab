@@ -225,6 +225,8 @@ settings:
         label: "Comandi vocali"
       hotkey:
         label: "Scorciatoia globale"
+      builtin_replacements:
+        label: "Sostituzioni integrate"
     timer:
       sound:
         label: "Suono alla fine"
@@ -460,6 +462,10 @@ settings:
     replacement_written: "Scrivi come"
     replacement_add: "Aggiungi"
     replacement_remove: "Togli questa sostituzione"
+    replacement_builtin_description: "I nomi comuni di prodotti e strumenti che il modello vocale scrive spesso male sono scritti bene fin dall'inizio. Le tue sostituzioni hanno la precedenza."
+    replacement_builtin_show: "Mostra tutte (%{count})"
+    replacement_builtin_hide: "Nascondi l'elenco"
+    replacement_builtin_overridden: "Vale la tua"
   timer:
     sound_description: Riproduce una volta il suono di sistema “Vetro”, al volume di sistema.
     default_minutes_description: Minuti; il pulsante della barra rapida avvia questo valore quando non c'è nessun timer attivo.

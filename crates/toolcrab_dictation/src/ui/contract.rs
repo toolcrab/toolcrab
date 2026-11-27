@@ -285,10 +285,18 @@ impl FeatureUi for DictationFeatureUi {
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
         Some(match key {
             "hotkey" => toolcrab_ui::hotkeys::rebind,
-            "languages" | "fallback_language" | "model" | "audio_days" | "prompt_days" | "copy"
-            | "auto_paste" | "panel_place" | "live_draft" | "language_hint" | "voice_commands" => {
-                apply
-            }
+            "languages"
+            | "fallback_language"
+            | "model"
+            | "audio_days"
+            | "prompt_days"
+            | "copy"
+            | "auto_paste"
+            | "panel_place"
+            | "live_draft"
+            | "language_hint"
+            | "voice_commands"
+            | "builtin_replacements" => apply,
             _ => return None,
         })
     }
@@ -725,16 +733,30 @@ fn page_groups(settings: &Settings, others: &[&'static str]) -> Vec<Group> {
     vec![
         model,
         languages,
-        Group::new().row(
-            Row::new(
-                Text::Key(key!("settings.dictation.replacements")),
-                Control::custom("dictation_replacements", replacements::render),
+        Group::new()
+            .row(
+                Row::new(
+                    Text::Key(key!("settings.dictation.replacements")),
+                    Control::custom("dictation_replacements", replacements::render),
+                )
+                .description(Text::Key(key!(
+                    "settings.dictation.replacements_description"
+                )))
+                .vertical(),
             )
-            .description(Text::Key(key!(
-                "settings.dictation.replacements_description"
-            )))
-            .vertical(),
-        ),
+            .row(
+                Row::new(
+                    Text::SettingLabel(replacements::BUILTIN_SETTING),
+                    Control::custom(
+                        "dictation_builtin_replacements",
+                        replacements::render_builtin,
+                    ),
+                )
+                .description(Text::Key(key!(
+                    "settings.dictation.replacement_builtin_description"
+                )))
+                .vertical(),
+            ),
         Group::new().row(
             Row::new(Text::SettingLabel("dictation.hotkey"), hotkey_field)
                 .description(toolcrab_ui::hotkeys::description(key!(
@@ -1149,6 +1171,7 @@ mod tests {
                 Some("dictation.voice_commands"),
                 None,
                 None,
+                Some("dictation.builtin_replacements"),
                 Some("dictation.hotkey"),
                 Some("dictation.copy"),
                 Some("dictation.auto_paste"),

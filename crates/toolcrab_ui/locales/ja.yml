@@ -213,6 +213,8 @@ settings:
         label: "音声コマンド"
       hotkey:
         label: "グローバルホットキー"
+      builtin_replacements:
+        label: "組み込みの置き換え"
     timer:
       sound:
         label: "終了時のサウンド"
@@ -446,6 +448,10 @@ settings:
     replacement_written: "書き方"
     replacement_add: "追加"
     replacement_remove: "この置き換えを削除"
+    replacement_builtin_description: "音声モデルがよく書き間違える一般的な製品名やツール名を、最初から正しく書きます。自分で追加した置き換えが優先されます。"
+    replacement_builtin_show: "%{count} 件すべて表示"
+    replacement_builtin_hide: "一覧を隠す"
+    replacement_builtin_overridden: "自分の置き換えを使用"
   timer:
     sound_description: "システムサウンド「Glass」を、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"

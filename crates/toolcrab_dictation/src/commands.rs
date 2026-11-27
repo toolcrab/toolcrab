@@ -14,6 +14,7 @@ use toolcrab_platform::Permission;
 use toolcrab_speech::models::MODELS;
 use toolcrab_ui::key;
 
+use crate::service::builtin;
 use crate::service::filter::{self, Filter};
 use crate::service::store::{civil_from_days, days_from_civil};
 use crate::service::{
@@ -46,6 +47,7 @@ pub const TAG_DELETE: &str = "dictation.tag_delete";
 pub const REPLACEMENTS: &str = "dictation.replacements";
 pub const REPLACEMENT_ADD: &str = "dictation.replacement_add";
 pub const REPLACEMENT_REMOVE: &str = "dictation.replacement_remove";
+pub const REPLACEMENT_BUILTIN: &str = "dictation.replacement_builtin";
 pub const DELETE_PROMPTS: &str = "dictation.delete_prompts";
 pub const DISMISS_LANGUAGE_HINT: &str = "dictation.dismiss_language_hint";
 
@@ -203,6 +205,31 @@ fn list_spec() -> CommandSpec {
 /// The ids of the catalog models, for the CLI and agents.
 fn model_ids() -> String {
     MODELS.iter().map(|m| m.id).collect::<Vec<_>>().join(", ")
+}
+
+fn builtin_spec() -> CommandSpec {
+    CommandSpec {
+        name: REPLACEMENT_BUILTIN.into(),
+        description: "Switch one built-in replacement on or off. The setting \
+                      dictation.builtin_replacements switches them all."
+            .into(),
+        params: json!({
+            "type": "object",
+            "properties": {
+                "heard": {
+                    "type": "string",
+                    "description": "The heard words of a built-in replacement (any case, see \
+                                    builtin in dictation.replacements).",
+                },
+                "on": { "type": "boolean", "description": "True: it applies; false: it does not." },
+            },
+            "required": ["heard", "on"],
+            "x-positional": ["heard", "on"],
+        }),
+        effect: Effect::Idempotent,
+        rules: Default::default(),
+    }
+    .logs(LogArgs::All)
 }
 
 fn plain(name: &str, description: &str, effect: Effect) -> CommandSpec {
@@ -386,7 +413,10 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::without_params(
             REPLACEMENTS,
             "List the replacements of heard words, in order. Each turns its heard words into its \
-             written text in every new dictation.",
+             written text in every new dictation. `builtin` lists the built-in ones: `on` is the \
+             setting dictation.builtin_replacements, each entry's `state` is on, off (see \
+             dictation.replacement_builtin) or overridden (a replacement of the same heard \
+             words wins).",
             Effect::ReadOnly,
         ),
         words_spec(
@@ -416,6 +446,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "The heard words of a replacement (any case, see dictation.replacements).",
             )],
         ),
+        builtin_spec(),
         plain(
             DELETE_PROMPTS,
             "Delete every transcribed dictation tagged Prompt, with its text and audio. Prompt \
@@ -616,14 +647,28 @@ pub fn replacement_answer(entry: &Replacement) -> Value {
     json!({ "heard": entry.heard, "written": entry.written })
 }
 
-/// `replacements`: every replacement, in order.
+/// `replacements`: every replacement, in order, then the built-in ones with their state.
 pub fn replacements(snapshot: &Snapshot) -> Value {
     let list: Vec<Value> = snapshot
         .replacements
         .iter()
         .map(replacement_answer)
         .collect();
-    json!({ "replacements": list })
+    let builtin: Vec<Value> = builtin::states(&snapshot.replacements, &snapshot.builtin_off)
+        .map(|(e, state)| {
+            let mut entry = replacement_answer(e);
+            entry["state"] = json!(match state {
+                builtin::State::On => "on",
+                builtin::State::Off => "off",
+                builtin::State::Overridden => "overridden",
+            });
+            entry
+        })
+        .collect();
+    json!({
+        "replacements": list,
+        "builtin": { "on": snapshot.builtin_on, "entries": builtin },
+    })
 }
 
 /// The sentence for a refused replacement, in `locale`.
@@ -732,6 +777,9 @@ pub fn reason(error: &Error) -> String {
         Error::SystemTag => "The Prompt tag is built in; it cannot be renamed or deleted.".into(),
         Error::UntaggedWithTags => "Give `untagged` or `tag`, not both.".into(),
         Error::Replacement(error) => replacement_refusal("en", error),
+        Error::UnknownBuiltin(heard) => {
+            format!("No built-in replacement of `{heard}`; see builtin in {REPLACEMENTS} for them.")
+        }
         Error::Model(ModelRefusal::Unknown(id)) => {
             format!("No speech model `{id}`; the ids are {}.", model_ids())
         }
@@ -823,6 +871,7 @@ mod tests {
             (REPLACEMENTS, Effect::ReadOnly, false, false, false),
             (REPLACEMENT_ADD, Effect::Idempotent, false, false, false),
             (REPLACEMENT_REMOVE, Effect::Idempotent, false, false, false),
+            (REPLACEMENT_BUILTIN, Effect::Idempotent, false, false, false),
             (DELETE_PROMPTS, Effect::Destructive, false, false, false),
             (
                 DISMISS_LANGUAGE_HINT,

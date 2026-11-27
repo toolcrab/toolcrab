@@ -8,6 +8,7 @@
 //! download, and publishes a `Snapshot` after each change. Everything from outside comes in
 //! through `Deps`.
 
+pub mod builtin;
 pub mod deliver;
 pub mod dictation;
 pub mod drafts;
@@ -27,9 +28,9 @@ pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Waiting};
 pub use filter::Filter;
 pub use model_files::ModelRefusal;
 pub use outlet::{Outlet, SystemOutlet};
-pub use replacements::{EntryError, Replacement};
+pub use replacements::{EntryError, Matcher, Replacement};
 pub use retention::AudioDays;
-pub use store::Store;
+pub use store::{SavedReplacements, Store};
 pub use tags::{NameError, Tag, TagUse};
 
 use std::collections::VecDeque;
@@ -398,6 +399,10 @@ pub struct Snapshot {
     pub tags: Vec<TagUse>,
     /// The replacements applied to each new chunk and draft, in the user's order.
     pub replacements: Vec<Replacement>,
+    /// The `heard` of each built-in pair switched off, lowercase (`builtin::states`).
+    pub builtin_off: Vec<String>,
+    /// The setting `builtin_replacements`: the built-in pairs apply.
+    pub builtin_on: bool,
     /// Changes whenever `dictations` changes, also across restarts of the service, and only
     /// then; so a view rebuilds its rows only when this differs.
     pub revision: u64,
@@ -424,6 +429,8 @@ pub enum Error {
     UntaggedWithTags,
     /// A replacement that cannot be used.
     Replacement(EntryError),
+    /// No built-in replacement has these heard words.
+    UnknownBuiltin(String),
     /// A model file that is not to be deleted.
     Model(ModelRefusal),
     /// Copy or paste of a dictation without text.
@@ -472,6 +479,7 @@ impl fmt::Display for Error {
             Self::Replacement(EntryError::Same) => {
                 f.write_str("the written text is the heard words")
             }
+            Self::UnknownBuiltin(heard) => write!(f, "no built-in replacement {heard}"),
             Self::Model(refusal) => refusal.fmt(f),
             Self::NoText => f.write_str("the dictation has no text"),
             Self::Mic(MicProblem::NoDevice) => f.write_str("no microphone"),
@@ -529,6 +537,7 @@ enum Call {
     TagDelete(String, Reply<Tag>),
     ReplacementAdd(String, String, Reply<Replacement>),
     ReplacementRemove(String, Reply<Option<Replacement>>),
+    ReplacementBuiltin(String, bool, Reply<Replacement>),
     DeletePrompts(Reply<usize>),
     DismissHint(Reply<()>),
     Download(Reply<()>),
@@ -643,6 +652,8 @@ impl DictationHandle {
             list: Vec::new(),
             tags: Vec::new(),
             replacements: Vec::new(),
+            builtin_off: Vec::new(),
+            matcher: Matcher::default(),
             stale: Vec::new(),
             recording: None,
             slow_drafts: Vec::new(),
@@ -794,6 +805,12 @@ impl DictationHandle {
     /// had it.
     pub fn replacement_remove(&self, heard: &str) -> Result<Option<Replacement>, Error> {
         self.call(|reply| Call::ReplacementRemove(heard.into(), reply))
+    }
+
+    /// Switches the built-in pair of `heard` (ignoring case) on or off; the pair.
+    /// `Error::UnknownBuiltin` for heard words no built-in pair has.
+    pub fn replacement_builtin(&self, heard: &str, on: bool) -> Result<Replacement, Error> {
+        self.call(|reply| Call::ReplacementBuiltin(heard.into(), on, reply))
     }
 
     /// Deletes every Done dictation with the built-in tag (`tags::PROMPT`), with its folder;
@@ -950,6 +967,10 @@ struct Controller {
     list: Vec<Dictation>,
     tags: Vec<Tag>,
     replacements: Vec<Replacement>,
+    /// `Snapshot::builtin_off`.
+    builtin_off: Vec<String>,
+    /// The user's replacements and the built-in pairs that apply, rebuilt when they change.
+    matcher: Matcher,
     /// Tag ids that dictation files may still name though no tag has them (`tags::id_free`).
     stale: Vec<String>,
     recording: Option<Recording>,
@@ -1034,6 +1055,8 @@ impl Controller {
             loaded,
             tags: tags::uses(&self.tags, &self.list),
             replacements: self.replacements.clone(),
+            builtin_off: self.builtin_off.clone(),
+            builtin_on: self.settings.builtin_replacements,
             revision: 0,
         }
     }
@@ -1056,12 +1079,21 @@ impl Controller {
         }
         let saved = self.store.load_replacements().unwrap_or_else(|error| {
             eprintln!("toolcrab: dictation replacements start empty: {error:#}");
-            Vec::new()
+            Default::default()
         });
         // A file edited by hand keeps only the pairs `add` takes.
-        for e in saved {
+        for e in saved.replacements {
             let _ = replacements::add(&mut self.replacements, &e.heard, &e.written);
         }
+        for heard in saved.builtin_off {
+            if let Some(e) = builtin::find(&heard) {
+                let key = replacements::fold(&e.heard);
+                if !self.builtin_off.contains(&key) {
+                    self.builtin_off.push(key);
+                }
+            }
+        }
+        self.rematch();
         let found = self.store.scan().unwrap_or_else(|error| {
             eprintln!("toolcrab: cannot read the dictations: {error:#}");
             Vec::new()
@@ -1191,16 +1223,23 @@ impl Controller {
                 let mut next = self.replacements.clone();
                 let result = replacements::add(&mut next, &heard, &written)
                     .map_err(Error::Replacement)
-                    .and_then(|e| self.save_replacements(next).map(|()| e));
+                    .and_then(|e| {
+                        let off = self.builtin_off.clone();
+                        self.save_replacements(next, off).map(|()| e)
+                    });
                 answer(reply, result)
             }
             Call::ReplacementRemove(heard, reply) => {
                 let mut next = self.replacements.clone();
+                let off = self.builtin_off.clone();
                 let result = match replacements::remove(&mut next, &heard) {
-                    Some(e) => self.save_replacements(next).map(|()| Some(e)),
+                    Some(e) => self.save_replacements(next, off).map(|()| Some(e)),
                     None => Ok(None),
                 };
                 answer(reply, result)
+            }
+            Call::ReplacementBuiltin(heard, on, reply) => {
+                answer(reply, self.replacement_builtin(&heard, on))
             }
             Call::DeletePrompts(reply) => answer(reply, self.delete_prompts()),
             Call::DismissHint(reply) => {
@@ -1568,14 +1607,46 @@ impl Controller {
         Ok(tag)
     }
 
-    /// Writes the replacements file, then takes `list`.
-    fn save_replacements(&mut self, list: Vec<Replacement>) -> Result<(), Error> {
+    /// Writes the replacements file, then takes `list` and `builtin_off`.
+    fn save_replacements(
+        &mut self,
+        list: Vec<Replacement>,
+        builtin_off: Vec<String>,
+    ) -> Result<(), Error> {
+        let saved = SavedReplacements {
+            replacements: list,
+            builtin_off,
+        };
         self.store
-            .save_replacements(&list)
+            .save_replacements(&saved)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
-        self.replacements = list;
+        self.replacements = saved.replacements;
+        self.builtin_off = saved.builtin_off;
         self.dirty = true;
+        self.rematch();
         Ok(())
+    }
+
+    fn replacement_builtin(&mut self, heard: &str, on: bool) -> Result<Replacement, Error> {
+        let e = builtin::find(heard).ok_or_else(|| Error::UnknownBuiltin(heard.into()))?;
+        let key = replacements::fold(&e.heard);
+        if self.builtin_off.contains(&key) != on {
+            return Ok(e.clone());
+        }
+        let mut off = self.builtin_off.clone();
+        if on {
+            off.retain(|k| *k != key);
+        } else {
+            off.push(key);
+        }
+        self.save_replacements(self.replacements.clone(), off)?;
+        Ok(e.clone())
+    }
+
+    /// Prepares `matcher` for the user's replacements and the built-in pairs that apply.
+    fn rematch(&mut self) {
+        let builtin = builtin::enabled(self.settings.builtin_replacements, &self.builtin_off);
+        self.matcher = Matcher::new(&replacements::merged(&self.replacements, builtin));
     }
 
     /// Writes the tags file, then takes `tags`.
@@ -1955,9 +2026,7 @@ impl Controller {
                 recording.preview.clear();
                 return;
             }
-            let text = draft
-                .text
-                .map(|t| replacements::apply(&t, &self.replacements));
+            let text = draft.text.map(|t| self.matcher.apply(&t));
             if let Some(text) = text.filter(|t| replaces(&recording.preview, t)) {
                 recording.preview = text;
             }
@@ -2036,7 +2105,7 @@ impl Controller {
 
     /// Adds a final chunk of words to `id`, replaced (`replacements::apply`).
     fn words(&mut self, id: &str, mut chunk: ChunkText) -> Result<(), Error> {
-        chunk.text = replacements::apply(&chunk.text, &self.replacements);
+        chunk.text = self.matcher.apply(&chunk.text);
         // A chunk whose words are all removed leaves only its audio decoded.
         if chunk.text.trim().is_empty() {
             let end = chunk.span.end;
@@ -2205,7 +2274,11 @@ impl Controller {
         let model_changed = settings.model().id != self.settings.model().id;
         let days_changed = settings.audio_days() != self.settings.audio_days()
             || settings.prompt_days() != self.settings.prompt_days();
+        let builtin_changed = settings.builtin_replacements != self.settings.builtin_replacements;
         self.settings = settings;
+        if builtin_changed {
+            self.rematch();
+        }
         let chosen = self.settings.languages();
         let hints = self.settings.language_hint;
         self.language_hint

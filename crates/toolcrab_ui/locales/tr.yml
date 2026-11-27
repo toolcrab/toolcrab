@@ -219,6 +219,8 @@ settings:
         label: "Sesli komutlar"
       hotkey:
         label: "Genel kısayol"
+      builtin_replacements:
+        label: "Yerleşik değiştirmeler"
     timer:
       sound:
         label: "Sonunda ses çal"
@@ -453,6 +455,10 @@ settings:
     replacement_written: "Şöyle yaz"
     replacement_add: "Ekle"
     replacement_remove: "Bu değiştirmeyi kaldır"
+    replacement_builtin_description: "Konuşma modelinin sık yanlış yazdığı yaygın ürün ve araç adları baştan doğru yazılır. Kendi değiştirmeleriniz önceliklidir."
+    replacement_builtin_show: "Tümünü göster (%{count})"
+    replacement_builtin_hide: "Listeyi gizle"
+    replacement_builtin_overridden: "Sizinki geçerli"
   timer:
     sound_description: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."
