@@ -436,6 +436,13 @@ settings:
     place_caret: "Junto al cursor"
     hotkey_invalid: "Sección [dictation] no válida"
     hotkey_description: "Inicia y detiene un dictado desde cualquier app."
+    replacements: "Reemplazos"
+    replacements_description: "En cada dictado nuevo, las palabras que el modelo oye mal se escriben como quieres, por ejemplo «cloud code» → «Claude Code». Un «Escribir como» vacío quita las palabras."
+    replacement_removed: "(se quita)"
+    replacement_heard: "Oído"
+    replacement_written: "Escribir como"
+    replacement_add: "Añadir"
+    replacement_remove: "Quitar este reemplazo"
   timer:
     sound_description: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."
@@ -1026,6 +1033,9 @@ dictation:
       one: "¿Eliminar %{count} dictado?"
       many: "¿Eliminar %{count} dictados?"
       other: "¿Eliminar %{count} dictados?"
+    replace_offer: "¿Escribir siempre «%{heard}» como «%{written}»?"
+    replace_always: "Siempre"
+    replace_dismiss: "Ahora no"
   tags:
     prompt: "Prompt"
   tag:

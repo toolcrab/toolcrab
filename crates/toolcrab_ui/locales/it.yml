@@ -436,6 +436,13 @@ settings:
     place_caret: "Vicino al cursore"
     hotkey_invalid: "Sezione [dictation] non valida"
     hotkey_description: "Avvia e ferma una dettatura da qualsiasi app."
+    replacements: "Sostituzioni"
+    replacements_description: "In ogni nuova dettatura, le parole che il modello sente male vengono scritte come intendi, per esempio «cloud code» → «Claude Code». Un «Scrivi come» vuoto toglie le parole."
+    replacement_removed: "(tolto)"
+    replacement_heard: "Sentito"
+    replacement_written: "Scrivi come"
+    replacement_add: "Aggiungi"
+    replacement_remove: "Togli questa sostituzione"
   timer:
     sound_description: Riproduce una volta il suono di sistema “Vetro”, al volume di sistema.
     default_minutes_description: Minuti; il pulsante della barra rapida avvia questo valore quando non c'è nessun timer attivo.
@@ -1029,6 +1036,9 @@ dictation:
       one: "Eliminare %{count} dettatura?"
       many: "Eliminare %{count} dettature?"
       other: "Eliminare %{count} dettature?"
+    replace_offer: "Scrivere sempre «%{heard}» come «%{written}»?"
+    replace_always: "Sempre"
+    replace_dismiss: "Non ora"
   tags:
     prompt: "Prompt"
   tag:

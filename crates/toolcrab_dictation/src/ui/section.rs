@@ -2,8 +2,8 @@
 //! suggestion to add a language heard in a dictation while there is one, the button
 //! that starts and stops a dictation with the hint under it, the setup steps while something is
 //! missing, and the recent dictations by day with Copy, Try again and Delete, a search and tag
-//! chips over them, each row's tags, and in the open row its editor and the player of its
-//! recording.
+//! chips over them, each row's tags, and in the open row its editor, the offer to always write
+//! a saved edit so (a replacement) and the player of its recording.
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -43,8 +43,8 @@ use super::logic::{
 use super::panel::{self, BARS, Phase, bars, elapsed_text};
 use crate::commands::{
     AUDIO_GONE, COPY, DELETE, DELETE_PROMPTS, EDIT, EDIT_EMPTY, MIC_ASKED, MIC_BLOCKED, MicAccess,
-    PLAY, PLAY_RECORDING, PLAY_STOP, RETRY, TAG_ADD, TAG_DELETE, TAG_REMOVE, TAG_RENAME, TOGGLE,
-    mic_access, name_refusal, speaker_text,
+    PLAY, PLAY_RECORDING, PLAY_STOP, REPLACEMENT_ADD, RETRY, TAG_ADD, TAG_DELETE, TAG_REMOVE,
+    TAG_RENAME, TOGGLE, mic_access, name_refusal, speaker_text,
 };
 use crate::service::{Dictation, NameError, Tag, tags::PROMPT};
 use crate::{ID, Shared};
@@ -304,6 +304,14 @@ struct Editor {
     _events: Subscription,
 }
 
+/// "Always write it this way" in the open row of dictation `id`, after a saved edit taught
+/// `heard → written` (`logic::replacement_offer`).
+struct Offer {
+    id: String,
+    heard: String,
+    written: String,
+}
+
 /// What the tags popover of the chips row shows for one tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Manage {
@@ -338,6 +346,8 @@ pub struct DictationSection {
     rename_error: Option<String>,
     /// The open row's editor (`logic::keeps_editor`).
     editor: Option<Editor>,
+    /// Until its row closes, Edit is pressed again, or it is taken or dismissed.
+    offer: Option<Offer>,
     /// The open row as last drawn, while the list shows it (`logic::stops_playback`).
     shown_open: Option<String>,
     /// The left edge and width of the open row's progress bar, measured at paint, in window
@@ -370,6 +380,7 @@ impl DictationSection {
             manage: Manage::List,
             rename_error: None,
             editor: None,
+            offer: None,
             shown_open: None,
             bar: Rc::default(),
             _model: observed,
@@ -488,6 +499,7 @@ impl DictationSection {
             error: None,
             _events: events,
         });
+        self.offer = None;
         cx.notify();
     }
 
@@ -509,12 +521,34 @@ impl DictationSection {
             Save::Send(text) => {
                 let args = json!({ "id": editor.id, "text": text });
                 if host::dispatch(Command::new(EDIT, args), cx) {
+                    let known = self.model.read(cx).replacements.clone();
+                    self.offer = logic::replacement_offer(&editor.original, &text, &known).map(
+                        |(heard, written)| Offer {
+                            id: editor.id.clone(),
+                            heard,
+                            written,
+                        },
+                    );
                     self.editor = None;
                 } else if self.model.read(cx).model.is_none() {
                     editor.error = Some(t!("dictation.section.not_running"));
                 }
             }
         }
+        cx.notify();
+    }
+
+    /// Always on the offer: adds its pair and hides it.
+    fn take_offer(&mut self, cx: &mut Context<Self>) {
+        if let Some(offer) = self.offer.take() {
+            let args = json!({ "heard": offer.heard, "written": offer.written });
+            dispatch_with(REPLACEMENT_ADD, args, cx);
+        }
+        cx.notify();
+    }
+
+    fn dismiss_offer(&mut self, cx: &mut Context<Self>) {
+        self.offer = None;
         cx.notify();
     }
 
@@ -1198,6 +1232,42 @@ impl DictationSection {
                 .child(player_part)
                 .children(edit),
         );
+        if let Some(offer) = self.offer.as_ref().filter(|offer| offer.id == d.id) {
+            let text = t!(
+                "dictation.section.replace_offer",
+                heard = offer.heard.as_str(),
+                written = offer.written.as_str()
+            );
+            controls = controls.child(
+                h_flex()
+                    .h(px(logic::OPEN_CONTROLS_HEIGHT))
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(tokens::TEXT_SMALL))
+                            .child(text),
+                    )
+                    .child(
+                        Button::new(element("replace-always"))
+                            .xsmall()
+                            .info()
+                            .label(t!("dictation.section.replace_always"))
+                            .on_click(cx.listener(|view, _, _, cx| view.take_offer(cx))),
+                    )
+                    .child(
+                        icon_button(
+                            element("replace-dismiss"),
+                            Lucide::X,
+                            t!("dictation.section.replace_dismiss"),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| view.dismiss_offer(cx))),
+                    ),
+            );
+        }
         let mut field = None;
         if let Some(editor) = editor {
             controls = controls.child(
@@ -1797,6 +1867,13 @@ impl Render for DictationSection {
             && !logic::keeps_editor(&editor.id, self.open.as_deref(), changed, &listed)
         {
             self.editor = None;
+        }
+        let known = self.model.read(cx).replacements.clone();
+        if let Some(offer) = &self.offer
+            && (self.open.as_deref() != Some(offer.id.as_str())
+                || logic::writes_so(&known, &offer.heard, &offer.written))
+        {
+            self.offer = None;
         }
         let shown = logic::shown(&listed, &tags, &self.narrow);
         let shown_open = self

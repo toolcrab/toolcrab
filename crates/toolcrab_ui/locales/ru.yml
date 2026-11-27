@@ -443,6 +443,13 @@ settings:
     place_caret: "У курсора"
     hotkey_invalid: "Неверный раздел [dictation]"
     hotkey_description: "Начинает и останавливает диктовку из любого приложения."
+    replacements: "Замены"
+    replacements_description: "В каждой новой диктовке слова, которые модель слышит неверно, пишутся так, как нужно, например «клод код» → «Claude Code». Пустое поле «Писать как» убирает эти слова."
+    replacement_removed: "(убирается)"
+    replacement_heard: "Услышано"
+    replacement_written: "Писать как"
+    replacement_add: "Добавить"
+    replacement_remove: "Удалить замену"
   timer:
     sound_description: "Один раз воспроизводит системный звук «Glass» с системной громкостью."
     default_minutes_description: "Минуты; кнопка быстрых действий запускает столько, когда ни один таймер не идёт."
@@ -1057,6 +1064,9 @@ dictation:
       few: "Удалить %{count} диктовки?"
       many: "Удалить %{count} диктовок?"
       other: "Удалить %{count} диктовки?"
+    replace_offer: "Всегда писать «%{heard}» как «%{written}»?"
+    replace_always: "Всегда"
+    replace_dismiss: "Не сейчас"
   tags:
     prompt: "Промпт"
   tag:

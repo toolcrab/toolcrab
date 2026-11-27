@@ -436,6 +436,13 @@ settings:
     place_caret: "Au curseur"
     hotkey_invalid: "Section [dictation] non valide"
     hotkey_description: "Démarre et arrête une dictée depuis n’importe quelle app."
+    replacements: "Remplacements"
+    replacements_description: "Dans chaque nouvelle dictée, les mots que le modèle entend mal s’écrivent comme vous le voulez, par exemple « cloud code » → « Claude Code ». Un « Écrire comme » vide retire les mots."
+    replacement_removed: "(retiré)"
+    replacement_heard: "Entendu"
+    replacement_written: "Écrire comme"
+    replacement_add: "Ajouter"
+    replacement_remove: "Retirer ce remplacement"
   timer:
     sound_description: "Joue une fois le son système « Verre », au volume du système."
     default_minutes_description: "En minutes ; le bouton de la barre rapide démarre cette durée quand aucun minuteur n’est en cours."
@@ -1026,6 +1033,9 @@ dictation:
       one: "Supprimer %{count} dictée ?"
       many: "Supprimer %{count} dictées ?"
       other: "Supprimer %{count} dictées ?"
+    replace_offer: "Toujours écrire « %{heard} » comme « %{written} » ?"
+    replace_always: "Toujours"
+    replace_dismiss: "Pas maintenant"
   tags:
     prompt: "Prompt"
   tag:

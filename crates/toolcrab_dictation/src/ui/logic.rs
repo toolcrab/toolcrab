@@ -11,13 +11,14 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Permission;
 use toolcrab_ui::calendar::{self, Day};
-use toolcrab_ui::{Presentation, t, tokens};
+use toolcrab_ui::{Presentation, key, t, tokens};
 
 use super::language_name;
 use super::language_picker::static_code;
 use super::panel::{Phase, elapsed_text};
-use crate::commands::DISMISS_LANGUAGE_HINT;
+use crate::commands::{DISMISS_LANGUAGE_HINT, replacement_refusal};
 use crate::service::filter::{self, Filter};
+use crate::service::replacements::{self, Replacement};
 use crate::service::tags::{self, NameError, Tag, TagUse};
 use crate::service::{Audio, Delivery, Dictation, MicProblem, ModelState, Playing, State};
 
@@ -25,6 +26,8 @@ use crate::service::{Audio, Delivery, Dictation, MicProblem, ModelState, Playing
 pub const MAX_ROWS: usize = 200;
 /// A row keeps at most this many characters of its text; it shows two lines of them.
 const PREVIEW_CHARS: usize = 240;
+/// What a replacement with an empty `written` shows instead of it.
+pub const REPLACEMENT_REMOVED: &str = key!("settings.dictation.replacement_removed");
 
 /// One thing a dictation needs, as the setup block shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -687,6 +690,45 @@ pub fn name_to_rename(tags: &[TagUse], id: &str, name: &str) -> Result<String, N
     }
 }
 
+/// The settings line of `entry`: "heard → written", the removal said in words for an empty
+/// `written`.
+pub fn replacement_label(entry: &Replacement) -> String {
+    let written = if entry.written.is_empty() {
+        t!(REPLACEMENT_REMOVED)
+    } else {
+        entry.written.clone()
+    };
+    format!("{} → {written}", entry.heard)
+}
+
+/// The pair the settings' add row sends, cleaned, or the refusal in `locale`.
+pub fn replacement_to_add(locale: &str, heard: &str, written: &str) -> Result<Replacement, String> {
+    replacements::entry(heard, written).map_err(|error| replacement_refusal(locale, &error))
+}
+
+/// Whether `known` already turns `heard` (any case and spacing) into exactly `written`.
+pub fn writes_so(known: &[Replacement], heard: &str, written: &str) -> bool {
+    let key = replacements::clean(heard).to_lowercase();
+    known
+        .iter()
+        .any(|e| e.heard.to_lowercase() == key && e.written == written)
+}
+
+/// The pair "Always write it this way" offers after an edit of `before` into `after`
+/// (`replacements::learn`): none for removed words, for a pair `known` already writes so, or
+/// for one the service would refuse.
+pub fn replacement_offer(
+    before: &str,
+    after: &str,
+    known: &[Replacement],
+) -> Option<(String, String)> {
+    let (heard, written) = replacements::learn(before, after)?;
+    let offered = !written.is_empty()
+        && !writes_so(known, &heard, &written)
+        && replacements::entry(&heard, &written).is_ok();
+    offered.then_some((heard, written))
+}
+
 /// What a row says besides its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -945,11 +987,11 @@ const VISIBLE_ROWS: usize = 5;
 /// An open row's text scrolls past this height (about eight lines), so one open row leaves
 /// room for others in a full list; the section's height does not change when a row opens.
 pub const OPEN_TEXT_MAX_HEIGHT: f32 = 136.0;
-/// A line of an open row's controls: the player with Edit, or Cancel and Save.
+/// A line of an open row's controls: the player with Edit, Cancel and Save, or the offer.
 pub const OPEN_CONTROLS_HEIGHT: f32 = 24.0;
 const _: () = {
     let list = VISIBLE_ROWS as f32 * (ROW_HEIGHT + tokens::ROW_GAP) + DAY_HEIGHT;
-    // Text (or the editor), the player, Cancel and Save, two notes (an empty text, the
+    // Text (or the editor), the player, Cancel and Save (or the replacement offer), two notes (an empty text, the
     // speaker) and the time line, 2 px apart, with padding.
     let open_row =
         OPEN_TEXT_MAX_HEIGHT + 2.0 * OPEN_CONTROLS_HEIGHT + 3.0 * LINE_HEIGHT + 5.0 * 2.0 + 8.0;
@@ -2616,5 +2658,140 @@ mod tests {
             "never shown open here: another view's or an agent's"
         );
         assert!(!stops_playback(x, None, x), "opened now");
+    }
+
+    fn pair(heard: &str, written: &str) -> Replacement {
+        Replacement {
+            heard: heard.into(),
+            written: written.into(),
+        }
+    }
+
+    fn offered(heard: &str, written: &str) -> Option<(String, String)> {
+        Some((heard.into(), written.into()))
+    }
+
+    #[test]
+    fn the_offer_is_a_new_or_changed_pair_never_a_removal_or_no_change() {
+        let (before, after) = ("I use cloud code daily", "I use Claude Code daily");
+        assert_eq!(
+            replacement_offer(before, after, &[]),
+            offered("cloud code", "Claude Code")
+        );
+        let same = [pair("other", "x"), pair("Cloud Code", "Claude Code")];
+        assert_eq!(
+            replacement_offer(before, after, &same),
+            None,
+            "known in another case with the same written"
+        );
+        let other = [pair("cloud code", "claude code")];
+        assert_eq!(
+            replacement_offer(before, after, &other),
+            offered("cloud code", "Claude Code"),
+            "known with another written: the offer replaces it"
+        );
+        let removing = [pair("cloud code", "")];
+        assert_eq!(
+            replacement_offer(before, after, &removing),
+            offered("cloud code", "Claude Code"),
+            "known as a removal"
+        );
+        assert_eq!(
+            replacement_offer("well um okay", "well okay", &[]),
+            None,
+            "a deleted word is not offered"
+        );
+        assert_eq!(replacement_offer(before, before, &[]), None, "no change");
+        assert_eq!(
+            replacement_offer(before, "I use cloud code daily ", &[]),
+            None,
+            "only spacing changed"
+        );
+        assert_eq!(
+            replacement_offer("a b c d e f", "x y z w v u", &[]),
+            None,
+            "past the words a pair learns"
+        );
+    }
+
+    #[test]
+    fn the_offer_holds_only_pairs_the_service_takes() {
+        let heard = |chars: usize| {
+            let word = "q".repeat(chars - 3 * 15 - 3);
+            format!("{0} {0} {0} {word}", "w".repeat(15))
+        };
+        let at_most = heard(replacements::MAX_HEARD_CHARS);
+        assert_eq!(at_most.chars().count(), replacements::MAX_HEARD_CHARS);
+        assert_eq!(
+            replacement_offer(&format!("say {at_most} now"), "say Claude now", &[]),
+            offered(&at_most, "Claude")
+        );
+        let past = heard(replacements::MAX_HEARD_CHARS + 1);
+        assert_eq!(
+            replacement_offer(&format!("say {past} now"), "say Claude now", &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_known_pair_matches_its_heard_words_in_any_case_and_spacing_and_its_written_exactly() {
+        let known = [pair("cloud code", "Claude Code")];
+        assert!(writes_so(&known, " CLOUD   code ", "Claude Code"));
+        assert!(!writes_so(&known, "cloud code", "Claude code"));
+        assert!(!writes_so(&known, "cloud", "Claude Code"));
+        assert!(!writes_so(&[], "cloud code", "Claude Code"));
+    }
+
+    #[test]
+    fn a_replacement_line_says_a_removal_in_words() {
+        assert_eq!(
+            replacement_label(&pair("cloud code", "Claude Code")),
+            "cloud code → Claude Code"
+        );
+        assert_eq!(
+            replacement_label(&pair("um", "")),
+            format!("um → {}", t!(REPLACEMENT_REMOVED))
+        );
+        assert_ne!(t!(REPLACEMENT_REMOVED), REPLACEMENT_REMOVED);
+    }
+
+    #[test]
+    fn the_add_row_cleans_its_pair_or_says_why_in_the_users_language() {
+        use replacements::{EntryError, MAX_HEARD_CHARS, MAX_WRITTEN_CHARS};
+        assert_eq!(
+            replacement_to_add("en", "  cloud \t code ", " Claude Code "),
+            Ok(pair("cloud code", "Claude Code"))
+        );
+        assert_eq!(
+            replacement_to_add("en", "um", "  "),
+            Ok(pair("um", "")),
+            "an empty written removes the words"
+        );
+        let refused = |heard: &str, written: &str, error: EntryError| {
+            let text = replacement_to_add("ru", heard, written).unwrap_err();
+            assert_eq!(text, replacement_refusal("ru", &error));
+            assert_ne!(text, replacement_refusal("en", &error), "translated");
+            text
+        };
+        refused(" \n ", "Claude", EntryError::Empty);
+        let long = refused(
+            &"ж".repeat(MAX_HEARD_CHARS + 1),
+            "x",
+            EntryError::HeardTooLong,
+        );
+        assert!(long.contains(&MAX_HEARD_CHARS.to_string()), "{long}");
+        assert!(replacement_to_add("en", &"ж".repeat(MAX_HEARD_CHARS), "x").is_ok());
+        let long = refused(
+            "x",
+            &"ж".repeat(MAX_WRITTEN_CHARS + 1),
+            EntryError::WrittenTooLong,
+        );
+        assert!(long.contains(&MAX_WRITTEN_CHARS.to_string()), "{long}");
+        assert!(replacement_to_add("en", "x", &"ж".repeat(MAX_WRITTEN_CHARS)).is_ok());
+        refused(" cloud  code", "cloud code", EntryError::Same);
+        assert!(
+            replacement_to_add("en", "cloud code", "Cloud Code").is_ok(),
+            "another case is a change"
+        );
     }
 }

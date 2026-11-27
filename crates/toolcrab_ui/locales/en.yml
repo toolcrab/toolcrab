@@ -438,6 +438,13 @@ settings:
     place_caret: "At the caret"
     hotkey_invalid: "Invalid [dictation] section"
     hotkey_description: "Starts and stops a dictation from any app."
+    replacements: "Replacements"
+    replacements_description: "In every new dictation, words the model hears wrong become what you mean, for example “cloud code” → “Claude Code”. An empty “Write as” removes the words."
+    replacement_removed: "(removed)"
+    replacement_heard: "Heard"
+    replacement_written: "Write as"
+    replacement_add: "Add"
+    replacement_remove: "Remove this replacement"
   timer:
     sound_description: Plays the system sound “Glass” once, at the system volume.
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.
@@ -1019,6 +1026,9 @@ dictation:
     delete_prompts_question:
       one: "Delete %{count} dictation?"
       other: "Delete %{count} dictations?"
+    replace_offer: "Always write “%{heard}” as “%{written}”?"
+    replace_always: "Always"
+    replace_dismiss: "Not now"
   tags:
     prompt: "Prompt"
   tag:

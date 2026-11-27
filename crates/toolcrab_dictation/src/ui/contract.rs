@@ -29,6 +29,7 @@ use super::language_picker;
 use super::logic::LanguageHint;
 use super::panel::PanelPlace;
 use super::quick::{QUICK_ID, quick_item};
+use super::replacements;
 use super::{DictationModel, language_name, model_view};
 use crate::commands::TOGGLE;
 use crate::service::{AudioDays, DownloadFailure, FailureCause, ModelState};
@@ -433,7 +434,7 @@ fn days_label(days: AudioDays) -> String {
 }
 
 /// The model and its file first, as nothing works without them; then the languages, the
-/// language of unclear speech, the hotkey, the delivery, the panel's place and the audio kept.
+/// language of unclear speech, the replacements of heard words, the hotkey, the delivery, the panel's place and the audio kept.
 fn page_groups(settings: &Settings) -> Vec<Group> {
     let section = settings.section::<DictationSettings>(ID);
     let current = section.as_ref().cloned().unwrap_or_default();
@@ -537,6 +538,16 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                     Text::Key(key!("settings.dictation.language_hint_description")),
                 ),
             ),
+        Group::new().row(
+            Row::new(
+                Text::Key(key!("settings.dictation.replacements")),
+                Control::custom("dictation_replacements", replacements::render),
+            )
+            .description(Text::Key(key!(
+                "settings.dictation.replacements_description"
+            )))
+            .vertical(),
+        ),
         Group::new().row(
             Row::new(Text::SettingLabel("dictation.hotkey"), hotkey_field)
                 .description(toolcrab_ui::hotkeys::description(key!(
@@ -876,6 +887,7 @@ mod tests {
                 Some("dictation.languages"),
                 Some("dictation.fallback_language"),
                 Some("dictation.language_hint"),
+                None,
                 Some("dictation.hotkey"),
                 Some("dictation.copy"),
                 Some("dictation.auto_paste"),

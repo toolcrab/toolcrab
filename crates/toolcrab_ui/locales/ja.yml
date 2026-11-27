@@ -422,6 +422,13 @@ settings:
     place_caret: "カーソルの位置"
     hotkey_invalid: "[dictation]セクションが無効です"
     hotkey_description: "どのアプリからでも音声入力を開始・停止します。"
+    replacements: "置き換え"
+    replacements_description: "新しい音声入力のたびに、モデルが聞き違える語を意図どおりに書きます（例：「クロードコード」→「Claude Code」）。「書き方」が空なら、その語を消します。"
+    replacement_removed: "（削除）"
+    replacement_heard: "聞き取り"
+    replacement_written: "書き方"
+    replacement_add: "追加"
+    replacement_remove: "この置き換えを削除"
   timer:
     sound_description: "システムサウンド「Glass」を、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"
@@ -964,6 +971,9 @@ dictation:
     delete_prompts: "すべてのプロンプトを削除（%{count}）"
     delete_prompts_question:
       other: "%{count}件の音声入力を削除しますか？"
+    replace_offer: "「%{heard}」をいつも「%{written}」と書きますか？"
+    replace_always: "いつも"
+    replace_dismiss: "今はしない"
   tags:
     prompt: "プロンプト"
   tag:

@@ -443,6 +443,13 @@ settings:
     place_caret: "Біля курсора"
     hotkey_invalid: "Неправильний розділ [dictation]"
     hotkey_description: "Починає й зупиняє диктування з будь-якої програми."
+    replacements: "Заміни"
+    replacements_description: "У кожному новому диктуванні слова, які модель чує неправильно, пишуться так, як треба, наприклад «клод код» → «Claude Code». Порожнє поле «Писати як» прибирає ці слова."
+    replacement_removed: "(прибирається)"
+    replacement_heard: "Почуто"
+    replacement_written: "Писати як"
+    replacement_add: "Додати"
+    replacement_remove: "Видалити заміну"
   timer:
     sound_description: "Один раз відтворює системний звук «Glass» із системною гучністю."
     default_minutes_description: "Хвилини; кнопка швидких дій запускає стільки, коли жоден таймер не працює."
@@ -1057,6 +1064,9 @@ dictation:
       few: "Видалити %{count} диктування?"
       many: "Видалити %{count} диктувань?"
       other: "Видалити %{count} диктування?"
+    replace_offer: "Завжди писати «%{heard}» як «%{written}»?"
+    replace_always: "Завжди"
+    replace_dismiss: "Не зараз"
   tags:
     prompt: "Промпт"
   tag:

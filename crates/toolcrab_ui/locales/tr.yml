@@ -429,6 +429,13 @@ settings:
     place_caret: "İmlecin yanında"
     hotkey_invalid: "Geçersiz [dictation] bölümü"
     hotkey_description: "Herhangi bir uygulamadan dikteyi başlatır ve durdurur."
+    replacements: "Değiştirmeler"
+    replacements_description: "Her yeni diktede modelin yanlış duyduğu sözcükler istediğiniz gibi yazılır, örneğin “cloud code” → “Claude Code”. Boş bir “Şöyle yaz” sözcükleri kaldırır."
+    replacement_removed: "(kaldırılır)"
+    replacement_heard: "Duyulan"
+    replacement_written: "Şöyle yaz"
+    replacement_add: "Ekle"
+    replacement_remove: "Bu değiştirmeyi kaldır"
   timer:
     sound_description: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."
@@ -995,6 +1002,9 @@ dictation:
     delete_prompts_question:
       one: "%{count} dikte silinsin mi?"
       other: "%{count} dikte silinsin mi?"
+    replace_offer: "“%{heard}” her zaman “%{written}” olarak yazılsın mı?"
+    replace_always: "Her zaman"
+    replace_dismiss: "Şimdi değil"
   tags:
     prompt: "Prompt"
   tag:

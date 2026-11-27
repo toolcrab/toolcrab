@@ -429,6 +429,13 @@ settings:
     place_caret: "Am Textcursor"
     hotkey_invalid: "Ungültiger Abschnitt [dictation]"
     hotkey_description: "Startet und stoppt ein Diktat aus jeder App."
+    replacements: "Ersetzungen"
+    replacements_description: "In jedem neuen Diktat werden Wörter, die das Modell falsch hört, so geschrieben, wie du sie meinst, zum Beispiel „cloud code“ → „Claude Code“. Ein leeres „Schreiben als“ entfernt die Wörter."
+    replacement_removed: "(entfernt)"
+    replacement_heard: "Gehört"
+    replacement_written: "Schreiben als"
+    replacement_add: "Hinzufügen"
+    replacement_remove: "Diese Ersetzung entfernen"
   timer:
     sound_description: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
     default_minutes_description: "Minuten; die Taste der Schnellleiste startet diese Dauer, wenn kein Timer läuft."
@@ -995,6 +1002,9 @@ dictation:
     delete_prompts_question:
       one: "%{count} Diktat löschen?"
       other: "%{count} Diktate löschen?"
+    replace_offer: "„%{heard}“ immer als „%{written}“ schreiben?"
+    replace_always: "Immer"
+    replace_dismiss: "Nicht jetzt"
   tags:
     prompt: "Prompt"
   tag:

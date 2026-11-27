@@ -7,6 +7,7 @@ mod language_picker;
 pub mod logic;
 pub mod panel;
 mod quick;
+mod replacements;
 mod section;
 
 use std::rc::Rc;
@@ -23,7 +24,9 @@ use toolcrab_ui::{key, t};
 
 use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
-use crate::service::{Dictation, MicProblem, ModelState, Playing, SpeakerProblem, TagUse};
+use crate::service::{
+    Dictation, MicProblem, ModelState, Playing, Replacement, SpeakerProblem, TagUse,
+};
 
 /// The least time between two updates of the model: a download reports every megabyte.
 const UPDATE_GAP: Duration = Duration::from_millis(100);
@@ -191,6 +194,8 @@ pub struct DictationModel {
     pub refusal: Option<String>,
     /// `Snapshot::language_hint`.
     pub language_hint: Option<LangCode>,
+    /// `Snapshot::replacements`, in the user's order.
+    pub replacements: Rc<Vec<Replacement>>,
 }
 
 impl DictationModel {
@@ -218,6 +223,7 @@ impl DictationModel {
                 revision: 0,
                 refusal: None,
                 language_hint: None,
+                replacements: Rc::default(),
             };
             model.follow(&shared);
             model
@@ -267,6 +273,9 @@ impl DictationModel {
             .flatten();
         let tags = shared.read_snapshot(|s| s.tags.clone()).unwrap_or_default();
         let language_hint = shared.read_snapshot(|s| s.language_hint.clone()).flatten();
+        let replacements = shared
+            .read_snapshot(|s| s.replacements.clone())
+            .unwrap_or_default();
         let mut changed = false;
         if self.phase != phase {
             self.refusal = None;
@@ -300,6 +309,10 @@ impl DictationModel {
         }
         if *self.tags != tags {
             self.tags = Rc::new(tags);
+            changed = true;
+        }
+        if *self.replacements != replacements {
+            self.replacements = Rc::new(replacements);
             changed = true;
         }
         changed
