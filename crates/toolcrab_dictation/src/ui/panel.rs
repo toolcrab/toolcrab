@@ -15,12 +15,13 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FontFeatures, Global, InteractiveElement,
-    IntoElement, ParentElement, Render, Styled, Subscription, Task, Window,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
     px, size,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::spinner::Spinner;
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Root, Selectable, Sizable, h_flex, v_flex,
@@ -32,8 +33,14 @@ use toolcrab_ui::{Lucide, host, hotkeys, icon_button, key, t};
 
 use super::DictationModel;
 use super::contract::dictation_settings;
+use super::panel_actions::{
+    self, ActionLine, FieldShows, GET_MODEL, GET_MODEL_SETTINGS, Left, ReviewActions, Stamp,
+    cancel_command, label, run_command, undo_command,
+};
 use super::section::{language_hint, language_hint_view};
-use crate::commands::{DISCARD, REVIEW_CLOSE, REVIEW_COPY, REVIEW_PASTE, STOP, TOGGLE};
+use crate::commands::{
+    DISCARD, REVIEW_CLOSE, REVIEW_COPY, REVIEW_PASTE, STOP, TOGGLE, action_failure_text,
+};
 use crate::service::{
     AfterStop, Dictation, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE, PASTE_FAILED, Review,
     ReviewFailure, ReviewHotkey, ReviewState, Snapshot, State, review,
@@ -275,7 +282,8 @@ pub enum Press {
     Paste { send: bool },
     /// The review's copy: the panel cannot paste it.
     Copy,
-    /// Nothing: the text is still decoding, a paste is under way, or the field is blank.
+    /// Nothing: the text is still decoding, a paste or a text action is under way, or the
+    /// field is blank.
     Ignore,
 }
 
@@ -296,7 +304,8 @@ pub fn press(
         return Press::Toggle;
     }
     let pasting = matches!(reviewed.review.state, ReviewState::Pasting { .. });
-    if reviewed.text.is_none() || pasting || field.is_some_and(|f| kept(Some(f)).is_none()) {
+    let busy = pasting || reviewed.actions.acting();
+    if reviewed.text.is_none() || busy || field.is_some_and(|f| kept(Some(f)).is_none()) {
         return Press::Ignore;
     }
     if !reviewed.review.can_paste {
@@ -362,9 +371,11 @@ pub struct Reviewed {
     pub review: Review,
     /// Its text once it is done; `None` while it is still transcribing.
     pub text: Option<String>,
+    pub actions: ReviewActions,
 }
 
-/// The review of `snapshot` with its dictation's text; `None` without a review.
+/// The review of `snapshot` with its dictation's text and text actions; `None` without a
+/// review.
 pub fn reviewed(snapshot: &Snapshot) -> Option<Reviewed> {
     let review = snapshot.review.clone()?;
     let text = snapshot
@@ -372,7 +383,12 @@ pub fn reviewed(snapshot: &Snapshot) -> Option<Reviewed> {
         .iter()
         .find(|d| d.id == review.id && d.state == State::Done)
         .map(|d| d.text.trim().to_string());
-    Some(Reviewed { review, text })
+    let actions = ReviewActions::of(snapshot, &review.id);
+    Some(Reviewed {
+        review,
+        text,
+        actions,
+    })
 }
 
 /// Whether the field, filled for the review `filled_for` (`None`: not yet), takes the text of
@@ -418,6 +434,14 @@ pub enum ReviewAction {
 }
 
 impl ReviewButtons {
+    /// These buttons while a text action runs (`acting`) or not: it takes no paste.
+    pub fn acting(self, acting: bool) -> Self {
+        Self {
+            enabled: self.enabled && !acting,
+            ..self
+        }
+    }
+
     /// The right group from left to right: Copy, always there, at the edge; the ones a session
     /// may lack to its left.
     pub fn order(&self) -> Vec<ReviewAction> {
@@ -563,11 +587,11 @@ pub fn panel_size(above: Above) -> (f64, f64) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     Recording(Above),
-    /// `tall` shows `REVIEW_TALL_LINES` of text, else `REVIEW_LINES`; `line` holds the line
-    /// over the buttons (`review_line`).
+    /// `tall` shows `REVIEW_TALL_LINES` of text, else `REVIEW_LINES`; `lines` over the buttons
+    /// (`review_line`, `panel_actions::action_line`), 0 to 2.
     Review {
         tall: bool,
-        line: bool,
+        lines: usize,
     },
 }
 
@@ -587,15 +611,15 @@ impl From<Above> for Shape {
 pub fn shape_size(shape: Shape) -> (f64, f64) {
     match shape {
         Shape::Recording(above) => panel_size(above),
-        Shape::Review { tall, line } => {
-            let lines = if tall {
+        Shape::Review { tall, lines } => {
+            let text = if tall {
                 REVIEW_TALL_LINES
             } else {
                 REVIEW_LINES
             };
-            let line = if line { FAILURE_HEIGHT } else { 0.0 };
-            let field = FIELD_PADDING + LINE_HEIGHT * lines as f64;
-            (REVIEW_WIDTH, REVIEW_TOP + field + line + SIZE.1)
+            let field = FIELD_PADDING + LINE_HEIGHT * text as f64;
+            let over = FAILURE_HEIGHT * lines as f64;
+            (REVIEW_WIDTH, REVIEW_TOP + field + over + SIZE.1)
         }
     }
 }
@@ -766,19 +790,25 @@ fn close_if_lost(model: &Entity<DictationModel>, front: Option<&AppId>, cx: &mut
         .as_ref()
         .and_then(|view| view.read(cx).text(id, cx));
     let active = toolcrab_platform::this_app_is_active();
-    if let Some(args) = close_on_switch(&reviewed.review, front, active, text.as_deref()) {
+    if close_on_switch(&reviewed.review, front, active, text.as_deref()).is_some() {
         cx.global_mut::<Panel>().closing = Some(id.clone());
-        host::dispatch(Command::new(REVIEW_CLOSE, args), cx);
+        let acting = reviewed.actions.acting();
+        for command in panel_actions::close_commands(id, text.as_deref(), acting) {
+            host::dispatch(command, cx);
+        }
     }
 }
 
-/// What the window is sized for in `phase`: in review by `tall` and the line over its buttons
-/// for `review`, else by `above`.
-pub fn shape(phase: Phase, review: Option<&Review>, tall: bool, above: Above) -> Shape {
+/// What the window is sized for in `phase`: in review by `tall` and the lines over its buttons
+/// for `reviewed`, else by `above`.
+pub fn shape(phase: Phase, reviewed: Option<&Reviewed>, tall: bool, above: Above) -> Shape {
     match phase {
         Phase::Review { .. } => Shape::Review {
             tall,
-            line: review.and_then(review_line).is_some(),
+            lines: reviewed.map_or(0, |r| {
+                usize::from(review_line(&r.review).is_some())
+                    + usize::from(panel_actions::action_line(&r.actions).is_some())
+            }),
         },
         _ => Shape::Recording(above),
     }
@@ -792,9 +822,9 @@ fn place(model: &Entity<DictationModel>, cx: &mut App) {
         draft: model.read(cx).draft.is_some(),
     };
     let phase = model.read(cx).phase;
-    let review = model.read(cx).review.as_ref().map(|r| &r.review);
+    let reviewed = model.read(cx).review.as_ref();
     let panel = cx.global::<Panel>();
-    let wanted = shape(phase, review, panel.tall, above);
+    let wanted = shape(phase, reviewed, panel.tall, above);
     let visible = panel_visible(
         phase,
         panel.origin.as_ref(),
@@ -923,6 +953,25 @@ pub(super) fn hotkey(cx: &App) -> Option<String> {
     hotkeys::shown_text(&dictation_settings(cx).hotkey)
 }
 
+/// The width of `text` in a small button's font, in points.
+fn label_width(text: &str, window: &Window) -> f64 {
+    let font = window.text_style().font();
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::white(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = gpui::rems(0.875).to_pixels(window.rem_size());
+    let line =
+        window
+            .text_system()
+            .shape_line(SharedString::from(text.to_string()), size, &[run], None);
+    f64::from(f32::from(line.width()).ceil())
+}
+
 fn dispatch(name: &'static str, cx: &mut App) {
     host::dispatch(Command::new(name, json!({})), cx);
 }
@@ -943,9 +992,10 @@ struct PanelView {
     _model: Subscription,
 }
 
-/// The review field, filled for review `id` (`fills`).
+/// The review field, filled for review `id` (`fills`) at `stamp` (`panel_actions::refills`).
 struct Field {
     id: String,
+    stamp: Stamp,
     state: Entity<TextareaState>,
     _changes: Subscription,
 }
@@ -1138,6 +1188,19 @@ impl PanelView {
         let Some(reviewed) = reviewed else {
             return;
         };
+        let stamp = reviewed.actions.stamp();
+        if let Some(field) = self
+            .field
+            .as_mut()
+            .filter(|f| panel_actions::refills(f.stamp, &reviewed))
+        {
+            field.stamp = stamp;
+            let text = reviewed.text.unwrap_or_default();
+            field
+                .state
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+            return;
+        }
         if !fills(self.field.as_ref().map(|f| f.id.as_str()), &reviewed) {
             return;
         }
@@ -1152,6 +1215,7 @@ impl PanelView {
         });
         self.field = Some(Field {
             id: reviewed.review.id,
+            stamp,
             state,
             _changes: changes,
         });
@@ -1188,13 +1252,39 @@ impl PanelView {
         cx: &mut Context<Self>,
     ) {
         let review = self.model.read(cx).review.as_ref();
-        let Some(id) = review.map(|r| r.review.id.clone()) else {
+        let Some((id, acting)) = review.map(|r| (r.review.id.clone(), r.actions.acting())) else {
             return;
         };
         let text = self.text(&id, cx);
         give_keys_back(window);
+        if name == REVIEW_CLOSE {
+            for command in panel_actions::close_commands(&id, text.as_deref(), acting) {
+                host::dispatch(command, cx);
+            }
+            return;
+        }
         let args = review_args(&id, text.as_deref(), send);
         host::dispatch(Command::new(name, args), cx);
+    }
+
+    /// Sends a text action command for the review open, made by `command` from its id and the
+    /// field's text.
+    fn action_command(
+        &mut self,
+        command: impl FnOnce(&str, Option<&str>) -> Command,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self
+            .model
+            .read(cx)
+            .review
+            .as_ref()
+            .map(|r| r.review.id.clone())
+        else {
+            return;
+        };
+        let text = self.text(&id, cx);
+        host::dispatch(command(&id, text.as_deref()), cx);
     }
 
     fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -1202,18 +1292,18 @@ impl PanelView {
         let reviewed = self.model.read(cx).review.clone();
         let tall = cx.global::<Panel>().tall;
         let sends = sends();
+        let field = reviewed.as_ref().and_then(|r| self.text(&r.review.id, cx));
+        let acting = reviewed.as_ref().is_some_and(|r| r.actions.acting());
         let buttons = reviewed
             .as_ref()
-            .map(|r| {
-                let text = self.text(&r.review.id, cx);
-                review_buttons(&r.review, text.as_deref(), sends)
-            })
+            .map(|r| review_buttons(&r.review, field.as_deref(), sends))
             .unwrap_or(ReviewButtons {
                 paste: false,
                 send: false,
                 enabled: false,
                 pasting: None,
-            });
+            })
+            .acting(acting);
         let size_tooltip = if tall {
             t!("dictation.panel.shorter_tooltip")
         } else {
@@ -1252,9 +1342,13 @@ impl PanelView {
                     view.review_command(REVIEW_CLOSE, None, window, cx)
                 })),
             );
+        let shows = reviewed.as_ref().map_or(FieldShows::Field, |r| {
+            panel_actions::field_shows(&r.actions)
+        });
         let body = div().flex_1().min_h_0().mx_3();
         let body = match &self.field {
             Some(field) => body
+                .relative()
                 .capture_any_mouse_down(
                     cx.listener(|view, _, window, cx| view.take_keys(window, cx)),
                 )
@@ -1265,31 +1359,75 @@ impl PanelView {
                     Textarea::new(&field.state)
                         .small()
                         .h(gpui::relative(1.0))
-                        .readonly(!self.takes_keys),
-                ),
+                        .readonly(!self.takes_keys || shows != FieldShows::Field),
+                )
+                // Over the field, which keeps the focus, so Escape still closes.
+                .children(self.answer(&shows, field.state.read(cx).value().to_string(), cx)),
             None => body.flex().items_center().child(self.transcribing(cx)),
         };
+        let muted = cx.theme().muted_foreground;
+        let line_box = || {
+            h_flex()
+                .flex_none()
+                .h(px(FAILURE_HEIGHT as f32))
+                .px_3()
+                .gap_2()
+                .items_center()
+                .text_color(muted)
+        };
+        let action_line = reviewed
+            .as_ref()
+            .and_then(|r| panel_actions::action_line(&r.actions))
+            .map(|line| match line {
+                ActionLine::GetModel => line_box()
+                    .child(div().flex_1().min_w_0().truncate().child(t!(GET_MODEL)))
+                    .child(
+                        Button::new("dictation-review-get-model")
+                            .xsmall()
+                            .outline()
+                            .label(t!(GET_MODEL_SETTINGS))
+                            .on_click(|_, _, cx| host::show_settings(ID, cx)),
+                    ),
+                ActionLine::Failed(error) => {
+                    let locale = toolcrab_ui::i18n::locale();
+                    let text = action_failure_text(&locale, &error).unwrap_or_default();
+                    line_box().child(div().min_w_0().truncate().child(text))
+                }
+            });
         let line = reviewed
             .as_ref()
             .and_then(|r| review_line(&r.review))
-            .map(|key| {
-                h_flex()
-                    .flex_none()
-                    .h(px(FAILURE_HEIGHT as f32))
-                    .px_3()
-                    .items_center()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(div().min_w_0().truncate().child(t!(key)))
-            });
+            .map(|key| line_box().child(div().min_w_0().truncate().child(t!(key))));
         let pasting = |send| buttons.pasting == Some(send);
+        let right: Vec<f64> = buttons
+            .order()
+            .into_iter()
+            .map(|action| {
+                let label = t!(match action {
+                    ReviewAction::Send => "dictation.panel.paste_send",
+                    ReviewAction::Paste => "dictation.panel.paste",
+                    ReviewAction::Copy => "dictation.panel.copy",
+                });
+                label_width(&label, window) + panel_actions::BUTTON_PAD
+            })
+            .collect();
+        let left = reviewed
+            .as_ref()
+            .map(|r| self.actions_group(r, field.as_deref(), &right, window, cx));
         let row = h_flex()
             .flex_none()
             .h(px(SIZE.1 as f32))
             .px_3()
             .gap_2()
             .items_center()
-            // The next stage's action buttons go into this left group.
-            .child(h_flex().flex_1().min_w_0().gap_2())
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .overflow_hidden()
+                    .children(left.into_iter().flatten()),
+            )
             .children(buttons.order().into_iter().map(|action| {
                 let (id, label, tooltip) = match action {
                     ReviewAction::Send => (
@@ -1346,8 +1484,161 @@ impl PanelView {
             .text_sm()
             .child(top)
             .child(body)
+            .children(action_line)
             .children(line)
             .child(row)
+    }
+
+    /// The answer of the action at work over the field, the newest words in view; the field's
+    /// `text` muted until the answer starts. `None` while the field is to edit.
+    fn answer(&self, shows: &FieldShows, text: String, cx: &App) -> Option<gpui::Div> {
+        let theme = cx.theme();
+        let (text, color) = match shows {
+            FieldShows::Field => return None,
+            FieldShows::Answer(answer) => (answer.clone(), theme.foreground),
+            FieldShows::Waiting => (text, theme.muted_foreground),
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .overflow_hidden()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .px_2()
+                        .py(px((FIELD_PADDING / 2.0) as f32))
+                        .line_height(px(LINE_HEIGHT as f32))
+                        .text_color(color)
+                        .child(text),
+                ),
+        )
+    }
+
+    /// The left group of the button row for `reviewed` (`panel_actions::left`): the action
+    /// buttons that fit beside the `right` group, "More", Undo; or Cancel while one runs.
+    fn actions_group(
+        &self,
+        reviewed: &Reviewed,
+        field: Option<&str>,
+        right: &[f64],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let actions = &reviewed.actions;
+        let labels: Vec<String> = actions.actions.iter().map(|a| label(a).text()).collect();
+        let widths: Vec<f64> = labels
+            .iter()
+            .map(|l| panel_actions::button_width(label_width(l, window)))
+            .collect();
+        let more_label = t!("dictation.panel.more");
+        let more_width =
+            label_width(&more_label, window) + panel_actions::BUTTON_PAD + panel_actions::CARET;
+        let fit = panel_actions::fitting(&widths, more_width, panel_actions::left_room(right));
+        let pasting = matches!(reviewed.review.state, ReviewState::Pasting { .. });
+        let max_w = px(panel_actions::MAX_ACTION_WIDTH as f32);
+        match panel_actions::left(actions, field, pasting, fit) {
+            Left::Empty => Vec::new(),
+            Left::Running { action, cancelling } => {
+                let label = t!("dictation.panel.action_cancel", action = action.text());
+                vec![
+                    Button::new("dictation-action-cancel")
+                        .small()
+                        .icon(Spinner::new())
+                        .label(label.clone())
+                        .tooltip(toolcrab_ui::tooltip::text(label))
+                        .disabled(cancelling)
+                        .on_click(|_, _, cx| {
+                            host::dispatch(cancel_command(), cx);
+                        })
+                        .into_any_element(),
+                ]
+            }
+            Left::Actions {
+                shown,
+                more,
+                enabled,
+                undo,
+            } => {
+                let mut group: Vec<gpui::AnyElement> = actions.actions[..shown]
+                    .iter()
+                    .zip(&labels)
+                    .map(|(action, label)| {
+                        let id = action.id.clone();
+                        Button::new(SharedString::from(format!("dictation-action-{id}")))
+                            .small()
+                            .max_w(max_w)
+                            .label(label.clone())
+                            .tooltip(toolcrab_ui::tooltip::text(label.clone()))
+                            .disabled(!enabled)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.action_command(|d, text| run_command(d, &id, text), cx)
+                            }))
+                            .into_any_element()
+                    })
+                    .collect();
+                if more {
+                    let button = Button::new("dictation-action-more")
+                        .small()
+                        .label(more_label)
+                        .dropdown_caret(true)
+                        .disabled(!enabled);
+                    group.push(if enabled {
+                        let rest: Vec<(String, String)> = actions.actions[shown..]
+                            .iter()
+                            .zip(&labels[shown..])
+                            .map(|(a, l)| (a.id.clone(), l.clone()))
+                            .collect();
+                        let view = cx.entity().downgrade();
+                        // Upward over the field, inside the panel's window.
+                        let room = f32::from(window.viewport_size().height) - SIZE.1 as f32;
+                        button
+                            .dropdown_menu_with_anchor(
+                                gpui::Anchor::BottomLeft,
+                                move |menu, _, _| {
+                                    let menu = menu.max_h(px(room)).scrollable(true);
+                                    rest.iter().fold(menu, |menu, (id, label)| {
+                                        let (id, view) = (id.clone(), view.clone());
+                                        menu.item(PopupMenuItem::new(label.clone()).on_click(
+                                            move |_, _, cx| {
+                                                let _ = view.update(cx, |view, cx| {
+                                                    view.action_command(
+                                                        |d, text| run_command(d, &id, text),
+                                                        cx,
+                                                    )
+                                                });
+                                            },
+                                        ))
+                                    })
+                                },
+                            )
+                            .into_any_element()
+                    } else {
+                        button.into_any_element()
+                    });
+                }
+                group.extend(undo.map(|undo| {
+                    let tooltip = match &undo.action {
+                        Some(action) => t!("dictation.panel.undo", action = action.text()),
+                        None => t!("dictation.panel.undo_edit"),
+                    };
+                    icon_button("dictation-action-undo", IconName::Undo2, tooltip)
+                        .disabled(!undo.enabled)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.action_command(|d, _| undo_command(d), cx)
+                        }))
+                        .into_any_element()
+                }));
+                group
+            }
+        }
     }
 
     fn transcribing(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -1438,7 +1729,7 @@ impl Render for PanelView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::{Waiting, dictation};
+    use crate::service::{RewriteError, RewriterState, Running, Waiting, dictation};
 
     fn with(state: State, waiting: Option<Waiting>, recovered: bool) -> Snapshot {
         let mut one = dictation::start(&[], "a".into(), 0, None).unwrap();
@@ -2107,8 +2398,20 @@ mod tests {
 
     fn reviewed(state: ReviewState, can_paste: bool, text: Option<&str>) -> Reviewed {
         Reviewed {
-            review: review(state, can_paste),
             text: text.map(Into::into),
+            ..as_reviewed(review(state, can_paste))
+        }
+    }
+
+    /// `review` without its text, where the text actions can run.
+    fn as_reviewed(review: Review) -> Reviewed {
+        Reviewed {
+            review,
+            text: None,
+            actions: ReviewActions {
+                rewriter: RewriterState::Ready,
+                ..ReviewActions::default()
+            },
         }
     }
 
@@ -2226,15 +2529,15 @@ mod tests {
             "tall: review only"
         );
         assert_eq!(shape_size(recording), panel_size(Above::DRAFT));
-        let open = review(ReviewState::Open, true);
-        let failed = review(ReviewState::Failed(ReviewFailure::NoAccess), true);
+        let open = as_reviewed(review(ReviewState::Open, true));
+        let failed = as_reviewed(review(ReviewState::Failed(ReviewFailure::NoAccess), true));
         let phase = Phase::Review { decoding: true };
         let short = shape(phase, Some(&open), false, Above::ALL);
         assert_eq!(
             short,
             Shape::Review {
                 tall: false,
-                line: false
+                lines: 0
             },
             "the draft and the hint do not count in review"
         );
@@ -2242,7 +2545,7 @@ mod tests {
             shape(phase, None, true, Above::NOTHING),
             Shape::Review {
                 tall: true,
-                line: false
+                lines: 0
             },
             "the review not read yet"
         );
@@ -2263,14 +2566,35 @@ mod tests {
         );
         let with_line = shape_size(shape(phase, Some(&failed), false, Above::NOTHING));
         assert_eq!(with_line.1 - height, FAILURE_HEIGHT);
-        let copy_only = review(ReviewState::Open, false);
+        let mut copy_only = as_reviewed(review(ReviewState::Open, false));
         assert_eq!(
             shape(phase, Some(&copy_only), false, Above::NOTHING),
             Shape::Review {
                 tall: false,
-                line: true
+                lines: 1
             },
             "the line to paste it oneself"
+        );
+        copy_only.actions.rewriter = RewriterState::Absent;
+        let two = shape(phase, Some(&copy_only), false, Above::NOTHING);
+        assert_eq!(
+            two,
+            Shape::Review {
+                tall: false,
+                lines: 2
+            },
+            "and the line to get the text model"
+        );
+        assert_eq!(shape_size(two).1 - height, 2.0 * FAILURE_HEIGHT);
+        let mut failed_action = open.clone();
+        failed_action.actions.failure = Some(RewriteError::Empty);
+        assert_eq!(
+            shape(phase, Some(&failed_action), false, Above::NOTHING),
+            Shape::Review {
+                tall: false,
+                lines: 1
+            },
+            "an action that gave no text"
         );
     }
 
@@ -2278,11 +2602,11 @@ mod tests {
     fn the_review_window_resizes_on_the_toggle_and_stays_on_the_screen() {
         let short = Shape::Review {
             tall: false,
-            line: false,
+            lines: 0,
         };
         let tall = Shape::Review {
             tall: true,
-            line: false,
+            lines: 0,
         };
         let recording = Shape::Recording(Above::DRAFT);
         assert_eq!(
@@ -2703,5 +3027,69 @@ mod tests {
             ))
         );
         assert_eq!(press_command(Press::Ignore, "a", Some("edited")), None);
+    }
+
+    #[test]
+    fn a_running_text_action_holds_the_paste_buttons_and_the_hotkey_paste() {
+        let open = review(ReviewState::Open, true);
+        let buttons = review_buttons(&open, Some("w"), true);
+        assert!(buttons.enabled);
+        assert!(!buttons.acting(true).enabled, "while an action runs");
+        assert_eq!(buttons.acting(false), buttons);
+        let pasting = review_buttons(
+            &review(ReviewState::Pasting { send: false }, true),
+            Some("w"),
+            true,
+        );
+        assert!(
+            !pasting.acting(false).enabled,
+            "a paste under way stays held"
+        );
+        let mut acting = reviewed(ReviewState::Open, true, Some("w"));
+        acting.actions.running = Some(Running {
+            id: "a".into(),
+            action: "clean_up".into(),
+            partial: "W".into(),
+            chain_left: 0,
+            cancelling: false,
+        });
+        let phase = Phase::Review { decoding: false };
+        for hotkey in [ReviewHotkey::Paste, ReviewHotkey::PasteAndSend] {
+            assert_eq!(
+                press(phase, Some(&acting), Some("w"), hotkey, true),
+                Press::Ignore,
+                "{hotkey:?}"
+            );
+        }
+        let mut copy_only = acting.clone();
+        copy_only.review.can_paste = false;
+        assert_eq!(
+            press(
+                phase,
+                Some(&copy_only),
+                Some("w"),
+                ReviewHotkey::Paste,
+                true
+            ),
+            Press::Ignore,
+            "nor a copy"
+        );
+        assert_eq!(
+            press(
+                phase,
+                Some(&acting),
+                Some("w"),
+                ReviewHotkey::NewDictation,
+                true
+            ),
+            Press::Toggle,
+            "a new dictation as ever"
+        );
+        acting.actions.running = None;
+        assert_eq!(
+            press(phase, Some(&acting), Some("w"), ReviewHotkey::Paste, true),
+            Press::Paste { send: false },
+            "once it ended"
+        );
     }
 }

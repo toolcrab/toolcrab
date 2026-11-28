@@ -6,6 +6,7 @@ pub mod contract;
 mod language_picker;
 pub mod logic;
 pub mod panel;
+pub mod panel_actions;
 mod quick;
 mod replacements;
 mod section;

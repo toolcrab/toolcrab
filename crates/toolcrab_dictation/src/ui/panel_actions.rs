@@ -1,0 +1,711 @@
+//! The text actions of the review panel (`panel::Phase::Review`): what its button row's left
+//! group, the line over the row and the field show. Pure; `panel` measures and paints.
+//!
+//! The left group holds one button per action (built-ins first) that fits the row beside the
+//! paste buttons, the rest in one "More" menu, then Undo in a slot the fit always leaves free,
+//! so nothing moves when it appears. While an action runs on the dictation the group is one
+//! Cancel button; without the language model it is empty and a line over the row offers it.
+
+use serde_json::json;
+use toolcrab_core::Command;
+use toolcrab_ui::key;
+
+use super::panel::{REVIEW_WIDTH, Reviewed, review_args};
+use crate::commands::{ACTION_CANCEL, ACTION_RUN, REVIEW_CLOSE, UNDO};
+use crate::service::actions::{AS_PROMPT, CLEAN_UP, SUMMARIZE};
+use crate::service::{RewriteError, RewriterState, Running, Snapshot};
+
+/// Space between the buttons of the row and between its groups, in points (`gap_2`).
+pub const GAP: f64 = 8.0;
+/// The row's padding, left and right together, in points (`px_3`).
+pub const ROW_PADDING: f64 = 24.0;
+/// What a small button adds to its label's width: padding and border, in points.
+pub const BUTTON_PAD: f64 = 18.0;
+/// What the "More" button adds to its label for the menu's caret, in points.
+pub const CARET: f64 = 18.0;
+/// A small icon button, in points (`size_6`).
+pub const ICON_BUTTON: f64 = 24.0;
+/// The widest an action button grows; a longer name is cut short (the tooltip has it whole).
+pub const MAX_ACTION_WIDTH: f64 = 160.0;
+
+const CLEAN_UP_LABEL: &str = key!("dictation.panel.clean_up");
+const AS_PROMPT_LABEL: &str = key!("dictation.panel.as_prompt");
+const SUMMARIZE_LABEL: &str = key!("dictation.panel.summarize");
+/// The line over the row without the language model, and its button.
+pub const GET_MODEL: &str = key!("dictation.panel.get_model");
+pub const GET_MODEL_SETTINGS: &str = key!("dictation.panel.get_model_settings");
+
+/// A text action as the panel offers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub id: String,
+    /// The user's name; a built-in one is labelled by `id` instead (`label`).
+    pub name: String,
+    pub builtin: bool,
+}
+
+/// The newest step `undo` takes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoStep {
+    /// The action whose result it undoes; `None`: an edit after one.
+    pub action: Option<String>,
+    /// `Dictation::versions` in all.
+    pub depth: usize,
+    /// When the step was made, unix ms.
+    pub at: u64,
+}
+
+/// What changes the text of a reviewed dictation from outside the field: the newest step of its
+/// versions; `None` without any.
+pub type Stamp = Option<(usize, u64)>;
+
+/// The text actions of the dictation in review.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReviewActions {
+    /// Every action, the built-in ones first.
+    pub actions: Vec<Named>,
+    pub rewriter: RewriterState,
+    /// The action at work on this dictation.
+    pub running: Option<Running>,
+    /// An action is at work on another dictation, so none starts here.
+    pub busy_elsewhere: bool,
+    /// Why the last action on this dictation gave no text, until the next run.
+    pub failure: Option<RewriteError>,
+    pub undo: Option<UndoStep>,
+}
+
+impl ReviewActions {
+    /// The text actions of `snapshot` for dictation `id`.
+    pub fn of(snapshot: &Snapshot, id: &str) -> Self {
+        let actions = snapshot
+            .actions
+            .iter()
+            .map(|a| Named {
+                id: a.id.clone(),
+                name: a.name.clone(),
+                builtin: a.builtin,
+            })
+            .collect();
+        let ours = |of: &str| of == id;
+        let undo = snapshot
+            .dictations
+            .iter()
+            .find(|d| d.id == id)
+            .and_then(|d| {
+                let top = d.versions.last()?;
+                Some(UndoStep {
+                    action: top.action.clone(),
+                    depth: d.versions.len(),
+                    at: top.at,
+                })
+            });
+        Self {
+            actions,
+            rewriter: snapshot.rewriter,
+            running: snapshot.action.clone().filter(|r| ours(&r.id)),
+            busy_elsewhere: snapshot.action.as_ref().is_some_and(|r| !ours(&r.id)),
+            failure: snapshot
+                .action_failure
+                .as_ref()
+                .filter(|f| ours(&f.id))
+                .map(|f| f.error.clone()),
+            undo,
+        }
+    }
+
+    pub fn stamp(&self) -> Stamp {
+        self.undo.as_ref().map(|u| (u.depth, u.at))
+    }
+
+    /// An action runs on this dictation.
+    pub fn acting(&self) -> bool {
+        self.running.is_some()
+    }
+
+    fn named(&self, id: &str) -> Label {
+        self.actions
+            .iter()
+            .find(|a| a.id == id)
+            .map_or_else(|| builtin_label(id), label)
+    }
+}
+
+/// How an action is labelled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Label {
+    Key(&'static str),
+    Name(String),
+}
+
+impl Label {
+    pub fn text(&self) -> String {
+        match self {
+            Self::Key(key) => toolcrab_ui::t!(key),
+            Self::Name(name) => name.clone(),
+        }
+    }
+}
+
+/// The label of `action`: a built-in one's translated by its id, the user's own name.
+pub fn label(action: &Named) -> Label {
+    match action.builtin {
+        true => builtin_label(&action.id),
+        false => Label::Name(action.name.clone()),
+    }
+}
+
+fn builtin_label(id: &str) -> Label {
+    match id {
+        CLEAN_UP => Label::Key(CLEAN_UP_LABEL),
+        AS_PROMPT => Label::Key(AS_PROMPT_LABEL),
+        SUMMARIZE => Label::Key(SUMMARIZE_LABEL),
+        other => Label::Name(other.to_string()),
+    }
+}
+
+/// The width of a small button with a label `text` wide, cut at `MAX_ACTION_WIDTH`.
+pub fn button_width(text: f64) -> f64 {
+    (text + BUTTON_PAD).min(MAX_ACTION_WIDTH)
+}
+
+/// The room of the left group: the row of `REVIEW_WIDTH` less its padding, the right group of
+/// buttons `right` wide, the gap between the groups and Undo's slot.
+pub fn left_room(right: &[f64]) -> f64 {
+    REVIEW_WIDTH - ROW_PADDING - spread(right) - GAP - (ICON_BUTTON + GAP)
+}
+
+/// Buttons `widths` side by side with `GAP` between them.
+fn spread(widths: &[f64]) -> f64 {
+    widths.iter().sum::<f64>() + GAP * widths.len().saturating_sub(1) as f64
+}
+
+/// How many of the action buttons `widths` show in `room`: all when all fit, else as many as
+/// fit beside the "More" button `more` wide, which takes the rest; at least none.
+pub fn fitting(widths: &[f64], more: f64, room: f64) -> usize {
+    if spread(widths) <= room {
+        return widths.len();
+    }
+    let with_more = |n: usize| match n {
+        0 => more,
+        n => spread(&widths[..n]) + GAP + more,
+    };
+    (1..widths.len())
+        .rev()
+        .find(|&n| with_more(n) <= room)
+        .unwrap_or(0)
+}
+
+/// The left group of the row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Left {
+    /// Without the language model: nothing (`GET_MODEL` says why).
+    Empty,
+    Actions {
+        /// The first `shown` actions are buttons; the rest go into "More".
+        shown: usize,
+        more: bool,
+        /// They take a click: the text is final, nothing is pasted and no action runs.
+        enabled: bool,
+        undo: Option<UndoButton>,
+    },
+    /// An action runs on this dictation: one Cancel button, disabled once `cancelling`.
+    Running { action: Label, cancelling: bool },
+}
+
+/// Undo after the actions, there while the dictation has versions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoButton {
+    /// The action it takes back; `None`: an edit after one.
+    pub action: Option<Label>,
+    pub enabled: bool,
+}
+
+/// The left group for `actions` with the field holding `field` (`None` before it is filled),
+/// a paste under way or not, and `fit` action buttons fitting (`fitting`).
+pub fn left(actions: &ReviewActions, field: Option<&str>, pasting: bool, fit: usize) -> Left {
+    if let Some(running) = &actions.running {
+        return Left::Running {
+            action: actions.named(&running.action),
+            cancelling: running.cancelling,
+        };
+    }
+    if actions.rewriter == RewriterState::Absent {
+        return Left::Empty;
+    }
+    let ready = field.is_some_and(|f| !f.trim().is_empty()) && !pasting;
+    let shown = fit.min(actions.actions.len());
+    Left::Actions {
+        shown,
+        more: shown < actions.actions.len(),
+        enabled: ready && !actions.busy_elsewhere,
+        undo: actions.undo.as_ref().map(|step| UndoButton {
+            action: step.action.as_deref().map(|id| actions.named(id)),
+            enabled: ready,
+        }),
+    }
+}
+
+/// The line over the row about the actions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionLine {
+    /// `GET_MODEL` with a button to the Settings page.
+    GetModel,
+    /// The last action gave no text (`commands::action_failure_text`).
+    Failed(RewriteError),
+}
+
+/// The line for `actions`; `None` while one runs or after a cancel.
+pub fn action_line(actions: &ReviewActions) -> Option<ActionLine> {
+    if actions.acting() {
+        return None;
+    }
+    if actions.rewriter == RewriterState::Absent {
+        return Some(ActionLine::GetModel);
+    }
+    actions
+        .failure
+        .clone()
+        .filter(|error| *error != RewriteError::Cancelled)
+        .map(ActionLine::Failed)
+}
+
+/// What the review field shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldShows {
+    /// The text, to edit.
+    Field,
+    /// The answer of the action at work so far, read-only.
+    Answer(String),
+    /// The text before the action, read-only and muted, until its answer starts.
+    Waiting,
+}
+
+pub fn field_shows(actions: &ReviewActions) -> FieldShows {
+    match &actions.running {
+        None => FieldShows::Field,
+        Some(r) if r.partial.trim().is_empty() => FieldShows::Waiting,
+        Some(r) => FieldShows::Answer(r.partial.clone()),
+    }
+}
+
+/// Whether the field, filled at `filled`, takes the dictation's text again: an action or an
+/// undo changed it, and no action runs.
+pub fn refills(filled: Stamp, reviewed: &Reviewed) -> bool {
+    reviewed.text.is_some() && !reviewed.actions.acting() && filled != reviewed.actions.stamp()
+}
+
+/// The command that runs `action` on dictation `id` with the field's `field`, saved first.
+pub fn run_command(id: &str, action: &str, field: Option<&str>) -> Command {
+    let mut args = review_args(id, field, None);
+    args["actions"] = json!([action]);
+    Command::new(ACTION_RUN, args)
+}
+
+pub fn undo_command(id: &str) -> Command {
+    Command::new(UNDO, json!({ "id": id }))
+}
+
+pub fn cancel_command() -> Command {
+    Command::new(ACTION_CANCEL, json!({}))
+}
+
+/// The commands that close review `id` with the field's `text`: while an action runs on it
+/// the action is cancelled first and the field, which shows its answer, is not saved.
+pub fn close_commands(id: &str, text: Option<&str>, acting: bool) -> Vec<Command> {
+    let close = |text| Command::new(REVIEW_CLOSE, review_args(id, text, None));
+    match acting {
+        true => vec![cancel_command(), close(None)],
+        false => vec![close(text)],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::{ActionFailure, Dictation, Review, ReviewState, State, Version};
+
+    fn own(n: usize) -> Vec<Named> {
+        let builtins = [CLEAN_UP, AS_PROMPT, SUMMARIZE].map(|id| Named {
+            id: id.into(),
+            name: id.into(),
+            builtin: true,
+        });
+        let mine = (0..n).map(|i| Named {
+            id: format!("own-{i}"),
+            name: format!("Mine {i}"),
+            builtin: false,
+        });
+        builtins.into_iter().chain(mine).collect()
+    }
+
+    fn ready(n: usize) -> ReviewActions {
+        ReviewActions {
+            actions: own(n),
+            rewriter: RewriterState::Ready,
+            ..ReviewActions::default()
+        }
+    }
+
+    fn running(action: &str, partial: &str, cancelling: bool) -> Running {
+        Running {
+            id: "d".into(),
+            action: action.into(),
+            partial: partial.into(),
+            chain_left: 0,
+            cancelling,
+        }
+    }
+
+    fn step(action: Option<&str>, depth: usize) -> UndoStep {
+        UndoStep {
+            action: action.map(Into::into),
+            depth,
+            at: depth as u64 * 10,
+        }
+    }
+
+    #[test]
+    fn the_buttons_that_fit_show_and_the_rest_go_into_more() {
+        let three = [70.0, 90.0, 85.0];
+        let all = spread(&three);
+        assert_eq!(all, 261.0);
+        assert_eq!(fitting(&[], 50.0, 0.0), 0, "no actions");
+        assert_eq!(
+            fitting(&three, 50.0, all),
+            3,
+            "exactly fitting needs no More"
+        );
+        assert_eq!(fitting(&three, 50.0, all + 100.0), 3);
+        assert_eq!(
+            fitting(&three, 50.0, all - 0.5),
+            2,
+            "one too many: the last goes into More"
+        );
+        assert!(70.0 + 90.0 + GAP + GAP + 50.0 <= all - 0.5);
+        assert_eq!(
+            fitting(&three, 60.0, 70.0 + GAP + 90.0 + GAP + 60.0),
+            2,
+            "two and More exactly"
+        );
+        assert_eq!(fitting(&three, 60.0, 70.0 + GAP + 90.0 + GAP + 59.0), 1);
+        assert_eq!(fitting(&three, 60.0, 70.0 + GAP + 60.0), 1);
+        assert_eq!(fitting(&three, 60.0, 60.0), 0, "only More");
+        assert_eq!(fitting(&three, 60.0, 10.0), 0, "not even More: still More");
+    }
+
+    #[test]
+    fn twenty_own_actions_keep_the_built_ins_in_the_row_and_the_rest_in_more() {
+        let mut widths = vec![70.0, 90.0, 85.0];
+        widths.extend((0..20).map(|_| button_width(60.0)));
+        let room = left_room(&[113.0, 56.0, 52.0]);
+        let fit = fitting(&widths, 60.0, room);
+        assert_eq!(fit, 2, "{room}");
+        let left = left(&ready(20), Some("t"), false, fit);
+        assert_eq!(
+            left,
+            Left::Actions {
+                shown: 2,
+                more: true,
+                enabled: true,
+                undo: None
+            }
+        );
+        let wide = left_room(&[52.0]);
+        let fit = fitting(&widths, 60.0, wide);
+        assert_eq!(
+            fit, 4,
+            "a session that only copies has room for more: {wide}"
+        );
+    }
+
+    #[test]
+    fn a_long_name_is_cut_at_the_widest_button_and_still_fits_its_turn() {
+        assert_eq!(button_width(40.0), 58.0);
+        assert_eq!(
+            button_width(MAX_ACTION_WIDTH - BUTTON_PAD),
+            MAX_ACTION_WIDTH
+        );
+        let forty = button_width(40.0 * 8.0);
+        assert_eq!(forty, MAX_ACTION_WIDTH, "40 characters");
+        let widths = [70.0, forty, 85.0];
+        let room = 70.0 + GAP + MAX_ACTION_WIDTH + GAP + 60.0;
+        assert_eq!(fitting(&widths, 60.0, room), 2);
+        assert_eq!(
+            fitting(&widths, 60.0, room - 1.0),
+            1,
+            "the long one goes too"
+        );
+    }
+
+    #[test]
+    fn the_room_leaves_undo_its_slot_beside_the_right_group() {
+        let right = [113.0, 56.0, 52.0];
+        let expected = REVIEW_WIDTH - ROW_PADDING - (221.0 + 2.0 * GAP) - GAP - ICON_BUTTON - GAP;
+        assert_eq!(left_room(&right), expected);
+        assert_eq!(
+            left_room(&[]),
+            REVIEW_WIDTH - ROW_PADDING - GAP - ICON_BUTTON - GAP
+        );
+    }
+
+    #[test]
+    fn built_ins_are_labelled_by_id_and_the_users_by_name() {
+        let all = own(1);
+        assert_eq!(label(&all[0]), Label::Key(CLEAN_UP_LABEL));
+        assert_eq!(label(&all[1]), Label::Key(AS_PROMPT_LABEL));
+        assert_eq!(label(&all[2]), Label::Key(SUMMARIZE_LABEL));
+        assert_eq!(label(&all[3]), Label::Name("Mine 0".into()));
+        assert_eq!(Label::Key(CLEAN_UP_LABEL).text(), "Clean up");
+        let forty = "x".repeat(40);
+        let named = Named {
+            id: "own-x".into(),
+            name: forty.clone(),
+            builtin: false,
+        };
+        assert_eq!(
+            label(&named).text(),
+            forty,
+            "the whole name; the button cuts it"
+        );
+    }
+
+    #[test]
+    fn the_actions_take_a_click_only_with_a_final_text_and_nothing_under_way() {
+        let actions = ready(0);
+        let enabled = |field, pasting| match left(&actions, field, pasting, 3) {
+            Left::Actions { enabled, .. } => enabled,
+            other => panic!("{other:?}"),
+        };
+        assert!(enabled(Some("words"), false));
+        assert!(!enabled(None, false), "still decoding: no text yet");
+        assert!(!enabled(Some("  "), false), "a blank field");
+        assert!(!enabled(Some("words"), true), "a paste under way");
+        let elsewhere = ReviewActions {
+            busy_elsewhere: true,
+            ..ready(0)
+        };
+        assert!(matches!(
+            left(&elsewhere, Some("w"), false, 3),
+            Left::Actions { enabled: false, .. }
+        ));
+    }
+
+    #[test]
+    fn a_running_action_is_one_cancel_button_with_its_name() {
+        let mut actions = ready(1);
+        actions.running = Some(running("own-0", "", false));
+        actions.undo = Some(step(Some(CLEAN_UP), 1));
+        assert_eq!(
+            left(&actions, Some("w"), false, 4),
+            Left::Running {
+                action: Label::Name("Mine 0".into()),
+                cancelling: false
+            },
+            "no undo while it runs"
+        );
+        actions.running = Some(running(CLEAN_UP, "Cle", true));
+        assert_eq!(
+            left(&actions, Some("w"), false, 4),
+            Left::Running {
+                action: Label::Key(CLEAN_UP_LABEL),
+                cancelling: true
+            }
+        );
+        actions.running = Some(running("gone", "", false));
+        assert!(
+            matches!(left(&actions, Some("w"), false, 4), Left::Running { action: Label::Name(n), .. } if n == "gone"),
+            "an action deleted meanwhile keeps a label"
+        );
+    }
+
+    #[test]
+    fn without_the_language_model_there_are_no_buttons_but_a_line_to_get_it() {
+        let absent = ReviewActions {
+            actions: own(2),
+            ..ReviewActions::default()
+        };
+        assert_eq!(absent.rewriter, RewriterState::Absent);
+        assert_eq!(left(&absent, Some("w"), false, 5), Left::Empty);
+        assert_eq!(left(&absent, None, false, 5), Left::Empty, "decoding too");
+        assert_eq!(action_line(&absent), Some(ActionLine::GetModel));
+        assert_eq!(action_line(&ready(2)), None);
+    }
+
+    #[test]
+    fn a_failure_is_one_line_until_the_next_run_and_a_cancel_none() {
+        let mut actions = ready(0);
+        actions.failure = Some(RewriteError::TooLong);
+        assert_eq!(
+            action_line(&actions),
+            Some(ActionLine::Failed(RewriteError::TooLong))
+        );
+        actions.running = Some(running(CLEAN_UP, "", false));
+        assert_eq!(action_line(&actions), None, "gone once one runs");
+        actions.running = None;
+        actions.failure = Some(RewriteError::Cancelled);
+        assert_eq!(action_line(&actions), None);
+    }
+
+    #[test]
+    fn undo_follows_the_versions_and_names_the_step_it_takes_back() {
+        let mut actions = ready(0);
+        let undo = |actions: &ReviewActions, field| match left(actions, field, false, 3) {
+            Left::Actions { undo, .. } => undo,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(undo(&actions, Some("w")), None, "no versions");
+        actions.undo = Some(step(Some(SUMMARIZE), 1));
+        assert_eq!(
+            undo(&actions, Some("w")),
+            Some(UndoButton {
+                action: Some(Label::Key(SUMMARIZE_LABEL)),
+                enabled: true
+            })
+        );
+        actions.undo = Some(step(None, 2));
+        assert_eq!(
+            undo(&actions, Some("w")),
+            Some(UndoButton {
+                action: None,
+                enabled: true
+            }),
+            "an edit after an action"
+        );
+        assert!(!undo(&actions, Some(" ")).unwrap().enabled);
+        actions.busy_elsewhere = true;
+        assert!(
+            undo(&actions, Some("w")).unwrap().enabled,
+            "an action on another dictation does not stop this undo"
+        );
+    }
+
+    #[test]
+    fn the_field_shows_the_answer_growing_and_the_old_text_until_it_starts() {
+        let mut actions = ready(0);
+        assert_eq!(field_shows(&actions), FieldShows::Field);
+        actions.running = Some(running(CLEAN_UP, " ", false));
+        assert_eq!(field_shows(&actions), FieldShows::Waiting);
+        actions.running = Some(running(CLEAN_UP, "Hel", false));
+        assert_eq!(field_shows(&actions), FieldShows::Answer("Hel".into()));
+        actions.running = Some(running(CLEAN_UP, "Hello", true));
+        assert_eq!(field_shows(&actions), FieldShows::Answer("Hello".into()));
+    }
+
+    fn reviewed(actions: ReviewActions, text: Option<&str>) -> Reviewed {
+        Reviewed {
+            review: Review {
+                id: "d".into(),
+                app: None,
+                can_paste: true,
+                state: ReviewState::Open,
+            },
+            text: text.map(Into::into),
+            actions,
+        }
+    }
+
+    #[test]
+    fn the_field_takes_the_text_again_after_an_action_or_an_undo_only() {
+        let none = reviewed(ready(0), Some("t"));
+        assert!(!refills(None, &none), "nothing changed");
+        let mut one = ready(0);
+        one.undo = Some(step(Some(CLEAN_UP), 1));
+        let after = reviewed(one.clone(), Some("Clean."));
+        assert!(refills(None, &after), "the action's result");
+        assert!(!refills(after.actions.stamp(), &after), "once");
+        let mut two = one.clone();
+        two.undo = Some(step(Some(SUMMARIZE), 2));
+        assert!(refills(
+            after.actions.stamp(),
+            &reviewed(two.clone(), Some("S."))
+        ));
+        assert!(refills(two.stamp(), &after), "an undo back to one version");
+        assert!(
+            refills(after.actions.stamp(), &none),
+            "an undo back to the original"
+        );
+        let mut busy = two.clone();
+        busy.running = Some(running(CLEAN_UP, "x", false));
+        assert!(
+            !refills(after.actions.stamp(), &reviewed(busy, Some("S."))),
+            "not while a chain runs"
+        );
+        assert!(!refills(None, &reviewed(one, None)), "no text");
+    }
+
+    #[test]
+    fn the_snapshot_gives_this_dictations_run_failure_and_undo_only() {
+        let mut d: Dictation = crate::service::dictation::tests::in_state(State::Done);
+        d.id = "d".into();
+        let mut snapshot = Snapshot {
+            rewriter: RewriterState::Ready,
+            dictations: vec![d.clone()],
+            ..Snapshot::default()
+        };
+        let plain = ReviewActions::of(&snapshot, "d");
+        assert_eq!((plain.stamp(), plain.undo), (None, None));
+        d.versions = vec![
+            Version {
+                text: "Was.".into(),
+                edited_at: None,
+                action: Some(CLEAN_UP.into()),
+                at: 5,
+            },
+            Version {
+                text: "Then.".into(),
+                edited_at: Some(5),
+                action: None,
+                at: 9,
+            },
+        ];
+        snapshot.dictations = vec![d];
+        snapshot.action = Some(running(CLEAN_UP, "p", false));
+        snapshot.action_failure = Some(ActionFailure {
+            id: "d".into(),
+            action: CLEAN_UP.into(),
+            error: RewriteError::Empty,
+        });
+        let ours = ReviewActions::of(&snapshot, "d");
+        assert_eq!(
+            ours.undo,
+            Some(UndoStep {
+                action: None,
+                depth: 2,
+                at: 9
+            })
+        );
+        assert_eq!(ours.stamp(), Some((2, 9)));
+        assert!(ours.acting() && !ours.busy_elsewhere);
+        assert_eq!(ours.failure, Some(RewriteError::Empty));
+        let other = ReviewActions::of(&snapshot, "e");
+        assert!(!other.acting() && other.busy_elsewhere);
+        assert_eq!((other.failure, other.undo), (None, None));
+    }
+
+    #[test]
+    fn an_action_runs_on_the_fields_text_and_a_close_cancels_it_first() {
+        let run = run_command("d", CLEAN_UP, Some("typed"));
+        assert_eq!(run.name, ACTION_RUN);
+        assert_eq!(
+            run.args,
+            json!({ "id": "d", "actions": [CLEAN_UP], "text": "typed" })
+        );
+        let blank = run_command("d", CLEAN_UP, Some(" "));
+        assert_eq!(blank.args, json!({ "id": "d", "actions": [CLEAN_UP] }));
+        assert_eq!(undo_command("d").args, json!({ "id": "d" }));
+        let names = |commands: Vec<Command>| -> Vec<(String, serde_json::Value)> {
+            commands.into_iter().map(|c| (c.name, c.args)).collect()
+        };
+        assert_eq!(
+            names(close_commands("d", Some("typed"), false)),
+            [(REVIEW_CLOSE.into(), json!({ "id": "d", "text": "typed" }))]
+        );
+        assert_eq!(
+            names(close_commands("d", Some("answer"), true)),
+            [
+                (ACTION_CANCEL.into(), json!({})),
+                (REVIEW_CLOSE.into(), json!({ "id": "d" }))
+            ]
+        );
+    }
+}
