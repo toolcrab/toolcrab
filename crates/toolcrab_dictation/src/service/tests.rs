@@ -403,14 +403,41 @@ struct FetchState {
 
 struct FakeFetch(Arc<FetchState>);
 
-/// Writes `model`'s file with its catalog size, sparse.
-fn install(dir: &Path, model: &Model) {
+/// Writes `model`'s file with its catalog size, sparse: it takes no disk space on any OS.
+pub(crate) fn install(dir: &Path, model: &Model) {
     fs::create_dir_all(dir).unwrap();
-    File::create(dir.join(model.file))
-        .unwrap()
-        .set_len(model.bytes)
-        .unwrap();
+    let file = File::create(dir.join(model.file)).unwrap();
+    sparse(&file);
+    file.set_len(model.bytes).unwrap();
 }
+
+/// Marks `file` sparse: NTFS fills a grown file with zeros on disk otherwise.
+#[cfg(target_os = "windows")]
+fn sparse(file: &File) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+    let mut returned = 0;
+    // SAFETY: the handle of an open file; the control code takes no buffers.
+    unsafe {
+        DeviceIoControl(
+            HANDLE(file.as_raw_handle()),
+            FSCTL_SET_SPARSE,
+            None,
+            0,
+            None,
+            0,
+            Some(&mut returned),
+            None,
+        )
+    }
+    .unwrap();
+}
+
+/// APFS and the Linux file systems keep a grown file sparse by themselves.
+#[cfg(not(target_os = "windows"))]
+fn sparse(_: &File) {}
 
 impl Fetch for FakeFetch {
     fn fetch(

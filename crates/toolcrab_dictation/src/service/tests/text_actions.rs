@@ -50,13 +50,15 @@ fn waiting(rig: &Rig) {
 #[test]
 fn a_run_replaces_the_text_keeps_the_one_before_and_fills_in_the_language() {
     let (rig, handle) = started("action-run");
-    answer(&rig, Answer::text("  Kept, cleaned. "));
+    answer(&rig, blocked(Ok("  Kept, cleaned. ".into())));
     assert_eq!(handle.action_run(ID, &ids(&[CLEAN_UP]), None), Ok(()));
     let running = handle.snapshot().action.expect("running at once");
     assert_eq!(
         (running.id.as_str(), running.action.as_str()),
         (ID, CLEAN_UP)
     );
+    waiting(&rig);
+    rig.clock.advance(60_000);
     let d = finished(&handle);
     assert_eq!(d.text, "Kept, cleaned.");
     assert!(
@@ -155,13 +157,15 @@ fn a_failure_in_a_chain_stops_it_and_keeps_the_steps_before() {
         (ID, SUMMARIZE)
     );
     assert_eq!(failure.error, RewriteError::Failed("out of memory".into()));
-    answer(&rig, Answer::text("   "));
+    answer(&rig, blocked(Ok("   ".into())));
     handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
     assert_eq!(
         handle.snapshot().action_failure,
         None,
         "a new run clears it"
     );
+    waiting(&rig);
+    rig.clock.advance(60_000);
     finished(&handle);
     let empty = handle.snapshot().action_failure.unwrap();
     assert_eq!(empty.error, RewriteError::Empty, "no text is a failure");
@@ -220,6 +224,7 @@ fn one_action_at_a_time_and_its_text_is_not_changed_meanwhile() {
     assert_eq!(handle.edit(ID, "Mine."), Err(Error::ActionRunning));
     assert_eq!(handle.undo(ID), Err(Error::ActionRunning));
     assert_eq!(handle.edit(other, "Other."), Ok(true), "another dictation");
+    waiting(&rig);
     rig.clock.advance(60_000);
     assert_eq!(finished(&handle).text, "Done.");
     assert_eq!(calls(&rig).len(), 1);

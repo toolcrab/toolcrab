@@ -230,17 +230,8 @@ impl Downloads {
 mod tests {
     use super::*;
     use crate::service::DictationHandle;
-    use crate::service::tests::{rig, settings, wait_for};
-    use std::fs::File;
+    use crate::service::tests::{install as put, rig, settings, wait_for};
     use toolcrab_speech::models::{SMALL_Q5, TURBO_Q5, VAD, installed};
-
-    fn put(dir: &Path, model: &Model) {
-        std::fs::create_dir_all(dir).unwrap();
-        File::create(dir.join(model.file))
-            .unwrap()
-            .set_len(model.bytes)
-            .unwrap();
-    }
 
     fn model(id: &str) -> &'static Model {
         MODELS.iter().find(|m| m.id == id).unwrap()

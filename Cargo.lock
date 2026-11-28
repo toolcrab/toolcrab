@@ -7055,6 +7055,7 @@ dependencies = [
  "toolcrab_platform",
  "toolcrab_speech",
  "toolcrab_ui",
+ "windows 0.62.2",
 ]
 
 [[package]]

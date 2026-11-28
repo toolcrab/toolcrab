@@ -5,6 +5,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use icu_properties::CodePointMapData;
+use icu_properties::props::{GeneralCategory, GeneralCategoryGroup, Script};
+
 use super::dictation::{Chunk, Dictation};
 use super::holder::TextHolder;
 
@@ -143,63 +146,101 @@ pub fn rewrite_error(error: toolcrab_llm::Error) -> RewriteError {
 
 /// The placeholder in an instruction for the dictation's language (`fill`).
 pub const LANG: &str = "{LANG}";
-/// What `LANG` becomes when the dictation has no spoken words.
+/// What `LANG` becomes when the dictation's language is not known for sure (`language_name`).
 pub const UNKNOWN_LANGUAGE: &str = "the language of the transcript";
 
-/// The English name of each language `toolcrab_speech::languages::LANGUAGES` offers.
-const ENGLISH_NAMES: &[(&str, &str)] = &[
-    ("es", "Spanish"),
-    ("it", "Italian"),
-    ("en", "English"),
-    ("pt", "Portuguese"),
-    ("de", "German"),
-    ("ja", "Japanese"),
-    ("ru", "Russian"),
-    ("pl", "Polish"),
-    ("fr", "French"),
-    ("ca", "Catalan"),
-    ("nl", "Dutch"),
-    ("id", "Indonesian"),
-    ("tr", "Turkish"),
-    ("ms", "Malay"),
-    ("uk", "Ukrainian"),
-    ("sv", "Swedish"),
-    ("vi", "Vietnamese"),
-    ("no", "Norwegian"),
-    ("fi", "Finnish"),
-    ("th", "Thai"),
-    ("ko", "Korean"),
-    ("ro", "Romanian"),
-    ("sk", "Slovak"),
-    ("tl", "Tagalog"),
-    ("hr", "Croatian"),
-    ("da", "Danish"),
-    ("cs", "Czech"),
-    ("ar", "Arabic"),
-    ("bg", "Bulgarian"),
-    ("el", "Greek"),
-    ("gl", "Galician"),
-    ("zh", "Chinese"),
-    ("mk", "Macedonian"),
-    ("ta", "Tamil"),
-    ("bs", "Bosnian"),
-    ("hu", "Hungarian"),
-    ("ur", "Urdu"),
-    ("et", "Estonian"),
-    ("hi", "Hindi"),
-    ("sl", "Slovenian"),
-    ("lv", "Latvian"),
-    ("az", "Azerbaijani"),
-    ("sr", "Serbian"),
-    ("he", "Hebrew"),
+const LATIN: &[Script] = &[Script::Latin];
+const CYRILLIC: &[Script] = &[Script::Cyrillic];
+const ARABIC: &[Script] = &[Script::Arabic];
+
+/// The English name of each language `toolcrab_speech::languages::LANGUAGES` offers and the
+/// scripts it is written in.
+const ENGLISH_NAMES: &[(&str, &str, &[Script])] = &[
+    ("es", "Spanish", LATIN),
+    ("it", "Italian", LATIN),
+    ("en", "English", LATIN),
+    ("pt", "Portuguese", LATIN),
+    ("de", "German", LATIN),
+    (
+        "ja",
+        "Japanese",
+        &[Script::Han, Script::Hiragana, Script::Katakana],
+    ),
+    ("ru", "Russian", CYRILLIC),
+    ("pl", "Polish", LATIN),
+    ("fr", "French", LATIN),
+    ("ca", "Catalan", LATIN),
+    ("nl", "Dutch", LATIN),
+    ("id", "Indonesian", LATIN),
+    ("tr", "Turkish", LATIN),
+    ("ms", "Malay", LATIN),
+    ("uk", "Ukrainian", CYRILLIC),
+    ("sv", "Swedish", LATIN),
+    ("vi", "Vietnamese", LATIN),
+    ("no", "Norwegian", LATIN),
+    ("fi", "Finnish", LATIN),
+    ("th", "Thai", &[Script::Thai]),
+    ("ko", "Korean", &[Script::Hangul, Script::Han]),
+    ("ro", "Romanian", LATIN),
+    ("sk", "Slovak", LATIN),
+    ("tl", "Tagalog", LATIN),
+    ("hr", "Croatian", LATIN),
+    ("da", "Danish", LATIN),
+    ("cs", "Czech", LATIN),
+    ("ar", "Arabic", ARABIC),
+    ("bg", "Bulgarian", CYRILLIC),
+    ("el", "Greek", &[Script::Greek]),
+    ("gl", "Galician", LATIN),
+    ("zh", "Chinese", &[Script::Han]),
+    ("mk", "Macedonian", CYRILLIC),
+    ("ta", "Tamil", &[Script::Tamil]),
+    ("bs", "Bosnian", LATIN),
+    ("hu", "Hungarian", LATIN),
+    ("ur", "Urdu", ARABIC),
+    ("et", "Estonian", LATIN),
+    ("hi", "Hindi", &[Script::Devanagari]),
+    ("sl", "Slovenian", LATIN),
+    ("lv", "Latvian", LATIN),
+    ("az", "Azerbaijani", LATIN),
+    ("sr", "Serbian", &[Script::Cyrillic, Script::Latin]),
+    ("he", "Hebrew", &[Script::Hebrew]),
 ];
 
 /// The English name of Whisper language `code`; the code itself for one not offered.
 pub fn english_name(code: &str) -> &str {
     ENGLISH_NAMES
         .iter()
-        .find(|(known, _)| *known == code)
-        .map_or(code, |(_, name)| name)
+        .find(|(known, ..)| *known == code)
+        .map_or(code, |(_, name, _)| name)
+}
+
+/// The English name of `lang` for an instruction on `text`; `UNKNOWN_LANGUAGE` without `lang`,
+/// for a language not offered, or unless more than half of the letters of `text` are in a
+/// script of `lang`: a misheard tag would make the model translate.
+pub fn language_name<'a>(lang: Option<&'a str>, text: &str) -> &'a str {
+    let found = lang.and_then(|code| ENGLISH_NAMES.iter().find(|(known, ..)| *known == code));
+    match found {
+        Some((_, name, scripts)) if mostly_in(text, scripts) => name,
+        _ => UNKNOWN_LANGUAGE,
+    }
+}
+
+/// Whether more than half of the letters of `text` that belong to a script are in `scripts`.
+fn mostly_in(text: &str, scripts: &[Script]) -> bool {
+    let category = CodePointMapData::<GeneralCategory>::new();
+    let script = CodePointMapData::<Script>::new();
+    let (mut letters, mut inside) = (0usize, 0usize);
+    for c in text.chars() {
+        let of = script.get(c);
+        if GeneralCategoryGroup::Letter.contains(category.get(c))
+            && of != Script::Common
+            && of != Script::Inherited
+        {
+            letters += 1;
+            inside += usize::from(scripts.contains(&of));
+        }
+    }
+    inside * 2 > letters
 }
 
 /// The language of most speech by duration among the chunks whose words are in the text; the
@@ -220,10 +261,10 @@ pub fn main_language(chunks: &[Chunk]) -> Option<&str> {
         .map(|(lang, _)| lang)
 }
 
-/// `instruction` with every `LANG` replaced by the English name of `d`'s main language
-/// (`UNKNOWN_LANGUAGE` without one).
+/// `instruction` with every `LANG` replaced by the `language_name` of `d`'s main language for
+/// its text.
 pub fn fill(instruction: &str, d: &Dictation) -> String {
-    let name = main_language(&d.chunks).map_or(UNKNOWN_LANGUAGE, english_name);
+    let name = language_name(main_language(&d.chunks), &d.text);
     instruction.trim().replace(LANG, name)
 }
 
@@ -529,6 +570,7 @@ mod tests {
             format!("In {UNKNOWN_LANGUAGE}. Write {UNKNOWN_LANGUAGE}.")
         );
         d.chunks = vec![spoken(0, 10, "en"), spoken(10, 100, "uk")];
+        d.text = "Привіт, як справи?".into();
         assert_eq!(
             fill("  In {LANG}. Write {LANG}.\n", &d),
             "In Ukrainian. Write Ukrainian."
@@ -536,5 +578,97 @@ mod tests {
         assert_eq!(fill("Make it short.", &d), "Make it short.");
         assert_eq!(fill("{lang} {LANG", &d), "{lang} {LANG", "exact only");
         assert_eq!(message("Hi."), "<text>\nHi.\n</text>");
+    }
+
+    /// `fill` of `{LANG}` on a dictation whose speech is tagged `lang` and whose text is `text`.
+    fn d_with(text: &str, lang: &str, want: &str) {
+        let mut d = in_state(State::Done);
+        d.chunks = vec![spoken(0, 100, lang)];
+        d.text = text.into();
+        assert_eq!(fill("{LANG}", &d), want, "{lang}: {text}");
+    }
+
+    #[test]
+    fn the_name_stays_while_most_letters_are_in_the_script_of_the_language() {
+        let cases = [
+            ("Um, so, the shelf should be one meter long.", "ru", None),
+            (
+                "Нужно обновить README и запушить в GitHub.",
+                "ru",
+                Some("Russian"),
+            ),
+            // 4 Cyrillic letters, 4 Latin: no majority.
+            ("abcd абвг", "ru", None),
+            ("abcd абвгд", "ru", Some("Russian")),
+            ("abcde абвг", "ru", None),
+            ("123, 4.5 — 6%!", "ru", None),
+            ("", "ru", None),
+            ("   ", "en", None),
+            ("Das Regal ist einen Meter lang.", "de", Some("German")),
+            ("The shelf is one meter long.", "de", Some("German")),
+            ("棚の長さは一メートルです。", "ja", Some("Japanese")),
+            ("カタカナだけ", "ja", Some("Japanese")),
+            ("这个架子一米长。", "zh", Some("Chinese")),
+            ("棚の長さはいちメートルです。", "zh", None),
+            ("선반 길이는 1미터 漢字입니다.", "ko", Some("Korean")),
+            (
+                "Полиця має бути один метр завдовжки.",
+                "ru",
+                Some("Russian"),
+            ),
+            ("Полка один метр.", "en", None),
+            ("Полица је дугачка један метар.", "sr", Some("Serbian")),
+            ("Polica je dugačka jedan metar.", "sr", Some("Serbian")),
+            ("Το ράφι είναι ένα μέτρο.", "el", Some("Greek")),
+            ("الرف طوله متر واحد", "ar", Some("Arabic")),
+            ("شیلف ایک میٹر لمبا ہے", "ur", Some("Urdu")),
+            ("המדף באורך מטר אחד", "he", Some("Hebrew")),
+            ("शेल्फ एक मीटर लंबा है", "hi", Some("Hindi")),
+            ("அலமாரி ஒரு மீட்டர் நீளம்", "ta", Some("Tamil")),
+            ("ชั้นวางยาวหนึ่งเมตร", "th", Some("Thai")),
+            ("The shelf.", "xx", None),
+        ];
+        for (text, lang, want) in cases {
+            d_with(text, lang, want.unwrap_or(UNKNOWN_LANGUAGE));
+        }
+        assert_eq!(language_name(None, "Hello."), UNKNOWN_LANGUAGE, "no tag");
+    }
+
+    #[test]
+    fn every_offered_language_keeps_its_name_on_a_text_in_its_own_script() {
+        let samples = [
+            (Script::Latin, "Hello"),
+            (Script::Cyrillic, "Привет"),
+            (Script::Greek, "Γεια"),
+            (Script::Arabic, "مرحبا"),
+            (Script::Hebrew, "שלום"),
+            (Script::Devanagari, "नमस्ते"),
+            (Script::Tamil, "வணக்கம்"),
+            (Script::Thai, "สวัสดี"),
+            (Script::Han, "你好"),
+            (Script::Hiragana, "こんにちは"),
+            (Script::Katakana, "コンニチハ"),
+            (Script::Hangul, "안녕하세요"),
+        ];
+        for language in LANGUAGES {
+            let (_, name, scripts) = ENGLISH_NAMES
+                .iter()
+                .find(|(code, ..)| *code == language.code)
+                .unwrap();
+            assert!(!scripts.is_empty(), "{}", language.code);
+            for (script, text) in samples {
+                let want = if scripts.contains(&script) {
+                    name
+                } else {
+                    UNKNOWN_LANGUAGE
+                };
+                assert_eq!(
+                    language_name(Some(language.code), text),
+                    want,
+                    "{} on {text}",
+                    language.code
+                );
+            }
+        }
     }
 }
