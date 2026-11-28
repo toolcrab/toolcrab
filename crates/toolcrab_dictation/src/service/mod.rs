@@ -59,7 +59,7 @@ use toolcrab_speech::playback::{Output, PlayEnd, Player, Position};
 use toolcrab_speech::playback_cpal::{CpalOutput, OutputError};
 use toolcrab_speech::recorder::{Meter, RecEvent, Recorder};
 use toolcrab_speech::whisper::{Whisper, WhisperVad};
-use toolcrab_speech::{LangCode, SAMPLE_RATE, wav};
+use toolcrab_speech::{LangCode, SAMPLE_RATE, Span, wav};
 
 use crate::DictationSettings;
 use drafts::Drafts;
@@ -2020,9 +2020,10 @@ impl Controller {
             recording.preview.clear();
         } else if let Some(draft) = draft {
             recording.drafts.decoded(draft.speech_to);
-            // A command is done only from its final chunk; its draft shows nothing.
+            // A command is done only from its final chunk; a draft that is only one shows nothing.
             let on = self.settings.voice_commands;
-            if draft.text.as_deref().and_then(|t| command(t, on)).is_some() {
+            let said = draft.text.as_deref().and_then(|t| command(t, on));
+            if said.is_some_and(|said| said.before.is_empty()) {
                 recording.preview.clear();
                 return;
             }
@@ -2040,15 +2041,10 @@ impl Controller {
                     recording.preview.clear();
                     recording.drafts.cleared();
                 }
-                let said = command(&chunk.text, self.settings.voice_commands);
-                let result = if let Some(said) = said {
-                    self.change(&id, |d| d.command(chunk.into(), said))
-                } else {
-                    self.words(&id, chunk)
-                };
-                if let Err(error) = result {
+                let result = self.final_chunk(&id, chunk);
+                if let Err(error) = &result {
                     eprintln!("toolcrab: dictation {id}: {error}");
-                } else if said == Some(Command::Stop)
+                } else if matches!(result, Ok(Some(Command::Stop)))
                     && self.recording.as_ref().is_some_and(|r| r.id == id)
                     && let Err(error) = self.stop()
                 {
@@ -2101,6 +2097,33 @@ impl Controller {
             Report::Aborted { id } => drop(self.take_current(&id)),
         }
         self.dispatch();
+    }
+
+    /// Adds final chunk `chunk` to `id`; returns the command it ends with (`voice::command`,
+    /// while they are on). The words before the phrase go in first, as a chunk of their own
+    /// (`words`) over their share of the samples by characters, so that the command comes after
+    /// them and `Command::DeleteLast` takes them out.
+    fn final_chunk(&mut self, id: &str, mut chunk: ChunkText) -> Result<Option<Command>, Error> {
+        let Some(said) = command(&chunk.text, self.settings.voice_commands) else {
+            self.words(id, chunk)?;
+            return Ok(None);
+        };
+        let (said, before, phrase) = (said.command, said.before.to_owned(), said.phrase.to_owned());
+        let Span { start, end } = chunk.span;
+        if !before.is_empty() && end - start >= 2 {
+            let chars = |t: &str| t.chars().count() as u64;
+            let share = chars(&before) * u64::from(end - start) / chars(&chunk.text);
+            let mid = (u64::from(start) + share).clamp(u64::from(start + 1), u64::from(end - 1));
+            let mid = u32::try_from(mid).unwrap_or(end - 1);
+            let mut words = chunk.clone();
+            words.span.end = mid;
+            words.text = before;
+            self.words(id, words)?;
+            chunk.span.start = mid;
+            chunk.text = phrase;
+        }
+        self.change(id, |d| d.command(chunk.into(), said))?;
+        Ok(Some(said))
     }
 
     /// Adds a final chunk of words to `id`, replaced (`replacements::apply`).
@@ -2404,8 +2427,8 @@ fn answer<T: Send + 'static>(reply: Reply<T>, result: Result<T, Error>) -> Box<d
     Box::new(move || drop(reply.send(result)))
 }
 
-/// The voice command `text` says (`voice::command`) while they are `on`.
-fn command(text: &str, on: bool) -> Option<Command> {
+/// The voice command `text` ends with (`voice::command`) while they are `on`.
+fn command(text: &str, on: bool) -> Option<voice::Said<'_>> {
     on.then(|| voice::command(text)).flatten()
 }
 

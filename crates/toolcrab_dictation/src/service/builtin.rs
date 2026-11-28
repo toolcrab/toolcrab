@@ -1,7 +1,7 @@
 //! The built-in replacements: product and tool names as the speech model was seen to write
-//! them from Russian, Ukrainian and English speech, shipped in `starter.tsv` (one
-//! `heard<TAB>written` per line). The user's own replacements win over them, and each can be
-//! switched off.
+//! them from Russian, Ukrainian and English speech, plus their plain Russian and Ukrainian
+//! spellings and frequent case forms, shipped in `starter.tsv` (one `heard<TAB>written` per
+//! line). The user's own replacements win over them, and each can be switched off.
 
 use std::sync::OnceLock;
 
@@ -96,6 +96,36 @@ mod tests {
             assert_ne!(heard.to_lowercase(), written.to_lowercase(), "{heard}");
             assert!(!written.is_empty(), "{heard} removes nothing");
         }
+    }
+
+    #[test]
+    fn the_shipped_list_stays_sorted_by_written_name() {
+        let names: Vec<String> = all().iter().map(|e| e.written.to_lowercase()).collect();
+        assert!(names.is_sorted(), "sorted by written, ignoring case");
+    }
+
+    #[test]
+    fn plain_spellings_and_case_forms_are_written_as_the_name() {
+        let apply = |text: &str| replacements::apply(text, all());
+        assert_eq!(
+            apply("клод код на гитхаб, спроси чат джипити"),
+            "Claude Code на GitHub, спроси ChatGPT"
+        );
+        assert_eq!(
+            apply("В клод коде из гитхаба, в гитхабе, чат джи пи ти"),
+            "В Claude Code из GitHub, в GitHub, ChatGPT"
+        );
+        assert_eq!(
+            apply("Гитхаб копайлот и майкрософт ворд"),
+            "GitHub Copilot и Microsoft Word",
+            "the longer name wins"
+        );
+        assert_eq!(apply("у гітхабі та в фігмі"), "у GitHub та в Figma");
+        assert_eq!(
+            apply("подгитхаб, гитхабовский, питон, клод"),
+            "подгитхаб, гитхабовский, питон, клод",
+            "whole words only, ordinary words left"
+        );
     }
 
     #[test]

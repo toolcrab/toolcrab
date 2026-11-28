@@ -3448,6 +3448,93 @@ fn a_command_inside_a_longer_chunk_is_words_and_goes_through_replacements() {
 }
 
 #[test]
+fn a_phrase_that_ends_a_chunk_is_done_after_the_words_before_it() {
+    let rig = rig("voice-trailing");
+    rig.install();
+    rig.say(&[
+        (2, " Привет, мир, новая строка."),
+        (3, " Ну всё. Новый абзац!"),
+    ]);
+    let handle = rig.start();
+    handle.replacement_add("мир", "world").unwrap();
+    let id = rig.dictate(&handle, &pieces(&[1, 2, 3, 4]));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "w1. Привет, world\nНу всё.\n\nw4.");
+    assert_eq!(
+        marks(&d),
+        [
+            None,
+            None,
+            Some(Mark::Command(Command::NewLine)),
+            None,
+            Some(Mark::Command(Command::NewParagraph)),
+            None
+        ]
+    );
+    assert_eq!(
+        texts(&d)[1..5],
+        ["Привет, world", "новая строка.", "Ну всё.", "Новый абзац!"]
+    );
+    for pair in [(1, 2), (3, 4)] {
+        let (words, phrase) = (&d.chunks[pair.0], &d.chunks[pair.1]);
+        assert!(words.start < words.end, "{pair:?}");
+        assert_eq!(words.end, phrase.start, "{pair:?}: the samples are split");
+        assert!(phrase.start < phrase.end, "{pair:?}");
+    }
+    let saved = rig.store().load(&id).unwrap().unwrap();
+    assert_eq!(saved, d);
+    assert_eq!(saved.joined(), d.text);
+    handle.shutdown();
+}
+
+#[test]
+fn delete_last_at_the_end_of_a_chunk_takes_the_words_said_before_it_in_that_chunk() {
+    let rig = rig("voice-trailing-delete");
+    rig.install();
+    rig.say(&[(3, " Это лишнее, удали последнее.")]);
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &pieces(&[1, 2, 3, 4]));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "w1. w2. w4.");
+    assert_eq!(
+        marks(&d),
+        [
+            None,
+            None,
+            Some(Mark::Deleted),
+            Some(Mark::Command(Command::DeleteLast)),
+            None
+        ]
+    );
+    assert_eq!(texts(&d)[2], "Это лишнее");
+    handle.shutdown();
+}
+
+#[test]
+fn a_stop_at_the_end_of_a_chunk_stops_and_keeps_the_words_before_it() {
+    let rig = rig("voice-trailing-stop");
+    rig.install();
+    rig.say(&[(2, " Вот и всё, закончить запись.")]);
+    let handle = rig.start();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = pieces(&[1, 2, 3]);
+    rig.record(&id, &speech, speech.len());
+    wait_for("the stop", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        find(&handle, &id).state != State::Recording
+    });
+    assert_eq!(handle.stop(), Err(Error::NotRecording));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "w1. Вот и всё w3.");
+    assert_eq!(
+        marks(&d),
+        [None, None, Some(Mark::Command(Command::Stop)), None]
+    );
+    handle.shutdown();
+}
+
+#[test]
 fn a_draft_that_is_a_command_shows_nothing() {
     let rig = rig("voice-draft");
     rig.install();
@@ -3492,7 +3579,7 @@ fn with_voice_commands_off_every_phrase_is_written_as_words() {
     rig.install();
     rig.say(&[
         (2, " Новая строка."),
-        (3, " Delete that."),
+        (3, " So, delete that."),
         (4, " Stop recording."),
     ]);
     let handle = rig.start_with(no_voice_commands());
@@ -3511,7 +3598,10 @@ fn with_voice_commands_off_every_phrase_is_written_as_words() {
     );
     handle.stop().unwrap();
     let d = wait_state(&handle, &id, State::Done);
-    assert_eq!(d.text, "w1. Новая строка. Delete that. Stop recording. w5.");
+    assert_eq!(
+        d.text,
+        "w1. Новая строка. So, delete that. Stop recording. w5."
+    );
     assert_eq!(marks(&d), [None; 5]);
     handle.shutdown();
 }
