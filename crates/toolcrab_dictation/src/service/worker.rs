@@ -39,8 +39,9 @@ pub struct Job {
     pub base: u32,
     pub from: u32,
     pub to: u32,
-    /// The recording has ended: every chunk up to `to` is final. Otherwise the job stops at the
-    /// last chunk that is.
+    /// Every chunk up to `to` is final: the recording has ended, or a voice command closed its
+    /// last chunk at `to` (`Controller::drafted`). Otherwise the job stops at the last chunk that
+    /// is.
     pub last: bool,
     pub files: ModelFiles,
     pub policy: Policy,

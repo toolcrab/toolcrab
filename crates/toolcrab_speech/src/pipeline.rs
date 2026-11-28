@@ -216,6 +216,9 @@ pub struct Draft {
     /// decoded ends, or where its last span starts while that span still runs, so that the span
     /// once closed is decoded again with all its words.
     pub speech_to: u32,
+    /// The non-speech after its last span up to the end of the audio, in samples: the pause the
+    /// speaker is in; under `SPAN_CLOSED` while that span runs.
+    pub silence: u32,
     /// `None`: the text looks invented or loops (`filter::draft_text`); the draft shown before
     /// stays.
     pub text: Option<String>,
@@ -300,6 +303,7 @@ pub fn preview(
     }
     Ok(Some(Draft {
         speech_to: offset + if running { last.start } else { last.end },
+        silence: len.saturating_sub(last.end),
         text: draft_text(&segments, &within(&speech, decoded)),
     }))
 }
@@ -1532,6 +1536,7 @@ mod tests {
             got,
             Some(Draft {
                 speech_to: 1_500 * MS,
+                silence: 600 * MS,
                 text: None
             }),
             "nothing left to show"
@@ -1556,6 +1561,7 @@ mod tests {
                 got,
                 Some(Draft {
                     speech_to: speech_to * MS,
+                    silence: silence_after * MS,
                     text: Some("A.".into())
                 }),
                 "{silence_after}"
@@ -1629,6 +1635,7 @@ mod tests {
             got,
             Some(Draft {
                 speech_to: 1_500 * MS,
+                silence: 600 * MS,
                 text: None
             })
         );

@@ -10,6 +10,10 @@ pub const DRAFT_STEP_MIN: u32 = SAMPLE_RATE / 2;
 pub const DRAFT_TOO_SLOW_MS: u64 = 3_000;
 /// Too slow drafts in a row that switch drafts off: one may be the GPU warming up. Ours.
 pub const SLOW_IN_ROW: u8 = 2;
+/// The pause after a draft's last speech (`Draft::silence`) from which a voice command it ends
+/// with is done without waiting for its final chunk: 300 ms. Over `pipeline::SPAN_CLOSED`, so a running
+/// span never does it; Silero closes a span only after 500 ms of silence anyway. Ours.
+pub const COMMAND_SILENCE: u32 = SAMPLE_RATE * 3 / 10;
 
 /// The drafts of one recording.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +74,11 @@ impl Drafts {
     /// The draft shown was replaced by its chunk: a draft of what is left is new.
     pub fn cleared(&mut self) {
         self.speech_to = 0;
+    }
+
+    /// `to` is where the last draft asked for went to: a draft up to it is not stale.
+    pub fn is_last_ask(&self, to: u32) -> bool {
+        to == self.to
     }
 
     /// A draft up to `to` was asked for.
@@ -247,6 +256,23 @@ mod tests {
         assert!(!d.took(10_000 * MS, 0, false), "stale and fast");
         assert_eq!(d, before, "neither the step nor the count");
         assert!(d.took(20_000 * MS, 5_000, false));
+    }
+
+    #[test]
+    fn a_running_span_never_has_the_pause_of_a_command() {
+        const { assert!(COMMAND_SILENCE > toolcrab_speech::pipeline::SPAN_CLOSED) };
+    }
+
+    #[test]
+    fn only_the_last_ask_stands() {
+        let mut d = Drafts::default();
+        assert!(d.is_last_ask(0), "none asked yet");
+        d.asked(10_000 * MS);
+        assert!(d.is_last_ask(10_000 * MS));
+        assert!(!d.is_last_ask(10_000 * MS - 1));
+        assert!(!d.is_last_ask(10_000 * MS + 1));
+        d.asked(20_000 * MS);
+        assert!(!d.is_last_ask(10_000 * MS), "stale");
     }
 
     #[test]

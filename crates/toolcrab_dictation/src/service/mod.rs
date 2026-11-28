@@ -62,7 +62,7 @@ use toolcrab_speech::whisper::{Whisper, WhisperVad};
 use toolcrab_speech::{LangCode, SAMPLE_RATE, Span, wav};
 
 use crate::DictationSettings;
-use drafts::Drafts;
+use drafts::{COMMAND_SILENCE, Drafts};
 use recovery::Decision;
 use store::Remembered;
 use voice::Command;
@@ -928,6 +928,9 @@ struct Recording {
     drafts: Drafts,
     /// `Snapshot::preview`.
     preview: String,
+    /// A draft ended with a voice command at this sample: the next job takes every chunk up to
+    /// it as final.
+    cut_at: Option<u32>,
 }
 
 /// Where the next job of dictation `id` goes on from, from its last job's `Report::Done`.
@@ -1401,6 +1404,7 @@ impl Controller {
             checked: 0,
             drafts: self.new_drafts(),
             preview: String::new(),
+            cut_at: None,
         });
         if self.model == ModelState::Ready
             && let Some(worker) = &self.worker
@@ -1939,10 +1943,12 @@ impl Controller {
         if let Some(worker) = &self.worker {
             worker.send(job);
         }
+        // A cut (`Recording::cut_at`) is final up to `to`, but the recording goes on.
+        let ended = last && self.recording.as_ref().is_none_or(|r| r.id != d.id);
         self.current = Some(Current {
             id: d.id.clone(),
             abort,
-            last,
+            last: ended,
             draft,
         });
         Ok(())
@@ -1984,8 +1990,9 @@ impl Controller {
     }
 
     /// A job for the final chunks of the recording once it grew enough, and for a draft of the
-    /// rest when one is due (`Drafts::due`), when the worker is free. Final chunks due while the
-    /// worker makes a draft of this recording end that draft.
+    /// rest when one is due (`Drafts::due`), when the worker is free; a cut (`Recording::cut_at`)
+    /// goes first, alone. Final chunks due while the worker makes a draft of this recording end
+    /// that draft.
     fn live_job(&mut self) {
         let Some(after) = LIVE_FROM else { return };
         if self.model != ModelState::Ready {
@@ -2003,7 +2010,9 @@ impl Controller {
             }
             return;
         }
-        let draft = self.settings.live_draft && recording.drafts.due(flushed);
+        let cut = recording.cut_at.take();
+        let draft = cut.is_none() && self.settings.live_draft && recording.drafts.due(flushed);
+        let finals = finals || cut.is_some();
         if !finals && !draft {
             return;
         }
@@ -2018,7 +2027,8 @@ impl Controller {
             return;
         };
         let d = self.list[i].clone();
-        if let Err(error) = self.send_job(&d, flushed, false, finals, draft) {
+        let to = cut.unwrap_or(flushed);
+        if let Err(error) = self.send_job(&d, to, cut.is_some(), finals, draft) {
             eprintln!("toolcrab: dictation {}: {error}", d.id);
         }
     }
@@ -2046,19 +2056,36 @@ impl Controller {
         }
         if recording.drafts.is_off() || !self.settings.live_draft {
             recording.preview.clear();
-        } else if let Some(draft) = draft {
+            return;
+        }
+        let Some(draft) = draft else { return };
+        let on = self.settings.voice_commands;
+        let said = draft.text.as_deref().and_then(|t| command(t, on));
+        let now = said_now(said, draft.silence).filter(|_| recording.drafts.is_last_ask(to));
+        // Not yet paused long enough: the same speech is drafted again.
+        if said.is_none() || now.is_some() {
             recording.drafts.decoded(draft.speech_to);
-            // A command is done only from its final chunk; a draft that is only one shows nothing.
-            let on = self.settings.voice_commands;
-            let said = draft.text.as_deref().and_then(|t| command(t, on));
-            if said.is_some_and(|said| said.before.is_empty()) {
-                recording.preview.clear();
+        }
+        // The final chunk stays what does the command and the text: a Stop ends the recording,
+        // whose last job then decodes it; any other command closes its chunk at `to`.
+        match now {
+            Some(Command::Stop) => {
+                if let Err(error) = self.stop() {
+                    eprintln!("toolcrab: dictation {id} cannot stop: {error}");
+                }
                 return;
             }
-            let text = draft.text.map(|t| self.matcher.apply(&t));
-            if let Some(text) = text.filter(|t| replaces(&recording.preview, t)) {
-                recording.preview = text;
-            }
+            Some(_) => recording.cut_at = Some(to),
+            None => {}
+        }
+        // A draft that is only a command shows nothing.
+        if said.is_some_and(|said| said.before.is_empty()) {
+            recording.preview.clear();
+            return;
+        }
+        let text = draft.text.map(|t| self.matcher.apply(&t));
+        if let Some(text) = text.filter(|t| replaces(&recording.preview, t)) {
+            recording.preview = text;
         }
     }
 
@@ -2458,6 +2485,13 @@ fn answer<T: Send + 'static>(reply: Reply<T>, result: Result<T, Error>) -> Box<d
 /// The voice command `text` ends with (`voice::command`) while they are `on`.
 fn command(text: &str, on: bool) -> Option<voice::Said<'_>> {
     on.then(|| voice::command(text)).flatten()
+}
+
+/// The command a draft that ends with `said` does at once: after a pause of `silence` samples
+/// of at least `COMMAND_SILENCE`.
+fn said_now(said: Option<voice::Said<'_>>, silence: u32) -> Option<Command> {
+    said.filter(|_| silence >= COMMAND_SILENCE)
+        .map(|said| said.command)
 }
 
 /// Where the language choice of `d`'s next job starts, from the chunks it already has; it

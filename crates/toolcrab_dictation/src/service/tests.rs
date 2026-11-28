@@ -19,7 +19,7 @@ use toolcrab_speech::wav::WavSink;
 use toolcrab_speech::{Span, engine};
 
 use super::dictation::{Action, ChunkSource, Mark};
-use super::drafts::{DRAFT_STEP_MIN, DRAFT_TOO_SLOW_MS};
+use super::drafts::{COMMAND_SILENCE, DRAFT_STEP_MIN, DRAFT_TOO_SLOW_MS};
 use super::outlet::{Call as Out, FakeOutlet};
 use super::voice::Command;
 use super::worker::IDLE;
@@ -3660,4 +3660,194 @@ fn turning_voice_commands_off_while_recording_applies_from_the_next_chunk() {
         "the chunk before the change stays a command"
     );
     handle.shutdown();
+}
+
+/// A phrase piece in silence, shorter than `LIVE_FROM` with its pause: no chunk is final before
+/// the stop but by a draft.
+fn said_then_paused(id: u32) -> Vec<f32> {
+    let parts = audio(&[(100, None), (1_000, Some(id)), (1_800, None)]);
+    assert!(parts.len() < LIVE_FROM.unwrap() as usize);
+    parts
+}
+
+#[test]
+fn a_stop_that_ends_a_draft_stops_after_its_pause_without_waiting_for_its_final_chunk() {
+    let rig = rig("voice-draft-stop");
+    rig.install();
+    rig.say(&[(2, " Вот и всё, закончить запись.")]);
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = said_then_paused(2);
+    rig.record(&id, &speech, speech.len());
+    wait_for("the stop", || find(&handle, &id).state != State::Recording);
+    assert_eq!(handle.stop(), Err(Error::NotRecording), "stopped once");
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "Вот и всё");
+    assert_eq!(texts(&d), ["Вот и всё", "закончить запись."]);
+    assert_eq!(
+        marks(&d),
+        [None, Some(Mark::Command(Command::Stop))],
+        "the final chunk takes the phrase out, once"
+    );
+    assert_eq!(rig.outlet.calls(), [Out::Copy("Вот и всё".into())]);
+    assert!(rig.decoded().iter().all(|&p| p == 2));
+    handle.shutdown();
+}
+
+#[test]
+fn another_command_that_ends_a_draft_closes_its_chunk_after_its_pause_and_is_done_once() {
+    let rig = rig("voice-draft-line");
+    rig.install();
+    rig.say(&[(2, " Привет, новая строка.")]);
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let first = said_then_paused(2);
+    rig.record(&id, &first, first.len());
+    wait_for("the cut", || find(&handle, &id).chunks.len() == 2);
+    let live = find(&handle, &id);
+    assert_eq!(live.state, State::Recording);
+    assert_eq!(texts(&live), ["Привет", "новая строка."]);
+    assert_eq!(marks(&live), [None, Some(Mark::Command(Command::NewLine))]);
+    let second = audio(&[(1_000, Some(1)), (1_000, None)]);
+    let total = first.len() + second.len();
+    rig.record(&id, &second, total);
+    wait_for("a draft of the words after it", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        preview_of(&handle) == "w1."
+    });
+    handle.stop().unwrap();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "Привет\nw1.");
+    assert_eq!(
+        marks(&d),
+        [None, Some(Mark::Command(Command::NewLine)), None],
+        "the cut chunk is not done again"
+    );
+    assert_eq!(d.consumed as usize, total);
+    handle.shutdown();
+}
+
+#[test]
+fn a_stop_in_a_draft_before_a_pause_too_short_for_it_never_fires_when_speech_goes_on() {
+    let rig = rig("voice-draft-goes-on");
+    rig.install();
+    rig.say(&[
+        (2, " Закончить запись."),
+        (3, " Закончить запись, мы сможем завтра."),
+    ]);
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    // Every draft of piece 2 ends in its phrase, with at most 250 ms of pause after it.
+    let pause = COMMAND_SILENCE as usize * 1000 / S - 50;
+    let first = audio(&[(300, None), (1_200, Some(2)), (pause, None)]);
+    rig.record(&id, &first, first.len());
+    wait_for("a draft of the phrase", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        rig.previewed().iter().any(|p| p.0 == 2) || rig.decoded().contains(&2)
+    });
+    settle(&rig, &handle, 2);
+    assert_eq!(find(&handle, &id).state, State::Recording, "nothing yet");
+    let second = audio(&[(1_200, Some(3)), (1_000, None)]);
+    rig.record(&id, &second, first.len() + second.len());
+    wait_for("the draft of all of it", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        preview_of(&handle) == "Закончить запись, мы сможем завтра."
+    });
+    let live = find(&handle, &id);
+    assert_eq!((live.state, live.chunks.len()), (State::Recording, 0));
+    handle.stop().unwrap();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "Закончить запись, мы сможем завтра.");
+    assert_eq!(marks(&d), [None]);
+    handle.shutdown();
+}
+
+/// Records `said_then_paused(2)` with `words` for piece 2, waits for its draft `shown`, then
+/// for the draft of piece 3 after it, which comes after any job the first draft led to; the
+/// dictation as it is then.
+fn no_command_from(
+    name: &str,
+    settings: DictationSettings,
+    words: &'static str,
+    shown: &str,
+) -> Dictation {
+    let rig = rig(name);
+    rig.install();
+    rig.say(&[(2, words)]);
+    let handle = rig.start_with(DictationSettings {
+        live_draft: true,
+        ..settings
+    });
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let first = said_then_paused(2);
+    rig.record(&id, &first, first.len());
+    wait_for("the draft", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        preview_of(&handle) == shown
+    });
+    let second = audio(&[(1_000, Some(3)), (1_000, None)]);
+    rig.record(&id, &second, first.len() + second.len());
+    wait_for("the next draft", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        rig.previewed().iter().any(|p| p.0 == 3) || rig.decoded().contains(&3)
+    });
+    settle(&rig, &handle, 1);
+    let d = find(&handle, &id);
+    handle.discard().unwrap();
+    handle.shutdown();
+    d
+}
+
+#[test]
+fn with_voice_commands_off_a_draft_never_does_a_command() {
+    for (words, shown) in [
+        (" Stop recording.", "Stop recording."),
+        (" Ну всё, новая строка.", "Ну всё, новая строка."),
+    ] {
+        let d = no_command_from("voice-draft-off", no_voice_commands(), words, shown);
+        assert_eq!((d.state, d.chunks.len()), (State::Recording, 0), "{words}");
+    }
+}
+
+#[test]
+fn a_phrase_in_the_middle_of_a_draft_does_nothing() {
+    for (words, shown) in [
+        (" Стоп запись, ага.", "Стоп запись, ага."),
+        (" New line please.", "New line please."),
+    ] {
+        let d = no_command_from("voice-draft-middle", settings(), words, shown);
+        assert_eq!((d.state, d.chunks.len()), (State::Recording, 0), "{words}");
+    }
+}
+
+#[test]
+fn a_draft_does_its_command_from_the_pause_on_in_any_language_case_and_punctuation() {
+    let short = COMMAND_SILENCE - 1;
+    for (text, want) in [
+        ("Закінчити запис.", Some(Command::Stop)),
+        ("ну все, ЗУПИНИ ЗАПИС!", Some(Command::Stop)),
+        ("That's it, Stop Recording…", Some(Command::Stop)),
+        ("«Новий рядок»", Some(Command::NewLine)),
+        ("Hello, NEW PARAGRAPH.", Some(Command::NewParagraph)),
+        ("Це зайве — видали останнє", Some(Command::DeleteLast)),
+        ("Stop recording, please.", None),
+        ("Новий рядок тут", None),
+        ("", None),
+    ] {
+        let said = command(text, true);
+        assert_eq!(said_now(said, COMMAND_SILENCE), want, "{text:?}");
+        assert_eq!(said_now(said, u32::MAX), want, "{text:?}");
+        assert_eq!(said_now(said, short), None, "{text:?}: a sample short");
+        assert_eq!(said_now(said, 0), None, "{text:?}");
+        assert_eq!(
+            said_now(command(text, false), u32::MAX),
+            None,
+            "{text:?}: off"
+        );
+    }
+    assert_eq!(COMMAND_SILENCE, 300 * SAMPLE_RATE / 1000);
 }
