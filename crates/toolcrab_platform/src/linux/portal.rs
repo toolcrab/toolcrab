@@ -3,8 +3,9 @@
 //!
 //! The hotkeys use one connection on the thread `toolcrab-portal`, registered under the app id
 //! first (an unsandboxed app has no id otherwise, and the portal refuses a session without one),
-//! and one session for the whole app that binds every hotkey in one request. The portal's
-//! signals are read on `toolcrab-portal-signals`.
+//! and one session for the whole app that binds every hotkey in one request; a connection that
+//! failed is made anew when the app asks again. The portal's signals are read on
+//! `toolcrab-portal-signals`.
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::Duration;
@@ -184,6 +185,8 @@ enum Ask {
 
 struct PortalHotkeys {
     shared: Arc<Shared>,
+    /// The id the desktop knows the app by, and its entry's name (`desktop_entry::install`).
+    app_id: String,
     /// Dropping it ends the portal thread.
     ask: mpsc::Sender<Ask>,
 }
@@ -218,6 +221,19 @@ impl Hotkeys for PortalHotkeys {
                 }
             }
             None => {}
+        }
+    }
+
+    fn can_install(&self) -> bool {
+        matches!(self.shared.status().state, HotkeysState::DesktopFileMissing)
+    }
+
+    fn install(&self) {
+        match super::desktop_entry::install(&self.app_id) {
+            Ok(()) => self.ask_again(),
+            Err(error) => {
+                eprintln!("toolcrab: cannot add Toolcrab to the desktop's apps menu: {error:#}");
+            }
         }
     }
 }
@@ -265,7 +281,11 @@ pub(crate) fn register_hotkeys(
             shared.change(|status| status.state = state);
         }
     }
-    Box::new(PortalHotkeys { shared, ask })
+    Box::new(PortalHotkeys {
+        shared,
+        app_id: app_id.to_string(),
+        ask,
+    })
 }
 
 /// The portal thread: connects, binds, binds again on each `asked`, and closes the session and
@@ -276,19 +296,8 @@ fn serve(
     shared: &Arc<Shared>,
     asked: &mpsc::Receiver<Ask>,
 ) {
-    let connected = match zbus::block_on(connect(app_id)) {
-        Err(state) if shortcuts::retries(&state) => {
-            std::thread::sleep(RETRY_AFTER);
-            zbus::block_on(connect(app_id))
-        }
-        connected => connected,
-    };
-    let (connection, portal) = match connected {
-        Ok(connected) => connected,
-        Err(state) => {
-            shared.change(|status| status.state = state);
-            return;
-        }
+    let Some((connection, portal)) = connected(app_id, shared, asked) else {
+        return;
     };
     let ids: Vec<&'static str> = requests.iter().map(|request| request.id).collect();
     if let Err(error) = listen(&connection, ids, shared.clone()) {
@@ -327,6 +336,44 @@ fn serve(
         let _ = zbus::block_on(session.close());
     }
     let _ = zbus::block_on(connection.close());
+}
+
+/// A connection to the portal, the status saying each failure. After one, the next
+/// `Ask::Bind` connects anew: the registration under `app_id` is a new connection's first call,
+/// so only a new one repeats it (after `desktop_entry::install`, with one more try a moment
+/// later while the desktop notices the new entry). `None` once the handle is gone.
+fn connected(
+    app_id: &str,
+    shared: &Shared,
+    asked: &mpsc::Receiver<Ask>,
+) -> Option<(zbus::Connection, GlobalShortcuts)> {
+    let mut asked_again = false;
+    loop {
+        let retries = |state: &HotkeysState| {
+            shortcuts::retries(state)
+                || (asked_again && matches!(state, HotkeysState::DesktopFileMissing))
+        };
+        let attempt = match zbus::block_on(connect(app_id)) {
+            Err(state) if retries(&state) => {
+                std::thread::sleep(RETRY_AFTER);
+                zbus::block_on(connect(app_id))
+            }
+            attempt => attempt,
+        };
+        match attempt {
+            Ok(connected) => return Some(connected),
+            Err(state) => shared.change(|status| status.state = state),
+        }
+        loop {
+            match asked.recv() {
+                Ok(Ask::Bind) => break,
+                Ok(Ask::Configure) => {}
+                Err(_) => return None,
+            }
+        }
+        asked_again = true;
+        shared.change(|status| status.state = HotkeysState::Pending);
+    }
 }
 
 /// `shortcuts::hotkey_setup` in this session, for a portal of GlobalShortcuts `version`.

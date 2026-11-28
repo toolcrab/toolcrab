@@ -168,6 +168,8 @@ pub type WriteChoice = Rc<dyn Fn(&str, &App) -> Option<Value>>;
 pub type Groups = Rc<dyn Fn(&Settings, &Capabilities) -> Vec<Group>>;
 /// Draws a control the declared kinds cannot express (a read-only text, a button, a list).
 pub type Draw = Rc<dyn Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement>;
+/// A text read at each draw, already in the user's language.
+pub type ReadDescription = Rc<dyn Fn(&App) -> String>;
 
 /// A control and the registry setting it writes (`section.key`). Each `write` gives the value
 /// to store; `None` stores nothing.
@@ -205,11 +207,13 @@ pub enum Control {
         write: WriteText,
     },
     /// Drawn by the feature; `kind` names it in the golden file. `note`, already in the user's
-    /// language, is shown as a line under the row's description.
+    /// language, is shown as a line under the row's description. `description`, when set, is
+    /// shown in place of the row's own (which the golden file and the search keep).
     Custom {
         kind: &'static str,
         draw: Draw,
         note: Option<String>,
+        description: Option<ReadDescription>,
     },
 }
 
@@ -259,6 +263,7 @@ impl Control {
             kind,
             draw: Rc::new(draw),
             note: None,
+            description: None,
         }
     }
 
@@ -267,6 +272,18 @@ impl Control {
     pub fn note(mut self, note: Option<String>) -> Self {
         if let Control::Custom { note: slot, .. } = &mut self {
             *slot = note;
+        }
+        self
+    }
+
+    /// A custom control whose row shows `description` as it reads at each draw in place of the
+    /// row's own; other controls are kept as they are.
+    pub fn live_description(mut self, description: impl Fn(&App) -> String + 'static) -> Self {
+        if let Control::Custom {
+            description: slot, ..
+        } = &mut self
+        {
+            *slot = Some(Rc::new(description));
         }
         self
     }
@@ -507,7 +524,12 @@ fn shown_description(row: &Row) -> Option<String> {
         Control::Custom { note, .. } => note.clone(),
         _ => None,
     };
-    match (row.description.as_ref().map(Text::text), note) {
+    with_note(row.description.as_ref().map(Text::text), note)
+}
+
+/// `description`, then `note` on a line of its own.
+fn with_note(description: Option<String>, note: Option<String>) -> Option<String> {
+    match (description, note) {
         (Some(description), Some(note)) => Some(format!("{description}\n{note}")),
         (description, note) => description.or(note),
     }
@@ -588,7 +610,15 @@ fn render_row(row: Row, layout: Axis) -> SettingItem {
                 layout,
             ),
         ),
-        Control::Custom { draw, .. } => return custom_row(label, description, row.vertical, draw),
+        Control::Custom {
+            draw,
+            note,
+            description: live,
+            ..
+        } => {
+            let live = live.map(|live| (live, note));
+            return custom_row(label, description, live, row.vertical, draw);
+        }
     };
     if row.vertical {
         item = item.layout(Axis::Vertical);
@@ -602,10 +632,12 @@ fn render_row(row: Row, layout: Axis) -> SettingItem {
 /// A row with a custom control, drawn as gpui-component draws an item except that the control
 /// keeps its whole width and the text wraps in what is left. gpui-component's text column
 /// cannot shrink below its unwrapped line (up to 60 % of the row), so a wide control next to a
-/// long description was pushed past the window's edge.
+/// long description was pushed past the window's edge. `description` is what the search finds
+/// and, without `live` (the control's description with its note), what shows under the label.
 fn custom_row(
     label: String,
     description: Option<String>,
+    live: Option<(ReadDescription, Option<String>)>,
     vertical: bool,
     draw: Draw,
 ) -> SettingItem {
@@ -621,6 +653,10 @@ fn custom_row(
         };
         let horizontal = layout == Axis::Horizontal;
         let field = draw(&options.with_layout(layout), window, cx);
+        let shown = match &live {
+            Some((live, note)) => with_note(Some(live(cx)), note.clone()),
+            None => description.clone(),
+        };
         let text = v_flex()
             .map(|this| {
                 if horizontal {
@@ -630,7 +666,7 @@ fn custom_row(
                 }
             })
             .child(Label::new(label.clone()).text_sm())
-            .when_some(description.clone(), |this, description| {
+            .when_some(shown, |this, description| {
                 this.child(
                     div()
                         .size_full()

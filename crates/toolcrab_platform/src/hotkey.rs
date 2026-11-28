@@ -245,6 +245,16 @@ pub trait Hotkeys {
 
     /// Opens the desktop's place for changing the keys (see `can_configure`).
     fn configure(&self) {}
+
+    /// Whether `install` can end `HotkeysState::DesktopFileMissing`: the desktop refused an app
+    /// missing from its apps menu, and Toolcrab can add itself there.
+    fn can_install(&self) -> bool {
+        false
+    }
+
+    /// Adds Toolcrab to the desktop's apps menu for this user, then asks for every hotkey again
+    /// (see `can_install`); a failure goes to the log and leaves the status as it is.
+    fn install(&self) {}
 }
 
 /// `Hotkeys` for a system that registers each key on its own (`register` is the OS call): a

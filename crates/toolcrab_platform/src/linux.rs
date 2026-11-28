@@ -25,6 +25,7 @@ pub mod awake;
 #[cfg(target_os = "linux")]
 mod clipboard;
 pub mod color;
+pub mod desktop_entry;
 pub mod files;
 pub mod gpu;
 pub mod icon_theme;

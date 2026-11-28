@@ -166,12 +166,25 @@ pub fn configure(cx: &App) {
     }
 }
 
+/// Whether the desktop would assign the keys once Toolcrab is in its apps menu (`install`).
+pub fn can_install(cx: &App) -> bool {
+    cx.try_global::<Registered>()
+        .is_some_and(|registered| registered.hotkeys.can_install())
+}
+
+/// Adds Toolcrab to the desktop's apps menu, then asks the desktop for the keys again.
+pub fn install(cx: &App) {
+    if let Some(registered) = cx.try_global::<Registered>() {
+        registered.hotkeys.install();
+    }
+}
+
 /// What a hotkey row shows where the desktop assigns the keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assigned {
     /// The key as the desktop words it; `None`: no key.
     pub key: Option<String>,
-    /// The key of the text that says why no key works.
+    /// The key of the sentence that says why no key works, shown as the row's description.
     pub problem: Option<&'static str>,
     /// The user dismissed the desktop's dialog: offer to ask again.
     pub ask: bool,
@@ -209,14 +222,16 @@ pub fn assigned(status: Option<&HotkeysStatus>, owner: &str) -> Assigned {
 }
 
 /// The value of `owner`'s hotkey row. Where the desktop assigns the keys it is the key the
-/// desktop gave (with the way to ask again or what went wrong). Elsewhere it records a
-/// combination into the owner's setting: `current`, the setting's text, shows as key caps
-/// (else `configured`, the page's text for it: none, invalid), with why it did not register.
-/// A `current` that needs Fn held says so under the row's description (`fn_note`).
+/// desktop gave with the buttons that lead on, and the row's description follows the hotkeys'
+/// status (`desktop_description`). Elsewhere it records a combination into the owner's
+/// setting: `current`, the setting's text, shows as key caps (else `configured`, the page's
+/// text for it: none, invalid), with why it did not register. A `current` that needs Fn held
+/// says so under the row's description (`fn_note`).
 pub fn field(owner: &'static str, configured: String, current: String) -> Control {
     let note = fn_note(&current, &crate::i18n::words());
-    Control::custom("hotkey", move |_, window, cx| {
-        if crate::i18n::words().desktop_assigns_hotkeys {
+    let desktop_assigns = crate::i18n::words().desktop_assigns_hotkeys;
+    let control = Control::custom("hotkey", move |_, window, cx| {
+        if desktop_assigns {
             return assigned_field(owner, cx);
         }
         match setting(owner) {
@@ -224,7 +239,31 @@ pub fn field(owner: &'static str, configured: String, current: String) -> Contro
             None => configured_text(&configured, problem(cx, owner, &current)).into_any_element(),
         }
     })
-    .note(note)
+    .note(note);
+    if !desktop_assigns {
+        return control;
+    }
+    control.live_description(move |cx| {
+        let keys = desktop_description(
+            &assigned(status(cx), owner),
+            can_install(cx),
+            can_configure(cx),
+        );
+        keys.iter().map(|key| t!(key)).collect::<Vec<_>>().join(" ")
+    })
+}
+
+/// The keys of the sentences that describe a row where the desktop assigns the keys, from what
+/// the row `shows` and whether it offers “Set up…” (`installs`) and “Change…” (`configures`).
+fn desktop_description(shows: &Assigned, installs: bool, configures: bool) -> Vec<&'static str> {
+    match shows.problem {
+        Some(problem) if installs => {
+            vec![problem, crate::key!("settings.hotkeys.set_up_description")]
+        }
+        Some(problem) => vec![problem],
+        None if configures => vec![crate::key!("settings.hotkeys.desktop_assigns")],
+        None => vec![crate::key!("settings.hotkeys.desktop_description")],
+    }
 }
 
 /// What to press for hotkey text `current` in `words`, where `suggestion_hint` says the key
@@ -235,19 +274,25 @@ fn fn_note(current: &str, words: &OsWords) -> Option<String> {
     Some(t!("settings.hotkeys.fn_note", key = shown(&hotkey)))
 }
 
-/// The key the desktop gave `owner`, with the way to ask again or what went wrong; at the edge
-/// the button that opens the desktop's place for changing it, where there is one.
+/// The key the desktop gave `owner`, with the way to ask again or to add Toolcrab to the apps
+/// menu; at the edge the button that opens the desktop's place for changing it, where there is
+/// one.
 fn assigned_field(owner: &'static str, cx: &App) -> AnyElement {
     let shown = assigned(status(cx), owner);
     let key = shown.key.unwrap_or_else(|| t!("settings.hotkeys.none"));
-    let text = match shown.problem {
-        Some(problem) => format!("{key} — {}", t!(problem)),
-        None => key,
-    };
     h_flex()
         .gap_2()
         .items_center()
-        .child(div().text_sm().child(text))
+        .child(div().text_sm().child(key))
+        .when(can_install(cx), |row| {
+            row.child(
+                Button::new(SharedString::from(format!("hotkeys-set-up-{owner}")))
+                    .label(t!("settings.hotkeys.set_up"))
+                    .small()
+                    .tooltip(t!("settings.hotkeys.set_up_tooltip"))
+                    .on_click(|_, _, cx| install(cx)),
+            )
+        })
         .when(shown.ask, |row| {
             row.child(
                 Button::new(SharedString::from(format!("hotkeys-ask-{owner}")))
@@ -653,8 +698,9 @@ fn configured_text(text: &str, problem: Option<HotkeyProblem>) -> Div {
     div().text_sm().child(shown)
 }
 
-/// The description of a hotkey row: where the desktop assigns the keys, where to change them;
-/// elsewhere `own`, the key of the text that says what the hotkey does.
+/// The description of a hotkey row: where the desktop assigns the keys, where to change them
+/// (the window shows `field`'s description for the status instead); elsewhere `own`, the key
+/// of the text that says what the hotkey does.
 pub fn description(own: &'static str) -> Text {
     if crate::i18n::words().desktop_assigns_hotkeys {
         Text::Key(crate::key!("settings.hotkeys.desktop_description"))
@@ -768,12 +814,54 @@ mod tests {
     }
 
     #[test]
-    fn the_desktop_texts_are_in_every_language() {
+    fn the_description_says_what_the_row_offers_and_why_no_key_works() {
+        let working = nothing(None, false);
+        let cancelled = nothing(None, true);
+        let missing = assigned(Some(&status(HotkeysState::DesktopFileMissing)), "open");
+        let failed = assigned(Some(&status(HotkeysState::Failed("no bus".into()))), "open");
+        let unsupported = assigned(Some(&status(HotkeysState::Unsupported)), "open");
+        const ASSIGNS: &str = "settings.hotkeys.desktop_assigns";
+        const WHERE: &str = "settings.hotkeys.desktop_description";
+        const MISSING: &str = "settings.hotkeys.desktop_file_missing";
+        const SET_UP: &str = "settings.hotkeys.set_up_description";
+        assert_eq!(desktop_description(&working, false, true), [ASSIGNS]);
+        assert_eq!(desktop_description(&cancelled, false, true), [ASSIGNS]);
+        assert_eq!(
+            desktop_description(&working, false, false),
+            [WHERE],
+            "no button: the text says where to change it"
+        );
+        assert_eq!(
+            desktop_description(&missing, true, false),
+            [MISSING, SET_UP]
+        );
+        assert_eq!(
+            desktop_description(&missing, false, false),
+            [MISSING],
+            "no “Set up…” offered, none named"
+        );
+        assert_eq!(
+            desktop_description(&failed, false, true),
+            ["settings.hotkeys.failed"],
+            "the failure, also with “Change…”"
+        );
+        assert_eq!(
+            desktop_description(&unsupported, false, false),
+            ["settings.hotkeys.unsupported"]
+        );
+    }
+
+    #[test]
+    fn the_desktop_texts_are_full_sentences_in_every_language() {
         for key in [
             "settings.hotkeys.none",
             "settings.hotkeys.assign",
             "settings.hotkeys.change",
             "settings.hotkeys.change_tooltip",
+            "settings.hotkeys.set_up",
+            "settings.hotkeys.set_up_tooltip",
+            "settings.hotkeys.set_up_description",
+            "settings.hotkeys.desktop_assigns",
             "settings.hotkeys.desktop_description",
             "settings.hotkeys.desktop_file_missing",
             "settings.hotkeys.unsupported",
@@ -784,6 +872,23 @@ mod tests {
                 assert!(
                     !text.is_empty() && text != key,
                     "{key} in {}",
+                    language.code
+                );
+            }
+        }
+        for key in [
+            "settings.hotkeys.set_up_description",
+            "settings.hotkeys.desktop_assigns",
+            "settings.hotkeys.desktop_file_missing",
+            "settings.hotkeys.unsupported",
+            "settings.hotkeys.failed",
+        ] {
+            for language in crate::i18n::LANGUAGES {
+                let text = crate::i18n::text_in(language.code, key, &[]);
+                let first = text.chars().find(|c| c.is_alphabetic());
+                assert!(
+                    first.is_some_and(|c| !c.is_lowercase()) && text.ends_with(['.', '。']),
+                    "{key} in {} reads as a sentence: {text}",
                     language.code
                 );
             }

@@ -458,7 +458,8 @@ fn state_problem(state: &HotkeysState) -> Option<String> {
         HotkeysState::Pending | HotkeysState::Ready => None,
         HotkeysState::Cancelled => Some("the desktop's shortcut dialog was dismissed".into()),
         HotkeysState::DesktopFileMissing => Some(format!(
-            "the desktop binds keys only for an installed {}.desktop",
+            "the desktop binds keys only for apps in its apps menu ({}.desktop); \
+             \"Set up…\" at a hotkey in Settings adds Toolcrab there",
             crate::APP_ID
         )),
         HotkeysState::Unsupported => Some("the desktop offers no global shortcuts".into()),
