@@ -119,6 +119,24 @@ enum Piece<'a> {
     Break(&'static str),
 }
 
+/// The text `chunks` give (`Dictation::joined`).
+fn join(chunks: &[Chunk]) -> String {
+    let mut out = String::new();
+    let mut words: Vec<&str> = Vec::new();
+    for piece in chunks.iter().filter_map(Chunk::gives) {
+        match piece {
+            Piece::Words(text) => words.push(text),
+            Piece::Break(text) => {
+                out.push_str(&filter::join(&words));
+                out.push_str(text);
+                words.clear();
+            }
+        }
+    }
+    out.push_str(&filter::join(&words));
+    out.trim().to_string()
+}
+
 impl From<ChunkText> for Chunk {
     fn from(chunk: ChunkText) -> Self {
         Self {
@@ -182,6 +200,23 @@ pub struct Dictation {
     /// stack is capped (`MAX_VERSIONS`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub versions: Vec<Version>,
+    /// A recording that goes on after the dictation was Done, from its start until its words
+    /// are in `text` or it is cancelled; `None` otherwise. Meanwhile `text` stays as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued: Option<Continuation>,
+}
+
+/// More words recorded into a Done dictation (`Dictation::resume`): appended to its audio and
+/// chunks, they go into the kept text at `at` once decoded (`insert`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Continuation {
+    /// The first sample of the new audio; the chunks from here on are the new words.
+    pub from: u32,
+    /// The text the new words go into: the dictation's text at the start, or empty when the
+    /// user emptied the field (then `Dictation::text` keeps the one before).
+    pub text: String,
+    /// A byte offset in `text` on a char boundary.
+    pub at: usize,
 }
 
 /// The most entries of `Dictation::versions`.
@@ -238,6 +273,8 @@ pub enum Action {
     Edit,
     Rewrite,
     Undo,
+    Continue,
+    Cancel,
 }
 
 impl fmt::Display for Refusal {
@@ -295,7 +332,68 @@ pub fn start(
         gaps: Vec::new(),
         error: None,
         versions: Vec::new(),
+        continued: None,
     })
+}
+
+/// `text` trimmed at both ends as an edit is (`Dictation::edit`), with byte offset `at` in
+/// `text` moved into it: an `at` past the end or off a char boundary is the end, one in the
+/// trimmed whitespace the nearer end.
+pub fn caret(text: &str, at: usize) -> (&str, usize) {
+    let at = if text.is_char_boundary(at) {
+        at
+    } else {
+        text.len()
+    };
+    let lead = text.len() - text.trim_start().len();
+    let kept = text.trim();
+    (kept, at.saturating_sub(lead).min(kept.len()))
+}
+
+/// Punctuation that takes no space before it.
+const CLOSING: &[char] = &[
+    '.', ',', ';', ':', '!', '?', '…', ')', ']', '}', '»', '”', '\n',
+];
+/// What takes no space after it.
+const OPENING: &[char] = &['(', '[', '{', '«', '“', '„', '¿', '¡', '\n'];
+/// The ends of a sentence that give way to the punctuation already after the insert.
+const SENTENCE_END: &[char] = &['.', '!', '?', '…'];
+
+/// `words` (trimmed) put into `text` at byte offset `at` (the end when past it or off a char
+/// boundary). The spaces and tabs around `at` give way to one space on each side, but none at
+/// an end of `text`, after a line break or an opening bracket or quote, or before a line break
+/// or punctuation; before punctuation the sentence end of `words` goes too. Words that come to
+/// nothing leave `text` as it is.
+pub fn insert(text: &str, at: usize, words: &str) -> String {
+    let at = if text.is_char_boundary(at) {
+        at
+    } else {
+        text.len()
+    };
+    let blank: &[char] = &[' ', '\t'];
+    let (left, right) = text.split_at(at);
+    let (left, right) = (
+        left.trim_end_matches(blank),
+        right.trim_start_matches(blank),
+    );
+    let mut words = words.trim();
+    if right.starts_with(CLOSING) && !right.starts_with('\n') {
+        words = words.trim_end_matches(SENTENCE_END).trim_end();
+    }
+    if words.is_empty() {
+        return text.to_string();
+    }
+    let before = if left.is_empty() || left.ends_with(OPENING) {
+        ""
+    } else {
+        " "
+    };
+    let after = if right.is_empty() || right.starts_with(CLOSING) {
+        ""
+    } else {
+        " "
+    };
+    format!("{left}{before}{words}{after}{right}")
 }
 
 impl Dictation {
@@ -339,19 +437,27 @@ impl Dictation {
     /// Adds a decoded chunk (while recording or transcribing) and moves `consumed` to its end.
     pub fn append(&mut self, chunk: Chunk) -> Result<(), Refusal> {
         self.push(chunk)?;
-        self.text = self.joined();
+        self.rejoin();
         Ok(())
+    }
+
+    /// `text` follows the chunks, except while a continuation keeps it.
+    fn rejoin(&mut self) {
+        if self.continued.is_none() {
+            self.text = self.joined();
+        }
     }
 
     /// Adds a chunk said as `command`, as `append` does; it gives the text only its break.
     /// `Command::DeleteLast` also marks the nearest earlier chunk that gives anything `Deleted`
-    /// (none: nothing more).
+    /// (none: nothing more); in a continuation only among its own chunks.
     pub fn command(&mut self, mut chunk: Chunk, command: Command) -> Result<(), Refusal> {
         chunk.mark = Some(Mark::Command(command));
         self.push(chunk)?;
         if command == Command::DeleteLast {
             let before = self.chunks.len() - 1;
-            if let Some(last) = self.chunks[..before]
+            let own = self.new_chunks_at();
+            if let Some(last) = self.chunks[own..before]
                 .iter_mut()
                 .rev()
                 .find(|c| c.gives().is_some())
@@ -359,7 +465,7 @@ impl Dictation {
                 last.mark = Some(Mark::Deleted);
             }
         }
-        self.text = self.joined();
+        self.rejoin();
         Ok(())
     }
 
@@ -367,20 +473,23 @@ impl Dictation {
     /// segments (`toolcrab_speech::filter::join`), a break with no space on either side, breaks
     /// at either end left out.
     pub fn joined(&self) -> String {
-        let mut out = String::new();
-        let mut words: Vec<&str> = Vec::new();
-        for piece in self.chunks.iter().filter_map(Chunk::gives) {
-            match piece {
-                Piece::Words(text) => words.push(text),
-                Piece::Break(text) => {
-                    out.push_str(&filter::join(&words));
-                    out.push_str(text);
-                    words.clear();
-                }
-            }
+        join(&self.chunks)
+    }
+
+    /// The words of the continuation so far, joined as `joined` does; empty without one.
+    pub fn added(&self) -> String {
+        match self.continued {
+            Some(_) => join(&self.chunks[self.new_chunks_at()..]),
+            None => String::new(),
         }
-        out.push_str(&filter::join(&words));
-        out.trim().to_string()
+    }
+
+    /// The index of the first chunk of the continuation; 0 without one.
+    fn new_chunks_at(&self) -> usize {
+        match &self.continued {
+            Some(c) => self.chunks.partition_point(|chunk| chunk.start < c.from),
+            None => 0,
+        }
     }
 
     fn push(&mut self, chunk: Chunk) -> Result<(), Refusal> {
@@ -420,11 +529,59 @@ impl Dictation {
         Ok(())
     }
 
-    /// Transcribing → Done.
-    pub fn done(&mut self) -> Result<(), Refusal> {
+    /// Transcribing → Done. A continuation ends here: its words (`added`) go into its text
+    /// (`insert`) as an edit at unix ms `at`, the text before kept in `versions` for `undo`;
+    /// without words the text stays as it was.
+    pub fn done(&mut self, at: u64) -> Result<(), Refusal> {
         self.only_in(Action::Done, &[State::Transcribing])?;
+        let words = self.added();
         self.state = State::Done;
         self.error = None;
+        if let Some(c) = self.continued.take() {
+            let merged = insert(&c.text, c.at, &words);
+            if merged != c.text {
+                self.replace(&merged, None, at, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Done → Recording again: more audio goes after the first `samples` samples of its file,
+    /// and once decoded its words go into `text` at byte offset `at` (as `caret` takes them).
+    /// `text` is the text in review, which the caller saved as the edit; `text` itself stays
+    /// until then. Refused without audio.
+    pub fn resume(&mut self, text: &str, at: usize, samples: u32) -> Result<(), Refusal> {
+        self.only_in(Action::Continue, &[State::Done])?;
+        if self.audio == Audio::Expired {
+            return Err(Refusal::NoAudio);
+        }
+        let (text, at) = caret(text, at);
+        self.state = State::Recording;
+        self.consumed = samples;
+        self.continued = Some(Continuation {
+            from: samples,
+            text: text.into(),
+            at,
+        });
+        Ok(())
+    }
+
+    /// Recording → Done for a continuation given up: its chunks and gaps go, the rest is as
+    /// before it. The caller cuts the audio back to `Continuation::from`.
+    pub fn cancel(&mut self) -> Result<(), Refusal> {
+        let wrong = Refusal::Wrong {
+            action: Action::Cancel,
+            state: self.state,
+        };
+        if self.state != State::Recording || self.continued.is_none() {
+            return Err(wrong);
+        }
+        let own = self.new_chunks_at();
+        let from = self.continued.take().map_or(0, |c| c.from);
+        self.chunks.truncate(own);
+        self.gaps.retain(|gap| gap.at < from);
+        self.consumed = from;
+        self.state = State::Done;
         Ok(())
     }
 
@@ -562,7 +719,7 @@ pub(crate) mod tests {
             State::Done => {
                 d.stop(5_000, None).unwrap();
                 d.take("turbo-q5_0").unwrap();
-                d.done().unwrap();
+                d.done(0).unwrap();
             }
             State::Failed => {
                 d.stop(5_000, None).unwrap();
@@ -613,7 +770,7 @@ pub(crate) mod tests {
             d.advance(5)
         });
         only_in(Action::Gap, &[Recording], |d| d.gap(Gap { at: 1, ms: 2 }));
-        only_in(Action::Done, &[Transcribing], |d| d.done());
+        only_in(Action::Done, &[Transcribing], |d| d.done(0));
         only_in(Action::Fail, &[Transcribing], |d| d.fail("x".into()));
         only_in(Action::Retry, &[Failed], |d| d.retry());
         only_in(Action::Recover, &[Recording, Transcribing], |d| d.recover());
@@ -621,13 +778,14 @@ pub(crate) mod tests {
         only_in(Action::Rewrite, &[Done], |d| {
             d.rewrite("New.", "clean_up", 5).map(drop)
         });
+        only_in(Action::Continue, &[Done], |d| d.resume("Kept.", 0, 80));
     }
 
     #[test]
     fn an_edit_keeps_the_chunks_trims_only_the_ends_and_refuses_empty_text() {
         let mut d = in_state(State::Transcribing);
         d.append(chunk(0, 10, "Recognized.")).unwrap();
-        d.done().unwrap();
+        d.done(0).unwrap();
         assert_eq!(d.edited_at, None);
         assert_eq!(d.edit("  Fixed  text,\nline two. \t", 7), Ok(true));
         assert_eq!(d.text, "Fixed  text,\nline two.", "inside stays as typed");
@@ -688,7 +846,7 @@ pub(crate) mod tests {
         assert_eq!(d.model.as_deref(), Some("turbo-q5_0"));
         d.append(chunk(16_000, 48_000, "Two.")).unwrap();
         d.advance(64_000).unwrap();
-        d.done().unwrap();
+        d.done(0).unwrap();
         assert_eq!(d.state, State::Done);
         assert_eq!(d.text, "One. Two.");
         assert_eq!(d.consumed, 64_000);
@@ -912,7 +1070,7 @@ pub(crate) mod tests {
             Some("turbo-q5_0"),
             "the first model is kept"
         );
-        d.done().unwrap();
+        d.done(0).unwrap();
         assert_eq!(d.error, None);
     }
 
@@ -937,7 +1095,7 @@ pub(crate) mod tests {
             );
             assert_eq!((d.text.as_str(), d.consumed), ("Kept.", 10));
             d.take("turbo").unwrap();
-            d.done().unwrap();
+            d.done(0).unwrap();
             assert!(d.recovered, "the flag stays after Done");
         }
     }
@@ -999,7 +1157,7 @@ pub(crate) mod tests {
     fn recognized() -> Dictation {
         let mut d = in_state(State::Transcribing);
         d.append(chunk(0, 10, "Recognized.")).unwrap();
-        d.done().unwrap();
+        d.done(0).unwrap();
         d
     }
 
@@ -1078,5 +1236,270 @@ pub(crate) mod tests {
         assert_eq!(d.versions.last().unwrap().text, "Step 19.");
         while d.undo().is_ok() {}
         assert_eq!((d.text.as_str(), d.edited_at), ("Recognized.", None));
+    }
+
+    #[test]
+    fn the_caret_is_a_byte_offset_moved_into_the_trimmed_text_and_clamped() {
+        assert_eq!(caret("Hello world.", 5), ("Hello world.", 5));
+        assert_eq!(caret("Hello world.", 0), ("Hello world.", 0));
+        assert_eq!(caret("Hello world.", 12), ("Hello world.", 12), "the end");
+        assert_eq!(caret("Hello world.", 13), ("Hello world.", 12), "past it");
+        assert_eq!(caret("Hello", usize::MAX), ("Hello", 5));
+        assert_eq!(
+            caret("  Hi there \n", 4),
+            ("Hi there", 2),
+            "shifted by the lead"
+        );
+        assert_eq!(caret("  Hi there \n", 1), ("Hi there", 0), "in the lead");
+        assert_eq!(caret("  Hi there \n", 11), ("Hi there", 8), "in the tail");
+        // "Привіт": two bytes a letter.
+        assert_eq!(caret("Привіт", 4), ("Привіт", 4), "between letters");
+        assert_eq!(
+            caret("Привіт", 3),
+            ("Привіт", 12),
+            "inside a letter: the end"
+        );
+        assert_eq!(caret("a😀b", 2), ("a😀b", 6), "inside an emoji");
+        assert_eq!(caret("", 0), ("", 0));
+        assert_eq!(caret("", 7), ("", 0));
+        assert_eq!(caret("   ", 2), ("", 0));
+    }
+
+    #[test]
+    fn insert_spaces_the_words_once_on_each_side_that_needs_it() {
+        let cases = [
+            (
+                "Hello world.",
+                0,
+                "Well,",
+                "Well, Hello world.",
+                "the start",
+            ),
+            ("Hello world.", 5, "big", "Hello big world.", "mid sentence"),
+            (
+                "Hello world.",
+                6,
+                "big",
+                "Hello big world.",
+                "after the space",
+            ),
+            ("Hello world.", 12, "Bye.", "Hello world. Bye.", "the end"),
+            (
+                "Hello world.",
+                99,
+                "Bye.",
+                "Hello world. Bye.",
+                "past the end",
+            ),
+            (
+                "Hello   world.",
+                7,
+                "big",
+                "Hello big world.",
+                "inside spaces",
+            ),
+            (
+                "Hello \t world.",
+                6,
+                "big",
+                "Hello big world.",
+                "inside a tab",
+            ),
+            ("", 0, "  First words. ", "First words.", "empty text"),
+            (
+                "Hello world.",
+                11,
+                "again.",
+                "Hello world again.",
+                "before a period",
+            ),
+            ("Yes, no.", 3, "maybe", "Yes maybe, no.", "before a comma"),
+            (
+                "One.\nTwo.",
+                5,
+                "Half.",
+                "One.\nHalf. Two.",
+                "after a line break",
+            ),
+            (
+                "One.\nTwo.",
+                4,
+                "More.",
+                "One. More.\nTwo.",
+                "before a line break",
+            ),
+            (
+                "Say (it) now.",
+                5,
+                "all of",
+                "Say (all of it) now.",
+                "after a bracket",
+            ),
+            (
+                "Привіт світ.",
+                12,
+                "великий",
+                "Привіт великий світ.",
+                "Cyrillic mid",
+            ),
+            ("Hello world.", 5, "  ", "Hello world.", "no words"),
+            (
+                "Hello, world.",
+                5,
+                "...",
+                "Hello, world.",
+                "only a sentence end",
+            ),
+            (
+                "Привіт.",
+                3,
+                "Так.",
+                "Привіт. Так.",
+                "inside a letter: the end",
+            ),
+        ];
+        for (text, at, words, want, case) in cases {
+            assert_eq!(insert(text, at, words), want, "{case}");
+        }
+        let mut twice = insert("Hello world.", 5, "big");
+        twice = insert(&twice, 9, "and round");
+        assert_eq!(twice, "Hello big and round world.", "no double spaces");
+        assert!(!twice.contains("  "));
+    }
+
+    /// A Done dictation of "One. Two." over samples 0..20, continued at `at` of `kept`.
+    fn continued(kept: &str, at: usize) -> Dictation {
+        let mut d = in_state(State::Transcribing);
+        d.append(chunk(0, 10, "One.")).unwrap();
+        d.append(chunk(10, 20, "Two.")).unwrap();
+        d.done(5).unwrap();
+        d.resume(kept, at, 20).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_continuation_keeps_the_text_while_it_records_and_merges_at_its_done() {
+        let mut d = continued("One. Two.", 4);
+        assert_eq!((d.state, d.consumed), (State::Recording, 20));
+        assert_eq!(
+            d.continued,
+            Some(Continuation {
+                from: 20,
+                text: "One. Two.".into(),
+                at: 4,
+            })
+        );
+        d.append(chunk(20, 30, " And a half.")).unwrap();
+        assert_eq!(d.text, "One. Two.", "kept while it records");
+        assert_eq!(d.added(), "And a half.");
+        d.gap(Gap { at: 25, ms: 40 }).unwrap();
+        d.stop(3_000, None).unwrap();
+        d.take("turbo").unwrap();
+        d.append(chunk(30, 40, "Really.")).unwrap();
+        d.done(77).unwrap();
+        assert_eq!(d.text, "One. And a half. Really. Two.");
+        assert_eq!((d.edited_at, d.continued.clone()), (Some(77), None));
+        assert_eq!(d.duration_ms, 3_000);
+        assert_eq!(texts_of(&d), ["One.", "Two.", " And a half.", "Really."]);
+        assert_eq!(d.versions.len(), 1);
+        d.undo().unwrap();
+        assert_eq!((d.text.as_str(), d.edited_at), ("One. Two.", None));
+    }
+
+    #[test]
+    fn a_continuation_without_words_leaves_the_text_and_no_version() {
+        let mut d = continued("One. Two.", 0);
+        d.stop(2_000, None).unwrap();
+        d.take("turbo").unwrap();
+        d.advance(40).unwrap();
+        d.done(9).unwrap();
+        assert_eq!((d.text.as_str(), d.edited_at), ("One. Two.", None));
+        assert!(d.versions.is_empty() && d.continued.is_none());
+
+        let mut emptied = continued("", 0);
+        emptied.stop(2_000, None).unwrap();
+        emptied.take("turbo").unwrap();
+        emptied.done(9).unwrap();
+        assert_eq!(emptied.text, "One. Two.", "an emptied field and no words");
+
+        let mut replaced = continued("  ", 1);
+        replaced.append(chunk(20, 30, "New.")).unwrap();
+        assert_eq!(replaced.text, "One. Two.", "the one before stays meanwhile");
+        replaced.stop(2_000, None).unwrap();
+        replaced.take("turbo").unwrap();
+        replaced.done(9).unwrap();
+        assert_eq!(replaced.text, "New.", "the words alone");
+        replaced.undo().unwrap();
+        assert_eq!(replaced.text, "One. Two.");
+    }
+
+    #[test]
+    fn a_cancel_drops_only_the_new_part() {
+        let mut d = continued("One. Two.", 4);
+        d.gaps.push(Gap { at: 5, ms: 1 });
+        let before = {
+            let mut b = d.clone();
+            b.state = State::Done;
+            b.continued = None;
+            b
+        };
+        d.append(chunk(20, 30, "Gone.")).unwrap();
+        d.command(chunk(30, 40, "New line."), Command::NewLine)
+            .unwrap();
+        d.gap(Gap { at: 20, ms: 30 }).unwrap();
+        d.cancel().unwrap();
+        assert_eq!(d, before, "as before the continuation");
+        assert_eq!(
+            d.cancel(),
+            Err(Refusal::Wrong {
+                action: Action::Cancel,
+                state: State::Done
+            })
+        );
+        let mut plain = recording("a");
+        assert!(
+            plain.cancel().is_err(),
+            "a new recording is discarded, not cancelled"
+        );
+        assert_eq!(plain.state, State::Recording);
+    }
+
+    #[test]
+    fn delete_last_in_a_continuation_reaches_only_its_own_words() {
+        let mut d = continued("One. Two.", 9);
+        d.command(chunk(20, 30, "Delete that."), Command::DeleteLast)
+            .unwrap();
+        assert!(
+            d.chunks[..2].iter().all(|c| c.mark.is_none()),
+            "the kept part"
+        );
+        d.append(chunk(30, 40, "Three.")).unwrap();
+        d.append(chunk(40, 50, "Four.")).unwrap();
+        d.command(chunk(50, 60, "Delete that."), Command::DeleteLast)
+            .unwrap();
+        assert_eq!(d.added(), "Three.");
+        assert_eq!(d.text, "One. Two.");
+    }
+
+    #[test]
+    fn a_continuation_needs_its_audio_and_survives_a_crash() {
+        let mut gone = in_state(State::Done);
+        gone.audio = Audio::Expired;
+        let before = gone.clone();
+        assert_eq!(gone.resume("x", 0, 10), Err(Refusal::NoAudio));
+        assert_eq!(gone, before);
+
+        let mut d = continued("One. Two.", 0);
+        d.append(chunk(20, 30, "Zero.")).unwrap();
+        d.recover().unwrap();
+        assert!(d.continued.is_some(), "kept across the restart");
+        d.take("turbo").unwrap();
+        d.done(3).unwrap();
+        assert_eq!(d.text, "Zero. One. Two.");
+        let json = serde_json::to_string(&continued("Kept.", 2)).unwrap();
+        let back: Dictation = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.continued.map(|c| (c.from, c.at)), Some((20, 2)));
+        let plain = serde_json::to_string(&in_state(State::Done)).unwrap();
+        assert!(!plain.contains("continued"), "absent from a plain one");
     }
 }

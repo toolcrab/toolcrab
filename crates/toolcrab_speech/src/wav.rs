@@ -28,7 +28,31 @@ impl WavSink<File> {
     pub fn create(path: &Path) -> io::Result<Self> {
         Self::new(File::create(path)?)
     }
+
+    /// Opens `path`, a file this sink wrote, to write after its first `keep` samples (all it
+    /// holds, when fewer): whatever follows them is cut off and the header fixed at once.
+    pub fn append(path: &Path, keep: u32) -> io::Result<Self> {
+        let (_, start, count) = open(path)?;
+        if start != HEADER {
+            return Err(invalid("the data does not follow the header"));
+        }
+        let keep = keep.min(count);
+        let mut out = File::options().read(true).write(true).open(path)?;
+        out.set_len(HEADER + u64::from(keep) * 2)?;
+        out.seek(SeekFrom::End(0))?;
+        let mut sink = Self {
+            out,
+            written: keep,
+            flushed: 0,
+            bytes: Vec::new(),
+        };
+        sink.flush()?;
+        Ok(sink)
+    }
 }
+
+/// The length of the header `WavSink` writes, after which its samples start.
+const HEADER: u64 = 44;
 
 impl<W: Write + Seek> WavSink<W> {
     /// Writes the header at the current position of `out`, which must be its start.
@@ -365,6 +389,72 @@ pub(crate) mod tests {
         bytes.extend_from_slice(&16384i16.to_le_bytes());
         std::fs::write(&path, &bytes).unwrap();
         assert_eq!(read_range(&path, 0, 5).unwrap(), [0.5]);
+    }
+
+    #[test]
+    fn append_goes_on_after_the_kept_samples_and_cuts_the_rest() {
+        let dir = TempDir::new("wav-append");
+        let path = dir.file("a.wav");
+        let mut sink = WavSink::create(&path).unwrap();
+        sink.write(&[0.5; 100]).unwrap();
+        sink.finish().unwrap();
+        let mut more = WavSink::append(&path, u32::MAX).unwrap();
+        assert_eq!(
+            (more.written(), more.flushed()),
+            (100, 100),
+            "all of it kept"
+        );
+        more.write(&[-0.5; 10]).unwrap();
+        more.finish().unwrap();
+        assert_eq!(header_data_len(&path), 220);
+        let back = read_range(&path, 0, u32::MAX).unwrap();
+        assert_eq!((back.len(), back[99], back[100]), (110, 0.5, -0.5));
+
+        WavSink::append(&path, 100).unwrap().finish().unwrap();
+        assert_eq!(sample_count(&path).unwrap(), 100, "the new part cut off");
+        assert_eq!(header_data_len(&path), 200);
+        let mut empty = WavSink::append(&path, 0).unwrap();
+        empty.write(&[0.25; 3]).unwrap();
+        empty.finish().unwrap();
+        assert_eq!(read_range(&path, 0, 10).unwrap(), [0.25; 3]);
+    }
+
+    #[test]
+    fn append_fixes_a_stale_header_and_drops_an_odd_byte() {
+        let dir = TempDir::new("wav-append-stale");
+        let path = dir.file("a.wav");
+        let mut bytes = header(0).to_vec();
+        bytes.extend_from_slice(&[0, 64, 0, 64, 7]);
+        std::fs::write(&path, &bytes).unwrap();
+        let sink = WavSink::append(&path, u32::MAX).unwrap();
+        assert_eq!(sink.written(), 2);
+        assert_eq!(header_data_len(&path), 4);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 48);
+    }
+
+    #[test]
+    fn append_refuses_files_it_did_not_write() {
+        let dir = TempDir::new("wav-append-refused");
+        let h = header(1);
+        let mut listed = h[..36].to_vec();
+        listed.extend_from_slice(b"LIST");
+        listed.extend_from_slice(&4u32.to_le_bytes());
+        listed.extend_from_slice(&[1, 2, 3, 4]);
+        listed.extend_from_slice(&h[36..]);
+        listed.extend_from_slice(&[0, 64]);
+        let path = dir.file("listed.wav");
+        std::fs::write(&path, &listed).unwrap();
+        let error = WavSink::append(&path, u32::MAX).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read(&path).unwrap(), listed, "left as it was");
+        let missing = WavSink::append(&dir.file("missing.wav"), 0).err().unwrap();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        let empty = dir.file("empty.wav");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(
+            WavSink::append(&empty, 0).is_err(),
+            "no header to go on from"
+        );
     }
 
     #[test]

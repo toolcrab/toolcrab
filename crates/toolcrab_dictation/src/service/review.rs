@@ -1,13 +1,15 @@
 //! Review after Stop (`[dictation] after_stop = review`): a stopped dictation is not delivered;
 //! the panel shows its text to edit, then pastes it into the app it started in on the user's
-//! word, copies it, or closes. The words, the rule of a lost review and the controller's steps.
+//! word, copies it, closes, or records more words into it (a continuation). The words, the
+//! rule of a lost review and the controller's steps.
 
 use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_platform::AppId;
+use toolcrab_speech::wav::{self, WavSink};
 
 use super::{
-    COPIED, Controller, Error, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE, NOTICE,
-    PASTE_DELAY_MS, PASTE_FAILED, State,
+    COPIED, Controller, Dictation, Error, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE,
+    NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal, State,
 };
 
 /// What a stopped dictation does (`[dictation] after_stop`).
@@ -113,6 +115,10 @@ pub enum ReviewState {
     /// The result of the automatic actions of a paste-and-send (`[dictation] send_preview`):
     /// pasted and sent by itself at `until_ms` (`Clock::now_ms`) unless held first.
     Sending { until_ms: u64 },
+    /// More words are recorded into it (`Dictation::continued`), then decoded; `Open` again
+    /// once they are in its text or cancelled. Every review call is refused meanwhile, a close
+    /// too; Stop and Cancel are those of a recording.
+    Continuing,
 }
 
 /// Why a paste from review did not happen.
@@ -160,19 +166,93 @@ pub(super) enum ReviewStep {
 }
 
 impl Controller {
-    /// Refuses a call for `id` unless it is in review and, unless `closing`, no paste is under
-    /// way.
+    /// Refuses a call for `id` unless it is in review, no continuation records or is decoded
+    /// and, unless `closing`, no paste is under way.
     pub(super) fn in_review(&self, id: &str, closing: bool) -> Result<(), Error> {
         match &self.review {
-            Some(review) if review.id == id => {
-                let pasting = matches!(review.state, ReviewState::Pasting { .. });
-                if pasting && !closing {
-                    Err(Error::Pasting)
-                } else {
-                    Ok(())
-                }
-            }
+            Some(review) if review.id == id => match review.state {
+                ReviewState::Continuing => Err(Error::Continuing),
+                ReviewState::Pasting { .. } if !closing => Err(Error::Pasting),
+                _ => Ok(()),
+            },
             _ => Err(Error::NoReview(id.into())),
+        }
+    }
+
+    /// Records more words into `id` in review, to go into `text` (the field's text, saved as
+    /// the edit first; `None`: its text) at byte offset `at` (`dictation::caret`; `None`: the
+    /// end) once decoded. Refused while anything records, a paste or a send is under way or a
+    /// text action works on it.
+    pub(super) fn review_continue(
+        &mut self,
+        id: &str,
+        text: Option<&str>,
+        at: Option<usize>,
+    ) -> Result<(), Error> {
+        if self.recording.is_some() {
+            return Err(Refusal::AlreadyRecording.into());
+        }
+        self.in_review(id, false)?;
+        if self.preview_due().is_some() {
+            return Err(Error::Sending);
+        }
+        self.not_rewriting(id)?;
+        let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        let field = text.map_or_else(|| self.list[i].text.clone(), str::to_string);
+        let at = at.unwrap_or(field.len());
+        self.list[i].clone().resume(&field, at, 0)?;
+        let audio = self
+            .store
+            .audio_path(id)
+            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        let samples = wav::sample_count(&audio)
+            .map_err(|error| Error::Failed(format!("the recording cannot be read: {error}")))?;
+        let capture = self.take_mic()?;
+        if !field.trim().is_empty() {
+            self.review_edit(id, Some(&field))?;
+        }
+        // The paste target stays the one of its first start, though Toolcrab is in front now.
+        let no_target = self.list[i].app.is_none();
+        self.record(id, &audio, capture, Some(samples), no_target)?;
+        if let Err(error) = self.change(id, |d| d.resume(&field, at, samples)) {
+            self.end_recording();
+            return Err(error);
+        }
+        if let Some(review) = &mut self.review {
+            review.state = ReviewState::Continuing;
+        }
+        Ok(())
+    }
+
+    /// Ends the continuation of `id`, whose recording just ended: its audio is cut back and
+    /// its review, when open, takes the text as it was.
+    pub(super) fn cancel_continuation(&mut self, id: &str, from: u32) -> Result<(), Error> {
+        if let Some(current) = self.current.as_ref().filter(|c| c.id == id) {
+            current.abort();
+        }
+        self.resume.take_if(|r| r.id == id);
+        let cut = self
+            .store
+            .audio_path(id)
+            .map_err(|error| format!("{error:#}"))
+            .and_then(|path| {
+                WavSink::append(&path, from)
+                    .and_then(WavSink::finish)
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = cut {
+            eprintln!("toolcrab: dictation {id}: the cancelled part stays in the audio: {error}");
+        }
+        self.change(id, Dictation::cancel)?;
+        self.continued_done(id);
+        Ok(())
+    }
+
+    /// The continuation of `id` ended: its review, when open, waits for the user again.
+    pub(super) fn continued_done(&mut self, id: &str) {
+        if let Some(review) = self.review.as_mut().filter(|r| r.id == id) {
+            review.state = ReviewState::Open;
+            self.dirty = true;
         }
     }
 

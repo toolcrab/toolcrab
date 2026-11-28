@@ -580,6 +580,10 @@ pub enum Error {
     NoReview(String),
     /// A review call other than a close while its paste is under way.
     Pasting,
+    /// A review call while its continuation records or is decoded (`ReviewState::Continuing`).
+    Continuing,
+    /// A continuation while the review's text counts down to its send (`ReviewState::Sending`).
+    Sending,
     /// A text action that cannot be added or changed, or is not there.
     Action(ActionError),
     /// A text action run without an action.
@@ -654,6 +658,8 @@ impl fmt::Display for Error {
             Self::NoModel => f.write_str("the speech model is not there"),
             Self::NoReview(id) => write!(f, "dictation {id} is not in review"),
             Self::Pasting => f.write_str("the text is being pasted"),
+            Self::Continuing => f.write_str("more words are being recorded into the text"),
+            Self::Sending => f.write_str("the text is about to be sent"),
             Self::Action(error) => write!(f, "text action: {error:?}"),
             Self::NoActionGiven => f.write_str("no text action given"),
             Self::ActionRunning => f.write_str("a text action is running"),
@@ -699,6 +705,8 @@ enum Call {
     ReviewCopy(String, Option<String>, Reply<()>),
     ReviewClose(String, Option<String>, Reply<()>),
     ReviewHold(String, Reply<bool>),
+    /// Id, the edited text, the caret in it.
+    ReviewContinue(String, Option<String>, Option<usize>, Reply<()>),
     Play(String, Option<u64>, Reply<Playing>),
     PlayStop(Reply<Option<String>>),
     TagAdd(String, String, Reply<Tag>),
@@ -1024,6 +1032,24 @@ impl DictationHandle {
     /// ran; refused as `review_paste` is for a dictation not in review.
     pub fn review_hold(&self, id: &str) -> Result<bool, Error> {
         self.call(|reply| Call::ReviewHold(id.into(), reply))
+    }
+
+    /// Records more words into the dictation in review, appended to its audio and chunks:
+    /// `text` (the field's text; `None`: the dictation's) is saved first as the edit, unless
+    /// empty, and the new words go into it at `at`, a byte offset in `text` (`None`, past the
+    /// end or off a char boundary: the end; `dictation::insert`) once decoded. Meanwhile it
+    /// records like a start (`Snapshot::recording`, Stop, Cancel) and the review is
+    /// `ReviewState::Continuing`; a Cancel keeps the text as it was. Then the review is `Open`
+    /// again: nothing is pasted, sent or rewritten by itself. Refused while anything records,
+    /// for a dictation not in review or not Done, during a paste or a send countdown, while a
+    /// text action works on it and once its audio is gone.
+    pub fn review_continue(
+        &self,
+        id: &str,
+        text: Option<&str>,
+        at: Option<usize>,
+    ) -> Result<(), Error> {
+        self.call(|reply| Call::ReviewContinue(id.into(), text.map(Into::into), at, reply))
     }
 
     /// Plays the recording of dictation `id` from `from_ms` (0 when `None`) to its end,
@@ -1736,6 +1762,9 @@ impl Controller {
                 answer(reply, result)
             }
             Call::ReviewHold(id, reply) => answer(reply, self.review_hold(&id)),
+            Call::ReviewContinue(id, text, at, reply) => {
+                answer(reply, self.review_continue(&id, text.as_deref(), at))
+            }
             Call::Play(id, from_ms, reply) => answer(reply, self.play(&id, from_ms)),
             Call::PlayStop(reply) => answer(reply, Ok(self.stop_playback())),
             Call::TagAdd(id, name, reply) => answer(reply, self.tag_add(&id, &name)),
@@ -1878,10 +1907,6 @@ impl Controller {
         if self.recording.is_some() {
             return Err(Refusal::AlreadyRecording.into());
         }
-        // A dictation always wins over a probe.
-        self.probe_cancel();
-        // The microphone would hear it.
-        self.stop_playback();
         let now = self.clock.now_ms();
         // Toolcrab is no app to paste into; macOS names it as the front app, Windows does not.
         let in_toolcrab = self.outlet.toolcrab_active();
@@ -1901,7 +1926,7 @@ impl Controller {
                 Err(refusal) => return Err(refusal.into()),
             }
         };
-        let capture = self.open_mic()?;
+        let capture = self.take_mic()?;
         let audio = self
             .store
             .audio_path(&d.id)
@@ -1909,15 +1934,40 @@ impl Controller {
         self.store
             .save(&d)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
-        let recorder = match self.start_recorder(&audio, capture, &d.id) {
-            Ok(recorder) => recorder,
-            Err(error) => {
-                let _ = self.store.delete(&d.id);
-                return Err(error);
-            }
-        };
+        if let Err(error) = self.record(&d.id, &audio, capture, None, in_toolcrab) {
+            let _ = self.store.delete(&d.id);
+            return Err(error);
+        }
+        let id = d.id.clone();
+        self.list.push(d);
+        self.end_review();
+        self.cancel_auto_actions();
+        Ok(id)
+    }
+
+    /// The microphone for a dictation, which always wins over a probe; a playback stops, as the
+    /// microphone would hear it.
+    fn take_mic(&mut self) -> Result<Box<dyn Capture>, Error> {
+        self.probe_cancel();
+        self.stop_playback();
+        self.open_mic()
+    }
+
+    /// Records `capture` into `audio` for dictation `id`: a new file, or after its first
+    /// `keep` samples (a continuation). `in_toolcrab`: `Snapshot::recording_in_toolcrab`.
+    fn record(
+        &mut self,
+        id: &str,
+        audio: &Path,
+        capture: Box<dyn Capture>,
+        keep: Option<u32>,
+        in_toolcrab: bool,
+    ) -> Result<(), Error> {
+        let recorder = self.start_recorder(audio, capture, id, keep)?;
         *lock(&self.shared.meter) = Some(recorder.meter());
-        self.shared.started_at.store(now, Ordering::Release);
+        self.shared
+            .started_at
+            .store(self.clock.now_ms(), Ordering::Release);
         self.glances.set_activity(Activity {
             id: ACTIVITY,
             glyph: Glyph::Dictation,
@@ -1927,14 +1977,16 @@ impl Controller {
         });
         self.keep_awake.hold(true);
         self.mic = None;
-        let id = d.id.clone();
-        self.list.push(d);
+        let from = keep.unwrap_or(0);
+        let mut drafts = self.new_drafts();
+        drafts.asked(from);
+        self.resume.take_if(|r| r.id == id);
         self.recording = Some(Recording {
-            id: id.clone(),
+            id: id.into(),
             recorder,
             live_off: false,
-            checked: 0,
-            drafts: self.new_drafts(),
+            checked: from,
+            drafts,
             preview: String::new(),
             cut_at: None,
             in_toolcrab,
@@ -1944,9 +1996,7 @@ impl Controller {
         {
             worker.preload(self.files());
         }
-        self.end_review();
-        self.cancel_auto_actions();
-        Ok(id)
+        Ok(())
     }
 
     /// Ends the recording on the recorder's side: the file is closed, the activity, the keep
@@ -1985,7 +2035,9 @@ impl Controller {
         // The stop decodes what the draft would have shown; it must not wait for it.
         current.inspect(|c| c.abort_draft());
         let live = current.is_some();
+        let mut continued = false;
         self.change(&id, |d| {
+            continued = d.continued.is_some();
             d.stop(duration_ms, waiting)?;
             // The job running for it appends its chunks, which only Transcribing takes.
             if live && waiting.is_none() {
@@ -1996,16 +2048,26 @@ impl Controller {
         if waiting.is_none() {
             self.queue.push_back(id.clone());
         }
-        if review::ending(self.settings.after_stop(), in_toolcrab) == AfterStop::Review {
+        // A continuation stays in its review whatever the setting says now.
+        if !continued
+            && review::ending(self.settings.after_stop(), in_toolcrab) == AfterStop::Review
+        {
             self.open_review(&id, ReviewState::Open);
         }
         self.dispatch();
         Ok(id)
     }
 
+    /// Drops the recording: a new dictation goes whole, a continuation only its new part.
     fn discard(&mut self) -> Result<(), Error> {
         let (id, _) = self.end_recording().ok_or(Error::NotRecording)?;
-        self.remove(&id)
+        let from = self
+            .index(&id)
+            .and_then(|i| self.list[i].continued.as_ref().map(|c| c.from));
+        match from {
+            Some(from) => self.cancel_continuation(&id, from),
+            None => self.remove(&id),
+        }
     }
 
     /// The microphone's capture; a failure stands in `Snapshot::mic`.
@@ -2020,15 +2082,21 @@ impl Controller {
         })
     }
 
-    /// Records `capture` into `audio`; its events come as `Msg::Rec` with `id`.
+    /// Records `capture` into `audio`, after its first `keep` samples when given; its events come
+    /// as `Msg::Rec` with `id`.
     fn start_recorder(
         &mut self,
         audio: &Path,
         capture: Box<dyn Capture>,
         id: &str,
+        keep: Option<u32>,
     ) -> Result<Recorder, Error> {
         let (events, inbox) = mpsc::channel();
-        let recorder = Recorder::start(audio, capture, events).map_err(|error| {
+        let started = match keep {
+            Some(keep) => Recorder::append(audio, keep, capture, events),
+            None => Recorder::start(audio, capture, events),
+        };
+        let recorder = started.map_err(|error| {
             let problem = MicProblem::Failed(error.to_string());
             self.mic = Some(problem.clone());
             Error::Mic(problem)
@@ -2104,7 +2172,7 @@ impl Controller {
             })?;
         }
         let recorder = self
-            .start_recorder(&audio, capture, PROBE)
+            .start_recorder(&audio, capture, PROBE, None)
             .inspect_err(|_| {
                 self.remove_probe_audio();
             })?;
@@ -2311,9 +2379,8 @@ impl Controller {
 
     fn delete(&mut self, id: &str) -> Result<(), Error> {
         if self.recording.as_ref().is_some_and(|r| r.id == id) {
-            return self.discard();
-        }
-        if self.index(id).is_none() {
+            self.end_recording();
+        } else if self.index(id).is_none() {
             return Err(Error::Unknown(id.into()));
         }
         self.remove(id)
@@ -2919,7 +2986,14 @@ impl Controller {
             self.dispatch();
             return;
         }
+        let aborted = |id: &str| {
+            self.current
+                .as_ref()
+                .is_none_or(|c| c.id != id || c.abort.load(Ordering::Relaxed))
+        };
         match report {
+            // From a job given up (a cancelled continuation may already record again).
+            Report::Chunk { id, .. } | Report::Consumed { id, .. } if aborted(&id) => {}
             Report::Chunk { id, chunk } => {
                 if let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) {
                     recording.preview.clear();
@@ -2953,7 +3027,13 @@ impl Controller {
                     }
                     if current.last {
                         self.remember(carry);
-                        match self.change(&id, Dictation::done) {
+                        let continued = self
+                            .index(&id)
+                            .is_some_and(|i| self.list[i].continued.is_some());
+                        let at = self.clock.now_ms();
+                        match self.change(&id, |d| d.done(at)) {
+                            // The user is reviewing it already: nothing is delivered.
+                            Ok(()) if continued => self.continued_done(&id),
                             Ok(()) => self.deliver(&id),
                             Err(error) => eprintln!("toolcrab: dictation {id}: {error}"),
                         }

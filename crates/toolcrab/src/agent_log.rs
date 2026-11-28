@@ -1726,6 +1726,8 @@ dictation.review_close: changed | dictation.review_close
 dictation.review_close odd: dictation.review_close x_number=1.5
 dictation.review_hold: changed | dictation.review_hold id=<id>
 dictation.review_hold odd: dictation.review_hold id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.review_continue: changed | dictation.review_continue at=0
+dictation.review_continue odd: dictation.review_continue x_number=1.5
 dictation.action_run: changed | dictation.action_run
 dictation.action_run odd: dictation.action_run x_number=1.5
 dictation.action_cancel: changed | dictation.action_cancel
@@ -1906,6 +1908,7 @@ refused: blocked"#;
                 "dictation.review_paste Safe",
                 "dictation.review_copy Safe",
                 "dictation.review_close Safe",
+                "dictation.review_continue Safe",
                 "dictation.action_run Safe",
                 "dictation.action_add Safe",
                 "dictation.action_update Safe",

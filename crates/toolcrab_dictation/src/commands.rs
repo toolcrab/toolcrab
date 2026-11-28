@@ -71,6 +71,8 @@ pub const REVIEW_COPY: &str = "dictation.review_copy";
 pub const REVIEW_CLOSE: &str = "dictation.review_close";
 /// Stops the countdown of a previewed paste-and-send (`service::ReviewState::Sending`).
 pub const REVIEW_HOLD: &str = "dictation.review_hold";
+/// Records more words into the text in review (`service::ReviewState::Continuing`).
+pub const REVIEW_CONTINUE: &str = "dictation.review_continue";
 /// Text actions: a language model rewrites a dictation's text (`service::actions`).
 pub const ACTIONS: &str = "dictation.actions";
 pub const ACTION_RUN: &str = "dictation.action_run";
@@ -390,6 +392,25 @@ fn review_spec(name: &str, description: &str, effect: Effect, send: bool) -> Com
     }
     .logs(LogArgs::Safe)
     .user_only()
+}
+
+fn review_continue_spec() -> CommandSpec {
+    let mut spec = review_spec(
+        REVIEW_CONTINUE,
+        "Record more words into the dictation in review. They are added to its recording and \
+         go into its text at the caret once transcribed. Stop and cancel work as for a new \
+         recording; a cancel keeps the text as it was. The review stays open: nothing is \
+         pasted by itself. Only the user runs it; agents never record.",
+        Effect::Changes,
+        false,
+    );
+    spec.params["properties"]["at"] = json!({
+        "type": "integer",
+        "minimum": 0,
+        "description": "Where the new words go: a byte offset in text (UTF-8). Missing, past \
+                        the end or inside a character: the end.",
+    });
+    spec
 }
 
 const ACTION: (&str, &str) = ("action", "A text action's id (see dictation.actions).");
@@ -785,6 +806,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Effect::Idempotent,
         )
         .user_only(),
+        review_continue_spec(),
         CommandSpec::without_params(
             ACTIONS,
             "List the text actions with their instructions. The built-in ones come first \
@@ -1346,6 +1368,10 @@ pub fn reason(error: &Error) -> String {
         Error::NoModel => "The speech model is not there; download it first.".into(),
         Error::NoReview(id) => format!("Dictation `{id}` is not in review."),
         Error::Pasting => "The text is being pasted; wait for it or close the review.".into(),
+        Error::Continuing => {
+            "More words are being recorded into this text; stop or cancel that first.".into()
+        }
+        Error::Sending => "The text is about to be sent; hold it first.".into(),
         Error::Action(error) => action_refusal("en", error),
         Error::NoActionGiven => format!("Give the id of at least one action; see {ACTIONS}."),
         Error::ActionRunning => text_en(ACTION_RUNNING),
@@ -1436,6 +1462,7 @@ mod tests {
             (REVIEW_COPY, Effect::Changes, true, false, false),
             (REVIEW_CLOSE, Effect::Changes, true, false, false),
             (REVIEW_HOLD, Effect::Idempotent, true, false, false),
+            (REVIEW_CONTINUE, Effect::Changes, true, false, false),
             (ACTIONS, Effect::ReadOnly, false, false, false),
             (ACTION_RUN, Effect::Changes, true, false, false),
             (ACTION_CANCEL, Effect::Idempotent, true, false, false),
@@ -1455,6 +1482,7 @@ mod tests {
                 REVIEW_PASTE,
                 REVIEW_COPY,
                 REVIEW_CLOSE,
+                REVIEW_CONTINUE,
                 ACTION_RUN,
                 ACTION_ADD,
                 ACTION_UPDATE,
@@ -1489,6 +1517,7 @@ mod tests {
             REVIEW_COPY,
             REVIEW_CLOSE,
             REVIEW_HOLD,
+            REVIEW_CONTINUE,
             ACTION_RUN,
             ACTION_CANCEL,
             UNDO,
@@ -1649,6 +1678,7 @@ mod tests {
             gaps: Vec::new(),
             error: None,
             versions: Vec::new(),
+            continued: None,
         };
         d.chunks.push(Chunk {
             start: 0,

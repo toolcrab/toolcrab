@@ -739,6 +739,20 @@ impl Feature for DictationFeature {
                     })
                 })
             }
+            REVIEW_CONTINUE => {
+                self.check_microphone()?;
+                let text = command.args["text"].as_str().map(str::to_string);
+                let at = command.args["at"]
+                    .as_u64()
+                    .map(|at| usize::try_from(at).unwrap_or(usize::MAX));
+                calls.submit(move || {
+                    answer(
+                        handle
+                            .review_continue(&id, text.as_deref(), at)
+                            .map(|()| json!({ "id": id, "continued": true })),
+                    )
+                })
+            }
             REVIEW_HOLD => calls.submit(move || {
                 answer(
                     handle
@@ -1617,14 +1631,19 @@ mod feature_tests {
             || Permission::Missing { can_request: true },
             count_request,
         );
-        for name in [TOGGLE, START] {
-            let error = run(&mut asking, name, json!({})).unwrap_err();
+        let starts = [
+            (TOGGLE, json!({})),
+            (START, json!({})),
+            (REVIEW_CONTINUE, json!({ "id": "20261125T142233-7f3a" })),
+        ];
+        for (name, args) in starts {
+            let error = run(&mut asking, name, args).unwrap_err();
             assert_eq!(error.code, ErrorCode::Failed);
             assert_eq!(error.message, mic_refusal(MicAccess::Ask).unwrap());
         }
         assert_eq!(
             REQUESTS.load(Ordering::SeqCst),
-            2,
+            3,
             "the prompt at each start"
         );
         let status = run(&mut asking, STATUS, json!({})).unwrap();
@@ -1638,7 +1657,7 @@ mod feature_tests {
         );
         let error = run(&mut blocked, TOGGLE, json!({})).unwrap_err();
         assert_eq!(error.message, mic_refusal(MicAccess::Blocked).unwrap());
-        assert_eq!(REQUESTS.load(Ordering::SeqCst), 2, "no prompt when blocked");
+        assert_eq!(REQUESTS.load(Ordering::SeqCst), 3, "no prompt when blocked");
         blocked.sync(&|_| false);
         let granted_rig = Rc::new(service::tests::rig("feature-mic-now"));
         let mut now = feature(

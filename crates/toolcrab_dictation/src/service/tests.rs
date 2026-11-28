@@ -1363,7 +1363,7 @@ pub(crate) fn saved(store: &Store, id: &str, state: State, wav: Option<&[f32]>) 
     }
     if state == State::Done {
         d.append(dictation::tests::chunk(0, 10, "Kept.")).unwrap();
-        d.done().unwrap();
+        d.done(0).unwrap();
     }
     store.save(&d).unwrap();
     if let Some(samples) = wav {
@@ -3247,6 +3247,7 @@ fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
 
 mod auto_actions;
 mod builtin;
+mod continuation;
 mod probe;
 mod review;
 mod text_actions;

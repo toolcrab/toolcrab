@@ -76,6 +76,17 @@ impl Recorder {
         Self::start_with(WavSink::create(wav)?, capture, events)
     }
 
+    /// Records after the first `keep` samples of `wav`, a file a recorder wrote, as
+    /// `WavSink::append` opens it; `flushed`, the gaps and the summary count from its start.
+    pub fn append(
+        wav: &Path,
+        keep: u32,
+        capture: Box<dyn Capture>,
+        events: Sender<RecEvent>,
+    ) -> Result<Self> {
+        Self::start_with(WavSink::append(wav, keep)?, capture, events)
+    }
+
     fn start_with<W: Write + Seek + Send + 'static>(
         sink: WavSink<W>,
         mut capture: Box<dyn Capture>,
@@ -86,6 +97,7 @@ impl Recorder {
         let (producer, ring) = RingBuffer::new(capacity);
         let signals = Arc::new(Signals::default());
         let shared = Arc::new(Shared::default());
+        shared.flushed.store(sink.flushed(), Ordering::Release);
         capture.start(producer, signals.clone())?;
         let writer = Writer {
             sink,
@@ -184,7 +196,7 @@ struct Writer<W: Write + Seek> {
 impl<W: Write + Seek> Writer<W> {
     fn run(mut self) -> io::Result<Recorded> {
         let mut out = Vec::new();
-        let mut made = 0u32;
+        let mut made = self.sink.written();
         let mut failed: Option<io::Error> = None;
         let mut last_audio = Instant::now();
         let mut stalled = false;
@@ -479,6 +491,35 @@ mod tests {
         let done = recorder.stop().unwrap();
         assert_eq!(done.dropped, 48_000);
         assert_eq!(reported(&rx), [RecEvent::Gap { at: 1_600, ms: 500 }]);
+    }
+
+    #[test]
+    fn an_appended_recording_counts_from_the_start_of_the_file() {
+        let dir = TempDir::new("rec-append");
+        let (first, _rx, path) = record(&dir, Fake::new(16_000, 1, tone(4_000, 0.5)));
+        assert_eq!(first.stop().unwrap().samples, 4_000);
+        let mut fake = Fake::new(16_000, 1, tone(3_200, 0.25));
+        fake.dropped = 8_000;
+        let (tx, rx) = mpsc::channel();
+        let recorder = Recorder::append(&path, 3_000, Box::new(fake), tx).unwrap();
+        assert_eq!(recorder.flushed(), 3_000, "the kept part reads at once");
+        let done = recorder.stop().unwrap();
+        assert_eq!(
+            (done.samples, done.duration),
+            (
+                6_200,
+                Duration::from_millis(387) + Duration::from_micros(500)
+            )
+        );
+        assert_eq!(reported(&rx), [RecEvent::Gap { at: 6_200, ms: 500 }]);
+        let back = read_range(&path, 0, u32::MAX).unwrap();
+        assert_eq!(back.len(), 6_200);
+        let peak = |part: &[f32]| part.iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(peak(&back[..3_000]) > 0.45, "the first tone kept");
+        assert!(
+            peak(&back[3_000..]) <= 0.25 + 1e-4,
+            "only the new tone after it"
+        );
     }
 
     #[test]
