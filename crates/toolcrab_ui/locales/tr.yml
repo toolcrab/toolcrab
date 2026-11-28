@@ -1152,6 +1152,12 @@ dictation:
     action_cancel: "%{action} işlemini iptal et"
     get_model: "Metni temizlemek için metin modelini indirin"
     get_model_settings: "Ayarları aç"
+    sending_in: "%{seconds} sn içinde gönderilecek…"
+    sending_now: "Gönderiliyor…"
+    dont_send: "Gönderme"
+    dont_send_tooltip: "Geri sayımı durdur ve metni düzenlemek için burada tut"
+    send_now: "Şimdi gönder"
+    send_now_tooltip: "Metni yapıştır ve hemen gönder"
   language_hint:
     only: "%{language} gibi görünüyor. Dikte yalnızca %{chosen} için ayarlı."
     several: "%{language} gibi görünüyor. %{language} dikte dilleriniz arasında değil."

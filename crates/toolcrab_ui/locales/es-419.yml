@@ -1183,6 +1183,12 @@ dictation:
     action_cancel: "Cancelar %{action}"
     get_model: "Descarga el modelo de texto para limpiar el texto"
     get_model_settings: "Abrir Configuración"
+    sending_in: "Se enviará en %{seconds} s…"
+    sending_now: "Enviando…"
+    dont_send: "No enviar"
+    dont_send_tooltip: "Detener la cuenta regresiva y dejar el texto aquí para editarlo"
+    send_now: "Enviar ahora"
+    send_now_tooltip: "Pegar el texto y enviarlo ahora"
   language_hint:
     only: "Parece %{language}. El dictado está configurado solo en %{chosen}."
     several: "Parece %{language}. %{language} no está entre tus idiomas de dictado."

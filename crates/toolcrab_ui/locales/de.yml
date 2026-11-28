@@ -1152,6 +1152,12 @@ dictation:
     action_cancel: "%{action} abbrechen"
     get_model: "Textmodell herunterladen, um den Text aufzuräumen"
     get_model_settings: "Einstellungen öffnen"
+    sending_in: "Wird in %{seconds} s gesendet…"
+    sending_now: "Wird gesendet…"
+    dont_send: "Nicht senden"
+    dont_send_tooltip: "Countdown anhalten und den Text hier zum Bearbeiten behalten"
+    send_now: "Jetzt senden"
+    send_now_tooltip: "Text jetzt einfügen und senden"
   language_hint:
     only: "Klingt nach %{language}. Das Diktat ist nur auf %{chosen} eingestellt."
     several: "Klingt nach %{language}. %{language} gehört nicht zu Ihren Diktatsprachen."

@@ -1,5 +1,6 @@
 //! The text actions of the review panel (`panel::Phase::Review`): what its button row's left
-//! group, the line over the row and the field show. Pure; `panel` measures and paints.
+//! group, the line over the row and the field show; the list's open row shows the same
+//! (`logic::row_actions`). Pure; `panel` measures and paints both (`panel::action_group`).
 //!
 //! The left group holds one button per action (built-ins first) that fits the row beside the
 //! paste buttons, the rest in one "More" menu, then Undo in a slot the fit always leaves free,
@@ -13,7 +14,7 @@ use toolcrab_ui::key;
 use super::panel::{REVIEW_WIDTH, Reviewed, review_args};
 use crate::commands::{ACTION_CANCEL, ACTION_RUN, REVIEW_CLOSE, UNDO};
 use crate::service::actions::{AS_PROMPT, CLEAN_UP, SUMMARIZE};
-use crate::service::{RewriteError, RewriterState, Running, Snapshot};
+use crate::service::{ActionFailure, Dictation, RewriteError, RewriterState, Running, Snapshot};
 
 /// Space between the buttons of the row and between its groups, in points (`gap_2`).
 pub const GAP: f64 = 8.0;
@@ -59,7 +60,37 @@ pub struct UndoStep {
 /// versions; `None` without any.
 pub type Stamp = Option<(usize, u64)>;
 
-/// The text actions of the dictation in review.
+/// What a snapshot says of the text actions, for any dictation (`ReviewActions::of_dictation`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ActionsState {
+    /// Every action, the built-in ones first.
+    pub actions: Vec<Named>,
+    pub rewriter: RewriterState,
+    /// The action at work, on whichever dictation.
+    pub running: Option<Running>,
+    pub failure: Option<ActionFailure>,
+}
+
+impl ActionsState {
+    pub fn of(snapshot: &Snapshot) -> Self {
+        Self {
+            actions: snapshot
+                .actions
+                .iter()
+                .map(|a| Named {
+                    id: a.id.clone(),
+                    name: a.name.clone(),
+                    builtin: a.builtin,
+                })
+                .collect(),
+            rewriter: snapshot.rewriter,
+            running: snapshot.action.clone(),
+            failure: snapshot.action_failure.clone(),
+        }
+    }
+}
+
+/// The text actions of one dictation: the one in review, or an open row of the list.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReviewActions {
     /// Every action, the built-in ones first.
@@ -77,35 +108,28 @@ pub struct ReviewActions {
 impl ReviewActions {
     /// The text actions of `snapshot` for dictation `id`.
     pub fn of(snapshot: &Snapshot, id: &str) -> Self {
-        let actions = snapshot
-            .actions
-            .iter()
-            .map(|a| Named {
-                id: a.id.clone(),
-                name: a.name.clone(),
-                builtin: a.builtin,
-            })
-            .collect();
+        let dictation = snapshot.dictations.iter().find(|d| d.id == id);
+        Self::of_dictation(&ActionsState::of(snapshot), id, dictation)
+    }
+
+    /// The text actions of `state` for dictation `id`, `dictation` when it is known.
+    pub fn of_dictation(state: &ActionsState, id: &str, dictation: Option<&Dictation>) -> Self {
         let ours = |of: &str| of == id;
-        let undo = snapshot
-            .dictations
-            .iter()
-            .find(|d| d.id == id)
-            .and_then(|d| {
-                let top = d.versions.last()?;
-                Some(UndoStep {
-                    action: top.action.clone(),
-                    depth: d.versions.len(),
-                    at: top.at,
-                })
-            });
+        let undo = dictation.and_then(|d| {
+            let top = d.versions.last()?;
+            Some(UndoStep {
+                action: top.action.clone(),
+                depth: d.versions.len(),
+                at: top.at,
+            })
+        });
         Self {
-            actions,
-            rewriter: snapshot.rewriter,
-            running: snapshot.action.clone().filter(|r| ours(&r.id)),
-            busy_elsewhere: snapshot.action.as_ref().is_some_and(|r| !ours(&r.id)),
-            failure: snapshot
-                .action_failure
+            actions: state.actions.clone(),
+            rewriter: state.rewriter,
+            running: state.running.clone().filter(|r| ours(&r.id)),
+            busy_elsewhere: state.running.as_ref().is_some_and(|r| !ours(&r.id)),
+            failure: state
+                .failure
                 .as_ref()
                 .filter(|f| ours(&f.id))
                 .map(|f| f.error.clone()),
@@ -171,11 +195,16 @@ pub fn button_width(text: f64) -> f64 {
 /// The room of the left group: the row of `REVIEW_WIDTH` less its padding, the right group of
 /// buttons `right` wide, the gap between the groups and Undo's slot.
 pub fn left_room(right: &[f64]) -> f64 {
-    REVIEW_WIDTH - ROW_PADDING - spread(right) - GAP - (ICON_BUTTON + GAP)
+    beside_undo(REVIEW_WIDTH - ROW_PADDING - spread(right) - GAP)
+}
+
+/// The room for the action buttons and "More" in a group `width` wide, Undo's slot left free.
+pub fn beside_undo(width: f64) -> f64 {
+    width - (ICON_BUTTON + GAP)
 }
 
 /// Buttons `widths` side by side with `GAP` between them.
-fn spread(widths: &[f64]) -> f64 {
+pub fn spread(widths: &[f64]) -> f64 {
     widths.iter().sum::<f64>() + GAP * widths.len().saturating_sub(1) as f64
 }
 
@@ -291,7 +320,13 @@ pub fn field_shows(actions: &ReviewActions) -> FieldShows {
 /// Whether the field, filled at `filled`, takes the dictation's text again: an action or an
 /// undo changed it, and no action runs.
 pub fn refills(filled: Stamp, reviewed: &Reviewed) -> bool {
-    reviewed.text.is_some() && !reviewed.actions.acting() && filled != reviewed.actions.stamp()
+    reviewed.text.is_some() && refreshed(filled, &reviewed.actions)
+}
+
+/// Whether a copy of the text taken at `taken` is stale: an action or an undo changed it since,
+/// and no action runs.
+pub fn refreshed(taken: Stamp, actions: &ReviewActions) -> bool {
+    !actions.acting() && taken != actions.stamp()
 }
 
 /// The command that runs `action` on dictation `id` with the field's `field`, saved first.

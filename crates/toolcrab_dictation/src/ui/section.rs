@@ -40,11 +40,15 @@ use super::logic::{
     Status, Step, blocker_text, day_text, main_button, mic_problem_text, row_view, section_height,
     setup, status_text,
 };
-use super::panel::{self, BARS, Phase, bars, elapsed_text};
+use super::panel::{self, BARS, GroupClick, Measured, Phase, action_group, bars, elapsed_text};
+use super::panel_actions::{
+    self, ActionLine, FieldShows, GET_MODEL, GET_MODEL_SETTINGS, Left, ReviewActions, Stamp,
+    run_command, undo_command,
+};
 use crate::commands::{
     AUDIO_GONE, COPY, DELETE, DELETE_PROMPTS, EDIT, EDIT_EMPTY, MIC_ASKED, MIC_BLOCKED, MicAccess,
     PLAY, PLAY_RECORDING, PLAY_STOP, REPLACEMENT_ADD, RETRY, TAG_ADD, TAG_DELETE, TAG_REMOVE,
-    TAG_RENAME, TOGGLE, mic_access, name_refusal, speaker_text,
+    TAG_RENAME, TOGGLE, action_failure_text, mic_access, name_refusal, speaker_text,
 };
 use crate::service::{Dictation, NameError, Tag, tags::PROMPT};
 use crate::{ID, Shared};
@@ -297,8 +301,11 @@ struct Fields {
 struct Editor {
     /// The dictation edited.
     id: String,
-    /// Its text when Edit was pressed, the ends trimmed; Save sends only a change of it.
+    /// Its text when Edit was pressed or an action or undo last changed it, the ends trimmed;
+    /// Save sends only a change of it.
     original: String,
+    /// When `original` was taken (`panel_actions::refreshed`).
+    stamp: Stamp,
     field: Entity<TextareaState>,
     /// Why the last Save was refused.
     error: Option<String>,
@@ -354,6 +361,9 @@ pub struct DictationSection {
     /// The left edge and width of the open row's progress bar, measured at paint, in window
     /// pixels: a click on the bar seeks by them.
     bar: Rc<Cell<(f32, f32)>>,
+    /// The width of the open row's line of text actions, measured at paint, in window pixels:
+    /// the buttons that fit it are fitted by it on the next draw.
+    actions_width: Rc<Cell<f32>>,
     _model: Subscription,
 }
 
@@ -384,6 +394,7 @@ impl DictationSection {
             offer: None,
             shown_open: None,
             bar: Rc::default(),
+            actions_width: Rc::default(),
             _model: observed,
         }
     }
@@ -493,15 +504,70 @@ impl DictationSection {
             }
             _ => {}
         });
+        let stamp = self.actions_of(d, cx).stamp();
         self.editor = Some(Editor {
             id: id.to_string(),
             original,
+            stamp,
             field,
             error: None,
             _events: events,
         });
         self.offer = None;
         cx.notify();
+    }
+
+    /// The text actions of `d` (`ReviewActions::of_dictation`).
+    fn actions_of(&self, d: &Dictation, cx: &App) -> ReviewActions {
+        let state = &self.model.read(cx).text_actions;
+        ReviewActions::of_dictation(state, &d.id, Some(d))
+    }
+
+    /// Gives the editor the text an action or an undo made, as its new original, so a later
+    /// Save compares against what the dictation holds.
+    fn refresh_editor(
+        &mut self,
+        listed: &[Dictation],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(d) = self
+            .editor
+            .as_ref()
+            .and_then(|editor| listed.iter().find(|d| d.id == editor.id))
+        else {
+            return;
+        };
+        let actions = self.actions_of(d, cx);
+        let Some(editor) = self
+            .editor
+            .as_mut()
+            .filter(|editor| panel_actions::refreshed(editor.stamp, &actions))
+        else {
+            return;
+        };
+        editor.original = d.text.trim().to_string();
+        editor.stamp = actions.stamp();
+        editor.error = None;
+        let text = editor.original.clone();
+        editor
+            .field
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+    }
+
+    /// A click in the text actions of the open row `id`: an action runs on the editor's text
+    /// while it is open, else on the saved one.
+    fn action_click(&mut self, id: &str, click: GroupClick, cx: &mut Context<Self>) {
+        let editor = self
+            .editor
+            .as_ref()
+            .filter(|editor| editor.id == id)
+            .map(|editor| editor.field.read(cx).value().to_string());
+        let command = match click {
+            GroupClick::Run(action) => run_command(id, &action, editor.as_deref()),
+            GroupClick::Undo => undo_command(id),
+        };
+        host::dispatch(command, cx);
     }
 
     fn cancel_edit(&mut self, cx: &mut Context<Self>) {
@@ -1074,8 +1140,15 @@ impl DictationSection {
             )
         });
         let copy_id = id.to_string();
+        let acting = self
+            .model
+            .read(cx)
+            .text_actions
+            .running
+            .as_ref()
+            .is_some_and(|r| r.id == id);
         let copy = icon_button(element("copy"), Lucide::Copy, t!("dictation.section.copy"))
-            .disabled(!row.can_copy)
+            .disabled(!row.can_copy || acting)
             .on_click(move |_, _, cx| dispatch_on(COPY, &copy_id, cx));
         let group = element("row");
         let tagging = self.tagging.as_deref() == Some(id);
@@ -1109,7 +1182,12 @@ impl DictationSection {
     /// The open row of `d`: its editor while editing, and under it the player (or the line that
     /// its audio is gone) with Edit nearest the edge, or Cancel and Save while editing, then the
     /// editor's refusal and the speaker's problem. A click in them does not close the row.
-    fn open_parts(&self, d: &Dictation, cx: &Context<Self>) -> (Option<AnyElement>, AnyElement) {
+    fn open_parts(
+        &self,
+        d: &Dictation,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> (Option<AnyElement>, AnyElement) {
         let theme = cx.theme();
         let model = self.model.read(cx);
         let player = logic::player(
@@ -1120,6 +1198,14 @@ impl DictationSection {
         );
         let editor = self.editor.as_ref().filter(|editor| editor.id == d.id);
         let element = |name: &str| SharedString::from(format!("dictation-{name}-{}", d.id));
+        let actions = self.actions_of(d, cx);
+        let typed = editor.map(|editor| editor.field.read(cx).value().to_string());
+        let measured = Measured::of(&actions, window);
+        let fit = measured.fit(panel_actions::beside_undo(f64::from(
+            self.actions_width.get(),
+        )));
+        let row_actions = logic::row_actions(d, &actions, typed.as_deref(), fit);
+        let locked = row_actions.as_ref().is_some_and(|r| r.locked);
         let small = |text: String, color| {
             div()
                 .text_size(px(tokens::TEXT_SMALL))
@@ -1226,6 +1312,7 @@ impl DictationSection {
                 .xsmall()
                 .ghost()
                 .label(t!("dictation.section.edit"))
+                .disabled(locked)
                 .on_click(cx.listener(move |view, _, window, cx| view.start_edit(&id, window, cx)))
         });
         let mut controls = v_flex().gap_0p5().child(
@@ -1236,6 +1323,58 @@ impl DictationSection {
                 .child(player_part)
                 .children(edit),
         );
+        let mut answer = None;
+        if let Some(row_actions) = row_actions {
+            controls =
+                controls.children(self.actions_line(d, &row_actions.left, &actions, measured, cx));
+            controls = controls.children(row_actions.line.map(|line| {
+                match line {
+                    ActionLine::GetModel => h_flex()
+                        .h(px(logic::OPEN_CONTROLS_HEIGHT))
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(tokens::TEXT_SMALL))
+                                .text_color(theme.muted_foreground)
+                                .child(t!(GET_MODEL)),
+                        )
+                        .child(
+                            Button::new(element("get-model"))
+                                .xsmall()
+                                .outline()
+                                .label(t!(GET_MODEL_SETTINGS))
+                                .on_click(|_, _, cx| host::show_settings(ID, cx)),
+                        )
+                        .into_any_element(),
+                    ActionLine::Failed(error) => {
+                        let text = action_failure_text(&toolcrab_ui::i18n::locale(), &error);
+                        small(text.unwrap_or_default(), theme.muted_foreground).into_any_element()
+                    }
+                }
+            }));
+            let (text, color) = match row_actions.shows {
+                FieldShows::Field => (None, theme.foreground),
+                FieldShows::Answer(text) => (Some(text), theme.foreground),
+                FieldShows::Waiting => (
+                    Some(typed.clone().unwrap_or_else(|| d.text.trim().to_string())),
+                    theme.muted_foreground,
+                ),
+            };
+            answer = text.map(|text| {
+                div()
+                    .id(element("answer"))
+                    .max_h(px(logic::OPEN_TEXT_MAX_HEIGHT))
+                    .overflow_y_scroll()
+                    .text_size(px(tokens::TEXT_BODY))
+                    .text_color(color)
+                    .child(text)
+                    .into_any_element()
+            });
+        }
         if let Some(offer) = self.offer.as_ref().filter(|offer| offer.id == d.id) {
             let text = t!(
                 "dictation.section.replace_offer",
@@ -1292,6 +1431,7 @@ impl DictationSection {
                             .xsmall()
                             .primary()
                             .label(t!("dictation.section.save"))
+                            .disabled(locked)
                             .on_click(cx.listener(|view, _, _, cx| view.save_edit(cx))),
                     ),
             );
@@ -1308,7 +1448,61 @@ impl DictationSection {
             let text = speaker_text(&toolcrab_ui::i18n::locale(), problem);
             controls = controls.child(small(text, theme.warning));
         }
-        (field, keep_open(controls).into_any_element())
+        (answer.or(field), keep_open(controls).into_any_element())
+    }
+
+    /// The line of text actions of the open row of `d` (`action_group`), measured for the next
+    /// draw; `None` without buttons.
+    fn actions_line(
+        &self,
+        d: &Dictation,
+        left: &Left,
+        actions: &ReviewActions,
+        measured: Measured,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if *left == Left::Empty {
+            return None;
+        }
+        let view = cx.entity().downgrade();
+        let id = d.id.clone();
+        let on_click = Rc::new(move |click: GroupClick, _: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |view, cx| view.action_click(&id, click, cx));
+        });
+        let prefix = format!("dictation-row-action-{}", d.id);
+        let group = action_group(
+            left,
+            actions,
+            measured,
+            &prefix,
+            (Anchor::TopLeft, LIST_MAX_HEIGHT),
+            on_click,
+        );
+        let width = self.actions_width.clone();
+        let measure = canvas(
+            move |bounds, window, _| {
+                let measured = f32::from(bounds.size.width);
+                if width.get() != measured {
+                    width.set(measured);
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        Some(
+            h_flex()
+                .relative()
+                .w_full()
+                .h(px(logic::OPEN_CONTROLS_HEIGHT))
+                .gap_2()
+                .items_center()
+                .overflow_hidden()
+                .children(group)
+                .child(measure)
+                .into_any_element(),
+        )
     }
 
     /// The "+" of row `id` and its popover: every tag as a checkbox, then a field for a new one.
@@ -1751,7 +1945,7 @@ impl DictationSection {
     }
 
     /// The rows `shown` of the list, by day.
-    fn list(&self, shown: &[Shown], cx: &Context<Self>) -> AnyElement {
+    fn list(&self, shown: &[Shown], window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let model = self.model.read(cx);
         let (items, listed, tags) = (
@@ -1834,7 +2028,7 @@ impl DictationSection {
                     row.snippet.clone()
                 };
                 let expandable = logic::expandable(dictation);
-                let open = open.then(|| self.open_parts(dictation, cx));
+                let open = open.then(|| self.open_parts(dictation, window, cx));
                 children.push(self.row(&item.id, view, text, expandable, open, names, cx));
             }
         }
@@ -1866,6 +2060,7 @@ impl Render for DictationSection {
         self.narrow.forget_gone(&tags);
         let listed = self.model.read(cx).listed.clone();
         self.open = logic::still_open(self.open.take(), &listed);
+        self.refresh_editor(&listed, window, cx);
         let changed = self.editor_changed(cx);
         if let Some(editor) = &self.editor
             && !logic::keeps_editor(&editor.id, self.open.as_deref(), changed, &listed)
@@ -1918,6 +2113,6 @@ impl Render for DictationSection {
             .children(setup)
             .child(top)
             .children(filters)
-            .child(self.list(&shown, cx))
+            .child(self.list(&shown, window, cx))
     }
 }

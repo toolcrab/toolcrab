@@ -1186,6 +1186,12 @@ dictation:
     action_cancel: "Interrompi %{action}"
     get_model: "Scarica il modello di testo per ripulire il testo"
     get_model_settings: "Apri Impostazioni"
+    sending_in: "Invio tra %{seconds} s…"
+    sending_now: "Invio…"
+    dont_send: "Non inviare"
+    dont_send_tooltip: "Ferma il conto alla rovescia e tieni qui il testo per modificarlo"
+    send_now: "Invia ora"
+    send_now_tooltip: "Incolla il testo e invialo ora"
   language_hint:
     only: "Sembra %{language}. La dettatura è impostata solo su %{chosen}."
     several: "Sembra %{language}. %{language} non è tra le tue lingue di dettatura."

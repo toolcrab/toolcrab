@@ -16,6 +16,7 @@ use toolcrab_ui::{Presentation, key, t, tokens};
 use super::language_name;
 use super::language_picker::static_code;
 use super::panel::{Phase, elapsed_text};
+use super::panel_actions::{self, ActionLine, FieldShows, Left, ReviewActions};
 use crate::commands::{
     DISMISS_LANGUAGE_HINT, replacement_refusal, voice_command_name, voice_phrase_refusal,
 };
@@ -964,6 +965,40 @@ pub fn save_edit(original: &str, typed: &str) -> Save {
     }
 }
 
+/// The text actions of an open row as drawn (`row_actions`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowActions {
+    /// The line of action buttons, Cancel or nothing (`panel_actions::left`).
+    pub left: Left,
+    /// The line under it: the text model to download, or why the last action gave no text.
+    pub line: Option<ActionLine>,
+    /// What shows in place of the text or the editor.
+    pub shows: FieldShows,
+    /// An action works on this dictation: its text is not to be edited, saved or copied now.
+    pub locked: bool,
+}
+
+/// The text actions of the open row of `d` with `actions` (`ReviewActions::of_dictation`), its
+/// editor holding `editor` (`None`: closed) and `fit` action buttons fitting; `None` for a
+/// dictation without a final text, which takes none.
+pub fn row_actions(
+    d: &Dictation,
+    actions: &ReviewActions,
+    editor: Option<&str>,
+    fit: usize,
+) -> Option<RowActions> {
+    if !can_edit(d) {
+        return None;
+    }
+    let text = editor.unwrap_or(d.text.trim());
+    Some(RowActions {
+        left: panel_actions::left(actions, Some(text), false, fit),
+        line: panel_actions::action_line(actions),
+        shows: panel_actions::field_shows(actions),
+        locked: actions.acting(),
+    })
+}
+
 /// Whether an editor's `typed` text differs from its `original` (emptied counts).
 pub fn edit_changed(original: &str, typed: &str) -> bool {
     save_edit(original, typed) != Save::Unchanged
@@ -1096,14 +1131,16 @@ const VISIBLE_ROWS: usize = 5;
 /// An open row's text scrolls past this height (about eight lines), so one open row leaves
 /// room for others in a full list; the section's height does not change when a row opens.
 pub const OPEN_TEXT_MAX_HEIGHT: f32 = 136.0;
-/// A line of an open row's controls: the player with Edit, Cancel and Save, or the offer.
+/// A line of an open row's controls: the player with Edit, the text actions (or the line to get
+/// their model), Cancel and Save, or the offer.
 pub const OPEN_CONTROLS_HEIGHT: f32 = 24.0;
 const _: () = {
     let list = VISIBLE_ROWS as f32 * (ROW_HEIGHT + tokens::ROW_GAP) + DAY_HEIGHT;
-    // Text (or the editor), the player, Cancel and Save (or the replacement offer), two notes (an empty text, the
-    // speaker) and the time line, 2 px apart, with padding.
+    // Text (or the editor), the player, the text actions, Cancel and Save (or the replacement
+    // offer), two notes (an empty text or an action's failure, the speaker) and the time line,
+    // 2 px apart, with padding.
     let open_row =
-        OPEN_TEXT_MAX_HEIGHT + 2.0 * OPEN_CONTROLS_HEIGHT + 3.0 * LINE_HEIGHT + 5.0 * 2.0 + 8.0;
+        OPEN_TEXT_MAX_HEIGHT + 3.0 * OPEN_CONTROLS_HEIGHT + 3.0 * LINE_HEIGHT + 6.0 * 2.0 + 8.0;
     assert!(
         open_row + ROW_HEIGHT + tokens::ROW_GAP <= list,
         "another row stays in sight beside an open one in a full list"
@@ -3269,5 +3306,241 @@ mod tests {
             removable(&[TURBO_Q5, "turbo", SMALL_Q5], "other"),
             [TURBO_Q5, "turbo", SMALL_Q5]
         );
+    }
+
+    mod row_actions {
+        use super::super::*;
+        use crate::service::actions::{CLEAN_UP, SUMMARIZE};
+        use crate::service::dictation::tests::in_state;
+        use crate::service::{ActionFailure, RewriteError, RewriterState, Running, Version};
+        use crate::ui::panel_actions::{ActionsState, Named, UndoButton};
+
+        fn done(id: &str, text: &str) -> Dictation {
+            let mut d = in_state(State::Done);
+            d.id = id.into();
+            d.text = text.into();
+            d
+        }
+
+        fn state(rewriter: RewriterState) -> ActionsState {
+            ActionsState {
+                actions: [CLEAN_UP, SUMMARIZE]
+                    .map(|id| Named {
+                        id: id.into(),
+                        name: id.into(),
+                        builtin: true,
+                    })
+                    .into(),
+                rewriter,
+                ..ActionsState::default()
+            }
+        }
+
+        fn running(on: &str, partial: &str) -> Running {
+            Running {
+                id: on.into(),
+                action: CLEAN_UP.into(),
+                partial: partial.into(),
+                chain_left: 0,
+                cancelling: false,
+            }
+        }
+
+        fn version(text: &str, action: Option<&str>, at: u64) -> Version {
+            Version {
+                text: text.into(),
+                edited_at: None,
+                action: action.map(Into::into),
+                at,
+            }
+        }
+
+        fn of(state: &ActionsState, d: &Dictation, editor: Option<&str>) -> Option<RowActions> {
+            let actions = ReviewActions::of_dictation(state, &d.id, Some(d));
+            row_actions(d, &actions, editor, 2)
+        }
+
+        fn enabled(row: &RowActions) -> bool {
+            match &row.left {
+                Left::Actions { enabled, .. } => *enabled,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn undo(row: &RowActions) -> Option<UndoButton> {
+            match &row.left {
+                Left::Actions { undo, .. } => undo.clone(),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
+        fn only_a_finished_dictation_takes_text_actions() {
+            let ready = state(RewriterState::Ready);
+            for s in [
+                State::Recording,
+                State::Pending,
+                State::Transcribing,
+                State::Failed,
+            ] {
+                let mut d = in_state(s);
+                d.text = "words".into();
+                assert_eq!(of(&ready, &d, None), None, "{s:?}");
+            }
+            let row = of(&ready, &done("d", "words"), None).unwrap();
+            assert_eq!(
+                row,
+                RowActions {
+                    left: Left::Actions {
+                        shown: 2,
+                        more: false,
+                        enabled: true,
+                        undo: None
+                    },
+                    line: None,
+                    shows: FieldShows::Field,
+                    locked: false,
+                }
+            );
+        }
+
+        #[test]
+        fn an_action_runs_on_the_editors_text_while_it_is_open_else_on_the_saved_one() {
+            let ready = state(RewriterState::Ready);
+            let d = done("d", "saved words");
+            assert!(enabled(&of(&ready, &d, None).unwrap()), "editor closed");
+            assert!(
+                enabled(&of(&ready, &d, Some("typed")).unwrap()),
+                "editor open"
+            );
+            assert!(
+                !enabled(&of(&ready, &d, Some("  ")).unwrap()),
+                "an emptied editor: nothing to run on"
+            );
+            assert!(
+                enabled(&of(&ready, &done("d", "x"), None).unwrap()),
+                "one letter"
+            );
+            let typed = panel_actions::run_command("d", CLEAN_UP, Some("typed"));
+            assert_eq!(
+                typed.args,
+                json!({ "id": "d", "actions": [CLEAN_UP], "text": "typed" }),
+                "the typed text is saved first"
+            );
+            let saved = panel_actions::run_command("d", CLEAN_UP, None);
+            assert_eq!(saved.args, json!({ "id": "d", "actions": [CLEAN_UP] }));
+        }
+
+        #[test]
+        fn an_action_on_this_dictation_is_cancel_and_its_answer_in_place_of_the_text() {
+            let mut busy = state(RewriterState::Ready);
+            busy.running = Some(running("d", ""));
+            let d = done("d", "words");
+            let row = of(&busy, &d, Some("typed")).unwrap();
+            assert!(matches!(row.left, Left::Running { .. }));
+            assert_eq!(row.shows, FieldShows::Waiting, "until the answer starts");
+            assert!(row.locked, "no edit, save or copy meanwhile");
+            assert_eq!(row.line, None);
+            busy.running = Some(running("d", "Wor"));
+            let row = of(&busy, &d, None).unwrap();
+            assert_eq!(row.shows, FieldShows::Answer("Wor".into()));
+        }
+
+        #[test]
+        fn an_action_on_another_dictation_holds_the_buttons_here_but_not_undo() {
+            let mut busy = state(RewriterState::Ready);
+            busy.running = Some(running("other", "x"));
+            let mut d = done("d", "words");
+            d.versions = vec![version("was", Some(CLEAN_UP), 5)];
+            let row = of(&busy, &d, None).unwrap();
+            assert!(!enabled(&row), "one action at a time in the app");
+            assert!(undo(&row).unwrap().enabled);
+            assert!(!row.locked && row.shows == FieldShows::Field);
+        }
+
+        #[test]
+        fn undo_follows_the_versions_down_to_the_original() {
+            let ready = state(RewriterState::Ready);
+            let mut d = done("d", "Summary.");
+            assert_eq!(undo(&of(&ready, &d, None).unwrap()), None, "no versions");
+            d.versions = vec![version("words", Some(SUMMARIZE), 5)];
+            let one = undo(&of(&ready, &d, None).unwrap()).unwrap();
+            assert!(one.enabled && one.action.is_some());
+            d.versions.push(version("Summary.", None, 9));
+            let edit = undo(&of(&ready, &d, None).unwrap()).unwrap();
+            assert_eq!(edit.action, None, "an edit after the action");
+            d.versions.clear();
+            assert_eq!(
+                undo(&of(&ready, &d, None).unwrap()),
+                None,
+                "undone to the original"
+            );
+        }
+
+        #[test]
+        fn without_the_text_model_the_row_offers_to_get_it_and_no_buttons() {
+            let absent = state(RewriterState::Absent);
+            let row = of(&absent, &done("d", "words"), None).unwrap();
+            assert_eq!(row.left, Left::Empty);
+            assert_eq!(row.line, Some(ActionLine::GetModel));
+            let mut failed = state(RewriterState::Ready);
+            failed.failure = Some(ActionFailure {
+                id: "d".into(),
+                action: CLEAN_UP.into(),
+                error: RewriteError::TooLong,
+            });
+            let row = of(&failed, &done("d", "words"), None).unwrap();
+            assert_eq!(row.line, Some(ActionLine::Failed(RewriteError::TooLong)));
+            let other = of(&failed, &done("e", "words"), None).unwrap();
+            assert_eq!(other.line, None, "the failure of another dictation");
+        }
+
+        #[test]
+        fn an_editor_takes_the_text_of_an_action_as_its_original_so_no_bogus_offer_follows() {
+            let ready = state(RewriterState::Ready);
+            let before = done("d", "I will ring jon");
+            let opened = ReviewActions::of_dictation(&ready, "d", Some(&before)).stamp();
+            let mut after = done("d", "I will ring Jon");
+            after.versions = vec![version("I will ring jon", Some(CLEAN_UP), 7)];
+            let mut busy = ready.clone();
+            busy.running = Some(running("d", "I will"));
+            let acting = ReviewActions::of_dictation(&busy, "d", Some(&before));
+            assert!(
+                !panel_actions::refreshed(opened, &acting),
+                "not while it runs"
+            );
+            let changed = ReviewActions::of_dictation(&ready, "d", Some(&after));
+            assert!(
+                panel_actions::refreshed(opened, &changed),
+                "the result came"
+            );
+            assert!(!panel_actions::refreshed(changed.stamp(), &changed), "once");
+            let unchanged = ReviewActions::of_dictation(&ready, "d", Some(&before));
+            assert!(
+                !panel_actions::refreshed(opened, &unchanged),
+                "nothing changed"
+            );
+            assert!(
+                panel_actions::refreshed(changed.stamp(), &unchanged),
+                "an undo back to the original"
+            );
+            // The editor shows the action's text; the user saves it as it is.
+            let shown = after.text.trim();
+            assert_eq!(
+                replacement_offer(before.text.trim(), shown, &[]),
+                Some(("jon".into(), "Jon".into())),
+                "a stale original would offer what the action wrote"
+            );
+            assert_eq!(
+                save_edit(shown, shown),
+                Save::Unchanged,
+                "refreshed: no edit"
+            );
+            assert_eq!(
+                replacement_offer(shown, "I will ring Jon soon", &[]),
+                None,
+                "only what the user typed counts"
+            );
+        }
     }
 }

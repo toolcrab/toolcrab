@@ -1121,6 +1121,12 @@ dictation:
     action_cancel: "%{action}をキャンセル"
     get_model: "テキストを整えるにはテキストモデルをダウンロードしてください"
     get_model_settings: "設定を開く"
+    sending_in: "%{seconds} 秒後に送信…"
+    sending_now: "送信中…"
+    dont_send: "送信しない"
+    dont_send_tooltip: "カウントダウンを止めて、ここでテキストを編集する"
+    send_now: "今すぐ送信"
+    send_now_tooltip: "テキストを貼り付けて今すぐ送信する"
   language_hint:
     only: "%{language} のようです。音声入力は %{chosen} のみに設定されています。"
     several: "%{language} のようです。%{language} は音声入力の言語に含まれていません。"

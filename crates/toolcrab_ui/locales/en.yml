@@ -1176,6 +1176,12 @@ dictation:
     action_cancel: "Cancel %{action}"
     get_model: "Download the text model to clean up the text"
     get_model_settings: "Open Settings"
+    sending_in: "Sending in %{seconds} s…"
+    sending_now: "Sending…"
+    dont_send: "Don't send"
+    dont_send_tooltip: "Stop the countdown and keep the text here to edit"
+    send_now: "Send now"
+    send_now_tooltip: "Paste the text and send it now"
   language_hint:
     only: "Sounds like %{language}. Dictation is set to %{chosen} only."
     several: "Sounds like %{language}. %{language} is not among your dictation languages."

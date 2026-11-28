@@ -1214,6 +1214,12 @@ dictation:
     action_cancel: "Перервати «%{action}»"
     get_model: "Завантажте текстову модель, щоб чистити текст"
     get_model_settings: "Відкрити налаштування"
+    sending_in: "Надсилання через %{seconds} с…"
+    sending_now: "Надсилання…"
+    dont_send: "Не надсилати"
+    dont_send_tooltip: "Зупинити відлік і залишити текст тут для редагування"
+    send_now: "Надіслати зараз"
+    send_now_tooltip: "Вставити текст і одразу надіслати"
   language_hint:
     only: "Схоже, це мова «%{language}». Диктування налаштоване лише на мову «%{chosen}»."
     several: "Схоже, це мова «%{language}». Її немає серед ваших мов диктування."

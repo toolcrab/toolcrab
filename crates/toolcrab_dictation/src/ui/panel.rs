@@ -10,6 +10,7 @@
 //! the app the user dictates into only when the user clicks into that field, and gives it back
 //! before a paste.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,7 +40,8 @@ use super::panel_actions::{
 };
 use super::section::{language_hint, language_hint_view};
 use crate::commands::{
-    DISCARD, REVIEW_CLOSE, REVIEW_COPY, REVIEW_PASTE, STOP, TOGGLE, action_failure_text,
+    DISCARD, REVIEW_CLOSE, REVIEW_COPY, REVIEW_HOLD, REVIEW_PASTE, STOP, TOGGLE,
+    action_failure_text,
 };
 use crate::service::{
     AfterStop, Dictation, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE, PASTE_FAILED, Review,
@@ -91,6 +93,8 @@ pub const MARGIN: f64 = 24.0;
 pub const CARET_GAP: f64 = 8.0;
 /// How often the level and the time are redrawn while recording.
 const TICK: Duration = Duration::from_millis(60);
+/// How often the countdown of a paste-and-send is redrawn.
+const COUNTDOWN_TICK: Duration = Duration::from_millis(200);
 /// Bars of the level meter.
 pub(super) const BARS: usize = 5;
 /// Peaks this far below full scale (dB) show no bar.
@@ -300,7 +304,9 @@ pub fn press(
     let Some(reviewed) = reviewed.filter(|_| matches!(phase, Phase::Review { .. })) else {
         return Press::Toggle;
     };
-    if hotkey == ReviewHotkey::NewDictation {
+    // During the countdown of a paste-and-send the hotkey skips the wait, whatever the setting.
+    let sending = matches!(reviewed.review.state, ReviewState::Sending { .. });
+    if hotkey == ReviewHotkey::NewDictation && !sending {
         return Press::Toggle;
     }
     let pasting = matches!(reviewed.review.state, ReviewState::Pasting { .. });
@@ -312,8 +318,45 @@ pub fn press(
         return Press::Copy;
     }
     Press::Paste {
-        send: hotkey == ReviewHotkey::PasteAndSend && sends,
+        send: sending || hotkey == ReviewHotkey::PasteAndSend && sends,
     }
+}
+
+/// How often the panel is redrawn in `phase` with `reviewed` in review: the level and the time
+/// while recording, the countdown of a paste-and-send; `None`: only on a change.
+pub fn tick_every(phase: Phase, reviewed: Option<&Reviewed>) -> Option<Duration> {
+    match phase {
+        Phase::Recording => Some(TICK),
+        Phase::Review { .. }
+            if reviewed.is_some_and(|r| matches!(r.review.state, ReviewState::Sending { .. })) =>
+        {
+            Some(COUNTDOWN_TICK)
+        }
+        _ => None,
+    }
+}
+
+/// The whole seconds before `review` is sent by itself at `now_ms` (`Clock::now_ms`), rounded
+/// up: 0 once its time is up; `None` without a countdown.
+pub fn countdown(review: &Review, now_ms: u64) -> Option<u64> {
+    match review.state {
+        ReviewState::Sending { until_ms } => Some(until_ms.saturating_sub(now_ms).div_ceil(1000)),
+        _ => None,
+    }
+}
+
+/// The command that stops the countdown of `review` before the panel changes what it would
+/// send; `None` without a countdown.
+pub fn hold_command(review: &Review) -> Option<Command> {
+    matches!(review.state, ReviewState::Sending { .. })
+        .then(|| Command::new(REVIEW_HOLD, json!({ "id": review.id })))
+}
+
+/// Whether the field holding `field` now differs from what the countdown of `reviewed` would
+/// send, so it is held (`hold_command`).
+pub fn holds_on_edit(reviewed: &Reviewed, field: &str) -> bool {
+    matches!(reviewed.review.state, ReviewState::Sending { .. })
+        && reviewed.text.as_deref() != Some(field)
 }
 
 /// The command of `press` for review `id` with the field's `field`; `None` for `Ignore`.
@@ -364,6 +407,9 @@ fn give_keys_back(window: &mut Window) {
 
 /// The line under the review field when the text cannot be pasted from here.
 const PASTE_YOURSELF: &str = key!("dictation.panel.paste_yourself");
+/// The line during the countdown of a paste-and-send, and once its time is up.
+const SENDING_IN: &str = key!("dictation.panel.sending_in");
+const SENDING_NOW: &str = key!("dictation.panel.sending_now");
 
 /// The dictation in review as the panel shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,6 +453,8 @@ pub struct ReviewButtons {
     pub enabled: bool,
     /// `Some(send)` while a paste is under way: the button that started it is shown busy.
     pub pasting: Option<bool>,
+    /// The countdown of a paste-and-send runs: Don't send and Send now instead.
+    pub sending: bool,
 }
 
 /// The buttons for `review` with the field holding `field` (`None` before it is filled), where
@@ -422,6 +470,7 @@ pub fn review_buttons(review: &Review, field: Option<&str>, sends: bool) -> Revi
         send: review.can_paste && sends,
         enabled: kept(field).is_some() && pasting.is_none(),
         pasting,
+        sending: matches!(review.state, ReviewState::Sending { .. }) && review.can_paste && sends,
     }
 }
 
@@ -431,6 +480,10 @@ pub enum ReviewAction {
     Send,
     Paste,
     Copy,
+    /// Stops the countdown (`hold_command`).
+    DontSend,
+    /// Pastes and sends at once, as Send.
+    SendNow,
 }
 
 impl ReviewButtons {
@@ -443,8 +496,11 @@ impl ReviewButtons {
     }
 
     /// The right group from left to right: Copy, always there, at the edge; the ones a session
-    /// may lack to its left.
+    /// may lack to its left. During the countdown Send now at the edge, Don't send beside it.
     pub fn order(&self) -> Vec<ReviewAction> {
+        if self.sending {
+            return vec![ReviewAction::DontSend, ReviewAction::SendNow];
+        }
         [
             (self.send, ReviewAction::Send),
             (self.paste, ReviewAction::Paste),
@@ -454,6 +510,44 @@ impl ReviewButtons {
         .filter_map(|(shown, action)| shown.then_some(action))
         .collect()
     }
+
+    /// Every right group these buttons may show for this review: the one of `order` and, where
+    /// a countdown can come or go, the other; the left group is fitted beside the widest.
+    pub fn groups(&self) -> Vec<Vec<ReviewAction>> {
+        let normal = Self {
+            sending: false,
+            ..*self
+        };
+        let mut groups = vec![normal.order()];
+        if self.send {
+            groups.push(
+                Self {
+                    sending: true,
+                    ..*self
+                }
+                .order(),
+            );
+        }
+        groups
+    }
+}
+
+/// The key of the label of `action`.
+fn right_label(action: ReviewAction) -> &'static str {
+    match action {
+        ReviewAction::Send => key!("dictation.panel.paste_send"),
+        ReviewAction::Paste => key!("dictation.panel.paste"),
+        ReviewAction::Copy => key!("dictation.panel.copy"),
+        ReviewAction::DontSend => key!("dictation.panel.dont_send"),
+        ReviewAction::SendNow => key!("dictation.panel.send_now"),
+    }
+}
+
+/// Unix milliseconds, the service clock's time (`Clock::now_ms`).
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
 }
 
 /// The field's text as a review command saves it: never blank, which the service refuses.
@@ -471,8 +565,19 @@ pub fn review_line(review: &Review) -> Option<&'static str> {
             ReviewFailure::NotInFront => NOT_PASTED_APP,
             ReviewFailure::Failed(_) => PASTE_FAILED,
         }),
+        ReviewState::Sending { .. } => Some(SENDING_IN),
         _ if !review.can_paste => Some(PASTE_YOURSELF),
         _ => None,
+    }
+}
+
+/// The text of the line over the review's buttons (`review_line`) at `now_ms`: the countdown
+/// with its seconds left.
+pub fn review_line_text(review: &Review, now_ms: u64) -> Option<String> {
+    match countdown(review, now_ms) {
+        Some(0) => Some(t!(SENDING_NOW)),
+        Some(seconds) => Some(t!(SENDING_IN, seconds = seconds)),
+        None => review_line(review).map(|key| t!(key)),
     }
 }
 
@@ -954,7 +1059,7 @@ pub(super) fn hotkey(cx: &App) -> Option<String> {
 }
 
 /// The width of `text` in a small button's font, in points.
-fn label_width(text: &str, window: &Window) -> f64 {
+pub(super) fn label_width(text: &str, window: &Window) -> f64 {
     let font = window.text_style().font();
     let run = gpui::TextRun {
         len: text.len(),
@@ -976,11 +1081,158 @@ fn dispatch(name: &'static str, cx: &mut App) {
     host::dispatch(Command::new(name, json!({})), cx);
 }
 
+/// A click in the group of text actions (`action_group`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum GroupClick {
+    /// The action with this id.
+    Run(String),
+    Undo,
+}
+
+/// Takes the clicks of `action_group`.
+pub(super) type OnGroupClick = Rc<dyn Fn(GroupClick, &mut Window, &mut App)>;
+
+/// The labels of the text actions and of "More", with their buttons' widths, in points.
+pub(super) struct Measured {
+    labels: Vec<String>,
+    widths: Vec<f64>,
+    more_label: String,
+    more_width: f64,
+}
+
+impl Measured {
+    pub(super) fn of(actions: &ReviewActions, window: &Window) -> Self {
+        let labels: Vec<String> = actions.actions.iter().map(|a| label(a).text()).collect();
+        let widths = labels
+            .iter()
+            .map(|l| panel_actions::button_width(label_width(l, window)))
+            .collect();
+        let more_label = t!("dictation.panel.more");
+        let more_width =
+            label_width(&more_label, window) + panel_actions::BUTTON_PAD + panel_actions::CARET;
+        Self {
+            labels,
+            widths,
+            more_label,
+            more_width,
+        }
+    }
+
+    /// How many action buttons show in `room` (`panel_actions::fitting`).
+    pub(super) fn fit(&self, room: f64) -> usize {
+        panel_actions::fitting(&self.widths, self.more_width, room)
+    }
+}
+
+/// The buttons of `left` for `actions` labelled by `measured`: the action buttons, "More" with
+/// the rest in a menu opening at `menu` (its anchor and the most height it takes), Undo; or
+/// Cancel while one runs. `prefix` makes the element ids; a click goes to `on_click`, Cancel
+/// cancels the action at work.
+pub(super) fn action_group(
+    left: &Left,
+    actions: &ReviewActions,
+    measured: Measured,
+    prefix: &str,
+    menu: (gpui::Anchor, f32),
+    on_click: OnGroupClick,
+) -> Vec<gpui::AnyElement> {
+    let id = |name: &str| SharedString::from(format!("{prefix}-{name}"));
+    let max_w = px(panel_actions::MAX_ACTION_WIDTH as f32);
+    match left {
+        Left::Empty => Vec::new(),
+        Left::Running { action, cancelling } => {
+            let label = t!("dictation.panel.action_cancel", action = action.text());
+            vec![
+                Button::new(id("cancel"))
+                    .small()
+                    .icon(Spinner::new())
+                    .label(label.clone())
+                    .tooltip(toolcrab_ui::tooltip::text(label))
+                    .disabled(*cancelling)
+                    .on_click(|_, _, cx| {
+                        host::dispatch(cancel_command(), cx);
+                    })
+                    .into_any_element(),
+            ]
+        }
+        Left::Actions {
+            shown,
+            more,
+            enabled,
+            undo,
+        } => {
+            let (shown, enabled) = (*shown, *enabled);
+            let Measured {
+                labels, more_label, ..
+            } = measured;
+            let mut group: Vec<gpui::AnyElement> = actions.actions[..shown]
+                .iter()
+                .zip(&labels)
+                .map(|(action, label)| {
+                    let (action, on_click) = (action.id.clone(), on_click.clone());
+                    Button::new(id(&action))
+                        .small()
+                        .max_w(max_w)
+                        .label(label.clone())
+                        .tooltip(toolcrab_ui::tooltip::text(label.clone()))
+                        .disabled(!enabled)
+                        .on_click(move |_, window, cx| {
+                            on_click(GroupClick::Run(action.clone()), window, cx)
+                        })
+                        .into_any_element()
+                })
+                .collect();
+            if *more {
+                let button = Button::new(id("more"))
+                    .small()
+                    .label(more_label)
+                    .dropdown_caret(true)
+                    .disabled(!enabled);
+                group.push(if enabled {
+                    let rest: Vec<(String, String)> = actions.actions[shown..]
+                        .iter()
+                        .zip(&labels[shown..])
+                        .map(|(a, l)| (a.id.clone(), l.clone()))
+                        .collect();
+                    let (anchor, room) = menu;
+                    let on_click = on_click.clone();
+                    button
+                        .dropdown_menu_with_anchor(anchor, move |menu, _, _| {
+                            let menu = menu.max_h(px(room)).scrollable(true);
+                            rest.iter().fold(menu, |menu, (action, label)| {
+                                let (action, on_click) = (action.clone(), on_click.clone());
+                                menu.item(PopupMenuItem::new(label.clone()).on_click(
+                                    move |_, window, cx| {
+                                        on_click(GroupClick::Run(action.clone()), window, cx)
+                                    },
+                                ))
+                            })
+                        })
+                        .into_any_element()
+                } else {
+                    button.into_any_element()
+                });
+            }
+            group.extend(undo.as_ref().map(|undo| {
+                let tooltip = match &undo.action {
+                    Some(action) => t!("dictation.panel.undo", action = action.text()),
+                    None => t!("dictation.panel.undo_edit"),
+                };
+                icon_button(id("undo"), IconName::Undo2, tooltip)
+                    .disabled(!undo.enabled)
+                    .on_click(move |_, window, cx| on_click(GroupClick::Undo, window, cx))
+                    .into_any_element()
+            }));
+            group
+        }
+    }
+}
+
 struct PanelView {
     model: Entity<DictationModel>,
     shared: Arc<Shared>,
-    /// Redraws the level and the time; only while recording.
-    tick: Option<Task<()>>,
+    /// Redraws every so often (`tick_every`), with that interval.
+    tick: Option<(Duration, Task<()>)>,
     /// The phase last followed, to drop `confirming` when it changes.
     phase: Phase,
     /// Cancel was clicked on a long recording: the panel asks before discarding it.
@@ -1027,18 +1279,21 @@ impl PanelView {
             self.phase = phase;
             self.confirming = false;
         }
-        if phase != Phase::Recording {
-            self.tick = None;
-        } else if self.tick.is_none() {
-            self.tick = Some(cx.spawn(async move |view, cx| {
+        let every = tick_every(phase, self.model.read(cx).review.as_ref());
+        if self.tick.as_ref().map(|(at, _)| *at) == every {
+            return;
+        }
+        self.tick = every.map(|every| {
+            let task = cx.spawn(async move |view, cx| {
                 loop {
-                    cx.background_executor().timer(TICK).await;
+                    cx.background_executor().timer(every).await;
                     if view.update(cx, |_, cx| cx.notify()).is_err() {
                         return;
                     }
                 }
-            }));
-        }
+            });
+            (every, task)
+        });
     }
 
     fn recording(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -1207,9 +1462,16 @@ impl PanelView {
         let text = reviewed.text.unwrap_or_default();
         let state = cx.new(|cx| TextareaState::new(window, cx));
         state.update(cx, |input, cx| input.set_value(text, window, cx));
-        // The buttons follow whether the field holds text.
-        let changes = cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
+        // The buttons follow whether the field holds text; typing stops a countdown.
+        let changes = cx.subscribe(&state, |view, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                let field = state.read(cx).value().to_string();
+                if let Some(reviewed) = view.model.read(cx).review.as_ref()
+                    && holds_on_edit(reviewed, &field)
+                    && let Some(hold) = hold_command(&reviewed.review)
+                {
+                    host::dispatch(hold, cx);
+                }
                 cx.notify();
             }
         });
@@ -1221,8 +1483,23 @@ impl PanelView {
         });
     }
 
-    /// A click into the field: the window takes the keyboard, never before.
+    /// Stops the countdown of the review open, if it has one.
+    fn hold(&self, cx: &mut Context<Self>) {
+        let hold = self
+            .model
+            .read(cx)
+            .review
+            .as_ref()
+            .and_then(|r| hold_command(&r.review));
+        if let Some(hold) = hold {
+            host::dispatch(hold, cx);
+        }
+    }
+
+    /// A click into the field: the countdown stops and the window takes the keyboard, never
+    /// before.
     fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hold(cx);
         if !self.takes_keys {
             return;
         }
@@ -1284,6 +1561,7 @@ impl PanelView {
             return;
         };
         let text = self.text(&id, cx);
+        self.hold(cx);
         host::dispatch(command(&id, text.as_deref()), cx);
     }
 
@@ -1302,6 +1580,7 @@ impl PanelView {
                 send: false,
                 enabled: false,
                 pasting: None,
+                sending: false,
             })
             .acting(acting);
         let size_tooltip = if tall {
@@ -1396,21 +1675,23 @@ impl PanelView {
             });
         let line = reviewed
             .as_ref()
-            .and_then(|r| review_line(&r.review))
-            .map(|key| line_box().child(div().min_w_0().truncate().child(t!(key))));
+            .and_then(|r| review_line_text(&r.review, now_ms()))
+            .map(|text| line_box().child(div().min_w_0().truncate().child(text)));
         let pasting = |send| buttons.pasting == Some(send);
-        let right: Vec<f64> = buttons
-            .order()
+        // Fitted beside the widest right group, so the actions stay put as a countdown ends.
+        let right = buttons
+            .groups()
             .into_iter()
-            .map(|action| {
-                let label = t!(match action {
-                    ReviewAction::Send => "dictation.panel.paste_send",
-                    ReviewAction::Paste => "dictation.panel.paste",
-                    ReviewAction::Copy => "dictation.panel.copy",
-                });
-                label_width(&label, window) + panel_actions::BUTTON_PAD
+            .map(|group| {
+                group
+                    .into_iter()
+                    .map(|action| {
+                        label_width(&t!(right_label(action)), window) + panel_actions::BUTTON_PAD
+                    })
+                    .collect::<Vec<f64>>()
             })
-            .collect();
+            .max_by(|a, b| panel_actions::spread(a).total_cmp(&panel_actions::spread(b)))
+            .unwrap_or_default();
         let left = reviewed
             .as_ref()
             .map(|r| self.actions_group(r, field.as_deref(), &right, window, cx));
@@ -1429,29 +1710,45 @@ impl PanelView {
                     .children(left.into_iter().flatten()),
             )
             .children(buttons.order().into_iter().map(|action| {
-                let (id, label, tooltip) = match action {
+                let (id, tooltip) = match action {
                     ReviewAction::Send => (
                         "dictation-review-send",
-                        t!("dictation.panel.paste_send"),
                         t!("dictation.panel.paste_send_tooltip"),
                     ),
                     ReviewAction::Paste => (
                         "dictation-review-paste",
-                        t!("dictation.panel.paste"),
                         t!("dictation.panel.paste_tooltip"),
                     ),
-                    ReviewAction::Copy => (
-                        "dictation-review-copy",
-                        t!("dictation.panel.copy"),
-                        t!("dictation.panel.copy_tooltip"),
+                    ReviewAction::Copy => {
+                        ("dictation-review-copy", t!("dictation.panel.copy_tooltip"))
+                    }
+                    ReviewAction::DontSend => (
+                        "dictation-review-dont-send",
+                        t!("dictation.panel.dont_send_tooltip"),
+                    ),
+                    ReviewAction::SendNow => (
+                        "dictation-review-send-now",
+                        t!("dictation.panel.send_now_tooltip"),
                     ),
                 };
                 let button = Button::new(id)
                     .small()
-                    .label(label)
+                    .label(t!(right_label(action)))
                     .tooltip(toolcrab_ui::tooltip::text(tooltip))
-                    .disabled(!buttons.enabled);
+                    .disabled(!buttons.enabled && action != ReviewAction::DontSend);
                 match action {
+                    ReviewAction::DontSend => {
+                        button.ghost().on_click(cx.listener(|view, _, _, cx| {
+                            view.hold(cx);
+                        }))
+                    }
+                    ReviewAction::SendNow => {
+                        button
+                            .primary()
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.review_command(REVIEW_PASTE, Some(true), window, cx)
+                            }))
+                    }
                     ReviewAction::Send => button.loading(pasting(true)).on_click(cx.listener(
                         |view, _, window, cx| {
                             view.review_command(REVIEW_PASTE, Some(true), window, cx)
@@ -1533,112 +1830,27 @@ impl PanelView {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let actions = &reviewed.actions;
-        let labels: Vec<String> = actions.actions.iter().map(|a| label(a).text()).collect();
-        let widths: Vec<f64> = labels
-            .iter()
-            .map(|l| panel_actions::button_width(label_width(l, window)))
-            .collect();
-        let more_label = t!("dictation.panel.more");
-        let more_width =
-            label_width(&more_label, window) + panel_actions::BUTTON_PAD + panel_actions::CARET;
-        let fit = panel_actions::fitting(&widths, more_width, panel_actions::left_room(right));
+        let measured = Measured::of(actions, window);
+        let fit = measured.fit(panel_actions::left_room(right));
         let pasting = matches!(reviewed.review.state, ReviewState::Pasting { .. });
-        let max_w = px(panel_actions::MAX_ACTION_WIDTH as f32);
-        match panel_actions::left(actions, field, pasting, fit) {
-            Left::Empty => Vec::new(),
-            Left::Running { action, cancelling } => {
-                let label = t!("dictation.panel.action_cancel", action = action.text());
-                vec![
-                    Button::new("dictation-action-cancel")
-                        .small()
-                        .icon(Spinner::new())
-                        .label(label.clone())
-                        .tooltip(toolcrab_ui::tooltip::text(label))
-                        .disabled(cancelling)
-                        .on_click(|_, _, cx| {
-                            host::dispatch(cancel_command(), cx);
-                        })
-                        .into_any_element(),
-                ]
-            }
-            Left::Actions {
-                shown,
-                more,
-                enabled,
-                undo,
-            } => {
-                let mut group: Vec<gpui::AnyElement> = actions.actions[..shown]
-                    .iter()
-                    .zip(&labels)
-                    .map(|(action, label)| {
-                        let id = action.id.clone();
-                        Button::new(SharedString::from(format!("dictation-action-{id}")))
-                            .small()
-                            .max_w(max_w)
-                            .label(label.clone())
-                            .tooltip(toolcrab_ui::tooltip::text(label.clone()))
-                            .disabled(!enabled)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.action_command(|d, text| run_command(d, &id, text), cx)
-                            }))
-                            .into_any_element()
-                    })
-                    .collect();
-                if more {
-                    let button = Button::new("dictation-action-more")
-                        .small()
-                        .label(more_label)
-                        .dropdown_caret(true)
-                        .disabled(!enabled);
-                    group.push(if enabled {
-                        let rest: Vec<(String, String)> = actions.actions[shown..]
-                            .iter()
-                            .zip(&labels[shown..])
-                            .map(|(a, l)| (a.id.clone(), l.clone()))
-                            .collect();
-                        let view = cx.entity().downgrade();
-                        // Upward over the field, inside the panel's window.
-                        let room = f32::from(window.viewport_size().height) - SIZE.1 as f32;
-                        button
-                            .dropdown_menu_with_anchor(
-                                gpui::Anchor::BottomLeft,
-                                move |menu, _, _| {
-                                    let menu = menu.max_h(px(room)).scrollable(true);
-                                    rest.iter().fold(menu, |menu, (id, label)| {
-                                        let (id, view) = (id.clone(), view.clone());
-                                        menu.item(PopupMenuItem::new(label.clone()).on_click(
-                                            move |_, _, cx| {
-                                                let _ = view.update(cx, |view, cx| {
-                                                    view.action_command(
-                                                        |d, text| run_command(d, &id, text),
-                                                        cx,
-                                                    )
-                                                });
-                                            },
-                                        ))
-                                    })
-                                },
-                            )
-                            .into_any_element()
-                    } else {
-                        button.into_any_element()
-                    });
-                }
-                group.extend(undo.map(|undo| {
-                    let tooltip = match &undo.action {
-                        Some(action) => t!("dictation.panel.undo", action = action.text()),
-                        None => t!("dictation.panel.undo_edit"),
-                    };
-                    icon_button("dictation-action-undo", IconName::Undo2, tooltip)
-                        .disabled(!undo.enabled)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.action_command(|d, _| undo_command(d), cx)
-                        }))
-                        .into_any_element()
-                }));
-                group
-            }
-        }
+        let left = panel_actions::left(actions, field, pasting, fit);
+        let view = cx.entity().downgrade();
+        let on_click = Rc::new(move |click: GroupClick, _: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |view, cx| match click {
+                GroupClick::Run(id) => view.action_command(|d, text| run_command(d, &id, text), cx),
+                GroupClick::Undo => view.action_command(|d, _| undo_command(d), cx),
+            });
+        });
+        // Upward over the field, inside the panel's window.
+        let room = f32::from(window.viewport_size().height) - SIZE.1 as f32;
+        action_group(
+            &left,
+            actions,
+            measured,
+            "dictation-action",
+            (gpui::Anchor::BottomLeft, room),
+            on_click,
+        )
     }
 
     fn transcribing(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -2656,7 +2868,8 @@ mod tests {
                 paste: true,
                 send: true,
                 enabled: true,
-                pasting: None
+                pasting: None,
+                sending: false
             }
         );
         let no_send = all(ReviewState::Open, true, text, false);
@@ -3091,5 +3304,184 @@ mod tests {
             Press::Paste { send: false },
             "once it ended"
         );
+    }
+
+    fn sending(until_ms: u64) -> ReviewState {
+        ReviewState::Sending { until_ms }
+    }
+
+    #[test]
+    fn the_countdown_rounds_the_seconds_left_up_and_says_now_once_it_is_up() {
+        let at = |now| countdown(&review(sending(10_000), true), now);
+        assert_eq!(at(8_000), Some(2), "2000 ms left");
+        assert_eq!(at(8_001), Some(2), "1999 ms left");
+        assert_eq!(at(9_000), Some(1), "1000 ms left");
+        assert_eq!(at(9_999), Some(1), "1 ms left");
+        assert_eq!(at(10_000), Some(0), "0 ms left");
+        assert_eq!(at(12_000), Some(0), "after until_ms: the service sends");
+        assert_eq!(at(0), Some(10), "a clock behind");
+        assert_eq!(countdown(&review(ReviewState::Open, true), 0), None);
+        let text = |now| review_line_text(&review(sending(10_000), true), now);
+        assert_eq!(text(8_000).as_deref(), Some("Sending in 2 s…"));
+        assert_eq!(text(9_999).as_deref(), Some("Sending in 1 s…"));
+        assert_eq!(text(10_000).as_deref(), Some("Sending…"));
+        assert_eq!(text(10_001).as_deref(), Some("Sending…"));
+        assert_eq!(
+            review_line(&review(sending(1), false)),
+            Some(SENDING_IN),
+            "the countdown wins over the copy line"
+        );
+        let open = review_line_text(&review(ReviewState::Open, false), 0);
+        assert_eq!(open, Some(t!(PASTE_YOURSELF)), "as before otherwise");
+        assert_eq!(review_line_text(&review(ReviewState::Open, true), 0), None);
+    }
+
+    #[test]
+    fn the_countdown_is_one_line_over_the_buttons_and_redrawn_every_200_ms() {
+        let phase = Phase::Review { decoding: false };
+        let counting = reviewed(sending(5), true, Some("w"));
+        assert_eq!(
+            shape(phase, Some(&counting), false, Above::NOTHING),
+            Shape::Review {
+                tall: false,
+                lines: 1
+            }
+        );
+        assert_eq!(tick_every(phase, Some(&counting)), Some(COUNTDOWN_TICK));
+        assert_eq!(COUNTDOWN_TICK, Duration::from_millis(200));
+        let open = reviewed(ReviewState::Open, true, Some("w"));
+        assert_eq!(tick_every(phase, Some(&open)), None, "held: no redraws");
+        assert_eq!(tick_every(phase, None), None);
+        assert_eq!(tick_every(Phase::Recording, Some(&counting)), Some(TICK));
+        assert_eq!(tick_every(Phase::Transcribing, None), None);
+        assert_eq!(tick_every(Phase::Idle, None), None);
+    }
+
+    #[test]
+    fn during_the_countdown_the_right_group_is_dont_send_and_send_now_at_the_edge() {
+        use ReviewAction::{Copy, DontSend, Paste, Send, SendNow};
+        let buttons = review_buttons(&review(sending(5), true), Some("w"), true);
+        assert!(buttons.sending && buttons.enabled);
+        assert_eq!(buttons.order(), [DontSend, SendNow]);
+        assert_eq!(
+            buttons.groups(),
+            [vec![Send, Paste, Copy], vec![DontSend, SendNow]],
+            "the left group is fitted beside both"
+        );
+        let held = review_buttons(&review(ReviewState::Open, true), Some("w"), true);
+        assert_eq!(held.order(), [Send, Paste, Copy], "held: the normal review");
+        assert_eq!(held.groups(), buttons.groups(), "the same slots either way");
+        let no_send = review_buttons(&review(ReviewState::Open, true), Some("w"), false);
+        assert_eq!(
+            no_send.groups(),
+            [vec![Paste, Copy]],
+            "no countdown can come"
+        );
+        let blank = review_buttons(&review(sending(5), true), Some(" "), true);
+        assert!(!blank.enabled, "Send now needs text; Don't send never does");
+        let copy_only = review_buttons(&review(sending(5), false), Some("w"), true);
+        assert_eq!(copy_only.order(), [Copy], "nothing to send from here");
+    }
+
+    #[test]
+    fn typing_a_click_or_an_action_holds_the_countdown_first() {
+        let counting = reviewed(sending(5), true, Some("the words"));
+        assert!(
+            !holds_on_edit(&counting, "the words"),
+            "filled: nothing typed"
+        );
+        assert!(holds_on_edit(&counting, "the words!"), "typed");
+        assert!(holds_on_edit(&counting, ""), "emptied");
+        let open = reviewed(ReviewState::Open, true, Some("the words"));
+        assert!(!holds_on_edit(&open, "typed"), "no countdown to hold");
+        let hold = hold_command(&counting.review).unwrap();
+        assert_eq!(
+            (hold.name.as_str(), hold.args),
+            (REVIEW_HOLD, json!({ "id": "a" }))
+        );
+        assert_eq!(hold_command(&open.review), None);
+        for state in [
+            ReviewState::Pasting { send: true },
+            ReviewState::Failed(ReviewFailure::NotInFront),
+        ] {
+            assert_eq!(hold_command(&review(state, true)), None);
+        }
+    }
+
+    #[test]
+    fn the_hotkey_during_the_countdown_sends_at_once_whatever_the_setting() {
+        let text = Some("words");
+        for hotkey in [
+            ReviewHotkey::Paste,
+            ReviewHotkey::PasteAndSend,
+            ReviewHotkey::NewDictation,
+        ] {
+            assert_eq!(
+                pressed(sending(5), true, text, Some("words"), hotkey, true),
+                Press::Paste { send: true },
+                "{hotkey:?}"
+            );
+            assert_eq!(
+                pressed(sending(5), true, text, Some(" "), hotkey, true),
+                Press::Ignore,
+                "an emptied field is never sent: {hotkey:?}"
+            );
+        }
+        assert_eq!(
+            pressed(sending(5), true, text, None, ReviewHotkey::Paste, true),
+            Press::Paste { send: true },
+            "no field yet: the dictation's own text"
+        );
+        let command = press_command(Press::Paste { send: true }, "a", Some("edited")).unwrap();
+        assert_eq!(
+            (command.name.as_str(), command.args),
+            (
+                REVIEW_PASTE,
+                json!({ "id": "a", "text": "edited", "send": true })
+            )
+        );
+    }
+
+    #[test]
+    fn a_chain_running_holds_the_paste_buttons_in_every_after_stop_mode() {
+        let running = Running {
+            id: "a".into(),
+            action: "clean_up".into(),
+            partial: String::new(),
+            chain_left: 1,
+            cancelling: false,
+        };
+        // A chain in review (`AfterStop::Review`) and one held from a countdown; with paste and
+        // paste-and-send there is no review until the chain ends.
+        for state in [ReviewState::Open, sending(5)] {
+            let mut snapshot = in_review(State::Done, true);
+            snapshot.review.as_mut().unwrap().state = state.clone();
+            snapshot.action = Some(running.clone());
+            let reviewed = super::reviewed(&snapshot).unwrap();
+            assert!(reviewed.actions.acting());
+            let buttons = review_buttons(&reviewed.review, Some("the words"), true)
+                .acting(reviewed.actions.acting());
+            assert!(!buttons.enabled, "{state:?}");
+            let phase = Phase::Review { decoding: false };
+            assert_eq!(
+                press(
+                    phase,
+                    Some(&reviewed),
+                    Some("the words"),
+                    ReviewHotkey::Paste,
+                    true
+                ),
+                Press::Ignore,
+                "{state:?}"
+            );
+        }
+        let mut no_review = in_review(State::Done, false);
+        no_review.action = Some(running);
+        assert_eq!(
+            phase(&no_review),
+            Phase::Idle,
+            "paste modes: the panel is down"
+        );
+        assert_eq!(super::reviewed(&no_review), None);
     }
 }

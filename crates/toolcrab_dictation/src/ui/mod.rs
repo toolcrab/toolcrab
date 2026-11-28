@@ -229,6 +229,8 @@ pub struct DictationModel {
     pub actions: Rc<Vec<Action>>,
     /// `Snapshot::rewriter`.
     pub rewriter: RewriterState,
+    /// The text actions, the one at work and its last failure, for the list's open row.
+    pub text_actions: panel_actions::ActionsState,
 }
 
 impl DictationModel {
@@ -266,6 +268,7 @@ impl DictationModel {
                 probe: None,
                 actions: Rc::default(),
                 rewriter: RewriterState::default(),
+                text_actions: panel_actions::ActionsState::default(),
             };
             model.follow(&shared);
             model
@@ -392,6 +395,13 @@ impl DictationModel {
             .unwrap_or_default();
         if *self.actions != actions || self.rewriter != rewriter {
             (self.actions, self.rewriter) = (Rc::new(actions), rewriter);
+            changed = true;
+        }
+        let text_actions = shared
+            .read_snapshot(panel_actions::ActionsState::of)
+            .unwrap_or_default();
+        if self.text_actions != text_actions {
+            self.text_actions = text_actions;
             changed = true;
         }
         changed
