@@ -485,6 +485,9 @@ fn text_model_state(kind: ModelKind, slot: usize, cx: &App) -> Div {
     );
     if text.as_ref().is_some_and(|text| text.loaded == Some(kind)) {
         view.text = t!("settings.dictation.text_model_in_memory");
+    } else if matches!(state, None | Some(ModelState::Missing)) {
+        // The row's description gives the size already.
+        view.text = t!("settings.dictation.text_model_missing");
     }
     let args = json!({ "id": kind.id() });
     let row = h_flex().justify_end();
@@ -579,6 +582,24 @@ fn state_row(
     row
 }
 
+/// The plain name of text model `kind`, as the choice and the advice name it.
+fn text_model_name(kind: ModelKind) -> String {
+    match kind {
+        ModelKind::Gemma4E2b => t!("settings.dictation.text_model_small"),
+        ModelKind::Gemma4E4b => t!("settings.dictation.text_model_standard"),
+        ModelKind::Gemma4_12b => t!("settings.dictation.text_model_large"),
+    }
+}
+
+/// The label of text model `kind`'s row: its plain name and what it is for.
+fn text_model_row_label(kind: ModelKind) -> &'static str {
+    match kind {
+        ModelKind::Gemma4E2b => key!("settings.dictation.text_model_small_row"),
+        ModelKind::Gemma4E4b => key!("settings.dictation.text_model_standard_row"),
+        ModelKind::Gemma4_12b => key!("settings.dictation.text_model_large_row"),
+    }
+}
+
 /// What the text model advice says for a machine with `memory` bytes when `chosen` is chosen,
 /// and the model it offers to switch to.
 fn text_advice(memory: u64, chosen: ModelKind) -> (String, Option<ModelKind>) {
@@ -590,10 +611,7 @@ fn text_advice(memory: u64, chosen: ModelKind) -> (String, Option<ModelKind>) {
     }
     if chosen == advised {
         let text = if better {
-            t!(
-                "settings.dictation.text_model_advice_better",
-                model = text_model(large).name
-            )
+            t!("settings.dictation.text_model_advice_better")
         } else {
             t!("settings.dictation.model_advice_fits")
         };
@@ -602,7 +620,7 @@ fn text_advice(memory: u64, chosen: ModelKind) -> (String, Option<ModelKind>) {
     (
         t!(
             "settings.dictation.model_advice_switch",
-            model = text_model(advised).name
+            model = text_model_name(advised)
         ),
         Some(advised),
     )
@@ -617,7 +635,12 @@ fn text_model_group(current: &DictationSettings, memory: Option<u64>) -> Group {
         .collect();
     let options = offered
         .iter()
-        .map(|model| (SharedString::from(model.kind.id()), model.name.into()))
+        .map(|model| {
+            (
+                SharedString::from(model.kind.id()),
+                text_model_name(model.kind).into(),
+            )
+        })
         .collect();
     let choice = Control::words("dictation.text_model", options, |cx| {
         SharedString::from(dictation_settings(cx).text_model().id())
@@ -642,48 +665,42 @@ fn text_model_group(current: &DictationSettings, memory: Option<u64>) -> Group {
         );
     if let Some(memory) = memory {
         let (text, switch) = text_advice(memory, current.text_model());
-        group = group.row(Row::new(
-            Text::Key(key!("settings.dictation.text_model_advice")),
-            Control::custom("dictation_text_model_advice", move |_, _, cx| {
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(text.clone()),
-                    )
-                    .when_some(switch, |line, kind| {
-                        line.child(
-                            Button::new("dictation-text-model-advice")
-                                .label(t!("settings.dictation.model_advice_use"))
-                                .small()
-                                .flex_none()
-                                .on_click(move |_, _, cx| {
-                                    host::store("dictation.text_model", json!(kind.id()), cx)
-                                }),
-                        )
-                    })
-                    .into_any_element()
-            }),
-        ));
+        // The advice is the row's description, so it wraps under the label.
+        group = group.row(
+            Row::new(
+                Text::Key(key!("settings.dictation.text_model_advice")),
+                Control::custom("dictation_text_model_advice", move |_, _, _| {
+                    let Some(kind) = switch else {
+                        return div().into_any_element();
+                    };
+                    Button::new("dictation-text-model-advice")
+                        .label(t!("settings.dictation.model_advice_use"))
+                        .small()
+                        .on_click(move |_, _, cx| {
+                            host::store("dictation.text_model", json!(kind.id()), cx)
+                        })
+                        .into_any_element()
+                }),
+            )
+            .description(Text::Plain(text)),
+        );
     }
     for (i, model) in offered.into_iter().enumerate() {
         let kind = model.kind;
-        let label = format!(
+        let technical = format!(
             "{} · {}",
             model.name,
             toolcrab_ui::i18n::bytes(model.file.bytes)
         );
-        group = group.row(Row::new(
-            Text::Plain(label),
-            Control::custom("dictation_text_model_state", move |_, _, cx| {
-                text_model_state(kind, i + 1, cx).into_any_element()
-            }),
-        ));
+        group = group.row(
+            Row::new(
+                Text::Key(text_model_row_label(kind)),
+                Control::custom("dictation_text_model_state", move |_, _, cx| {
+                    text_model_state(kind, i + 1, cx).into_any_element()
+                }),
+            )
+            .description(Text::Plain(technical)),
+        );
     }
     group.row(
         Row::new(Text::SettingLabel("dictation.text_model_keep"), keep).description(Text::Key(
@@ -1279,7 +1296,7 @@ mod tests {
     }
 
     /// The rows of the text model group for a machine with `memory`: the setting or the custom
-    /// kind of each, and the plain label of a model row.
+    /// kind of each, and the technical name of a model row.
     fn text_rows(settings: &Settings, memory: Option<u64>) -> Vec<String> {
         let groups = page_groups(
             settings,
@@ -1296,13 +1313,17 @@ mod tests {
         group
             .rows
             .iter()
-            .map(|row| match (row.setting(), &row.label) {
-                (Some(setting), _) => setting.to_string(),
-                (None, Text::Plain(label)) => label.split(" · ").next().unwrap().to_string(),
-                (None, _) => row.describe()["control"]["custom"]
-                    .as_str()
-                    .unwrap()
-                    .to_string(),
+            .map(|row| {
+                let custom = row.describe()["control"]["custom"].clone();
+                match (row.setting(), &row.description) {
+                    (Some(setting), _) => setting.to_string(),
+                    (None, Some(Text::Plain(technical)))
+                        if custom == "dictation_text_model_state" =>
+                    {
+                        technical.split(" · ").next().unwrap().to_string()
+                    }
+                    (None, _) => custom.as_str().unwrap().to_string(),
+                }
             })
             .collect()
     }
@@ -1360,6 +1381,62 @@ mod tests {
     }
 
     #[test]
+    fn the_text_models_have_plain_names_and_the_size_once() {
+        let groups = page_groups(
+            &Settings::default(),
+            &Capabilities::ALL,
+            &[],
+            Some(16 * GIB),
+            RewriterState::Absent,
+        );
+        let rows = &groups[1].rows;
+        let Control::Dropdown { options, .. } = &rows[0].control else {
+            panic!("the choice is a dropdown");
+        };
+        let names: Vec<&str> = options.iter().map(|(_, name)| name.as_ref()).collect();
+        assert_eq!(names, ["Small", "Standard", "Large"]);
+        let models: Vec<(String, String)> = rows[2..5]
+            .iter()
+            .map(|row| (row.label.text(), row.description.as_ref().unwrap().text()))
+            .collect();
+        for ((label, technical), (plain, name, size)) in models.iter().zip([
+            (
+                "Small — ",
+                "Gemma 4 E2B",
+                text_model(ModelKind::Gemma4E2b).file.bytes,
+            ),
+            (
+                "Standard — ",
+                "Gemma 4 E4B",
+                text_model(ModelKind::Gemma4E4b).file.bytes,
+            ),
+            (
+                "Large — ",
+                "Gemma 4 12B",
+                text_model(ModelKind::Gemma4_12b).file.bytes,
+            ),
+        ]) {
+            assert!(label.starts_with(plain), "{label}");
+            assert!(!label.contains("Gemma"), "{label}");
+            let size = toolcrab_ui::i18n::bytes(size);
+            assert_eq!(technical, &format!("{name} · {size}"));
+        }
+        assert_eq!(
+            toolcrab_ui::i18n::text_in("en", "settings.dictation.text_model_missing", &[]),
+            "Not downloaded",
+            "the state does not repeat the size"
+        );
+        let advice = &rows[1];
+        assert_eq!(
+            advice.describe()["control"]["custom"],
+            "dictation_text_model_advice"
+        );
+        assert!(
+            matches!(&advice.description, Some(Text::Plain(text)) if text.contains("The large model"))
+        );
+    }
+
+    #[test]
     fn the_text_model_advice_follows_the_memory_and_the_choice() {
         let (e2b, e4b, b12) = (
             ModelKind::Gemma4E2b,
@@ -1367,10 +1444,7 @@ mod tests {
             ModelKind::Gemma4_12b,
         );
         let switch = |name: &str| format!("Recommended for this computer: {name}");
-        assert_eq!(
-            text_advice(8 * GIB - 1, e4b),
-            (switch("Gemma 4 E2B"), Some(e2b))
-        );
+        assert_eq!(text_advice(8 * GIB - 1, e4b), (switch("Small"), Some(e2b)));
         assert_eq!(
             text_advice(8 * GIB - 1, e2b),
             ("Recommended for this computer".into(), None)
@@ -1379,26 +1453,20 @@ mod tests {
             text_advice(8 * GIB, e4b),
             ("Recommended for this computer".into(), None)
         );
-        assert_eq!(
-            text_advice(8 * GIB, e2b),
-            (switch("Gemma 4 E4B"), Some(e4b))
-        );
+        assert_eq!(text_advice(8 * GIB, e2b), (switch("Standard"), Some(e4b)));
         assert_eq!(
             text_advice(16 * GIB - 1, b12),
-            (switch("Gemma 4 E4B"), Some(e4b)),
+            (switch("Standard"), Some(e4b)),
             "a 12B it is not offered"
         );
         let (better, none) = text_advice(16 * GIB, e4b);
-        assert!(better.contains("Gemma 4 12B") && better.contains("writes better"));
+        assert!(better.contains("The large model") && better.contains("writes better"));
         assert_eq!(none, None);
         assert_eq!(
             text_advice(16 * GIB, b12),
             ("Writes best, and uses the most memory".into(), None)
         );
-        assert_eq!(
-            text_advice(64 * GIB, e2b),
-            (switch("Gemma 4 E4B"), Some(e4b))
-        );
+        assert_eq!(text_advice(64 * GIB, e2b), (switch("Standard"), Some(e4b)));
     }
 
     #[test]

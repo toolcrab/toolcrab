@@ -1,6 +1,7 @@
 //! The "What to say" row of the settings page: per voice command its name, the main built-in
 //! phrase of each chosen language, the user's own phrases each with its remove button and, at
-//! the edge, "Add phrase", which opens a form for a new phrase under that command's line. Its
+//! the edge, "Add phrase", which the phrases never cover: they wrap to more lines in the width
+//! left. It opens a form for a new phrase under that command's line. Its
 //! microphone button fills the field with what the speech model hears (`Probe`), as the model
 //! spells it.
 
@@ -215,20 +216,21 @@ pub fn render(chosen: &[String], window: &mut Window, cx: &mut App) -> AnyElemen
                 chip += 1;
                 let args = json!({ "command": command.key(), "phrase": phrase });
                 h_flex()
-                    .flex_none()
+                    .min_w_0()
                     .gap_1()
                     .pl_2()
                     .items_center()
                     .border_1()
                     .border_color(border)
                     .rounded(radius)
-                    .child(phrase)
+                    .child(div().min_w_0().child(phrase))
                     .child(
                         icon_button(
                             ("dictation-voice-phrase-remove", chip),
                             Lucide::X,
                             t!("settings.dictation.voice_phrase_remove"),
                         )
+                        .flex_none()
                         .on_click(move |_, _, cx| {
                             host::dispatch(Command::new(VOICE_PHRASE_REMOVE, args.clone()), cx);
                         }),
@@ -236,6 +238,16 @@ pub fn render(chosen: &[String], window: &mut Window, cx: &mut App) -> AnyElemen
                     .into_any_element()
             })
             .collect();
+        let last = row.builtin.len().saturating_sub(1);
+        // One item per phrase, so the line breaks between phrases; one too long wraps itself.
+        let said = row.builtin.into_iter().enumerate().map(|(n, phrase)| {
+            let phrase = if n < last {
+                format!("{phrase} ·")
+            } else {
+                phrase.to_string()
+            };
+            div().min_w_0().text_color(muted).child(phrase)
+        });
         let opening = form.clone();
         let line = h_flex()
             .w_full()
@@ -250,9 +262,7 @@ pub fn render(chosen: &[String], window: &mut Window, cx: &mut App) -> AnyElemen
                     .gap_x_2()
                     .gap_y_1()
                     .items_center()
-                    .when(!row.builtin.is_empty(), |said| {
-                        said.child(div().text_color(muted).child(row.builtin.join(" · ")))
-                    })
+                    .children(said)
                     .children(chips),
             )
             .child(

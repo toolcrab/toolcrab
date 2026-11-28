@@ -1091,6 +1091,44 @@ pub(super) fn label_width(text: &str, window: &Window) -> f64 {
     f64::from(f32::from(line.width()).ceil())
 }
 
+/// What the review's answer text is narrower than the window, in points: the field's margins
+/// (12 a side), its border (1 a side) and the text's padding (8 a side).
+const ANSWER_INSET: f32 = 42.0;
+
+/// Whether an answer of `lines` lines is pinned to its newest words in a field showing `room`
+/// lines; one that fits is drawn from the top.
+pub fn answer_pinned(lines: usize, room: usize) -> bool {
+    lines > room
+}
+
+/// The lines `text` takes in the panel's font wrapped at `width` points.
+fn wrapped_lines(text: &str, width: f32, window: &Window) -> usize {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        color: gpui::white(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = gpui::rems(0.875).to_pixels(window.rem_size());
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_string()),
+            size,
+            &[run],
+            Some(px(width.max(1.0))),
+            None,
+        )
+        .map_or(usize::MAX, |lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum()
+        })
+}
+
 fn dispatch(name: &'static str, cx: &mut App) {
     host::dispatch(Command::new(name, json!({})), cx);
 }
@@ -1661,7 +1699,12 @@ impl PanelView {
                         .readonly(!self.takes_keys || shows != FieldShows::Field),
                 )
                 // Over the field, which keeps the focus, so Escape still closes.
-                .children(self.answer(&shows, field.state.read(cx).value().to_string(), cx)),
+                .children(self.answer(
+                    &shows,
+                    field.state.read(cx).value().to_string(),
+                    window,
+                    cx,
+                )),
             None => body.flex().items_center().child(self.transcribing(cx)),
         };
         let muted = cx.theme().muted_foreground;
@@ -1806,14 +1849,32 @@ impl PanelView {
             .child(row)
     }
 
-    /// The answer of the action at work over the field, the newest words in view; the field's
-    /// `text` muted until the answer starts. `None` while the field is to edit.
-    fn answer(&self, shows: &FieldShows, text: String, cx: &App) -> Option<gpui::Div> {
+    /// The answer of the action at work over the field, from the top while it fits, else with the
+    /// newest words in view (`answer_pinned`); the field's `text` muted until the answer starts.
+    /// `None` while the field is to edit.
+    fn answer(
+        &self,
+        shows: &FieldShows,
+        text: String,
+        window: &Window,
+        cx: &App,
+    ) -> Option<gpui::Div> {
         let theme = cx.theme();
         let (text, color) = match shows {
             FieldShows::Field => return None,
             FieldShows::Answer(answer) => (answer.clone(), theme.foreground),
             FieldShows::Waiting => (text, theme.muted_foreground),
+        };
+        let room = if cx.global::<Panel>().tall {
+            REVIEW_TALL_LINES
+        } else {
+            REVIEW_LINES
+        };
+        let width = f32::from(window.viewport_size().width) - ANSWER_INSET;
+        let placed = if answer_pinned(wrapped_lines(&text, width, window), room) {
+            div().absolute().bottom_0()
+        } else {
+            div().absolute().top_0()
         };
         Some(
             div()
@@ -1825,9 +1886,7 @@ impl PanelView {
                 .border_color(theme.border)
                 .bg(theme.popover)
                 .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
+                    placed
                         .left_0()
                         .right_0()
                         .px_2()
@@ -2761,6 +2820,17 @@ mod tests {
         next.review.id = "b".into();
         assert!(fills(Some("a"), &next), "a new review fills afresh");
         assert!(fills(Some(""), &done));
+    }
+
+    #[test]
+    fn an_answer_that_fits_is_drawn_from_the_top_and_a_taller_one_shows_its_end() {
+        for room in [REVIEW_LINES, REVIEW_TALL_LINES] {
+            assert!(!answer_pinned(0, room), "nothing yet");
+            assert!(!answer_pinned(2, room), "fits");
+            assert!(!answer_pinned(room, room), "exactly fits");
+            assert!(answer_pinned(room + 1, room), "one line too tall");
+        }
+        assert!(answer_pinned(usize::MAX, REVIEW_LINES), "unmeasured");
     }
 
     #[test]
