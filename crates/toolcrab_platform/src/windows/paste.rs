@@ -1,5 +1,5 @@
-//! Pasting into the foreground app: a synthetic Ctrl+V through `SendInput`, which needs no
-//! permission (Windows only drops it for a window of a higher integrity level).
+//! Pasting into the foreground app: a synthetic Ctrl+V (and an Enter) through `SendInput`, which
+//! needs no permission (Windows only drops it for a window of a higher integrity level).
 
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
@@ -22,6 +22,10 @@ pub(crate) fn this_app_is_active() -> bool {
 
 pub(crate) fn paste_into_frontmost() -> anyhow::Result<()> {
     send_strokes(&keys::paste_strokes(is_down), "Ctrl+V")
+}
+
+pub(crate) fn press_enter() -> anyhow::Result<()> {
+    send_strokes(&keys::enter_strokes(is_down), "Enter")
 }
 
 /// Sends `strokes` as one `SendInput`; `what` names them in the error.

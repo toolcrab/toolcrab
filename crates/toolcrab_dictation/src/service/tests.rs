@@ -3197,6 +3197,7 @@ fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
 
 mod builtin;
 mod probe;
+mod review;
 
 #[test]
 fn replacements_apply_to_the_next_chunk_and_the_saved_text_stays() {

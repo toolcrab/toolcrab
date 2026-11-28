@@ -18,6 +18,7 @@ pub mod outlet;
 pub mod recovery;
 pub mod replacements;
 pub mod retention;
+pub mod review;
 pub mod store;
 pub mod tags;
 pub mod voice;
@@ -30,6 +31,7 @@ pub use model_files::ModelRefusal;
 pub use outlet::{Outlet, SystemOutlet};
 pub use replacements::{EntryError, Matcher, Replacement};
 pub use retention::AudioDays;
+pub use review::{AfterStop, Review, ReviewFailure, ReviewState};
 pub use store::{SavedReplacements, Store};
 pub use tags::{NameError, Tag, TagUse};
 pub use voice::{PhraseError, UserPhrase};
@@ -65,6 +67,7 @@ use toolcrab_speech::{LangCode, SAMPLE_RATE, Span, wav};
 use crate::DictationSettings;
 use drafts::{COMMAND_SILENCE, Drafts};
 use recovery::Decision;
+use review::ReviewStep;
 use store::Remembered;
 use voice::Command;
 use worker::{Job, ModelFiles, Report, Worker};
@@ -106,6 +109,8 @@ pub const PASTE_FAILED: &str = "dictation.notice.paste_failed";
 /// The details of `COPIED` when a paste was wanted but did not happen.
 pub const NOT_PASTED_ACCESS: &str = "dictation.notice.not_pasted_access";
 pub const NOT_PASTED_APP: &str = "dictation.notice.not_pasted_app";
+/// The detail of `COPIED` when a paste from review found its app gone.
+pub const NOT_PASTED_GONE: &str = "dictation.notice.not_pasted_gone";
 
 /// The key of the notice detail that says why a dictation was not pasted.
 pub fn not_pasted_text(why: NotPasted) -> &'static str {
@@ -452,6 +457,8 @@ pub struct Snapshot {
     pub voice_phrases: Vec<UserPhrase>,
     /// The last probe, until the next one or its cancel.
     pub probe: Option<Probe>,
+    /// The dictation in review (`AfterStop::Review`); `None` after a restart.
+    pub review: Option<Review>,
     /// Changes whenever `dictations` changes, also across restarts of the service, and only
     /// then; so a view rebuilds its rows only when this differs.
     pub revision: u64,
@@ -502,6 +509,10 @@ pub enum Error {
     Busy,
     /// A probe without the speech model.
     NoModel,
+    /// A review call for a dictation that is not in review.
+    NoReview(String),
+    /// A review call other than a close while its paste is under way.
+    Pasting,
     /// The service has shut down.
     Stopped,
 }
@@ -566,6 +577,8 @@ impl fmt::Display for Error {
             Self::Failed(why) => f.write_str(why),
             Self::Busy => f.write_str("a dictation or another probe is under way"),
             Self::NoModel => f.write_str("the speech model is not there"),
+            Self::NoReview(id) => write!(f, "dictation {id} is not in review"),
+            Self::Pasting => f.write_str("the text is being pasted"),
             Self::Stopped => f.write_str("dictation is not running"),
         }
     }
@@ -602,6 +615,10 @@ enum Call {
     Copy(String, Reply<()>),
     Paste(String, Reply<()>),
     Edit(String, String, Reply<bool>),
+    /// Id, the edited text, whether Enter follows the paste.
+    ReviewPaste(String, Option<String>, bool, Reply<()>),
+    ReviewCopy(String, Option<String>, Reply<()>),
+    ReviewClose(String, Option<String>, Reply<()>),
     Play(String, Option<u64>, Reply<Playing>),
     PlayStop(Reply<Option<String>>),
     TagAdd(String, String, Reply<Tag>),
@@ -753,6 +770,10 @@ impl DictationHandle {
             speaker_problem: None,
             paste_at: None,
             paste_prompt: None,
+            paste_send: false,
+            send_at: None,
+            review: None,
+            review_step: None,
             retention_at: 0,
             dirty: true,
             worker: Some(worker),
@@ -823,6 +844,26 @@ impl DictationHandle {
     /// changed. Its chunks keep the recognized text and `Dictation::edited_at` is set.
     pub fn edit(&self, id: &str, text: &str) -> Result<bool, Error> {
         self.call(|reply| Call::Edit(id.into(), text.into(), reply))
+    }
+
+    /// Pastes the dictation in review into the app it started in: `text`, when given, is saved
+    /// first as an edit (as `edit` does, refused the same way); the text is copied, the app is
+    /// brought to the front, then the paste keys and, with `send`, an Enter follow
+    /// (`ReviewState::Pasting`). The review ends once they are sent, or stays `Failed` with the
+    /// text on the clipboard. Where `Review::can_paste` is false it copies and closes instead.
+    pub fn review_paste(&self, id: &str, text: Option<&str>, send: bool) -> Result<(), Error> {
+        self.call(|reply| Call::ReviewPaste(id.into(), text.map(Into::into), send, reply))
+    }
+
+    /// Saves `text` as `review_paste` does, copies the text and ends the review.
+    pub fn review_copy(&self, id: &str, text: Option<&str>) -> Result<(), Error> {
+        self.call(|reply| Call::ReviewCopy(id.into(), text.map(Into::into), reply))
+    }
+
+    /// Ends the review without pasting, also one whose paste is under way; `text`, when given,
+    /// is saved first. The dictation stays.
+    pub fn review_close(&self, id: &str, text: Option<&str>) -> Result<(), Error> {
+        self.call(|reply| Call::ReviewClose(id.into(), text.map(Into::into), reply))
     }
 
     /// Plays the recording of dictation `id` from `from_ms` (0 when `None`) to its end,
@@ -1159,6 +1200,14 @@ struct Controller {
     /// The dictation the paste at `paste_at` delivers on its own; it gets `tags::PROMPT` once
     /// pasted.
     paste_prompt: Option<String>,
+    /// The paste at `paste_at` is followed by an Enter (`AfterStop::PasteAndSend`).
+    paste_send: bool,
+    /// When that Enter is due.
+    send_at: Option<u64>,
+    /// `Snapshot::review`.
+    review: Option<Review>,
+    /// The next step of a paste from review and when it is due.
+    review_step: Option<(u64, ReviewStep)>,
     retention_at: u64,
     dirty: bool,
     worker: Option<Worker>,
@@ -1177,6 +1226,8 @@ impl Controller {
             let now = self.clock.now_ms();
             let next = [
                 self.paste_at,
+                self.send_at,
+                self.review_step.as_ref().map(|(at, _)| *at),
                 Some(self.retention_at),
                 self.recording.as_ref().map(|_| now + LIVE_CHECK_MS),
                 self.probe
@@ -1231,6 +1282,7 @@ impl Controller {
                 seq: p.seq,
                 state: p.state.clone(),
             }),
+            review: self.review.clone(),
             revision: 0,
         }
     }
@@ -1386,6 +1438,7 @@ impl Controller {
                 let result = self.copy(&id).map(|_| {
                     self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
                     self.paste_prompt = None;
+                    self.paste_send = false;
                 });
                 answer(reply, result)
             }
@@ -1397,6 +1450,33 @@ impl Controller {
                     Ok(())
                 });
                 answer(reply, result.map(|()| changed))
+            }
+            Call::ReviewPaste(id, text, send, reply) => {
+                answer(reply, self.review_paste(&id, text.as_deref(), send))
+            }
+            Call::ReviewCopy(id, text, reply) => {
+                let result = self.in_review(&id, false).and_then(|()| {
+                    self.review_edit(&id, text.as_deref())?;
+                    self.copy(&id)
+                });
+                if result.is_ok() {
+                    self.end_review();
+                    self.notice_copied(None);
+                }
+                answer(reply, result.map(drop))
+            }
+            Call::ReviewClose(id, text, reply) => {
+                let result = self.in_review(&id, true);
+                if result.is_ok() {
+                    // A close always closes: a text not saved (empty, still transcribing) is dropped.
+                    if let Err(error) = self.review_edit(&id, text.as_deref()) {
+                        eprintln!(
+                            "toolcrab: dictation {id}: the edit in review is dropped: {error}"
+                        );
+                    }
+                    self.end_review();
+                }
+                answer(reply, result)
             }
             Call::Play(id, from_ms, reply) => answer(reply, self.play(&id, from_ms)),
             Call::PlayStop(reply) => answer(reply, Ok(self.stop_playback())),
@@ -1568,6 +1648,7 @@ impl Controller {
         {
             worker.preload(self.files());
         }
+        self.end_review();
         Ok(id)
     }
 
@@ -1616,6 +1697,17 @@ impl Controller {
         })?;
         if waiting.is_none() {
             self.queue.push_back(id.clone());
+        }
+        if self.settings.after_stop() == AfterStop::Review {
+            let app = self.index(&id).and_then(|i| self.list[i].app.clone());
+            let can_paste =
+                app.is_some() && self.outlet.paste_offered() && self.outlet.activate_offered();
+            self.review = Some(Review {
+                id: id.clone(),
+                app,
+                can_paste,
+                state: ReviewState::Open,
+            });
         }
         self.dispatch();
         Ok(id)
@@ -1949,6 +2041,9 @@ impl Controller {
         self.list.retain(|d| d.id != id);
         self.queue.retain(|queued| queued != id);
         self.resume.take_if(|r| r.id == id);
+        if self.review.as_ref().is_some_and(|r| r.id == id) {
+            self.end_review();
+        }
         self.dirty = true;
         Ok(())
     }
@@ -2651,6 +2746,9 @@ impl Controller {
     }
 
     fn failed(&mut self, id: &str, error: String) {
+        if self.review.as_ref().is_some_and(|r| r.id == id) {
+            self.end_review();
+        }
         let why = error.clone();
         if self.change(id, |d| d.fail(why)).is_ok() {
             let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(FAILED)).detail(error);
@@ -2686,8 +2784,15 @@ impl Controller {
             return;
         }
         let notice = |key| Notice::new(NOTICE, Glyph::Dictation, Label::key(key));
+        let in_review = self.review.as_ref().is_some_and(|r| r.id == id);
         if d.text.trim().is_empty() {
             self.glances.notice(notice(EMPTY));
+            if in_review {
+                self.end_review();
+            }
+            return;
+        }
+        if in_review {
             return;
         }
         let moment = self.outlet.moment();
@@ -2706,6 +2811,7 @@ impl Controller {
             (Ok(()), Delivery::CopyAndPaste) => {
                 self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
                 self.paste_prompt = Some(id.into());
+                self.paste_send = self.settings.after_stop() == AfterStop::PasteAndSend;
             }
             (Ok(()), _) => {
                 let wanted = self.settings.auto_paste && self.outlet.paste_offered();
@@ -2724,10 +2830,14 @@ impl Controller {
         if self.paste_at.is_some_and(|at| at <= now) {
             self.paste_at = None;
             let prompt = self.paste_prompt.take();
+            let send = std::mem::take(&mut self.paste_send);
             match self.outlet.paste() {
                 Ok(()) => {
                     if let Some(id) = prompt {
                         self.tag_prompt(&id);
+                    }
+                    if send {
+                        self.send_at = Some(now + review::SEND_DELAY_MS);
                     }
                 }
                 Err(error) => {
@@ -2736,6 +2846,17 @@ impl Controller {
                     self.glances.notice(notice);
                 }
             }
+        }
+        if self.send_at.is_some_and(|at| at <= now) {
+            self.send_at = None;
+            if let Err(error) = self.outlet.press_enter() {
+                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
+                    .detail(format!("{error:#}"));
+                self.glances.notice(notice);
+            }
+        }
+        if self.review_step.as_ref().is_some_and(|(at, _)| *at <= now) {
+            self.review_due(now);
         }
         if self.retention_at <= now {
             self.retention();

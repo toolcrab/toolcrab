@@ -205,6 +205,8 @@ settings:
         label: "Aufnahmen behalten"
       prompt_days:
         label: "Prompts behalten"
+      after_stop:
+        label: "Nach dem Stoppen"
       copy:
         label: "Text kopieren"
       auto_paste:
@@ -451,6 +453,10 @@ settings:
     keep_seven: "7 Tage"
     keep_thirty: "30 Tage"
     keep_forever: "Immer"
+    after_stop_description: "Sofort einfügen: Der Text wird kopiert und eingefügt, sobald er fertig ist. Einfügen und senden: Danach wird zusätzlich Enter gedrückt. Erst den Text zeigen: Das Panel bleibt mit dem Text offen; er lässt sich korrigieren und dann in die App einfügen, in der das Diktat begann."
+    after_stop_paste: "Sofort einfügen"
+    after_stop_paste_and_send: "Einfügen und senden"
+    after_stop_review: "Erst den Text zeigen"
     copy_description: "Ein fertiges Diktat legt seinen Text in die Zwischenablage."
     auto_paste_description: "Fügt ihn auch ein, wenn die App, die beim Start des Diktats vorne war, es noch ist."
     panel_place_description: "Wo das Aufnahme-Panel erscheint. Wenn die App nicht verrät, wo ihr Textcursor steht, erscheint es unten in der Mitte."
@@ -1062,6 +1068,7 @@ dictation:
     paste_failed: "Diktat nicht eingefügt"
     not_pasted_access: "Nicht eingefügt: Einfügen ist noch nicht erlaubt"
     not_pasted_app: "Nicht eingefügt: eine andere App ist vorne"
+    not_pasted_gone: "Nicht eingefügt: Die App ist nicht mehr geöffnet"
   panel:
     done: "Fertig"
     cancel: "Abbrechen"

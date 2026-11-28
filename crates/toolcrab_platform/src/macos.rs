@@ -68,7 +68,8 @@ pub(crate) use overlay::{
 };
 pub(crate) use owner::owning_app;
 pub(crate) use paste::{
-    accessibility_granted, paste_into_frontmost, request_accessibility, this_app_is_active,
+    accessibility_granted, activate_app, paste_into_frontmost, press_enter, request_accessibility,
+    this_app_is_active,
 };
 pub(crate) use pasteboard::MacPasteboard;
 pub(crate) use processes::{listening_ports, process, user_processes, working_dir};

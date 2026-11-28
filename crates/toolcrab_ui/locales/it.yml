@@ -211,6 +211,8 @@ settings:
         label: "Conserva le registrazioni"
       prompt_days:
         label: "Conserva i prompt"
+      after_stop:
+        label: "Dopo l’arresto"
       copy:
         label: "Copia il testo"
       auto_paste:
@@ -458,6 +460,10 @@ settings:
     keep_seven: "7 giorni"
     keep_thirty: "30 giorni"
     keep_forever: "Per sempre"
+    after_stop_description: "Incolla subito: il testo viene copiato e incollato appena è pronto. Incolla e invia: dopo l’incolla viene premuto anche Invio. Mostra prima il testo: il pannello resta aperto con il testo, che puoi correggere e poi incollare nell’app in cui è iniziata la dettatura."
+    after_stop_paste: "Incolla subito"
+    after_stop_paste_and_send: "Incolla e invia"
+    after_stop_review: "Mostra prima il testo"
     copy_description: "Una dettatura finita mette il suo testo negli appunti."
     auto_paste_description: "Lo incolla anche se l’app in primo piano all’inizio della dettatura lo è ancora."
     panel_place_description: "Dove si apre il pannello di registrazione. Se l’app non indica dove si trova il suo cursore di testo, si apre in basso al centro."
@@ -1096,6 +1102,7 @@ dictation:
     paste_failed: "Impossibile incollare la dettatura"
     not_pasted_access: "Non incollato: incollare non è ancora consentito"
     not_pasted_app: "Non incollato: in primo piano c'è un'altra app"
+    not_pasted_gone: "Non incollato: l’app non è più aperta"
   panel:
     done: "Fine"
     cancel: "Annulla"

@@ -211,6 +211,8 @@ settings:
         label: "Manter gravações"
       prompt_days:
         label: "Manter prompts"
+      after_stop:
+        label: "Ao parar"
       copy:
         label: "Copiar o texto"
       auto_paste:
@@ -458,6 +460,10 @@ settings:
     keep_seven: "7 dias"
     keep_thirty: "30 dias"
     keep_forever: "Para sempre"
+    after_stop_description: "Colar na hora: o texto é copiado e colado assim que fica pronto. Colar e enviar: depois de colar, o Enter também é pressionado. Mostrar o texto antes: o painel fica aberto com o texto, que você pode corrigir e depois colar no app onde o ditado começou."
+    after_stop_paste: "Colar na hora"
+    after_stop_paste_and_send: "Colar e enviar"
+    after_stop_review: "Mostrar o texto antes"
     copy_description: "Um ditado terminado coloca o texto na Área de Transferência."
     auto_paste_description: "Também cola o texto, se o app em primeiro plano no início do ditado ainda estiver."
     panel_place_description: "Onde o painel de gravação abre. Se o app não informar onde está o cursor de texto, ele abre embaixo, no centro."
@@ -1093,6 +1099,7 @@ dictation:
     paste_failed: "Não foi possível colar o ditado"
     not_pasted_access: "Não colado: colar ainda não é permitido"
     not_pasted_app: "Não colado: outro app está na frente"
+    not_pasted_gone: "Não colado: o app não está mais aberto"
   panel:
     done: "Concluir"
     cancel: "Cancelar"

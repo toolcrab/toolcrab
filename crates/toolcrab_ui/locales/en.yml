@@ -213,6 +213,8 @@ settings:
         label: "Keep recordings"
       prompt_days:
         label: "Keep prompts"
+      after_stop:
+        label: "After stopping"
       copy:
         label: "Copy the text"
       auto_paste:
@@ -460,6 +462,10 @@ settings:
     keep_seven: "7 days"
     keep_thirty: "30 days"
     keep_forever: "Forever"
+    after_stop_description: "Paste at once: the text is copied and pasted as soon as it is ready. Paste and send: Enter is also pressed after the paste. Show the text first: the panel stays with the text; you can correct it, then paste it into the app where you started dictating."
+    after_stop_paste: "Paste at once"
+    after_stop_paste_and_send: "Paste and send"
+    after_stop_review: "Show the text first"
     copy_description: "A finished dictation puts its text on the clipboard."
     auto_paste_description: "Also pastes it, if the app that was in front when the dictation started still is."
     panel_place_description: "Where the recording panel opens. Where the app does not say where its text caret is, it opens at the bottom centre."
@@ -1086,6 +1092,7 @@ dictation:
     paste_failed: "Could not paste the dictation"
     not_pasted_access: "Not pasted: pasting is not allowed yet"
     not_pasted_app: "Not pasted: another app is in front"
+    not_pasted_gone: "Not pasted: the app is no longer open"
   panel:
     done: "Done"
     cancel: "Cancel"

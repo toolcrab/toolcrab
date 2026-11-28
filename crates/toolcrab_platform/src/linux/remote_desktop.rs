@@ -20,6 +20,8 @@ pub const RESTORE_VERSION: u32 = 2;
 pub const CTRL: u32 = 29;
 /// evdev `KEY_V`: the `v` key of a US layout, sent when no layout says otherwise.
 pub const V_FALLBACK: u32 = 47;
+/// evdev `KEY_ENTER`, the same key on every layout.
+pub const ENTER: u32 = 28;
 /// The keysym `Control_L`.
 pub const KEYSYM_CTRL: u32 = 0xffe3;
 /// The keysym `v`.
@@ -183,6 +185,11 @@ pub fn paste_keys(keys: PasteKeys) -> [(u32, bool); 4] {
         PasteKeys::Keycode(v) => (CTRL, v),
     };
     [(ctrl, true), (v, true), (v, false), (ctrl, false)]
+}
+
+/// The keys of an Enter, `(code, pressed)`: down and up, sent as evdev codes.
+pub fn enter_keys() -> [(u32, bool); 2] {
+    [(ENTER, true), (ENTER, false)]
 }
 
 /// A stored token's text as a token: trimmed, printable ASCII without spaces, not too long.
@@ -424,6 +431,12 @@ mod tests {
         assert!(!sends_keys(Duration::from_secs(20)), "the dialog was shown");
         assert!(START_LIMIT >= Duration::from_millis(500));
         assert!(START_LIMIT <= Duration::from_secs(3));
+    }
+
+    #[test]
+    fn an_enter_is_one_press_of_the_enter_code_without_ctrl() {
+        assert_eq!(enter_keys(), [(ENTER, true), (ENTER, false)]);
+        assert_ne!(ENTER, CTRL);
     }
 
     #[test]

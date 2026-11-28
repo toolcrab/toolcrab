@@ -1,0 +1,431 @@
+//! `after_stop`: review after Stop (kept, edited, pasted into its app, copied, closed) and
+//! paste-and-send.
+
+use super::*;
+use crate::service::review::{ACTIVATE_WAIT_MS, SEND_DELAY_MS};
+
+fn term() -> AppId {
+    AppId::bundle("com.apple.Terminal")
+}
+
+fn with(after: AfterStop) -> DictationSettings {
+    DictationSettings {
+        after_stop: after.as_config().into(),
+        ..settings()
+    }
+}
+
+/// A rig whose front app is the terminal, pasting allowed, started with `after`.
+fn started(name: &str, after: AfterStop) -> (Rig, DictationHandle) {
+    let rig = rig(name);
+    rig.install();
+    *lock(&rig.outlet.frontmost) = Some(term());
+    *lock(&rig.outlet.can_paste) = true;
+    let handle = rig.start_with(with(after));
+    (rig, handle)
+}
+
+/// The text and detail of the last notice.
+fn last_notice(rig: &Rig) -> (Label, Option<Detail>) {
+    match lock(&rig.glances.0).last() {
+        Some(Glance::Notice(notice)) => (notice.text.clone(), notice.detail.clone()),
+        other => panic!("a notice last, not {other:?}"),
+    }
+}
+
+fn copied_because(key: &'static str) -> (Label, Option<Detail>) {
+    (Label::key(COPIED), Some(Detail::Text(Label::key(key))))
+}
+
+fn review(handle: &DictationHandle) -> Option<Review> {
+    handle.snapshot().review
+}
+
+fn state(handle: &DictationHandle) -> Option<ReviewState> {
+    review(handle).map(|r| r.state)
+}
+
+/// Moves the clock by `ms` and waits for the controller to have looked at it.
+fn tick(rig: &Rig, handle: &DictationHandle, ms: u64) {
+    rig.clock.advance(ms);
+    handle.apply_settings(with(AfterStop::Review)).unwrap();
+}
+
+/// A dictation in review, done, with the user in Toolcrab's panel and a third app noted.
+fn in_review(rig: &Rig, handle: &DictationHandle, piece: u32) -> String {
+    let id = rig.dictate(handle, &one(piece));
+    wait_state(handle, &id, State::Done);
+    *lock(&rig.outlet.toolcrab_active) = true;
+    id
+}
+
+#[test]
+fn paste_mode_never_opens_a_review() {
+    let (rig, handle) = started("review-off", AfterStop::Paste);
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(review(&handle), None);
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())]);
+    assert_eq!(
+        handle.review_close(&id, None),
+        Err(Error::NoReview(id.clone()))
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_stop_keeps_the_dictation_in_review_and_delivers_nothing() {
+    let (rig, handle) = started("review-stop", AfterStop::Review);
+    let id = rig.dictate(&handle, &one(1));
+    let opened = review(&handle).expect("open from the stop on, before the text");
+    assert_eq!(
+        opened,
+        Review {
+            id: id.clone(),
+            app: Some(term()),
+            can_paste: true,
+            state: ReviewState::Open,
+        }
+    );
+    assert_eq!(
+        handle.review_paste(&id, None, false),
+        Err(Error::NoText),
+        "not before the text is done"
+    );
+    wait_state(&handle, &id, State::Done);
+    tick(&rig, &handle, PASTE_DELAY_MS * 3);
+    assert!(rig.outlet.calls().is_empty(), "nothing copied or pasted");
+    assert!(rig.glances.notices().is_empty());
+    assert_eq!(state(&handle), Some(ReviewState::Open));
+    handle.shutdown();
+}
+
+#[test]
+fn a_said_stop_opens_the_review_like_the_button() {
+    let rig = rig("review-voice");
+    rig.install();
+    *lock(&rig.outlet.frontmost) = Some(term());
+    *lock(&rig.outlet.can_paste) = true;
+    rig.say(&[(2, " Закончить запись.")]);
+    let handle = rig.start_with(with(AfterStop::Review));
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = pieces(&[1, 2, 3]);
+    rig.record(&id, &speech, speech.len());
+    wait_for("the stop", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        find(&handle, &id).state != State::Recording
+    });
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(review(&handle).map(|r| r.id), Some(id));
+    assert!(rig.outlet.calls().is_empty());
+    handle.shutdown();
+}
+
+#[test]
+fn a_paste_activates_the_app_then_pastes_and_ends_the_review_as_a_prompt() {
+    let (rig, handle) = started("review-paste", AfterStop::Review);
+    let id = in_review(&rig, &handle, 1);
+    handle.review_paste(&id, None, false).unwrap();
+    assert_eq!(state(&handle), Some(ReviewState::Pasting { send: false }));
+    assert_eq!(
+        handle.review_copy(&id, None),
+        Err(Error::Pasting),
+        "one action at a time"
+    );
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::Copy("w1.".into()), Out::Activate(term())]
+    );
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    assert_eq!(
+        rig.outlet.calls().len(),
+        2,
+        "in front now: the paste waits a delay"
+    );
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    assert_eq!(rig.outlet.calls()[2..], [Out::Paste]);
+    assert_eq!(review(&handle), None);
+    assert!(labels(&handle, &id).contains(&tags::PROMPT.to_string()));
+    tick(&rig, &handle, SEND_DELAY_MS);
+    assert_eq!(rig.outlet.calls().len(), 3, "no Enter without send");
+    assert!(rig.glances.notices().is_empty(), "a paste says nothing");
+    handle.shutdown();
+}
+
+#[test]
+fn send_presses_enter_only_after_the_paste_and_its_delay() {
+    let (rig, handle) = started("review-send", AfterStop::Review);
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    // Still in the terminal (the panel never took the keyboard): no activation needed.
+    handle.review_paste(&id, None, true).unwrap();
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())]);
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    assert_eq!(rig.outlet.calls()[1..], [Out::Paste]);
+    assert_eq!(state(&handle), Some(ReviewState::Pasting { send: true }));
+    tick(&rig, &handle, SEND_DELAY_MS - 1);
+    assert_eq!(rig.outlet.calls().len(), 2, "not before the paste settled");
+    tick(&rig, &handle, 1);
+    assert_eq!(rig.outlet.calls()[2..], [Out::Enter]);
+    assert_eq!(review(&handle), None);
+    handle.shutdown();
+}
+
+#[test]
+fn an_edited_text_is_saved_as_an_edit_and_pasted_an_unchanged_one_is_no_edit() {
+    let (rig, handle) = started("review-edit", AfterStop::Review);
+    let same = in_review(&rig, &handle, 1);
+    handle.review_paste(&same, Some("  w1.  "), false).unwrap();
+    assert_eq!(
+        find(&handle, &same).edited_at,
+        None,
+        "the same text trimmed"
+    );
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    assert_eq!(review(&handle), None);
+
+    let edited = in_review(&rig, &handle, 2);
+    assert_eq!(
+        handle.review_paste(&edited, Some("   "), false),
+        Err(Error::Refused(Refusal::EmptyText))
+    );
+    assert_eq!(
+        state(&handle),
+        Some(ReviewState::Open),
+        "a refusal keeps it open"
+    );
+    handle
+        .review_paste(&edited, Some("Mine, corrected."), false)
+        .unwrap();
+    let d = find(&handle, &edited);
+    let now = rig.clock.now_ms();
+    assert_eq!(
+        (d.text.as_str(), d.edited_at),
+        ("Mine, corrected.", Some(now))
+    );
+    assert_eq!(texts(&d), ["w2."], "the recognized text stays");
+    assert_eq!(rig.store().load(&edited).unwrap().unwrap(), d, "saved");
+    assert_eq!(
+        rig.outlet.calls().last(),
+        Some(&Out::Activate(term())),
+        "the edit is what is copied first"
+    );
+    assert!(
+        rig.outlet
+            .calls()
+            .contains(&Out::Copy("Mine, corrected.".into()))
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_gone_app_fails_with_the_text_on_the_clipboard_and_pastes_nowhere() {
+    let (rig, handle) = started("review-gone", AfterStop::Review);
+    let id = in_review(&rig, &handle, 1);
+    *lock(&rig.outlet.gone) = true;
+    handle.review_paste(&id, None, true).unwrap();
+    let Some(ReviewState::Failed(ReviewFailure::AppGone(why))) = state(&handle) else {
+        panic!("gone, not {:?}", state(&handle))
+    };
+    assert!(why.contains("not running"), "{why}");
+    assert_eq!(rig.glances.notices(), [COPIED]);
+    assert_eq!(last_notice(&rig), copied_because(NOT_PASTED_GONE));
+    tick(&rig, &handle, ACTIVATE_WAIT_MS + SEND_DELAY_MS);
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::Copy("w1.".into())],
+        "no paste, no Enter"
+    );
+
+    *lock(&rig.outlet.gone) = false;
+    handle.review_paste(&id, None, false).unwrap();
+    assert_eq!(
+        state(&handle),
+        Some(ReviewState::Pasting { send: false }),
+        "a failed review can try again"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn an_app_that_stays_in_the_back_fails_at_the_end_of_the_wait() {
+    let (rig, handle) = started("review-stuck", AfterStop::Review);
+    let id = in_review(&rig, &handle, 1);
+    *lock(&rig.outlet.stuck) = true;
+    handle.review_paste(&id, None, false).unwrap();
+    let steps = ACTIVATE_WAIT_MS / PASTE_DELAY_MS;
+    for _ in 0..steps {
+        tick(&rig, &handle, PASTE_DELAY_MS);
+        assert_eq!(state(&handle), Some(ReviewState::Pasting { send: false }));
+    }
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    assert_eq!(
+        state(&handle),
+        Some(ReviewState::Failed(ReviewFailure::NotInFront))
+    );
+    assert_eq!(last_notice(&rig), copied_because(NOT_PASTED_APP));
+    assert!(!rig.outlet.calls().contains(&Out::Paste));
+    handle.shutdown();
+}
+
+#[test]
+fn no_access_fails_before_any_activation() {
+    let (rig, handle) = started("review-access", AfterStop::Review);
+    let id = in_review(&rig, &handle, 1);
+    *lock(&rig.outlet.can_paste) = false;
+    handle.review_paste(&id, None, false).unwrap();
+    assert_eq!(
+        state(&handle),
+        Some(ReviewState::Failed(ReviewFailure::NoAccess))
+    );
+    assert_eq!(last_notice(&rig), copied_because(NOT_PASTED_ACCESS));
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())]);
+    handle.shutdown();
+}
+
+#[test]
+fn without_activation_a_paste_only_copies_and_closes() {
+    let rig = rig("review-wayland");
+    rig.install();
+    *lock(&rig.outlet.frontmost) = Some(term());
+    *lock(&rig.outlet.can_paste) = true;
+    *lock(&rig.outlet.no_activation) = true;
+    let handle = rig.start_with(with(AfterStop::Review));
+    let id = in_review(&rig, &handle, 1);
+    assert_eq!(review(&handle).map(|r| r.can_paste), Some(false));
+    handle.review_paste(&id, None, true).unwrap();
+    tick(&rig, &handle, ACTIVATE_WAIT_MS + SEND_DELAY_MS);
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())]);
+    assert_eq!(review(&handle), None);
+    assert_eq!(rig.glances.notices(), [COPIED]);
+    handle.shutdown();
+}
+
+#[test]
+fn copy_and_close_end_the_review_and_keep_the_dictation() {
+    let (rig, handle) = started("review-close", AfterStop::Review);
+    let copied = in_review(&rig, &handle, 1);
+    handle.review_copy(&copied, Some("Copied text.")).unwrap();
+    assert_eq!(review(&handle), None);
+    assert_eq!(rig.outlet.calls(), [Out::Copy("Copied text.".into())]);
+    assert_eq!(rig.glances.notices(), [COPIED]);
+    assert!(!labels(&handle, &copied).contains(&tags::PROMPT.to_string()));
+
+    let closed = in_review(&rig, &handle, 2);
+    handle.review_close(&closed, Some("  ")).unwrap();
+    assert_eq!(review(&handle), None, "a close always closes");
+    assert_eq!(
+        find(&handle, &closed).text,
+        "w2.",
+        "an empty edit is dropped"
+    );
+    assert_eq!(rig.outlet.calls().len(), 1, "a close copies nothing");
+    assert_eq!(
+        handle.review_close(&closed, None),
+        Err(Error::NoReview(closed.clone()))
+    );
+
+    let pasting = in_review(&rig, &handle, 3);
+    *lock(&rig.outlet.stuck) = true;
+    handle.review_paste(&pasting, None, false).unwrap();
+    handle.review_close(&pasting, None).unwrap();
+    tick(&rig, &handle, ACTIVATE_WAIT_MS * 2);
+    assert!(
+        !rig.outlet.calls().contains(&Out::Paste),
+        "the close stopped it"
+    );
+    assert_eq!(handle.snapshot().dictations.len(), 3);
+    handle.shutdown();
+}
+
+#[test]
+fn a_new_start_a_delete_or_a_restart_ends_the_review() {
+    let (rig, handle) = started("review-ends", AfterStop::Review);
+    let first = in_review(&rig, &handle, 1);
+    let next = handle.start_recording().unwrap();
+    assert_eq!(review(&handle), None, "the next dictation ends it");
+    handle.discard().unwrap();
+    assert_eq!(review(&handle), None, "a discard stays a discard");
+    assert_eq!(
+        handle.review_paste(&first, None, false),
+        Err(Error::NoReview(first.clone()))
+    );
+    assert!(handle.snapshot().dictations.iter().all(|d| d.id != next));
+
+    let deleted = in_review(&rig, &handle, 2);
+    handle.delete(&deleted).unwrap();
+    assert_eq!(review(&handle), None);
+
+    let kept = in_review(&rig, &handle, 3);
+    handle.shutdown();
+    let handle = rig.start_with(with(AfterStop::Review));
+    assert_eq!(review(&handle), None, "not kept across restarts");
+    assert_eq!(find(&handle, &kept).state, State::Done);
+    assert_eq!(find(&handle, &first).text, "w1.");
+    handle.shutdown();
+}
+
+#[test]
+fn an_empty_dictation_in_review_says_so_and_ends_it() {
+    let (rig, handle) = started("review-empty", AfterStop::Review);
+    let id = rig.dictate(&handle, &audio(&[(2_000, None)]));
+    wait_state(&handle, &id, State::Done);
+    wait_for("the notice", || rig.glances.notices() == [EMPTY]);
+    assert_eq!(review(&handle), None);
+    handle.shutdown();
+}
+
+#[test]
+fn paste_and_send_presses_enter_once_after_a_paste_that_happened() {
+    let (rig, handle) = started("send-auto", AfterStop::PasteAndSend);
+    let sync = |rig: &Rig, ms| {
+        rig.clock.advance(ms);
+        handle
+            .apply_settings(with(AfterStop::PasteAndSend))
+            .unwrap();
+    };
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(review(&handle), None);
+    sync(&rig, PASTE_DELAY_MS);
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into()), Out::Paste]);
+    sync(&rig, SEND_DELAY_MS - 1);
+    assert_eq!(rig.outlet.calls().len(), 2);
+    sync(&rig, 1);
+    sync(&rig, SEND_DELAY_MS * 4);
+    assert_eq!(rig.outlet.calls()[2..], [Out::Enter], "once");
+
+    // The app changed: copied only, no Enter.
+    let switched = handle.start_recording().unwrap();
+    *lock(&rig.outlet.frontmost) = Some(AppId::bundle("com.apple.Safari"));
+    let samples = one(2);
+    rig.mic.push(&samples);
+    let path = rig.store().audio_path(&switched).unwrap();
+    wait_for("the writer", || {
+        wav::sample_count(&path).is_ok_and(|n| n as usize == samples.len())
+    });
+    handle.stop().unwrap();
+    wait_state(&handle, &switched, State::Done);
+    sync(&rig, PASTE_DELAY_MS + SEND_DELAY_MS * 2);
+    assert_eq!(rig.outlet.calls()[3..], [Out::Copy("w2.".into())]);
+
+    // Pasting not allowed: no paste, no Enter.
+    *lock(&rig.outlet.frontmost) = Some(term());
+    *lock(&rig.outlet.can_paste) = false;
+    let denied = rig.dictate(&handle, &one(3));
+    wait_state(&handle, &denied, State::Done);
+    sync(&rig, PASTE_DELAY_MS + SEND_DELAY_MS * 2);
+    assert_eq!(rig.outlet.calls()[4..], [Out::Copy("w3.".into())]);
+
+    // A manual paste of a dictation never sends.
+    *lock(&rig.outlet.can_paste) = true;
+    handle.paste(&id).unwrap();
+    sync(&rig, PASTE_DELAY_MS + SEND_DELAY_MS * 2);
+    assert_eq!(
+        rig.outlet.calls()[5..],
+        [Out::Copy("w1.".into()), Out::Paste]
+    );
+    handle.shutdown();
+}

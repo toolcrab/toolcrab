@@ -199,6 +199,8 @@ settings:
         label: "録音の保存期間"
       prompt_days:
         label: "プロンプトの保存期間"
+      after_stop:
+        label: "停止後"
       copy:
         label: "テキストをコピー"
       auto_paste:
@@ -444,6 +446,10 @@ settings:
     keep_seven: "7日"
     keep_thirty: "30日"
     keep_forever: "無期限"
+    after_stop_description: "すぐにペースト：テキストは準備ができ次第コピーされ、ペーストされます。ペーストして送信：ペーストの後に Enter も押します。先にテキストを表示：パネルにテキストが残り、修正してから音声入力を始めたアプリにペーストできます。"
+    after_stop_paste: "すぐにペースト"
+    after_stop_paste_and_send: "ペーストして送信"
+    after_stop_review: "先にテキストを表示"
     copy_description: "終わった音声入力のテキストをクリップボードにコピーします。"
     auto_paste_description: "開始時に手前にあったアプリがまだ手前にあれば、ペーストもします。"
     panel_place_description: "録音パネルを開く場所です。アプリがテキストカーソルの位置を伝えない場合は、画面下部の中央に開きます。"
@@ -1031,6 +1037,7 @@ dictation:
     paste_failed: "音声入力をペーストできませんでした"
     not_pasted_access: "ペーストされませんでした：ペーストがまだ許可されていません"
     not_pasted_app: "ペーストされませんでした：別のアプリが前面にあります"
+    not_pasted_gone: "ペーストされませんでした：アプリはもう開いていません"
   panel:
     done: "完了"
     cancel: "キャンセル"

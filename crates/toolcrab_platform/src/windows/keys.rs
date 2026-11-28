@@ -1,5 +1,6 @@
 //! The keys as Win32 numbers: a `Hotkey` as `RegisterHotKey`'s modifier flags and virtual key,
-//! what its failure code means, and the key presses of a paste (Ctrl+V) as plain data.
+//! what its failure code means, and the key presses of a paste (Ctrl+V) and of an Enter as
+//! plain data.
 
 use anyhow::anyhow;
 
@@ -13,6 +14,7 @@ pub const MOD_WIN: u32 = 0x0008;
 /// Holding the combination down reports one press, not one per key repeat.
 pub const MOD_NOREPEAT: u32 = 0x4000;
 
+pub const VK_RETURN: u16 = 0x0D;
 pub const VK_SHIFT: u16 = 0x10;
 pub const VK_CONTROL: u16 = 0x11;
 pub const VK_MENU: u16 = 0x12;
@@ -148,6 +150,24 @@ fn stroke(key: u16, up: bool) -> KeyStroke {
 /// they cannot turn Ctrl+V into another shortcut; then Ctrl+V. The released modifiers are not
 /// pressed again: a key the user lets go meanwhile would stay down.
 pub fn paste_strokes(held: impl Fn(u16) -> bool) -> Vec<KeyStroke> {
+    released_then(
+        held,
+        &[
+            stroke(VK_CONTROL, false),
+            stroke(VK_V, false),
+            stroke(VK_V, true),
+            stroke(VK_CONTROL, true),
+        ],
+    )
+}
+
+/// The key presses of an Enter: the held modifiers released as for a paste (Shift+Enter or
+/// Ctrl+Enter mean something else in many apps), then Enter.
+pub fn enter_strokes(held: impl Fn(u16) -> bool) -> Vec<KeyStroke> {
+    released_then(held, &[stroke(VK_RETURN, false), stroke(VK_RETURN, true)])
+}
+
+fn released_then(held: impl Fn(u16) -> bool, keys: &[KeyStroke]) -> Vec<KeyStroke> {
     let held: Vec<u16> = HELD_MODIFIERS
         .into_iter()
         .filter(|&key| held(key))
@@ -160,13 +180,7 @@ pub fn paste_strokes(held: impl Fn(u16) -> bool) -> Vec<KeyStroke> {
         .into_iter()
         .flatten();
     let releases = held.into_iter().map(|key| stroke(key, true));
-    let paste = [
-        stroke(VK_CONTROL, false),
-        stroke(VK_V, false),
-        stroke(VK_V, true),
-        stroke(VK_CONTROL, true),
-    ];
-    mask.chain(releases).chain(paste).collect()
+    mask.chain(releases).chain(keys.iter().copied()).collect()
 }
 
 /// Whether the app of `own_pid` still has the focus, given the process of the foreground window
@@ -183,6 +197,28 @@ mod tests {
 
     fn hotkey(text: &str) -> Hotkey {
         Hotkey::parse(text).unwrap().unwrap()
+    }
+
+    #[test]
+    fn an_enter_releases_the_held_modifiers_first_and_is_never_extended() {
+        let enter = [(VK_RETURN, false), (VK_RETURN, true)];
+        let plain = enter_strokes(|_| false);
+        assert_eq!(
+            plain.iter().map(|s| (s.key, s.up)).collect::<Vec<_>>(),
+            enter
+        );
+        assert!(plain.iter().all(|s| !s.extended));
+        let shifted = enter_strokes(|key| key == VK_LSHIFT);
+        assert_eq!(
+            shifted.iter().map(|s| (s.key, s.up)).collect::<Vec<_>>(),
+            [(VK_LSHIFT, true), enter[0], enter[1]]
+        );
+        let alt = enter_strokes(|key| key == VK_LMENU);
+        assert_eq!(
+            alt[0].key, VK_MASK,
+            "Alt's release must not open the menu bar"
+        );
+        assert_eq!(alt.len(), 5);
     }
 
     #[test]

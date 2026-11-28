@@ -717,6 +717,48 @@ pub fn paste_into_frontmost() -> Result<()> {
     Err(Unsupported("pasting").into())
 }
 
+/// Sends Enter alone (no modifier, those still held released first on Windows) to the app that
+/// has keyboard focus, as `paste_into_frontmost` sends the paste keys: the same permission, the
+/// same offer (`synthetic_paste`); on Linux queued for the paste thread. Any thread.
+pub fn press_enter() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::press_enter();
+
+    #[cfg(target_os = "linux")]
+    return linux::paste::enter();
+
+    #[cfg(target_os = "windows")]
+    return windows::paste::press_enter();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    Err(Unsupported("pressing Enter").into())
+}
+
+/// Asks the system to bring `app` to the front: the app with its windows (macOS), its topmost
+/// window (Windows, X11). Granted while Toolcrab is the active app; it may land a moment later,
+/// so `frontmost_app` tells when it did. An error when `app` is not running or has no window,
+/// or the system refused at once. Offered where `app_activation` is; needs no permission. Not
+/// for the main thread on Linux (it connects to the X server).
+pub fn activate_app(app: &AppId) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return match app.as_bundle() {
+        Some(bundle) => macos::activate_app(bundle),
+        None => anyhow::bail!("{app} is not a macOS app"),
+    };
+
+    #[cfg(target_os = "windows")]
+    return windows::apps::activate_app(app);
+
+    #[cfg(target_os = "linux")]
+    return linux::activate_app(app);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = app;
+        Err(Unsupported("bringing another app to the front").into())
+    }
+}
+
 /// The system output mute of the default output device now; `None` when there is no device or
 /// it has no mute control. Talks to the audio server: not for the main thread.
 pub fn output_mute() -> Option<bool> {

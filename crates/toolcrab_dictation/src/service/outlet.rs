@@ -23,6 +23,14 @@ pub trait Outlet: Send {
     fn copy(&self, text: &str) -> Result<()>;
     /// Sends the paste keys to the app in front.
     fn paste(&self) -> Result<()>;
+    /// This session brings another app to the front (`activate`).
+    fn activate_offered(&self) -> bool {
+        true
+    }
+    /// Asks the system to bring `app` to the front; it may land a moment later.
+    fn activate(&self, app: &AppId) -> Result<()>;
+    /// Sends Enter to the app in front, as `paste` sends the paste keys.
+    fn press_enter(&self) -> Result<()>;
 
     /// The three facts `deliver::decide` needs, read now.
     fn moment(&self) -> Moment {
@@ -72,6 +80,18 @@ impl Outlet for SystemOutlet {
     fn paste(&self) -> Result<()> {
         toolcrab_platform::paste_into_frontmost()
     }
+
+    fn activate_offered(&self) -> bool {
+        toolcrab_platform::capabilities().offers(Some(Capability::AppActivation))
+    }
+
+    fn activate(&self, app: &AppId) -> Result<()> {
+        toolcrab_platform::activate_app(app)
+    }
+
+    fn press_enter(&self) -> Result<()> {
+        toolcrab_platform::press_enter()
+    }
 }
 
 #[cfg(test)]
@@ -91,6 +111,8 @@ mod fake {
     pub(crate) enum Call {
         Copy(String),
         Paste,
+        Activate(AppId),
+        Enter,
     }
 
     /// An outlet whose facts the test sets and which records copies and pastes; clones share
@@ -102,6 +124,13 @@ mod fake {
         pub can_paste: Arc<Mutex<bool>>,
         /// Copy and paste fail while set.
         pub failing: Arc<Mutex<bool>>,
+        /// `activate_offered` is false while set (Wayland).
+        pub no_activation: Arc<Mutex<bool>>,
+        /// An activation fails while set: the app is gone.
+        pub gone: Arc<Mutex<bool>>,
+        /// An activation is taken but the app stays in the back while set; else it comes to
+        /// the front at once and Toolcrab is no longer active.
+        pub stuck: Arc<Mutex<bool>>,
         pub calls: Arc<Mutex<Vec<Call>>>,
     }
 
@@ -138,6 +167,26 @@ mod fake {
 
         fn paste(&self) -> Result<()> {
             self.call(Call::Paste)
+        }
+
+        fn activate_offered(&self) -> bool {
+            !*self.no_activation.lock().unwrap()
+        }
+
+        fn activate(&self, app: &AppId) -> Result<()> {
+            if *self.gone.lock().unwrap() {
+                bail!("{app} is not running");
+            }
+            self.call(Call::Activate(app.clone()))?;
+            if !*self.stuck.lock().unwrap() {
+                *self.frontmost.lock().unwrap() = Some(app.clone());
+                *self.toolcrab_active.lock().unwrap() = false;
+            }
+            Ok(())
+        }
+
+        fn press_enter(&self) -> Result<()> {
+            self.call(Call::Enter)
         }
     }
 }

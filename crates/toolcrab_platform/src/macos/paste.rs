@@ -1,9 +1,11 @@
-//! Pasting into the frontmost app: the Accessibility permission and a synthetic ⌘V.
+//! Pasting into the frontmost app: the Accessibility permission, a synthetic ⌘V and Return,
+//! and bringing an app to the front.
 
 use std::ffi::c_void;
 use std::time::Duration;
 
-use objc2_app_kit::NSRunningApplication;
+use objc2::rc::autoreleasepool;
+use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGKeyCode,
 };
@@ -56,4 +58,38 @@ pub(crate) fn paste_into_frontmost() -> anyhow::Result<()> {
         CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
     }
     Ok(())
+}
+
+/// `kVK_Return`: the same key on every layout.
+const RETURN_KEY: CGKeyCode = 36;
+
+/// Sends Return without modifiers: ones the user still holds would make it another shortcut.
+pub(crate) fn press_enter() -> anyhow::Result<()> {
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState);
+    for key_down in [true, false] {
+        let event = CGEvent::new_keyboard_event(source.as_deref(), RETURN_KEY, key_down)
+            .ok_or_else(|| anyhow::anyhow!("cannot create the Return key event"))?;
+        CGEvent::set_flags(Some(&event), CGEventFlags(0));
+        CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
+    }
+    Ok(())
+}
+
+/// Activates the running app with `bundle_id` with all its windows. macOS 14 lets only the
+/// active app hand activation on, which Toolcrab is once the user clicked into it; otherwise
+/// the request is sent and may be ignored.
+pub(crate) fn activate_app(bundle_id: &str) -> anyhow::Result<()> {
+    autoreleasepool(|_| {
+        let id = NSString::from_str(bundle_id);
+        let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
+        let app = running
+            .iter()
+            .find(|app| !app.isTerminated())
+            .ok_or_else(|| anyhow::anyhow!("{bundle_id} is not running"))?;
+        anyhow::ensure!(
+            app.activateWithOptions(NSApplicationActivationOptions::ActivateAllWindows),
+            "macOS did not let {bundle_id} come to the front"
+        );
+        Ok(())
+    })
 }

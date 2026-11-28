@@ -205,6 +205,8 @@ settings:
         label: "Kayıtları sakla"
       prompt_days:
         label: "Promptları sakla"
+      after_stop:
+        label: "Durdurduktan sonra"
       copy:
         label: "Metni kopyala"
       auto_paste:
@@ -451,6 +453,10 @@ settings:
     keep_seven: "7 gün"
     keep_thirty: "30 gün"
     keep_forever: "Süresiz"
+    after_stop_description: "Hemen yapıştır: metin hazır olur olmaz kopyalanır ve yapıştırılır. Yapıştır ve gönder: yapıştırmadan sonra Enter'a da basılır. Önce metni göster: panel metinle açık kalır; metni düzeltip dikteye başladığınız uygulamaya yapıştırabilirsiniz."
+    after_stop_paste: "Hemen yapıştır"
+    after_stop_paste_and_send: "Yapıştır ve gönder"
+    after_stop_review: "Önce metni göster"
     copy_description: "Biten bir dikte metnini panoya koyar."
     auto_paste_description: "Dikte başladığında öndeki uygulama hâlâ öndeyse metni yapıştırır da."
     panel_place_description: "Kayıt panelinin açıldığı yer. Uygulama metin imlecinin yerini bildirmezse panel altta ortada açılır."
@@ -1062,6 +1068,7 @@ dictation:
     paste_failed: "Dikte yapıştırılamadı"
     not_pasted_access: "Yapıştırılmadı: yapıştırmaya henüz izin verilmedi"
     not_pasted_app: "Yapıştırılmadı: önde başka bir uygulama var"
+    not_pasted_gone: "Yapıştırılmadı: uygulama artık açık değil"
   panel:
     done: "Bitti"
     cancel: "İptal"

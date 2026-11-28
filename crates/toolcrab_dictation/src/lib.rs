@@ -28,6 +28,7 @@ use toolcrab_speech::models::{MODELS, Model, TURBO_Q5};
 use calls::{Answer, Calls};
 use commands::*;
 use service::retention::AudioDays;
+use service::review::AfterStop;
 use service::{
     CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HttpFetch, KeepAwake, SystemClock,
     SystemOutlet, WhisperEngines,
@@ -57,7 +58,9 @@ pub struct DictationSettings {
     pub audio_days: String,
     /// An `AudioDays` word: how long a dictation with the built-in prompt tag is kept.
     pub prompt_days: String,
-    /// Put the text of a finished dictation on the clipboard.
+    /// An `AfterStop` word: deliver a stopped dictation or keep it in review.
+    pub after_stop: String,
+    /// Put the text of a finished dictation on the clipboard (not in review).
     pub copy: bool,
     /// Also paste it (see `service::deliver`).
     pub auto_paste: bool,
@@ -85,6 +88,7 @@ impl Default for DictationSettings {
             model: TURBO_Q5.into(),
             audio_days: AudioDays::default().as_config().into(),
             prompt_days: AudioDays::default().as_config().into(),
+            after_stop: AfterStop::default().as_config().into(),
             copy: true,
             auto_paste: true,
             hotkey: String::new(),
@@ -143,6 +147,11 @@ impl DictationSettings {
         AudioDays::from_config(&self.prompt_days).unwrap_or_default()
     }
 
+    /// What a stopped dictation does; the default for an unknown word.
+    pub fn after_stop(&self) -> AfterStop {
+        AfterStop::from_config(&self.after_stop).unwrap_or_default()
+    }
+
     /// Where the recording panel opens; the default for an unknown word.
     pub fn panel_place(&self) -> PanelPlace {
         PanelPlace::from_config(&self.panel_place).unwrap_or_default()
@@ -196,6 +205,16 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.prompt_days),
             "Days a transcribed dictation tagged Prompt (pasted into another app) is kept, with \
              its text and audio (1, 7, 30 or forever).",
+        ),
+        spec(
+            "after_stop",
+            "After stopping",
+            Kind::Enum(AfterStop::ALL.map(AfterStop::as_config).to_vec()),
+            json!(defaults.after_stop),
+            "paste: the text is copied and pasted at once, as the two settings below say. \
+             paste_and_send: the same, and Enter is pressed after a paste that happened. review: \
+             the panel keeps the text to read and edit, then pastes it into the app the \
+             dictation started in, or copies it.",
         ),
         spec(
             "copy",
@@ -613,6 +632,25 @@ impl Feature for DictationFeature {
                             .edit(&id, &text)
                             .map(|changed| json!({ "id": id, "edited": changed })),
                     )
+                })
+            }
+            REVIEW_PASTE | REVIEW_COPY | REVIEW_CLOSE => {
+                let text = command.args["text"].as_str().map(str::to_string);
+                let send = command.args["send"].as_bool().unwrap_or(false);
+                let which = command.name.clone();
+                calls.submit(move || {
+                    let text = text.as_deref();
+                    answer(match which.as_str() {
+                        REVIEW_PASTE => handle
+                            .review_paste(&id, text, send)
+                            .map(|()| json!({ "id": id, "pasting": true, "send": send })),
+                        REVIEW_COPY => handle
+                            .review_copy(&id, text)
+                            .map(|()| json!({ "id": id, "copied": true })),
+                        _ => handle
+                            .review_close(&id, text)
+                            .map(|()| json!({ "id": id, "closed": true })),
+                    })
                 })
             }
             PLAY => {
@@ -1484,9 +1522,11 @@ mod tests {
             audio_days: "14".into(),
             prompt_days: "".into(),
             panel_place: "top".into(),
+            after_stop: "later".into(),
             ..DictationSettings::default()
         };
         assert_eq!(settings.panel_place(), PanelPlace::BottomCentre);
+        assert_eq!(settings.after_stop(), AfterStop::Paste);
         assert_eq!(settings.fallback(), None, "cy is not offered");
         assert_eq!(settings.model().id, TURBO_Q5);
         assert_eq!(settings.audio_days(), AudioDays::Seven);
@@ -1501,7 +1541,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 13);
+        assert_eq!(specs.len(), 14);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -1511,6 +1551,9 @@ mod tests {
         assert!(ok("languages", json!(["he", "es"])));
         assert!(ok("languages", json!([])));
         assert!(!ok("languages", json!(["cy"])));
+        assert!(ok("after_stop", json!("review")));
+        assert!(ok("after_stop", json!("paste_and_send")));
+        assert!(!ok("after_stop", json!("send")));
         assert!(ok("fallback_language", json!("auto")));
         assert!(ok("fallback_language", json!("mk")));
         assert!(!ok("fallback_language", json!("cy")));

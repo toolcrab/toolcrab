@@ -1,0 +1,300 @@
+//! Review after Stop (`[dictation] after_stop = review`): a stopped dictation is not delivered;
+//! the panel shows its text to edit, then pastes it into the app it started in on the user's
+//! word, copies it, or closes. The words, the rule of a lost review and the controller's steps.
+
+use toolcrab_core::notice::{Glyph, Label, Notice};
+use toolcrab_platform::AppId;
+
+use super::{
+    COPIED, Controller, Error, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE, NOTICE,
+    PASTE_DELAY_MS, PASTE_FAILED, State,
+};
+
+/// What a stopped dictation does (`[dictation] after_stop`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AfterStop {
+    /// Delivered once transcribed (`deliver::decide`).
+    #[default]
+    Paste,
+    /// Delivered as `Paste`; a paste that happened is followed by an Enter (`SEND_DELAY_MS`).
+    PasteAndSend,
+    /// Kept in review (`Snapshot::review`) until the user pastes, copies or closes it.
+    Review,
+}
+
+impl AfterStop {
+    pub const ALL: [Self; 3] = [Self::Paste, Self::PasteAndSend, Self::Review];
+
+    /// The config word.
+    pub fn as_config(self) -> &'static str {
+        match self {
+            Self::Paste => "paste",
+            Self::PasteAndSend => "paste_and_send",
+            Self::Review => "review",
+        }
+    }
+
+    pub fn from_config(word: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|after| after.as_config() == word)
+    }
+}
+
+/// The dictation in review: from its stop until a paste lands, a copy, a close, the next start,
+/// its delete, a failed or empty transcription. Never kept across restarts of the service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    /// The dictation; its text and state are in `Snapshot::dictations` (it may still be
+    /// transcribing).
+    pub id: String,
+    /// The app in front at its start (`Dictation::app`); `None` when unknown.
+    pub app: Option<AppId>,
+    /// Paste and paste-and-send are offered: this session sends the paste keys and brings
+    /// another app to the front, and `app` is known. False (Wayland, an unknown app): copy only,
+    /// and a paste call copies and closes.
+    pub can_paste: bool,
+    pub state: ReviewState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewState {
+    /// Waiting for the user.
+    Open,
+    /// The text is on the clipboard; `app` is brought to the front, the paste keys follow and,
+    /// with `send`, an Enter. Only a close is taken meanwhile.
+    Pasting { send: bool },
+    /// The last paste did not happen; the text is on the clipboard, the review stays open.
+    Failed(ReviewFailure),
+}
+
+/// Why a paste from review did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewFailure {
+    /// Toolcrab may not send the paste keys (Accessibility on macOS, the portal on Linux).
+    NoAccess,
+    /// The app is not running any more, has no window, or the system refused to bring it
+    /// forward; the system's reason.
+    AppGone(String),
+    /// The app did not come to the front within `ACTIVATE_WAIT_MS`.
+    NotInFront,
+    /// The paste or the Enter could not be sent; the system's reason.
+    Failed(String),
+}
+
+/// How long the app may take to come to the front after the request: 1 s. Ours.
+pub const ACTIVATE_WAIT_MS: u64 = 1_000;
+/// From the paste keys to the Enter of a paste-and-send (review or `AfterStop::PasteAndSend`): 250 ms, so that the app has taken the
+/// pasted text (some read the clipboard asynchronously) before Enter sends it. Ours.
+pub const SEND_DELAY_MS: u64 = 250;
+
+/// Whether review of a dictation started in `origin` is lost now that `front` is in front and
+/// Toolcrab is active or not: another known app took the front. Toolcrab itself (the user
+/// clicked into the panel) and the origin keep it; an unknown origin or front never loses it.
+pub fn lost(origin: Option<&AppId>, front: Option<&AppId>, toolcrab_active: bool) -> bool {
+    match (origin, front) {
+        (Some(origin), Some(front)) => !toolcrab_active && front != origin,
+        _ => false,
+    }
+}
+
+/// The next step of a paste from review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReviewStep {
+    /// The app was asked at `since` to come to the front; looked at every `PASTE_DELAY_MS`.
+    Activating {
+        since: u64,
+    },
+    Paste,
+    Enter,
+}
+
+impl Controller {
+    /// Refuses a call for `id` unless it is in review and, unless `closing`, no paste is under
+    /// way.
+    pub(super) fn in_review(&self, id: &str, closing: bool) -> Result<(), Error> {
+        match &self.review {
+            Some(review) if review.id == id => {
+                let pasting = matches!(review.state, ReviewState::Pasting { .. });
+                if pasting && !closing {
+                    Err(Error::Pasting)
+                } else {
+                    Ok(())
+                }
+            }
+            _ => Err(Error::NoReview(id.into())),
+        }
+    }
+
+    /// Saves `text`, when given, as the edit of `id` through `Dictation::edit`, the main
+    /// window's path: the same text changes nothing.
+    pub(super) fn review_edit(&mut self, id: &str, text: Option<&str>) -> Result<(), Error> {
+        let Some(text) = text else { return Ok(()) };
+        let at = self.clock.now_ms();
+        self.change(id, |d| d.edit(text, at).map(drop))
+    }
+
+    pub(super) fn review_paste(
+        &mut self,
+        id: &str,
+        text: Option<&str>,
+        send: bool,
+    ) -> Result<(), Error> {
+        self.in_review(id, false)?;
+        let done = self
+            .index(id)
+            .is_some_and(|i| self.list[i].state == State::Done);
+        if !done {
+            return Err(Error::NoText);
+        }
+        self.review_edit(id, text)?;
+        self.copy(id)?;
+        let Some(review) = self.review.as_mut() else {
+            return Ok(());
+        };
+        let Some(app) = review.app.clone().filter(|_| review.can_paste) else {
+            self.end_review();
+            self.notice_copied(None);
+            return Ok(());
+        };
+        if !self.outlet.can_paste() {
+            self.review_failed(ReviewFailure::NoAccess);
+            return Ok(());
+        }
+        review.state = ReviewState::Pasting { send };
+        let now = self.clock.now_ms();
+        let in_front = self.outlet.frontmost().as_ref() == Some(&app);
+        if in_front && !self.outlet.toolcrab_active() {
+            self.review_step = Some((now + PASTE_DELAY_MS, ReviewStep::Paste));
+            return Ok(());
+        }
+        match self.outlet.activate(&app) {
+            Ok(()) => {
+                let step = ReviewStep::Activating { since: now };
+                self.review_step = Some((now + PASTE_DELAY_MS, step));
+            }
+            Err(error) => self.review_failed(ReviewFailure::AppGone(format!("{error:#}"))),
+        }
+        Ok(())
+    }
+
+    /// Runs the step of the paste from review that is due at `now`.
+    pub(super) fn review_due(&mut self, now: u64) {
+        let Some((_, step)) = self.review_step.take() else {
+            return;
+        };
+        let Some(review) = &self.review else {
+            return;
+        };
+        self.dirty = true;
+        let send = review.state == ReviewState::Pasting { send: true };
+        match step {
+            ReviewStep::Activating { since } => {
+                let app = review.app.clone();
+                let in_front = app.is_some() && self.outlet.frontmost() == app;
+                if in_front && !self.outlet.toolcrab_active() {
+                    self.review_step = Some((now + PASTE_DELAY_MS, ReviewStep::Paste));
+                } else if now.saturating_sub(since) >= ACTIVATE_WAIT_MS {
+                    self.review_failed(ReviewFailure::NotInFront);
+                } else {
+                    let step = ReviewStep::Activating { since };
+                    self.review_step = Some((now + PASTE_DELAY_MS, step));
+                }
+            }
+            ReviewStep::Paste => match self.outlet.paste() {
+                Ok(()) if send => self.review_step = Some((now + SEND_DELAY_MS, ReviewStep::Enter)),
+                Ok(()) => self.review_pasted(),
+                Err(error) => self.review_failed(ReviewFailure::Failed(format!("{error:#}"))),
+            },
+            ReviewStep::Enter => match self.outlet.press_enter() {
+                Ok(()) => self.review_pasted(),
+                Err(error) => self.review_failed(ReviewFailure::Failed(format!("{error:#}"))),
+            },
+        }
+    }
+
+    /// The paste landed: the dictation went into another app, so it is a prompt.
+    fn review_pasted(&mut self) {
+        if let Some(review) = self.review.take() {
+            self.tag_prompt(&review.id);
+        }
+        self.end_review();
+    }
+
+    /// Keeps the review open as `Failed(why)` and says so beside the copy.
+    fn review_failed(&mut self, why: ReviewFailure) {
+        self.review_step = None;
+        let notice = match &why {
+            ReviewFailure::NoAccess => self.copied(Some(NOT_PASTED_ACCESS)),
+            ReviewFailure::AppGone(_) => self.copied(Some(NOT_PASTED_GONE)),
+            ReviewFailure::NotInFront => self.copied(Some(NOT_PASTED_APP)),
+            ReviewFailure::Failed(reason) => {
+                Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
+                    .detail(reason.clone())
+            }
+        };
+        self.glances.notice(notice);
+        if let Some(review) = &mut self.review {
+            review.state = ReviewState::Failed(why);
+        }
+        self.dirty = true;
+    }
+
+    pub(super) fn end_review(&mut self) {
+        if self.review.take().is_some() || self.review_step.take().is_some() {
+            self.dirty = true;
+        }
+    }
+
+    /// The `COPIED` notice, with the key of why it was not pasted.
+    fn copied(&self, why: Option<&'static str>) -> Notice {
+        let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(COPIED));
+        match why {
+            Some(key) => notice.detail(Label::key(key)),
+            None => notice,
+        }
+    }
+
+    pub(super) fn notice_copied(&self, why: Option<&'static str>) {
+        self.glances.notice(self.copied(why));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_words_round_trip_and_paste_is_the_default() {
+        for after in AfterStop::ALL {
+            assert_eq!(AfterStop::from_config(after.as_config()), Some(after));
+        }
+        assert_eq!(AfterStop::default(), AfterStop::Paste);
+        assert_eq!(AfterStop::from_config("Review"), None, "words are exact");
+        assert_eq!(AfterStop::from_config(""), None);
+    }
+
+    #[test]
+    fn only_another_known_app_in_front_loses_the_review() {
+        let (term, chat) = (AppId::bundle("term"), AppId::bundle("chat"));
+        let apps = [None, Some(&term), Some(&chat)];
+        let mut lost_count = 0;
+        for origin in apps {
+            for front in apps {
+                for active in [false, true] {
+                    let want = origin.is_some() && front.is_some() && origin != front && !active;
+                    assert_eq!(
+                        lost(origin, front, active),
+                        want,
+                        "{origin:?} {front:?} {active}"
+                    );
+                    lost_count += usize::from(want);
+                }
+            }
+        }
+        assert_eq!(
+            lost_count, 2,
+            "term→chat and chat→term, with Toolcrab in the back"
+        );
+    }
+}

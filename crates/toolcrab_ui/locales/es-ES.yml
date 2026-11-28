@@ -211,6 +211,8 @@ settings:
         label: "Conservar grabaciones"
       prompt_days:
         label: "Conservar prompts"
+      after_stop:
+        label: "Al detener"
       copy:
         label: "Copiar el texto"
       auto_paste:
@@ -458,6 +460,10 @@ settings:
     keep_seven: "7 días"
     keep_thirty: "30 días"
     keep_forever: "Siempre"
+    after_stop_description: "Pegar al momento: el texto se copia y se pega en cuanto está listo. Pegar y enviar: además se pulsa Intro después de pegar. Mostrar antes el texto: el panel se queda con el texto, que se puede corregir y luego pegar en la app donde empezó el dictado."
+    after_stop_paste: "Pegar al momento"
+    after_stop_paste_and_send: "Pegar y enviar"
+    after_stop_review: "Mostrar antes el texto"
     copy_description: "Un dictado terminado pone su texto en el portapapeles."
     auto_paste_description: "También lo pega si la app que estaba delante al empezar el dictado sigue estándolo."
     panel_place_description: "Dónde se abre el panel de grabación. Si la app no indica dónde está su cursor de texto, se abre abajo en el centro."
@@ -1093,6 +1099,7 @@ dictation:
     paste_failed: "No se pudo pegar el dictado"
     not_pasted_access: "No se ha pegado: pegar aún no está permitido"
     not_pasted_app: "No se ha pegado: hay otra app delante"
+    not_pasted_gone: "No se ha pegado: la app ya no está abierta"
   panel:
     done: "Listo"
     cancel: "Cancelar"

@@ -58,6 +58,10 @@ pub const DISMISS_LANGUAGE_HINT: &str = "dictation.dismiss_language_hint";
 pub const PROBE_START: &str = "dictation.probe_start";
 pub const PROBE_STOP: &str = "dictation.probe_stop";
 pub const PROBE_CANCEL: &str = "dictation.probe_cancel";
+/// The panel's buttons for the dictation in review (`service::Review`).
+pub const REVIEW_PASTE: &str = "dictation.review_paste";
+pub const REVIEW_COPY: &str = "dictation.review_copy";
+pub const REVIEW_CLOSE: &str = "dictation.review_close";
 
 /// The UI texts of a refused tag name (`NameError`).
 pub const TAG_EMPTY: &str = key!("dictation.tag.empty");
@@ -276,6 +280,39 @@ fn voice_phrase_spec(name: &str, description: &str, phrase: &str) -> CommandSpec
         rules: Default::default(),
     }
     .logs(LogArgs::All)
+}
+
+/// A review command of the panel: the id, the edited text and, for a paste, `send`. Only the
+/// user runs it; the text stays out of logs.
+fn review_spec(name: &str, description: &str, effect: Effect, send: bool) -> CommandSpec {
+    let mut properties = json!({
+        "id": { "type": "string", "description": DICTATION_ID.1 },
+        "text": {
+            "type": "string",
+            "description": "The text as edited in the panel; saved as the dictation's edit when \
+                            it differs.",
+        },
+    });
+    if send {
+        properties["send"] = json!({
+            "type": "boolean",
+            "description": "Also press Enter after the paste.",
+        });
+    }
+    CommandSpec {
+        name: name.into(),
+        description: description.into(),
+        params: json!({
+            "type": "object",
+            "properties": properties,
+            "required": ["id"],
+            "x-positional": ["id"],
+        }),
+        effect,
+        rules: Default::default(),
+    }
+    .logs(LogArgs::Safe)
+    .user_only()
 }
 
 fn plain(name: &str, description: &str, effect: Effect) -> CommandSpec {
@@ -547,6 +584,25 @@ pub fn specs() -> Vec<CommandSpec> {
             Effect::Idempotent,
         )
         .user_only(),
+        review_spec(
+            REVIEW_PASTE,
+            "Paste the dictation in review into the app it started in. With send, Enter follows; \
+             only the user runs it.",
+            Effect::Changes,
+            true,
+        ),
+        review_spec(
+            REVIEW_COPY,
+            "Copy the dictation in review and end the review. Only the user runs it.",
+            Effect::Changes,
+            false,
+        ),
+        review_spec(
+            REVIEW_CLOSE,
+            "End the review without pasting; the dictation stays. Only the user runs it.",
+            Effect::Changes,
+            false,
+        ),
     ]
 }
 
@@ -943,6 +999,8 @@ pub fn reason(error: &Error) -> String {
             "A dictation or another phrase check is under way; try again after it.".into()
         }
         Error::NoModel => "The speech model is not there; download it first.".into(),
+        Error::NoReview(id) => format!("Dictation `{id}` is not in review."),
+        Error::Pasting => "The text is being pasted; wait for it or close the review.".into(),
         Error::Stopped => "Dictation is not running; turn the module on in Settings.".into(),
     }
 }
@@ -1022,13 +1080,16 @@ mod tests {
             (PROBE_START, Effect::Changes, true, false, false),
             (PROBE_STOP, Effect::Changes, true, false, false),
             (PROBE_CANCEL, Effect::Idempotent, true, false, false),
+            (REVIEW_PASTE, Effect::Changes, true, false, false),
+            (REVIEW_COPY, Effect::Changes, true, false, false),
+            (REVIEW_CLOSE, Effect::Changes, true, false, false),
         ]
         .map(|(name, effect, user, reads, open)| (name.to_string(), effect, user, reads, open));
         assert_eq!(table, want);
         for spec in specs() {
             assert!(spec.name.starts_with("dictation."), "{}", spec.name);
             assert!(spec.rules.gates.is_empty(), "{}", spec.name);
-            if spec.name == EDIT {
+            if [EDIT, REVIEW_PASTE, REVIEW_COPY, REVIEW_CLOSE].contains(&spec.name.as_str()) {
                 assert_eq!(
                     spec.rules.log,
                     Some(LogArgs::Safe),
@@ -1048,7 +1109,16 @@ mod tests {
             .filter(|spec| spec.offered_to_agents(&settings))
             .map(|spec| spec.name)
             .collect();
-        let user = [TOGGLE, START, PROBE_START, PROBE_STOP, PROBE_CANCEL];
+        let user = [
+            TOGGLE,
+            START,
+            PROBE_START,
+            PROBE_STOP,
+            PROBE_CANCEL,
+            REVIEW_PASTE,
+            REVIEW_COPY,
+            REVIEW_CLOSE,
+        ];
         assert!(!offered.iter().any(|name| user.contains(&name.as_str())));
         assert_eq!(offered.len(), specs().len() - user.len());
     }

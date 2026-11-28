@@ -211,6 +211,8 @@ settings:
         label: "Garder les enregistrements"
       prompt_days:
         label: "Garder les prompts"
+      after_stop:
+        label: "Après l’arrêt"
       copy:
         label: "Copier le texte"
       auto_paste:
@@ -458,6 +460,10 @@ settings:
     keep_seven: "7 jours"
     keep_thirty: "30 jours"
     keep_forever: "Toujours"
+    after_stop_description: "Coller tout de suite : le texte est copié et collé dès qu’il est prêt. Coller et envoyer : la touche Entrée est aussi enfoncée après le collage. Afficher d’abord le texte : le panneau reste ouvert avec le texte, que vous pouvez corriger puis coller dans l’app où la dictée a commencé."
+    after_stop_paste: "Coller tout de suite"
+    after_stop_paste_and_send: "Coller et envoyer"
+    after_stop_review: "Afficher d’abord le texte"
     copy_description: "Une dictée terminée met son texte dans le presse-papiers."
     auto_paste_description: "La colle aussi si l’app au premier plan au début de la dictée l’est toujours."
     panel_place_description: "Où s’ouvre le panneau d’enregistrement. Si l’app n’indique pas où se trouve son curseur de texte, il s’ouvre en bas au centre."
@@ -1093,6 +1099,7 @@ dictation:
     paste_failed: "Impossible de coller la dictée"
     not_pasted_access: "Pas collé : coller n'est pas encore autorisé"
     not_pasted_app: "Pas collé : une autre app est au premier plan"
+    not_pasted_gone: "Pas collé : l’app n’est plus ouverte"
   panel:
     done: "Terminé"
     cancel: "Annuler"

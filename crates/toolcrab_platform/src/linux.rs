@@ -265,6 +265,33 @@ pub(crate) fn frontmost_app() -> Option<crate::AppId> {
     app_system::owning_app(crate::Pid(pid))?.app_id
 }
 
+/// Activates the topmost window of `app` in an X11 session; Wayland lets no client do that.
+#[cfg(target_os = "linux")]
+pub(crate) fn activate_app(app: &crate::AppId) -> anyhow::Result<()> {
+    if session::current().is_none_or(|session| session.protocol != Protocol::X11) {
+        return Err(crate::Unsupported("bringing another app to the front on Wayland").into());
+    }
+    let window = x11::client_windows()?
+        .into_iter()
+        .find(|(_, pid)| {
+            pid.and_then(|pid| app_system::owning_app(crate::Pid(pid))?.app_id)
+                .as_ref()
+                == Some(app)
+        })
+        .ok_or_else(|| anyhow::anyhow!("{app} has no open window"))?;
+    x11::activate_window(window.0)
+}
+
+/// Whether this session can bring another app to the front: an X11 session.
+#[cfg(target_os = "linux")]
+pub(crate) fn activation_support() -> crate::Support {
+    if session::current().is_some_and(|session| session.protocol == Protocol::X11) {
+        crate::Support::Available
+    } else {
+        crate::Support::Absent
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) use clipboard::system_pasteboard;
 #[cfg(target_os = "linux")]

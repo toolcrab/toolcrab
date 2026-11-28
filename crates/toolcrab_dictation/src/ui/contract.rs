@@ -33,11 +33,11 @@ use super::replacements;
 use super::voice_phrases;
 use super::{DictationModel, language_name, model_view};
 use crate::commands::{MODEL_DELETE, TOGGLE};
-use crate::service::{AudioDays, DownloadFailure, FailureCause, ModelState};
+use crate::service::{AfterStop, AudioDays, DownloadFailure, FailureCause, ModelState};
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
 /// The texts of the service's notices; the service names them by these keys.
-pub const NOTICE_TEXTS: [&str; 8] = [
+pub const NOTICE_TEXTS: [&str; 9] = [
     key!("dictation.notice.copied"),
     key!("dictation.notice.saved"),
     key!("dictation.notice.empty"),
@@ -46,6 +46,7 @@ pub const NOTICE_TEXTS: [&str; 8] = [
     key!("dictation.notice.paste_failed"),
     key!("dictation.notice.not_pasted_access"),
     key!("dictation.notice.not_pasted_app"),
+    key!("dictation.notice.not_pasted_gone"),
 ];
 
 /// Whether a dictation records, as a GPUI entity.
@@ -291,6 +292,7 @@ impl FeatureUi for DictationFeatureUi {
             | "model"
             | "audio_days"
             | "prompt_days"
+            | "after_stop"
             | "copy"
             | "auto_paste"
             | "panel_place"
@@ -501,10 +503,20 @@ fn place_label(place: PanelPlace) -> String {
     }
 }
 
-/// What the page's one permission row is for: pasting the text, finding the caret (macOS), both.
+fn after_stop_label(after: AfterStop) -> String {
+    match after {
+        AfterStop::Paste => t!("settings.dictation.after_stop_paste"),
+        AfterStop::PasteAndSend => t!("settings.dictation.after_stop_paste_and_send"),
+        AfterStop::Review => t!("settings.dictation.after_stop_review"),
+    }
+}
+
+/// What the page's one permission row is for: pasting the text (at once, or from review),
+/// finding the caret (macOS), both.
 fn permission_need(current: &DictationSettings) -> Option<PermissionNeed> {
+    let review = current.after_stop() == AfterStop::Review;
     PermissionNeed::of(
-        current.copy && current.auto_paste,
+        review || (current.copy && current.auto_paste),
         current.panel_place() == PanelPlace::Caret
             && toolcrab_platform::caret_needs_accessibility(),
     )
@@ -611,14 +623,36 @@ fn page_groups(settings: &Settings, others: &[&'static str]) -> Vec<Group> {
         Err(_) => t!("settings.dictation.hotkey_invalid"),
     };
     let hotkey_field = toolcrab_ui::hotkeys::field(ID, hotkey, current.hotkey.clone());
+    // Sending is an Enter after the paste keys: not offered where they are not.
+    let sends = toolcrab_platform::capabilities().offers(Some(Capability::SyntheticPaste));
+    let after_options = AfterStop::ALL
+        .into_iter()
+        .filter(|after| sends || *after != AfterStop::PasteAndSend)
+        .map(|after| {
+            (
+                SharedString::from(after.as_config()),
+                after_stop_label(after).into(),
+            )
+        })
+        .collect();
+    let after_field = Control::words("dictation.after_stop", after_options, |cx| {
+        SharedString::from(dictation_settings(cx).after_stop().as_config())
+    });
     let mut delivery = Group::new().row(
-        Row::new(
-            Text::SettingLabel("dictation.copy"),
-            Control::switch("dictation.copy", |cx| dictation_settings(cx).copy),
-        )
-        .description(Text::Key(key!("settings.dictation.copy_description"))),
+        Row::new(Text::SettingLabel("dictation.after_stop"), after_field)
+            .description(Text::Key(key!("settings.dictation.after_stop_description"))),
     );
-    if current.copy {
+    let review = current.after_stop() == AfterStop::Review;
+    if !review {
+        delivery = delivery.row(
+            Row::new(
+                Text::SettingLabel("dictation.copy"),
+                Control::switch("dictation.copy", |cx| dictation_settings(cx).copy),
+            )
+            .description(Text::Key(key!("settings.dictation.copy_description"))),
+        );
+    }
+    if !review && current.copy {
         delivery = delivery.row(
             Row::new(
                 Text::SettingLabel("dictation.auto_paste"),
@@ -629,16 +663,17 @@ fn page_groups(settings: &Settings, others: &[&'static str]) -> Vec<Group> {
             .description(Text::Key(key!("settings.dictation.auto_paste_description")))
             .needs(Some(Capability::SyntheticPaste)),
         );
-        if let Some(need) = permission_need(&current).filter(|need| *need != PermissionNeed::Caret)
-        {
-            delivery = delivery.row(
-                Row::new(
-                    Text::Key(key!("settings.clipboard.permission")),
-                    toolcrab_ui::settings_page::paste_permission(need),
-                )
-                .needs(Some(Capability::SyntheticPaste)),
-            );
-        }
+    }
+    if let Some(need) = permission_need(&current).filter(|need| *need != PermissionNeed::Caret)
+        && (review || current.copy)
+    {
+        delivery = delivery.row(
+            Row::new(
+                Text::Key(key!("settings.clipboard.permission")),
+                toolcrab_ui::settings_page::paste_permission(need),
+            )
+            .needs(Some(Capability::SyntheticPaste)),
+        );
     }
     let mut model = Group::new()
         .row(
@@ -929,7 +964,8 @@ mod tests {
                 service::COPY_FAILED,
                 service::PASTE_FAILED,
                 service::NOT_PASTED_ACCESS,
-                service::NOT_PASTED_APP
+                service::NOT_PASTED_APP,
+                service::NOT_PASTED_GONE
             ]
         );
     }
@@ -1011,6 +1047,51 @@ mod tests {
             permission_rows(false, true),
             0,
             "copy off: nothing is pasted"
+        );
+    }
+
+    #[test]
+    fn review_hides_the_delivery_switches_and_keeps_the_paste_permission() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let rows = |after: AfterStop, copy: bool| {
+            let mut settings = Settings::default();
+            settings.set_key(ID, "after_stop", after.as_config());
+            settings.set_key(ID, "copy", copy);
+            (page.groups)(&settings, &Capabilities::ALL)
+                .iter()
+                .flat_map(|group| &group.rows)
+                .filter(|row| {
+                    row.setting().is_some_and(|s| {
+                        [
+                            "dictation.after_stop",
+                            "dictation.copy",
+                            "dictation.auto_paste",
+                        ]
+                        .contains(&s)
+                    }) || (row.setting().is_none() && row.needs == Some(Capability::SyntheticPaste))
+                })
+                .map(|row| row.setting().unwrap_or("permission"))
+                .collect::<Vec<_>>()
+        };
+        for copy in [true, false] {
+            assert_eq!(
+                rows(AfterStop::Review, copy),
+                ["dictation.after_stop", "permission"],
+                "copy={copy}: the review pastes on its own button"
+            );
+        }
+        assert_eq!(
+            rows(AfterStop::PasteAndSend, true),
+            [
+                "dictation.after_stop",
+                "dictation.copy",
+                "dictation.auto_paste",
+                "permission"
+            ]
+        );
+        assert_eq!(
+            rows(AfterStop::Paste, false),
+            ["dictation.after_stop", "dictation.copy"]
         );
     }
 
@@ -1169,6 +1250,7 @@ mod tests {
                 None,
                 Some("dictation.builtin_replacements"),
                 Some("dictation.hotkey"),
+                Some("dictation.after_stop"),
                 Some("dictation.copy"),
                 Some("dictation.auto_paste"),
                 None,

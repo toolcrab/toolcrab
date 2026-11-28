@@ -1457,6 +1457,13 @@ pub(crate) mod tests {
                         };
                         Some(settings.prompt_days().as_config().into())
                     }
+                    "dictation.after_stop" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            after_stop: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.after_stop().as_config().into())
+                    }
                     "dictation.panel_place" => {
                         let settings = toolcrab_dictation::DictationSettings {
                             panel_place: word.to_string(),

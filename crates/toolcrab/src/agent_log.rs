@@ -1712,6 +1712,12 @@ dictation.probe_stop: changed | dictation.probe_stop
 dictation.probe_stop odd: dictation.probe_stop x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.probe_cancel: changed | dictation.probe_cancel
 dictation.probe_cancel odd: dictation.probe_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.review_paste: changed | dictation.review_paste send=true
+dictation.review_paste odd: dictation.review_paste x_number=1.5
+dictation.review_copy: changed | dictation.review_copy
+dictation.review_copy odd: dictation.review_copy x_number=1.5
+dictation.review_close: changed | dictation.review_close
+dictation.review_close odd: dictation.review_close x_number=1.5
 timer.start: changed | timer.start duration=<duration> label=<label>
 timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.pause: changed | timer.pause id=1
@@ -1875,6 +1881,9 @@ refused: blocked"#;
                 "clipboard.clear Safe",
                 "clipboard.app_rule Safe",
                 "dictation.edit Safe",
+                "dictation.review_paste Safe",
+                "dictation.review_copy Safe",
+                "dictation.review_close Safe",
                 "settings.set Setting { key: \"key\", value: Some(\"value\") }",
                 "settings.reset Setting { key: \"key\", value: None }",
             ],
