@@ -43,6 +43,9 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features =
 futures = "0.3"
 # Plural categories (CLDR) for the UI texts; the same ICU4X version as the rest of the lock.
 icu_plurals = "=2.4.0"
+# Voice command matching: NFC and the mark category; already in the lock through idna.
+icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+icu_properties = "=2.4.0"
 # The UI texts; the version gpui-component already uses, so both share one current locale.
 rust-i18n = "=4.2.4"
 serde = { version = "1", features = ["derive"] }

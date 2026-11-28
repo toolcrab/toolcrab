@@ -1616,11 +1616,11 @@ mod tests {
     #[test]
     fn a_language_without_voice_phrases_adds_nothing() {
         assert_eq!(
-            voice_phrases(true, &chosen(&["de", "uk", "ja"])),
+            voice_phrases(true, &chosen(&["xx", "uk", "cy"])),
             voice_phrases(true, &chosen(&["uk"])),
         );
-        let de_en = by_command(voice_phrases(true, &chosen(&["de", "en"])));
-        assert_eq!(de_en[3].1, ["delete last"]);
+        let xx_en = by_command(voice_phrases(true, &chosen(&["xx", "en"])));
+        assert_eq!(xx_en[3].1, ["delete last"]);
     }
 
     #[test]
@@ -1628,7 +1628,7 @@ mod tests {
         let elsewhere = Some(VoicePhrases::Elsewhere(
             "Voice commands work in English, Russian and Ukrainian.".into(),
         ));
-        assert_eq!(voice_phrases(true, &chosen(&["de", "fr"])), elsewhere);
+        assert_eq!(voice_phrases(true, &chosen(&["xx", "cy"])), elsewhere);
         assert_eq!(voice_phrases(true, &[]), elsewhere, "nothing applied yet");
     }
 

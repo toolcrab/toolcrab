@@ -7009,6 +7009,8 @@ dependencies = [
  "futures",
  "gpui-component",
  "gpui-pre",
+ "icu_normalizer",
+ "icu_properties",
  "rtrb",
  "serde",
  "serde_json",

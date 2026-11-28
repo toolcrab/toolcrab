@@ -1,0 +1,444 @@
+en	stop	stop recording
+en	stop	stop dictation
+en	stop	end recording
+en	new_line	new line
+en	new_paragraph	new paragraph
+en	delete_last	delete last
+en	delete_last	delete that
+en	delete_last	scratch that
+ru	stop	закончить запись
+ru	stop	закончи запись
+ru	stop	стоп запись
+ru	stop	останови запись
+ru	new_line	новая строка
+ru	new_line	с новой строки
+ru	new_paragraph	новый абзац
+ru	new_paragraph	с нового абзаца
+ru	delete_last	удали последнее
+ru	delete_last	удалить последнее
+uk	stop	закінчити запис
+uk	stop	закінчи запис
+uk	stop	стоп запис
+uk	stop	зупини запис
+uk	new_line	новий рядок
+uk	new_line	з нового рядка
+uk	new_paragraph	новий абзац
+uk	new_paragraph	з нового абзацу
+uk	delete_last	видали останнє
+uk	delete_last	видалити останнє
+uk	delete_last	видалити остання
+es	stop	detener grabación
+es	stop	de tener grabación
+es	stop	parar grabación
+es	stop	terminar dictado
+es	new_line	nueva línea
+es	new_line	nueva linea
+es	new_line	salto de línea
+es	new_line	línea nueva
+es	new_paragraph	nuevo párrafo
+es	new_paragraph	punto y aparte
+es	new_paragraph	párrafo nuevo
+es	delete_last	borrar lo último
+es	delete_last	borra lo último
+es	delete_last	eliminar lo último
+it	stop	ferma registrazione
+it	stop	fermaregistrazione
+it	stop	interrompi registrazione
+it	stop	termina dettatura
+it	new_line	nuova riga
+it	new_line	vai a capo
+it	new_line	vai a cappo
+it	new_line	riga nuova
+it	new_paragraph	nuovo paragrafo
+it	new_paragraph	nuovo capoverso
+it	delete_last	cancella l'ultimo
+it	delete_last	cancella ultimo
+it	delete_last	elimina l'ultimo
+pt	stop	parar gravação
+pt	stop	terminar gravação
+pt	stop	encerrar gravação
+pt	new_line	nova linha
+pt	new_line	próxima linha
+pt	new_line	linha nova
+pt	new_paragraph	novo parágrafo
+pt	new_paragraph	próximo parágrafo
+pt	new_paragraph	parágrafo novo
+pt	delete_last	apagar o último
+pt	delete_last	apaga o último
+pt	delete_last	excluir o último
+de	stop	Aufnahme beenden
+de	stop	Aufnahme stoppen
+de	stop	Diktat beenden
+de	new_line	neue Zeile
+de	new_line	nächste Zeile
+de	new_line	Zeilenumbruch
+de	new_paragraph	neuer Absatz
+de	new_paragraph	nächster Absatz
+de	delete_last	letztes löschen
+de	delete_last	das Letzte löschen
+de	delete_last	lösch das Letzte
+ja	stop	録音停止
+ja	stop	録音を停止
+ja	stop	録音終了
+ja	new_line	次の行
+ja	new_line	新しい行
+ja	new_line	行を変えて
+ja	new_paragraph	新しい段落
+ja	new_paragraph	次の段落
+ja	new_paragraph	段落を変えて
+ja	delete_last	最後を削除
+ja	delete_last	直前を削除
+ja	delete_last	今のを削除
+zh	stop	停止录音
+zh	stop	结束录音
+zh	new_line	换行
+zh	new_line	下一行
+zh	new_paragraph	新段落
+zh	new_paragraph	另起一段
+zh	new_paragraph	新的段落
+zh	delete_last	删除上一句
+zh	delete_last	删掉上一句
+th	stop	หยุดบันทึก
+th	stop	หยุดอัดเสียง
+th	stop	จบการบันทึก
+th	new_line	ขึ้นบรรทัดใหม่
+th	new_line	ขึ้นบันทัดใหม่
+th	new_line	บรรทัดใหม่
+th	new_line	บันทัดใหม่
+th	new_paragraph	ย่อหน้าใหม่
+th	new_paragraph	ขึ้นย่อหน้าใหม่
+th	delete_last	ลบอันสุดท้าย
+th	delete_last	ลบอันล่าสุด
+ko	stop	녹음 중지
+ko	stop	녹음 종료
+ko	stop	받아쓰기 종료
+ko	new_line	줄 바꿈
+ko	new_line	줄바꿈
+ko	new_line	다음 줄
+ko	new_paragraph	새 문단
+ko	new_paragraph	다음 문단
+ko	delete_last	마지막 삭제
+ko	delete_last	마지막 지우기
+ko	delete_last	방금 거 삭제
+pl	stop	zatrzymaj nagrywanie
+pl	stop	zakończ nagrywanie
+pl	stop	koniec nagrywania
+pl	new_line	nowa linia
+pl	new_line	nowy wiersz
+pl	new_line	następna linia
+pl	new_paragraph	nowy akapit
+pl	new_paragraph	następny akapit
+pl	delete_last	usuń ostatnie
+pl	delete_last	skasuj ostatnie
+pl	delete_last	usuń ostatni
+fr	stop	arrêter l'enregistrement
+fr	stop	arrêtez l'enregistrement
+fr	stop	arrête l'enregistrement
+fr	stop	fin de la dictée
+fr	new_line	nouvelle ligne
+fr	new_line	à la ligne
+fr	new_line	retour à la ligne
+fr	new_paragraph	nouveau paragraphe
+fr	new_paragraph	paragraphe suivant
+fr	delete_last	efface le dernier
+fr	delete_last	supprime le dernier
+fr	delete_last	efface ça
+ca	stop	atura la gravació
+ca	stop	aturar la gravació
+ca	stop	finalitza la gravació
+ca	new_line	línia nova
+ca	new_line	nova línia
+ca	new_paragraph	nou paràgraf
+ca	delete_last	esborra l'últim
+ca	delete_last	esborrar l'últim
+ca	delete_last	esborra això
+nl	stop	opname stoppen
+nl	stop	stop opname
+nl	stop	stopopname
+nl	stop	opname beëindigen
+nl	new_line	nieuwe regel
+nl	new_line	nieuwe lijn
+nl	new_line	volgende regel
+nl	new_paragraph	nieuwe alinea
+nl	new_paragraph	nieuwe paragraaf
+nl	new_paragraph	volgende alinea
+nl	delete_last	laatste verwijderen
+nl	delete_last	verwijder het laatste
+id	stop	hentikan rekaman
+id	stop	berhenti merekam
+id	stop	akhiri rekaman
+id	new_line	baris baru
+id	new_line	garis baru
+id	new_paragraph	paragraf baru
+id	delete_last	hapus terakhir
+id	delete_last	hapus yang terakhir
+id	delete_last	hapus itu
+ms	stop	hentikan rakaman
+ms	stop	berhenti merakam
+ms	stop	tamatkan rakaman
+ms	new_line	baris baharu
+ms	new_line	baris baru
+ms	new_paragraph	perenggan baharu
+ms	new_paragraph	perenggan baru
+ms	delete_last	padam yang terakhir
+ms	delete_last	padam terakhir
+ms	delete_last	hapus yang terakhir
+tr	stop	kaydı durdur
+tr	stop	kaydı bitir
+tr	stop	dikteyi durdur
+tr	new_line	yeni satır
+tr	new_paragraph	yeni paragraf
+tr	new_paragraph	paragraf başı
+tr	delete_last	sonuncuyu sil
+tr	delete_last	son kısmı sil
+tr	delete_last	bunu sil
+sv	stop	stoppa inspelningen
+sv	stop	avsluta inspelningen
+sv	stop	sluta spela in
+sv	new_line	ny rad
+sv	new_line	nästa rad
+sv	new_paragraph	nytt stycke
+sv	new_paragraph	ny paragraf
+sv	new_paragraph	nyparagraf
+sv	new_paragraph	nästa stycke
+sv	delete_last	ta bort det sista
+sv	delete_last	radera det sista
+sv	delete_last	ta bort senaste
+vi	stop	dừng ghi âm
+vi	stop	ngừng ghi âm
+vi	new_line	xuống dòng
+vi	new_line	dòng mới
+vi	new_paragraph	đoạn mới
+vi	new_paragraph	sang đoạn mới
+vi	new_paragraph	xuống đoạn
+vi	delete_last	xóa phần cuối
+vi	delete_last	xóa cái cuối
+vi	delete_last	xóa câu cuối
+no	stop	stopp opptaket
+no	stop	stopp opptak
+no	stop	avslutt opptaket
+no	new_line	ny linje
+no	new_line	neste linje
+no	new_paragraph	neste avsnitt
+no	delete_last	slett det siste
+no	delete_last	fjern det siste
+fi	stop	lopeta nauhoitus
+fi	stop	lopeta tallennus
+fi	stop	lopeta sanelu
+fi	new_line	uusi rivi
+fi	new_line	rivinvaihto
+fi	new_paragraph	uusi kappale
+fi	new_paragraph	uusi kattalle
+fi	new_paragraph	kappaleenvaihto
+fi	new_paragraph	kattaleenvaihto
+fi	delete_last	poista viimeinen
+fi	delete_last	poista edellinen
+ro	stop	oprește înregistrarea
+ro	stop	termină înregistrarea
+ro	new_line	rând nou
+ro	new_line	linie nouă
+ro	new_paragraph	paragraf nou
+ro	delete_last	șterge ultimul
+ro	delete_last	șterge ultima parte
+sk	stop	koniec nahrávania
+sk	stop	ukonči nahrávanie
+sk	stop	ukončí nahrávanie
+sk	new_line	nový riadok
+sk	new_line	ďalší riadok
+sk	new_paragraph	nový odsek
+sk	new_paragraph	ďalší odsek
+sk	delete_last	zmaž posledné
+sk	delete_last	vymazať posledné
+tl	stop	itigil ang pagre-record
+tl	stop	ihinto ang pagre-record
+tl	stop	tapusin ang pagre-record
+tl	new_line	bagong linya
+tl	new_line	susunod na linya
+tl	new_paragraph	bagong talata
+tl	new_paragraph	bagong parapo
+tl	delete_last	burahin ang huli
+tl	delete_last	tanggalin ang huli
+hr	stop	zaustavi snimanje
+hr	stop	prekini snimanje
+hr	stop	završi snimanje
+hr	new_line	novi red
+hr	new_line	nova linija
+hr	new_paragraph	novi odlomak
+hr	new_paragraph	novi paragraf
+hr	delete_last	obriši zadnje
+hr	delete_last	izbriši zadnje
+hr	delete_last	obriši posljednje
+da	stop	stop optagelsen
+da	stop	afslut optagelsen
+da	stop	stop optagelse
+da	new_line	ny linje
+da	new_line	næste linje
+da	new_paragraph	nyt afsnit
+da	new_paragraph	næste afsnit
+da	delete_last	slet det sidste
+da	delete_last	fjern det sidste
+cs	stop	zastav nahrávání
+cs	stop	ukonči nahrávání
+cs	stop	konec nahrávání
+cs	new_line	nový řádek
+cs	new_line	další řádek
+cs	new_paragraph	nový odstavec
+cs	new_paragraph	další odstavec
+cs	delete_last	smaž poslední
+cs	delete_last	smaš poslední
+cs	delete_last	vymaž poslední
+cs	delete_last	vymaš poslední
+cs	delete_last	smazat poslední
+ar	stop	أوقف التسجيل
+ar	stop	إيقاف التسجيل
+ar	stop	إنهاء التسجيل
+ar	new_line	سطر جديد
+ar	new_line	السطر التالي
+ar	new_paragraph	فقرة جديدة
+ar	new_paragraph	الفقرة التالية
+ar	delete_last	احذف الأخير
+ar	delete_last	امسح الأخير
+ar	delete_last	حذف الأخير
+bg	stop	край на записа
+bg	stop	крайна записа
+bg	new_line	нова линия
+bg	new_paragraph	нов абзац
+bg	new_paragraph	нов параграф
+bg	delete_last	изтрий последното
+bg	delete_last	истри и последното
+bg	delete_last	изтрий това
+bg	delete_last	истри и това
+el	stop	διακοπή εγγραφής
+el	stop	σταμάτα την εγγραφή
+el	stop	τέλος εγγραφής
+el	new_line	νέα γραμμή
+el	new_line	αλλαγή γραμμής
+el	new_paragraph	νέα παράγραφος
+el	new_paragraph	αλλαγή παραγράφου
+el	delete_last	σβήσε το τελευταίο
+el	delete_last	διέγραψε το τελευταίο
+el	delete_last	διαγραφή τελευταίου
+gl	stop	deter a gravación
+gl	stop	parar a gravación
+gl	stop	rematar a gravación
+gl	new_line	nova liña
+gl	new_line	liña nova
+gl	new_paragraph	novo parágrafo
+gl	new_paragraph	parágrafo novo
+gl	delete_last	borrar o último
+gl	delete_last	borra o último
+mk	stop	запри снимање
+mk	stop	прекини снимање
+mk	stop	стопирај снимање
+mk	new_line	нов ред
+mk	new_line	нова линија
+mk	new_paragraph	нов пасус
+mk	new_paragraph	нов параграф
+mk	delete_last	избриши последно
+mk	delete_last	бриши последно
+ta	stop	பதிவை நிறுத்து
+ta	stop	பதிவு நிறுத்து
+ta	new_line	புதிய வரி
+ta	new_line	அடுத்த வரி
+ta	new_paragraph	புதிய பத்தி
+ta	new_paragraph	அடுத்த பத்தி
+ta	delete_last	கடைசியை நீக்கு
+bs	stop	zaustavi snimanje
+bs	stop	prekini snimanje
+bs	stop	završi snimanje
+bs	new_line	novi red
+bs	new_line	nova linija
+bs	new_paragraph	novi pasus
+bs	new_paragraph	novi paragraf
+bs	delete_last	obriši zadnje
+bs	delete_last	izbriši posljednje
+bs	delete_last	obriši posljednje
+hu	stop	felvétel leállítása
+hu	stop	felvételleállítása
+hu	stop	állítsd le a felvételt
+hu	stop	felvétel vége
+hu	new_line	új sor
+hu	new_line	következő sor
+hu	new_paragraph	új bekezdés
+hu	new_paragraph	következő bekezdés
+hu	delete_last	utolsó törlése
+hu	delete_last	töröld az utolsót
+ur	stop	ریکارڈنگ بند کرو
+ur	stop	ریکارڈنگ روکو
+ur	stop	ریکارڈنگ ختم کرو
+ur	new_line	نئی لائن
+ur	new_line	نئی سطر
+ur	new_paragraph	نیا پیراگراف
+ur	new_paragraph	نیا پیرا
+ur	delete_last	آخری والا ہٹاؤ
+ur	delete_last	آخری حذف کرو
+et	stop	lõpeta salvestamine
+et	stop	peata salvestamine
+et	stop	salvestamine stopp
+et	new_line	uus rida
+et	new_line	järgmine rida
+et	new_paragraph	uus lõik
+et	new_paragraph	järgmine lõik
+et	delete_last	kustuta viimane
+et	delete_last	kustuta eelmine
+hi	stop	रिकॉर्डिंग बंद करो
+hi	stop	रिकॉर्डिंग रोको
+hi	stop	रिकॉर्डिंग बंद करें
+hi	new_line	नई लाइन
+hi	new_line	नई पंक्ति
+hi	new_line	अगली लाइन
+hi	new_paragraph	नया अनुच्छेद
+hi	new_paragraph	नया अनुचिट
+hi	delete_last	आखिरी हटाओ
+hi	delete_last	आखिरी हताओ
+hi	delete_last	आखिरी वाला हटाओ
+hi	delete_last	आखिरी वाला हताओ
+sl	stop	ustavi snemanje
+sl	stop	ustavi snimanje
+sl	stop	končaj snemanje
+sl	stop	končaj snimanje
+sl	stop	prekini snemanje
+sl	stop	prekini snimanje
+sl	new_line	nova vrstica
+sl	new_line	nova vrsta
+sl	new_paragraph	nov odstavek
+sl	new_paragraph	novi odstavek
+sl	delete_last	izbriši zadnje
+sl	delete_last	pobriši zadnje
+lv	stop	apturēt ierakstu
+lv	stop	beigt ierakstu
+lv	stop	pārtraukt ierakstu
+lv	new_line	jauna rinda
+lv	new_line	jauna rindiņa
+lv	new_paragraph	jauna rindkopa
+lv	new_paragraph	nākamā rindkopa
+lv	delete_last	dzēst pēdējo
+lv	delete_last	izdzēs pēdējo
+az	stop	yazını dayandır
+az	stop	qeydi dayandır
+az	stop	yazını bitir
+az	new_line	yeni sətir
+az	new_line	növbəti sətir
+az	new_paragraph	yeni abzas
+az	new_paragraph	yeni paraqraf
+az	delete_last	sonuncunu sil
+az	delete_last	axırıncını sil
+sr	stop	заустави снимање
+sr	stop	прекини снимање
+sr	stop	zaustavi snimanje
+sr	new_line	нови ред
+sr	new_line	novi red
+sr	new_paragraph	нови пасус
+sr	new_paragraph	novi pasus
+sr	delete_last	обриши последње
+sr	delete_last	обриши последнје
+sr	delete_last	obriši poslednje
+he	stop	עצור הקלטה
+he	stop	הפסק הקלטה
+he	stop	סיים הקלטה
+he	new_line	שורה חדשה
+he	new_line	ירידת שורה
+he	new_paragraph	פסקה חדשה
+he	new_paragraph	פסקה הבאה
+he	delete_last	מחק את האחרון
+he	delete_last	מחק אחרון
