@@ -462,7 +462,7 @@ pub(super) fn model_state(row: Div, cx: &App) -> Div {
         .and_then(|ui| ui.0.read(cx).model.clone());
     let model = dictation_settings(cx).model();
     let view = model_view(&state.clone().unwrap_or_default(), model.bytes);
-    state_row(row, view, state.is_some(), 0, json!({}), None, cx)
+    state_row(row, view, state.is_some(), 0, None, cx)
 }
 
 /// The row of text model `kind`: as the speech model's, with a button that deletes its file once
@@ -489,30 +489,35 @@ fn text_model_state(kind: ModelKind, slot: usize, cx: &App) -> Div {
         // The row's description gives the size already.
         view.text = t!("settings.dictation.text_model_missing");
     }
-    let args = json!({ "id": kind.id() });
     let row = h_flex().justify_end();
-    state_row(
-        row,
-        view,
-        state.is_some(),
-        slot,
-        args.clone(),
-        Some(args),
-        cx,
-    )
+    state_row(row, view, state.is_some(), slot, Some(kind.id()), cx)
 }
 
-/// Fills `row` with `view`: the progress, a mark, the text and the button, which dispatches its
-/// command with `args` and is disabled unless the service `runs`. With `delete`, a model that is
-/// there gets a button that dispatches `TEXT_MODEL_DELETE` with it. `slot` keeps the element ids
-/// of several rows apart.
+/// The command the button of a model row dispatches as `command`. `text` is the text model the
+/// row shows (`None`: the speech model's row); only its download takes the id, as there is one
+/// text model download to cancel.
+fn model_button_command(command: &'static str, text: Option<&str>) -> Command {
+    match text {
+        Some(id) if command == TEXT_MODEL_DOWNLOAD => Command::new(command, json!({ "id": id })),
+        _ => Command::new(command, json!({})),
+    }
+}
+
+/// The command the delete button of text model `id`'s row dispatches.
+fn text_model_delete_command(id: &str) -> Command {
+    Command::new(TEXT_MODEL_DELETE, json!({ "id": id }))
+}
+
+/// Fills `row` with `view`: the progress, a mark, the text and the button, which dispatches
+/// `model_button_command` and is disabled unless the service `runs`. A row of text model
+/// `text_model` whose file is there gets a button that deletes it. `slot` keeps the element ids of several
+/// rows apart.
 fn state_row(
     row: Div,
     view: ModelView,
     runs: bool,
     slot: usize,
-    args: serde_json::Value,
-    delete: Option<serde_json::Value>,
+    text_model: Option<&'static str>,
     cx: &App,
 ) -> Div {
     let mut row = row.min_h_6().gap_2().items_center();
@@ -563,9 +568,9 @@ fn state_row(
             .disabled(!runs);
         let button = if alerted { button.primary() } else { button };
         row = row.child(button.on_click(move |_, _, cx| {
-            host::dispatch(Command::new(command, args.clone()), cx);
+            host::dispatch(model_button_command(command, text_model), cx);
         }));
-    } else if let Some(args) = delete {
+    } else if let Some(id) = text_model {
         row = row.child(
             icon_button(
                 ("dictation-text-model-delete", slot),
@@ -575,7 +580,7 @@ fn state_row(
             .flex_none()
             .disabled(!runs)
             .on_click(move |_, _, cx| {
-                host::dispatch(Command::new(TEXT_MODEL_DELETE, args.clone()), cx);
+                host::dispatch(text_model_delete_command(id), cx);
             }),
         );
     }
@@ -1467,6 +1472,108 @@ mod tests {
             ("Writes best, and uses the most memory".into(), None)
         );
         assert_eq!(text_advice(64 * GIB, e2b), (switch("Standard"), Some(e4b)));
+    }
+
+    #[test]
+    fn every_model_row_sends_arguments_its_command_takes() {
+        let failed = ModelState::Failed(DownloadFailure {
+            cause: FailureCause::Network,
+            detail: String::new(),
+        });
+        let states = [
+            ModelState::Missing,
+            ModelState::Downloading { done: 0, total: 0 },
+            ModelState::Downloading { done: 5, total: 10 },
+            ModelState::Downloading {
+                done: 10,
+                total: 10,
+            },
+            failed,
+            ModelState::Ready,
+        ];
+        for state in &states {
+            if let Some((_, command)) = model_view(state, 10).button {
+                let sent = model_button_command(command, None);
+                assert_eq!(crate::commands::accepts(&sent), Ok(()), "speech, {state:?}");
+            }
+            for kind in ModelKind::ALL {
+                let view = model_view_with(state, 10, TEXT_MODEL_DOWNLOAD, TEXT_MODEL_CANCEL);
+                // As `state_row`: the state's button, else the delete button.
+                let sent = match view.button {
+                    Some((_, command)) => model_button_command(command, Some(kind.id())),
+                    None => text_model_delete_command(kind.id()),
+                };
+                assert_eq!(
+                    crate::commands::accepts(&sent),
+                    Ok(()),
+                    "{kind:?}, {state:?}"
+                );
+            }
+        }
+        let download = model_button_command(TEXT_MODEL_DOWNLOAD, Some("gemma4-e2b"));
+        assert_eq!(
+            download.args,
+            json!({ "id": "gemma4-e2b" }),
+            "not the chosen one"
+        );
+    }
+
+    #[test]
+    fn the_page_and_panel_buttons_send_arguments_their_commands_take() {
+        use super::super::panel::{Press, press_command};
+        use super::super::panel_actions::{close_commands, run_command, undo_command};
+        use crate::commands::*;
+        let mut sent = vec![
+            run_command("d", "clean_up", Some("typed")),
+            run_command("d", "clean_up", None),
+            undo_command("d"),
+        ];
+        sent.extend(close_commands("d", Some("typed"), false));
+        sent.extend(close_commands("d", Some("typed"), true));
+        for press in [
+            Press::Toggle,
+            Press::Paste { send: true },
+            Press::Paste { send: false },
+            Press::Copy,
+        ] {
+            sent.extend(press_command(press, "d", Some("typed")));
+            sent.extend(press_command(press, "d", Some(" ")));
+        }
+        // The rows that build their arguments where they dispatch, as they build them.
+        let phrase = crate::service::voice::Command::ALL[0].key();
+        let inline = [
+            (MODEL_DELETE, json!({ "id": "small-q5" })),
+            (REVIEW_HOLD, json!({ "id": "d" })),
+            (REPLACEMENT_ADD, json!({ "heard": "a", "written": "b" })),
+            (REPLACEMENT_REMOVE, json!({ "heard": "a" })),
+            (
+                VOICE_PHRASE_ADD,
+                json!({ "command": phrase, "phrase": "p" }),
+            ),
+            (
+                VOICE_PHRASE_REMOVE,
+                json!({ "command": phrase, "phrase": "p" }),
+            ),
+            (ACTION_REMOVE, json!({ "action": "a0000" })),
+            (ACTION_RESET, json!({ "action": "a0000" })),
+            (RETRY, json!({ "id": "d" })),
+            (DELETE, json!({ "id": "d" })),
+            (COPY, json!({ "id": "d" })),
+            (PLAY, json!({ "id": "d" })),
+            (PLAY, json!({ "id": "d", "from_ms": 1500 })),
+            (PLAY_STOP, json!({})),
+            (EDIT, json!({ "id": "d", "text": "t" })),
+            (TAG_ADD, json!({ "id": "d", "tag": "work" })),
+            (TAG_REMOVE, json!({ "id": "d", "tag": "t1" })),
+            (TAG_RENAME, json!({ "tag": "t1", "name": "home" })),
+            (TAG_DELETE, json!({ "tag": "t1" })),
+            (DELETE_PROMPTS, json!({})),
+            (TOGGLE, json!({})),
+        ];
+        sent.extend(inline.map(|(name, args)| Command::new(name, args)));
+        for command in &sent {
+            assert_eq!(crate::commands::accepts(command), Ok(()));
+        }
     }
 
     #[test]

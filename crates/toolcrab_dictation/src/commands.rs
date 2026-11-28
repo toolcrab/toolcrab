@@ -463,6 +463,18 @@ fn plain(name: &str, description: &str, effect: Effect) -> CommandSpec {
     CommandSpec::without_params(name, description, effect).logs(LogArgs::All)
 }
 
+/// Whether `command` is a dictation command whose declared parameters accept its arguments;
+/// the error names the command and the refusal.
+#[cfg(test)]
+pub(crate) fn accepts(command: &toolcrab_core::Command) -> Result<(), String> {
+    let spec = specs()
+        .into_iter()
+        .find(|spec| spec.name == command.name)
+        .ok_or_else(|| format!("no command `{}`", command.name))?;
+    toolcrab_core::validate_args(&spec, &command.args)
+        .map_err(|refusal| format!("{} {}: {refusal}", command.name, command.args))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         plain(

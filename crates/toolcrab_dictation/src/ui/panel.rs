@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FontFeatures, Global, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window,
@@ -1148,6 +1149,8 @@ pub(super) type OnGroupClick = Rc<dyn Fn(GroupClick, &mut Window, &mut App)>;
 pub(super) struct Measured {
     labels: Vec<String>,
     widths: Vec<f64>,
+    /// Per label, whether its button cuts it (`panel_actions::is_cut`).
+    cut: Vec<bool>,
     more_label: String,
     more_width: f64,
 }
@@ -1155,16 +1158,19 @@ pub(super) struct Measured {
 impl Measured {
     pub(super) fn of(actions: &ReviewActions, window: &Window) -> Self {
         let labels: Vec<String> = actions.actions.iter().map(|a| label(a).text()).collect();
-        let widths = labels
+        let texts: Vec<f64> = labels.iter().map(|l| label_width(l, window)).collect();
+        let widths = texts
             .iter()
-            .map(|l| panel_actions::button_width(label_width(l, window)))
+            .map(|&w| panel_actions::button_width(w))
             .collect();
+        let cut = texts.iter().map(|&w| panel_actions::is_cut(w)).collect();
         let more_label = t!("dictation.panel.more");
         let more_width =
             label_width(&more_label, window) + panel_actions::BUTTON_PAD + panel_actions::CARET;
         Self {
             labels,
             widths,
+            cut,
             more_label,
             more_width,
         }
@@ -1204,8 +1210,7 @@ pub(super) fn action_group(
                 Button::new(id("cancel"))
                     .small()
                     .icon(Spinner::new())
-                    .label(label.clone())
-                    .tooltip(toolcrab_ui::tooltip::text(label))
+                    .label(label)
                     .disabled(*cancelling)
                     .on_click(|_, _, cx| {
                         host::dispatch(cancel_command(), cx);
@@ -1221,18 +1226,23 @@ pub(super) fn action_group(
         } => {
             let (shown, enabled) = (*shown, *enabled);
             let Measured {
-                labels, more_label, ..
+                labels,
+                cut,
+                more_label,
+                ..
             } = measured;
             let mut group: Vec<gpui::AnyElement> = actions.actions[..shown]
                 .iter()
-                .zip(&labels)
-                .map(|(action, label)| {
+                .zip(labels.iter().zip(&cut))
+                .map(|(action, (label, &cut))| {
                     let (action, on_click) = (action.id.clone(), on_click.clone());
                     Button::new(id(&action))
                         .small()
                         .max_w(max_w)
                         .label(label.clone())
-                        .tooltip(toolcrab_ui::tooltip::text(label.clone()))
+                        .when(cut, |button| {
+                            button.tooltip(toolcrab_ui::tooltip::text(label.clone()))
+                        })
                         .disabled(!enabled)
                         .on_click(move |_, window, cx| {
                             on_click(GroupClick::Run(action.clone()), window, cx)

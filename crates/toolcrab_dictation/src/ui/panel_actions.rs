@@ -26,7 +26,7 @@ pub const BUTTON_PAD: f64 = 18.0;
 pub const CARET: f64 = 18.0;
 /// A small icon button, in points (`size_6`).
 pub const ICON_BUTTON: f64 = 24.0;
-/// The widest an action button grows; a longer name is cut short (the tooltip has it whole).
+/// The widest an action button grows; a longer name is cut short (`is_cut`).
 pub const MAX_ACTION_WIDTH: f64 = 160.0;
 
 const CLEAN_UP_LABEL: &str = key!("dictation.panel.clean_up");
@@ -190,6 +190,12 @@ fn builtin_label(id: &str) -> Label {
 /// The width of a small button with a label `text` wide, cut at `MAX_ACTION_WIDTH`.
 pub fn button_width(text: f64) -> f64 {
     (text + BUTTON_PAD).min(MAX_ACTION_WIDTH)
+}
+
+/// Whether the label of an action button, `text` wide, is cut short, so its tooltip gives the
+/// whole name; a label shown whole has none.
+pub fn is_cut(text: f64) -> bool {
+    text + BUTTON_PAD > MAX_ACTION_WIDTH
 }
 
 /// The room of the left group: the row `width` wide less its padding, the right group of
@@ -477,6 +483,10 @@ mod tests {
         );
         let forty = button_width(40.0 * 8.0);
         assert_eq!(forty, MAX_ACTION_WIDTH, "40 characters");
+        assert!(!is_cut(40.0), "a short name has no tooltip");
+        assert!(!is_cut(MAX_ACTION_WIDTH - BUTTON_PAD), "it fits exactly");
+        assert!(is_cut(MAX_ACTION_WIDTH - BUTTON_PAD + 0.5));
+        assert!(is_cut(40.0 * 8.0));
         let widths = [70.0, forty, 85.0];
         let room = 70.0 + GAP + MAX_ACTION_WIDTH + GAP + 60.0;
         assert_eq!(fitting(&widths, 60.0, room), 2);

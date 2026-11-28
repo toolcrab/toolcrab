@@ -202,12 +202,21 @@ fn name_clipboard_agents(cx: &mut App) {
     });
 }
 
-/// Runs a command for the UI through the registry. Errors are printed; true on success.
+/// Runs a command for the UI through the registry. Errors are printed with the command's name,
+/// arguments refused as a warning; true on success.
 pub fn dispatch(command: Command, cx: &mut App) -> bool {
+    let name = command.name.clone();
     match cx.global_mut::<Features>().0.dispatch(command) {
         Ok(_) => true,
+        Err(error) if error.code == toolcrab_core::ErrorCode::InvalidArgs => {
+            eprintln!(
+                "toolcrab: warning: {name} refused its arguments: {}",
+                error.message
+            );
+            false
+        }
         Err(error) => {
-            eprintln!("toolcrab: {}", error.message);
+            eprintln!("toolcrab: {name}: {}", error.message);
             false
         }
     }

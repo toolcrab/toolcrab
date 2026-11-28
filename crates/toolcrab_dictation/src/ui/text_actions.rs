@@ -1000,6 +1000,15 @@ mod tests {
             update.args,
             json!({ "action": "a0000", "instruction": "I" })
         );
+        let rename = save_command(Save::Update {
+            action: "a0000".into(),
+            name: Some("N".into()),
+            instruction: None,
+        })
+        .unwrap();
+        for command in [&add, &update, &rename] {
+            assert_eq!(crate::commands::accepts(command), Ok(()));
+        }
         assert!(save_command(Save::Unchanged).is_none());
     }
 
