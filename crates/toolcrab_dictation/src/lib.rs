@@ -1264,7 +1264,7 @@ mod feature_tests {
         let refused = call(&mut registry, ACTION_RUN, clean.clone()).unwrap_err();
         assert_eq!(
             refused.message,
-            "Text actions need the language model; download it first."
+            "Text actions need the text model; download it first."
         );
         *rig.rewrite.state.lock().unwrap() = service::RewriterState::Ready;
         let started = call(&mut registry, ACTION_RUN, clean).unwrap();

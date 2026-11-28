@@ -55,11 +55,11 @@ pub enum RewriteError {
 impl fmt::Display for RewriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoModel => f.write_str("the language model is not there"),
-            Self::TooLong => f.write_str("the text is too long for the language model"),
+            Self::NoModel => f.write_str("the text model is not there"),
+            Self::TooLong => f.write_str("the text is too long for the text model"),
             Self::Cancelled => f.write_str("cancelled"),
-            Self::Empty => f.write_str("the language model gave no text"),
-            Self::Failed(why) => write!(f, "the language model failed: {why}"),
+            Self::Empty => f.write_str("the text model gave no text"),
+            Self::Failed(why) => write!(f, "the text model failed: {why}"),
         }
     }
 }

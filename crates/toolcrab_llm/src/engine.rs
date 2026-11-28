@@ -95,7 +95,7 @@ impl fmt::Display for Error {
             ),
             Self::Unfinished { .. } => f.write_str("the answer was cut at its length limit"),
             Self::Cancelled => f.write_str("cancelled"),
-            Self::Engine(why) => write!(f, "the language model failed: {why}"),
+            Self::Engine(why) => write!(f, "the text model failed: {why}"),
         }
     }
 }

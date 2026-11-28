@@ -654,7 +654,7 @@ impl fmt::Display for Error {
             Self::Action(error) => write!(f, "text action: {error:?}"),
             Self::NoActionGiven => f.write_str("no text action given"),
             Self::ActionRunning => f.write_str("a text action is running"),
-            Self::NoRewriter => f.write_str("the language model is not there"),
+            Self::NoRewriter => f.write_str("the text model is not there"),
             Self::Stopped => f.write_str("dictation is not running"),
         }
     }

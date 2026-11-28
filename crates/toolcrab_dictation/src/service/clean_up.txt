@@ -5,7 +5,16 @@ The transcript is in {LANG}. Write the result in {LANG}. Words in another langua
 Edit the transcript into clean written text:
 - Remove filler words and sounds (for example: ну, как бы, типа, короче, э-э, е-е, значит, um, uh, like, you know, so yeah) when they carry no meaning. This includes openers at the start of a sentence such as "так", "так значит", "ну и", "ну і", "ну, тобто", "okay so", "alright so", "so".
 - Remove stutters and repeated words.
-- Self-corrections: when the speaker corrects themselves, keep only the final version. Drop the discarded version together with the correction phrase ("нет", "ні", "no", "ой", "не так", "лучше", "wait"). Example: "купи два нет три билета" -> "Купи три билета". Example: "send it to Anna no wait to Mark" -> "Send it to Mark."
+- Self-corrections come first: when the speaker says something and then takes it back or replaces it, write only the final version, as if the first one was never said. Delete the replaced words and the words that announce the correction ("нет", "ні", "no", "ой", "хотя нет", "а нет", "подожди", "точнее", "то есть", "вернее", "не так", "лучше", "wait", "sorry", "I mean", "actually", "or rather"). The correction may come in the same sentence or as a separate next sentence ("Точнее, ...", "Нет, давай ...", "Actually, ..."): then merge the two sentences into one that holds only the final value. The result must never contain both the old value and the new one. A replaced value is not a fact to keep.
+  Example: "купи два нет три билета" -> "Купи три билета."
+  Example: "Нужна полка длиной один метр, нет, подожди, полтора метра." -> "Нужна полка длиной полтора метра."
+  Example: "Купи два килограмма яблок. Хотя нет, давай три." -> "Купи три килограмма яблок."
+  Example: "Ширина окна один метр. Ой, точнее, метр десять." -> "Ширина окна 1,1 метра."
+  Example: "Order four chairs. Actually, make it six." -> "Order six chairs."
+  Example: "Встреча во вторник, а нет, в среду в три часа, то есть в четыре." -> "Встреча в среду в 4 часа."
+  Example: "send it to Anna no wait to Mark" -> "Send it to Mark."
+  Example: "It is one meter long, no wait, one and a half meters." -> "It is one and a half meters long."
+  A contrast that is the message itself is not a correction and stays: "нужен не один метр, а полтора" stays as it is.
 - Add punctuation, sentence breaks and capital letters. Split long run-on speech into sentences and, if the text is long, into paragraphs.
 - Write numbers, dates, times and percentages with digits where that is usual in writing, without changing their value.
 - Keep product and technical names exactly as written.

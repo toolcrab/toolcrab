@@ -397,7 +397,7 @@ const ACTION: (&str, &str) = ("action", "A text action's id (see dictation.actio
 fn action_run_spec() -> CommandSpec {
     CommandSpec {
         name: ACTION_RUN.into(),
-        description: "Rewrite a dictation's text with text actions on the local language model. \
+        description: "Rewrite a dictation's text with text actions on the local text model. \
                       They run one after another, each on the result before; each result \
                       replaces the text and keeps the one before for dictation.undo. One runs at \
                       a time; only the user runs it."
@@ -455,7 +455,7 @@ fn action_update_spec() -> CommandSpec {
 
 const ACTION_NAME: &str = "At most 40 characters; no other action's name, built-in ones included, \
                            in any case.";
-const ACTION_INSTRUCTION: &str = "What the language model is told to do with the text, at most \
+const ACTION_INSTRUCTION: &str = "What the text model is told to do with the text, at most \
                                   4000 characters. {LANG} in it becomes the English name of the \
                                   dictation's main language.";
 
@@ -778,7 +778,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "List the text actions with their instructions. The built-in ones come first \
              (`builtin`, `edited` when the user changed the instruction), then the user's. \
              `rewriter` is \
-             ready or absent (no language model: actions cannot run); `running` is the action \
+             ready or absent (no text model: actions cannot run); `running` is the action \
              at work, `failure` the last one that gave no text.",
             Effect::ReadOnly,
         ),
@@ -1530,7 +1530,7 @@ mod tests {
         );
         assert_eq!(
             answer["failure"]["reason"],
-            "the text is too long for the language model"
+            "the text is too long for the text model"
         );
     }
 

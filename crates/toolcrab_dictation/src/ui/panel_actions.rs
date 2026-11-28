@@ -11,7 +11,7 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_ui::key;
 
-use super::panel::{REVIEW_WIDTH, Reviewed, review_args};
+use super::panel::{MAX_REVIEW_WIDTH, REVIEW_WIDTH, Reviewed, review_args};
 use crate::commands::{ACTION_CANCEL, ACTION_RUN, REVIEW_CLOSE, UNDO};
 use crate::service::actions::{AS_PROMPT, CLEAN_UP, SUMMARIZE};
 use crate::service::{ActionFailure, Dictation, RewriteError, RewriterState, Running, Snapshot};
@@ -192,10 +192,25 @@ pub fn button_width(text: f64) -> f64 {
     (text + BUTTON_PAD).min(MAX_ACTION_WIDTH)
 }
 
-/// The room of the left group: the row of `REVIEW_WIDTH` less its padding, the right group of
+/// The room of the left group: the row `width` wide less its padding, the right group of
 /// buttons `right` wide, the gap between the groups and Undo's slot.
-pub fn left_room(right: &[f64]) -> f64 {
-    beside_undo(REVIEW_WIDTH - ROW_PADDING - spread(right) - GAP)
+pub fn left_room(width: f64, right: &[f64]) -> f64 {
+    beside_undo(width - ROW_PADDING - spread(right) - GAP)
+}
+
+/// The review panel's width in whole points for the action buttons `widths`, the first
+/// `builtins` of them built in, "More" `more` wide and the widest right group `right`: room
+/// for the built-in ones, Undo's slot and `right`, and for "More" too when the user's own do
+/// not all fit; at least `REVIEW_WIDTH`, at most `MAX_REVIEW_WIDTH`.
+pub fn review_width(widths: &[f64], builtins: usize, more: f64, right: &[f64]) -> f64 {
+    let (built_in, own) = widths.split_at(builtins.min(widths.len()));
+    let left = match (built_in.is_empty(), own.is_empty()) {
+        (_, true) => spread(built_in),
+        (true, false) => spread(own).min(more),
+        (false, false) => spread(widths).min(spread(built_in) + GAP + more),
+    };
+    let needed = ROW_PADDING + left + ICON_BUTTON + GAP + GAP + spread(right);
+    needed.ceil().clamp(REVIEW_WIDTH, MAX_REVIEW_WIDTH)
 }
 
 /// The room for the action buttons and "More" in a group `width` wide, Undo's slot left free.
@@ -432,7 +447,7 @@ mod tests {
     fn twenty_own_actions_keep_the_built_ins_in_the_row_and_the_rest_in_more() {
         let mut widths = vec![70.0, 90.0, 85.0];
         widths.extend((0..20).map(|_| button_width(60.0)));
-        let room = left_room(&[113.0, 56.0, 52.0]);
+        let room = left_room(REVIEW_WIDTH, &[113.0, 56.0, 52.0]);
         let fit = fitting(&widths, 60.0, room);
         assert_eq!(fit, 2, "{room}");
         let left = left(&ready(20), Some("t"), false, fit);
@@ -445,7 +460,7 @@ mod tests {
                 undo: None
             }
         );
-        let wide = left_room(&[52.0]);
+        let wide = left_room(REVIEW_WIDTH, &[52.0]);
         let fit = fitting(&widths, 60.0, wide);
         assert_eq!(
             fit, 4,
@@ -476,10 +491,121 @@ mod tests {
     fn the_room_leaves_undo_its_slot_beside_the_right_group() {
         let right = [113.0, 56.0, 52.0];
         let expected = REVIEW_WIDTH - ROW_PADDING - (221.0 + 2.0 * GAP) - GAP - ICON_BUTTON - GAP;
-        assert_eq!(left_room(&right), expected);
+        assert_eq!(left_room(REVIEW_WIDTH, &right), expected);
         assert_eq!(
-            left_room(&[]),
+            left_room(REVIEW_WIDTH, &[]),
             REVIEW_WIDTH - ROW_PADDING - GAP - ICON_BUTTON - GAP
+        );
+    }
+
+    /// Button widths of the English labels in the system font: Clean up, As a prompt,
+    /// Summarize; "More"; Paste and send, Paste, Copy.
+    const EN_BUILTINS: [f64; 3] = [75.0, 97.0, 90.0];
+    const EN_MORE: f64 = 34.0 + BUTTON_PAD + CARET;
+    const EN_RIGHT: [f64; 3] = [117.0, 54.0, 52.0];
+
+    fn with_own(builtins: &[f64], own: usize, width: f64) -> Vec<f64> {
+        let mut widths = builtins.to_vec();
+        widths.extend(std::iter::repeat_n(width, own));
+        widths
+    }
+
+    #[test]
+    fn the_review_widens_until_the_built_ins_fit_beside_the_right_group() {
+        assert!(
+            fitting(&EN_BUILTINS, EN_MORE, left_room(REVIEW_WIDTH, &EN_RIGHT)) < 3,
+            "at the old width As a prompt and Summarize went into More"
+        );
+        let width = review_width(&EN_BUILTINS, 3, EN_MORE, &EN_RIGHT);
+        assert_eq!(width, 581.0);
+        let room = left_room(width, &EN_RIGHT);
+        assert_eq!(fitting(&EN_BUILTINS, EN_MORE, room), 3, "no More");
+        assert_eq!(
+            fitting(&EN_BUILTINS, EN_MORE, room - 1.0),
+            2,
+            "not a point to spare"
+        );
+    }
+
+    #[test]
+    fn own_actions_that_do_not_fit_go_into_more_beside_every_built_in() {
+        let widths = with_own(&EN_BUILTINS, 20, button_width(60.0));
+        let width = review_width(&widths, 3, EN_MORE, &EN_RIGHT);
+        assert_eq!(width, 659.0, "the built-ins and More");
+        let fit = fitting(&widths, EN_MORE, left_room(width, &EN_RIGHT));
+        assert_eq!(fit, 3);
+        assert_eq!(
+            left(&ready(20), Some("t"), false, fit),
+            Left::Actions {
+                shown: 3,
+                more: true,
+                enabled: true,
+                undo: None
+            }
+        );
+        let one = with_own(&EN_BUILTINS, 1, 40.0);
+        let width = review_width(&one, 3, EN_MORE, &EN_RIGHT);
+        assert_eq!(
+            fitting(&one, EN_MORE, left_room(width, &EN_RIGHT)),
+            4,
+            "one own action narrower than More shows as a button"
+        );
+        assert_eq!(width, 581.0 + GAP + 40.0);
+    }
+
+    #[test]
+    fn without_actions_or_with_a_short_row_the_review_keeps_its_least_width() {
+        assert_eq!(review_width(&[], 0, EN_MORE, &EN_RIGHT), REVIEW_WIDTH);
+        assert_eq!(review_width(&[], 0, EN_MORE, &[]), REVIEW_WIDTH);
+        assert_eq!(
+            review_width(&EN_BUILTINS, 3, EN_MORE, &[52.0]),
+            REVIEW_WIDTH,
+            "a session that only copies fits at 560"
+        );
+        let own_only = with_own(&[], 5, 80.0);
+        let width = review_width(&own_only, 0, EN_MORE, &EN_RIGHT);
+        assert_eq!(width, REVIEW_WIDTH, "only More is needed");
+        assert!(fitting(&own_only, EN_MORE, left_room(width, &EN_RIGHT)) < 5);
+    }
+
+    #[test]
+    fn long_labels_stop_at_the_widest_review_and_fall_back_to_more() {
+        let long = [MAX_ACTION_WIDTH; 3];
+        let right = [180.0, 120.0, 110.0];
+        let width = review_width(&long, 3, 90.0, &right);
+        assert_eq!(width, MAX_REVIEW_WIDTH);
+        let fit = fitting(&long, 90.0, left_room(width, &right));
+        assert_eq!(fit, 1, "the rest under More");
+        // Russian, with an own action: Почистить, Как промпт, Кратко; Ещё; the right group.
+        let ru = with_own(&[90.0, 97.0, 66.0], 1, 80.0);
+        let ru_more = 28.0 + BUTTON_PAD + CARET;
+        let ru_right = [164.0, 80.0, 98.0];
+        assert_eq!(review_width(&ru[..3], 3, ru_more, &ru_right), 691.0);
+        let width = review_width(&ru, 3, ru_more, &ru_right);
+        assert_eq!(width, MAX_REVIEW_WIDTH, "763 wanted");
+        assert_eq!(fitting(&ru, ru_more, left_room(width, &ru_right)), 2);
+    }
+
+    #[test]
+    fn the_width_holds_through_the_countdown_and_a_running_action() {
+        let normal = [117.0, 54.0, 52.0];
+        let countdown = [89.0, 82.0];
+        assert!(spread(&countdown) < spread(&normal));
+        let widest = review_width(&EN_BUILTINS, 3, EN_MORE, &normal);
+        assert!(
+            review_width(&EN_BUILTINS, 3, EN_MORE, &countdown) <= widest,
+            "fitted beside the widest group, the countdown's fits too"
+        );
+        let mut busy = ready(0);
+        busy.running = Some(running(CLEAN_UP, "", false));
+        assert!(matches!(
+            left(&busy, Some("t"), false, 3),
+            Left::Running { .. }
+        ));
+        assert_eq!(
+            busy.actions,
+            ready(0).actions,
+            "the width is of the actions, not of what runs"
         );
     }
 

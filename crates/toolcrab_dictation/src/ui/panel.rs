@@ -45,7 +45,7 @@ use crate::commands::{
 };
 use crate::service::{
     AfterStop, Dictation, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE, PASTE_FAILED, Review,
-    ReviewFailure, ReviewHotkey, ReviewState, Snapshot, State, review,
+    ReviewFailure, ReviewHotkey, ReviewState, RewriterState, Snapshot, State, review,
 };
 use crate::{ID, Shared};
 
@@ -65,8 +65,10 @@ pub enum Phase {
 /// The panel's size in points without a draft; wide enough for the time beside the question
 /// before a discard.
 pub const SIZE: (f64, f64) = (440.0, 40.0);
-/// The panel's width in review, in points.
+/// The panel's least width in review, in points; wider when the labels need it
+/// (`panel_actions::review_width`), up to `MAX_REVIEW_WIDTH`.
 pub const REVIEW_WIDTH: f64 = 560.0;
+pub const MAX_REVIEW_WIDTH: f64 = 760.0;
 /// Lines of text the review field shows, short and tall (`Shape::Review`).
 pub const REVIEW_LINES: usize = 8;
 pub const REVIEW_TALL_LINES: usize = 18;
@@ -693,10 +695,11 @@ pub fn panel_size(above: Above) -> (f64, f64) {
 pub enum Shape {
     Recording(Above),
     /// `tall` shows `REVIEW_TALL_LINES` of text, else `REVIEW_LINES`; `lines` over the buttons
-    /// (`review_line`, `panel_actions::action_line`), 0 to 2.
+    /// (`review_line`, `panel_actions::action_line`), 0 to 2; `width` in whole points.
     Review {
         tall: bool,
         lines: usize,
+        width: u32,
     },
 }
 
@@ -716,7 +719,7 @@ impl From<Above> for Shape {
 pub fn shape_size(shape: Shape) -> (f64, f64) {
     match shape {
         Shape::Recording(above) => panel_size(above),
-        Shape::Review { tall, lines } => {
+        Shape::Review { tall, lines, width } => {
             let text = if tall {
                 REVIEW_TALL_LINES
             } else {
@@ -724,7 +727,7 @@ pub fn shape_size(shape: Shape) -> (f64, f64) {
             };
             let field = FIELD_PADDING + LINE_HEIGHT * text as f64;
             let over = FAILURE_HEIGHT * lines as f64;
-            (REVIEW_WIDTH, REVIEW_TOP + field + over + SIZE.1)
+            (f64::from(width), REVIEW_TOP + field + over + SIZE.1)
         }
     }
 }
@@ -802,6 +805,8 @@ struct Panel {
     caret_read: Option<Task<()>>,
     /// A failure to open or place it was logged; later ones are not.
     logged: bool,
+    /// The review's width its row was last measured for; kept for the next dictation.
+    review_width: Option<u32>,
 }
 
 impl Global for Panel {}
@@ -819,7 +824,8 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
     let usable = toolcrab_platform::capabilities().overlay_windows.usable();
     if !shown(phase, usable, true) {
         let panel = std::mem::take(cx.global_mut::<Panel>());
-        cx.global_mut::<Panel>().logged = panel.logged;
+        let kept = cx.global_mut::<Panel>();
+        (kept.logged, kept.review_width) = (panel.logged, panel.review_width);
         if let Some(window) = panel.window {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
@@ -904,12 +910,20 @@ fn close_if_lost(model: &Entity<DictationModel>, front: Option<&AppId>, cx: &mut
     }
 }
 
-/// What the window is sized for in `phase`: in review by `tall` and the lines over its buttons
-/// for `reviewed`, else by `above`.
-pub fn shape(phase: Phase, reviewed: Option<&Reviewed>, tall: bool, above: Above) -> Shape {
+/// What the window is sized for in `phase`: in review by `tall`, the lines over its buttons
+/// for `reviewed` and the `width` its row was measured for (`REVIEW_WIDTH` before that), else
+/// by `above`.
+pub fn shape(
+    phase: Phase,
+    reviewed: Option<&Reviewed>,
+    tall: bool,
+    above: Above,
+    width: Option<u32>,
+) -> Shape {
     match phase {
         Phase::Review { .. } => Shape::Review {
             tall,
+            width: width.unwrap_or(REVIEW_WIDTH as u32),
             lines: reviewed.map_or(0, |r| {
                 usize::from(review_line(&r.review).is_some())
                     + usize::from(panel_actions::action_line(&r.actions).is_some())
@@ -929,7 +943,7 @@ fn place(model: &Entity<DictationModel>, cx: &mut App) {
     let phase = model.read(cx).phase;
     let reviewed = model.read(cx).review.as_ref();
     let panel = cx.global::<Panel>();
-    let wanted = shape(phase, reviewed, panel.tall, above);
+    let wanted = shape(phase, reviewed, panel.tall, above, panel.review_width);
     let visible = panel_visible(
         phase,
         panel.origin.as_ref(),
@@ -1121,6 +1135,12 @@ impl Measured {
     /// How many action buttons show in `room` (`panel_actions::fitting`).
     pub(super) fn fit(&self, room: f64) -> usize {
         panel_actions::fitting(&self.widths, self.more_width, room)
+    }
+
+    /// The review's width for these buttons, the first `builtins` built in, beside the widest
+    /// right group `right` (`panel_actions::review_width`).
+    pub(super) fn review_width(&self, builtins: usize, right: &[f64]) -> f64 {
+        panel_actions::review_width(&self.widths, builtins, self.more_width, right)
     }
 }
 
@@ -1831,7 +1851,18 @@ impl PanelView {
     ) -> Vec<gpui::AnyElement> {
         let actions = &reviewed.actions;
         let measured = Measured::of(actions, window);
-        let fit = measured.fit(panel_actions::left_room(right));
+        let width = match actions.rewriter {
+            RewriterState::Absent => panel_actions::review_width(&[], 0, 0.0, right),
+            RewriterState::Ready => {
+                measured.review_width(actions.actions.iter().filter(|a| a.builtin).count(), right)
+            }
+        };
+        if cx.global::<Panel>().review_width != Some(width as u32) {
+            cx.global_mut::<Panel>().review_width = Some(width as u32);
+            let model = self.model.clone();
+            cx.defer(move |cx| place(&model, cx));
+        }
+        let fit = measured.fit(panel_actions::left_room(width, right));
         let pasting = matches!(reviewed.review.state, ReviewState::Pasting { .. });
         let left = panel_actions::left(actions, field, pasting, fit);
         let view = cx.entity().downgrade();
@@ -1941,7 +1972,7 @@ impl Render for PanelView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::{RewriteError, RewriterState, Running, Waiting, dictation};
+    use crate::service::{RewriteError, Running, Waiting, dictation};
 
     fn with(state: State, waiting: Option<Waiting>, recovered: bool) -> Snapshot {
         let mut one = dictation::start(&[], "a".into(), 0, None).unwrap();
@@ -2734,7 +2765,7 @@ mod tests {
 
     #[test]
     fn the_review_size_is_wider_and_tall_doubles_the_lines_not_the_row() {
-        let recording = shape(Phase::Recording, None, true, Above::DRAFT);
+        let recording = shape(Phase::Recording, None, true, Above::DRAFT, None);
         assert_eq!(
             recording,
             Shape::Recording(Above::DRAFT),
@@ -2744,20 +2775,22 @@ mod tests {
         let open = as_reviewed(review(ReviewState::Open, true));
         let failed = as_reviewed(review(ReviewState::Failed(ReviewFailure::NoAccess), true));
         let phase = Phase::Review { decoding: true };
-        let short = shape(phase, Some(&open), false, Above::ALL);
+        let short = shape(phase, Some(&open), false, Above::ALL, None);
         assert_eq!(
             short,
             Shape::Review {
                 tall: false,
-                lines: 0
+                lines: 0,
+                width: 560,
             },
             "the draft and the hint do not count in review"
         );
         assert_eq!(
-            shape(phase, None, true, Above::NOTHING),
+            shape(phase, None, true, Above::NOTHING, None),
             Shape::Review {
                 tall: true,
-                lines: 0
+                lines: 0,
+                width: 560,
             },
             "the review not read yet"
         );
@@ -2770,30 +2803,32 @@ mod tests {
             LINE_HEIGHT * REVIEW_LINES as f64,
             "8 lines and the row"
         );
-        let tall = shape_size(shape(phase, Some(&open), true, Above::NOTHING));
+        let tall = shape_size(shape(phase, Some(&open), true, Above::NOTHING, None));
         assert_eq!(tall.0, REVIEW_WIDTH, "taller, not wider");
         assert_eq!(
             tall.1 - height,
             LINE_HEIGHT * (REVIEW_TALL_LINES - REVIEW_LINES) as f64
         );
-        let with_line = shape_size(shape(phase, Some(&failed), false, Above::NOTHING));
+        let with_line = shape_size(shape(phase, Some(&failed), false, Above::NOTHING, None));
         assert_eq!(with_line.1 - height, FAILURE_HEIGHT);
         let mut copy_only = as_reviewed(review(ReviewState::Open, false));
         assert_eq!(
-            shape(phase, Some(&copy_only), false, Above::NOTHING),
+            shape(phase, Some(&copy_only), false, Above::NOTHING, None),
             Shape::Review {
                 tall: false,
-                lines: 1
+                lines: 1,
+                width: 560,
             },
             "the line to paste it oneself"
         );
         copy_only.actions.rewriter = RewriterState::Absent;
-        let two = shape(phase, Some(&copy_only), false, Above::NOTHING);
+        let two = shape(phase, Some(&copy_only), false, Above::NOTHING, None);
         assert_eq!(
             two,
             Shape::Review {
                 tall: false,
-                lines: 2
+                lines: 2,
+                width: 560,
             },
             "and the line to get the text model"
         );
@@ -2801,10 +2836,11 @@ mod tests {
         let mut failed_action = open.clone();
         failed_action.actions.failure = Some(RewriteError::Empty);
         assert_eq!(
-            shape(phase, Some(&failed_action), false, Above::NOTHING),
+            shape(phase, Some(&failed_action), false, Above::NOTHING, None),
             Shape::Review {
                 tall: false,
-                lines: 1
+                lines: 1,
+                width: 560,
             },
             "an action that gave no text"
         );
@@ -2815,10 +2851,12 @@ mod tests {
         let short = Shape::Review {
             tall: false,
             lines: 0,
+            width: 560,
         };
         let tall = Shape::Review {
             tall: true,
             lines: 0,
+            width: 560,
         };
         let recording = Shape::Recording(Above::DRAFT);
         assert_eq!(
@@ -3341,10 +3379,11 @@ mod tests {
         let phase = Phase::Review { decoding: false };
         let counting = reviewed(sending(5), true, Some("w"));
         assert_eq!(
-            shape(phase, Some(&counting), false, Above::NOTHING),
+            shape(phase, Some(&counting), false, Above::NOTHING, None),
             Shape::Review {
                 tall: false,
-                lines: 1
+                lines: 1,
+                width: 560,
             }
         );
         assert_eq!(tick_every(phase, Some(&counting)), Some(COUNTDOWN_TICK));
@@ -3495,10 +3534,11 @@ mod tests {
         }
         let reviewed = super::reviewed(&snapshot).unwrap();
         assert_eq!(
-            shape(phase, Some(&reviewed), false, Above::NOTHING),
+            shape(phase, Some(&reviewed), false, Above::NOTHING, None),
             Shape::Review {
                 tall: false,
-                lines: 0
+                lines: 0,
+                width: 560,
             },
             "no line over the buttons while it runs"
         );
